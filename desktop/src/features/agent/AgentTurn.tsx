@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronRight, CircleAlert, CircleStop, LoaderCircle, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, LoaderCircle, X } from "lucide-react";
 import { Button } from "../../components/Button";
 import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
@@ -129,13 +129,15 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
         <details className={styles.activity} onToggle={(e) => setOpen(e.currentTarget.open)}>
           <summary className={styles.line}>
             {line}
-            <ChevronRight size={14} className={styles.chevron} aria-hidden />
+            {open ? <ChevronDown size={14} className={styles.chevron} aria-hidden /> : <ChevronRight size={14} className={styles.chevron} aria-hidden />}
             {working && <Elapsed since={message.at} />}
           </summary>
           <ul>
             {a.steps.map((s) => (
               <li key={s.id} className={styles.step} data-state={s.state}>
-                {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={14} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
+                <span className={styles.stepIcon}>
+                  {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
+                </span>
                 <span className={styles.stepName}>{stepLabel(s)}</span>
                 {s.error && (
                   <span className={styles.stepError} title={s.error}>
@@ -148,7 +150,8 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
         </details>
       ) : (
         (working || landed) && (
-          <div className={styles.line}>
+          // The question itself says that it waits; this only says so aloud.
+          <div className={waiting ? "visually-hidden" : styles.line}>
             {line}
             {working && <Elapsed since={message.at} />}
           </div>

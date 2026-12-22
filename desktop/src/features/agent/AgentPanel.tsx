@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, Info, MessageSquare, MessagesSquare, Pencil, Plus, Scissors, Search } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { PROVIDER_LABEL } from "../../adapter/agent";
-import type { AgentConnection, ChatMessage } from "../../domain/types";
+import type { AgentConnection, Chat, ChatMessage } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { AgentTurn, changedNothing } from "./AgentTurn";
 import { Answer } from "./Answer";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
-import { Menu, MenuItem } from "../../components/Menu";
+import { Menu, MenuItem, menuSurface } from "../../components/Menu";
 import { TextField } from "../../components/TextField";
 import styles from "./AgentPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -27,6 +27,8 @@ export function AgentHeaderActions() {
   );
 }
 
+const dayOf = (c: Chat) => (new Date(c.createdAt).toDateString() === new Date().toDateString() ? "Today" : "Earlier");
+
 function ChatHistory() {
   const api = useEditorApi();
   const chats = useEditor((s) => s.chats);
@@ -36,6 +38,14 @@ function ChatHistory() {
   const [highlight, setHighlight] = useState(0);
   const close = useCallback(() => setOpen(false), []);
   const listId = useId();
+  // The open chat's own menu, from its "…" or the menu key: how far down it stands. Then its name as a field.
+  const box = useRef<HTMLDivElement>(null);
+  const [menuAt, setMenuAt] = useState<number | null>(null);
+  const [naming, setNaming] = useState(false);
+  const openMenu = (row: HTMLElement | null) => {
+    if (row && box.current) setMenuAt(row.getBoundingClientRect().bottom - box.current.getBoundingClientRect().top);
+  };
+  const search = () => box.current?.querySelector<HTMLElement>('[role="combobox"]')?.focus();
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -59,6 +69,9 @@ function ChatHistory() {
     } else if (e.key === "Enter" && filtered[active]) {
       e.preventDefault();
       pick(filtered[active].id);
+    } else if ((e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) && filtered[active]?.id === activeChatId) {
+      e.preventDefault();
+      openMenu(document.getElementById(`${listId}-${active}`));
     }
   };
 
@@ -69,6 +82,7 @@ function ChatHistory() {
       label="Previous chats"
       placement="below"
       align="end"
+      offset={100} // from its button to the end of the row
       trigger={
         <IconButton
           label="Previous chats"
@@ -78,6 +92,8 @@ function ChatHistory() {
           onClick={() => {
             setQuery("");
             setHighlight(Math.max(0, chats.findIndex((c) => c.id === activeChatId)));
+            setMenuAt(null);
+            setNaming(false);
             setOpen((o) => !o);
           }}
         >
@@ -85,7 +101,7 @@ function ChatHistory() {
         </IconButton>
       }
     >
-      <div className={styles.history}>
+      <div className={styles.history} ref={box} onPointerDown={() => setMenuAt(null)}>
         <TextField
           label="Search chats"
           placeholder="Search chats"
@@ -110,26 +126,124 @@ function ChatHistory() {
             const count = c.messages.filter((m) => m.role === "user").length;
             const messages = count === 0 ? "No messages" : count === 1 ? "1 message" : `${count} messages`;
             return (
-              <li
-                key={c.id}
-                id={`${listId}-${i}`}
-                role="option"
-                aria-selected={i === active}
-                aria-current={c.id === activeChatId ? "true" : undefined}
-                className={styles.historyRow}
-                onMouseDown={(e) => e.preventDefault()}
-                onMouseEnter={() => setHighlight(i)}
-                onClick={() => pick(c.id)}
-              >
-                <span className={styles.checkSlot}>{c.id === activeChatId && <Check size={16} aria-label="Current chat" />}</span>
-                <span className={[styles.historyTitle, styles.ellipsis].join(" ")}>{c.title}</span>
-                <span className={styles.historyMeta}>{!hasDraft ? messages : count === 0 ? "Draft" : `Draft, ${messages}`}</span>
-              </li>
+              <Fragment key={c.id}>
+                {dayOf(c) !== (i > 0 ? dayOf(filtered[i - 1]!) : null) && (
+                  <li role="presentation" className={styles.historyHeading}>
+                    {dayOf(c)}
+                  </li>
+                )}
+                <li
+                  id={`${listId}-${i}`}
+                  role="option"
+                  aria-selected={i === active}
+                  aria-current={c.id === activeChatId ? "true" : undefined}
+                  className={styles.historyRow}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setHighlight(i)}
+                  onClick={() => pick(c.id)}
+                >
+                  <span className={styles.checkSlot}>{c.id === activeChatId && <Check size={16} aria-label="Current chat" />}</span>
+                  {naming && c.id === activeChatId ? (
+                    <ChatName
+                      title={c.title}
+                      onDone={(title) => {
+                        if (title) api.getState().renameChat(c.id, title);
+                        setNaming(false);
+                        search();
+                      }}
+                    />
+                  ) : (
+                    <span className={[styles.historyTitle, styles.ellipsis].join(" ")}>{c.title}</span>
+                  )}
+                  <span className={styles.historyMeta}>{!hasDraft ? messages : count === 0 ? "Draft" : `Draft, ${messages}`}</span>
+                  {c.id === activeChatId && !naming && (
+                    <IconButton
+                      label="Chat options"
+                      className={styles.historyMenu}
+                      aria-haspopup="menu"
+                      aria-expanded={menuAt !== null}
+                      tabIndex={-1} // the menu key opens it from the search field
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (menuAt === null) openMenu(e.currentTarget.closest("li"));
+                        else setMenuAt(null);
+                      }}
+                    >
+                      <Ellipsis size={16} />
+                    </IconButton>
+                  )}
+                </li>
+              </Fragment>
             );
           })}
         </OverlayScroll>
+        {menuAt !== null && (
+          <div className={`${menuSurface} ${styles.chatMenu}`} style={{ top: menuAt }} onPointerDown={(e) => e.stopPropagation()}>
+            <Menu label="Chat options">
+              <MenuItem
+                icon={<Pencil size={16} />}
+                onClick={() => {
+                  setMenuAt(null);
+                  setNaming(true);
+                }}
+              >
+                Rename
+              </MenuItem>
+            </Menu>
+          </div>
+        )}
       </div>
     </Popover>
+  );
+}
+
+/** The chat's name while it is being changed: Enter or going anywhere else saves, Escape leaves it as it was. */
+function ChatName({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const done = useRef(false);
+  const end = (save: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    onDone((save && input.current?.value.trim()) || null);
+  };
+  const latest = useRef(end);
+  latest.current = end;
+  // Before the popover hears it: Escape and a press outside close that, and would take the name's field along.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      latest.current(false);
+    };
+    const onDown = (e: PointerEvent) => {
+      if (e.target !== input.current) latest.current(true);
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onDown, true);
+    };
+  }, []);
+  return (
+    <input
+      ref={input}
+      className={styles.nameInput}
+      aria-label="Chat name"
+      defaultValue={title}
+      autoFocus
+      onFocus={(e) => e.currentTarget.select()}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onBlur={() => end(true)}
+      onKeyDown={(e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        end(true);
+      }}
+    />
   );
 }
 
@@ -140,7 +254,6 @@ export function AgentPanel() {
   if (!chat) return <div className={styles.panel} />;
   return (
     <div className={styles.panel}>
-      <ChatTitle key={`title-${chat.id}`} chatId={chat.id} title={chat.title} />
       <Thread key={`thread-${chat.id}`} messages={chat.messages} draftRef={draftRef} connection={connection} />
       <Composer key={chat.id} draftRef={draftRef} />
     </div>
@@ -202,7 +315,6 @@ function NewChat({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement | null>
     <div className={styles.start}>
       <h3 className={styles.startTitle}>What should change?</h3>
       <p className={styles.startText}>Ask for an edit, a plan or advice. Type @ to point at something in the film.</p>
-      <p className={styles.startHint}>Or drag it here: a clip with Alt, a track by its icon, a range drawn on the ruler with Shift, a file from Media.</p>
       {SUGGESTIONS.map(({ text, icon: Icon }) => (
         <button
           key={text}
@@ -218,76 +330,6 @@ function NewChat({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement | null>
           {text}
         </button>
       ))}
-    </div>
-  );
-}
-
-function ChatTitle({ chatId, title }: { chatId: string; title: string }) {
-  const api = useEditorApi();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(title);
-  const close = useCallback(() => setMenuOpen(false), []);
-
-  const save = () => {
-    const next = value.trim();
-    if (next && next !== title) api.getState().renameChat(chatId, next);
-    setEditing(false);
-  };
-
-  return (
-    <div className={styles.titleRow}>
-      {editing ? (
-        <input
-          className={styles.titleInput}
-          aria-label="Chat name"
-          value={value}
-          autoFocus
-          onFocus={(e) => e.currentTarget.select()}
-          onChange={(e) => setValue(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              save();
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              setValue(title);
-              setEditing(false);
-            }
-          }}
-        />
-      ) : (
-        <h2 className={[styles.title, styles.ellipsis].join(" ")} title={title}>
-          {title}
-        </h2>
-      )}
-      <Popover
-        open={menuOpen}
-        onClose={close}
-        label="Chat options"
-        placement="below"
-        align="end"
-        trigger={
-          <IconButton label="Chat options" data-popover-trigger aria-haspopup="menu" aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
-            <Ellipsis size={16} />
-          </IconButton>
-        }
-      >
-        <Menu label="Chat options">
-          <MenuItem
-            icon={<Pencil size={16} />}
-            onClick={() => {
-              setMenuOpen(false);
-              setValue(title);
-              setEditing(true);
-            }}
-          >
-            Rename
-          </MenuItem>
-        </Menu>
-      </Popover>
     </div>
   );
 }

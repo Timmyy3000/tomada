@@ -8,7 +8,7 @@ import { useDropZone } from "../../app/dnd/itemDrag";
 import type { AgentModel, ReferenceTarget } from "../../domain/types";
 import { agentWorking } from "../../domain/agent";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
-import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
+import { chipText, clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { Menu, MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
 import { RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
@@ -285,7 +285,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
                   return (
                     <li key={r.id} title={text}>
                       <Chip icon={<TargetIcon target={r.target} project={project} size={13} />} removeLabel={`Remove ${r.target.label}`} onRemove={() => api.getState().removeReference(r.id)}>
-                        {text}
+                        {chipText(r.target, fps)}
                       </Chip>
                     </li>
                   );
@@ -295,7 +295,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
             {selectionTargets.length > 0 && (
               <button type="button" className={styles.addSelection} title="Add what is selected on the timeline" onClick={() => selectionTargets.forEach(addTarget)}>
                 <Chip quiet icon={<Plus size={13} aria-hidden />}>
-                  Add {selectionTargets.length === 1 ? describeTarget(selectionTargets[0]!, fps) : `${selectionTargets.length} clips`}
+                  Add {selectionTargets.length === 1 ? chipText(selectionTargets[0]!, fps) : `${selectionTargets.length} clips`}
                 </Chip>
               </button>
             )}
@@ -472,6 +472,7 @@ function ModelAndEffort() {
       open={open !== null}
       onClose={close}
       label="Model and effort"
+      offset={4}
       trigger={
         <>
           <button
