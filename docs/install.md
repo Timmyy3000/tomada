@@ -1,7 +1,7 @@
 # Installing Tomada on Windows (alpha)
 
 Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
-Windows 11, 64-bit: about 124 MB to download and 300 MB installed. Windows 10 should work but hasn't been tested.
+Windows 11, 64-bit: about 124 MB to download and 390 MB installed. Windows 10 should work but hasn't been tested.
 
 `SHA256SUMS.txt` beside it holds the installer's SHA-256. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
