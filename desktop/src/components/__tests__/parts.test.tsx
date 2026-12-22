@@ -148,9 +148,9 @@ it("the readout stays inside the window, on the pointer's other side when it mus
   const pill = screen.getByRole("status");
   Object.defineProperties(pill, { offsetWidth: { value: 90 }, offsetHeight: { value: 26 } });
   rerender(<PointerReadout x={100} y={100}>0:48</PointerReadout>);
-  expect(pill.style.transform).toBe("translate(114px, 114px)");
+  expect(pill.style.transform).toBe("translate(118px, 118px)");
   rerender(<PointerReadout x={window.innerWidth - 20} y={window.innerHeight - 5}>0:48</PointerReadout>);
-  expect(pill.style.transform).toBe(`translate(${window.innerWidth - 20 - 14 - 90}px, ${window.innerHeight - 5 - 14 - 26}px)`);
+  expect(pill.style.transform).toBe(`translate(${window.innerWidth - 20 - 18 - 90}px, ${window.innerHeight - 5 - 18 - 26}px)`);
 });
 
 describe("DialogFrame", () => {
