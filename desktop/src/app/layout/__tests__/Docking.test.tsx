@@ -313,7 +313,7 @@ describe("collapse controls follow the docked panels", () => {
     await user.click(rail);
     expect(layout().right.collapsed).toBe(false);
     expect(isVisible(layout(), "media")).toBe(true);
-    expect(screen.getByRole("tab", { name: "Media" })).toHaveFocus();
+    expect(document.body).toHaveFocus(); // the timeline's keys go on working
   });
 
   it("a collapsed left column without Media gets its own reopen control, and focus goes to it", async () => {

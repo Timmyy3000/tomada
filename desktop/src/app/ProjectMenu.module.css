@@ -11,5 +11,7 @@
 .menu { top: calc(100% + 2px); left: 2px; width: 236px; }
 .sub { left: 242px; width: max-content; min-width: 236px; }
 .sub[data-of="Edit"] { min-width: 264px; }
+/* Beside View. */
+.sub[data-of="Theme"] { left: 482px; min-width: 180px; }
 /* The arrow's own point, not its box, ends where the keys do. */
-.more { display: block; margin-right: -4px; color: var(--color-text-dim); }
+.more { display: flex; align-items: center; gap: 10px; margin-right: -4px; color: var(--color-text-dim); }
