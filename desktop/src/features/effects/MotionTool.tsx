@@ -73,7 +73,7 @@ export function MotionTool() {
               </>
             }
           >
-            <p className={styles.question}>Zoom in sets the scale of {name}. Its other keys stay as they are.</p>
+            <div className={styles.question}>Zoom in sets the scale of {name}. Its other keys stay as they are.</div>
           </DialogFrame>
         )}
       </>

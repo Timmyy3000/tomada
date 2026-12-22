@@ -14,7 +14,7 @@ const drawn = (d: string) =>
   function Drawn({ size = 17 }: { size?: number }) {
     return (
       <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-        <path d={d} />
+        <path d={d} vectorEffect="non-scaling-stroke" />
       </svg>
     );
   };
@@ -40,7 +40,7 @@ export function Foot({ title, actions, tall, children, ...rest }: Omit<HTMLAttri
   return (
     <div {...rest} className={styles.foot} data-tall={tall || undefined}>
       <div className={styles.footText}>
-        {title && <p className={styles.footTitle}>{title}</p>}
+        {title && <p className={styles.footTitle} title={typeof title === "string" ? title : undefined}>{title}</p>}
         {children}
       </div>
       {actions && <div className={styles.footActions}>{actions}</div>}

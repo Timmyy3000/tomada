@@ -248,6 +248,56 @@ describe("MediaPanel", () => {
     }
   });
 
+  it("keeps the search in sight when a narrow panel it was typed in gets wider", async () => {
+    cleanup();
+    const resized: (() => void)[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) {
+        resized.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(230);
+    try {
+      const user = userEvent.setup();
+      mount();
+      await user.type(screen.getByRole("searchbox", { name: "Search media" }), "beach");
+      width.mockReturnValue(300);
+      act(() => resized.forEach((f) => f()));
+      expect(screen.getByRole("searchbox", { name: "Search media" })).toHaveValue("beach");
+      await user.click(screen.getByRole("button", { name: "Close search" }));
+      expect(options()).toHaveLength(7);
+    } finally {
+      width.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("marks a file whose sound can't play here on its picture, not only for a screen reader", () => {
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("probably");
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, media: p.media.map((m) => (m.id === "m-harbor" ? { ...m, codecs: { video: "h264", audio: "dts" } } : m)) } });
+    });
+    const mark = within(row("harbor.mp4")).getByRole("img", { name: /^Sound can't play here/ });
+    expect(mark.closest(".visually-hidden")).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it("says how many files an empty folder has as it does for the others", async () => {
+    const user = userEvent.setup();
+    act(() => {
+      const p = store.getState().project!;
+      store.setState({ project: { ...p, folders: [...p.folders, { id: "f-none", name: "Unused" }] } });
+    });
+    await user.click(screen.getByRole("button", { name: "View options" }));
+    const said = (name: RegExp) => screen.getByRole("menuitemradio", { name }).lastElementChild!;
+    expect(said(/^Unused/)).toHaveTextContent(/^0$/);
+    expect(said(/^Unused/).className).toBe(said(/^Sound/).className);
+  });
+
   it("sorts by name, and the newest and the longest first", async () => {
     const user = userEvent.setup();
     const ids = store.getState().project!.media.map((m) => m.id);

@@ -108,6 +108,19 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     expect(screen.getByText("No effects match “blzz”.")).toBeInTheDocument();
   });
 
+  it("Settings opens Effects in Properties, which is in front already but folded", async () => {
+    const { store, user } = await setup();
+    await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "x"));
+    act(() => store.getState().selectClips(["c-product"]));
+    expect(screen.queryByRole("slider", { name: "Blur radius" })).toBeNull();
+    for (let i = 0; i < 2; i++) {
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      expect(screen.getByRole("slider", { name: "Blur radius" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^Effects/, expanded: true }));
+      expect(screen.queryByRole("slider", { name: "Blur radius" })).toBeNull();
+    }
+  });
+
   it("keeps Apply unavailable, with the reason, where effects can't be saved", async () => {
     const client = new FixtureClient();
     const real = client.unsupported.bind(client);

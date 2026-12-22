@@ -1,3 +1,5 @@
+import { create } from "zustand";
+import { useLayout } from "../../app/layout/store";
 import { createContext, useCallback, useContext, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { Ellipsis, Minus, Plus } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
@@ -78,6 +80,14 @@ export const Main = ({ children }: { children: ReactNode }) => <div className={s
 
 /** The one section that is open. PropertiesPanel keeps it for each kind of selection, so the next clip opens as this one was left. */
 export const OpenSection = createContext<{ open: string | null; setOpen: (id: string | null) => void }>({ open: null, setOpen: () => {} });
+
+/** A section asked for from another panel. PropertiesPanel opens it for what is selected, and forgets it. */
+export const useAskedSection = create<{ id: string | null }>()(() => ({ id: null }));
+/** Brings Properties to the front with this section open. */
+export function showInProperties(id: string) {
+  useAskedSection.setState({ id });
+  useLayout.getState().focusPanel("properties");
+}
 
 /** Everything else: a line that says its state and opens in place, closing the one that was open. */
 export function Fold({ id, ...section }: { id: string } & Omit<ComponentProps<typeof Section>, "open" | "onToggle">) {
