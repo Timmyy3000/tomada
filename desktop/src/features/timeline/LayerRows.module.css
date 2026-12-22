@@ -1,6 +1,7 @@
 /* Text and graphics layers: title clips' tint and radius (10D), groups with a stronger outline while open. */
 .bar {
   position: absolute;
+  z-index: 2; /* over the tint of an open group */
   top: 0;
   bottom: 0;
   display: flex;
@@ -55,6 +56,11 @@
 
 .icon { position: absolute; top: 50%; left: 44px; display: grid; place-items: center; width: 24px; height: 24px; transform: translateY(-50%); color: var(--color-text-muted); }
 .icon[data-inside] { left: 54px; }
+.icon[data-inside="deep"] { left: 60px; }
+/* No box of its own: rows are placed in the timeline's content, like the tracks'. */
+.rows { display: contents; }
+/* An open group's contents: a tint as wide as the group, between the rows' beds and their bars. */
+.area { position: absolute; z-index: 1; border-radius: var(--radius-small); background: color-mix(in srgb, var(--track-violet) 9%, transparent); pointer-events: none; }
 /* From the group's icon down past each of its rows, ending at the last one's middle. The 6 is the gap between rows. */
 .stem { position: absolute; left: 55px; top: -6px; bottom: 0; width: 1.5px; background: var(--color-text); opacity: var(--link-rest-opacity); }
 .stem[data-last] { bottom: 50%; }

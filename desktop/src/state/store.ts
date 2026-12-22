@@ -7,6 +7,7 @@ import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
+import { follow } from "../domain/layers";
 import { ROLE_LABEL } from "../features/timeline/trackStyle";
 import { plainError } from "../adapter/engine/errors";
 import { clampFrame, formatCompact } from "../domain/time";
@@ -556,10 +557,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const frame = before && before.fps !== r.sequence.fps ? Math.round((s.frame * r.sequence.fps) / before.fps) : s.frame;
         // The display name follows the title (0.24 set_project_name); cleared, the file's name shows again.
         const name = s.project && before?.title !== r.sequence.title ? (r.sequence.title ?? fileStem(s.project.path)) : s.project?.name;
+        const layers = follow(before?.layers ?? [], r.sequence.layers ?? [], r.sequence.fps, s.selectedLayerIds, s.openLayerGroups);
         const cut = s.selectedCut && cutOf(r.sequence, s.selectedCut.from, s.selectedCut.to);
         return {
           project: s.project ? { ...s.project, sequence: r.sequence, name: name!, ...(r.media ? { media: r.media } : {}) } : s.project,
           selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
+          selectedLayerIds: layers.selected,
+          openLayerGroups: layers.open,
           // A cut or transition an edit (or undo) took away is no longer selected.
           ...(s.selectedCut && !cut ? { selectedCut: null } : {}),
           ...(s.selectedTransitionId && !transitionsOf(r.sequence).some((t) => t.id === s.selectedTransitionId) ? { selectedTransitionId: null } : {}),

@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useMemo, useSyncExternalStore, type RefObject } from "react";
 
 /** The part of the timeline to draw, in content px: what is in view and a margin around it. Infinite before it is known. */
 export interface Viewport {
@@ -43,11 +43,15 @@ export function useViewport(scroller: RefObject<HTMLElement | null>, scrollLeft:
     ),
     () => read(scroller.current),
   );
+  const step = scrollLeft === undefined ? undefined : Math.floor(scrollLeft / STEP_X);
+  // The same object while it covers the same: what is drawn by it isn't drawn again for a clip being dragged.
+  return useMemo(() => {
   if (now === "none") return FIRST;
   if (now === "all") return EVERYTHING;
   const [left, top, w, h] = now.split(",").map(Number) as [number, number, number, number];
-  const x = scrollLeft === undefined ? left : Math.floor(scrollLeft / STEP_X);
+  const x = step ?? left;
   return { x0: (x - 1) * STEP_X, x1: (x + w + 2) * STEP_X, y0: (top - 1) * STEP_Y, y1: (top + h + 2) * STEP_Y, left: (x + 1) * STEP_X };
+  }, [now, step]);
 }
 
 /** The items whose [start, end) in px is in view, and the nearest one on each side, so Tab goes on to it. */

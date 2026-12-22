@@ -27,6 +27,8 @@ export interface EngineClip {
   framing?: EngineFraming;
   /** Video only (group 17 contract preview): the filter stack, first applies first. Absent when empty. */
   effects?: EngineEffect[];
+  /** Video only (0.40.0): which part of the picture shows. */
+  mask?: unknown;
   /** Video only (0.31.0): one lane per animated property. Absent when empty. */
   keyframes?: EngineKeyLane[];
 }

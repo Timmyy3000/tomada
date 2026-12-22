@@ -4,6 +4,7 @@ import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
 import type { Layer } from "../../domain/layers";
+import { animationOf, type RawLane, type RawMotion } from "./layerMotion";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
@@ -98,11 +99,13 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
 export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; motion?: { start?: Time; duration?: Time } };
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
   return (layers as Raw[]).map((l): Layer => {
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
     const from = frameAt(start, fps);
+    const animation = animationOf(l.motion, l.keyframes, start, { x: l.x ?? 0, y: l.y ?? 0 }, fps);
+    const scale = typeof l.scale === "object" ? l.scale?.x : l.scale;
     return {
       id: l.id,
       kind: l.kind === "vector" ? "vector" : "text",
@@ -117,6 +120,8 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
       ...(l.hidden ? { hidden: true } : {}),
       ...(l.locked ? { locked: true } : {}),
+      ...(scale != null && scale !== 1 ? { scale: scale * 100 } : {}),
+      ...(animation.length ? { animation } : {}),
     };
   });
 }
@@ -156,6 +161,8 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       duration: span.duration,
       ...(link ? { linkId: link } : {}),
       ...placement(c),
+      // A mask, or an effect file, can leave parts of the picture see-through.
+      ...(c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),

@@ -112,6 +112,8 @@ export interface Clip {
   sound?: Partial<ClipSound>;
   /** Engine only: level changes, fades and clip gain in seconds, as the engine mixes them. Overrides `sound` in the mix. */
   levels?: ClipLevels;
+  /** Engine only: what is under it can show through its picture (a mask, an effect file). */
+  seeThrough?: true;
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
   /** Animated properties, one track each, shaped as docs/effects-keyframes-transitions.md has them. */

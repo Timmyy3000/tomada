@@ -1,29 +1,47 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import { barsWith, groupsOf } from "../../domain/layers";
+import { clipEnd } from "../../domain/edits";
+import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
+import { placedAt } from "../../domain/properties";
 import type { Frames, Id, Project } from "../../domain/types";
-import { useEditor, useEditorApi } from "../../state/store";
+import { useEditor, useEditorApi, type EditorState } from "../../state/store";
+import { LayerBoxes, type Box } from "./layerBoxes";
 import styles from "./Viewer.module.css";
-
-export interface Box {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-}
 
 /** At most this many of a selection are measured for its box: each takes the engine a third of a second. */
 const MEASURED = 12;
 /** A layer covering this much of the frame is taken for a backdrop. */
 const WHOLE = 0.8;
 
+const union = (boxes: Box[]): Box | null =>
+  boxes.length ? { x0: Math.min(...boxes.map((b) => b.x0)), y0: Math.min(...boxes.map((b) => b.y0)), x1: Math.max(...boxes.map((b) => b.x1)), y1: Math.max(...boxes.map((b) => b.y1)) } : null;
+
+/** Whether a clip drawn over `l` hides all of its `box`: an upright, solid picture with nothing that lets it show through. */
+function behindFootage(project: Project, l: Layer, box: Box, frame: Frames): boolean {
+  if (l.belowTrack === undefined) return false;
+  const { sequence: seq, media } = project;
+  const over = new Set(seq.tracks.filter((t) => !t.hidden && Number(/^V(\d+)$/.exec(t.ref)?.[1] ?? 0) > l.belowTrack!).map((t) => t.id));
+  return seq.clips.some((c) => {
+    if (!over.has(c.trackId) || frame < c.start || frame >= clipEnd(c) || c.text || c.seeThrough) return false;
+    const p = placedAt(seq.frame, c, media.find((m) => m.id === c.assetId), frame);
+    if (p.rotation !== 0 || p.opacity < 1) return false;
+    // Scaled about its middle.
+    const [w, h] = [p.width * p.scale, p.height * p.scale];
+    const [x, y] = [p.left + (p.width - w) / 2, p.top + (p.height - h) / 2];
+    return x <= box.x0 && y <= box.y0 && x + w >= box.x1 && y + h >= box.y1;
+  });
+}
+
+/** What is selected, whatever it is: another value once anyone has selected anything since. */
+const selection = (s: EditorState) => [s.selectedLayerIds, s.selectedClipIds, s.selectedCueId, s.selectedCut, s.selectedTransitionId, s.selectedAssetId];
+
 /**
- * Over the paused picture: a click selects the text or graphic under it, and what is selected has a box around it. The
- * engine says where each layer's ink is in this frame; it is asked only for what a click or a selection needs, one
- * layer at a time, and what it said is kept until the frame or the project changes.
+ * Over the paused picture: a click selects the text or graphic under it, and what is selected has a box around it, with
+ * a dashed one round the group it is part of. The engine says where each layer's ink is in this frame (layerBoxes.ts).
  */
 export function LayerPicker({ project, frame }: { project: Project; frame: Frames }) {
   const api = useEditorApi();
   const client = useEditor((s) => s.client);
+  const picking = useEditor((s) => s.picking !== null);
   const selected = useEditor((s) => s.selectedLayerIds);
   const seq = project.sequence;
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
@@ -32,73 +50,72 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     () => [...(seq.layers ?? [])].filter((l) => !l.hidden && l.start <= frame && frame < l.end).reverse().sort((a, b) => (b.belowTrack ?? Infinity) - (a.belowTrack ?? Infinity) || 0),
     [seq.layers, frame],
   );
-  const known = useRef({ frame, layers: seq.layers, boxes: new Map<Id, Promise<Box | null>>() });
-  if (known.current.frame !== frame || known.current.layers !== seq.layers) known.current = { frame, layers: seq.layers, boxes: new Map() };
-  const measure = (id: Id): Promise<Box | null> => {
-    const { boxes } = known.current;
-    const had = boxes.get(id);
-    if (had) return had;
-    const asked = (client.layerBox?.(project.id, id, frame) ?? Promise.resolve(null)).catch(() => null);
-    boxes.set(id, asked);
-    return asked;
-  };
+  const boxes = useMemo(() => new LayerBoxes(async (id, at) => new Map([[id, (await client.layerBox?.(project.id, id, at)) ?? null]])), [client, project.id]);
+  boxes.at(frame, seq.layers);
 
   const [box, setBox] = useState<Box | null>(null);
+  const [around, setAround] = useState<Box | null>(null);
+  const path = useMemo(() => barsFor(groups, selected), [groups, selected]);
+  // The words of its line, or the parts of its label; a group is outlined itself.
+  const parent = path && path.length > 1 && !path.at(-1)!.items ? path.at(-2)! : null;
   const shown = here.filter((l) => selected.includes(l.id)).map((l) => l.id);
-  const shownKey = shown.join("|");
+  const rest = parent ? here.filter((l) => parent.layers.includes(l)).map((l) => l.id) : [];
+  const key = `${shown.join("|")}/${rest.join("|")}`;
   useEffect(() => {
     let live = true;
     setBox(null);
-    const got: Box[] = [];
+    setAround(null);
     void (async () => {
+      const got: Box[] = [];
       for (const id of shown.slice(0, MEASURED)) {
-        const b = await measure(id);
-        if (!live) return;
+        const b = await boxes.box(id);
+        if (!live || b === undefined) return;
         if (!b) continue;
         got.push(b);
-        setBox({ x0: Math.min(...got.map((g) => g.x0)), y0: Math.min(...got.map((g) => g.y0)), x1: Math.max(...got.map((g) => g.x1)), y1: Math.max(...got.map((g) => g.y1)) });
+        setBox(union(got));
       }
+      if (rest.length < 2 || rest.length > MEASURED) return;
+      const all = await Promise.all(rest.map((id) => boxes.box(id)));
+      if (live && !all.includes(undefined)) setAround(union(all.filter((b) => !!b)));
     })();
     return () => {
       live = false;
     };
-  }, [shownKey, frame, seq.layers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [boxes, key, frame, seq.layers]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // With the pointer over the picture a click is likely: measure ahead, so it is answered from what is known.
   const [over, setOver] = useState(false);
   useEffect(() => {
-    if (!over) return;
-    let live = true;
-    const timer = setTimeout(async () => {
-      for (const l of here) if (live) await measure(l.id);
-    }, 300);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [over, here]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!over || picking) return;
+    const timer = setTimeout(() => here.forEach((l) => void boxes.box(l.id)), 300);
+    return () => clearTimeout(timer);
+  }, [over, picking, here, boxes]);
 
   const clicks = useRef(0);
   const pick = async (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || picking) return;
     const r = e.currentTarget.getBoundingClientRect();
     const [x, y] = [((e.clientX - r.left) / r.width) * seq.frame.width, ((e.clientY - r.top) / r.height) * seq.frame.height];
     const mine = ++clicks.current;
     // At once: finding what is under the pointer can take a moment.
     api.getState().selectLayers([]);
-    const at = known.current;
+    const then = selection(api.getState());
     const select = (id: Id) => {
-      const found = barsWith(groups, id)!;
+      // A thing drawn in steps is picked whole; else the word or drawing itself. What it is in opens.
+      const at = pathTo(groups, id);
+      const to = at.findIndex((b) => b.steps);
+      const bar = to < 0 ? at.at(-1)! : at[to]!;
       const s = api.getState();
-      if (found.group.items && !s.openLayerGroups.includes(found.group.key)) s.toggleLayerGroup(found.group.key);
-      s.selectLayers(found.item.layers.map((i) => i.id));
+      for (const g of at.slice(0, at.indexOf(bar))) if (!s.openLayerGroups.includes(g.key)) s.toggleLayerGroup(g.key);
+      s.selectLayers(bar.layers.map((l) => l.id));
     };
     // A shade or vignette over the whole picture is on top of everything: it is meant only where nothing else is.
     let whole: Id | null = null;
     for (const l of here) {
-      const b = await measure(l.id);
-      if (mine !== clicks.current || at !== known.current) return; // another click, or another frame, meanwhile
-      if (!b || x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1) continue;
+      const b = await boxes.box(l.id, true);
+      // Another click, another frame, or something else selected meanwhile.
+      if (mine !== clicks.current || b === undefined || selection(api.getState()).some((v, i) => v !== then[i])) return;
+      if (!b || x < b.x0 || x > b.x1 || y < b.y0 || y > b.y1 || behindFootage(project, l, b, frame)) continue;
       if ((b.x1 - b.x0) * (b.y1 - b.y0) < WHOLE * seq.frame.width * seq.frame.height) return select(l.id);
       whole ??= l.id;
     }
@@ -107,15 +124,11 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
 
   if (!here.length || !client.layerBox) return null;
   const pct = (v: number, of: number) => `${(v / of) * 100}%`;
+  const place = (b: Box) => ({ left: pct(b.x0, seq.frame.width), top: pct(b.y0, seq.frame.height), width: pct(b.x1 - b.x0, seq.frame.width), height: pct(b.y1 - b.y0, seq.frame.height) });
   return (
     <div className={styles.picker} onPointerDown={(e) => void pick(e)} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} data-layer-picker>
-      {box && (
-        <div
-          className={styles.picked}
-          style={{ left: pct(box.x0, seq.frame.width), top: pct(box.y0, seq.frame.height), width: pct(box.x1 - box.x0, seq.frame.width), height: pct(box.y1 - box.y0, seq.frame.height) }}
-          aria-hidden
-        />
-      )}
+      {around && <div className={styles.around} style={place(around)} data-layer-group-box aria-hidden />}
+      {box && <div className={styles.picked} style={place(box)} data-layer-box aria-hidden />}
     </div>
   );
 }

@@ -22,8 +22,8 @@ export function PropertiesPanel() {
   const selectedCut = useEditor((s) => s.selectedCut);
   const transitionId = useEditor((s) => s.selectedTransitionId);
   const cueId = useEditor((s) => s.selectedCueId);
-  if (!project) return null;
   const layerIds = useEditor((s) => s.selectedLayerIds);
+  if (!project) return null;
   const transition = transitionId ? project.sequence.transitions?.find((t) => t.id === transitionId) : undefined;
 
   const clips = selectedClipIds.map((id) => project.sequence.clips.find((c) => c.id === id)).filter((c): c is Clip => c !== undefined);

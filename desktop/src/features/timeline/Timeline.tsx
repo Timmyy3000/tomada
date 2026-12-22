@@ -1044,16 +1044,25 @@ function TimelineBody({ project }: { project: Project }) {
   const rowTop = new Map<Id, number>();
   // A row and its open keyframe lanes: what the next row starts below.
   const extent = (t: Track) => rowHeight(t) + keyLanesHeight(seq, t, keyLanes);
+  // Under video track n are the layers put below it. One with no clips has no row: they go where it would be.
+  const waiting = [...layerRows.below.keys()].sort((a, b) => b - a);
+  const placeBelow = (track: number) => {
+    while (waiting.length && waiting[0]! >= track) {
+      const at = waiting.shift()!;
+      layersBelow.push({ track: at, top: y });
+      y += layerRows.below.get(at)!.length * (LAYER_ROW + ROW_GAP);
+    }
+  };
   for (const t of tracks) {
+    const number = /^V(\d+)$/.exec(t.ref);
+    // Those under a higher track first, then the track, then those under it.
+    if (number) placeBelow(Number(number[1]));
+    else if (isAudioTrack(t)) placeBelow(-Infinity);
     rowTop.set(t.id, y);
     y += extent(t) + ROW_GAP;
-    const number = /^V(\d+)$/.exec(t.id);
-    const under = number && layerRows.below.get(Number(number[1]) - 1);
-    if (under) {
-      layersBelow.push({ track: Number(number[1]) - 1, top: y });
-      y += under.length * (LAYER_ROW + ROW_GAP);
-    }
+    if (number) placeBelow(Number(number[1]) - 1);
   }
+  placeBelow(-Infinity);
   const lastRowBottom = y - ROW_GAP;
 
   /*

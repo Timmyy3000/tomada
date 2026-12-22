@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Layers, Shapes, Type } from "lucide-react";
 import { groupsOf, rowsOf, stateOf, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
@@ -33,22 +33,40 @@ const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
 export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, headerWidth, fps, view }: { rows: LayerRow[]; top: number; gap: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport }) {
+  const api = useEditorApi();
+  const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
+  // While something is picked for the agent, the selection stays as it is, as for clips.
+  const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
   const [menu, setMenu] = useState<{ bar: LayerBar; x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  // Drawn wherever it is: a bar that goes takes the keyboard's place on the page with it.
+  const at = document.activeElement;
+  const focused = at instanceof HTMLElement && root.current?.contains(at) ? at.dataset.layerBar : undefined;
+  const step = LAYER_ROW + gap;
   return (
-    <>
+    <div ref={root} className={css.rows}>
+      {/* Behind an open group's contents, as wide as the group. */}
+      {rows.flatMap((row, i) => {
+        let from = i + 1;
+        return (row.opened ?? []).map(({ bar, rows: n }) => {
+          const y = top + from * step - gap;
+          from += n;
+          if (y > view.y1 || y + n * step < view.y0) return null;
+          return <div key={`area:${bar.key}`} className={css.area} style={{ top: y, height: n * step, left: headerWidth + timeToX(bar.start, ppf) - 2, width: timeToX(bar.end - bar.start, ppf) + 2 }} data-layer-area={bar.key} aria-hidden />;
+        });
+      })}
       {rows.map((row, i) => {
-        const y = top + i * (LAYER_ROW + gap);
-        if (y > view.y1 || y + LAYER_ROW < view.y0) return null;
-        const kind = row.inside ? (row.bars[0]!.layers[0]!.kind === "text" ? "text" : "shape") : row.bars.some((b) => b.items) ? "group" : row.bars.every((b) => b.layers[0]!.kind === "vector") ? "shape" : "text";
+        const y = top + i * step;
+        if ((y > view.y1 || y + LAYER_ROW < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
+        const kind = row.inside ? (row.bars.some((b) => b.layers.some((l) => l.kind === "text")) ? "text" : "shape") : row.bars.some((b) => b.items) ? "group" : row.bars.every((b) => b.layers[0]!.kind === "vector") ? "shape" : "text";
         const Icon = kind === "group" ? Layers : kind === "shape" ? Shapes : Type;
         return (
           <div key={row.key} className={styles.row} style={{ top: y, height: LAYER_ROW }} data-layer-row={row.inside ? "inside" : "own"}>
             <div className={styles.header} style={{ height: LAYER_ROW, width: headerWidth }}>
               {row.inside && <span className={css.stem} data-last={row.last || undefined} aria-hidden />}
-              <span className={css.icon} data-inside={row.inside ? "" : undefined} aria-hidden>
+              <span className={css.icon} data-inside={row.depth > 1 ? "deep" : row.depth ? "" : undefined} aria-hidden>
                 <Icon size={row.inside ? 14 : 17} />
               </span>
               <LayerSwitches
@@ -58,8 +76,15 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
                 className={styles.trackBtn}
               />
             </div>
-            <div className={styles.lane} style={{ left: headerWidth, width }}>
-              {inView(row.bars, view, (b) => [timeToX(b.start, ppf), timeToX(b.end, ppf)]).map((bar) => (
+            <div
+              className={styles.lane}
+              style={{ left: headerWidth, width }}
+              data-inside={row.inside ? "" : undefined}
+              onPointerDown={(e) => {
+                if (e.target === e.currentTarget && e.button === 0 && !picking) api.getState().selectClips([]);
+              }}
+            >
+              {inView(row.bars, view, (b) => [timeToX(b.start, ppf), timeToX(b.end, ppf)], (b) => b.key === focused).map((bar) => (
                 <Bar
                   key={bar.key}
                   bar={bar}
@@ -67,9 +92,9 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
                   fps={fps}
                   headerWidth={headerWidth}
                   selected={sameIds(bar, selected)}
-                  open={!row.inside && !!bar.items && open.includes(bar.key)}
+                  open={!!bar.items && open.includes(bar.key)}
                   sticks={timeToX(bar.start, ppf) < view.left}
-                  opens={!!bar.items && !row.inside}
+                  picking={picking}
                   onMenu={setMenu}
                 />
               ))}
@@ -78,14 +103,14 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
         );
       })}
       {menu && <LayerMenu name={menu.bar.label} layers={menu.bar.layers} at={menu} onClose={closeMenu} />}
-    </>
+    </div>
   );
 });
 
-const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, opens, sticks, onMenu }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; opens: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void }) {
+const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void }) {
   const api = useEditorApi();
-  const onSelect = () => api.getState().selectLayers(bar.layers.map((l) => l.id));
-  const onToggle = opens ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
+  const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id));
+  const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
   const width = Math.max(3, timeToX(bar.end - bar.start, ppf) - 2);
   const many = bar.layers.length > 1 && !bar.colors;
   const Arrow = open ? ChevronDown : ChevronRight;
@@ -98,6 +123,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, open
       role="button"
       tabIndex={0}
       aria-pressed={selected}
+      aria-expanded={onToggle && open}
       aria-label={what}
       title={width < COUNT_MIN ? bar.label : undefined}
       data-layer-bar={bar.key}
@@ -106,6 +132,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, open
       data-hidden={hidden === true || undefined}
       onContextMenu={(e) => {
         e.preventDefault();
+        if (picking) return;
         onSelect();
         // From the keyboard there is no pointer: the menu goes under the bar.
         const r = e.currentTarget.getBoundingClientRect();
@@ -141,7 +168,6 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, open
             className={css.arrow}
             tabIndex={-1}
             aria-label={open ? `Close ${bar.label}` : `Open ${bar.label}`}
-            aria-expanded={open}
             onPointerDown={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
             onClick={onToggle}

@@ -1,10 +1,10 @@
-import { act, fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { Clip, Track } from "../../../domain/types";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../Timeline";
-import { inView, type Viewport } from "../viewport";
+import { inView, useViewport, type Viewport } from "../viewport";
 
 const view: Viewport = { x0: 100, x1: 200, y0: 0, y1: 0, left: 100 };
 
@@ -17,6 +17,18 @@ describe("what the timeline draws", () => {
     expect(inView(at, view, span)).toEqual([40, 90, 150, 210]);
     expect(inView(at, view, span, (x) => x === 400)).toEqual([40, 90, 150, 210, 400]);
     expect(inView(at, { ...view, x0: -Infinity, x1: Infinity }, span)).toBe(at);
+  });
+
+  it("is the same object until something else is in view, so a drag draws no layer row again", () => {
+    const el = document.createElement("div");
+    vi.spyOn(el, "clientHeight", "get").mockReturnValue(300);
+    const { result, rerender } = renderHook(() => useViewport({ current: el }, undefined));
+    const was = result.current;
+    rerender();
+    expect(result.current).toBe(was);
+    el.scrollTop = 900;
+    act(() => void el.dispatchEvent(new Event("scroll")));
+    expect(result.current).not.toBe(was);
   });
 
   it("leaves out rows and clips that are out of view, and draws them once scrolled to", async () => {
