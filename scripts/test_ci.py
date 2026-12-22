@@ -54,6 +54,15 @@ class Plan(unittest.TestCase):
         self.assertEqual([f for f in code if reads.search((ROOT / f).read_text(encoding="utf-8"))], [])
 
 
+class Actions(unittest.TestCase):
+    def test_every_action_is_pinned_to_a_commit(self):
+        """A tag or a branch of somebody else's repository can be moved to other code; a commit can't."""
+        files = [*(ROOT / ".github").rglob("*.yml"), *(ROOT / ".github").rglob("*.yaml")]
+        used = [u for f in files for u in re.findall(r"^[\s-]*uses:\s*(.+?)\s*$", f.read_text(encoding="utf-8"), re.M)]
+        self.assertGreater(len(used), 20)
+        self.assertEqual([u for u in used if not re.fullmatch(r"\./.+|[\w.-]+/[\w./-]+@[0-9a-f]{40} # \S.*", u)], [])
+
+
 class Answer(unittest.TestCase):
     def answer(self, parts, **results):
         needs = {"plan": {"result": "success"}} | {job: {"result": "success" if parts[part] else "skipped"} for job, part in ci_plan.PARTS.items()}
@@ -86,15 +95,20 @@ class Answer(unittest.TestCase):
 class Shards(unittest.TestCase):
     tests = [("tomada", "a"), ("tomada", "m::b"), ("tomada::x", "a"), ("tomada::x", "c")]
 
-    def test_every_test_is_in_exactly_one_job(self):
-        for shards in (1, 2, 3, 9):
-            jobs = ci_shards.split(self.tests, {"tomada::x::c": 9}, shards)
-            self.assertEqual(sorted(t for _, mine in jobs for t in mine), self.tests)
-        self.assertEqual(ci_shards.split(self.tests, {"tomada::x::c": 9}, 2)[0][1], [("tomada::x", "c")])
+    def test_every_file_is_in_exactly_one_job(self):
+        files = ci_shards.test_files()
+        self.assertGreater(len(files), 40)
+        times = json.loads(ci_shards.TIMES.read_text(encoding="utf-8"))
+        for jobs in (1, 2, 4, 99):
+            self.assertEqual(sorted(f for _, mine in ci_shards.share(files, times, jobs) for f in mine), files)
+        self.assertEqual(ci_shards.share(["a", "b", "c"], {"tomada::c::x": 9}, 2), [(11.0, ["c"]), (4.0, ["a", "b"])])
 
-    def test_a_filter_names_program_and_test_exactly(self):
-        self.assertEqual(ci_shards.filterset(self.tests[1:]), "(binary_id(=tomada) & (test(=m::b))) | (binary_id(=tomada::x) & (test(=a) | test(=c)))")
-        self.assertEqual(ci_shards.filterset([]), "none()")
+    def test_cargo_finds_the_tests_by_itself(self):
+        self.assertNotRegex((ROOT / "Cargo.toml").read_text(encoding="utf-8"), r"\[\[(test|bench)\]\]|autotests|\[workspace\]")
+
+    def test_a_program_no_job_built_is_missed(self):
+        good = [(t, True, 0.1) for t in self.tests]
+        self.assertEqual(ci_shards.problems(self.tests, good, ["tomada"], ["tomada", "tomada::new"]), ["no job built tomada::new"])
 
     def test_each_test_must_have_run_once_and_passed(self):
         good = [(t, True, 0.1) for t in self.tests]

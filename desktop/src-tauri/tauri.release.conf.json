@@ -20,7 +20,7 @@
     },
     "windows": {
       "webviewInstallMode": { "type": "embedBootstrapper" },
-      "nsis": { "installMode": "currentUser", "installerHooks": "windows/hooks.nsh" }
+      "nsis": { "compression": "bzip2", "installMode": "currentUser", "installerHooks": "windows/hooks.nsh" }
     }
   }
 }

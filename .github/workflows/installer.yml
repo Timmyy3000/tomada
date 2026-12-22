@@ -1,22 +1,14 @@
 name: Installer
 
 # The Windows installer: a per-user NSIS setup .exe with the engine at the pin, the agent host and ffmpeg beside the
-# app. Unsigned for the alpha. See docs/install.md. On a v* tag it also goes on a draft GitHub release.
+# app. Unsigned for the alpha. See docs/install.md. On a v* tag it also goes on a draft GitHub release: the one its
+# release branch already built and tested at that commit, or else one built here.
 on:
   workflow_dispatch:
+  # The plan job says whether to build: always on main and release branches, on others when what goes in changed.
   push:
     tags: ["v*"]
-    # Also on a change to what goes into the installer. Paths aren't checked for tags: a tag always builds.
     branches: [main, "feat/**", "ui2/**", "release/**"]
-    paths:
-      - .github/workflows/installer.yml
-      - desktop/src-tauri/**
-      - desktop/engine-pin.json
-      - desktop/scripts/build-agent.mjs
-      - desktop/scripts/check-imports.ps1
-      - scripts/draft_release.py
-      - scripts/test_draft_release.py
-      - docs/releases/**
 
 # Only the release job may write, and only on a tag.
 permissions:
@@ -36,7 +28,73 @@ env:
   TRIPLE: x86_64-pc-windows-msvc
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
+      taken: ${{ steps.plan.outputs.taken }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - run: python3 -m unittest scripts/test_installer_plan.py
+      # Also: one version everywhere, and a tag that matches it, or the installer would say another.
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/installer_plan.py --dir "$RUNNER_TEMP/ready"
+      # The same file as built before, under the name the jobs below know.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: startsWith(github.ref, 'refs/tags/') && steps.plan.outputs.build == 'false'
+        with:
+          name: tomada-windows-installer
+          path: ${{ runner.temp }}/ready/
+          if-no-files-found: error
+          overwrite: true
+
+  # Beside the build, which takes longer.
+  host-tests:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # src-tauri/rust-toolchain.toml names it too; the variable is for the steps that run elsewhere.
+      - name: Install the app's Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri -> target
+      # The build script wants the engine and the agent host to be there. No test starts them.
+      - name: Stand-ins for the programs beside the app
+        run: |
+          New-Item -ItemType Directory -Force -Path binaries | Out-Null
+          foreach ($f in "tomada-mcp", "tomada-agent") { New-Item -ItemType File -Path "binaries/$f-$env:TRIPLE.exe" | Out-Null }
+      - name: The desktop host's tests
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { throw "the desktop host's tests failed" }
+          # Tomada Dev's side of it (src/dev_app.rs), which no release build compiles.
+          cargo test --locked --features dev-app
+          if ($LASTEXITCODE) { throw "Tomada Dev's tests failed" }
+
   windows:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -44,45 +102,35 @@ jobs:
         shell: pwsh
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Read the engine pin
         id: pin
         run: echo "commit=$((Get-Content engine-pin.json -Raw | ConvertFrom-Json).engineCommit)" >> $env:GITHUB_OUTPUT
-      # A tag names the version it ships: it must be the app's own, or the installer would say another.
-      - name: One version everywhere, and a tag that matches it
-        id: version
-        run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $package = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $crate = [regex]::Match((Get-Content src-tauri/Cargo.toml -Raw), '(?m)^version = "(.+)"').Groups[1].Value
-          if ($package -ne $version -or $crate -ne $version) { throw "The versions differ: tauri.conf.json $version, package.json $package, Cargo.toml $crate." }
-          if ($env:GITHUB_REF -like "refs/tags/*") {
-            if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag $env:GITHUB_REF_NAME doesn't match the app's version $version (tauri.conf.json): tag v$version, or change the version first." }
-            if (-not (Test-Path "../docs/releases/v$version.md")) { throw "docs/releases/v$version.md, the release's text, isn't there." }
-          }
-          echo "version=$version" >> $env:GITHUB_OUTPUT
-
-      # Both toolchains: the engine's pin (repo root) and the desktop host's (src-tauri), each picked by its own
-      # rust-toolchain.toml.
-      - name: Install the Rust toolchains
-        run: |
-          rustup toolchain install 1.91.1 --profile minimal
-          rustup toolchain install 1.100.1 --profile minimal
-
       # The engine at the pin, built once per pin and then restored from the cache.
       - name: Restore the pinned engine
         id: engine-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine/tomada-mcp.exe
           # "static-vcruntime" names how it was linked: change it with the flags below, or the old exe comes back.
           key: tomada-mcp-${{ runner.os }}-release-static-vcruntime-${{ steps.pin.outputs.commit }}
       # Even on a cache hit: its smoke test runs against the bundled ffmpeg below.
       - name: Check out the engine at the pin
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ steps.pin.outputs.commit }}
           path: engine-pin
+      - name: Install the engine's Rust toolchain
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        run: rustup toolchain install 1.91.1 --profile minimal
+      # What the engine depends on changes less often than the pin.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: engine-pin -> target
+          shared-key: pinned-engine
+          # The one below tidies up first, and would take cargo itself away from this one.
+          cache-bin: false
       - name: Build the pinned engine
         if: steps.engine-cache.outputs.cache-hit != 'true'
         working-directory: engine-pin
@@ -96,6 +144,8 @@ jobs:
           if ($LASTEXITCODE) { throw "the engine didn't build" }
           New-Item -ItemType Directory -Force -Path ~/tomada-engine | Out-Null
           Copy-Item "target/$env:TRIPLE/release/tomada-mcp.exe" ~/tomada-engine/
+          # The key of the app's cache below names every toolchain there is: it must be the same without this build.
+          rustup toolchain uninstall 1.91.1
       - name: Put the engine where the bundle expects it
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
@@ -138,25 +188,26 @@ jobs:
           python scripts/engine_smoke.py --server "$HOME/tomada-engine/tomada-mcp.exe" --root (Join-Path $env:RUNNER_TEMP "smoke")
           if ($LASTEXITCODE) { throw "the engine smoke test failed on the bundled ffmpeg" }
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
+      # From here on, all that asks for Rust means the app's: without the variable, a step outside src-tauri would fetch
+      # the engine's.
+      - name: Install the app's Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
       # The agent host as one executable, its developer overrides compiled out (TOMADA_RELEASE).
       - run: bun scripts/build-agent.mjs
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop/src-tauri -> target
-      - name: The desktop host's tests
-        working-directory: desktop/src-tauri
-        run: |
-          cargo test --locked
-          if ($LASTEXITCODE) { throw "the desktop host's tests failed" }
-          # Tomada Dev's side of it (src/dev_app.rs), which no release build compiles.
-          cargo test --locked --features dev-app
-          if ($LASTEXITCODE) { throw "Tomada Dev's tests failed" }
-      # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside.
+          cache-bin: false
+      # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside. How it is
+      # compressed is "compression" there. Measured on 0.2.0, one machine: bzip2 29 s and 157 MB, zlib 40 s and 168 MB,
+      # lzma (Tauri's default) 177 s and 126 MB.
       - name: Build the installer
         run: |
           # An installer of another version may be in the restored cache.
@@ -174,7 +225,7 @@ jobs:
           foreach ($f in "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe", "ffprobe.exe") {
             if (-not (Test-Path "src-tauri/target/release/$f")) { throw "$f wasn't staged beside the app" }
           }
-          $expected = "Tomada_${{ steps.version.outputs.version }}_x64-setup.exe"
+          $expected = "Tomada_${{ needs.plan.outputs.version }}_x64-setup.exe"
           if ($exe.Name -ne $expected) { throw "the installer is $($exe.Name), not $expected" }
           "$($exe.Name): $([math]::Round($exe.Length / 1MB)) MB"
           $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
@@ -186,7 +237,7 @@ jobs:
           $dir = "src-tauri/target/release"
           ./scripts/check-imports.ps1 "$dir/tomada-desktop.exe", "$dir/tomada-mcp.exe", "$dir/tomada-agent.exe", "$dir/ffmpeg.exe", "$dir/ffprobe.exe"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tomada-windows-installer
           path: |
@@ -194,22 +245,40 @@ jobs:
             desktop/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
           if-no-files-found: error
 
-  # The release step without its write access: its tests on every run, and on a tag a dry run on the installer just
-  # built. Not on other runs: once a version is published, the script refuses it, as it should.
+  # The release step without its write access: its tests on every run, and on a tag a dry run on the installer. Not on
+  # other runs: once a version is published, the script refuses it, as it should. After a build all of it must have
+  # passed; without one there is nothing to wait for but the plan.
   release-check:
-    needs: windows
+    needs: [plan, host-tests, windows]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.build == 'false'
+      || (needs.host-tests.result == 'success' && needs.windows.result == 'success'))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - run: python3 -m unittest scripts/test_draft_release.py
-      - uses: actions/download-artifact@v4
+      # No draft without a green "CI passed" on this commit, from main or its release branch.
+      - name: The tests of this commit passed
         if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/installer_plan.py --tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: startsWith(github.ref, 'refs/tags/v') || needs.plan.outputs.build == 'true'
         with:
           name: tomada-windows-installer
           path: out
+      - name: Which file this is
+        if: startsWith(github.ref, 'refs/tags/v') || needs.plan.outputs.build == 'true'
+        env:
+          TAKEN: ${{ needs.plan.outputs.taken }}
+        run: python3 scripts/installer_plan.py --say out
       - name: Dry run
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -218,17 +287,18 @@ jobs:
 
   # Only on a v* tag, once everything above passed. It never publishes: a person does, after trying the installer.
   release:
-    needs: [windows, release-check]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release-check
+    # Without !cancelled() it would be skipped whenever the build was.
+    if: ${{ !cancelled() && needs.release-check.result == 'success' && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tomada-windows-installer
           path: out
