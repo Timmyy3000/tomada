@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { audioChanged, captionTrack } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
+import { CaptionsPanel } from "../CaptionsPanel";
 import { TextPanel } from "../TextPanel";
 
 vi.setConfig({ testTimeout: 20_000 });
@@ -11,10 +12,10 @@ vi.setConfig({ testTimeout: 20_000 });
 async function setup(client = new FixtureClient({ transcribeTick: 5, modelInstalled: true })) {
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
-  act(() => store.getState().setRailTool("text"));
+  act(() => store.getState().setRailTool("captions"));
   const view = render(
     <StoreContext.Provider value={store}>
-      <TextPanel />
+      <CaptionsPanel />
     </StoreContext.Provider>,
   );
   return { store, client, view, user: userEvent.setup({ delay: null }) };
@@ -32,11 +33,9 @@ const generate = async (user: ReturnType<typeof userEvent.setup>) => {
   await user.click(screen.getByRole("button", { name: "Generate captions" }));
 };
 
-describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
-  it("starts empty with Generate and Import SRT, Captions selected beside Titles", async () => {
+describe("Captions: from nothing to captions (18G, 18B, 18H)", () => {
+  it("starts empty with Generate and Import SRT", async () => {
     await setup();
-    expect(screen.getByRole("tab", { name: "Captions" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("tab", { name: "Titles" })).toHaveAttribute("aria-selected", "false");
     expect(screen.getByRole("heading", { name: "No captions yet" })).toBeInTheDocument();
     expect(screen.getByText("Tomada can write them from the voices in your film. It runs on this computer, so your audio stays here.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Generate" })).toBeEnabled();
@@ -65,7 +64,7 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
     act(() => store.getState().selectClips(["c-interview-a"]));
     render(
       <StoreContext.Provider value={store}>
-        <TextPanel />
+        <CaptionsPanel />
       </StoreContext.Provider>,
     );
     await user.click(screen.getByRole("button", { name: "Generate" }));
@@ -138,7 +137,7 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
     view.unmount();
     render(
       <StoreContext.Provider value={store}>
-        <TextPanel />
+        <CaptionsPanel />
       </StoreContext.Provider>,
     );
     expect(screen.getByRole("progressbar", { name: "Transcribing" })).toBeInTheDocument();
@@ -149,7 +148,7 @@ describe("Text → Captions: from nothing to captions (18G, 18B, 18H)", () => {
   });
 });
 
-describe("Text → Captions: when it doesn't work (18I, failure, replace)", () => {
+describe("Captions: when it doesn't work (18I, failure, replace)", () => {
   it("says no speech was detected, and offers another audio source or an SRT", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: "Generate" }));
@@ -205,7 +204,7 @@ describe("Text → Captions: when it doesn't work (18I, failure, replace)", () =
   });
 });
 
-describe("Text → Captions: SRT import (18, core 3)", () => {
+describe("Captions: SRT import (18, core 3)", () => {
   const upload = (text: string, name = "interview.srt") => {
     const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
     const file = new File([text], name, { type: "application/x-subrip" });
@@ -237,7 +236,7 @@ describe("Text → Captions: SRT import (18, core 3)", () => {
   });
 });
 
-describe("Text → Captions: the transcript (18C, 18D)", () => {
+describe("Captions: the transcript (18C, 18D)", () => {
   const withCaptions = async () => {
     const s = await setup();
     await act(() =>
@@ -300,17 +299,6 @@ describe("Text → Captions: the transcript (18C, 18D)", () => {
     expect(screen.getByRole("menuitem", { name: "Show captions" })).toBeInTheDocument();
   });
 
-  it("says how to ask for a title, and takes the focus to the agent", async () => {
-    const { user } = await setup();
-    const composer = document.body.appendChild(document.createElement("div"));
-    composer.dataset.testid = "composer";
-    composer.innerHTML = "<textarea></textarea>";
-    await user.click(screen.getByRole("tab", { name: "Titles" }));
-    await user.click(screen.getByRole("button", { name: "Ask the agent" }));
-    await waitFor(() => expect(composer.firstChild).toHaveFocus());
-    composer.remove();
-  });
-
   it("filters lines by search", async () => {
     const { user } = await withCaptions();
     await user.click(screen.getByRole("button", { name: "Search the transcript" }));
@@ -366,5 +354,24 @@ describe("Text → Captions: the transcript (18C, 18D)", () => {
     expect(screen.queryByText("The voices have changed since these lines were written.")).toBeNull();
     await act(() => store.getState().edit({ type: "trim", clipId: "c-interview-a", edge: "end", delta: -30 }, "x"));
     expect(screen.getByText("The voices have changed since these lines were written.")).toBeInTheDocument();
+  });
+});
+
+describe("Text", () => {
+  it("says how to ask for a title, and takes the focus to the agent without writing anything", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const composer = document.body.appendChild(document.createElement("div"));
+    composer.dataset.testid = "composer";
+    composer.innerHTML = "<textarea></textarea>";
+    render(
+      <StoreContext.Provider value={store}>
+        <TextPanel />
+      </StoreContext.Provider>,
+    );
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Ask the agent" }));
+    await waitFor(() => expect(composer.firstChild).toHaveFocus());
+    expect(composer.firstChild).toHaveValue("");
+    composer.remove();
   });
 });

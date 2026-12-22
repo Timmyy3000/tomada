@@ -46,7 +46,7 @@
 /* Empty or collapsed columns take no space, so they get a drop strip at the window edge while dragging. */
 .strip {
   position: fixed;
-  top: calc(var(--toolbar-height) + var(--space-8));
+  top: var(--toolbar-height);
   bottom: var(--space-8);
   width: 96px;
   display: flex;
@@ -58,7 +58,7 @@
   color: var(--color-text-muted);
   font-size: var(--type-meta-size);
 }
-.strip[data-side="left"] { left: calc(var(--space-8) * 2 + var(--rail-width)); }
+.strip[data-side="left"] { left: calc(var(--space-8) + var(--rail-width)); }
 .strip[data-side="right"] { right: var(--space-8); }
 .strip span { writing-mode: vertical-rl; }
 

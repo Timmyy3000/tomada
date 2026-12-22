@@ -204,24 +204,26 @@ function BlurRows({
       </div>
       <div className={styles.effectRow}>
         <span>Radius</span>
-        <Slider
-          label="Blur radius"
-          min={BLUR_RANGE.min}
-          max={BLUR_RANGE.max}
-          limit={max}
-          value={effect.radius}
-          disabled={!!disabled}
-          valueText={`${radius} px`}
-          onDrag={(v) => {
-            setDraft(v);
-            onDrag(v);
-          }}
-          onCommit={(v) => {
-            const r = clampRadius(v, max);
-            if (r !== effect.radius) onUpdate({ radius: r }, `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
-          }}
-        />
-        <NumberField label="Blur radius in pixels" value={radius} unit="px" disabled={!!disabled} least={BLUR_RANGE.min} most={max} onCommit={(v, began) => onType(clampRadius(v, max), began)} />
+        <span className={styles.fields}>
+          <Slider
+            label="Blur radius"
+            min={BLUR_RANGE.min}
+            max={BLUR_RANGE.max}
+            limit={max}
+            value={effect.radius}
+            disabled={!!disabled}
+            valueText={`${radius} px`}
+            onDrag={(v) => {
+              setDraft(v);
+              onDrag(v);
+            }}
+            onCommit={(v) => {
+              const r = clampRadius(v, max);
+              if (r !== effect.radius) onUpdate({ radius: r }, `Set Blur on ${name} to ${r} px`, `Set Blur radius on ${name}`);
+            }}
+          />
+          <NumberField label="Blur radius in pixels" value={radius} unit="px" disabled={!!disabled} least={BLUR_RANGE.min} most={max} onCommit={(v, began) => onType(clampRadius(v, max), began)} />
+        </span>
         {diamond}
       </div>
       {card}

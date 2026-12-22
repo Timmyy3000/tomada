@@ -69,6 +69,7 @@
 /* Transform with keyframes (17F, 60334). */
 .fields { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-4); }
 .derived { color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.keyCard { display: flex; flex-direction: column; gap: var(--space-8); padding: var(--space-12); border-radius: var(--radius-control); background: var(--color-raised); }
 .keyStrip { position: relative; height: 40px; margin: var(--space-8) var(--space-8) 0; }
 .keyStrip::before { content: ""; position: absolute; left: 0; right: 0; top: 11px; height: 2px; border-radius: 1px; background: var(--color-rule); }
 .keyFill { position: absolute; top: 10px; height: 4px; border-radius: 2px; background: var(--color-text-muted); pointer-events: none; }

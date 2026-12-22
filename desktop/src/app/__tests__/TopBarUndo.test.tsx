@@ -7,7 +7,7 @@ import { EditorShell } from "../EditorShell";
 vi.setConfig({ testTimeout: 30_000 });
 
 describe("Undo in the editor top bar (decision 0037)", () => {
-  it("sits in the top bar after the save state, is disabled until there is an edit, and undoes it", async () => {
+  it("sits in the top bar after the project's name, with Redo beside it, is disabled until there is an edit, and undoes it", async () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     render(
@@ -19,8 +19,11 @@ describe("Undo in the editor top bar (decision 0037)", () => {
     const undo = within(top).getByRole("button", { name: "Undo" });
     expect(undo).toHaveAttribute("title", "Undo  Ctrl+Z");
     expect(undo).toBeDisabled();
-    // Right after the save status, so the toolbar positions stay fixed.
-    expect(within(top).getByText(/Not saved to disk|Saved/).closest("[role=status]")!.nextElementSibling).toBe(undo);
+    // Before the save state, whose words change length, so the buttons stay where they are.
+    const redo = within(top).getByRole("button", { name: "Redo" });
+    expect(undo.nextElementSibling).toBe(redo);
+    expect(redo.nextElementSibling).toBe(within(top).getByText(/Not saved to disk|Saved/).closest("[role=status]"));
+    expect(redo).toBeDisabled();
     // The timeline toolbar no longer carries it.
     expect(within(screen.getByRole("toolbar", { name: "Timeline tools" })).queryByRole("button", { name: "Undo" })).toBeNull();
 
@@ -31,6 +34,8 @@ describe("Undo in the editor top bar (decision 0037)", () => {
     expect(undo).toBeEnabled();
     await act(async () => fireEvent.click(undo));
     expect(store.getState().project!.sequence.clips.length).toBe(before);
+    await act(async () => fireEvent.click(redo));
+    expect(store.getState().project!.sequence.clips.length).toBeLessThan(before);
   });
 
   it("names the edit Undo would take back when the client knows it (the engine's label)", async () => {

@@ -25,16 +25,16 @@ afterEach(() => {
 });
 
 describe("layout persistence", () => {
-  it("first-run widths follow the window until the user sets one, and Reset layout lets them follow again (21F)", () => {
+  it("first-run widths follow the window until the user sets one, and Reset layout lets them follow again ", () => {
     const storage = new MemoryStorage();
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(1440);
     const s = createLayoutStore(storage);
-    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([351, 336]);
+    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([264, 428]);
     s.getState().followWindow(2048); // maximised
-    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([488, 466]);
+    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([384, 460]);
     s.getState().resize("left", 400); // a drag
     s.getState().followWindow(1440);
-    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([400, 466]);
+    expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([400, 460]);
     s.flush();
     // Restarted: still the user's.
     const again = createLayoutStore(storage);
@@ -42,26 +42,40 @@ describe("layout persistence", () => {
     expect(again.getState().layout.left.width).toBe(400);
     again.getState().reset();
     again.getState().followWindow(1440);
-    expect([again.getState().layout.left.width, again.getState().layout.right.width]).toEqual([351, 336]);
+    expect([again.getState().layout.left.width, again.getState().layout.right.width]).toEqual([264, 428]);
   });
 
-  it("launched at another size, saved first-run widths follow the new window at once (21F)", () => {
+  it("launched at another size, saved first-run widths follow the new window at once ", () => {
     const storage = new MemoryStorage();
-    const wide = defaultLayout(2048); // 488/466, no userSized
-    expect([wide.left.width, wide.right.width, wide.userSized]).toEqual([488, 466, undefined]);
+    const wide = defaultLayout(2048); // no userSized
+    expect([wide.left.width, wide.right.width, wide.userSized]).toEqual([384, 460, undefined]);
     storage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(wide));
     vi.spyOn(window, "innerWidth", "get").mockReturnValue(1280);
     const s = createLayoutStore(storage);
     const d = defaultLayout(1280);
     expect([s.getState().layout.left.width, s.getState().layout.right.width]).toEqual([d.left.width, d.right.width]);
-    expect(d.left.width).not.toBe(488);
+    expect(d.left.width).not.toBe(384);
+  });
+
+  it("a layout from 0.2.0: widths no one set become today's, those someone set stay", () => {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(1440);
+    const saved = (left: number, right: number, more = {}) => {
+      const storage = new MemoryStorage();
+      const d = defaultLayout(1440);
+      storage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify({ ...d, left: { ...d.left, width: left }, right: { ...d.right, width: right }, ...more }));
+      const l = createLayoutStore(storage).getState().layout;
+      return [l.left.width, l.right.width];
+    };
+    expect(saved(351, 336)).toEqual([264, 428]); // its first-run widths at 1440
+    expect(saved(400, 336, { userSized: true })).toEqual([400, 336]);
+    expect(saved(400, 300, { userSized: true })).toEqual([400, 328]); // the narrowest it can be now
   });
 
   it("a timeline height the user sets doesn't stop the widths following", () => {
     const s = createLayoutStore(new MemoryStorage());
     s.getState().resize("timeline", 300);
     s.getState().followWindow(2048);
-    expect(s.getState().layout.left.width).toBe(488);
+    expect(s.getState().layout.left.width).toBe(384);
   });
 
   it("starts from the default with empty storage", () => {
@@ -85,7 +99,7 @@ describe("layout persistence", () => {
   it("debounces writes during continuous resizing", () => {
     const storage = new MemoryStorage();
     const s = createLayoutStore(storage);
-    for (let px = 280; px < 500; px += 4) {
+    for (let px = 328; px < 500; px += 4) {
       s.getState().resize("right", px);
       vi.advanceTimersByTime(16);
     }
@@ -121,8 +135,8 @@ describe("layout persistence", () => {
       storage.data.set(LAYOUT_STORAGE_KEY, raw);
       const l = createLayoutStore(storage).getState().layout;
       expect([...l.left.stacks, ...l.right.stacks].flatMap((s) => s.tabs).sort()).toEqual(["agent", "media", "properties"]);
-      // The first-run widths for this window (21F), not the static default.
-      expect([l.left.width, l.right.width]).toEqual([488, 466]);
+      // The first-run widths for this window , not the static default.
+      expect([l.left.width, l.right.width]).toEqual([384, 460]);
     },
   );
 

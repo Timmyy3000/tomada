@@ -1,3 +1,0 @@
-.panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.tabs { flex: none; padding: var(--space-8) var(--space-16) 0; }
-.body { display: flex; flex: 1; flex-direction: column; min-height: 0; }

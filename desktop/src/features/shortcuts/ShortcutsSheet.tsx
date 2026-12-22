@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useId, useRef, type KeyboardEvent } from "react";
+import { useEffect } from "react";
 import { X } from "lucide-react";
 import { IconButton } from "../../components/Button";
+import { DialogFrame } from "../../components/DialogFrame";
+import { OverlayScroll } from "../../components/OverlayScroll";
 import { isEditable } from "../../app/spaceKey";
 import { useEditor, useEditorApi } from "../../state/store";
 import { SHORTCUT_GROUPS } from "./shortcuts";
@@ -11,17 +13,10 @@ export function isShortcutsKey(e: Pick<globalThis.KeyboardEvent, "key" | "ctrlKe
   return e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditable(e.target);
 }
 
-/** Shows the sheet while the store says so (? key, Help → Keyboard shortcuts), and gives focus back on close. */
+/** Shows the sheet while the store says so (? key, Help → Keyboard shortcuts). */
 export function ShortcutsHost() {
   const open = useEditor((s) => s.shortcuts);
   const api = useEditorApi();
-  const returnTo = useRef<HTMLElement | null>(null);
-  if (open && returnTo.current === null && document.activeElement instanceof HTMLElement) returnTo.current = document.activeElement;
-  const close = useCallback(() => {
-    api.getState().closeShortcuts();
-    returnTo.current?.focus();
-    returnTo.current = null;
-  }, [api]);
   useEffect(() => {
     if (open) return;
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -32,58 +27,32 @@ export function ShortcutsHost() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [api, open]);
-  return open ? <ShortcutsSheet onClose={close} /> : null;
+  return open ? <ShortcutsSheet onClose={() => api.getState().closeShortcuts()} /> : null;
 }
 
-/** A modal sheet that lists every shortcut and gesture. Escape closes it. */
+/** A dialog that lists every shortcut and gesture. Escape and ? close it. */
 export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
-  const titleId = useId();
-  const boxRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    boxRef.current?.querySelector<HTMLElement>("button")?.focus();
-  }, []);
-  // If focus ever leaves the sheet (to <body>, say), the editor's window key handlers must still not act behind it.
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
-      const box = boxRef.current;
-      if (!box || (e.target instanceof Node && box.contains(e.target))) return;
-      e.stopPropagation();
+      if (e.key !== "?") return;
       e.preventDefault();
-      if (e.key === "Escape" || e.key === "?") onClose();
-      else if (e.key === "Tab") box.querySelector<HTMLElement>("button")?.focus();
+      e.stopPropagation();
+      onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [onClose]);
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    // The editor's own keys (J/K/L, F, S…) don't act behind the sheet.
-    e.stopPropagation();
-    if (e.key === "Escape" || e.key === "?") {
-      e.preventDefault();
-      onClose();
-      return;
-    }
-    if (e.key !== "Tab") return;
-    // One focusable control (Close) plus the scrolling list: keep Tab inside.
-    const focusables = [...(boxRef.current?.querySelectorAll<HTMLElement>("button, [tabindex='0']") ?? [])];
-    const i = focusables.indexOf(document.activeElement as HTMLElement);
-    const next = focusables[(i + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length];
-    e.preventDefault();
-    next?.focus();
-  };
   return (
-    <div className={styles.scrim} onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div ref={boxRef} className={styles.box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} onKeyDown={onKeyDown}>
-        <header className={styles.header}>
-          <h2 id={titleId} className={styles.title}>
-            Keyboard shortcuts
-          </h2>
-          <IconButton label="Close" onClick={onClose}>
-            <X size={16} />
-          </IconButton>
-        </header>
-        {/* Focusable so the list scrolls from the keyboard. */}
-        <div className={styles.body} tabIndex={0} aria-label="Shortcuts" role="region">
+    <DialogFrame title="Keyboard shortcuts" bare width={720} onClose={onClose}>
+      <header className={styles.header}>
+        <h2 className={styles.title}>Keyboard shortcuts</h2>
+        <IconButton label="Close" data-first onClick={onClose}>
+          <X size={18} />
+        </IconButton>
+      </header>
+      {/* Focusable so the list scrolls from the keyboard. */}
+      <OverlayScroll wrapperClassName={styles.scroll} className={styles.body} tabIndex={0} aria-label="Shortcuts" role="region">
+        <div className={styles.columns}>
           {SHORTCUT_GROUPS.map((g) => (
             <section key={g.title} className={styles.group}>
               <h3 className={styles.groupTitle}>{g.title}</h3>
@@ -105,7 +74,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
             </section>
           ))}
         </div>
-      </div>
-    </div>
+      </OverlayScroll>
+    </DialogFrame>
   );
 }

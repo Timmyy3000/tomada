@@ -37,7 +37,7 @@ import type {
 
 export type Theme = "system" | "light" | "dark";
 /** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
-export type SettingsPage = "general" | "shortcuts" | "providers";
+export type SettingsPage = "general" | "shortcuts" | "providers" | "about";
 
 /** The appearance and the colour theme chosen in Settings, kept across launches, each on its own (24A). */
 export const THEME_KEY = "tomada.theme";
@@ -120,7 +120,7 @@ function savedPalette(): Palette {
 }
 /** Kept for callers of setDockTab; panel placement lives in the layout store. */
 export type DockTab = "agent" | "properties";
-export type RailTool = "media" | "audio" | "text" | "effects" | "more";
+export type RailTool = "media" | "captions" | "effects";
 
 
 export interface SourcePreview {

@@ -1,14 +1,15 @@
 import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { Ellipsis, PanelLeftClose, PanelRightClose } from "lucide-react";
+import { Ellipsis, PanelLeftClose, PanelRightClose, Rows2 } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { AgentHeaderActions } from "../../features/agent/AgentPanel";
 import { Menu, MenuItem } from "../../components/Menu";
 import { beginTabPress, useDockDrag } from "./drag";
 import { PANEL_LABEL, usePanelSlot } from "./panels";
-import { stripTabs } from "./model";
+import { locate, stripTabs, type DockDest } from "./model";
+import { splitRefusal } from "./room";
 import { useLayout } from "./store";
-import { useEditor } from "../../state/store";
+import { useEditor, useEditorApi } from "../../state/store";
 import { headerSlotRef } from "./headerSlots";
 import { stackId } from "./ids";
 import type { PanelId, Side, Stack } from "./types";
@@ -54,6 +55,33 @@ function PanelMenu({ panel }: { panel: PanelId }) {
   );
 }
 
+/** Agent and Properties, one above the other or as two tabs, from one button. */
+function BothButton({ panel, stack }: { panel: PanelId; stack: Stack }) {
+  const api = useEditorApi();
+  const apart = useLayout(({ layout }) => {
+    const [a, p] = [locate(layout, "agent"), locate(layout, "properties")];
+    return !!a && !!p && a.side === p.side && a.stackIndex + 1 === p.stackIndex;
+  });
+  const other = panel === "agent" ? "properties" : "agent";
+  const together = stack.tabs.includes(other) && panel !== "media";
+  if (!together && !(apart && panel === "agent")) return null;
+  const press = () => {
+    const l = useLayout.getState();
+    const agent = locate(l.layout, "agent")!;
+    const dest: DockDest = together ? { kind: "split", side: agent.side, stackIndex: agent.stackIndex, edge: "bottom" } : { kind: "tab", side: agent.side, stackIndex: agent.stackIndex };
+    const why = splitRefusal(l.layout, "properties", dest);
+    if (why) return api.getState().notify(why);
+    l.movePanel("properties", dest);
+    // Agent is above, and in front once they are tabs again.
+    l.focusPanel("agent");
+  };
+  return (
+    <IconButton label={together ? "Show Agent and Properties" : "Put Properties back in a tab"} title={together ? `Show ${PANEL_LABEL[other]} too` : undefined} aria-pressed={!together} onClick={press}>
+      <Rows2 size={16} />
+    </IconButton>
+  );
+}
+
 function TabSlot({ panel, shown }: { panel: PanelId; shown: boolean }) {
   const ref = usePanelSlot(panel, shown);
   return <div className={styles.body} role="tabpanel" id={`panel-${panel}`} aria-labelledby={`tab-${panel}`} hidden={!shown} ref={ref} />;
@@ -82,8 +110,8 @@ export function StackView({
   // Hidden panels (View, Hide) are off the strip; their bodies stay mounted below.
   const hidden = useLayout((l) => l.layout.hidden);
   const strip = stripTabs(hidden, stack);
-  // Effects (17A) and Text (18A) show in Media's place while the wand or the T is selected.
-  const takeover = useEditor((s) => (s.railTool === "effects" ? "Effects" : s.railTool === "text" ? "Text" : null));
+  // Effects and Captions show in Media's place while they are chosen in the rail.
+  const takeover = useEditor((s) => (s.railTool === "effects" ? "Effects" : s.railTool === "captions" ? "Captions" : null));
   const tabLabel = (panel: PanelId) => (panel === "media" && takeover ? takeover : PANEL_LABEL[panel]);
 
   const onPointerDown = (panel: PanelId) => (e: PointerEvent<HTMLButtonElement>) => {
@@ -109,7 +137,7 @@ export function StackView({
   return (
     <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`}>
       <div className={styles.header} data-dock-header>
-        <div className={styles.tabs} role="tablist" aria-label={`${names(strip)} panels`} onKeyDown={onTabKey}>
+        <div className={styles.tabs} data-single={strip.length === 1 || undefined} role="tablist" aria-label={`${names(strip)} panels`} onKeyDown={onTabKey}>
           {strip.map((panel) => (
             <button
               key={panel}
@@ -136,6 +164,7 @@ export function StackView({
           {stack.active === "agent" && <AgentHeaderActions />}
           {/* The active panel can put its own actions here (Media's Import). */}
           <span className={styles.slot} key={stack.active} ref={slotRef} />
+          <BothButton panel={stack.active} stack={stack} />
           <PanelMenu panel={stack.active} />
           {first && (
             <IconButton id={`collapse-${side}`} label={`Collapse ${side} panel`} onClick={() => onCollapse(side)}>

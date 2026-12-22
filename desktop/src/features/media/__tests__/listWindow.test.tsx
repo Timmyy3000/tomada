@@ -168,7 +168,7 @@ describe("a long list that changes under the person", () => {
       const was = seen();
       expect(was).toMatchObject({ full: true });
       expect(was.first).toBeGreaterThan(50);
-      for (const tool of ["effects", "text"] as const) {
+      for (const tool of ["effects", "captions"] as const) {
         act(() => store.setState({ railTool: tool }));
         expect(screen.queryByRole("listbox")).toBeNull();
         act(() => store.setState({ railTool: "media" }));

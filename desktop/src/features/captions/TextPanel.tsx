@@ -1,23 +1,29 @@
-import { useState } from "react";
-import { Tabs } from "../../components/Tabs";
-import { CaptionsPanel } from "./CaptionsPanel";
-import styles from "./TextPanel.module.css";
-import { TitlesPanel } from "./TitlesPanel";
+import { Button } from "../../components/Button";
+import { useEditorApi } from "../../state/store";
+import { Blank } from "../media/library";
+import styles from "./CaptionsPanel.module.css";
 
-const TABS = ["Titles", "Captions"] as const;
-type Tab = (typeof TABS)[number];
-
-/** Text (18A), in Media's place while the T tool is selected: Titles and Captions. The rail can also open each by itself. */
+/** Text, until it has titles of its own to add: how to get one from the agent. */
 export function TextPanel() {
-  const [tab, setTab] = useState<Tab>("Captions");
+  const api = useEditorApi();
+  const ask = () => {
+    const s = api.getState();
+    s.setDockTab("agent");
+    // Once the panel is on screen, where what is said can be typed. Nothing is written or sent for the person.
+    setTimeout(() => document.querySelector<HTMLElement>('[data-testid="composer"] textarea')?.focus(), 0);
+  };
   return (
-    <div className={styles.panel}>
-      <div className={styles.tabs}>
-        <Tabs id="text" label="Text kinds" value={tab} onChange={setTab} options={TABS.map((t) => ({ value: t, label: t }))} />
-      </div>
-      <div id={`text-panel-${tab}`} role="tabpanel" aria-label={tab} className={styles.body}>
-        {tab === "Captions" ? <CaptionsPanel /> : <TitlesPanel />}
-      </div>
+    <div className={styles.body}>
+      <Blank
+        title="Ask for a title"
+        actions={
+          <Button variant="primary" onClick={ask}>
+            Ask the agent
+          </Button>
+        }
+      >
+        <p>Say what it should read and how it should arrive. The agent adds it, and you can change it in Properties.</p>
+      </Blank>
     </div>
   );
 }
