@@ -2,6 +2,7 @@
 """Decides whether the Installer workflow has to build, or whether a tag can take the installer that was built before.
 
     python3 scripts/installer_plan.py --dir out          # writes `build` and `version` to $GITHUB_OUTPUT
+    python3 scripts/installer_plan.py --tests            # waits for the commit's tests, and fails unless they passed
 
 A tag takes the installer of its own commit when this workflow already built and tested it there on a release branch:
 the same bytes that were tried, and minutes less. The run must be this repository's own, of installer.yml, started by
@@ -11,16 +12,26 @@ installer of this version with its checksum file. Otherwise the tag builds, as a
 
 First it checks that the version is the same everywhere, and that a tag names it.
 """
-import argparse, hashlib, json, os, pathlib, re, subprocess, sys, zipfile
+import argparse, hashlib, json, os, pathlib, re, subprocess, sys, time, zipfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import draft_release
 from draft_release import fail
 
 WORKFLOW = ".github/workflows/installer.yml"
+TESTS = ".github/workflows/ci.yml"
 ARTIFACT = "tomada-windows-installer"
 # What goes into the installer. main, release branches, tags and runs by hand don't ask: they always build.
 PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/scripts/(build-agent\.mjs|check-imports\.ps1)|scripts/(test_)?(draft_release|installer_plan)\.py|docs/releases/.+")
+
+
+def ask(path):
+    return json.loads(draft_release.gh("api", path))
+
+
+def head():
+    """The commit that is checked out: a tag's, also where the tag is an object of its own."""
+    return subprocess.run(["git", "rev-parse", "HEAD^{commit}"], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
 
 
 def version(ref, root=pathlib.Path(".")):
@@ -65,6 +76,37 @@ def ready(repo, commit, api):
     return None, why
 
 
+def tests(repo, commit, api):
+    """What CI says of this commit, on main or a release branch: "passed", "running", or why not."""
+    runs = api(f"repos/{repo}/actions/workflows/ci.yml/runs?head_sha={commit}&event=push&per_page=100")["workflow_runs"]
+    runs = [
+        r for r in runs
+        if r["head_sha"] == commit and r["event"] == "push" and r["path"] == TESTS and re.fullmatch("main|release/.+", r["head_branch"] or "")
+        and r["repository"]["full_name"] == repo and r["head_repository"]["full_name"] == repo
+    ]
+    for run in runs:
+        if run["conclusion"] == "success":
+            jobs = api(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
+            if any(j["name"] == "CI passed" and j["conclusion"] == "success" for j in jobs):
+                print(f"The tests of {commit} passed on {run['head_branch']}: {run['html_url']}")
+                return "passed"
+    if any(r["status"] != "completed" for r in runs):
+        return "running"
+    return "CI didn't pass on this commit: " + ", ".join(r["html_url"] for r in runs) if runs else "CI never ran on this commit on main or a release branch"
+
+
+def wait_for_tests(repo, commit, api, minutes=30):
+    for _ in range(minutes * 2):
+        said = tests(repo, commit, api)
+        if said == "passed":
+            return
+        if said != "running":
+            fail(f"{said}. No draft is made")
+        print("the tests are still running", flush=True)
+        time.sleep(30)
+    fail(f"the tests didn't end within {minutes} minutes. Start this job again when they have")
+
+
 def unpack(archive, digest, tag, folder):
     """The artifact's files, after checking that it is what was uploaded and holds this version's installer alone."""
     with open(archive, "rb") as file:
@@ -83,7 +125,7 @@ def unpack(archive, digest, tag, folder):
 def take(repo, commit, tag, folder):
     """Put the installer that was built before into `folder`. False when there is none to take."""
     try:
-        run, artifact = ready(repo, commit, lambda path: json.loads(draft_release.gh("api", path)))
+        run, artifact = ready(repo, commit, ask)
         if not run:
             print(f"{artifact}: it is built now")
             return False
@@ -111,14 +153,17 @@ def changed():
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dir", required=True, type=pathlib.Path, help="where a ready installer goes; must not exist")
+    todo = parser.add_mutually_exclusive_group(required=True)
+    todo.add_argument("--dir", type=pathlib.Path, help="where a ready installer goes; must not exist")
+    todo.add_argument("--tests", action="store_true")
     args = parser.parse_args()
+    if args.tests:
+        return wait_for_tests(os.environ["GITHUB_REPOSITORY"], head(), ask)
     ref = os.environ["GITHUB_REF"]
     app = version(ref)
     build = must_build(os.environ["GITHUB_EVENT_NAME"], ref, changed)
     if ref.startswith("refs/tags/"):
-        commit = subprocess.run(["git", "rev-parse", "HEAD^{commit}"], check=True, stdout=subprocess.PIPE, text=True).stdout.strip()
-        build = not take(os.environ["GITHUB_REPOSITORY"], commit, f"v{app}", args.dir)
+        build = not take(os.environ["GITHUB_REPOSITORY"], head(), f"v{app}", args.dir)
     lines = f"build={str(build).lower()}\nversion={app}\n"
     print(lines, end="")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:

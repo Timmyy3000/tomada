@@ -85,6 +85,43 @@ class Take(unittest.TestCase):
             self.assertFalse(installer_plan.take(REPO, COMMIT, TAG, self.root / "out"))
 
 
+class Tests(unittest.TestCase):
+    """A tag's draft waits for the tests of its commit."""
+
+    def said(self, *runs, job="success"):
+        def api(path):
+            return {"jobs": [{"name": "CI passed", "conclusion": job}]} if "/jobs?" in path else {"workflow_runs": list(runs)}
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            return installer_plan.tests(REPO, COMMIT, api)
+
+    good = RUN | {"path": ".github/workflows/ci.yml", "status": "completed"}
+
+    def test_passed_on_main_or_a_release_branch(self):
+        for branch in ("main", "release/v1.2.3"):
+            self.assertEqual(self.said(self.good | {"head_branch": branch}), "passed")
+
+    def test_nothing_else_counts(self):
+        for change in (
+            {"head_branch": "feat/x"}, {"head_branch": "ci/main"}, {"head_branch": None}, {"event": "pull_request"}, {"event": "workflow_dispatch"},
+            {"head_sha": "b" * 40}, {"path": ".github/workflows/installer.yml"}, {"head_repository": {"full_name": "fork/r"}},
+        ):
+            self.assertIn("never ran", self.said(self.good | change), change)
+        self.assertIn("didn't pass", self.said(self.good | {"conclusion": "failure"}))
+        self.assertIn("didn't pass", self.said(self.good, job="failure"))
+        self.assertIn("never ran", self.said())
+
+    def test_waits_while_they_run_and_then_refuses_a_red_one(self):
+        running = self.good | {"status": "in_progress", "conclusion": None}
+        self.assertEqual(self.said(running), "running")
+        answers = iter([running, running, self.good | {"conclusion": "failure"}])
+        with mock.patch.object(installer_plan.time, "sleep") as slept, contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "didn't pass"):
+            installer_plan.wait_for_tests(REPO, COMMIT, lambda _: {"workflow_runs": [next(answers)]})
+        self.assertEqual(slept.call_count, 2)
+        with mock.patch.object(installer_plan.time, "sleep"), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "within 1 minutes"):
+            installer_plan.wait_for_tests(REPO, COMMIT, lambda _: {"workflow_runs": [running]}, minutes=1)
+
+
 class Plan(unittest.TestCase):
     def test_releases_main_and_runs_by_hand_always_build(self):
         for event, ref in (("push", "refs/heads/main"), ("push", "refs/heads/release/v1"), ("push", "refs/tags/v1.2.3"), ("workflow_dispatch", "refs/heads/feat/x")):
