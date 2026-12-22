@@ -28,8 +28,8 @@ export const ENGINE_PIN: EnginePin = parsePin(pinText);
 /** The pin, exactly. Tomada Dev expects the contract of the engine it was built with instead. */
 export const EXPECTED_ENGINE_CONTRACT: string = devApp?.contract ?? ENGINE_PIN.contractVersion;
 
-/** Names the engine build, for what may be kept only as long as the same one draws it. Dev's local builds are each their own. */
-export const ENGINE_BUILD: string = !devApp ? ENGINE_PIN.engineCommit : devApp.engine.includes("local changes") ? `${devApp.engine} ${Date.now().toString(36)}` : devApp.engine;
+/** Names the engine build, for what may be kept only as long as the same one draws it. Dev names its engine by its file. */
+export const ENGINE_BUILD: string = !devApp ? ENGINE_PIN.engineCommit : devApp.build;
 
 export type Version = readonly [major: number, minor: number, patch: number];
 

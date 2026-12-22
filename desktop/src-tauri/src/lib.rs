@@ -107,6 +107,34 @@ async fn pick_project(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Re
     Ok(Some(path.to_str().ok_or("the file's name isn't valid text")?.to_owned()))
 }
 
+/// Free bytes for this user on the disk that holds the workspace. It takes no path, like `show_workspace`.
+/// ponytail: Windows only; elsewhere null, and the preview folder is held to its fixed size alone.
+#[tauri::command(async)]
+fn workspace_free_space(app: tauri::AppHandle) -> Result<Option<u64>, String> {
+    let dir = workspace(&app)?;
+    #[cfg(windows)]
+    return free_space(&dir).map(Some);
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+fn free_space(dir: &Path) -> Result<u64, String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let name: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // SAFETY: `name` is nul-terminated and outlives the call; the two results not wanted may be null.
+    let ok = unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(available) }
+}
+
 /// Shows the workspace folder in the file manager. It takes no path: the webview can't have another folder opened.
 #[tauri::command]
 fn show_workspace(app: tauri::AppHandle) -> Result<(), String> {
@@ -209,6 +237,7 @@ pub fn run() {
             allow_media,
             pick_project,
             show_workspace,
+            workspace_free_space,
             #[cfg(feature = "dev-app")]
             dev_app::dev_projects,
             reveal::reveal_path,
@@ -232,6 +261,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::media_file;
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_disks_free_space() {
+        assert!(super::free_space(&std::env::temp_dir()).unwrap() > 0);
+        assert!(super::free_space(std::path::Path::new(r"C:\no such folder here")).is_err());
+    }
 
     #[test]
     fn allows_only_existing_media_files() {

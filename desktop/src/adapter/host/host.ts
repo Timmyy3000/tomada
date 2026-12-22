@@ -3,6 +3,7 @@ import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, remove, stat, type FileHandle } from "@tauri-apps/plugin-fs";
 import { devApp } from "../../devApp";
+import type { PreviewFile, PreviewFolder } from "../engine/previewStore";
 import { isRenderScrap } from "../engine/paths";
 import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix, toEngineRelative, uniqueName } from "./paths";
 
@@ -166,12 +167,6 @@ export async function removeExportScraps(root: string, rel: string): Promise<voi
 const PREVIEW_DIR = ".tomada-preview";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Preview pictures' folder, relative to the root, and the names already in it. */
-export interface PreviewFolder {
-  folder: string;
-  files: string[];
-}
-
 /**
  * The folder in the workspace for preview pictures drawn by `engine`, made if needed: the engine writes only inside
  * the root. Stretches are named by what they show, so what an earlier run drew is used again, for a week. Another
@@ -183,16 +178,23 @@ export async function previewFolder(root: string, engine: string): Promise<Previ
   const mine = joinNative(all, name);
   await mkdir(mine, { recursive: true });
   for (const e of await readDir(all).catch(() => [])) if (e.isDirectory && e.name !== name) await remove(joinNative(all, e.name), { recursive: true }).catch(() => {});
-  const files: string[] = [];
+  const files: PreviewFile[] = [];
   for (const e of await readDir(mine)) {
     const path = joinNative(mine, e.name);
-    const made = (await stat(path).catch(() => null))?.mtime?.getTime() ?? 0;
+    const info = await stat(path).catch(() => null);
+    const made = info?.mtime?.getTime() ?? 0;
     // Paused frames are one run's own: another window may still show today's.
     const kept = e.name.startsWith("part-") ? 7 * DAY_MS : DAY_MS;
     if (Date.now() - made > kept) await remove(path).catch(() => {});
-    else files.push(e.name);
+    else files.push({ name: e.name, bytes: info?.size ?? 0, at: made });
   }
-  return { folder: toEngineRelative(`${PREVIEW_DIR}/${name}`), files };
+  return {
+    folder: toEngineRelative(`${PREVIEW_DIR}/${name}`),
+    files,
+    remove: (file) => remove(joinNative(mine, file)),
+    bytes: async (file) => (await stat(joinNative(mine, file))).size,
+    free: () => invoke<number | null>("workspace_free_space"),
+  };
 }
 
 /** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */

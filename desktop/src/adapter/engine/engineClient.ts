@@ -1,4 +1,6 @@
 import type { EditOp } from "../../domain/edits";
+import { hash as nameOf } from "../../domain/hash";
+import { PreviewStore, type PreviewFolder } from "./previewStore";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
@@ -78,7 +80,7 @@ export interface EngineClientOptions {
   /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
   removeExportScraps?: (output: string) => Promise<void>;
   /** The folder for preview pictures, made and relative to the root, and what is in it. With exportEngine: enginePicture. */
-  previewFolder?: () => Promise<{ folder: string; files: string[] }>;
+  previewFolder?: () => Promise<PreviewFolder>;
 }
 
 interface Open {
@@ -115,10 +117,16 @@ export interface EnginePicture {
   /** project_status's state, unknown parts included. */
   state: Record<string, unknown>;
   fps: Rational;
-  /** Draw one timeline frame and give its URL. `file` is a name without an extension; one drawn before is replaced. */
-  frame(frame: number, file: string, signal: AbortSignal): Promise<string>;
-  /** Draw frames [from, to) as a video and give its URL. `file` must name what they show: one drawn before is used again. */
-  stretch(from: number, to: number, file: string, signal: AbortSignal): Promise<string>;
+  /** Draw one timeline frame and give its URL. `name` is a file name without an extension; one drawn before is replaced. */
+  frame(frame: number, name: string, signal: AbortSignal): Promise<string>;
+  /** Draw frames [from, to) as a video and give its URL. `key` names what they show. */
+  stretch(from: number, to: number, key: string, signal: AbortSignal): Promise<string>;
+  /** The stretches among `keys` drawn before, by this run or an earlier one, with their URLs. */
+  drawn(keys: readonly string[]): Promise<Map<string, string>>;
+  /** Make room for one more. `plan`: every key in use; `last`: those that may go if nothing else is left, first one first. */
+  room(plan: readonly string[], last: readonly string[]): Promise<{ removed: string[]; fits: boolean }>;
+  /** Delete this project's stretches that aren't in `plan`. */
+  prune(plan: readonly string[]): Promise<void>;
 }
 
 /** How soon a watched project whose catch-up read failed is tried again. */
@@ -318,7 +326,7 @@ export class EngineClient implements TomadaClient {
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
   }
 
-  private previewDir: Promise<{ folder: string; files: string[] }> | null = null;
+  private previewStore: Promise<PreviewStore> | null = null;
 
   /** The engine's own picture of the project as shown, drawn in an engine of its own so edits never wait for it. */
   enginePicture(projectId: Id): EnginePicture | null {
@@ -327,29 +335,45 @@ export class EngineClient implements TomadaClient {
     const url = this.options.mediaUrl;
     if (!o || !folder || !url || !this.options.exportEngine) return null;
     const { rel, head: revision, fps } = o;
-    const draw = async (tool: string, file: string, args: object, call: CallOptions) => {
-      if (this.closing) throw new EngineError("cancelled", "The client is closed.");
-      this.previewDir ??= folder();
-      this.previewDir.catch(() => (this.previewDir = null));
-      const dir = await this.previewDir;
-      const output = `${dir.folder}/${file}`;
-      // A stretch drawn before, by an earlier run or before the project was closed: its name says what it shows.
-      if (tool !== "render_range" || !dir.files.includes(file)) {
-        const engine = await this.sideEngine("picture", "preview engine")!;
-        await engine.callTool(tool, { project: rel, revision, output, overwrite: true, ...args }, call);
-        dir.files.push(file);
-      }
-      const at = url(joinRoot(this.root, output));
+    const store = () => {
+      this.previewStore ??= folder().then((f) => new PreviewStore(f));
+      this.previewStore.catch(() => (this.previewStore = null));
+      return this.previewStore;
+    };
+    const urlOf = (s: PreviewStore, file: string) => {
+      const at = url(joinRoot(this.root, `${s.folder}/${file}`));
       if (!at) throw new EngineError("unsupported", "The preview can't be read here.");
       return at;
     };
+    const draw = async (tool: string, file: string, args: object, call: CallOptions) => {
+      if (this.closing) throw new EngineError("cancelled", "The client is closed.");
+      const s = await store();
+      const engine = await this.sideEngine("picture", "preview engine")!;
+      await engine.callTool(tool, { project: rel, revision, output: `${s.folder}/${file}`, overwrite: true, ...args }, call);
+      await s.added(file);
+      return urlOf(s, file);
+    };
+    // Its own prefix, so what this project no longer uses can go without touching another's.
+    const prefix = `part-${nameOf([rel])}-`;
+    const file = (key: string) => `${prefix}${key}.mp4`;
+    const files = (keys: readonly string[]) => new Set(keys.map(file));
     return {
       state: { ...o.state, canvas: o.canvas, timeline: o.timeline },
       fps,
-      frame: (frame, file, signal) => draw("render_png", `${file}.png`, { frame }, { signal, timeoutMs: PICTURE_TIMEOUT_MS }),
-      stretch: (from, to, file, signal) =>
+      frame: (frame, name, signal) => draw("render_png", `${name}.png`, { frame }, { signal, timeoutMs: PICTURE_TIMEOUT_MS }),
+      drawn: async (keys) => {
+        const s = await store();
+        return new Map(keys.filter((k) => s.has(file(k))).map((k) => [k, urlOf(s, file(k))]));
+      },
+      room: async (plan, last) => {
+        const r = await (await store()).room(prefix, files(plan), last.map(file));
+        const gone = new Set(r.removed);
+        return { fits: r.fits, removed: last.filter((k) => gone.has(file(k))) };
+      },
+      prune: async (plan) => (await store()).prune(prefix, files(plan)),
+      stretch: (from, to, key, signal) =>
         // A progress token, as the engine's cancellable calls expect.
-        draw("render_range", `${file}.mp4`, { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
+        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
     };
   }
 

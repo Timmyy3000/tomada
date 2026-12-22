@@ -1,4 +1,5 @@
-import { frameAt, add, parseTime, type Rational } from "../../adapter/engine/time";
+import { add, frameAt, parseTime, sub, type Rational } from "../../adapter/engine/time";
+import { hash } from "../../domain/hash";
 import { MAX_LAYERS } from "./playback";
 
 /*
@@ -57,23 +58,6 @@ interface Item extends Span {
   refs: Item[];
 }
 
-/** 53-bit string hash (cyrb53), as base 36. It names a picture; it doesn't defend against anyone. */
-function hash(parts: string[]): string {
-  let a = 0xdeadbeef;
-  let b = 0x41c6ce57;
-  for (const s of parts) {
-    for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      a = Math.imul(a ^ c, 2654435761);
-      b = Math.imul(b ^ c, 1597334677);
-    }
-    a = Math.imul(a ^ 0x1f, 2654435761);
-  }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
-}
-
 /**
  * `state`: project_status's state, as the engine sent it. `fps`: the timeline's exact rate. `plays`: whether this
  * computer can decode a media file's picture; the engine reads formats the web view doesn't.
@@ -84,6 +68,8 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   const items: Item[] = [];
   const byId = new Map<string, Item>();
   const loose: { item: Item; draws: boolean }[] = [];
+  /** Items the viewer can't draw, or not here. */
+  const engines = new Set<Item>();
 
   /** On screen for its own start and duration (or end), or its motion's: without an end, to the last frame. Absent or unreadable: null. */
   const timed = (o: Json): Span | null => {
@@ -99,11 +85,12 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
     }
     return null;
   };
-  const put = (o: Json, draws: boolean) => {
-    const span = timed(o);
+  const put = (o: Json, draws: boolean, over?: Span) => {
+    const span = over ?? timed(o);
     const item: Item = { ...(span ?? ALWAYS), json: JSON.stringify(o), refs: [] };
     items.push(item);
     if (typeof o.id === "string") byId.set(o.id, item);
+    if (!draws) engines.add(item);
     if (!span) loose.push({ item, draws });
     else if (!draws) spans.push(span);
   };
@@ -113,7 +100,22 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   for (const l of list(state.layers)) put(l, false);
   const captions = isObj(timeline.captions) ? timeline.captions : null;
   for (const c of list(captions?.cues)) put(c, true);
-  for (const t of list(timeline.transitions)) put(t, drawsTransition(t));
+  const dissolves = list(timeline.transitions).filter(drawsTransition);
+  for (const t of list(timeline.transitions)) if (!dissolves.includes(t)) put(t, false);
+  // A dissolve runs both its clips past the cut, where they have no span of their own: the viewer draws it only when it
+  // draws both.
+  for (const t of dissolves) {
+    const [from, to] = [byId.get(t.from as string), byId.get(t.to as string)];
+    const cut = clips.find((c) => c.id === t.to)?.start;
+    let span: Span | undefined;
+    try {
+      const at = parseTime(cut as string);
+      span = { from: frameAt(sub(at, parseTime(t.before as string)), fps), to: frameAt(add(at, parseTime(t.after as string)), fps) };
+    } catch {
+      // No such clip, or a time it can't read: wherever its clips show, and the engine's.
+    }
+    put(t, !!span && !!from && !!to && !engines.has(from) && !engines.has(to), span);
+  }
 
   for (const item of items) {
     for (const [, name] of item.json.matchAll(/"([^"\\]+)"/g)) {

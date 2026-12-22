@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { EnginePicture } from "../../../adapter/engine/engineClient";
 import { picturesAt } from "../playback";
 import { planOf } from "../picturePlan";
-import { PictureQueue } from "../pictureQueue";
+import { NO_ROOM, PictureQueue, type PictureWork } from "../pictureQueue";
 import { stretchesOf, withPrepared } from "../useEnginePicture";
 import type { Sequence } from "../../../domain/types";
 
@@ -69,6 +69,14 @@ describe("what only the engine can draw", () => {
     expect([p.engineOnly(0, 150), p.engineOnly(150, 151)]).toEqual([false, true]);
   });
 
+  it("takes a dissolve when either of its clips is the engine's, for just its span", () => {
+    const dissolve = (a: object, b: object) => plan({ clips: [clip("a", "0", "4", a), clip("b", "4", "4", b), clip("c", "8", "2")], timeline: { transitions: [{ id: "x", transition: "dissolve", from: "a", to: "b", before: "1", after: "1/2" }] } });
+    const at = (p: ReturnType<typeof plan>) => [89, 90, 119, 120, 134, 135, 239].map((f) => p.engineOnly(f, f + 1));
+    expect(at(dissolve({}, {}))).toEqual([false, false, false, false, false, false, false]);
+    expect(at(dissolve({}, { mask: 1 }))).toEqual([false, true, true, true, true, true, true]); // its lead-in shows under a
+    expect(at(dissolve({ mask: 1 }, {}))).toEqual([true, true, true, true, true, false, false]); // its lead-out shows under b
+  });
+
   it("takes more pictures at once than the viewer decodes", () => {
     const stack = (n: number) => plan({ clips: Array.from({ length: n }, (_, i) => ({ ...clip(`c${i}`, "1", "1"), track: i })) });
     expect(stack(3).engineOnly(0, 300)).toBe(false);
@@ -118,55 +126,133 @@ describe("prepared stretches", () => {
 
 describe("the preview engine's queue", () => {
   const S = (from: number) => ({ from, to: from + 60, key: `s${from}` });
-  function engine() {
-    const jobs: { what: string; signal: AbortSignal; done: (url: string) => void; fail: (e: Error) => void }[] = [];
-    const job = (what: string, signal: AbortSignal) =>
+  const settle = () => new Promise((r) => setTimeout(r));
+  /** An engine whose jobs the test ends by hand; `room` answers from `rooms`, else that it fits. */
+  function engine(onDisk: string[] = []) {
+    const jobs: { what: string; name: string; signal: AbortSignal; done: (url: string) => void; fail: (e: Error) => void }[] = [];
+    const rooms: { removed: string[]; fits: boolean }[] = [];
+    const asked: string[][] = [];
+    const pruned: string[][] = [];
+    const job = (what: string, name: string, signal: AbortSignal) =>
       new Promise<string>((done, fail) => {
-        jobs.push({ what, signal, done, fail });
+        jobs.push({ what, name, signal, done, fail });
         signal.addEventListener("abort", () => fail(new Error("cancelled")));
       });
-    const e: EnginePicture = { state: {}, fps: FPS, frame: (f, _file, s) => job(`frame ${f}`, s), stretch: (a, b, _file, s) => job(`${a}-${b}`, s) };
-    return { e, jobs };
+    const e: EnginePicture = {
+      state: {},
+      fps: FPS,
+      frame: (f, name, s) => job(`frame ${f}`, name, s),
+      stretch: (a, b, key, s) => job(`${a}-${b}`, key, s),
+      drawn: async (keys) => new Map(keys.filter((k) => onDisk.includes(k)).map((k) => [k, `disk:${k}`])),
+      room: async (_plan, last) => (asked.push([...last]), rooms.shift() ?? { removed: [], fits: true }),
+      prune: async (plan) => void pruned.push([...plan]),
+    };
+    return { e, jobs, rooms, asked, pruned };
   }
-  const settle = () => new Promise((r) => setTimeout(r));
-
-  it("draws the paused frame first, then stretches from the playhead on, then the ones before it", async () => {
-    const { e, jobs } = engine();
-    const q = new PictureQueue(vi.fn());
-    q.set({ engine: e, still: { frame: 70, key: "f70" }, stretches: [S(0), S(60), S(120)], playhead: 70 });
-    for (let i = 0; i < 4; i++) {
+  const work = (e: EnginePicture, over: Partial<PictureWork> = {}): PictureWork => ({ engine: e, still: null, stretches: [], playhead: 0, ahead: 120, idle: false, exporting: false, ...over });
+  /** Ends each job as it comes, until none does. */
+  const finish = async (jobs: ReturnType<typeof engine>["jobs"], from = 0) => {
+    for (let i = from; ; i++) {
       await settle();
+      if (!jobs[i]) return;
       jobs[i]!.done(`url${i}`);
     }
+  };
+  const what = (jobs: ReturnType<typeof engine>["jobs"]) => jobs.map((j) => j.what);
+
+  it("draws the paused frame, then only what is just ahead; the rest once idle, onward from the playhead first", async () => {
+    const { e, jobs, pruned } = engine();
+    const q = new PictureQueue(vi.fn());
+    const all = [0, 60, 120, 180, 240, 300].map(S);
+    const w = work(e, { still: { frame: 130, key: "f130" }, stretches: all, playhead: 130 });
+    q.set(w);
+    await finish(jobs);
+    expect(what(jobs)).toEqual(["frame 130", "120-180", "180-240", "240-300"]);
+    expect(pruned).toEqual([]);
+    q.set({ ...w, idle: true });
+    await finish(jobs, 4);
+    expect(what(jobs).slice(4)).toEqual(["300-360", "0-60", "60-120"]);
+    expect(pruned).toEqual([all.map((s) => s.key)]);
+    expect(q.ready.size).toBe(6);
+  });
+
+  it("takes up what is on disk without drawing it", async () => {
+    const { e, jobs } = engine(["s0", "s600"]);
+    const q = new PictureQueue(vi.fn());
+    q.set(work(e, { stretches: [S(0), S(60), S(600)] }));
+    await finish(jobs);
+    expect(what(jobs)).toEqual(["60-120"]);
+    expect(q.ready.get("s600")).toBe("disk:s600");
+  });
+
+  it("stops for an export, and a stretch drawn while idle stops when the user is back", async () => {
+    const { e, jobs } = engine();
+    const q = new PictureQueue(vi.fn());
+    const w = work(e, { stretches: [S(0), S(600)] });
+    q.set(w);
     await settle();
-    expect(jobs.map((j) => j.what)).toEqual(["frame 70", "60-120", "120-180", "0-60"]);
-    expect(q.stills.get("f70")).toBe("url0?f70");
-    expect([...q.ready]).toEqual([["s60", "url1"], ["s120", "url2"], ["s0", "url3"]]);
+    q.set({ ...w, exporting: true });
+    expect(jobs[0]!.signal.aborted).toBe(true);
+    await settle();
+    expect(jobs).toHaveLength(1);
+    q.set({ ...w, exporting: true, idle: true, still: { frame: 3, key: "f3" } });
+    await finish(jobs, 1);
+    expect(what(jobs)).toEqual(["0-60", "frame 3"]);
+    q.set({ ...w, idle: true });
+    await settle();
+    jobs[2]!.done("near");
+    await settle();
+    await settle();
+    expect(what(jobs).slice(2)).toEqual(["0-60", "600-660"]);
+    q.set(w);
+    expect(jobs[3]!.signal.aborted).toBe(true);
+    expect(q.failed.size).toBe(0);
+  });
+
+  it("without room: ahead of the playhead the farthest give way, and idle drawing ends instead", async () => {
+    const { e, jobs, rooms, asked } = engine(["s600", "s1200"]);
+    const q = new PictureQueue(vi.fn());
+    const w = work(e, { stretches: [S(0), S(600), S(1200), S(1800)] });
+    rooms.push({ removed: ["s1200"], fits: true }, { removed: [], fits: false });
+    q.set(w);
+    await finish(jobs);
+    expect(asked[0]).toEqual(["s1200", "s600"]);
+    expect([...q.ready.keys()]).toEqual(["s600", "s0"]);
+    q.set({ ...w, idle: true });
+    await finish(jobs, 1);
+    expect(asked.slice(1)).toEqual([[]]);
+    expect(what(jobs)).toEqual(["0-60"]);
+
+    const none = engine();
+    none.rooms.push({ removed: [], fits: false });
+    const q2 = new PictureQueue(vi.fn());
+    q2.set(work(none.e, { stretches: [S(0)] }));
+    await settle();
+    expect(q2.failed.get("s0")).toBe(NO_ROOM);
   });
 
   it("stops a stretch for a new frame, takes it up again after, and draws only the latest frame of a scrub", async () => {
     const { e, jobs } = engine();
     const q = new PictureQueue(vi.fn());
-    const at = (frame: number | null) => q.set({ engine: e, still: frame === null ? null : { frame, key: `f${frame}` }, stretches: [S(0)], playhead: frame ?? 0 });
+    const at = (frame: number | null) => q.set(work(e, { still: frame === null ? null : { frame, key: `f${frame}` }, stretches: [S(0)], playhead: frame ?? 0 }));
     at(null);
+    await settle();
     at(1);
     expect(jobs[0]!.signal.aborted).toBe(true);
     await settle();
     at(2);
     at(3);
-    jobs[1]!.done("one");
-    await settle();
-    jobs[2]!.done("three");
-    await settle();
-    expect(jobs.map((j) => j.what)).toEqual(["0-60", "frame 1", "frame 3", "0-60"]);
+    await finish(jobs, 1);
+    expect(what(jobs)).toEqual(["0-60", "frame 1", "frame 3", "0-60"]);
     expect(q.failed.size).toBe(0);
   });
 
   it("stops a stretch an edit changed, and doesn't try a failed one again until something changes", async () => {
     const { e, jobs } = engine();
     const q = new PictureQueue(vi.fn());
-    q.set({ engine: e, still: null, stretches: [S(0)], playhead: 0 });
-    q.set({ engine: { ...e }, still: null, stretches: [{ ...S(0), key: "edited" }], playhead: 0 });
+    q.set(work(e, { stretches: [S(0)] }));
+    await settle();
+    q.set(work({ ...e }, { stretches: [{ ...S(0), key: "edited" }] }));
     expect(jobs[0]!.signal.aborted).toBe(true);
     await settle();
     jobs[1]!.fail(new Error("gpu_memory"));
@@ -174,6 +260,27 @@ describe("the preview engine's queue", () => {
     expect(jobs).toHaveLength(2);
     expect(q.failed.get("edited")).toBe("gpu_memory");
     q.retry();
+    await settle();
     expect(jobs).toHaveLength(3);
+  });
+
+  it("keeps each still in a file no other kept still is in, whichever draws fail", async () => {
+    const { e, jobs } = engine();
+    const q = new PictureQueue(vi.fn());
+    const inFile = new Map<string, number>();
+    for (let f = 0; f < 20; f++) {
+      q.set(work(e, { still: { frame: f, key: `f${f}` } }));
+      await settle();
+      const job = jobs.at(-1)!;
+      if (f % 9 === 4) job.fail(new Error("gpu_memory"));
+      else {
+        inFile.set(job.name, f);
+        job.done(job.name);
+      }
+      await settle();
+      for (const [key, url] of q.stills) expect(`f${inFile.get(url.split("?")[0]!)}`).toBe(key);
+    }
+    expect(q.stills.size).toBe(8);
+    expect(inFile.size).toBe(8);
   });
 });

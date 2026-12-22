@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { unplayableOf, useUnplayableVersion } from "../../adapter/playability";
 import { sequenceDuration } from "../../domain/edits";
 import type { Clip, Frames, MediaAsset, Project, Sequence, Track } from "../../domain/types";
@@ -8,6 +8,31 @@ import { PictureQueue, type Stretch } from "./pictureQueue";
 
 /** How long a prepared stretch is (seconds): what one edit costs to draw again, against how often playback changes file. */
 export const STRETCH_S = 2;
+/** Prepared at once from the playhead on (seconds). A busy film draws slower than it plays: this keeps ahead for minutes. */
+const AHEAD_S = 60;
+/** No input, playback or edit for this long: the rest of the film may be prepared. */
+const IDLE_MS = 10_000;
+
+/** Whether nothing has happened for IDLE_MS: no input, and none of `busy` changed. */
+function useIdle(playing: boolean, ...busy: unknown[]): boolean {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const active = () => {
+      setIdle(false);
+      clearTimeout(timer);
+      if (!playing) timer = setTimeout(() => setIdle(true), IDLE_MS);
+    };
+    active();
+    const events = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
+    events.forEach((e) => window.addEventListener(e, active, { capture: true, passive: true }));
+    return () => {
+      clearTimeout(timer);
+      events.forEach((e) => window.removeEventListener(e, active, { capture: true }));
+    };
+  }, [playing, ...busy]);
+  return idle;
+}
 
 const TRACK: Track = { id: "engine-picture", ref: "V0", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null };
 
@@ -47,8 +72,8 @@ export interface ShownPicture {
   still: string | null;
   /** The picture on screen is the engine's, captions and all. */
   whole: boolean;
-  /** Something here isn't drawn yet: "preparing", or why it couldn't be. */
-  missing: "preparing" | { failed: string } | null;
+  /** Something here isn't drawn yet: "preparing", held until an export ends, or why it couldn't be. */
+  missing: "preparing" | "exporting" | { failed: string } | null;
 }
 
 /**
@@ -84,9 +109,11 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   const stillKey = active && !playing && frame < total ? active.plan.key(frame, frame + 1) : null;
   // While playing the order only changes from one stretch to the next.
   const playhead = playing ? Math.floor(frame / (STRETCH_S * seq.fps)) * STRETCH_S * seq.fps : frame;
+  const exporting = useEditor((s) => s.exporting || s.projectCopy?.status === "running");
+  const idle = useIdle(playing, active, playhead);
   useEffect(() => {
-    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
-  }, [queue, active, playhead, stillKey]);
+    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: AHEAD_S * seq.fps, idle, exporting, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
+  }, [queue, active, playhead, stillKey, seq.fps, idle, exporting]);
   useEffect(() => {
     if (playing) queue.retry();
   }, [queue, playing]);
@@ -100,5 +127,5 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   // Until this frame is drawn: what the viewer draws itself when that is right, else the last engine frame.
   const still = exact ?? (!playing && here && !prepared ? [...queue.stills.values()].at(-1) : undefined) ?? null;
   const failed = here && (queue.failed.get(here.key) ?? (stillKey === null ? undefined : queue.failed.get(stillKey)));
-  return { ...picture, still, whole: prepared || still !== null, missing: !here || prepared || exact ? null : failed ? { failed } : "preparing" };
+  return { ...picture, still, whole: prepared || still !== null, missing: !here || prepared || exact ? null : failed ? { failed } : exporting && playing ? "exporting" : "preparing" };
 }

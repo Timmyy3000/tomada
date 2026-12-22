@@ -542,7 +542,7 @@ function ViewerBody({ project }: { project: Project }) {
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;
   const pictureProblem = useUnplayable(pictureVideo);
   // The engine draws files this computer can't play, so nothing is wrong where its picture shows or is on its way.
-  const drawn = !isSource && (engine.whole || engine.missing === "preparing");
+  const drawn = !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting");
   const cantShow = !drawn && pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
     .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
@@ -645,8 +645,8 @@ function ViewerBody({ project }: { project: Project }) {
       <div className={styles.stage} data-stage="1">
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
         {!isSource && engine.missing && (
-          <span className={`${styles.tag} ${styles.preparing}`} role="status" title={engine.missing === "preparing" ? undefined : engine.missing.failed}>
-            {engine.missing === "preparing" ? "Preparing preview…" : "This part couldn't be drawn for the preview"}
+          <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.failed}>
+            {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : "This part couldn't be drawn for the preview"}
           </span>
         )}
         {!isSource && previewCut && (

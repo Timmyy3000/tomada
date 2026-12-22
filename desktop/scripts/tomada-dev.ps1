@@ -289,6 +289,8 @@ switch ($Command) {
       $env:VITE_TOMADA_DEV_WORKSPACE = $State.workspace
       $env:VITE_TOMADA_DEV_CONTRACT = $pair.engine.contract
       $env:VITE_TOMADA_DEV_ENGINE = Engine-Commit $pair
+      # Names what the engine drew. An app commit that leaves the engine's file as it was keeps the prepared previews.
+      $env:VITE_TOMADA_DEV_BUILD = (Get-FileHash -LiteralPath (Engine-Exe $pair)).Hash.Substring(0, 16).ToLower()
       Set-Location $Desktop
       # What Help shows is what runs: the linked engine is always the current pair's.
       $linked = Get-ChildItem 'src-tauri\binaries' -Filter 'tomada-mcp-*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
