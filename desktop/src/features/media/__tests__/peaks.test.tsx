@@ -216,3 +216,17 @@ describe("asyncCache", () => {
     expect(most).toBe(1);
   });
 });
+
+it("levelAt finds the loudest however wide it looks, as a look at every bucket would", () => {
+  let seed = 7;
+  const peak = Int16Array.from({ length: 5000 }, () => (seed = (seed * 16807) % 2147483647) % 32768);
+  const p: Peaks = { rate: 1000, peak, start: 0.25 };
+  for (let n = 0; n < 400; n++) {
+    const from = ((n * 37) % 5300) / 1000;
+    const to = from + ((n * 91) % 1500) / 1000;
+    let most = 0;
+    const [a, b] = [Math.max(0, Math.floor((from - 0.25) * 1000)), Math.ceil((to - 0.25) * 1000)];
+    if (to > 0.25) for (let i = a; i < Math.min(5000, Math.max(a + 1, b)); i++) most = Math.max(most, peak[i]!);
+    expect(levelAt(p, from, to)).toBe(most / 32767);
+  }
+});

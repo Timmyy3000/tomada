@@ -59,9 +59,13 @@ const AUDIO_TYPES: Record<string, string | null> = {
 
 export type CanPlay = (type: string) => string;
 
+/** The answer never changes while the app runs, and every clip on the timeline asks on each draw: one element per type, once. */
+const answers = new Map<string, string>();
 const browserCanPlay: CanPlay = (type) => {
   if (typeof document === "undefined") return "maybe";
-  return document.createElement("video").canPlayType(type);
+  let answer = answers.get(type);
+  if (answer === undefined) answers.set(type, (answer = document.createElement("video").canPlayType(type)));
+  return answer;
 };
 
 /** 1. Up front: a named codec this computer says it can't play. Unknown codecs aren't judged. */
