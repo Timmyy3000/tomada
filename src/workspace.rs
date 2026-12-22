@@ -1799,6 +1799,7 @@ impl Workspace {
     /// (decision 0044). The decode follows the job: it reports progress and
     /// stops when cancelled.
     fn peaks_of(&mut self, info: &MediaInfo, audio: &AudioInfo) -> Result<(Arc<Vec<i16>>, bool)> {
+        self.may_read(info)?;
         let key = Self::peaks_key(&info.hash, &self.decoder_noted()?);
         if let Some((_, bins)) = self.peaks_memo.as_ref().filter(|(k, _)| *k == key) {
             return Ok((bins.clone(), true));
@@ -1996,6 +1997,20 @@ impl Workspace {
         if let Some(file) = folder.and_then(|dir| beside(dir, &info.path)) {
             info.path = self.root.short(&file);
         }
+    }
+
+    /// Refuse media whose file this workspace may not read any more, before
+    /// anything kept of it is used. One that is allowed and gone passes: what
+    /// was decoded of it is still its sound.
+    fn may_read(&self, info: &MediaInfo) -> Result<()> {
+        if info.path.starts_with("./") {
+            // It leads out of the project's folder: the same refusal as for reading it.
+            return self.media_file(info).map(|_| ());
+        }
+        if self.root.may_read(&info.path) {
+            return Ok(());
+        }
+        Err(Error::new(Code::NotFound, format!("media {:?} (sha256 {}) is at {:?}, which this engine may not read: it is outside its folders and not among the files allowed by themselves", info.name, info.hash, info.path)))
     }
 
     /// The file at a media record's path, inside the roots once links are
@@ -2771,6 +2786,7 @@ impl Workspace {
     /// what is left to decode, with a kept decoder to read on from if one
     /// serves. The decoding can then run on any thread.
     fn sound_begin(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<Begun> {
+        self.may_read(info)?;
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
         let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
         let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true };

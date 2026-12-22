@@ -3,10 +3,12 @@
 //! app, the folders of the projects that app has open. Single files outside
 //! them can be allowed for reading alone.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::contract::{Code, Error, Result};
 
@@ -30,6 +32,20 @@ pub struct Root {
     list: Option<PathBuf>,
     /// The per-user Tomada folder, when the app's open projects are followed.
     app: Option<PathBuf>,
+    /// What the call being served may reach. See [`Root::allowed`].
+    now: Mutex<Option<Arc<Allowed>>>,
+}
+
+/// What may be reached at one moment: folders, and single files for reading.
+struct Allowed {
+    folders: Vec<PathBuf>,
+    files: HashSet<PathBuf>,
+}
+
+impl Allowed {
+    fn holds(&self, real: &Path) -> bool {
+        self.folders.iter().any(|r| real.starts_with(r))
+    }
 }
 
 fn real_dir(dir: &Path) -> Result<PathBuf> {
@@ -42,7 +58,7 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
 
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
-        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), files: Vec::new(), list: None, app: None })
+        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), files: Vec::new(), list: None, app: None, now: Mutex::new(None) })
     }
 
     pub fn path(&self) -> &Path {
@@ -121,15 +137,42 @@ impl Root {
         out
     }
 
-    fn holds(&self, real: &Path) -> bool {
-        real.starts_with(&self.main) || self.extra.iter().any(|r| real.starts_with(r)) || self.app.as_ref().is_some_and(|home| crate::session::open_folders(home).iter().any(|r| real.starts_with(r)))
+    /// Look again at what may be reached: the app's records and the list of
+    /// files are read. Every path that names a project or an output does this,
+    /// so each call that works on a project starts with it.
+    fn look(&self) -> Arc<Allowed> {
+        let found = Arc::new(Allowed { folders: self.all(), files: self.files().into_iter().collect() });
+        *self.now.lock().unwrap_or_else(|e| e.into_inner()) = Some(found.clone());
+        found
+    }
+
+    /// What the last look found. A project may link hundreds of files; they
+    /// are all judged by one reading of the records.
+    fn allowed(&self) -> Arc<Allowed> {
+        let held = self.now.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        held.unwrap_or_else(|| self.look())
+    }
+
+    /// Whether a source file a project links by `path` may be read, there or
+    /// not: what is kept of a file that may no longer be read is not used
+    /// either. A file that is gone is judged by its path as written.
+    pub fn may_read(&self, path: &str) -> bool {
+        let named = self.main.join(path);
+        let real = fs::canonicalize(&named).unwrap_or(named);
+        let plain = !real.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir));
+        let allowed = self.allowed();
+        plain && (allowed.holds(&real) || allowed.files.contains(&real))
     }
 
     /// Resolve a caller path to `<real directory inside the root>/<file name>`.
     /// The directory must exist; the file need not. Symlinks in the directory
     /// part are followed first, so a link that leaves the root is refused.
     fn locate(&self, path: &str, extension: &str) -> Result<PathBuf> {
-        let located = self.locate_named(path)?;
+        self.locate_in(&self.look(), path, extension)
+    }
+
+    fn locate_in(&self, allowed: &Allowed, path: &str, extension: &str) -> Result<PathBuf> {
+        let located = self.locate_named(allowed, path)?;
         if located.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() != Some(extension) {
             return Err(refuse(format!("{path:?} must end in .{extension}")));
         }
@@ -137,7 +180,7 @@ impl Root {
     }
 
     /// [`Root::locate`] for a name of any type.
-    fn locate_named(&self, path: &str) -> Result<PathBuf> {
+    fn locate_named(&self, allowed: &Allowed, path: &str) -> Result<PathBuf> {
         let p = Path::new(path);
         if path.is_empty() || path.contains('\0') {
             return Err(refuse("path is empty or contains a NUL byte"));
@@ -149,7 +192,7 @@ impl Root {
         let joined = self.main.join(p); // an absolute `p` replaces the root and is checked below
         let parent = joined.parent().unwrap_or(&self.main);
         let dir = fs::canonicalize(parent).map_err(|_| refuse(format!("the directory of {path:?} does not exist")))?;
-        if !self.holds(&dir) {
+        if !allowed.holds(&dir) {
             return Err(refuse(format!("{path:?} is outside the workspace root")));
         }
         Ok(dir.join(name))
@@ -157,9 +200,13 @@ impl Root {
 
     /// An existing regular file inside the root, following symlinks.
     pub fn existing(&self, path: &str, extension: &str) -> Result<PathBuf> {
-        let located = self.locate(path, extension)?;
+        self.existing_in(&self.look(), path, extension)
+    }
+
+    fn existing_in(&self, allowed: &Allowed, path: &str, extension: &str) -> Result<PathBuf> {
+        let located = self.locate_in(allowed, path, extension)?;
         let real = fs::canonicalize(&located).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
-        if !self.holds(&real) {
+        if !allowed.holds(&real) {
             return Err(refuse(format!("{path:?} points outside the workspace root")));
         }
         if !real.is_file() {
@@ -171,12 +218,13 @@ impl Root {
     /// An existing regular file that will only be read: one inside the roots,
     /// or one allowed by itself. Where the path leads decides, not its name.
     pub fn readable(&self, path: &str, extension: &str) -> Result<PathBuf> {
-        let inside = self.existing(path, extension);
+        let allowed = self.allowed();
+        let inside = self.existing_in(&allowed, path, extension);
         let Err(Error { code: Code::UnsafePath, .. }) = &inside else { return inside };
         let named = Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(extension));
         // `canonicalize` gives the one real path of a file; the allowed ones are kept by theirs.
         match fs::canonicalize(self.main.join(path)) {
-            Ok(real) if named && real.is_file() && self.files().contains(&real) => Ok(real),
+            Ok(real) if named && real.is_file() && allowed.files.contains(&real) => Ok(real),
             _ => inside,
         }
     }
@@ -194,7 +242,7 @@ impl Root {
     /// [`PendingFolder::commit`] renames it into place. Anything already at
     /// `path` is refused.
     pub fn begin_folder(&self, path: &str) -> Result<PendingFolder> {
-        let target = self.locate_named(path)?;
+        let target = self.locate_named(&self.look(), path)?;
         let name = target.file_name().unwrap().to_string_lossy();
         if portable_name(&name) != name {
             return Err(Error::new(Code::InvalidRequest, format!("a folder named {name:?} cannot be opened on every system; {:?} can", portable_name(&name))));

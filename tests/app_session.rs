@@ -446,3 +446,134 @@ fn a_server_reads_the_files_the_app_and_its_caller_allow() {
     assert_eq!(import(&["--file", &clip])["isError"], false);
     assert_eq!(import(&["--file-list", &list])["isError"], false);
 }
+
+/// A mono 16-bit WAV of `n` samples at 48 kHz, all of `level`: a file unlike any of another level.
+fn wav(level: i16, n: u32) -> Vec<u8> {
+    let bytes = n * 2;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend_from_slice(&48_000u32.to_le_bytes());
+    out.extend_from_slice(&96_000u32.to_le_bytes());
+    out.extend_from_slice(b"\x02\0\x10\0data");
+    out.extend_from_slice(&bytes.to_le_bytes());
+    (0..n).for_each(|_| out.extend_from_slice(&level.to_le_bytes()));
+    out
+}
+
+/// What was decoded of a file is no more to be had than the file. Needs ffmpeg.
+#[test]
+fn what_is_kept_of_a_withdrawn_file_is_not_used() {
+    let (root, far, lists) = (Dir::new("kept-root"), Dir::new("kept-far"), Dir::new("kept-list"));
+    std::fs::write(far.path().join("tone.wav"), wav(9000, 48_000)).unwrap();
+    std::fs::write(root.path().join("near.wav"), wav(7000, 48_000)).unwrap();
+    let (tone, list) = (far.file("tone.wav"), lists.path().join("files.json"));
+    let allow = |files: Value| std::fs::write(&list, json!({ "files": files }).to_string()).unwrap();
+    allow(json!([tone]));
+    let mut ws = Workspace::with_cache(root.path(), tomada::CacheConfig::default()).unwrap();
+    ws.follow_file_list(&list);
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    let (far_sound, near) = (ws.media_import("p.toma", &tone).unwrap().hash, ws.media_import("p.toma", "near.wav").unwrap().hash);
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "add_clip", "id": "far", "media": far_sound, "stream": "audio", "track": 0, "start": 0, "duration": "1/2" },
+        { "op": "add_clip", "id": "near", "media": near, "stream": "audio", "track": 0, "start": "1/2", "duration": "1/2" } ]))
+    .unwrap();
+    let head = ws.edit_apply("p.toma", 0, &ops, None, None).unwrap().revision;
+    let window = |ws: &mut Workspace, from: i64| ws.render_pcm_window("p.toma", head, from, 1000, None, None, false);
+    let (heard, beside) = (window(&mut ws, 0).unwrap().pcm, window(&mut ws, 24_000).unwrap().pcm);
+    ws.media_peaks("p.toma", &far_sound, None, None, Some(4), None).unwrap();
+    assert!(window(&mut ws, 0).unwrap().pcm == heard && ws.sound_decoders_started() == 2, "from the cache");
+
+    allow(json!([]));
+    for restarted in [false, true] {
+        if restarted {
+            ws = Workspace::with_cache(root.path(), tomada::CacheConfig::default()).unwrap();
+            ws.follow_file_list(&list);
+        }
+        for e in [
+            window(&mut ws, 0).unwrap_err(),
+            ws.media_peaks("p.toma", &far_sound, None, None, Some(4), None).unwrap_err(),
+            ws.media_silences("p.toma", &far_sound, None, None, None, None).unwrap_err(),
+            ws.audio_prewarm("p.toma", head, 0, 1000, None).unwrap_err(),
+            ws.audio_measure("p.toma", &tomada::MixOptions::default()).unwrap_err(),
+        ] {
+            assert!(e.code == Code::NotFound && e.message.contains("tone.wav") && e.message.contains("may not read"), "{e}");
+        }
+        assert!(window(&mut ws, 24_000).unwrap().pcm == beside, "a part without it plays on");
+    }
+    allow(json!([tone]));
+    assert!(window(&mut ws, 0).unwrap().pcm == heard);
+    // A file in the roots that is gone is another matter: what was decoded of it is still its sound.
+    std::fs::remove_file(root.path().join("near.wav")).unwrap();
+    assert!(window(&mut ws, 24_000).unwrap().pcm == beside);
+}
+
+/// Three hundred files allowed one by one cost a call about what their folder does.
+#[test]
+fn many_single_files_are_as_quick_as_their_folder() {
+    let (root, far, lists) = (Dir::new("many-root"), Dir::new("many-far"), Dir::new("many-list"));
+    let files: Vec<String> = (0..300)
+        .map(|i| {
+            let file = far.path().join(format!("{i}.wav"));
+            std::fs::write(&file, wav(i as i16 + 1, 480)).unwrap();
+            file.to_str().unwrap().to_string()
+        })
+        .collect();
+    let list = lists.path().join("files.json");
+    std::fs::write(&list, json!({ "files": files }).to_string()).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/mark.svg"), root.path().join("mark.svg")).unwrap();
+    let mut listed = Workspace::without_cache(root.path()).unwrap();
+    listed.follow_file_list(&list);
+    listed.project_create("p.toma", 64, 36).unwrap();
+    let imported = listed.media_import_many("p.toma", &files).unwrap();
+    assert_eq!(imported.imported, 300);
+    let svg = listed.asset_import("p.toma", "mark.svg", tomada::AssetKind::Svg).unwrap().hash;
+    let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "add_vector", "svg": svg, "x": 0, "y": 0 }])).unwrap();
+    listed.edit_apply("p.toma", 0, &ops, None, None).unwrap();
+    let mut folder = Workspace::without_cache(root.path()).unwrap();
+    folder.add_root(far.path()).unwrap();
+
+    let still = |ws: &mut Workspace| {
+        // The first starts the graphics adapter; the best of the rest is the call itself.
+        (0..5)
+            .map(|_| {
+                let began = std::time::Instant::now();
+                ws.render_png("p.toma", "still.png", None, true).unwrap();
+                began.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (by_folder, by_list) = (still(&mut folder), still(&mut listed));
+    eprintln!("300 linked files: {by_folder:?} by folder, {by_list:?} by list");
+    assert!(by_list < by_folder * 2 + Duration::from_millis(60), "{by_list:?} by list, {by_folder:?} by folder");
+}
+
+/// A file allowed by itself opens nothing it names: a playlist called a video
+/// is refused, whatever it points to. The kinds are in tests/media_formats.rs.
+#[test]
+fn a_single_file_that_is_a_playlist_opens_nothing() {
+    let (root, far) = (Dir::new("list-root"), Dir::new("list-far"));
+    make_media::plate(far.path(), 64, 36, 1);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = format!("http://{}/plate.mp4", listener.local_addr().unwrap());
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    for (i, of) in ["plate.mp4".to_string(), far.file("plate.mp4"), address].iter().enumerate() {
+        let concat = format!("ffconcat version 1.0\nfile '{of}'\n");
+        let hls = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n{of}\n#EXT-X-ENDLIST\n");
+        let dash = format!(
+            "<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\" type=\"static\" mediaPresentationDuration=\"PT1S\" minBufferTime=\"PT1S\"><Period><AdaptationSet mimeType=\"video/mp4\"><Representation id=\"1\" bandwidth=\"1000\" width=\"64\" height=\"36\" codecs=\"avc1.42c00a\"><BaseURL>{of}</BaseURL></Representation></AdaptationSet></Period></MPD>\n"
+        );
+        for (kind, text) in [("concat", concat), ("hls", hls), ("dash", dash)] {
+            let file = far.path().join(format!("{kind}-{i}.mp4"));
+            std::fs::write(&file, text).unwrap();
+            ws.add_file(&file).unwrap();
+            let e = ws.media_import("p.toma", file.to_str().unwrap()).unwrap_err();
+            assert!(e.code == Code::Media && e.message.contains("never playlists"), "{kind} of {of}: {e}");
+        }
+    }
+    assert!(listener.accept().is_err(), "no address was asked");
+}

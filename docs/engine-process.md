@@ -127,6 +127,9 @@ A project may link media outside its folder, such as one clip in Downloads. Allo
 - It is only read. No output goes to its folder or replaces it, and a `.toma` file allowed this way is still not opened: a project is written to, so its folder must be a root.
 - Where a path leads decides, not its name. A link to an allowed file reads that file; a link in the place of an allowed file that leads elsewhere is refused. `--file` allows the file its path leads to when the server starts. In a list or a record the file must be named itself: an entry that is a link is passed over.
 - Withdrawn from the list or the record, or moved, it is refused from the next call on, as media that is missing.
+- What is allowed is read once for each call, at its start. A long export goes on with what was allowed when it began.
+- Withdrawing a file also ends the use of what the engine kept of it: its cached frames, sound and peaks are not returned.
+- A path is checked and then opened, in two steps. Someone who can write to the file's folder can swap the file, or put a link in its place, between the two, and the engine then reads what is there. Its content hash is checked against the one imported, but not at that same instant. Allow files only in folders that nobody else can write to.
 - No tool allows a file: only who starts the server, or writes the list or record, can.
 
 ## Paths
