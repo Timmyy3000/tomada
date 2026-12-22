@@ -644,7 +644,7 @@ function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting
     <section className={styles.hero} aria-label="Last project" data-missing={recent.missing || undefined} {...waiting}>
       {/* The picture and the name open it too, for the pointer; the button beside them is the one in the tab order. */}
       <div className={styles.heroStill} onClick={openIt}>
-        {recent.thumbnailUrl && <StillImage src={recent.thumbnailUrl} />}
+        <StillImage src={recent.thumbnailUrl} size={40} />
       </div>
       <div className={styles.heroSide}>
         <h1 className={`${styles.title} ${styles.heroTitle}`} onClick={openIt}>
@@ -696,7 +696,7 @@ function RecentCard({ recent, showFolder, actions }: ProjectProps) {
         title={recent.path}
         aria-label={recent.missing ? `Locate ${recent.name}` : undefined}
       >
-        <span className={styles.still}>{recent.thumbnailUrl && <StillImage src={recent.thumbnailUrl} />}</span>
+        <span className={styles.still}><StillImage src={recent.thumbnailUrl} size={22} /></span>
         <span className={styles.cardLine}>
           <span className={styles.cardName}>{recent.name}</span>
           <span>{lengthOf(recent)}</span>
@@ -708,9 +708,10 @@ function RecentCard({ recent, showFolder, actions }: ProjectProps) {
   );
 }
 
-function StillImage({ src }: { src: string }) {
+/** A project's picture; a film's sign while there is none, or it can't be read. */
+function StillImage({ src, size }: { src: string | undefined; size: number }) {
   const [broken, setBroken] = useState(false);
-  return broken ? null : <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />;
+  return !src || broken ? <Film size={size} strokeWidth={1.4} aria-hidden /> : <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />;
 }
 
 /** Home's gear: opens Settings (24), the same dialog as Edit → Settings… and Ctrl+,. */

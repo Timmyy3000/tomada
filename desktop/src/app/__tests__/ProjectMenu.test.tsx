@@ -60,7 +60,8 @@ describe("the project menu", () => {
     fireEvent.keyUp(window, { key: "Alt" });
     expect(play).toHaveFocus();
     alt();
-    expect(item("Project", "Back to Home")).toHaveFocus();
+    // On Edit, so that Enter opens it: on the first line it would leave the project.
+    expect(item("Project", "Edit")).toHaveFocus();
     alt();
     expect(screen.queryByRole("menu")).toBeNull();
     expect(play).toHaveFocus();
@@ -99,7 +100,7 @@ describe("the project menu", () => {
     const play = screen.getAllByRole("button", { name: /^Play/ })[0]!;
     play.focus();
     alt();
-    await user.keyboard("{ArrowUp}");
+    await user.keyboard("{Home}{ArrowUp}");
     expect(item("Project", "Settings")).toHaveFocus();
     await user.keyboard("{Home}{ArrowDown}");
     expect(item("Project", "New project")).toHaveFocus();

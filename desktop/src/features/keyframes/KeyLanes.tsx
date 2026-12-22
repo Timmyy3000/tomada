@@ -145,7 +145,7 @@ function ClipKeys({ clip, lane, ppf, fps, locked, selectedAt }: { clip: Clip; la
   };
   const move = async (from: number, to: number) => {
     if (to === from) return;
-    if (keys.some((k) => k.at === to)) return api.getState().notify(`There's already a ${lane.label} keyframe at ${when(to)}.`);
+    if (keys.some((k) => k.at === to)) return api.getState().notify(`There’s already a ${lane.label} keyframe at ${when(to)}.`);
     const focused = els.current.get(from) === document.activeElement;
     const ok = await api.getState().edit({ type: "moveKeyframe", clipId: clip.id, target: lane.target, from, to }, `Moved the ${lane.label} keyframe to ${when(to)}`, `Move ${lane.label} keyframe`);
     if (!ok) return;

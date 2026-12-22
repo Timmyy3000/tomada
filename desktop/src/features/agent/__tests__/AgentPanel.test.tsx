@@ -88,7 +88,7 @@ describe("Agent panel", () => {
 
   it("shows an honest demo notice", async () => {
     await setup();
-    expect(screen.getByRole("note")).toHaveTextContent("Demo mode. No agent is connected, so requests aren't sent.");
+    expect(screen.getByRole("note")).toHaveTextContent("Demo mode. No agent is connected, so requests aren’t sent.");
   });
 
   it("selects a model from its popover and hides effort when unsupported", async () => {
@@ -134,7 +134,7 @@ describe("Agent panel", () => {
     await user.click(button());
     const claude = screen.getByRole("group", { name: "Claude Code" });
     expect(within(claude).getAllByRole("menuitemradio").map((r) => r.textContent)).toEqual(["Defaultclaude-opus-5-6", "Opusclaude-opus-5-6"]);
-    expect(within(claude).getByRole("status")).toHaveTextContent("Couldn't get the model list.");
+    expect(within(claude).getByRole("status")).toHaveTextContent("Couldn’t get the model list.");
     expect(within(screen.getByRole("group", { name: "Codex" })).getAllByRole("menuitemradio")).toHaveLength(12);
     // Across the groups: End is the last model of the last provider, and Down from it comes round to the first.
     await user.keyboard("{End}");

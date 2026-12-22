@@ -529,7 +529,7 @@ function ModelAndEffort() {
                   ))}
                   {(list === "loading" || list === "failed") && (
                     <p className={styles.menuNote} role="status">
-                      {list === "loading" ? "Loading models…" : "Couldn't get the model list."}
+                      {list === "loading" ? "Loading models…" : "Couldn’t get the model list."}
                     </p>
                   )}
                 </div>

@@ -489,7 +489,7 @@ describe("Timeline placement", () => {
     act(() => {
       fireEvent.pointerMove(window, { clientX: 100 + dx, clientY: 100 });
     });
-    const why = "Can't move: street.mov would overlap interview-b.mp4 on V1.";
+    const why = "Can’t move: street.mov would overlap interview-b.mp4 on V1.";
     expect(refusal()).toHaveTextContent(why);
     expect(screen.queryByLabelText(/^New track/)).toBeNull();
     await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100 + dx, clientY: 100 }));

@@ -263,7 +263,7 @@ export function AgentPanel() {
 const DemoNote = () => (
   <p className={styles.banner} role="note">
     <Info size={15} aria-hidden />
-    <span>Demo mode. No agent is connected, so requests aren't sent. Connect Claude Code or Codex in Settings.</span>
+    <span>Demo mode. No agent is connected, so requests aren’t sent. Connect Claude Code or Codex in Settings.</span>
   </p>
 );
 

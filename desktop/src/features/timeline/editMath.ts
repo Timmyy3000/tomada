@@ -313,7 +313,7 @@ export function placeAssetsOps(seq: Sequence, assets: MediaAsset[], start: Frame
     }
     const dur = Math.max(1, asset.duration);
     const r = insertOps(work, asset, at, 0, dur, to);
-    if (!r.ok) return { ok: false, reason: assets.length > 1 ? `Can't place ${asset.name}: ${r.reason}` : r.reason };
+    if (!r.ok) return { ok: false, reason: assets.length > 1 ? `Can’t place ${asset.name}: ${r.reason}` : r.reason };
     const pictureRow = r.placement.rows.picture;
     const soundRow = r.placement.rows.sound;
     if (pictureRow) last.picture = pictureRow;
@@ -353,7 +353,7 @@ export function planMove(seq: Sequence, clipIds: Id[], delta: Frames, dragged?: 
     dragged = undefined;
     for (const c of d === 0 ? [] : moving) {
       const hit = seq.clips.find((o) => !moving.includes(o) && o.trackId === c.trackId && overlaps(o, c.start + d, clipEnd(c) + d));
-      if (hit) return { ok: false, reason: `Can't move: ${nameOf(media, c)} would overlap ${nameOf(media, hit)} on ${seq.tracks.find((t) => t.id === c.trackId)!.ref}.` };
+      if (hit) return { ok: false, reason: `Can’t move: ${nameOf(media, c)} would overlap ${nameOf(media, hit)} on ${seq.tracks.find((t) => t.id === c.trackId)!.ref}.` };
     }
   }
   const order = [...moving].sort((a, b) => Number(b.id === dragged?.clipId) - Number(a.id === dragged?.clipId));

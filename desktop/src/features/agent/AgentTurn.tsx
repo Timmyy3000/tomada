@@ -159,7 +159,7 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
       )}
       {a.status === "failed" && (
         <TurnEnd failed onRetry={onRetry}>
-          {["Couldn't finish.", a.error, a.edits > 0 && kept(a.edits)].filter(Boolean).join(" ")}
+          {["Couldn’t finish.", a.error, a.edits > 0 && kept(a.edits)].filter(Boolean).join(" ")}
         </TurnEnd>
       )}
       {a.status === "stopped" && <TurnEnd>{["You stopped it here.", a.edits > 0 && kept(a.edits)].filter(Boolean).join(" ")}</TurnEnd>}

@@ -430,7 +430,7 @@ describe("planned moves", () => {
     const { sequence: seq, media } = demoProject();
     const both = ["c-street", "c-product"];
     // 6 s later street (V1, 0:00 to 0:06) would land on the interview; product has room on V2.
-    expect(planMove(seq, both, 6 * FPS, undefined, media)).toEqual({ ok: false, reason: "Can't move: street.mov would overlap interview-b.mp4 on V1." });
+    expect(planMove(seq, both, 6 * FPS, undefined, media)).toEqual({ ok: false, reason: "Can’t move: street.mov would overlap interview-b.mp4 on V1." });
     // The hovered row is ignored too: nothing goes to another row.
     expect(planMove(seq, both, 6 * FPS, { clipId: "c-street", target: "new" }, media).ok).toBe(false);
     // Where both have room (1 s later) they move in time only, even with another row hovered.

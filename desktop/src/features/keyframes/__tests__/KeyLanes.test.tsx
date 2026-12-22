@@ -105,7 +105,7 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     await act(() => store.getState().edit({ type: "moveKeyframe", clipId: "c-product", target: { property: "scale" }, from: 8, to: 7 }, "x"));
     await act(() => store.getState().edit({ type: "moveKeyframe", clipId: "c-product", target: { property: "scale" }, from: 120, to: 8 }, "x"));
     fireEvent.keyDown(screen.getAllByRole("slider", { name: "Scale keyframe at 0:12" })[0]!, { key: "ArrowRight" });
-    expect(store.getState().toast?.text).toBe("There's already a Scale keyframe at 0:12.");
+    expect(store.getState().toast?.text).toBe("There’s already a Scale keyframe at 0:12.");
   });
 
   it("keeps showing a key a trim left outside the clip, dimmed, so it can be moved back", async () => {

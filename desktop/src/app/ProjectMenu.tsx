@@ -70,6 +70,7 @@ export function ProjectMenu() {
   /** The open menus, the project's own first. */
   const levels = useRef<(HTMLDivElement | null)[]>([]);
   const fromEnd = useRef(false);
+  const onEdit = useRef(false);
   /** Where focus was before Alt opened the menu; it goes back there on Escape, Alt, or once an item runs. Only Alt sets it. */
   const returnTo = useRef<HTMLElement | null>(null);
 
@@ -144,13 +145,16 @@ export function ProjectMenu() {
     setOpen(false);
     setPath([]);
   };
-  const show = (last = false) => {
+  const show = (last = false, byAlt = false) => {
     fromEnd.current = last;
+    onEdit.current = byAlt;
     setOpen(true);
   };
-  // Menu puts the focus on its first item by itself.
+  // Menu puts the focus on its first item by itself. Opened by Alt it is on Edit: Enter then opens that, and doesn't
+  // leave the project.
   useLayoutEffect(() => {
-    if (open && fromEnd.current) [...levels.current[0]!.querySelectorAll<HTMLElement>(ITEM)].at(-1)?.focus();
+    if (open && onEdit.current) levels.current[0]!.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.focus();
+    else if (open && fromEnd.current) [...levels.current[0]!.querySelectorAll<HTMLElement>(ITEM)].at(-1)?.focus();
   }, [open]);
 
   const latest = useRef({ open, close, restore });
@@ -174,7 +178,7 @@ export function ProjectMenu() {
       }
       returnTo.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
       document.documentElement.dataset.input = "keyboard";
-      show();
+      show(false, true);
     };
     const disarm = () => {
       armed = false;

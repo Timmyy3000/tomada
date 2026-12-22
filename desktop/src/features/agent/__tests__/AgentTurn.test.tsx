@@ -101,7 +101,7 @@ describe("an agent turn in the panel", () => {
         store.getState().setDraft("Cut it");
         await store.getState().send();
       });
-      expect(screen.getByRole("alert")).toHaveTextContent("Couldn't finish. Lost.");
+      expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t finish. Lost.");
       const button = screen.queryByRole("button", { name: "Try again" });
       expect(button !== null).toBe(again);
       if (button) {
