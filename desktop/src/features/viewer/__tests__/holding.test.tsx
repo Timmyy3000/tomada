@@ -6,10 +6,10 @@ import { createEditorStore, StoreContext } from "../../../state/store";
 import { Viewer } from "../Viewer";
 
 /** The viewer on a project with a word over all of it, which only the engine can draw; its stretches only end when stopped. */
-async function shown(frame: EnginePicture["frame"]) {
+async function shown(frame: EnginePicture["frame"], layers: object[] = [{ id: "t", kind: "text", text: "Words" }]) {
   const stretch = vi.fn<EnginePicture["stretch"]>((_from, _to, _key, signal) => new Promise((_done, stopped) => signal.addEventListener("abort", () => stopped(new Error("cancelled")))));
   const engine: EnginePicture = {
-    state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] }, layers: [{ id: "t", kind: "text", text: "Words" }] },
+    state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] }, layers },
     fps: { n: 30n, d: 1n },
     frame,
     stretch,
@@ -69,4 +69,14 @@ it("draws only the frame under the playhead while it is dragged, and goes on ahe
   }
   expect(stretch).not.toHaveBeenCalled();
   await vi.waitFor(() => expect(stretch).toHaveBeenCalledTimes(1), { timeout: 2000 });
+});
+
+it("keeps the last picture over footage that hasn't loaded yet", async () => {
+  // Words for the first second only; after it the viewer plays the footage itself.
+  let answer = true;
+  const { store, still } = await shown(async (f) => (answer ? `still-${f}.png` : new Promise(() => {})), [{ id: "t", kind: "text", text: "Words", start: "0", duration: "1" }]);
+  await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
+  answer = false;
+  act(() => store.getState().seek(200));
+  expect(still()).toMatch(/^still-0\.png/);
 });

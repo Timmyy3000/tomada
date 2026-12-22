@@ -112,6 +112,8 @@ export interface ShownPicture {
   media: MediaAsset[];
   /** The engine's frame to draw over everything, or null. */
   still: string | null;
+  /** The last of its frames shown, for as long as the viewer's own picture of this place hasn't loaded. */
+  last: string | null;
   /** Playing over what isn't drawn yet: the last right picture stays, never the footage without what lies over it. */
   holding: boolean;
   /** The picture on screen is the engine's, captions and all. */
@@ -169,14 +171,15 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
 
   const picture = useMemo(() => (active ? withPrepared(seq, project.media, active.stretches, queue.ready) : { seq, media: project.media }), [active, seq, project.media, queue, drawn]);
   const retry = useCallback(() => queue.retry(), [queue]);
-  if (!active || frame >= total) return { ...picture, still: null, holding: false, whole: false, missing: null, retry };
+  if (!active || frame >= total) return { ...picture, still: null, last: null, holding: false, whole: false, missing: null, retry };
 
   const here = active.plan.engineOnly(frame, frame + 1) ? active.stretches.find((s) => s.from <= frame && frame < s.to) : undefined;
   const prepared = !!active.stretches.find((s) => s.from <= frame && frame < s.to && queue.ready.has(s.key));
   const exact = stillKey === null ? undefined : queue.stills.get(stillKey);
   // Until this frame is drawn: what the viewer draws itself when that is right, else the last engine frame.
-  const still = exact ?? (here && !prepared ? [...queue.stills.values()].at(-1) : undefined) ?? null;
+  const last = [...queue.stills.values()].at(-1) ?? null;
+  const still = exact ?? (here && !prepared ? last : null);
   const failed = here && (queue.failed.get(here.key) ?? (stillKey === null ? undefined : queue.failed.get(stillKey)));
   const holding = playing && !!here && !prepared;
-  return { ...picture, still, holding, whole: prepared || still !== null || holding, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : !front && playing ? "away" : "preparing", retry };
+  return { ...picture, still, last, holding, whole: prepared || still !== null || holding, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : !front && playing ? "away" : "preparing", retry };
 }

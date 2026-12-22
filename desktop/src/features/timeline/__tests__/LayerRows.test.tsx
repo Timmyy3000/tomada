@@ -235,6 +235,10 @@ describe("text and graphics on the timeline", () => {
     const clip = sequence.clips.find((c) => c.id === store.getState().selectedClipIds[0])!;
     expect(sequence.tracks.find((t) => t.id === clip.trackId)!.ref).toMatch(/^V/);
     expect(document.querySelector("[data-clip-box]")).toHaveAttribute("data-clip-box", clip.id);
+    // Also on a frame with no text or graphic at all.
+    act(() => (store.setState({ project: { ...store.getState().project!, sequence: { ...sequence, layers: [] } } }), store.getState().selectClips([])));
+    click(1500, 1000);
+    await vi.waitFor(() => expect(store.getState().selectedClipIds).toContain(clip.id));
   });
 
   it("doesn't pick a layer behind footage that covers it, and does where the footage is see-through", async () => {
