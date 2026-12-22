@@ -398,7 +398,7 @@ impl Layer {
 }
 
 pub use crate::staging::{Anchor, Staging};
-pub use crate::groups::{LayerAt, LayerGroup};
+pub use crate::groups::{LayerAt, LayerGroup, LayerWas};
 
 impl<'de> Deserialize<'de> for Layer {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Layer, D::Error> {
@@ -1119,7 +1119,7 @@ fn duck_recovery() -> Time {
 }
 
 /// Tells an absent field (leave it) from `null` (clear it).
-fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
+pub(crate) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
 }
 
@@ -1262,6 +1262,9 @@ pub enum Op {
         /// Layers to take away.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         gone: Vec<String>,
+        /// Layers that were only moved, in place, time or group.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<LayerWas>,
         /// Everything set on groups.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         groups: Vec<LayerGroup>,
