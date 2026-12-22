@@ -192,6 +192,10 @@
 .transport { display: flex; align-items: center; gap: var(--space-4); margin: 0 auto; }
 .play { color: var(--color-viewer-label); }
 .end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-4); }
+/* As wide as with the zoom and the small window, which come later: the transport stays where it is then. */
+@container viewer (min-width: 400px) {
+  .end { min-width: 140px; }
+}
 .time { display: inline-flex; gap: var(--space-8); font-size: var(--type-ui-size); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .total { color: var(--color-viewer-dim); font-weight: var(--weight-regular); }
 

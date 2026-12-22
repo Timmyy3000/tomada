@@ -55,11 +55,18 @@ describe("collapsing the Media panel", () => {
     expect(mediaHidden()).toBe(false);
   });
 
-  it("the rail's Media button also collapses an open panel, keeping focus on itself", async () => {
+  it("the rail's Media button also closes an open panel: a click leaves no focus behind, the keyboard keeps it", async () => {
     const user = userEvent.setup();
     await user.click(railMedia());
     expect(panel()).not.toBeVisible();
     expect(railMedia()).toHaveAttribute("aria-expanded", "false");
+    expect(document.body).toHaveFocus();
+    railMedia().focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: "Media" })).toHaveFocus();
+    railMedia().focus();
+    await user.keyboard("{Enter}");
+    expect(panel()).not.toBeVisible();
     expect(railMedia()).toHaveFocus();
   });
 
