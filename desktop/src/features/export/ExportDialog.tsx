@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Film, Folder, Minus, TriangleAlert } from "lucide-react";
 import type { ExportSettings } from "../../adapter/client";
@@ -559,7 +559,6 @@ export function ExportDialog({ project }: { project: Project }) {
 
 /** The job under the Export button. It is beside the editor, not over it: keys and clicks elsewhere go on as ever. */
 function Card({ poster, title, sub, onClose, children }: { poster: string | undefined; title: ReactNode; sub: ReactNode; onClose: () => void; children: ReactNode }) {
-  const titleId = useId();
   return createPortal(
     <div
       role="dialog"
@@ -575,7 +574,7 @@ function Card({ poster, title, sub, onClose, children }: { poster: string | unde
       <div className={styles.cardHead}>
         <span className={styles.thumb}>{poster && <img src={poster} alt="" />}</span>
         <span className={styles.cardText}>
-          <h3 id={titleId} aria-live="polite">
+          <h3 aria-live="polite">
             {title}
           </h3>
           <span>{sub}</span>
