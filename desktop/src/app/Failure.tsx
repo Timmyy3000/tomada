@@ -35,9 +35,9 @@ class Catch extends Component<CatchProps, { failed: { error: unknown } | null }>
 function useWorkIsSafe(): string {
   const s = useContext(StoreContext)?.getState();
   if (!s) return "";
-  if (s.client.mode === "demo") return "Demo projects aren't saved.";
+  if (s.client.mode === "demo") return "Demo projects aren’t saved.";
   if (s.saveState.kind === "saved" && !s.editsWaiting()) return "Your edits are saved.";
-  return s.saveState.kind === "failed" ? `Your last edit isn't saved: ${s.saveState.message}` : "Your last edit may not be saved yet.";
+  return s.saveState.kind === "failed" ? `Your last edit isn’t saved: ${s.saveState.message}` : "Your last edit may not be saved yet.";
 }
 
 const NOTHING = () => () => {};
@@ -101,7 +101,7 @@ function ScreenFailed({ error, again }: { error: unknown; again: () => void }) {
   return (
     <main className={styles.screen}>
       <div className={styles.card} role="alert">
-        <h1 className={styles.title}>{`${open ? project.name : "Your projects"} couldn't be shown`}</h1>
+        <h1 className={styles.title}>{`${open ? project.name : "Your projects"} couldn’t be shown`}</h1>
         <p className={styles.text}>{open ? `${safe} Open it again to carry on.` : "Nothing in them has changed."}</p>
         {words}
         <div className={styles.actions}>

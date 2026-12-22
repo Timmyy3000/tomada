@@ -190,15 +190,15 @@ describe.skipIf(!BIN)("an Editable project copy (TOMADA_MCP)", { timeout: 60_000
     const { root, client, project, exports } = await setup();
     const say = async (name: string) => plainError(await failure(client.exportProject(project.id, name))).text;
     await fs.mkdir(`${root}/exports/Copy`);
-    expect(await say("Copy")).toBe("There's already something called Copy there. Choose another folder name.");
-    expect(await say("CON")).toBe("Windows can't have a folder called CON. Try _CON.");
+    expect(await say("Copy")).toBe("There’s already something called Copy there. Choose another folder name.");
+    expect(await say("CON")).toBe("Windows can’t have a folder called CON. Try _CON.");
     expect(await exports()).toEqual(["Copy"]);
     await fs.rm(`${root}/exports`, { recursive: true, force: true });
-    expect(await say("Copy")).toBe("The exports folder doesn't exist in the workspace.");
+    expect(await say("Copy")).toBe("The exports folder doesn’t exist in the workspace.");
     const outside = await fs.realpath(await fs.mkdtemp(`${tmp}/tomada-outside-`));
     roots.push(outside);
     await fs.symlink(outside, `${root}/exports`);
-    expect(await say("Copy")).toBe("The exports folder leads outside the workspace, so the copy can't go there.");
+    expect(await say("Copy")).toBe("The exports folder leads outside the workspace, so the copy can’t go there.");
     expect(await fs.readdir(outside)).toEqual([]);
   });
 
@@ -206,7 +206,7 @@ describe.skipIf(!BIN)("an Editable project copy (TOMADA_MCP)", { timeout: 60_000
     const { client, project, exports } = await setup({ base: SMALL! });
     const e = await failure(client.exportProject(project.id, "Copy"));
     expect(e.code).toBe("no_space");
-    expect(plainError(e).text).toMatch(/^There isn't enough free space\. It needs \d+ MB and the disk has \d+ MB\.$/);
+    expect(plainError(e).text).toMatch(/^There isn’t enough free space\. It needs \d+ MB and the disk has \d+ MB\.$/);
     expect(await exports()).toEqual([]);
   });
 });

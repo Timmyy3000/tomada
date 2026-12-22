@@ -23,6 +23,6 @@ export function tookBack(before: Sequence, r: Pick<EditResult, "sequence" | "und
   if (!r.undone?.agent && total < A_LOT) return null;
   const heard = clips.filter((c) => sound.has(c.trackId)).length;
   const what = [...some(clips.length - heard, "video clip", "video clips"), ...some(heard, "sound clip", "sound clips"), ...some(layers, "text or graphic", "texts and graphics"), ...some(cues.length, "caption", "captions")];
-  const name = r.undone?.label ? `\u201c${r.undone.label}\u201d` : r.undone?.agent ? "the agent's step" : "a step";
+  const name = r.undone?.label ? `\u201c${r.undone.label}\u201d` : r.undone?.agent ? "the agent’s step" : "a step";
   return `Took back ${name}${what.length ? `: ${what.join(", ")}` : ""}.`;
 }

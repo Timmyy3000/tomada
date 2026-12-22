@@ -154,7 +154,7 @@ describe("Home", () => {
 
       await user.type(input, "First walkthrough");
       await user.click(screen.getByRole("button", { name: "Create project" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't create the project. A project with this name is already in this folder.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the project. A project with this name is already in this folder.");
       expect(input).toHaveValue("First walkthrough");
     });
 

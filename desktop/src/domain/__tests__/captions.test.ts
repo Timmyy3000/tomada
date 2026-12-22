@@ -76,7 +76,7 @@ describe("SRT import (18, core 3)", () => {
   it("refuses the whole file with the first affected cue and why", () => {
     expect(parseSrt("", 30)).toEqual({ error: { cue: 1, reason: "The file has no captions." } });
     expect(parseSrt("1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n00:00:01,500 --> 00:00:03,000\nB", 30)).toEqual({ error: { cue: 2, reason: "It overlaps the caption before it." } });
-    expect(parseSrt("1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n1:2 --> 3\nB", 30)).toEqual({ error: { cue: 2, reason: "Its times aren't in SRT form (00:00:01,000 --> 00:00:02,500)." } });
+    expect(parseSrt("1\n00:00:01,000 --> 00:00:02,000\nA\n\n2\n1:2 --> 3\nB", 30)).toEqual({ error: { cue: 2, reason: "Its times aren’t in SRT form (00:00:01,000 --> 00:00:02,500)." } });
     expect(parseSrt("1\n00:00:03,000 --> 00:00:02,000\nA", 30)).toEqual({ error: { cue: 1, reason: "It ends before it starts." } });
     expect(parseSrt("1\n00:00:01,000 --> 00:00:02,000\n", 30)).toEqual({ error: { cue: 1, reason: "It has no text." } });
   });

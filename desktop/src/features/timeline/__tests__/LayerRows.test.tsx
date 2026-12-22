@@ -659,7 +659,7 @@ describe("text and graphics on the timeline", () => {
       await twice();
       client.applyEdit = () => Promise.reject(Object.assign(new Error("no"), { code: "no_space" }));
       await user.keyboard("lost{Enter}");
-      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("There isn't enough free space"));
+      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("There isn’t enough free space"));
       expect(field()).toHaveValue("lost");
     });
 
@@ -866,7 +866,7 @@ describe("text and graphics on the timeline", () => {
       await type("Words", "were");
       await agent(RAW.filter((l) => l.id !== "line-are-3"));
       await settles();
-      expect(store.getState().toast).toMatchObject({ text: "“were” wasn't saved. It isn't in the project any more.", keep: true });
+      expect(store.getState().toast).toMatchObject({ text: "“were” wasn’t saved. It isn’t in the project any more.", keep: true });
 
       await press(/^We, |^We$|^We are/);
       await type("Words", "They");
@@ -874,7 +874,7 @@ describe("text and graphics on the timeline", () => {
       await user.tab();
       await settles();
       expect(screen.getByLabelText("Words")).toHaveValue("They");
-      expect(screen.getByRole("alert")).toHaveTextContent("There isn't enough free space on the disk.");
+      expect(screen.getByRole("alert")).toHaveTextContent("There isn’t enough free space on the disk.");
     });
   });
 

@@ -21,7 +21,7 @@ export function useCantPlay(asset: MediaAsset | undefined): Unplayable | null {
 export function UnplayableMark({ asset, className, size = 12 }: { asset: MediaAsset | undefined; className?: string | undefined; size?: number }) {
   const problem = useCantPlay(asset);
   if (!problem) return null;
-  const label = problem.part === "sound" ? "Sound can't play here" : "Can't preview here";
+  const label = problem.part === "sound" ? "Sound can’t play here" : "Can’t preview here";
   const Icon = problem.part === "sound" ? VolumeX : MonitorX;
   return (
     <span className={className} data-unplayable={problem.part} title={`${label}. ${problem.reason} ${problem.fix}`} role="img" aria-label={`${label}. ${problem.reason}`}>

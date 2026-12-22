@@ -33,7 +33,7 @@ async function setup() {
   return { store, shown, video: document.querySelector("video")! };
 }
 
-const overlay = () => screen.queryByText(/^This PC can't play /);
+const overlay = () => screen.queryByText(/^This PC can’t play /);
 
 describe("a file this computer can't decode is said, never a silent black viewer", () => {
   it("on a media element decode error", async () => {
@@ -41,10 +41,10 @@ describe("a file this computer can't decode is said, never a silent black viewer
     const read = fileReadable(true);
     Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
     fireEvent.error(video);
-    expect(await screen.findByText(`This PC can't play ${shown.name}`)).toBeInTheDocument();
+    expect(await screen.findByText(`This PC can’t play ${shown.name}`)).toBeInTheDocument();
     expect(read.mock.calls[0]![1]).toMatchObject({ headers: { Range: "bytes=0-0" } });
     expect(screen.getByText(/Convert it to MP4 \(H\.264 video, AAC sound\)/)).toBeInTheDocument();
-    expect(screen.getByText(/^This computer can't decode this file/)).toBeInTheDocument();
+    expect(screen.getByText(/^This computer can’t decode this file/)).toBeInTheDocument();
   });
 
   it("on a network error it keeps the old message, not a decoding one", async () => {
@@ -52,7 +52,7 @@ describe("a file this computer can't decode is said, never a silent black viewer
     Object.defineProperty(video, "error", { configurable: true, value: { code: 2 } });
     fireEvent.error(video);
     expect(overlay()).not.toBeInTheDocument();
-    expect(screen.getByText(/Demo media isn't generated yet/)).toBeInTheDocument();
+    expect(screen.getByText(/Demo media isn’t generated yet/)).toBeInTheDocument();
   });
 
   it("code 4 on a missing file is the moved-file case: no decode verdict, nothing remembered", async () => {
@@ -73,7 +73,7 @@ describe("a file this computer can't decode is said, never a silent black viewer
     fileReadable(false);
     Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
     fireEvent.error(video);
-    expect(await screen.findByText(/Demo media isn't generated yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/Demo media isn’t generated yet/)).toBeInTheDocument();
     expect(overlay()).not.toBeInTheDocument();
     expect(unplayableOf(shown)).toBeNull();
   });
@@ -84,12 +84,12 @@ describe("a file this computer can't decode is said, never a silent black viewer
     fileReadable(false);
     Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
     fireEvent.error(video);
-    expect(await screen.findByText(/Demo media isn't generated yet/)).toBeInTheDocument();
+    expect(await screen.findByText(/Demo media isn’t generated yet/)).toBeInTheDocument();
     // Put back: the next play forgets the failure and reloads the element.
     const load = vi.spyOn(video, "load").mockImplementation(() => {});
     act(() => store.getState().setPlaying(true));
     expect(load).toHaveBeenCalled();
-    expect(screen.queryByText(/Demo media isn't generated yet/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Demo media isn’t generated yet/)).not.toBeInTheDocument();
     Object.defineProperty(video, "error", { configurable: true, value: null });
     fireEvent.loadedData(video);
     for (const r of retries) expect(r).toHaveBeenCalledWith(shown.url);
@@ -107,7 +107,7 @@ describe("a file this computer can't decode is said, never a silent black viewer
     const { video } = await setup();
     fireEvent.loadedMetadata(video); // jsdom: videoWidth 0
     expect(overlay()).toBeInTheDocument();
-    expect(screen.getByText(/Its video can't be decoded/)).toBeInTheDocument();
+    expect(screen.getByText(/Its video can’t be decoded/)).toBeInTheDocument();
   });
 
   it("when playback runs but the picture decodes nothing (black)", async () => {
@@ -133,7 +133,7 @@ describe("a file this computer can't decode is said, never a silent black viewer
     Object.defineProperty(video, "paused", { configurable: true, get: () => false });
     act(() => store.getState().setPlaying(true));
     await act(async () => vi.advanceTimersByTime(4000));
-    expect(screen.getByText(/doesn't play on this computer/)).toBeInTheDocument();
+    expect(screen.getByText(/doesn’t play on this computer/)).toBeInTheDocument();
   });
 
   it("keeps a sound-only problem as a strip, with the picture still shown", async () => {
@@ -252,7 +252,7 @@ describe("a file this computer can't decode is said, never a silent black viewer
         return { project: { ...s.project!, sequence: { ...seq, tracks: [...seq.tracks, a3], clips: [...seq.clips, slipped] } } };
       }),
     );
-    act(() => reportUnplayable(shown, { part: "picture", reason: "Its video doesn't decode on this computer: the picture stays black.", fix: "f" }));
+    act(() => reportUnplayable(shown, { part: "picture", reason: "Its video doesn’t decode on this computer: the picture stays black.", fix: "f" }));
     expect(overlay()).toBeInTheDocument();
     const audio = [...document.querySelectorAll("audio")].find((a) => a.getAttribute("src") === shown.url)!;
     expect(audio).toBeDefined();
@@ -286,6 +286,6 @@ describe("a file this computer can't decode is said, never a silent black viewer
     act(() => reportUnplayable(asset, errorVerdict(4, "picture")!));
     rerender(<UnplayableMark asset={asset} />);
     const mark = container.querySelector("[data-unplayable]")!;
-    expect(mark.getAttribute("title")).toMatch(/^Can't preview here\. This computer can't decode this file\. Convert it to MP4/);
+    expect(mark.getAttribute("title")).toMatch(/^Can’t preview here\. This computer can’t decode this file\. Convert it to MP4/);
   });
 });

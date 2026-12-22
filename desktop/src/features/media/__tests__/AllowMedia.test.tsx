@@ -35,7 +35,7 @@ it("names every file and the computers it would contact, and starts on the answe
   expect(q.getByText("D:\\Footage\\b.mp4")).toBeInTheDocument();
   expect(q.getByText(/contacts another computer: nas/)).toBeInTheDocument();
   expect(said).not.toHaveBeenCalled();
-  expect(q.getByRole("button", { name: "Don't allow" })).toHaveFocus();
+  expect(q.getByRole("button", { name: "Don’t allow" })).toHaveFocus();
   await user.click(q.getByRole("button", { name: "Allow 2 files" }));
   expect(said).toHaveBeenCalledWith(ids, true);
   expect(dialog()).toBeNull();

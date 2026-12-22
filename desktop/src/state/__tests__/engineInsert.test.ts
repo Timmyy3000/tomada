@@ -122,7 +122,7 @@ describe("add at the playhead, engine mode", () => {
     expect(store.getState().project!.sequence.clips.length).toBe(before);
     expect(store.getState().selectedClipIds).toEqual([]);
     const toast = store.getState().toast!;
-    expect(toast.text).toBe("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
+    expect(toast.text).toBe("DocsydeRelaunch.mp4 can’t be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
     expect(toast.undoable).toBe(false);
     expect(toast.detail).toMatch(/^ops\[1\]: "DocsydeRelaunch\.mp4" has 6 audio channels.*revision 0$/);
     expect(warned.some((w) => w.join(" ").includes("6 audio channels"))).toBe(true);

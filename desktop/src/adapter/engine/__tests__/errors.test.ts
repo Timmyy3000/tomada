@@ -19,7 +19,7 @@ const noInternals = (text: string) => {
 describe("engine errors in plain words", () => {
   it("says a refusal plainly and keeps the engine's words as detail", () => {
     const out = plainEngineError("invalid_op", RAW_6CH);
-    expect(out.text).toBe("DocsydeRelaunch.mp4 can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
+    expect(out.text).toBe("DocsydeRelaunch.mp4 can’t be added yet: its sound has 6 channels, and only mono and stereo sound is supported.");
     expect(out.detail).toBe(RAW_6CH);
     noInternals(out.text);
   });
@@ -33,39 +33,39 @@ describe("engine errors in plain words", () => {
 
   it("rephrases the timeline refusals the desktop can hit", () => {
     const cases: [string, string, string][] = [
-      ["invalid_op", `ops[0]: "a.wav" has 6 audio channels; only mono and stereo are supported${FOOTER}`, "a.wav can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported."],
+      ["invalid_op", `ops[0]: "a.wav" has 6 audio channels; only mono and stereo are supported${FOOTER}`, "a.wav can’t be added yet: its sound has 6 channels, and only mono and stereo sound is supported."],
       ["invalid_op", `ops[0]: "still.png" has no audio stream${FOOTER}`, "still.png has no sound."],
       ["invalid_op", `ops[1]: "song.mp3" has no video stream${FOOTER}`, "song.mp3 has no picture."],
       ["invalid_op", `ops[2]: clip "c-1" would overlap "c-2" (1 .. 3) on Audio track 2; use another track or move it${FOOTER}`, "That would overlap another clip on A3."],
       ["invalid_op", `ops[0]: clip "c-1" would overlap "c-2" (0 .. 1) on Video track 0; use another track or move it${FOOTER}`, "That would overlap another clip on V1."],
       ["invalid_op", `ops[0]: source_in + duration is 3 s but the video of "beach.mov" ends at 2 s (2.000000); shorten the clip to at most 1 s${FOOTER}`, "That runs past the end of beach.mov."],
       ["invalid_op", `ops[0]: clip "x" would start at -1/30 s, before the start of the timeline${FOOTER}`, "That would start before the beginning of the timeline."],
-      ["invalid_op", `ops[0]: media "abc" is not imported; call media_import first${FOOTER}`, "That media isn't in this project any more. Import it again."],
-      ["invalid_op", `ops[0]: no clip with id "c-9"${FOOTER}`, "That clip isn't in the project any more."],
+      ["invalid_op", `ops[0]: media "abc" is not imported; call media_import first${FOOTER}`, "That media isn’t in this project any more. Import it again."],
+      ["invalid_op", `ops[0]: no clip with id "c-9"${FOOTER}`, "That clip isn’t in the project any more."],
       ["invalid_op", `ops[0]: track must be between 0 and 63${FOOTER}`, "There can be at most 64 tracks of each kind."],
       ["invalid_op", `ops[0]: move_clip changes nothing${FOOTER}`, "Nothing to change there."],
-      ["invalid_op", `ops[0]: trimming the end of clip "c-1" to 4 s would cut into level change "g-1", which covers 3 .. 5 s; trim no further than 5 s, or change it with set_gain or remove_gain first${FOOTER}`, "Couldn't trim: this clip has a volume change there."],
-      ["invalid_op", `ops[0]: clip "c-1" would be 1 s long, less than its fades need (1 s in, 1 s out); shorten them with set_fade first${FOOTER}`, "Couldn't trim: the clip would be shorter than its fades."],
-      ["invalid_op", `ops[0]: a cut at 2 s is inside the fade in of clip "c-1", which lasts until 3 s; cut after it, or shorten it with set_fade first${FOOTER}`, "Couldn't split there: it's inside a fade."],
-      ["invalid_op", `ops[0]: a cut at 4 s crosses level change "g-1" of clip "c-1", which covers 3 .. 5 s with a ramp of 1 s; a ramp cannot be divided without changing samples. Cut at one of its ends, or change it with set_gain or remove_gain first${FOOTER}`, "Couldn't split there: it's inside a volume change."],
-      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: their levels differ (0 dB and -6 dB); give both the same with set_clip_gain first${FOOTER}`, "Couldn't join: the clips have different volumes."],
-      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: both have a level change with id "g", and the two are not one level change divided at the cut; remove or rename one with set_gain and remove_gain first${FOOTER}`, "Couldn't join: both clips have a volume change that can't be merged."],
-      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: there is a fade at the cut; remove it with set_fade first${FOOTER}`, "Couldn't join: there's a fade where they meet."],
-      ["invalid_op", `ops[0]: font "Inter" is not an imported font asset; call asset_import first${FOOTER}`, "That file isn't in this project any more. Import it again."],
-      ["invalid_op", `ops[0]: set_gain needs start and end (timeline seconds) or offset and duration (seconds of the clip), not a mix of them${FOOTER}`, "Tomada couldn't make that change."],
+      ["invalid_op", `ops[0]: trimming the end of clip "c-1" to 4 s would cut into level change "g-1", which covers 3 .. 5 s; trim no further than 5 s, or change it with set_gain or remove_gain first${FOOTER}`, "Couldn’t trim: this clip has a volume change there."],
+      ["invalid_op", `ops[0]: clip "c-1" would be 1 s long, less than its fades need (1 s in, 1 s out); shorten them with set_fade first${FOOTER}`, "Couldn’t trim: the clip would be shorter than its fades."],
+      ["invalid_op", `ops[0]: a cut at 2 s is inside the fade in of clip "c-1", which lasts until 3 s; cut after it, or shorten it with set_fade first${FOOTER}`, "Couldn’t split there: it’s inside a fade."],
+      ["invalid_op", `ops[0]: a cut at 4 s crosses level change "g-1" of clip "c-1", which covers 3 .. 5 s with a ramp of 1 s; a ramp cannot be divided without changing samples. Cut at one of its ends, or change it with set_gain or remove_gain first${FOOTER}`, "Couldn’t split there: it’s inside a volume change."],
+      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: their levels differ (0 dB and -6 dB); give both the same with set_clip_gain first${FOOTER}`, "Couldn’t join: the clips have different volumes."],
+      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: both have a level change with id "g", and the two are not one level change divided at the cut; remove or rename one with set_gain and remove_gain first${FOOTER}`, "Couldn’t join: both clips have a volume change that can’t be merged."],
+      ["invalid_op", `ops[0]: clips "a" and "b" cannot be joined: there is a fade at the cut; remove it with set_fade first${FOOTER}`, "Couldn’t join: there’s a fade where they meet."],
+      ["invalid_op", `ops[0]: font "Inter" is not an imported font asset; call asset_import first${FOOTER}`, "That file isn’t in this project any more. Import it again."],
+      ["invalid_op", `ops[0]: set_gain needs start and end (timeline seconds) or offset and duration (seconds of the clip), not a mix of them${FOOTER}`, "Tomada couldn’t make that change."],
       // Underscored file names stay in the specific sentence.
       ["invalid_op", `ops[0]: "DJI_0001.MP4" has no audio stream${FOOTER}`, "DJI_0001.MP4 has no sound."],
       ["invalid_op", `ops[0]: "IMG_0042.MOV" has no video stream${FOOTER}`, "IMG_0042.MOV has no picture."],
-      ["invalid_op", `ops[0]: "Zoom_call.wav" has 6 audio channels${FOOTER}`, "Zoom_call.wav can't be added yet: its sound has 6 channels, and only mono and stereo sound is supported."],
+      ["invalid_op", `ops[0]: "Zoom_call.wav" has 6 audio channels${FOOTER}`, "Zoom_call.wav can’t be added yet: its sound has 6 channels, and only mono and stereo sound is supported."],
       ["invalid_op", `ops[0]: source_in + duration is 3 s but the video of "GX_010.mp4" ends at 2 s (2.0); shorten the clip to at most 1 s${FOOTER}`, "That runs past the end of GX_010.mp4."],
       ["unsafe_path", `"exports/First_cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First_cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
       ["not_found", `the file at "media/DJI_0001.MP4" has changed since it was imported (sha256 is now abc)`, "DJI_0001.MP4 has changed since it was imported. Import it again to use the new version."],
-      ["not_found", `abc is not at "media/IMG_0042.MOV"; restore the file, or import it from where it is now with media_import`, "IMG_0042.MOV isn't where it was imported from. Put it back, or import it again from its new place."],
+      ["not_found", `abc is not at "media/IMG_0042.MOV"; restore the file, or import it from where it is now with media_import`, "IMG_0042.MOV isn’t where it was imported from. Put it back, or import it again from its new place."],
       ["not_found", `the file at "media/clip.mp4" has changed since it was imported (sha256 is now abc); x is needed and a different file is never used in its place`, "clip.mp4 has changed since it was imported. Import it again to use the new version."],
       ["unsafe_path", `"exports/First cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
-      ["unsafe_path", `the directory of "exports/First cut.mp4" does not exist`, "The exports folder doesn't exist in the workspace."],
+      ["unsafe_path", `the directory of "exports/First cut.mp4" does not exist`, "The exports folder doesn’t exist in the workspace."],
       ["invalid_request", "a render is limited to 216000 frames; choose a shorter range", "The timeline is too long to export in one go. The limit is 216,000 frames."],
-      ["invalid_request", "an .mp4 needs even canvas dimensions; render to .mkv instead", "MP4 needs an even frame width and height, and this project's frame size is odd."],
+      ["invalid_request", "an .mp4 needs even canvas dimensions; render to .mkv instead", "MP4 needs an even frame width and height, and this project’s frame size is odd."],
     ];
     for (const [code, raw, text] of cases) {
       const out = plainEngineError(code, raw);
@@ -108,8 +108,8 @@ describe("engine errors in plain words", () => {
   it("gives fixed sentences where the engine's text isn't for people", () => {
     expect(plainEngineError("stale_revision", `expected_revision 3 is not the tip of branch "main", which is at revision 4. Read the current state, then retry with 4`).text).toMatch(/changed elsewhere/);
     expect(plainEngineError("engine_exited", "The engine stopped (exit code 101). Last output:\nthread 'main' panicked").text).toBe("The engine stopped. Choose Restart engine to keep editing.");
-    expect(plainEngineError("timeout", "The engine didn't answer edit_apply within 30 s.").text).toMatch(/may still go through/);
-    expect(plainEngineError("media", "ffprobe failed: exit status 1").text).toBe("Tomada couldn't read or write a media file.");
+    expect(plainEngineError("timeout", "The engine didn’t answer edit_apply within 30 s.").text).toMatch(/may still go through/);
+    expect(plainEngineError("media", "ffprobe failed: exit status 1").text).toBe("Tomada couldn’t read or write a media file.");
   });
 
   it("falls back to the cleaned text for unknown codes", () => {
@@ -118,8 +118,8 @@ describe("engine errors in plain words", () => {
   });
 
   it("never returns an empty message", () => {
-    expect(plainEngineError("invalid_op", "").text).toBe("That didn't work.");
-    expect(plainEngineError("brand_new", `ops[0]: ${FOOTER.slice(2)}`).text).toBe("That didn't work.");
+    expect(plainEngineError("invalid_op", "").text).toBe("That didn’t work.");
+    expect(plainEngineError("brand_new", `ops[0]: ${FOOTER.slice(2)}`).text).toBe("That didn’t work.");
     // A name that breaks the pattern falls back to the cleaned text, not to nothing.
     expect(plainEngineError("invalid_op", `ops[1]: "" has 6 audio channels${FOOTER}`).text).toBe(`"" has 6 audio channels.`);
   });
@@ -127,20 +127,20 @@ describe("engine errors in plain words", () => {
   it("leaves the client's own plain messages alone, with no detail", () => {
     const msg = "The engine can only add a track above the top picture track or below the last sound track.";
     expect(plainEngineError("unsupported", msg)).toEqual({ text: msg });
-    expect(plainError(new EngineError("invalid_op", "That media isn't in this project."))).toEqual({ text: "That media isn't in this project." });
+    expect(plainError(new EngineError("invalid_op", "That media isn’t in this project."))).toEqual({ text: "That media isn’t in this project." });
   });
 
   it("keeps non-engine errors as they are", () => {
     expect(plainError(new Error("Disk full."))).toEqual({ text: "Disk full." });
-    expect(plainError(undefined)).toEqual({ text: "That didn't work." });
+    expect(plainError(undefined)).toEqual({ text: "That didn’t work." });
   });
 });
 
 describe("effect refusals (0.29, all invalid_op)", () => {
   it("says each in plain words", () => {
     const say = (m: string) => plainEngineError("invalid_op", `ops[0]: ${m}${FOOTER}`).text;
-    expect(say(`the blurs of clip "product" add up to a radius of 197.1 (the square root of the sum of their squares, bypassed ones included); at most 192 is drawn`)).toBe("This clip's blur is already at its limit.");
-    expect(say(`clip "product" has no effect "fx1"`)).toBe("That effect isn't on this clip any more.");
+    expect(say(`the blurs of clip "product" add up to a radius of 197.1 (the square root of the sum of their squares, bypassed ones included); at most 192 is drawn`)).toBe("This clip’s blur is already at its limit.");
+    expect(say(`clip "product" has no effect "fx1"`)).toBe("That effect isn’t on this clip any more.");
     expect(say(`clip "product" already has an effect with id "fx1"`)).toBe("That effect is already on this clip.");
     expect(say(`clip "music" is an audio clip; effects need a video clip`)).toBe("Effects go on picture clips, not sound.");
     expect(say("a clip holds at most 32 effects")).toBe("A clip holds at most 32 effects.");
@@ -150,10 +150,10 @@ describe("effect refusals (0.29, all invalid_op)", () => {
 
 describe("an Editable project copy's refusals (0.37.0)", () => {
   it("says each in plain words", () => {
-    expect(plainEngineError("unsafe_path", `"exports/Hand off" already exists; choose a new name`).text).toBe("There's already something called Hand off there. Choose another folder name.");
-    expect(plainEngineError("invalid_request", `a folder named "aux.cut" cannot be opened on every system; "_aux.cut" can`).text).toBe("Windows can't have a folder called aux.cut. Try _aux.cut.");
-    expect(plainEngineError("no_space", "this needs 1268 MB free on the disk and it has 340 MB").text).toBe("There isn't enough free space. It needs 1.3 GB and the disk has 340 MB.");
-    expect(plainEngineError("no_space", "something new").text).toBe("There isn't enough free space on the disk.");
+    expect(plainEngineError("unsafe_path", `"exports/Hand off" already exists; choose a new name`).text).toBe("There’s already something called Hand off there. Choose another folder name.");
+    expect(plainEngineError("invalid_request", `a folder named "aux.cut" cannot be opened on every system; "_aux.cut" can`).text).toBe("Windows can’t have a folder called aux.cut. Try _aux.cut.");
+    expect(plainEngineError("no_space", "this needs 1268 MB free on the disk and it has 340 MB").text).toBe("There isn’t enough free space. It needs 1.3 GB and the disk has 340 MB.");
+    expect(plainEngineError("no_space", "something new").text).toBe("There isn’t enough free space on the disk.");
   });
 
   it("reads which originals are missing or changed from not_found, quotes in a name included", () => {
@@ -176,6 +176,6 @@ describe("an Editable project copy's refusals (0.37.0)", () => {
     const kinds = /^The engine reads (.+?), by what /.exec(reads)![1]!;
     expect(kinds).toContain("MP4");
     for (const said of ["this is not a video or sound file the engine reads", 'reading "x.mp4" failed: Invalid data found when processing input'])
-      expect(plainEngineError("media", `${said}. ${reads}`).text).toBe(`Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`);
+      expect(plainEngineError("media", `${said}. ${reads}`).text).toBe(`Tomada can’t read this file as video or sound: it’s damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`);
   });
 });

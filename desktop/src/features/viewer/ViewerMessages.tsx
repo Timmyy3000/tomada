@@ -50,7 +50,7 @@ export function StageLabels({
       {(previewLabel || previewCut) && <span className={`${styles.tag} ${styles.floatTag}`}>{motionLabel && previewLabel === motionLabel ? motionLabel : `Preview · ${previewLabel || "Dissolve"}`}</span>}
       {missing && !notAllowed && (
         <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof missing === "string" ? undefined : missing.message}>
-          {missing === "preparing" ? "Preparing preview…" : missing === "exporting" ? "Preview waits for the export" : missing === "away" ? "Preview waits until you're back in Tomada" : "This part couldn't be drawn for the preview"}
+          {missing === "preparing" ? "Preparing preview…" : missing === "exporting" ? "Preview waits for the export" : missing === "away" ? "Preview waits until you’re back in Tomada" : "This part couldn’t be drawn for the preview"}
         </span>
       )}
       {loading && !missing && (
@@ -139,7 +139,7 @@ export function FrameMessages({
           <MonitorX size={24} aria-hidden />
           {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
           <strong className={styles.cantTitle}>
-            This PC can't play {cantShow.asset.name}
+            This PC can’t play {cantShow.asset.name}
             {engineHasIt && " on its own"}
           </strong>
           <span>{cantShow.problem.reason}</span>
@@ -191,7 +191,7 @@ function AllowEffects({ projectId, onAllowed }: { projectId: string; onAllowed: 
   return (
     <div className={styles.placeholder} role="status" data-effects-blocked>
       <strong className={styles.cantTitle}>This project uses effects made on another computer</strong>
-      <span>Effects are small programs that draw on the picture. They can't open files or use the internet. Allow them if you trust where this project came from.</span>
+      <span>Effects are small programs that draw on the picture. They can’t open files or use the internet. Allow them if you trust where this project came from.</span>
       <Button variant="primary" disabled={busy} onClick={() => void allow()}>
         Allow effects
       </Button>

@@ -65,12 +65,12 @@ async function spawnNative(kind: string, path: string, what: string, fix: string
   try {
     id = await invoke<number>("sidecar_start", { kind, path, onEvent });
   } catch (err) {
-    throw new EngineSpawnError(`Couldn't start ${what}. ${fix} Details: ${String(err)}`);
+    throw new EngineSpawnError(`Couldn’t start ${what}. ${fix} Details: ${String(err)}`);
   }
   let closing: Promise<void> | null = null;
   return {
     async send(line) {
-      if (line.includes("\n")) throw new Error("A transport line can't contain a newline.");
+      if (line.includes("\n")) throw new Error("A transport line can’t contain a newline.");
       if (exited) throw new Error(`${what[0]!.toUpperCase()}${what.slice(1)} has stopped.`);
       await invoke("sidecar_write", { id, line });
     },

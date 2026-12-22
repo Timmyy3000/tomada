@@ -16,7 +16,7 @@ const SLOW = { timeout: 5000 };
 /** The engine's refusals, on the demo client: settings can't change there yet. */
 class EngineLike extends FixtureClient {
   override unsupported(cap: Capability) {
-    if (cap === "exportSettings") return "The engine exports at the project's own size, frame rate and format for now.";
+    if (cap === "exportSettings") return "The engine exports at the project’s own size, frame rate and format for now.";
     return super.unsupported(cap);
   }
 }
@@ -148,10 +148,10 @@ describe("Export: a video (20)", () => {
 
   it("can't change settings where the engine exports at the project's own, and says so", async () => {
     const { user } = await setup(new EngineLike({ exportTick: 30 }));
-    expect(dialog()).toHaveTextContent("The engine exports at the project's own size, frame rate and format for now.");
+    expect(dialog()).toHaveTextContent("The engine exports at the project’s own size, frame rate and format for now.");
     expect(screen.getAllByRole("radio").map((o) => o.getAttribute("aria-label"))).toEqual(["Match project"]);
     expect(dialog()).toHaveTextContent("40 MB");
-    expect(dialog()).toHaveTextContent("The engine exports at the project's own size, frame rate and format for now.");
+    expect(dialog()).toHaveTextContent("The engine exports at the project’s own size, frame rate and format for now.");
     await user.click(screen.getByRole("button", { name: /Settings/ }));
     expect(screen.getByRole("button", { name: /^Bitrate/ })).toBeDisabled();
   });
@@ -351,7 +351,7 @@ describe("Export: an editable project (20)", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { user } = await setup(refusing(new EngineError("unsafe_path", '"exports/First walkthrough" already exists; choose a new name')));
     await openCopy(user);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the copy. There's already something called First walkthrough there. Choose another folder name.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the copy. There’s already something called First walkthrough there. Choose another folder name.");
     await user.click(screen.getByRole("button", { name: "Create copy" }));
     expect(await screen.findByRole("heading", { name: "Editable copy made" }, SLOW)).toBeInTheDocument();
   });
@@ -391,7 +391,7 @@ describe("Export: an editable project (20)", () => {
     const { store, user } = await setup(new Slow());
     await openCopy(user);
     await user.click(screen.getByRole("button", { name: "Keep editing" }));
-    await waitFor(() => expect(store.getState().toast?.text).toBe("Couldn't make the editable copy. Original media is missing. Open Export to find it."));
+    await waitFor(() => expect(store.getState().toast?.text).toBe("Couldn’t make the editable copy. Original media is missing. Open Export to find it."));
     act(() => store.getState().openExport());
     expect(screen.getByRole("alert")).toHaveTextContent("Original media missing");
   });

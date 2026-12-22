@@ -72,7 +72,7 @@ function Question({ name, files }: { name: string; files: Asking[] }) {
         <>
           {/* Focus starts on the answer that gives nothing away: Enter pressed for something else must not allow anything. */}
           <Button disabled={busy} data-first onClick={() => void answer(false)}>
-            Don't allow
+            Don’t allow
           </Button>
           <Button variant="primary" disabled={busy} onClick={() => void answer(true)}>
             {files.length === 1 ? "Allow file" : `Allow ${files.length} files`}
@@ -81,7 +81,7 @@ function Question({ name, files }: { name: string; files: Asking[] }) {
       }
     >
       <p className={styles.text}>
-        {name} uses {files.length === 1 ? "a file" : `${files.length} files`} outside its own folder. Tomada hasn't opened {files.length === 1 ? "it" : "them"}. Allow {files.length === 1 ? "it" : "them"} if you trust where this project came from.
+        {name} uses {files.length === 1 ? "a file" : `${files.length} files`} outside its own folder. Tomada hasn’t opened {files.length === 1 ? "it" : "them"}. Allow {files.length === 1 ? "it" : "them"} if you trust where this project came from.
       </p>
       <div className={styles.files} tabIndex={0} role="group" aria-label="Files">
         {network.length > 0 && (

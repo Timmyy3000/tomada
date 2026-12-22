@@ -214,7 +214,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(product(store).effects).toHaveLength(4);
     await user.click(tile("Blur"));
     expect(screen.getByRole("button", { name: "Apply to product.mp4" })).toBeDisabled();
-    expect(screen.getByText("This clip's blur is already at its limit.")).toBeInTheDocument();
+    expect(screen.getByText("This clip’s blur is already at its limit.")).toBeInTheDocument();
     const fields = screen.getAllByRole("textbox", { name: "Blur radius in pixels" });
     await user.clear(fields[3]!);
     await user.type(fields[3]!, "50{Enter}");

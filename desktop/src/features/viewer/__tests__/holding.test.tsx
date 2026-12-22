@@ -54,7 +54,7 @@ it("prepares nothing while the person is in another window, and goes on when the
   act(() => store.getState().seek(40));
   await vi.waitFor(() => expect(still()).toMatch(/^still-40\.png/));
   act(() => store.setState({ playing: true }));
-  expect(screen.getByText("Preview waits until you're back in Tomada")).toBeTruthy();
+  expect(screen.getByText("Preview waits until you’re back in Tomada")).toBeTruthy();
   expect(stretch).toHaveBeenCalledTimes(1);
   fireEvent.focus(window);
   expect(screen.getByText("Preparing preview…")).toBeTruthy();

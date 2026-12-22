@@ -387,7 +387,7 @@ describe("Delete track", () => {
   });
 
   it("shows the client's reason when the client can't delete that track (engine: tracks between others)", async () => {
-    const why = "The engine can't remove a track between others yet";
+    const why = "The engine can’t remove a track between others yet";
     class MiddleRefused extends FixtureClient {
       unsupportedEdit(op: EditOp) {
         return op.type === "removeTrack" && op.trackId === "t-v1" ? why : null;

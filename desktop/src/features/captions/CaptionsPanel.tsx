@@ -124,7 +124,7 @@ export function CaptionsPanel() {
         actions={
           <>
             {canGenerate && (
-              <Button variant="primary" disabled={!!autoBlocked} title={autoBlocked ?? "Transcribe a track's speech on this device"} onClick={() => setSetup(true)}>
+              <Button variant="primary" disabled={!!autoBlocked} title={autoBlocked ?? "Transcribe a track’s speech on this device"} onClick={() => setSetup(true)}>
                 Generate
               </Button>
             )}

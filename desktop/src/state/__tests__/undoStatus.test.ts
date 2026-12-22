@@ -16,15 +16,15 @@ const refused = (code: string) => async () => {
 it("says a change is in the way only when one is, not when the engine stopped or took too long", async () => {
   const way = await opened({ bringBack: refused("invalid_op") });
   expect(await way.s().bringBack()).toBe(false);
-  expect(way.s().toast?.text).toMatch(/^It doesn't fit with what you changed since\./);
+  expect(way.s().toast?.text).toMatch(/^It doesn’t fit with what you changed since\./);
   for (const code of ["timeout", "engine_exited"]) {
     const other = await opened({ bringBack: refused(code) });
     expect(await other.s().bringBack()).toBe(false);
-    expect(other.s().toast?.text).not.toMatch(/doesn't fit/);
+    expect(other.s().toast?.text).not.toMatch(/doesn’t fit/);
   }
   const none = await opened({ bringBack: async () => null });
   await none.s().bringBack();
-  expect(none.s().toast?.text).toBe("There's nothing undone left to bring back.");
+  expect(none.s().toast?.text).toBe("There’s nothing undone left to bring back.");
 });
 
 it("offers no Undo for what made no step, and drops \"Took back\" once it is made again", async () => {

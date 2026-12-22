@@ -22,7 +22,7 @@ export const ClipFxBadge = memo(function ClipFxBadge({ clip, room = false }: { c
   return (
     <>
       {moves.length > 0 && (
-        <span className={`${styles.badge} ${styles.named}`} title="Animated. Open the track's keyframes to see them.">
+        <span className={`${styles.badge} ${styles.named}`} title="Animated. Open the track’s keyframes to see them.">
           <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden>
             <path d="M4 0 8 4 4 8 0 4Z" fill="currentColor" />
           </svg>

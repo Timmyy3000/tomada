@@ -44,7 +44,7 @@ export function useDraft<T, V>(shown: V, read: (text: string, shown: V) => Read<
     const refused = (why: string) => {
       if (now.draft?.text !== text) return;
       put({ ...d, why });
-      if (!now.here) api.getState().notify(`“${text}” wasn't saved. ${why}`, true);
+      if (!now.here) api.getState().notify(`“${text}” wasn’t saved. ${why}`, true);
     };
     const got = now.read(text, began.shown);
     if (got && "why" in got) return refused(got.why);

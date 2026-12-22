@@ -45,7 +45,7 @@ export function probeFile(file: File, fps: number, id: string): Promise<MediaAss
       const v = el as HTMLVideoElement;
       if (!Number.isFinite(el.duration) || el.duration <= 0) {
         done();
-        reject(new Error("Its length can't be read. Try re-saving it from the app that made it."));
+        reject(new Error("Its length can’t be read. Try re-saving it from the app that made it."));
         return;
       }
       const asset: MediaAsset = {
@@ -67,7 +67,7 @@ export function probeFile(file: File, fps: number, id: string): Promise<MediaAss
       // Say which part can't be decoded when the container names it.
       sniffTracks(file)
         .then(({ codecs }) => codecVerdict(codecs, kind ?? "video"), () => null)
-        .then((v) => reject(new Error(v ? `${v.reason} ${v.fix}` : `This file couldn't be decoded on this computer. ${CONVERT_FIX}`)));
+        .then((v) => reject(new Error(v ? `${v.reason} ${v.fix}` : `This file couldn’t be decoded on this computer. ${CONVERT_FIX}`)));
     };
     el.src = url;
   });
