@@ -83,8 +83,7 @@ describe("edit labels", () => {
       store.getState().seek(clip.start + 5);
       store.getState().selectClips([clip.id, sound.id]);
     });
-    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
-    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Split at playhead" })));
+    await act(async () => fireEvent.keyDown(document.body, { key: "k", ctrlKey: true }));
     expect(store.getState().toast?.text).toMatch(/ · skipped locked /);
     const label = (apply.mock.calls.at(-1) as unknown[])[2];
     expect(label).toMatch(/^Split \S+$/);

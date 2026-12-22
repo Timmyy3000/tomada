@@ -1,11 +1,7 @@
 import type { Frames } from "../../domain/types";
 
-/**
- * Timeline geometry (design 10D, approved desktop changes). Headers are 144 px
- * and beds start there; beds stop 20 px before the right edge, so the time area
- * is W − 164 (932 at 1096, Fit across 32 s is 29.125 px/s).
- */
-export const TRACK_AREA_LEFT = 144;
+/** The track heads. The lanes begin here and end 10 px before the panel's edge. */
+export const TRACK_AREA_LEFT = 76;
 /** The ruler's band under the 42 px toolbar: 24 px of it, and 4 to the first row. */
 export const RULER_HEIGHT = 28;
 export const TRACK_AREA_RIGHT_INSET = 10;

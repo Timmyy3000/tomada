@@ -1,12 +1,13 @@
 import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronDown, ChevronRight, Layers, Shapes, Type } from "lucide-react";
+import { ChevronRight, Shapes, Type } from "lucide-react";
 import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
 import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { LayerMenu, LayerSwitches } from "./LayerState";
+import { HeadSwitch, LayerMenu, type GroupToggle } from "./LayerState";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
+import { underHead, type MenuPlace } from "./PlacedMenu";
 import { snapThresholdFrames, tallRow, timeToX, trimZoneWidth } from "./timelineMath";
 import { track } from "./track";
 import { ROW_GAP } from "./useTrackReorder";
@@ -54,9 +55,8 @@ export function placeRows(rows: readonly LayerRow[], scale: number, gap: number)
   return at;
 }
 
-/** Narrower than this a bar shows no name, and then no arrow and no count (px). */
+/** Narrower than this a bar shows no name, and no count (px). */
 const NAME_MIN = 44;
-const ARROW_MIN = 34;
 const COUNT_MIN = 96;
 
 /** Some rows of layers and where each goes. */
@@ -78,6 +78,15 @@ export function useLayerRows(seq: Sequence): { over: PlacedRows; below: Map<numb
     const tracks = [...new Set(groups.map(at))].filter((t) => t !== undefined);
     return { over: placed(undefined), below: new Map(tracks.map((t) => [t, placed(t)])) };
   }, [groups, open, scale]);
+}
+
+interface OpenMenu {
+  key: string;
+  name: string;
+  layers: readonly Layer[];
+  group?: GroupToggle | undefined;
+  at: MenuPlace;
+  anchor?: HTMLElement;
 }
 
 /** A bar being moved or trimmed: its layers as they would be, and the edge it has snapped to. */
@@ -156,7 +165,8 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
     },
     [api, ppf],
   );
-  const [menu, setMenu] = useState<{ bar: LayerBar; x: number; y: number } | null>(null);
+  /** The open menu, of a bar or of a row (by its key). */
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   // Drawn wherever it is: a bar that goes takes the keyboard's place on the page with it.
   const at = document.activeElement;
@@ -173,21 +183,32 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         const { top: down, height } = places.rows[i]!;
         const y = top + down;
         if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
-        const kind = row.inside ? (row.bars.some((b) => b.layers.some((l) => l.kind === "text")) ? "text" : "shape") : row.bars.some((b) => b.items) ? "group" : row.bars.every((b) => b.layers[0]!.kind === "vector") ? "shape" : "text";
-        const Icon = kind === "group" ? Layers : kind === "shape" ? Shapes : Type;
+        const Icon = row.bars.some((b) => b.layers.some((l) => l.kind === "text")) ? Type : Shapes;
+        const name = row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`;
+        // Its arrow opens every group on it, and closes them once all are open.
+        const groups = row.bars.filter((b) => b.items);
+        const shut = groups.filter((b) => !open.includes(b.key));
+        const group = groups.length ? { open: !shut.length, toggle: () => (shut.length ? shut : groups).forEach((b) => api.getState().toggleLayerGroup(b.key)) } : undefined;
         return (
           <div key={row.key} className={styles.row} style={{ top: y, height }} data-layer-row={row.inside ? "inside" : "own"}>
-            <div className={styles.header} style={{ height, width: headerWidth }}>
-              {row.inside && <span className={css.stem} data-last={row.last || undefined} aria-hidden />}
-              <span className={css.icon} data-inside={row.depth > 1 ? "deep" : row.depth ? "" : undefined} aria-hidden>
-                <Icon size={row.inside ? 13 : 15} />
-              </span>
-              <LayerSwitches
-                name={row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`}
-                layers={row.layers}
-                group={row.inside}
-                className={styles.trackBtn}
-              />
+            <div className={styles.header} style={{ height, width: headerWidth }} data-head data-inside={row.inside ? "" : undefined} data-on={(selected.length > 0 && row.bars.some((b) => sameIds(b, selected))) || undefined}>
+              {group && (
+                <button type="button" className={styles.arrow} aria-label={`${group.open ? "Close" : "Open"} ${groups.length === 1 ? groups[0]!.label : `${groups.length} groups`}`} aria-expanded={group.open} onClick={group.toggle}>
+                  <ChevronRight size={12} aria-hidden />
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.kind}
+                aria-label={`Row of ${name}`}
+                aria-haspopup="menu"
+                aria-expanded={menu?.key === row.key}
+                title={`${name}. Click for its menu.`}
+                onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget })}
+              >
+                <Icon size={row.inside ? 13 : 15} aria-hidden />
+              </button>
+              <HeadSwitch name={name} layers={row.layers} group={row.inside} />
             </div>
             <div
               className={styles.lane}
@@ -217,12 +238,12 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         );
       })}
       {drag?.guide != null && <span className={styles.snapLine} style={{ left: headerWidth + timeToX(drag.guide, ppf) - 1, top: 0, bottom: 0 }} aria-hidden />}
-      {menu && <LayerMenu name={menu.bar.label} layers={menu.bar.layers} at={menu} onClose={closeMenu} />}
+      {menu && <LayerMenu name={menu.name} layers={menu.layers} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} onClose={closeMenu} />}
     </div>
   );
 });
 
-const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
+const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
   const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id));
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
@@ -230,7 +251,6 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
   // A bar too short for both edges and a middle only moves; Properties trims it.
   const zone = trimZoneWidth(width);
   const many = bar.layers.length > 1 && !bar.colors;
-  const Arrow = open ? ChevronDown : ChevronRight;
   const [hidden, locked] = [stateOf(bar.layers, "hidden"), stateOf(bar.layers, "locked")];
   const what = `${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}`;
   return (
@@ -254,8 +274,8 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
         onSelect();
         // From the keyboard there is no pointer: the menu goes under the bar.
         const r = e.currentTarget.getBoundingClientRect();
-        if (e.button === 2) onMenu({ bar, x: e.clientX, y: e.clientY });
-        else onMenu({ bar, x: Math.max(r.left, 0), y: r.bottom + 4 });
+        const at = e.button === 2 ? { x: e.clientX, y: e.clientY } : { x: Math.max(r.left, 0), y: r.bottom + 4 };
+        onMenu({ key: bar.key, name: bar.label, layers: bar.layers, group: onToggle && { open, toggle: onToggle }, at });
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -282,19 +302,6 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       {/* Stays in view while its bar does, however far the bar began to the left. Only a bar that can begin out of view
           needs it: each sticky name is a layer of its own to the browser, and a film has hundreds. */}
       <span className={css.name} style={sticks ? { position: "sticky", left: headerWidth } : undefined}>
-        {onToggle && width > ARROW_MIN && (
-          <button
-            type="button"
-            className={css.arrow}
-            tabIndex={-1}
-            aria-label={open ? `Close ${bar.label}` : `Open ${bar.label}`}
-            onPointerDown={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onClick={onToggle}
-          >
-            <Arrow size={14} strokeWidth={2.4} aria-hidden />
-          </button>
-        )}
         {width > NAME_MIN && <span className={css.text}>{bar.label}</span>}
         {many && width > COUNT_MIN && (
           <span className={css.count} aria-hidden>

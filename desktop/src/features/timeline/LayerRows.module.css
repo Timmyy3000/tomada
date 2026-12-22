@@ -22,33 +22,12 @@
 .bar[data-hidden] { opacity: 0.38; }
 .name { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 var(--space-8); }
 .text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.arrow {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 22px;
-  margin: 0 -2px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-.arrow:hover { background: color-mix(in srgb, var(--color-text) 9%, transparent); }
 .count { flex: none; color: var(--color-text-dim); font-variant-numeric: tabular-nums; }
 /* A word's earlier colour, for as long as it has it. */
 .color { position: absolute; bottom: 0; height: 3px; }
 
-.icon { position: absolute; top: 50%; left: 44px; display: grid; place-items: center; width: 24px; height: 24px; transform: translateY(-50%); color: var(--color-text-muted); }
-.icon[data-inside] { left: 54px; }
-.icon[data-inside="deep"] { left: 60px; }
 /* No box of its own: rows are placed in the timeline's content, like the tracks'. */
 .rows { display: contents; }
 [data-inside] { background: none; }
 /* An open group's room, a step darker than the panel. */
 .area { position: absolute; z-index: 0; border-radius: var(--radius-small); background: color-mix(in srgb, var(--color-canvas), var(--color-panel)); pointer-events: none; }
-/* From the group's icon down past each of its rows, ending at the last one's middle. The 6 is the gap between rows. */
-.stem { position: absolute; left: 55px; top: -6px; bottom: 0; width: 1.5px; background: var(--color-text); opacity: var(--link-rest-opacity); }
-.stem[data-last] { bottom: 50%; }

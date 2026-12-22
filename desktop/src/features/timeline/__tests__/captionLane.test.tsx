@@ -16,7 +16,7 @@ async function setup(locked = false) {
     { id: "q3", start: 480, end: 600, text: "Let it steep for a minute." },
   ]);
   await act(() => store.getState().edit({ type: "setCaptions", captions: { ...track, locked } }, "x"));
-  const lane = () => <CaptionLane seq={store.getState().project!.sequence} top={26} ppf={1} width={960} headerWidth={144} />;
+  const lane = () => <CaptionLane seq={store.getState().project!.sequence} top={26} ppf={1} width={960} headerWidth={76} />;
   const view = render(<StoreContext.Provider value={store}>{lane()}</StoreContext.Provider>);
   store.subscribe(() => view.rerender(<StoreContext.Provider value={store}>{lane()}</StoreContext.Provider>));
   return { store, view, user: userEvent.setup({ delay: null }) };
@@ -77,6 +77,10 @@ describe("CC lane (18C, 18E)", () => {
     await user.click(screen.getByRole("button", { name: "Unlock captions" }));
     expect(store.getState().project!.sequence.captions!.locked).toBe(false);
     expect(view.container.querySelectorAll("[data-edge]")).toHaveLength(6);
+    await user.click(screen.getByRole("button", { name: "Captions row" }));
+    await user.click(screen.getByRole("menuitem", { name: "Lock" }));
+    expect(store.getState().project!.sequence.captions!.locked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Unlock captions" }));
     await user.click(screen.getByRole("button", { name: "Hide captions" }));
     expect(store.getState().project!.sequence.captions!.hidden).toBe(true);
     expect(screen.getByRole("button", { name: "Show captions" })).toHaveAttribute("aria-pressed", "true");
