@@ -27,8 +27,8 @@ export const NO_HANDLERS_REF = { current: NO_HANDLERS };
 
 /** A sound clip's side padding and least width keep its box this wide, however short its time (.clip[data-audio]). */
 export const MIN_SOUND_BOX = 16;
-/** From this width (px) a clip has room to say by name what is on it. */
-const NAMED_MARKS = 210;
+/** From this width (px) a clip has room for the marks of what is on it. */
+const MARKED = 60;
 /** The least a sound clip's shown name takes, by name: measured once, not each time its clip comes into view. */
 const shortestNames = new Map<string, number>();
 
@@ -194,7 +194,7 @@ export const ClipView = memo(function ClipView({
           {!clip.text && <ClipThumb asset={asset} />}
           {width >= 18 && <span className={styles.name}>{clip.text?.words || name}</span>}
           <UnplayableMark asset={asset} className={styles.unplayable} />
-          <ClipFxBadge clip={clip} room={width > NAMED_MARKS} />
+          {width > MARKED && <ClipFxBadge clip={clip} />}
           {keyTimes.map((at) => (
             <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf) }} aria-hidden />
           ))}

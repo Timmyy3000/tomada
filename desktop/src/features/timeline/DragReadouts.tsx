@@ -29,11 +29,11 @@ function moveReadout(project: Project, plan: MovePlan, draggedId: Id): string {
   return [landing, consequence].filter(Boolean).join(" · ");
 }
 
-/** Said beside the pointer while a Media item is over the timeline: above it, since the item's own card is below. */
+/** Said beside the pointer while a Media item is over the timeline: right of the item's own picture. */
 function AtItem({ says, detail, sr }: { says: string; detail: string | null; sr: string }) {
   const { x, y, source } = useItemDrag();
   return (
-    <PointerReadout x={x} y={source === "pointer" ? y - 54 : y} detail={detail}>
+    <PointerReadout x={source === "pointer" ? x + 38 : x} y={source === "pointer" ? y - 28 : y} detail={detail}>
       {says}
       <span className="visually-hidden"> {sr}</span>
     </PointerReadout>
