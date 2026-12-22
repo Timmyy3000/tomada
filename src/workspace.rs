@@ -1999,11 +1999,16 @@ impl Workspace {
     /// followed. A path still written `./…` is one [`Workspace::place`]
     /// would not take.
     fn media_file(&self, info: &MediaInfo) -> Result<PathBuf> {
+        self.media_file_in(info, &mut HashMap::new()).map(|(file, _)| file)
+    }
+
+    /// [`Workspace::media_file`] for many at one time; see [`Root::existing_in`].
+    fn media_file_in(&self, info: &MediaInfo, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<(PathBuf, std::fs::Metadata)> {
         if info.path.starts_with("./") {
             return Err(Error::new(Code::UnsafePath, format!("media {:?} (sha256 {}) has the path {:?}, which leads out of the project's folder; import the file from where it is with media_import", info.name, info.hash, info.path)));
         }
         let extension = Path::new(&info.path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        self.root.existing(&info.path, &extension)
+        self.root.existing_in(&info.path, &extension, folders)
     }
 
     /// A project's media, with their stamps ready for [`Workspace::locate`].
@@ -2032,13 +2037,17 @@ impl Workspace {
     /// sampled fingerprint decides; without a stamp the whole file is hashed
     /// once and a stamp recorded (decision 0044).
     fn locate(&mut self, media: &MediaInfo) -> Result<PathBuf> {
+        self.locate_in(media, &mut HashMap::new())
+    }
+
+    /// [`Workspace::locate`] for many at one time; see [`Root::existing_in`].
+    fn locate_in(&mut self, media: &MediaInfo, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<PathBuf> {
         let wanted = format!("media {:?} (sha256 {})", media.name, media.hash);
-        let file = self
-            .media_file(media)
+        let (file, meta) = self
+            .media_file_in(media, folders)
             .map_err(|e| if media.path.starts_with("./") { e } else { Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)) })?;
         let changed = |how: String| Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported ({how}); {wanted} is needed and a different file is never used in its place", media.path));
         let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
-        let meta = std::fs::metadata(&file).map_err(io)?;
         let (size, modified) = (meta.len(), meta.modified().map_err(io)?);
         if let Some((len, time, hash)) = self.hashed.get(&file) {
             if (*len, *time) == (size, modified) && *hash == media.hash {
@@ -2421,10 +2430,11 @@ impl Workspace {
         // Every file the range shows must still be the file that was
         // imported, also when all of its frames turn out to be cached.
         let mut files: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
+        let mut folders = HashMap::new();
         for (clip, _) in stacks.iter().flatten() {
             if !files.contains_key(clip) {
                 let (w, h) = size_of(*clip)?;
-                files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
+                files.insert(*clip, (self.locate_in(&library[&tl.clips[*clip].media].info, &mut folders)?, w, h));
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
@@ -2436,7 +2446,7 @@ impl Workspace {
             if let Some(hash) = &m.matte {
                 let info = &library.get(hash).ok_or_else(|| Error::new(Code::NotFound, format!("the matte of clip {:?}, media {hash}, is not imported in this project", tl.clips[clip].id)))?.info;
                 let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
-                mattes.insert(clip, (self.locate(info)?, video.width, video.height));
+                mattes.insert(clip, (self.locate_in(info, &mut folders)?, video.width, video.height));
             } else if let Some(laid) = mask::Laid::new(m, |hash| store::asset_bytes(conn, hash))? {
                 scene.masks.insert(clip, laid);
             }
@@ -3198,7 +3208,11 @@ impl Workspace {
     /// output would replace something, in one order so that two lists compare.
     /// Read from the project at each call: anyone may have linked a file since the last.
     fn kept(&self, conn: &Connection, project: &str) -> Result<Vec<Kept>> {
-        let library = store::media_library(conn)?;
+        Ok(self.kept_of(conn, project, &store::media_library(conn)?))
+    }
+
+    /// [`Workspace::kept`] by a list of the project's media that is known to be the newest.
+    fn kept_of(&self, conn: &Connection, project: &str, library: &Library) -> Vec<Kept> {
         let sources = library.values().map(|m| {
             let mut info = std::borrow::Cow::Borrowed(&m.info);
             if info.path.starts_with("./") {
@@ -3208,7 +3222,7 @@ impl Workspace {
         });
         let mut kept: Vec<Kept> = std::iter::once(Kept { file: PathBuf::from(project), what: "the project file".into() }).chain(sources).collect();
         kept[1..].sort_by(|a, b| (&a.file, &a.what).cmp(&(&b.file, &b.what)));
-        Ok(kept)
+        kept
     }
 
     /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`.
@@ -4007,6 +4021,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let clock = timing::add("prepare: open the project and read its history", clock);
+        let version = store::data_version(&conn)?;
         let library = self.library(&conn)?;
         timing::add("prepare: list the media", clock);
         // Layers at rest are one still and are always drawn.
@@ -4027,15 +4042,22 @@ impl Workspace {
                 (m.png, m.pixels_sha256, m.file_sha256)
             }
             None => {
-                let png = image::encode_png(width, height, &rgb, frame.is_some())?;
+                // A frame drawn just now went into the cache as this very PNG, its pixels hashed.
+                let stored = key.and_then(|key| self.cache.as_mut()?.take_last(&key));
+                let (pixels, png) = match stored {
+                    Some((pixels, png)) => (hex(&pixels), png),
+                    None => (sha256_hex(&rgb), image::encode_png(width, height, &rgb, frame.is_some())?),
+                };
                 let clock = timing::add("output: encode the PNG", clock);
-                let hashes = (sha256_hex(&rgb), sha256_hex(&png));
+                let hashes = (pixels, sha256_hex(&png));
                 timing::add("output: hash pixels and file", clock);
                 (png, hashes.0, hashes.1)
             }
         };
         let clock = timing::start();
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
+        // The sources as they are now: those read above, unless anyone has committed since.
+        let kept = if store::data_version(&conn)? == version { self.kept_of(&conn, project, &library) } else { self.kept(&conn, project)? };
+        let path = self.root.write_png(output, &png, overwrite, &kept)?;
         let clock = timing::add("output: write the PNG", clock);
         if let Some(key) = key.filter(|_| png.len() + rgb.len() <= PNG_MEMO_BYTES) {
             self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });

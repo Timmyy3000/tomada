@@ -75,6 +75,10 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
+fn has_extension(file: &Path, extension: &str) -> bool {
+    file.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() == Some(extension)
+}
+
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
         Ok(Root { main: real_dir(dir)?, extra: Vec::new(), app: None, cleared: Arc::default() })
@@ -137,7 +141,7 @@ impl Root {
     /// part are followed first, so a link that leaves the root is refused.
     fn locate(&self, path: &str, extension: &str) -> Result<PathBuf> {
         let located = self.locate_named(path)?;
-        if located.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() != Some(extension) {
+        if !has_extension(&located, extension) {
             return Err(refuse(format!("{path:?} must end in .{extension}")));
         }
         Ok(located)
@@ -164,15 +168,32 @@ impl Root {
 
     /// An existing regular file inside the root, following symlinks.
     pub fn existing(&self, path: &str, extension: &str) -> Result<PathBuf> {
-        let located = self.locate(path, extension)?;
+        self.existing_in(path, extension, &mut HashMap::new()).map(|(real, _)| real)
+    }
+
+    /// [`Root::existing`] with what the system says of the file, for many
+    /// files looked up at one time: `folders` holds where each folder met so
+    /// far really is, so that it is asked once.
+    pub fn existing_in(&self, path: &str, extension: &str, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<(PathBuf, fs::Metadata)> {
+        let joined = self.main.join(path);
+        let known = joined.parent().and_then(|folder| folders.get(folder)).zip(joined.file_name());
+        let located = match known {
+            // Checked like the file before it from this folder; only the name is new.
+            Some((folder, name)) if !path.contains('\0') && matches!(Path::new(path).components().next_back(), Some(Component::Normal(_))) && has_extension(Path::new(name), extension) => folder.join(name),
+            _ => {
+                let located = self.locate(path, extension)?;
+                if let (Some(folder), Some(real)) = (joined.parent(), located.parent()) {
+                    folders.insert(folder.to_path_buf(), real.to_path_buf());
+                }
+                located
+            }
+        };
         let real = fs::canonicalize(&located).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
         if !self.holds(&real) {
             return Err(refuse(format!("{path:?} points outside the workspace root")));
         }
-        if !real.is_file() {
-            return Err(refuse(format!("{path:?} is not a regular file")));
-        }
-        Ok(real)
+        let meta = fs::metadata(&real).ok().filter(|m| m.is_file()).ok_or_else(|| refuse(format!("{path:?} is not a regular file")))?;
+        Ok((real, meta))
     }
 
     /// A path for a new file. Refuses anything already there, including a dangling symlink.

@@ -1055,6 +1055,12 @@ struct MediaRow {
 /// each read reads them all and parses only those that are not as held.
 static MEDIA: std::sync::Mutex<Vec<(String, Vec<Arc<MediaRow>>)>> = std::sync::Mutex::new(Vec::new());
 
+/// A number that is another one once any other connection has committed to
+/// the project since, and only then.
+pub fn data_version(conn: &Connection) -> Result<i64> {
+    conn.query_row("PRAGMA data_version", [], |r| r.get(0)).map_err(db)
+}
+
 /// Every linked media file with its index, by hash.
 pub fn media_library(conn: &Connection) -> Result<Library> {
     let file = conn.path().filter(|p| !p.is_empty()).map(str::to_string);
