@@ -130,11 +130,19 @@ impl Taken {
 
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
-/// The same while a live preview is watched, which opens clips ahead.
-const LIVE_DECODERS: usize = 8;
+/// The same while a live preview is watched: one for each clip in the picture, and those opened ahead.
+const LIVE_DECODERS: usize = 16;
 /// And together no larger than this, in pixels of their pictures, once there are
-/// [`WARM_DECODERS`]: one of 1080p takes FFmpeg some 300 MB.
-const LIVE_PIXELS: u64 = 4 * 1920 * 1080;
+/// [`WARM_DECODERS`]: one of 1080p takes FFmpeg some 300 MB, less with the few
+/// threads that those after the fourth have.
+const LIVE_PIXELS: u64 = 8 * 1920 * 1080;
+/// Clips that are not in the picture yet are opened up to this many in all, and
+/// one of them also past it: the one that comes in next.
+const AHEAD_DECODERS: usize = 8;
+const AHEAD_PIXELS: u64 = 4 * 1920 * 1080;
+/// How many frames a decoder reads on while a film plays, rather than another being
+/// started: that one's first frame takes longer to come, and the clock goes on meanwhile.
+const PLAY_REACH: i64 = 150;
 /// Sound decoders kept waiting between requests: one for each source a
 /// passage of a few tracks plays from.
 const WARM_SOUNDS: usize = 8;
@@ -183,10 +191,40 @@ impl Waiting {
         }
     }
 
-    /// Whether this is a decoder of `key` with a frame or two left before `frame`.
-    fn ready(&self, key: &Source, frame: i64) -> bool {
-        matches!(self, Waiting::Frames(of, r) if of == key && r.away(frame).is_some_and(|n| n <= 4))
+    /// How many frames a decoder of `key` reads to get to `frame`, if it can.
+    fn away(&self, key: &Source, frame: i64) -> Option<i64> {
+        match self {
+            Waiting::Frames(of, r) if of == key => r.away(frame),
+            _ => None,
+        }
     }
+}
+
+/// How many frames before its first one a decoder opened ahead may stand.
+const READY: i64 = 4;
+
+/// A frame that is wanted of a source, from a decoder at most so many frames before it.
+struct Want<'a> {
+    of: &'a Source,
+    frame: i64,
+    within: i64,
+}
+
+/// Which of the kept decoders gives each of these frames soonest. Each has one of its
+/// own, but for a frame that is wanted twice, which is read once.
+fn assign(kept: &[(Waiting, std::time::Instant)], wanted: &[Want]) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = Vec::with_capacity(wanted.len());
+    for (n, want) in wanted.iter().enumerate() {
+        let found = match wanted[..n].iter().position(|w| w.frame == want.frame && w.of == want.of) {
+            Some(same) => out[same],
+            None => {
+                let free = kept.iter().enumerate().filter(|(i, _)| !out.contains(&Some(*i)));
+                free.filter_map(|(i, (k, _))| Some((k.away(want.of, want.frame).filter(|n| *n <= want.within)?, i))).min().map(|(_, i)| i)
+            }
+        };
+        out.push(found);
+    }
+    out
 }
 
 /// The decoders kept between requests. A thread started with the first one
@@ -197,6 +235,8 @@ struct Warm {
     watched: bool,
     /// Kept until told otherwise: a live preview is being watched.
     live: bool,
+    /// And its film plays.
+    playing: bool,
     /// Picture decoders whose place nobody wants now and that can go to another of their file: the one used last at the end.
     idle: Vec<(Source, FrameReader)>,
 }
@@ -204,19 +244,29 @@ struct Warm {
 impl Warm {
     /// Whether a kept decoder of `key` gives `frame` next, or nearly.
     fn ready(&self, key: &Source, frame: i64) -> bool {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(k, _)| k.ready(key, frame))
+        self.have(&[Want { of: key, frame, within: READY }])[0]
     }
 
-    /// Let go of the decoders that neither read on to a frame of `now` nor are ready for
-    /// one of `soon`. One of a clip that has ended was opened past its end, so it does not
-    /// finish by itself.
-    fn only(&mut self, now: &[(Source, i64)], soon: &[(Source, i64)]) {
-        let serves = |k: &Waiting| match k {
-            Waiting::Frames(of, r) => now.iter().any(|(w, frame)| w == of && r.serves(*frame, *frame)) || soon.iter().any(|(w, frame)| k.ready(w, *frame)),
-            Waiting::Sound(..) => true,
-        };
+    /// For which of these frames a decoder is kept, each with one of its own.
+    fn have(&self, wanted: &[Want]) -> Vec<bool> {
+        assign(&self.kept.lock().unwrap_or_else(|e| e.into_inner()), wanted).iter().map(Option::is_some).collect()
+    }
+
+    /// How far a kept decoder of `key` is read on to a frame that is needed now.
+    fn reach(&self, key: &Source) -> i64 {
+        if self.playing { PLAY_REACH } else { media::reach(key.pixels() as usize) }
+    }
+
+    /// Let go of the decoders that are for a frame of neither `now` nor `soon`. One of a clip
+    /// that has ended goes on to the end of its file, so it does not finish by itself.
+    fn only(&mut self, now: &[Want], soon: &[Want]) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let (stay, unwanted): (Vec<_>, Vec<_>) = std::mem::take(&mut *kept).into_iter().partition(|(k, _)| serves(k));
+        let serve: HashSet<usize> = assign(&kept, now).into_iter().chain(assign(&kept, soon)).flatten().collect();
+        let (mut stay, mut unwanted) = (Vec::new(), Vec::new());
+        for (i, (k, since)) in std::mem::take(&mut *kept).into_iter().enumerate() {
+            let of = if serve.contains(&i) || matches!(k, Waiting::Sound(..)) { &mut stay } else { &mut unwanted };
+            of.push((k, since));
+        }
         *kept = stay;
         drop(kept);
         let mut gone = Vec::new();
@@ -273,21 +323,32 @@ impl Warm {
         }
     }
 
-    /// Whether one more, of `key`, would be let go of at once or in place of another.
-    fn full(&self, key: &Source) -> bool {
-        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let frames = || kept.iter().filter_map(|(k, _)| k.pixels());
-        self.too_many(frames().count() + 1, frames().sum::<u64>() + key.pixels())
+    /// Whether one more, of `key`, would be let go of at once or in place of another. With
+    /// `ahead` it is for a clip that is not in the picture, and not the next one to come in.
+    fn full(&self, key: &Source, ahead: bool) -> bool {
+        let (count, pixels) = {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.iter().filter_map(|(k, _)| k.pixels()).fold((1, key.pixels()), |(n, sum), p| (n + 1, sum + p))
+        };
+        self.too_many(count, pixels) || ahead && (count > AHEAD_DECODERS || count > WARM_DECODERS && pixels > AHEAD_PIXELS)
     }
 
     fn take(&mut self, key: &Source, first: i64, last: i64) -> Option<FrameReader> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         // The nearest: clips from several places of one file each have a decoder of their own.
         let away = |k: &Waiting| match k {
-            Waiting::Frames(k, r) if k == key && r.serves(first, last) => r.away(first),
+            Waiting::Frames(k, r) if k == key && (r.serves(first, last) || self.playing && r.reaches(last)) => r.away(first).filter(|n| !self.playing || *n <= PLAY_REACH),
             _ => None,
         };
-        let i = kept.iter().enumerate().filter_map(|(i, (k, _))| Some((away(k)?, i))).min()?.1;
+        let Some((_, i)) = kept.iter().enumerate().filter_map(|(i, (k, _))| Some((away(k)?, i))).min() else {
+            for (k, _) in kept.iter() {
+                match k {
+                    Waiting::Frames(of, r) if of == key => r.refused(first),
+                    _ => {}
+                }
+            }
+            return None;
+        };
         match kept.remove(i).0 {
             Waiting::Frames(_, reader) => Some(reader),
             Waiting::Sound(..) => None,
@@ -3116,6 +3177,8 @@ impl Workspace {
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
         let job = self.job.clone();
+        // In a live preview a source frame that is in the picture twice, as over its own blurred copy, is read once.
+        let live = self.warm.live && remember;
         // The frame the card is drawing while the next is prepared: its number, its key.
         let mut flying: Option<(i64, Option<Key>, Drawing)> = None;
         // Fetch it and pass it on, in its turn.
@@ -3223,7 +3286,7 @@ impl Workspace {
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
-            for (clip, source) in stack.iter().copied() {
+            for (nth, (clip, source)) in stack.iter().copied().enumerate() {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
@@ -3272,13 +3335,16 @@ impl Workspace {
                     }
                     continue;
                 }
-                if !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
+                let twice = live && stack[..nth].iter().any(|(c, s)| *s == source && files[c] == files[&clip]);
+                if !twice && !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview)?);
                 }
                 if let Some(first) = matte_of(clip, source)? {
                     let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
-                    if !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
+                    let mut before = stack[..nth].iter().filter(|(c, _)| live && mattes.get(c) == mattes.get(&clip));
+                    let twice = before.any(|(c, s)| matches!(matte_of(*c, *s), Ok(Some(frame)) if frame == first));
+                    if !twice && !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
                         let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
                         matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview)?);
                     }
@@ -3303,9 +3369,11 @@ impl Workspace {
                 continue;
             }
             let sources = &mut self.sources;
+            let mut read: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
             // One frame of a clip's media or of its matte: from memory, or read now and then kept there.
             let mut take = |of: &Source, frame: i64, reader: Option<&mut FrameReader>| -> Result<Arc<image::Rgba>> {
-                if let Some(picture) = held.get(&(of.media.clone(), frame)) {
+                let named = (of.media.clone(), frame);
+                if let Some(picture) = held.get(&named).or_else(|| read.get(&named)) {
                     return Ok(picture.clone());
                 }
                 let clock = timing::start();
@@ -3315,6 +3383,9 @@ impl Workspace {
                 timing::add("cpu: RGB to RGBA", clock);
                 if remember {
                     sources.put(&of.media, frame, &made);
+                }
+                if live {
+                    read.insert(named, made.clone());
                 }
                 Ok(made)
             };
@@ -3347,7 +3418,8 @@ impl Workspace {
                             (None, _) => {
                                 let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
                                 let mut size = (mattes[&clip].width, mattes[&clip].height);
-                                let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame))) {
+                                let before = kept_mattes.iter().find(|(of, f, _)| live && *f == frame && Some(of) == m.matte.as_ref()).map(|(_, _, made)| made.clone());
+                                let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame)).or(before.as_ref())) {
                                     (Some(ahead), _) => ahead.frame(frame)?,
                                     (None, Some(matte)) => {
                                         size = (matte.width, matte.height);
@@ -3460,7 +3532,31 @@ impl Workspace {
                 None => missing.push((of, *frame)),
             }
         }
-        if missing.len() <= WARM_DECODERS {
+        if self.warm.live {
+            // Decoders that are open have the next frame there already.
+            let wants: Vec<Want> = missing.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
+            let have = self.warm.have(&wants);
+            let (mut count, mut pixels) = (0, 0);
+            for ((of, _), _) in missing.iter().zip(&have).filter(|(_, have)| **have) {
+                (count, pixels) = (count + 1, pixels + of.pixels());
+            }
+            let mut have = have.into_iter();
+            missing.retain(|(of, _)| {
+                if have.next() == Some(true) {
+                    return false;
+                }
+                // While the film plays each clip gets a decoder that stays, as far as there is room for them.
+                let room = self.warm.playing && !self.warm.too_many(count + 1, pixels + of.pixels());
+                if room {
+                    (count, pixels) = (count + 1, pixels + of.pixels());
+                }
+                !room
+            });
+            if missing.is_empty() {
+                return Ok(held);
+            }
+        }
+        if missing.len() <= WARM_DECODERS && !self.warm.playing {
             return Ok(held);
         }
         let clock = timing::start();
@@ -3497,7 +3593,10 @@ impl Workspace {
         // One frame on its own is a preview: the frames after it are likely next.
         let index = &media.index;
         let matrix = self.matrix(media)?;
-        let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
+        // One of a live preview goes on to the end of its file, so that it never runs out within a clip.
+        // It waits where it is read to, however much is left.
+        let ahead = if self.warm.live { index.pts.len() as i64 } else { media::LOOK_AHEAD };
+        let last = if preview { (first + ahead).min(index.pts.len() as i64 - 1).max(last) } else { last };
         let seek = index.seek(first, last);
         // One that is open already is there sooner. If it fails, or cannot, a new one is opened.
         if let Some(mut idle) = self.warm.take_idle(of) {

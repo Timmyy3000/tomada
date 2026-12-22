@@ -356,3 +356,77 @@ fn clips_are_opened_ahead_and_let_go_of() {
     assert_eq!(ws.live_held(), (0, 0));
     assert!(ws.live_frame(&film, 5, (W, H)).unwrap() == first);
 }
+
+/// A film of clips of one long file, each drawn while it plays and compared with the engine's own still at `checked`.
+/// How many decoders were started for all of it.
+fn decoders_while_playing(name: &str, ops: impl Fn(&str) -> Vec<Op>, frames: i64, checked: &[i64]) -> u64 {
+    let root = Root::new(name);
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=13", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p"])
+        .arg(root.0.join("long.mp4"))
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success());
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let media = ws.media_import(P, "long.mp4").unwrap().hash;
+    let head = ws.edit_apply(P, 0, &ops(&media), None, None).unwrap().revision;
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    ws.live_playing(true);
+    let film = ws.live_film(P, Some(head)).unwrap();
+    for frame in 0..frames {
+        let seen = ws.live_frame(&film, frame, (W, H)).unwrap();
+        if checked.contains(&frame) {
+            let still = stills.render_frame_pixels_clean(P, Some(head), frame).unwrap().1;
+            assert!(rgb(&seen) == still[..], "frame {frame} of {name}");
+        }
+        if frame % 10 == 0 {
+            ws.live_ahead(&film, frame, || false).unwrap();
+        }
+    }
+    ws.frame_decoders_started()
+}
+
+fn placed(id: usize, media: &str, track: u32, source_in: i64, seconds: i64, scale: f64) -> [Op; 2] {
+    let id = format!("c{id}");
+    let clip = Op::AddClip { id: Some(id.clone()), media: media.into(), stream: Stream::Video, track, start: Time::ZERO, source_in: Time::int(source_in), duration: Time::int(seconds), gains: vec![], resampler: None, framing: None };
+    [clip, Op::SetTransform { clip: id, x: Some(track as f64 * 9.0 - 20.0), y: None, scale: Some(scale), rotation: None, opacity: None, framing: None }]
+}
+
+#[test]
+fn one_decoder_lasts_for_a_long_clip() {
+    let started = decoders_while_playing("lasts", |media| placed(0, media, 0, 1, 12, 0.9).to_vec(), 330, &[0, 239, 240, 241, 242, 329]);
+    assert_eq!(started, 1);
+}
+
+#[test]
+fn six_pictures_at_once_keep_six_decoders() {
+    let started = decoders_while_playing("six", |media| (0..6).flat_map(|i| placed(i, media, i as u32, 2 * i as i64, 3, 0.4)).collect(), 60, &[0, 1, 30, 59]);
+    assert_eq!(started, 6);
+}
+
+/// A picture over its own larger copy is read once for both.
+#[test]
+fn the_same_frame_twice_is_read_once() {
+    let started = decoders_while_playing("twice", |media| [placed(0, media, 0, 1, 3, 0.9), placed(1, media, 1, 1, 3, 0.4)].concat(), 60, &[0, 1, 30, 59]);
+    assert_eq!(started, 1);
+}
+
+/// More pictures than decoders are kept for: the others share some, which are counted too.
+#[test]
+fn a_frame_of_very_many_pictures_is_still_drawn() {
+    let started = decoders_while_playing("many", |media| (0..20).flat_map(|i| placed(i, media, i as u32, i as i64 % 10, 3, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect(), 12, &[0, 5, 11]);
+    assert!(started > 16, "{started}");
+}
+
+/// A clip that starts a little later in its file than the others from the same second.
+fn shifted(op: Op, by: usize) -> Op {
+    match op {
+        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing } => {
+            let source_in = source_in.plus(Time::new(by as i64, 30).unwrap()).unwrap();
+            Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing }
+        }
+        op => op,
+    }
+}

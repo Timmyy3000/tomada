@@ -22,6 +22,12 @@ const RESTED: Duration = Duration::from_millis(500);
 const SETTLED: Duration = Duration::from_millis(40);
 /// How long the page may take to send the few lines that ask for the stream.
 const ASK_WAIT: Duration = Duration::from_secs(5);
+/// While the clock is ahead of the picture, the most frames that are left out between two
+/// that are drawn, so that the picture moves while it catches up. More when drawing alone takes longer.
+const STRIDE: i32 = 8;
+/// How long the picture may stay more than half a second behind before the
+/// clips are opened anew further on, for the clock to come to.
+const BEHIND: Duration = Duration::from_millis(300);
 
 /// What the listening thread leaves for the drawing one.
 #[derive(Default)]
@@ -358,62 +364,165 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
 /// asked. True when the film has ended.
 #[allow(clippy::too_many_arguments)]
 fn draw(ws: &mut Workspace, desk: &Desk, opened: Option<&mut Opened>, id: i32, frame: i32, revision: i64, view: (u32, u32), play: bool, heard: f64) -> Result<bool> {
-    let Opened { project, way, most, compiled } = opened.ok_or_else(|| Error::new(Code::InvalidRequest, "no project is open; open one first"))?;
+    let opened = opened.ok_or_else(|| Error::new(Code::InvalidRequest, "no project is open; open one first"))?;
+    let most = opened.most;
     if view.0 == 0 || view.1 == 0 || view.0 > most.0 || view.1 > most.1 {
         return Err(Error::new(Code::InvalidRequest, format!("frames of {}x{} do not fit the {}x{} this was opened for", view.0, view.1, most.0, most.1)));
     }
-    let begun = now();
-    let film = ws.live_film(project, Some(revision))?;
-    let read = now();
-    ws.live_arrive(&film, i64::from(frame))?;
-    let mut soft_at = 0.0;
+    ws.live_playing(play);
+    let done = match play {
+        true => run(ws, desk, opened, id, frame, revision, view, heard),
+        false => still(ws, desk, opened, id, frame, revision, view, heard).map(|()| false),
+    };
+    ws.live_playing(false);
+    done
+}
+
+/// What a request is answered with: its film, and where the time went until its first frame.
+struct Answered {
+    film: Film,
+    id: i32,
+    view: (u32, u32),
+    heard: f64,
+    begun: f64,
+    read: f64,
+}
+
+impl Answered {
+    fn new(ws: &mut Workspace, project: &str, id: i32, revision: i64, view: (u32, u32), heard: f64) -> Result<Answered> {
+        let begun = now();
+        let film = ws.live_film(project, Some(revision))?;
+        Ok(Answered { film, id, view, heard, begun, read: now() })
+    }
+
+    /// The head of a frame that is ready now.
+    fn head(&self, frame: i32, part: i32) -> Head {
+        Head { request: self.id, frame, revision: self.film.revision() as i32, width: self.view.0, height: self.view.1, part, ready: now(), heard: self.heard }
+    }
+
+    /// A new place at once from small copies, if they are there. What fails here is told by the
+    /// sharp frame. None: no longer wanted; otherwise when it was handed over, or 0.
+    fn soft(&self, ws: &mut Workspace, way: &mut Way, desk: &Desk, frame: i32) -> Result<Option<f64>> {
+        let Ok(Some(soft)) = ws.live_soft(&self.film, i64::from(frame), self.view) else { return Ok(Some(0.0)) };
+        let at = now();
+        Ok(way.put(desk, &self.head(frame, 2), &soft)?.then_some(at))
+    }
+
+    fn time(&self, frame: i32, soft_at: f64) {
+        if crate::timing::on() {
+            let (id, heard) = (self.id, self.heard);
+            let soft = if soft_at > 0.0 { format!(", soft after {:.0}", soft_at - heard) } else { String::new() };
+            eprintln!("[tomada] live: request {id}, frame {frame}: begun {:.0} ms after it was heard, project read after {:.0}{soft}, sharp after {:.0}", self.begun - heard, self.read - heard, now() - heard);
+        }
+    }
+}
+
+/// One frame, and then what is needed to play on from it.
+#[allow(clippy::too_many_arguments)]
+fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: (u32, u32), heard: f64) -> Result<()> {
+    let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
+    ws.live_arrive(&to.film, i64::from(frame))?;
+    if desk.past(id) {
+        return Ok(());
+    }
+    let Some(soft_at) = to.soft(ws, &mut opened.way, desk, frame)? else { return Ok(()) };
+    if soft_at > 0.0 && !desk.rests(id, SETTLED) {
+        return Ok(());
+    }
+    let pixels = one(ws, &to, frame)?;
+    if !opened.way.put(desk, &to.head(frame, 1), &pixels)? {
+        return Ok(());
+    }
+    to.time(frame, soft_at);
+    // With the frame on the screen: what playing on from here will need.
+    if desk.rests(id, RESTED) {
+        ws.live_ahead(&to.film, i64::from(frame), || desk.past(id))?;
+    }
+    // An effect that may not be drawn is told by the frame that has it.
+    if opened.compiled != Some(revision) && !desk.past(id) {
+        let _ = ws.live_effects(&to.film);
+        opened.compiled = Some(revision);
+    }
+    if !desk.past(id) {
+        let _ = ws.live_copies(&to.film, i64::from(frame));
+    }
+    Ok(())
+}
+
+/// The frames from `frame` on, until something else is asked. True when the film has ended.
+#[allow(clippy::too_many_arguments)]
+fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32, revision: i64, view: (u32, u32), heard: f64) -> Result<bool> {
+    let to = Answered::new(ws, &opened.project, id, revision, view, heard)?;
+    let second = to.film.frame_rate.as_f64().ceil().max(1.0) as i32;
+    // Whether the picture is still to come at the place playing starts from.
+    let mut start = true;
     let mut k = frame;
+    // Where the clock was last.
+    let mut before = opened.way.at(desk);
+    // The last frame clips were looked for ahead from.
+    let mut looked: Option<i32> = None;
+    // Since when the picture is far behind, and where it will go on instead.
+    let mut behind: Option<Instant> = None;
+    let mut leap: Option<i32> = None;
     loop {
         if desk.past(id) {
             return Ok(false);
         }
-        if play {
-            // What the clock has passed is not drawn.
-            k = k.max(way.at(desk));
-            if i64::from(k) >= film.frames {
-                return Ok(true);
-            }
-        }
-        let head = |part: i32| Head { request: id, frame: k, revision: revision as i32, width: view.0, height: view.1, part, ready: now(), heard };
-        if k == frame {
-            // At once from small copies, if they are there. What fails here is told by the sharp one.
-            if let Ok(Some(soft)) = ws.live_soft(&film, i64::from(k), view) {
-                soft_at = now();
-                if !way.put(desk, &head(2), &soft)? || !play && !desk.rests(id, SETTLED) {
-                    return Ok(false);
+        let at = opened.way.at(desk);
+        let took = at.saturating_sub(before);
+        before = at;
+        if start {
+            k = k.max(at);
+        } else if at > k {
+            // The clock has passed it.
+            let late = at - k;
+            behind = if late > second / 2 { behind.or_else(|| Some(Instant::now())) } else { None };
+            if leap.is_none() && behind.is_some_and(|since| since.elapsed() > BEHIND) {
+                // Reading on does not catch up. Decoders for a place the clock is still to come to have the time to start.
+                let place = at + second;
+                if i64::from(place) < to.film.frames && ws.live_leap(&to.film, i64::from(place)).unwrap_or(false) {
+                    leap = Some(place);
                 }
             }
+            k = if leap.is_none() && late > 2 * second { at } else { k + stride(late, took) };
+        } else {
+            behind = None;
         }
-        let pixels = one(ws, &film, k, view)?;
-        if !way.put(desk, &head(1), &pixels)? {
+        if let Some(place) = leap.filter(|place| at >= *place || k >= *place) {
+            (k, leap, looked, behind) = (k.max(place), None, None, None);
+        }
+        if i64::from(k) >= to.film.frames {
+            return Ok(true);
+        }
+        let mut soft_at = 0.0;
+        if start {
+            ws.live_arrive(&to.film, i64::from(k))?;
+            match to.soft(ws, &mut opened.way, desk, k)? {
+                Some(at) => soft_at = at,
+                None => return Ok(false),
+            }
+        }
+        let pixels = one(ws, &to, k)?;
+        if !opened.way.put(desk, &to.head(k, 1), &pixels)? {
             return Ok(false);
         }
-        if k == frame && crate::timing::on() {
-            let soft = if soft_at > 0.0 { format!(", soft after {:.0}", soft_at - heard) } else { String::new() };
-            eprintln!("[tomada] live: request {id}, frame {k}: begun {:.0} ms after it was heard, project read after {:.0}{soft}, sharp after {:.0}", begun - heard, read - heard, now() - heard);
+        if std::mem::take(&mut start) {
+            to.time(k, soft_at);
         }
-        // With the first frame on the screen: what playing on from here will need.
-        if play && (k - frame) % LOOK_EVERY == 0 || !play && desk.rests(id, RESTED) {
-            ws.live_ahead(&film, i64::from(k), || desk.past(id))?;
-        }
-        if !play {
-            // An effect that may not be drawn is told by the frame that has it.
-            if *compiled != Some(revision) && !desk.past(id) {
-                let _ = ws.live_effects(&film);
-                *compiled = Some(revision);
-            }
-            if !desk.past(id) {
-                let _ = ws.live_copies(&film, i64::from(k));
-            }
-            return Ok(false);
+        // Counted from the last look, not in whole tens: frames are left out when it is late.
+        if leap.is_none() && looked.is_none_or(|last| k - last >= LOOK_EVERY) {
+            // A clip that cannot be opened is told by the frame that needs it.
+            let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
+            looked = Some(k);
         }
         k += 1;
     }
+}
+
+/// How many frames to go on by when the clock is `late` frames ahead and moved `took`
+/// while the last one was drawn. The decoders read past what is left out.
+fn stride(late: i32, took: i32) -> i32 {
+    late.min(took.max(STRIDE))
 }
 
 /// In milliseconds since 1970.
@@ -422,10 +531,36 @@ fn now() -> f64 {
 }
 
 /// One frame. A card that was lost or was full is tried once more: the
-/// engine starts anew on it by itself.
-fn one(ws: &mut Workspace, film: &Film, frame: i32, view: (u32, u32)) -> Result<Arc<Vec<u8>>> {
-    match ws.live_frame(film, i64::from(frame), view) {
-        Err(e) if matches!(e.code, Code::GpuLost | Code::GpuMemory) => ws.live_frame(film, i64::from(frame), view),
+/// engine starts anew on it by itself. So is a decoder that failed.
+fn one(ws: &mut Workspace, to: &Answered, frame: i32) -> Result<Arc<Vec<u8>>> {
+    let mut draw = || ws.live_frame(&to.film, i64::from(frame), to.view);
+    match draw() {
+        Err(e) if matches!(e.code, Code::GpuLost | Code::GpuMemory) => {
+            eprintln!("[tomada] live: frame {frame} is drawn once more: the graphics card failed ({:?})", e.code);
+            draw()
+        }
+        Err(e) if e.code == Code::Media => {
+            eprintln!("[tomada] live: frame {frame} is drawn once more: a decoder failed");
+            draw()
+        }
         done => done,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_picture_moves_while_it_catches_up() {
+        assert_eq!([stride(3, 1), stride(24, 1), stride(24, 12), stride(5, 40)], [3, 8, 12, 5]);
+        // Drawing takes half a frame's time: from two seconds behind it is there within one.
+        let (mut k, mut at, mut drawn) = (0, 60, 0);
+        while k < at {
+            k += stride(at - k, 1) + 1;
+            drawn += 1;
+            at += drawn % 2;
+        }
+        assert!(drawn < 15, "{drawn} frames");
     }
 }

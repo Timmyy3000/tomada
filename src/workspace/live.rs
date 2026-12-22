@@ -21,11 +21,23 @@ pub struct Film {
     pub frame_rate: Time,
 }
 
+impl Film {
+    pub fn revision(&self) -> i64 {
+        self.revision
+    }
+}
+
 impl Workspace {
     /// Keep the decoders of a live preview until it rests, and more of them
     /// than between single calls.
     pub fn watch_live(&mut self) {
         self.warm.live = true;
+    }
+
+    /// Whether the film plays from now on. Then the decoders read on further before
+    /// others are started, and every clip gets one that stays.
+    pub fn live_playing(&mut self, playing: bool) {
+        self.warm.playing = playing;
     }
 
     /// Read a revision of a project, the head without one.
@@ -55,14 +67,16 @@ impl Workspace {
     }
 
     /// Every clip that shows in frames `first .. end`, and the matte it reads,
-    /// with the source frame it shows first there: the soonest first.
-    fn live_shown(&mut self, film: &Film, first: i64, end: i64) -> Result<Vec<(Source, i64)>> {
+    /// with the source frame it shows first there, and the frame of the film that
+    /// does: the soonest first.
+    fn live_shown(&mut self, film: &Film, first: i64, end: i64) -> Result<Vec<(Source, i64, i64)>> {
         let tl = timeline::of(&film.state)?;
         let (mut seen, mut folders, mut shown) = (HashSet::new(), HashMap::new(), Vec::new());
         if first >= end {
             return Ok(shown);
         }
-        for (clip, source) in timeline::stacks(tl, &film.library, film.state.canvas, first, end)?.iter().flatten() {
+        let stacks = timeline::stacks(tl, &film.library, film.state.canvas, first, end)?;
+        for (at, (clip, source)) in (first..).zip(&stacks).flat_map(|(at, stack)| stack.iter().map(move |shown| (at, shown))) {
             if !seen.insert(*clip) {
                 continue;
             }
@@ -72,7 +86,7 @@ impl Workspace {
                 let Some(media) = film.library.get(hash) else { continue };
                 let Some(video) = media.info.video.as_ref() else { continue };
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
-                shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height }, frame));
+                shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height }, frame, at));
             }
         }
         Ok(shown)
@@ -89,9 +103,36 @@ impl Workspace {
         if self.warm.len().0 > 0 && (0..film.frames).contains(&frame) {
             let now = self.live_shown(film, frame, (frame + 1).min(film.frames))?;
             let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?)?;
+            let now = self.live_wants(&now, frame);
+            let soon = self.live_wants(&soon, frame + 1);
             self.warm.only(&now, &soon);
         }
         Ok(())
+    }
+
+    /// What the decoders kept for these are to give. One of a clip in the picture `at` a
+    /// frame is read on to it; one opened ahead stands at its place already.
+    fn live_wants<'a>(&self, shown: &'a [(Source, i64, i64)], at: i64) -> Vec<Want<'a>> {
+        shown.iter().map(|(of, frame, first)| Want { of, frame: *frame, within: if *first <= at { self.warm.reach(of) } else { READY } }).collect()
+    }
+
+    /// Open the clips in the picture at `frame`, to go on from there once the clock has come
+    /// to it, beside the decoders that are behind. False when there is no room for them.
+    pub fn live_leap(&mut self, film: &Film, frame: i64) -> Result<bool> {
+        let shown = self.live_shown(film, frame, frame + 1)?;
+        let mut opened = false;
+        for (of, source, _) in &shown {
+            if self.warm.ready(of, *source) {
+                continue;
+            }
+            if self.warm.full(of, false) {
+                return Ok(false);
+            }
+            let reader = self.new_reader(of, &film.library[&of.media], *source, *source, true)?;
+            self.warm.keep(of.clone(), reader);
+            opened = true;
+        }
+        Ok(opened)
     }
 
     /// Open the clips that come in within two seconds after `frame`, so that
@@ -99,18 +140,25 @@ impl Workspace {
     /// that cannot be opened is left for the frame that needs it to report.
     pub fn live_ahead(&mut self, film: &Film, frame: i64, stop: impl Fn() -> bool) -> Result<()> {
         let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?)?;
-        self.warm.only(&[], &soon);
-        for (of, frame) in &soon {
-            if self.warm.ready(of, *frame) {
+        let wants = self.live_wants(&soon, frame + 1);
+        self.warm.only(&[], &wants);
+        let have = self.warm.have(&wants);
+        // Whether the clip that comes in next is open.
+        let mut next = soon.iter().zip(&have).any(|((.., first), have)| *have && *first > frame + 1);
+        for (i, ((of, source, first), have)) in soon.iter().zip(have).enumerate() {
+            // The same frame twice is read once.
+            if have || soon[..i].iter().any(|(o, s, _)| (o, s) == (of, source)) {
                 continue;
             }
-            if stop() || self.warm.full(of) {
+            let ahead = *first > frame + 1;
+            if stop() || self.warm.full(of, ahead && next) {
                 break;
             }
+            next |= ahead;
             if self.ask_matrices(&film.library, [of].into_iter()).is_err() {
                 continue;
             }
-            if let Ok(reader) = self.new_reader(of, &film.library[&of.media], *frame, *frame, true) {
+            if let Ok(reader) = self.new_reader(of, &film.library[&of.media], *source, *source, true) {
                 self.warm.keep(of.clone(), reader);
             }
         }
@@ -179,11 +227,11 @@ impl Workspace {
             return Ok(None);
         }
         let shown = self.live_shown(film, frame, frame + 1)?;
-        if shown.iter().all(|(of, source)| self.warm.ready(of, *source) || self.sources.get(&of.media, *source).is_some()) {
+        if shown.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.media, *source).is_some()) {
             return Ok(None);
         }
         let mut soft = HashMap::new();
-        for (of, source) in shown {
+        for (of, source, _) in shown {
             let Some(picture) = self.small.get(&of.media, source) else { return Ok(None) };
             soft.insert((of.media, source), Arc::new(picture));
         }
