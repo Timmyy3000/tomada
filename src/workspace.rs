@@ -161,6 +161,13 @@ enum Waiting {
     Sound(String, SoundReader),
 }
 
+impl Waiting {
+    /// Whether this is a decoder of `key` with a frame or two left before `frame`.
+    fn ready(&self, key: &Source, frame: i64) -> bool {
+        matches!(self, Waiting::Frames(of, r) if of == key && r.away(frame).is_some_and(|n| n <= 4))
+    }
+}
+
 /// The decoders kept between requests. A thread started with the first one
 /// lets go of any that has waited [`WARM`], and ends with the workspace.
 #[derive(Default)]
@@ -172,9 +179,18 @@ struct Warm {
 }
 
 impl Warm {
-    /// Whether a kept decoder of `key` reads on to `frame`.
-    fn serves(&self, key: &Source, frame: i64) -> bool {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(k, _)| matches!(k, Waiting::Frames(k, r) if k == key && r.serves(frame, frame)))
+    /// Whether a kept decoder of `key` gives `frame` next, or nearly.
+    fn ready(&self, key: &Source, frame: i64) -> bool {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(k, _)| k.ready(key, frame))
+    }
+
+    /// Let go of the decoders that are ready for none of `wanted`. One of a clip that has
+    /// ended was opened past its end, so it does not finish by itself.
+    fn only(&mut self, wanted: &[(Source, i64)]) {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| match k {
+            Waiting::Frames(..) => wanted.iter().any(|(of, frame)| k.ready(of, *frame)),
+            Waiting::Sound(..) => true,
+        });
     }
 
     fn clear(&mut self) {
@@ -183,7 +199,12 @@ impl Warm {
 
     fn take(&mut self, key: &Source, first: i64, last: i64) -> Option<FrameReader> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let i = kept.iter().position(|(k, _)| matches!(k, Waiting::Frames(k, r) if k == key && r.serves(first, last)))?;
+        // The nearest: clips from several places of one file each have a decoder of their own.
+        let away = |k: &Waiting| match k {
+            Waiting::Frames(k, r) if k == key && r.serves(first, last) => r.away(first),
+            _ => None,
+        };
+        let i = kept.iter().enumerate().filter_map(|(i, (k, _))| Some((away(k)?, i))).min()?.1;
         match kept.remove(i).0 {
             Waiting::Frames(_, reader) => Some(reader),
             Waiting::Sound(..) => None,
@@ -607,6 +628,8 @@ pub struct Workspace {
     warm: Warm,
     /// Sound decoders started, for tests.
     sound_starts: u64,
+    /// Picture decoders started, for tests.
+    frame_starts: u64,
     /// Set while mixing for a player, which may start deep sound from a seek.
     seeking: bool,
     /// A player's play runs started from a seek, one per source.
@@ -1313,7 +1336,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, sources: Frames::default(), laid: HashMap::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, sources: Frames::default(), laid: HashMap::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -1768,6 +1791,12 @@ impl Workspace {
     #[doc(hidden)]
     pub fn sound_decoders_started(&self) -> u64 {
         self.sound_starts
+    }
+
+    /// How many picture decoders were started for one clip each. For tests.
+    #[doc(hidden)]
+    pub fn frame_decoders_started(&self) -> u64 {
+        self.frame_starts
     }
 
     /// Start the GPU now on another thread, so the first frame that needs it
@@ -3145,7 +3174,13 @@ impl Workspace {
         if let Some(reader) = self.warm.take(of, first, last) {
             return Ok(reader);
         }
+        self.new_reader(of, media, first, last, preview)
+    }
+
+    /// [`Workspace::reader`], always a new one.
+    fn new_reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
         let clock = timing::start();
+        self.frame_starts += 1;
         // One frame on its own is a preview: the frames after it are likely next.
         let index = &media.index;
         let matrix = self.matrix(media)?;

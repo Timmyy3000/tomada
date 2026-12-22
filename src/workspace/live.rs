@@ -58,25 +58,32 @@ impl Workspace {
         if frame + 1 >= end {
             return Ok(());
         }
-        let stacks = timeline::stacks(tl, &film.library, film.state.canvas, frame, end)?;
-        let mut seen: HashSet<usize> = stacks.first().into_iter().flatten().map(|(clip, _)| *clip).collect();
-        let mut folders = HashMap::new();
-        for (clip, source) in stacks.iter().skip(1).flatten() {
+        let stacks = timeline::stacks(tl, &film.library, film.state.canvas, frame + 1, end)?;
+        // Every clip that shows in them and the matte it reads, at the first frame it shows: the soonest first.
+        let (mut seen, mut folders, mut wanted) = (HashSet::new(), HashMap::new(), Vec::new());
+        for (clip, source) in stacks.iter().flatten() {
             if !seen.insert(*clip) {
                 continue;
             }
+            let c = &tl.clips[*clip];
+            let matte = mask::matte_frame(c, &film.library, *source)?.map(|(_, frame)| frame).zip(c.mask.as_ref().and_then(|m| m.matte.as_ref()));
+            for (frame, hash) in std::iter::once((*source, &c.media)).chain(matte) {
+                let Some(media) = film.library.get(hash) else { continue };
+                let Some(video) = media.info.video.as_ref() else { continue };
+                let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
+                wanted.push((Source { media: hash.clone(), file, width: video.width, height: video.height }, frame));
+            }
+        }
+        self.warm.only(&wanted);
+        for (of, frame) in &wanted {
             if stop() || self.warm.len().0 >= LIVE_DECODERS {
                 break;
             }
-            let media = &film.library[&tl.clips[*clip].media];
-            let Some(video) = media.info.video.as_ref() else { continue };
-            let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
-            let of = Source { media: tl.clips[*clip].media.clone(), file, width: video.width, height: video.height };
-            if self.sources.get(&of.media, *source).is_some() || self.warm.serves(&of, *source) || self.ask_matrices(&film.library, [&of].into_iter()).is_err() {
+            if self.warm.ready(of, *frame) || self.ask_matrices(&film.library, [of].into_iter()).is_err() {
                 continue;
             }
-            if let Ok(reader) = self.reader(&of, media, *source, *source, true) {
-                self.warm.keep(of, reader);
+            if let Ok(reader) = self.new_reader(of, &film.library[&of.media], *frame, *frame, true) {
+                self.warm.keep(of.clone(), reader);
             }
         }
         Ok(())

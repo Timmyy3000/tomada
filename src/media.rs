@@ -877,6 +877,11 @@ impl FrameReader {
         self.reaches(index) && last <= self.last && index - self.at <= WARM_REACH
     }
 
+    /// How many frames it reads to get to `index`, when it can.
+    pub fn away(&self, index: i64) -> Option<i64> {
+        self.reaches(index).then_some(index - self.at)
+    }
+
     /// True while frames it was opened for are still unread.
     pub fn unfinished(&self) -> bool {
         self.at < self.last

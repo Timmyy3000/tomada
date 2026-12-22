@@ -259,6 +259,32 @@ fn what_cannot_be_done_is_answered_and_the_engine_goes_on() {
     assert_eq!(live.frame().frame, 3);
 }
 
+/// Many short clips of long files: those that have ended make room, so the next is open before every cut.
+#[test]
+fn every_clip_of_a_quick_edit_is_open_before_its_cut() {
+    let root = Root::new("cuts");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let media = ["one.mp4", "two.mp4"].map(|f| ws.media_import(P, f).unwrap().hash);
+    // Two thirds of a second each, from places that go to and fro in the two files.
+    let length = Time::new(2, 3).unwrap();
+    let clips: Vec<Op> = (0..15i64)
+        .map(|i| Op::AddClip { id: Some(format!("c{i}")), media: media[i as usize % 2].clone(), stream: Stream::Video, track: 0, start: Time::new(2 * i, 3).unwrap(), source_in: Time::new((i * 7) % 20, 10).unwrap(), duration: length, gains: vec![], resampler: None, framing: None })
+        .collect();
+    let head = ws.edit_apply(P, 0, &clips, None, None).unwrap().revision;
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    for frame in 0..300 {
+        let opened = ws.frame_decoders_started();
+        ws.live_frame(&film, frame, (W, H)).unwrap();
+        assert!(frame == 0 || ws.frame_decoders_started() == opened, "frame {frame} waited for a decoder");
+        if frame % 10 == 0 {
+            ws.live_ahead(&film, frame, || false).unwrap();
+        }
+        assert!(ws.live_held().0 <= 8);
+    }
+}
+
 /// The next clip is open before its first frame is due, and resting lets go of everything.
 #[test]
 fn clips_are_opened_ahead_and_let_go_of() {
