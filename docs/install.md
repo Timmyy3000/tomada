@@ -77,6 +77,27 @@ The uninstaller offers to "Delete the application data". That removes only the W
 (`%LOCALAPPDATA%\dev.tomada.desktop\`, plus `%APPDATA%\dev.tomada.desktop\` if it exists). Projects, session
 records and models stay either way.
 
+## Signing a release
+
+GitHub's installer isn't signed, and Windows 11 PCs with Smart App Control on don't start an unsigned Tomada at all. The
+signing happens on a person's own PC, after the draft is there and before it is published:
+
+1. Sign in to SimplySign Desktop with the code from the phone.
+2. In this repository's folder run
+   `powershell -ExecutionPolicy Bypass -File scripts\signing\sign-release.ps1 -Tag v<version>`.
+3. Install Tomada once from the draft, then publish it.
+
+The command takes the *signing kit* of the run that built the draft's installer: the same files, the script and NSIS. It
+signs every program and library, the uninstaller and the installer, each with a timestamp, unpacks the result, and fails
+unless every program in it is signed. Only then does it replace the draft's files, and only on a draft. The signed
+installer has another SHA-256 than the unsigned one; the programs in it differ only by their signatures. It needs the
+Windows SDK's signing tools and `gh auth login`. Don't run the tag's workflow again afterwards: it would put the unsigned
+installer back on the draft.
+
+No key and no sign-in is on GitHub. On every push to `main` the same scripts are tried there with a certificate made on
+the spot, which nothing trusts. The files the engine downloads later for cutouts aren't part of the installer: ONNX
+Runtime and DirectML are signed by Microsoft, and the models are data, not programs.
+
 ## How the installer is built
 
 GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main` and
