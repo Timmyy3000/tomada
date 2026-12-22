@@ -197,6 +197,8 @@ struct Warm {
     watched: bool,
     /// Kept until told otherwise: a live preview is being watched.
     live: bool,
+    /// Picture decoders whose place nobody wants now and that can go to another of their file: the one used last at the end.
+    idle: Vec<(Source, FrameReader)>,
 }
 
 impl Warm {
@@ -214,14 +216,43 @@ impl Warm {
             Waiting::Sound(..) => true,
         };
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let (stay, gone) = std::mem::take(&mut *kept).into_iter().partition(|(k, _)| serves(k));
+        let (stay, unwanted): (Vec<_>, Vec<_>) = std::mem::take(&mut *kept).into_iter().partition(|(k, _)| serves(k));
         *kept = stay;
         drop(kept);
+        let mut gone = Vec::new();
+        for (k, since) in unwanted {
+            match k {
+                Waiting::Frames(of, r) if self.live && r.moves() => self.idle.push((of, r)),
+                k => gone.push((k, since)),
+            }
+        }
+        self.let_go(gone);
+        self.make_room();
+    }
+
+    /// Let go of the idle decoders that are too many beside those kept for a place, the one unused longest first.
+    fn make_room(&mut self) {
+        let (count, pixels) = {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.iter().filter_map(|(k, _)| k.pixels()).fold((0, 0), |(n, sum), p| (n + 1, sum + p))
+        };
+        let mut gone = Vec::new();
+        while !self.idle.is_empty() && self.too_many(count + self.idle.len(), pixels + self.idle.iter().map(|(of, _)| of.pixels()).sum::<u64>()) {
+            let (of, r) = self.idle.remove(0);
+            gone.push((Waiting::Frames(of, r), std::time::Instant::now()));
+        }
         self.let_go(gone);
     }
 
+    /// An idle decoder of `key`, to be taken to another place.
+    fn take_idle(&mut self, key: &Source) -> Option<FrameReader> {
+        let i = self.idle.iter().rposition(|(of, _)| of == key)?;
+        Some(self.idle.remove(i).1)
+    }
+
     fn clear(&mut self) {
-        let gone = std::mem::take(&mut *self.kept.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut gone = std::mem::take(&mut *self.kept.lock().unwrap_or_else(|e| e.into_inner()));
+        gone.extend(self.idle.drain(..).map(|(of, r)| (Waiting::Frames(of, r), std::time::Instant::now())));
         self.let_go(gone);
     }
 
@@ -307,6 +338,7 @@ impl Warm {
             }
         }
         self.let_go(gone);
+        self.make_room();
         if !self.watched && !self.live {
             let kept = std::sync::Arc::downgrade(&self.kept);
             // If the thread cannot start, nothing is let go early; the decoders still end with the workspace.
@@ -3458,15 +3490,23 @@ impl Workspace {
         self.new_reader(of, media, first, last, preview)
     }
 
-    /// [`Workspace::reader`], always a new one.
+    /// [`Workspace::reader`], never one that is kept for another clip.
     fn new_reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
         let clock = timing::start();
-        self.frame_starts += 1;
         // One frame on its own is a preview: the frames after it are likely next.
         let index = &media.index;
         let matrix = self.matrix(media)?;
         let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
-        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, index.seek(first, last).as_ref(), matrix.as_deref());
+        let seek = index.seek(first, last);
+        // One that is open already is there sooner. If it fails, or cannot, a new one is opened.
+        if let Some(mut idle) = self.warm.take_idle(of) {
+            if matches!(idle.goto(first, last, seek.as_ref()), Ok(true)) {
+                timing::add("decode: move a decoder", clock);
+                return Ok(idle);
+            }
+        }
+        self.frame_starts += 1;
+        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref());
         timing::add("decode: start a decoder", clock);
         reader
     }

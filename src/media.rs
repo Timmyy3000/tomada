@@ -970,6 +970,19 @@ impl FrameReader {
         self.reaches(index).then_some(index - self.at)
     }
 
+    /// Whether [`FrameReader::goto`] can take it to another place at all, so
+    /// that it is worth keeping when its place is no longer wanted.
+    pub fn moves(&self) -> bool {
+        false
+    }
+
+    /// Read frames `first ..= last` of the same file from now on, with the
+    /// colours and the part of the picture it was opened with. False when it
+    /// cannot: open a new one. After an error it is of no more use.
+    pub fn goto(&mut self, _first: i64, _last: i64, _seek: Option<&Seek>) -> Result<bool> {
+        Ok(false)
+    }
+
     /// True while frames it was opened for are still unread.
     pub fn unfinished(&self) -> bool {
         self.at < self.last
