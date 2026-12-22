@@ -1326,6 +1326,12 @@ mod probe_tests {
         // And the one that unpacks the cutout models it downloaded and checked, with the system's `tar`.
         let models = code.remove("cutout/models.rs").unwrap();
         assert!(models.matches("Command::new").count() == 1 && models.contains("Command::new(tar)") && !models.contains("\"-i\""));
+        // A file of tests is left out when its module is one for tests alone.
+        let tests: Vec<String> = code.keys().filter(|n| n.ends_with("/tests.rs")).cloned().collect();
+        for name in tests {
+            assert!(code[&name.replace("tests.rs", "mod.rs")].contains("#[cfg(test)]\nmod tests;"), "{name} is part of the engine");
+            code.remove(&name);
+        }
         for (name, text) in &code {
             for call in ["Command::new", "process::Command", "\"-i\"", "ffprobe\"", "TOMADA_FFMPEG\""] {
                 assert!(!text.contains(call), "{name} has {call}: programs are started by media.rs");
