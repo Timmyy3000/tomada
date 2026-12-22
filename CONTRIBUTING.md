@@ -26,7 +26,7 @@ Replace `clip_trims` with the relevant file name from [tests](tests), without th
 1. Keep the change focused. Format the Rust code you touch and avoid unrelated formatting changes.
 2. Add a regression test for a bug fix. Use generated media when possible. Never include private footage, credentials or local project files.
 3. Run the relevant tests and, when practical, `cargo test --locked`. Tell reviewers which checks you ran and what you could not verify.
-4. Update the [engine reference](docs/reference.md) for API changes and the [Unreleased section](CHANGELOG.md#unreleased) for user-facing changes.
+4. Update the [engine reference](docs/reference.md) for API changes and an Unreleased section at the top of the [changelog](CHANGELOG.md) for user-facing changes.
 5. Open a pull request against `main`. For visual changes, a before-and-after frame or a short clip helps reviewers see the difference.
 
 By contributing, you agree to license your original contributions under the [MIT License](LICENSE). Identify the source and license of any third-party material.
