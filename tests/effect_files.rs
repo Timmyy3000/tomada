@@ -1791,6 +1791,12 @@ fn a_soft_copy_at_its_widest_is_told() {
             .any(|w| w.contains("stops growing"))
     };
     assert!(!warned(&mut ws));
+    // Its default radius of 40 fits at 1.3 times, though its largest would not.
+    edit(
+        &mut ws,
+        json!([{ "op": "set_keyframes", "layer": "card", "property": "scale", "keys": [{ "at": 0, "value": 1.3 }] }]),
+    );
+    assert!(!warned(&mut ws));
     edit(
         &mut ws,
         json!([{ "op": "set_keyframes", "layer": "card", "property": "scale", "keys": [{ "at": 0, "value": 6 }] }]),

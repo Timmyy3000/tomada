@@ -1,7 +1,7 @@
 //! The effect tools: files into the project and out of it, which of them
 //! this computer draws, and trying one out.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use crate::effects::{self, strip, File};
 use crate::image::{self, Rgba};
 use crate::render::{self, Frame, Group, Limit, Paint, Raw, Renderer};
 use crate::timeline::{self, Library, Stack};
-use crate::{store, text};
+use crate::{stall, store, text};
 
 /// Folder of the workspace whose `.wgsl` files are its library.
 const LIBRARY: &str = "effects";
@@ -109,6 +109,55 @@ fn blur() -> EffectInfo {
         problem: None,
         ..broken("blur".into(), Origin::BuiltIn, String::new())
     }
+}
+
+/// Who draws with effect files, whether that is a transition, and each file's name and hash.
+type EffectUsers = Vec<(String, bool, Vec<(String, String)>)>;
+
+/// The clips of `stacks`, the transitions they are in and the layers on screen
+/// in `range`, and the effect files of each that are not bypassed.
+fn effect_users(state: &State, stacks: &[Stack], range: Option<(i64, i64)>) -> Result<EffectUsers> {
+    let mut users: EffectUsers = Vec::new();
+    let of = |effects: &[Effect]| -> Vec<(String, String)> {
+        let drawn = effects.iter().filter(|e| !e.bypass);
+        drawn.filter_map(|e| Some((e.effect.as_str().to_string(), e.hash.clone()?))).collect()
+    };
+    if let Some(tl) = &state.timeline {
+        let clips: HashSet<usize> = stacks.iter().flatten().map(|(clip, _)| *clip).collect();
+        users.extend(
+            clips
+                .into_iter()
+                .map(|i| (format!("clip {:?}", tl.clips[i].id), false, of(&tl.clips[i].effects))),
+        );
+        // Those of the transitions that are drawn: a cut on a hidden track, or behind a clip, is not.
+        let mut cuts = BTreeSet::new();
+        if let Some((first, _)) = range {
+            for (k, stack) in (first..).zip(stacks) {
+                for (clip, _) in stack {
+                    cuts.extend(timeline::joined(tl, *clip, k)?.map(|j| j.transition));
+                }
+            }
+        }
+        users.extend(cuts.into_iter().map(|i| {
+            let t = &tl.transitions[i];
+            let file = t.hash.clone().map(|hash| (t.transition.as_str().to_string(), hash));
+            (format!("transition {:?}", t.id), true, file.into_iter().collect())
+        }));
+    }
+    for layer in &state.layers {
+        let Some(staging) = layer.staging() else { continue };
+        let span = match (&state.timeline, range) {
+            (Some(tl), Some(_)) => crate::pose::span(layer, tl.frame_rate)?,
+            _ => None,
+        };
+        if range
+            .zip(span)
+            .is_none_or(|((first, end), span)| span.first < end && span.end.is_none_or(|e| e > first))
+        {
+            users.push((format!("layer {:?}", layer.id()), false, of(&staging.effects)));
+        }
+    }
+    Ok(users)
 }
 
 impl Workspace {
@@ -208,53 +257,11 @@ impl Workspace {
     /// one is not allowed here, or was stopped before.
     pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>) -> Result<look::Files> {
         let mut out = look::Files::new();
-        let mut users: Vec<(String, Vec<(String, String)>)> = Vec::new();
-        let of = |effects: &[Effect]| -> Vec<(String, String)> {
-            effects
-                .iter()
-                .filter(|e| !e.bypass)
-                .filter_map(|e| Some((e.effect.as_str().to_string(), e.hash.clone()?)))
-                .collect()
-        };
-        if let Some(tl) = &state.timeline {
-            let clips: HashSet<usize> = stacks.iter().flatten().map(|(clip, _)| *clip).collect();
-            users.extend(clips.into_iter().map(|i| (format!("clip {:?}", tl.clips[i].id), of(&tl.clips[i].effects))));
-        }
-        // Those of the transitions that are drawn: a cut on a hidden track, or behind a clip, is not.
-        let mut cuts = BTreeMap::new();
-        if let (Some(tl), Some((first, _))) = (&state.timeline, range) {
-            for (offset, stack) in stacks.iter().enumerate() {
-                for (clip, _) in stack {
-                    if let Some(j) = timeline::joined(tl, *clip, first + offset as i64)? {
-                        cuts.insert(j.transition, &tl.transitions[j.transition]);
-                    }
+        for (what, transition, effects) in effect_users(state, stacks, range)? {
+            for (name, hash) in &effects {
+                if out.contains_key(hash) {
+                    continue;
                 }
-            }
-        }
-        let on_clips = users.len();
-        users.extend(cuts.values().map(|t| {
-            let file = t.hash.clone().map(|hash| (t.transition.as_str().to_string(), hash));
-            (format!("transition {:?}", t.id), file.into_iter().collect())
-        }));
-        let after_cuts = users.len();
-        for layer in &state.layers {
-            let Some(staging) = layer.staging() else { continue };
-            let span = match (&state.timeline, range) {
-                (Some(tl), Some(_)) => crate::pose::span(layer, tl.frame_rate)?,
-                _ => None,
-            };
-            if range
-                .zip(span)
-                .is_none_or(|((first, end), span)| span.first < end && span.end.is_none_or(|e| e > first))
-            {
-                users.push((format!("layer {:?}", layer.id()), of(&staging.effects)));
-            }
-        }
-        for (i, (what, effects)) in users.into_iter().enumerate() {
-            // A transition has no bypass and no versions to change between.
-            let transition = (on_clips..after_cuts).contains(&i);
-            for (name, hash) in effects.iter().filter(|(_, hash)| !out.contains_key(hash)).cloned().collect::<Vec<_>>() {
-                let hash = &hash;
                 if !self.effect_allowed(hash) {
                     return Err(not_allowed(
                         &format!("{what} uses the effect {name:?}, which"),
@@ -281,6 +288,45 @@ impl Workspace {
             }
         }
         Ok(out)
+    }
+
+    /// Compile the effect files of these, those that may be drawn here, one after the
+    /// other: one that cannot be compiled, or stops the card, is then the only one that
+    /// is not drawn. False when `stop` said so before the end.
+    pub(super) fn compile_each(
+        &mut self,
+        conn: &Connection,
+        state: &State,
+        stacks: &[Stack],
+        range: Option<(i64, i64)>,
+        stop: impl Fn() -> bool,
+    ) -> Result<bool> {
+        let users = effect_users(state, stacks, range)?;
+        let hashes: BTreeSet<String> = users.into_iter().flat_map(|(.., files)| files).map(|(_, hash)| hash).collect();
+        let mut files = Vec::new();
+        for hash in hashes {
+            if self.effect_allowed(&hash) && !self.effects.stopped.contains_key(&hash) {
+                // What is wrong with one is told by the frame that needs it.
+                files.extend(self.effect_file(conn, &hash));
+            }
+        }
+        // A failure takes the renderer with it, and what was compiled before: once more, without that file.
+        loop {
+            let mut failed = None;
+            for (i, file) in files.iter().enumerate() {
+                if stop() {
+                    return Ok(false);
+                }
+                if self.compiled(std::slice::from_ref(file)).is_err() {
+                    failed = Some(i);
+                    break;
+                }
+            }
+            match failed {
+                Some(i) => drop(files.remove(i)),
+                None => return Ok(true),
+            }
+        }
     }
 
     /// After a failure on the graphics card: let the renderer go, and stop
@@ -320,10 +366,11 @@ impl Workspace {
         done.map_err(|e| self.let_go(e, files))
     }
 
-    fn compiled(&mut self, files: &[Arc<File>]) -> Result<()> {
+    pub(super) fn compiled(&mut self, files: &[Arc<File>]) -> Result<()> {
         if self.renderer()?.compiled(files) {
             return Ok(());
         }
+        stall::stage("compiling effect files");
         let all = files.to_vec();
         self.with_effects(files, Limit::Compile, move |r| r.compile_effects(all))
     }
@@ -331,6 +378,7 @@ impl Workspace {
     /// Draw a frame that has effect files in it.
     pub(super) fn drawn_apart(&mut self, frame: Frame, files: Vec<Arc<File>>) -> Result<Vec<u8>> {
         self.compiled(&files)?;
+        stall::stage("waiting for the graphics card to draw effect files");
         let (rgb, spent) = self.with_effects(&files, Limit::Frame, move |r| Ok((frame.draw(r)?, r.spent().to_vec())))?;
         for file in files.iter().filter(|f| spent.contains(&f.hash)) {
             self.effects.spent.insert(file.hash.clone(), file.manifest.name.clone());
@@ -662,7 +710,10 @@ impl Workspace {
             let within = strip::within(picture, &look, &place);
             let cropped = strip::cropped(picture, &look, &place);
             let raw = self.look_raw(picture, second.as_ref(), look.clone(), place)?;
-            widest = widest.max(look.soft().unwrap_or(0.0) * place.scale());
+            // At its defaults: the highest a param goes is not what a film is made with.
+            if shot.params == shots[0].params {
+                widest = widest.max(look.soft().unwrap_or(0.0) * place.scale());
+            }
             let mut drawn = strip::look_at(shot, picture, &raw, within);
             if let Some((cut, middle)) = cropped {
                 let other = self.look_raw(&Arc::new(cut), None, look, place)?;
@@ -714,7 +765,7 @@ impl Workspace {
         // A little room: a scale is worked out from a matrix.
         if widest > effects::file::MAX_SOFT + 0.5 {
             warnings.push(format!(
-                "at this layer's scale soft would be {widest:.0} canvas pixels wide; {} is the most that is drawn, so it stops growing with the layer",
+                "with the defaults, soft would be {widest:.0} canvas pixels wide at this layer's scale; {} is the most that is drawn, so it stops growing with the layer",
                 effects::file::MAX_SOFT
             ));
         }

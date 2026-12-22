@@ -597,12 +597,8 @@ impl Renderer {
         // shows and as far round that as the effects read.
         let whole = Area::new(0, 0, width as i64, height as i64);
         let visible = visible(plate, canvas, (width, height));
-        let reaching: Vec<Option<i64>> = outer_reaches.iter().map(|r| Some(r.unwrap_or(window::UNSAID))).collect();
-        // One that does not say may read any of the picture.
-        let said = outer_reaches.iter().all(Option::is_some);
-        let all = whole.grown(reaching.iter().flatten().sum());
         let plan = (!outer.is_empty()).then(|| {
-            window::plan(if said { visible } else { all }, Some(whole), 0, &reaching).unwrap_or(window::Plan {
+            window::clip(visible, whole, &outer_reaches).unwrap_or(window::Plan {
                 // Nothing of it shows.
                 window: Area::new(0, 0, 1, 1),
                 blur: [Area::new(0, 0, 0, 0); 2],

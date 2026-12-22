@@ -99,6 +99,31 @@ fn a_seek_that_does_not_arrive_starts_from_the_beginning() {
     assert!(run(&file, 40, 44, Some(&seek)) == want, "the reader falls back to counting frames from the start");
 }
 
+/// A live preview's decoder gives the same frames, also when its seek missed. It never
+/// reads a file from its start instead, which can take long.
+#[test]
+fn a_live_decoder_gives_the_same_frames() {
+    let dir = Dir::new("live");
+    let file = dir.0.join("closed.mp4");
+    make(&file, "30", &[], &["-c:v", "libx264", "-g", "30", "-bf", "3", "-pix_fmt", "yuv420p"]);
+    let (_, mut index) = media::probe(&file, "hash", "closed.mp4", "closed.mp4", 0).unwrap();
+    let whole = run(&file, 0, 60, None);
+    let open = |index: &media::Index, first: i64| FrameReader::open_live(&file, 160, 90, first, 170, index.seek(first, 170), None, "hash", 8).unwrap();
+    for first in [0, 1, 40] {
+        let mut reader = open(&index, first);
+        assert!(reader.reaches(first) && reader.unfinished());
+        for frame in [first, first + 1, first + 9] {
+            assert!(reader.frame(frame).unwrap() == whole[frame as usize], "frame {frame} from {first}");
+        }
+    }
+    // Let go of before it was started.
+    drop(open(&index, 40));
+    for pts in &mut index.pts {
+        *pts += 1;
+    }
+    assert!(open(&index, 40).frame(40).is_err(), "no frame has this time");
+}
+
 #[test]
 fn a_kept_decoder_reads_on() {
     let dir = Dir::new("warm");

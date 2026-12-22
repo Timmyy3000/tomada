@@ -43,9 +43,10 @@ impl Area {
 }
 
 /// How far a step whose file does not say is taken to read from.
-pub(super) const UNSAID: i64 = 64;
+const UNSAID: i64 = 64;
 /// The most room there is round the canvas: ink farther out than this, or what
-/// is made of it there, is not drawn. It limits nothing on the canvas.
+/// is made of it there, is not drawn. An effect that reaches farther than this
+/// is followed on the canvas, but only from ink that is nearer than this to it.
 const MOST: i64 = 1024;
 /// Windows are whole numbers of these large, so one that grows by a pixel as
 /// its layer moves still fits the texture of the frame before.
@@ -58,7 +59,9 @@ const LARGEST: i64 = super::MAX_FRAMED as i64;
 /// a texture may be, with all of what is shown still in it.
 fn side((mut from, to): (i64, i64), shown: (i64, i64)) -> (i64, i64) {
     if shown.1 - shown.0 > LARGEST {
-        // Only a clip can be: its middle is what there is room for.
+        // Only a clip can be, nearly as large as a texture and drawn with
+        // effects past its edge: there is room for its middle, and a strip at
+        // either side is lost.
         let from = (shown.0 + shown.1 - LARGEST) / 2;
         return (from, from + LARGEST);
     }
@@ -130,6 +133,26 @@ pub(super) fn plan(canvas: Area, ink: Option<Area>, radius: i64, reaches: &[Opti
     })
 }
 
+/// The same for a clip whose effects draw past its edge, in the pixels of its
+/// `picture`: `visible` is what the canvas can show of those and round them.
+pub(super) fn clip(visible: Area, picture: Area, reaches: &[Option<i64>]) -> Option<Plan> {
+    if reaches.iter().all(Option::is_some) {
+        return plan(visible, Some(picture), 0, reaches);
+    }
+    // One that does not say may read any of the picture. All of it is there,
+    // with no more room round it than round a canvas.
+    let (width, height) = (picture.x1 - picture.x0, picture.y1 - picture.y0);
+    let free = ((LARGEST - width.max(height)) / 2).max(0);
+    let room = reaches.iter().map(|r| r.unwrap_or(UNSAID)).sum::<i64>().min(MOST).min(free);
+    let all = picture.grown(room);
+    (!visible.both(all).is_empty()).then(|| Plan {
+        window: all,
+        blur: [Area::new(0, 0, 0, 0); 2],
+        steps: vec![all; reaches.len()],
+        laid: all,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +184,25 @@ mod tests {
             assert!(p.window.both(CANVAS.grown(76)) == CANVAS.grown(76));
         }
         assert!(plan(CANVAS, None, 9, &[Some(5)]).is_none());
+    }
+
+    /// An effect that does not say how far it reads has all of a clip, and no
+    /// more room round it than there is anywhere; off the canvas it has nothing.
+    #[test]
+    fn a_clip_that_must_be_whole_has_a_largest_size() {
+        let picture = Area::new(0, 0, 3840, 2160);
+        let shown = Area::new(1000, 1000, 1200, 1100);
+        let p = clip(shown, picture, &[Some(900), None, Some(5000)]).unwrap();
+        assert_eq!((p.window, p.steps.len()), (picture.grown(1024), 3));
+        assert_eq!(clip(shown, picture, &[Some(10), None]).unwrap().window, picture.grown(74));
+        assert_eq!(
+            clip(Area::new(0, 0, 200, 50), Area::new(0, 0, 8000, 90), &[None, Some(900)]).unwrap().window.x0,
+            -96
+        );
+        assert!(clip(Area::new(3920, 0, 5840, 1080), picture, &[Some(10), None]).is_none());
+        // One that says is held no larger than it shows.
+        let p = clip(shown, picture, &[Some(10)]).unwrap();
+        assert!(p.window.x1 - p.window.x0 <= 256);
     }
 
     #[test]
