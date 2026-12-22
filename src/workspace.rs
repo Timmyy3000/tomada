@@ -33,7 +33,7 @@ const MAX_RANGE_FRAMES: i64 = 216_000;
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
 /// One output frame, and how it came to be.
 struct OneFrame {
-    rgb: Vec<u8>,
+    rgb: Arc<Vec<u8>>,
     reuse: Reuse,
     /// True when the compositor drew it, now or when it was cached.
     composited: bool,
@@ -44,7 +44,7 @@ struct OneFrame {
 /// is neither read from the cache nor encoded again.
 struct PngMemo {
     key: Key,
-    rgb: Vec<u8>,
+    rgb: Arc<Vec<u8>>,
     png: Vec<u8>,
     pixels_sha256: String,
     file_sha256: String,
@@ -71,6 +71,8 @@ const READ_ON_SECONDS: i64 = 10;
 const RUNS: usize = 8;
 /// Longest range one prewarm decodes, in seconds.
 const PREWARM_SECONDS: i64 = 30;
+/// Finished frames that may wait for the encoder while the next are drawn.
+const FRAMES_AHEAD: usize = 3;
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
 /// Sound decoders kept waiting between requests: one for each source a
@@ -2428,7 +2430,7 @@ impl Workspace {
         }
         let mut out = None;
         let pass = self.frames(conn, state, library, frame, frame + 1, clean, |_, rgb| {
-            out = Some(rgb.to_vec());
+            out = Some(rgb.clone());
             Ok(())
         })?;
         let rgb = out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))?;
@@ -2463,10 +2465,12 @@ impl Workspace {
     /// first, and stored under it once drawn. A frame that is found is not
     /// decoded, posed or drawn.
     #[allow(clippy::too_many_arguments)]
-    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
+    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<Pass> {
         let pass = self.frames_held(conn, state, library, first, end, clean, sink);
         // Whatever the render planned to read from the cache, it is done with.
         if let Some(cache) = self.cache.as_mut() {
+            // Frames being stored in the background are in place before the call returns.
+            cache.settle();
             cache.release();
         }
         // After a range, the card's memory goes back; between previews one frame's worth is kept.
@@ -2477,7 +2481,7 @@ impl Workspace {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
+    fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<Pass> {
         let clock = timing::start();
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
@@ -2620,10 +2624,10 @@ impl Workspace {
         let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
-        let mut memo: Option<(Key, Vec<u8>)> = None;
+        let mut memo: Option<(Key, Arc<Vec<u8>>)> = None;
         // Without keys, frames with no clip and no motion all look the same.
-        let mut still: Option<Vec<u8>> = None;
-        let mut black: Option<Vec<u8>> = None;
+        let mut still: Option<Arc<Vec<u8>>> = None;
+        let mut black: Option<Arc<Vec<u8>>> = None;
         // One decoder for each clip being read.
         let mut readers: HashMap<usize, FrameReader> = HashMap::new();
         let mut matte_readers: HashMap<usize, FrameReader> = HashMap::new();
@@ -2651,7 +2655,7 @@ impl Workspace {
                     continue;
                 }
                 let cache = self.cache.as_mut().expect("keys are made only with a cache");
-                if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten() {
+                if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten().map(Arc::new) {
                     let clock = timing::start();
                     sink(k, &rgb)?;
                     timing::add("encode: hand the frame on", clock);
@@ -2662,12 +2666,12 @@ impl Workspace {
             }
             if stack.is_empty() {
                 if direct[offset] {
-                    sink(k, black.get_or_insert_with(|| vec![0; width as usize * height as usize * 3]))?;
+                    sink(k, black.get_or_insert_with(|| Arc::new(vec![0; width as usize * height as usize * 3])))?;
                     how.push(How::Direct);
                     continue;
                 }
                 if still.is_none() || key.is_some() || moving {
-                    still = Some(self.composite(&scene, None, &[], &seats[offset], at(k))?);
+                    still = Some(Arc::new(self.composite(&scene, None, &[], &seats[offset], at(k))?));
                 }
                 let rgb = still.as_ref().unwrap();
                 let clock = timing::start();
@@ -2675,7 +2679,7 @@ impl Workspace {
                 timing::add("encode: hand the frame on", clock);
                 (composited, _) = (true, how.push(How::Rendered));
                 if let Some(key) = key {
-                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                    self.keep_frame(&key, width, height, rgb, preview);
                     memo = still.take().map(|rgb| (key, rgb));
                 }
                 continue;
@@ -2722,11 +2726,12 @@ impl Workspace {
                 let clock = timing::start();
                 let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
                 let clock = timing::add("decode: read a source frame", clock);
+                let rgb = &Arc::new(rgb.to_vec());
                 sink(k, rgb)?;
                 timing::add("encode: hand the frame on", clock);
                 how.push(How::Direct);
                 if let Some(key) = key {
-                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                    self.keep_frame(&key, width, height, rgb, preview);
                 }
                 continue;
             }
@@ -2788,13 +2793,13 @@ impl Workspace {
                 pictures.push((image, placed, steps(clip, offset)?, mask));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
-            let rgb = self.composite(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?;
+            let rgb = Arc::new(self.composite(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?);
             let clock = timing::start();
             sink(k, &rgb)?;
             timing::add("encode: hand the frame on", clock);
             (composited, _) = (true, how.push(How::Rendered));
             if let Some(key) = key {
-                self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, &rgb);
+                self.keep_frame(&key, width, height, &rgb, preview);
                 memo = Some((key, rgb));
             }
         }
@@ -2813,6 +2818,16 @@ impl Workspace {
         }
         timing::add("decode: stop the decoders", clock);
         Ok(Pass { stacks, composited, how, keys })
+    }
+
+    /// Store a drawn frame in the cache: for a preview now, as its file is the
+    /// same PNG; in a range while the next frames are drawn.
+    fn keep_frame(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>, preview: bool) {
+        let cache = self.cache.as_mut().expect("keys are made only with a cache");
+        match preview {
+            true => cache.put(key, width, height, rgb),
+            false => cache.put_later(key, width, height, rgb),
+        }
     }
 
     /// Ask the files of `media` that are about to be decoded what they say of
@@ -3651,19 +3666,32 @@ impl Workspace {
         let pcm = pcm_bytes(&pcm);
         std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
 
-        let mut encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
-        let mut all = Sha256::new();
-        let mut each = frame_hashes.then(Vec::new);
+        let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
+        // Frames are hashed and given to the encoder on a thread of their own, a few behind the one being drawn.
+        let (hand, take) = std::sync::mpsc::sync_channel::<Arc<Vec<u8>>>(FRAMES_AHEAD);
+        let handing = std::thread::spawn(move || -> Result<(Encoder, Sha256, Option<Vec<String>>)> {
+            let (mut encoder, mut all, mut each) = (encoder, Sha256::new(), frame_hashes.then(Vec::new));
+            for rgb in take {
+                let clock = timing::start();
+                all.update(&rgb[..]);
+                if let Some(each) = each.as_mut() {
+                    each.push(sha256_hex(&rgb));
+                }
+                let clock = timing::add("beside: hash the frame", clock);
+                encoder.frame(&rgb)?;
+                timing::add("beside: write to the encoder", clock);
+            }
+            Ok((encoder, all, each))
+        });
         self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
-            let clock = timing::start();
-            all.update(rgb);
-            if let Some(each) = each.as_mut() {
-                each.push(sha256_hex(rgb));
-            }
-            timing::add("of handing on: hash the frame", clock);
-            encoder.frame(rgb)
-        })?;
+            hand.send(rgb.clone()).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+        });
+        // The thread ends once it has taken every frame. A render that failed or was cancelled ends here, and its encoder with it.
+        drop(hand);
+        let handed = handing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")));
+        let pass = pass?;
+        let (encoder, all, each) = handed?;
         self.job.stage(0.97, 1.0);
         self.job.progress(0.0, "finishing the file");
         self.job.check()?;
@@ -3729,15 +3757,15 @@ impl Workspace {
         let (mut all, mut each) = (Sha256::new(), Vec::<[u8; 32]>::new());
         self.job.stage(0.0, 0.5);
         let incremental = self.frames(&conn, &state, &library, first_frame, end_frame, false, |_, rgb| {
-            all.update(rgb);
-            each.push(Sha256::digest(rgb).into());
+            all.update(&rgb[..]);
+            each.push(Sha256::digest(&rgb[..]).into());
             Ok(())
         })?;
         let (mut clean_all, mut differs) = (Sha256::new(), Vec::<bool>::new());
         self.job.stage(0.5, 1.0);
         self.frames(&conn, &state, &library, first_frame, end_frame, true, |_, rgb| {
-            clean_all.update(rgb);
-            let same = each.get(differs.len()).is_some_and(|hash| hash[..] == Sha256::digest(rgb)[..]);
+            clean_all.update(&rgb[..]);
+            let same = each.get(differs.len()).is_some_and(|hash| hash[..] == Sha256::digest(&rgb[..])[..]);
             differs.push(!same);
             Ok(())
         })?;
@@ -3802,7 +3830,7 @@ impl Workspace {
         let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Stack>, Vec<[u8; 32]>, Reuse)> {
             let mut hashes = Vec::new();
             let pass = ws.frames(&conn, state, &library, first_frame, end_frame, clean, |_, rgb| {
-                hashes.push(Sha256::digest(rgb).into());
+                hashes.push(Sha256::digest(&rgb[..]).into());
                 Ok(())
             })?;
             Ok((pass.stacks, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
@@ -4075,7 +4103,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
         let library = self.library(&conn)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb))
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb.to_vec()))
     }
 
     /// [`Workspace::render_frame_pixels`] drawn from the project alone,
@@ -4084,7 +4112,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
         let library = self.library(&conn)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb))
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb.to_vec()))
     }
 
     /// Every layer at rest, over the still background.
@@ -4117,7 +4145,7 @@ impl Workspace {
                 let one = self.frame_rgb(&conn, &state, &library, frame, clean)?;
                 (one.rgb, Some(one.reuse), one.composited, one.key)
             }
-            None => (self.draw(&conn, &state)?, None, true, None),
+            None => (Arc::new(self.draw(&conn, &state)?), None, true, None),
         };
         let Canvas { width, height } = state.canvas;
         let clock = timing::start();
