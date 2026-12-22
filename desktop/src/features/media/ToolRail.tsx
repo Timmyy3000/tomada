@@ -1,6 +1,6 @@
 import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
-import { ArrowLeftToLine, ArrowRightToLine, Captions, Film, Magnet, MousePointer2, Scissors, Settings, SlidersVertical, WandSparkles, type LucideIcon } from "lucide-react";
+import { ArrowLeftToLine, ArrowRightToLine, Blend, Captions, Film, Magnet, MousePointer2, Move3d, Scissors, Settings, SlidersVertical, WandSparkles, type LucideIcon } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { useEditor, useEditorApi, type RailTool } from "../../state/store";
 import { timelineCommands } from "../timeline/commands";
@@ -37,10 +37,12 @@ export const mediaSide = () => locate(useLayout.getState().layout, "media")?.sid
 export const setMediaCollapsed = (collapsed: boolean) =>
   collapsed ? useLayout.getState().setCollapsed(mediaSide(), true) : useLayout.getState().focusPanel("media");
 
-const TOOLS: { id: RailTool; label: string; Icon: LucideIcon }[] = [
+export const TOOLS: { id: RailTool; label: string; Icon: LucideIcon }[] = [
   { id: "media", label: "Media", Icon: Film },
   { id: "captions", label: "Captions", Icon: Captions },
   { id: "effects", label: "Effects", Icon: WandSparkles },
+  { id: "transitions", label: "Transitions", Icon: Blend },
+  { id: "motion", label: "Motion", Icon: Move3d },
 ];
 
 /**

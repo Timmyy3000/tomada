@@ -2,6 +2,7 @@ import { useCallback, useMemo, useRef, useState, type CSSProperties, type Keyboa
 import { PanelLeftClose, PanelRightClose, Rows2 } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
+import { TOOLS } from "../../features/media/ToolRail";
 import { AgentHeaderActions } from "../../features/agent/AgentPanel";
 import { Menu, MenuItem } from "../../components/Menu";
 import { beginTabPress, useDockDrag } from "./drag";
@@ -77,9 +78,9 @@ export function StackView({
   // Hidden panels (View, Hide) are off the strip; their bodies stay mounted below.
   const hidden = useLayout((l) => l.layout.hidden);
   const strip = stripTabs(hidden, stack);
-  // Effects and Captions show in Media's place while they are chosen in the rail.
-  const takeover = useEditor((s) => (s.railTool === "effects" ? "Effects" : s.railTool === "captions" ? "Captions" : null));
-  const tabLabel = (panel: PanelId) => (panel === "media" && takeover ? takeover : PANEL_LABEL[panel]);
+  // The rail's other tools show in Media's place while they are chosen.
+  const takeover = useEditor((s) => TOOLS.find((t) => t.id === s.railTool)!.label);
+  const tabLabel = (panel: PanelId) => (panel === "media" ? takeover : PANEL_LABEL[panel]);
 
   const onPointerDown = (panel: PanelId) => (e: PointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0 || !e.isPrimary) return;

@@ -1,7 +1,4 @@
 .panel, .tool { display: flex; flex: 1; flex-direction: column; height: 100%; min-height: 0; }
-.tabs { flex: none; padding: var(--space-4) var(--space-16) var(--space-4); }
-/* Three names in 232 px. */
-.tabs button { padding: 0 var(--space-4); }
 .body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; padding: var(--space-8) var(--space-16) var(--space-16); overflow-y: auto; }
 .search { flex: none; }
 .note { flex: none; margin: 0; color: var(--color-text-muted); font-size: var(--type-small-size); line-height: 17px; }

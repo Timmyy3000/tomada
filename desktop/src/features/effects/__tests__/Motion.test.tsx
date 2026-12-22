@@ -27,7 +27,7 @@ async function setup() {
     </StoreContext.Provider>,
   );
   const user = userEvent.setup({ delay: null });
-  await user.click(screen.getByRole("tab", { name: "Motion" }));
+  act(() => store.getState().setRailTool("motion"));
   return { store, user };
 }
 type Store = Awaited<ReturnType<typeof setup>>["store"];
@@ -46,7 +46,7 @@ describe("Motion: Zoom in (17E)", () => {
     expect(screen.queryByText("Preview · Blur")).toBeNull();
     expect(screen.getByText("Zoom in · 30%")).toBeInTheDocument();
     // Leaving Motion drops its preview with its Apply and Cancel; Blur then shows alone.
-    await user.click(screen.getByRole("tab", { name: "Filters" }));
+    act(() => store.getState().setRailTool("effects"));
     expect(store.getState().motionPreview).toBeNull();
     await user.click(screen.getByRole("button", { name: "Blur" }));
     expect(store.getState().effectPreview).toMatchObject({ label: "Blur" });
@@ -133,7 +133,7 @@ describe("Motion: Zoom in (17E)", () => {
       </StoreContext.Provider>,
     );
     const user = userEvent.setup({ delay: null });
-    await user.click(screen.getByRole("tab", { name: "Motion" }));
+    act(() => store.getState().setRailTool("motion"));
     await user.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(screen.getByRole("button", { name: "Apply to product.mp4" })).toBeDisabled();
     expect(screen.getByText("The engine has no clip keyframes yet.")).toBeInTheDocument();
