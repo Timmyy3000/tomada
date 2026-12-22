@@ -10,7 +10,7 @@ Needs Rust 1.91.1 (picked up from `rust-toolchain.toml`), a C compiler for the b
 cargo test
 ```
 
-The tests start the real `tomada-mcp` binary and talk MCP to it.
+The tests start the real `tomada-mcp` binary and talk MCP to it. On llvmpipe, run them with `cargo test -- --test-threads=1`: tests that open a renderer at the same time in one process crash its Vulkan loader. [cargo-nextest](https://nexte.st) gives each test a process of its own, so `cargo nextest run` can run several at once; `.config/nextest.toml` names the tests that measure time and must run alone. It doesn't run doc tests: `cargo test --doc` does.
 
 `tests/e2e.rs` covers stills: initialize, tool listing and calls; placing, editing and undoing a title; ink bounds checked against the PNG on disk; a failed batch leaving nothing behind; stale revisions; output path safety; a server restart; and replay through the SDK with identical state and pixels on the same adapter.
 
@@ -58,6 +58,18 @@ The SDK tests work out every channel of every letter at every frame with their o
 - a clip keeps its version until it is given another, and cutting or moving a clip whose effect reads the time changes no frame
 - an effect from another computer is not drawn until allowed there, also when its frame is in the cache
 - an effect that never ends is refused; were one to get past the check, the call that draws it fails in time and the server goes on. That test runs on llvmpipe only and is skipped where there is none.
+
+## What GitHub runs
+
+The **CI** workflow (`.github/workflows/ci.yml`) tests every push to `main`, `release/**`, `feat/**`, `ci/**` and `ui2/**`, and pull requests. Its last job, **CI passed**, is the one answer: it says yes only if every other job passed or was left out on purpose, and if every engine test ran exactly once.
+
+- **Engine:** one job builds the programs of `tests/` and hands them to six others, which share the tests out by the times in `scripts/ci_test_times.json`. The unit tests in `src/` have a job of their own. A test that isn't in the times file runs all the same; when the jobs drift far apart, download the `engine-results-*` artifacts of a run and write the file again with `python3 scripts/ci_shards.py times --junit $(find . -name junit.xml)`.
+- **App:** the types, the tests without an engine and the build in one job; the tests against this tree's engine and the last release's in another.
+- **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. `main` and `release/**` always run everything, and so does a run started by hand or started again.
+
+Only a test marked `retry` gets a second try by itself, and the run then warns about it. **Re-run failed jobs** on the run's page runs only the job it was in.
+
+The **Installer** workflow is described in [install.md](install.md#how-the-installer-is-built).
 
 ## Fixtures and licences
 
