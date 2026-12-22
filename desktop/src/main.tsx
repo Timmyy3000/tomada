@@ -1,7 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { LucideProvider } from "lucide-react";
-import "@fontsource-variable/dm-sans"; // the interface, in weights between the usual ones
+import "@fontsource-variable/dm-sans/opsz.css"; // the interface, in weights between the usual ones, and closer set where it is large
 import "@fontsource/dm-sans/400.css"; // captions, from here to Manrope
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
