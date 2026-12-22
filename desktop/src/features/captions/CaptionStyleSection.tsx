@@ -1,14 +1,16 @@
 import { useState } from "react";
 import { Captions, Eye, EyeOff, Lock, LockOpen } from "lucide-react";
-import { Button, IconButton } from "../../components/Button";
+import { Button } from "../../components/Button";
+import { MenuItem } from "../../components/Menu";
+import { NumberField } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
 import { Select, type Option } from "../../components/Select";
 import { Tabs } from "../../components/Tabs";
-import { cuesOf, DEFAULT_CAPTION_STYLE, formatTenths, styleOf } from "../../domain/captions";
+import { cuesOf, DEFAULT_CAPTION_STYLE, styleOf } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { CaptionStyle, Cue, Sequence } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
-import { Fold, Head, Main, Why } from "../properties/parts";
+import { clock, Fact, Facts, Fold, Head, HeadSwitch, Held, Main, More, tenths, Value, Why } from "../properties/parts";
 import styles from "../properties/parts.module.css";
 
 const FONTS: Option<string>[] = ["DM Sans", "Manrope"].map((f) => ({ value: f, label: f }));
@@ -18,7 +20,8 @@ const WEIGHTS: Option<string>[] = [
   { value: "600", label: "Semibold" },
   { value: "700", label: "Bold" },
 ];
-const SIZES: Option<string>[] = [48, 56, 64, 72, 84, 96].map((n) => ({ value: String(n), label: `${n} px` }));
+/** The engine's own (docs/captions.md). */
+const SIZE = { least: 8, most: 400 };
 const POSITIONS: Option<CaptionStyle["position"]>[] = [
   { value: "bottom", label: "Bottom" },
   { value: "middle", label: "Middle" },
@@ -37,11 +40,12 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
   const track = seq.captions!;
   const style = scope === "all" ? track.style : styleOf(track, cue);
   const where = scope === "all" ? "all captions" : `the caption at ${formatCompact(cue.start, seq.fps)}`;
+  const target = scope === "this" ? { cueId: cue.id } : {};
   const locked = track.locked ? "The captions track is locked." : null;
   const blocked = locked ?? api.getState().unsupported("captionStyle");
   const canReset = !blocked && (scope === "all" ? !same(track.style, DEFAULT_CAPTION_STYLE) : !!cue.style);
   const set = (patch: Partial<CaptionStyle>, what: string, to: string) =>
-    void api.getState().edit({ type: "captionStyle", ...(scope === "this" ? { cueId: cue.id } : {}), patch }, `Set the ${what} of ${where} to ${to}`, `Set caption ${what}`);
+    void api.getState().edit({ type: "captionStyle", ...target, patch }, `Set the ${what} of ${where} to ${to}`, `Set caption ${what}`);
   // Where only the bundled font can be drawn (the engine), it's the one choice; a font an agent imported stays shown.
   const fontBlocked = api.getState().unsupported("captionFont");
   const fonts = fontBlocked ? FONTS.filter((f) => f.value === DEFAULT_CAPTION_STYLE.font) : FONTS;
@@ -62,21 +66,36 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
 
   return (
     <>
-      <Head picture={<Captions size={18} />} name={`Caption ${cues.findIndex((c) => c.id === cue.id) + 1} of ${cues.length}`} detail={`${formatTenths(cue.start, seq.fps)} to ${formatTenths(cue.end, seq.fps)}`}>
-        <IconButton label={track.hidden ? "Show captions" : "Hide captions"} aria-pressed={!!track.hidden} onClick={() => toggle("hidden")}>
-          {track.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
-        </IconButton>
-        <IconButton label={track.locked ? "Unlock captions" : "Lock captions"} aria-pressed={!!track.locked} onClick={() => toggle("locked")}>
-          {track.locked ? <Lock size={16} /> : <LockOpen size={16} />}
-        </IconButton>
+      <Head picture={<Captions size={18} />} name={`Caption ${cues.findIndex((c) => c.id === cue.id) + 1} of ${cues.length}`} detail={`${tenths(cue.start, seq.fps)} to ${tenths(cue.end, seq.fps)}`}>
+        <HeadSwitch of="eye" on={!!track.hidden} label={track.hidden ? "Show captions" : "Hide captions"} onClick={() => toggle("hidden")} />
+        <HeadSwitch of="lock" on={!!track.locked} label={track.locked ? "Unlock captions" : "Lock captions"} onClick={() => toggle("locked")} />
+        <More name="the captions">
+          <MenuItem icon={track.hidden ? <Eye size={16} /> : <EyeOff size={16} />} onClick={() => toggle("hidden")}>
+            {track.hidden ? "Show" : "Hide"}
+          </MenuItem>
+          <MenuItem icon={track.locked ? <LockOpen size={16} /> : <Lock size={16} />} onClick={() => toggle("locked")}>
+            {track.locked ? "Unlock" : "Lock"}
+          </MenuItem>
+        </More>
       </Head>
       <Main>
-        <p className={`${styles.words} selectable`}>{cue.text}</p>
         <Why onUnlock={locked ? () => toggle("locked") : undefined}>{blocked}</Why>
+        <Held by={locked}>
+          <p className={`${styles.words} selectable`}>{cue.text}</p>
+          <Facts>
+            <Fact label="Start">
+              <Value>{clock(cue.start, seq.fps)}</Value>
+            </Fact>
+            <Fact label="End">
+              <Value>{clock(cue.end, seq.fps)}</Value>
+            </Fact>
+          </Facts>
+        </Held>
       </Main>
       <Fold id="style" title="Style" state={[name(fontOptions, style.font), name(WEIGHTS, String(style.weight)), `${style.size} px`].join(", ")}>
         <Tabs
           choice
+          className={styles.choice}
           label="Style applies to"
           value={scope}
           options={[
@@ -88,7 +107,18 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
         <fieldset className={styles.plain} disabled={!!blocked}>
           {field("Font", style.font, fontOptions, (v) => set({ font: v }, "font", name(fontOptions, v)), fontBlocked ?? undefined)}
           {field("Weight", String(style.weight), WEIGHTS, (v) => set({ weight: Number(v) as CaptionStyle["weight"] }, "weight", name(WEIGHTS, v)))}
-          {field("Size", String(style.size), SIZES, (v) => set({ size: Number(v) }, "size", `${v} px`))}
+          <PropertyRow label="Size">
+            {/* Of one scope: what is typed for all captions is saved for all, also when the other is chosen meanwhile. */}
+            <NumberField
+              key={scope}
+              label="Size in pixels"
+              value={style.size}
+              unit="px"
+              disabled={!!blocked}
+              {...SIZE}
+              onCommit={(size, began) => api.getState().tryEdit({ type: "captionStyle", ...target, patch: { size } }, `Set the size of ${where} to ${size} px`, "Set caption size", began.project)}
+            />
+          </PropertyRow>
           {field("Position", style.position, POSITIONS, (v) => set({ position: v }, "position", name(POSITIONS, v)))}
           {field("Behind it", style.background, BACKGROUNDS, (v) => set({ background: v }, "background", name(BACKGROUNDS, v)))}
         </fieldset>
@@ -97,7 +127,7 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
           className={styles.end}
           disabled={!canReset}
           aria-label={`Reset style of ${where}`}
-          onClick={() => void api.getState().edit({ type: "captionStyle", ...(scope === "this" ? { cueId: cue.id } : {}), patch: null }, `Reset the style of ${where}`, "Reset caption style")}
+          onClick={() => void api.getState().edit({ type: "captionStyle", ...target, patch: null }, `Reset the style of ${where}`, "Reset caption style")}
         >
           Reset style
         </Button>
