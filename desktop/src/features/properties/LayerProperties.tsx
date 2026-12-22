@@ -11,7 +11,7 @@ import { LayerSwitches } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import styles from "./PropertiesPanel.module.css";
 import { NumberField, OpacitySlider, said, Stepper } from "./TransformSection";
-import { FieldWhy, useDraft } from "./useDraft";
+import { FieldWhy, isTheirs, useDraft, type Began } from "./useDraft";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -56,8 +56,8 @@ function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position
 const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");
 
 /** What a text says. Enter or leaving the field saves it, Shift and Enter starts a line; left empty, it stays as it was. */
-function WordsField({ words, disabled, onCommit }: { words: string; disabled: boolean; onCommit: (v: string) => Promise<string | null> }) {
-  const draft = useDraft<string>((text) => (text.trim() && text !== words ? { value: text } : null), onCommit);
+function WordsField({ words, disabled, onCommit }: { words: string; disabled: boolean; onCommit: (v: string, began: Began<string>) => Promise<string | null> }) {
+  const draft = useDraft<string, string>(words, (text, shown) => (text.trim() && text !== shown ? { value: text } : null), onCommit);
   const text = draft.text ?? words;
   return (
     <span className={css.field}>
@@ -74,7 +74,7 @@ function WordsField({ words, disabled, onCommit }: { words: string; disabled: bo
             e.preventDefault();
             e.currentTarget.blur();
           }
-          if (e.key === "Escape") draft.drop();
+          if (e.key === "Escape" && isTheirs(e)) draft.drop();
         }}
         onBlur={draft.commit}
       />
@@ -84,29 +84,28 @@ function WordsField({ words, disabled, onCommit }: { words: string; disabled: bo
 }
 
 /** A colour by its swatch (the system's picker, saved when it closes) or typed as #RRGGBB. */
-function ColorField({ color, disabled, onCommit }: { color: string; disabled: boolean; onCommit: (v: string) => Promise<string | null> }) {
-  const api = useEditorApi();
-  const draft = useDraft<string>((text) => {
+function ColorField({ color, disabled, onCommit }: { color: string; disabled: boolean; onCommit: (v: string, began: Began<string>) => Promise<string | null> }) {
+  const draft = useDraft<string, string>(color.toLowerCase(), (text, shown) => {
     const typed = text.trim().replace("#", "").toLowerCase();
     if (!typed) return null;
     const hex = `#${/^[0-9a-f]{3}$/.test(typed) ? [...typed].map((c) => c + c).join("") : typed}`;
     if (!/^#[0-9a-f]{6}$/.test(hex)) return { why: "Type a colour as six digits or letters from A to F, like #FF8800." };
-    return hex === color.toLowerCase() ? null : { value: hex };
+    return hex === shown ? null : { value: hex };
   }, onCommit);
   const swatch = useRef<HTMLInputElement>(null);
-  const picked = useRef((_: string) => {});
-  picked.current = (hex) => void (hex !== color.toLowerCase() && onCommit(hex).then((why) => why && api.getState().notify(why)));
+  const left = useRef(() => {});
+  left.current = draft.commit;
   // React's onChange is the picker's every move; the browser's own "change" is the one it was left with.
   useEffect(() => {
     const el = swatch.current!;
-    const done = () => picked.current(el.value);
+    const done = () => left.current();
     el.addEventListener("change", done);
     return () => el.removeEventListener("change", done);
   }, []);
   useEffect(() => void (swatch.current!.value = color), [color]);
   return (
     <span className={`${styles.unitField} ${css.color}`}>
-      <input ref={swatch} type="color" className={css.swatch} aria-label="Pick a colour" defaultValue={color} disabled={disabled} />
+      <input ref={swatch} type="color" className={css.swatch} aria-label="Pick a colour" defaultValue={color} disabled={disabled} onChange={(e) => draft.type(e.currentTarget.value.toUpperCase())} />
       <input
         type="text"
         aria-label="Colour"
@@ -116,8 +115,8 @@ function ColorField({ color, disabled, onCommit }: { color: string; disabled: bo
         disabled={disabled}
         onChange={(e) => draft.type(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") draft.drop();
+          if (e.key === "Enter" && isTheirs(e)) e.currentTarget.blur();
+          if (e.key === "Escape" && isTheirs(e)) draft.drop();
         }}
         onBlur={draft.commit}
       />
@@ -149,14 +148,14 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const place = placeOf(bar);
   // A group has no scale of its own: it is always at 100 %, and what is typed makes everything in it that much bigger.
   const scale = one ? said(last.scale ?? 100) : 100;
-  const opacity = Math.round(opacityOf(bar));
+  const opacity = said(opacityOf(bar));
   const locked = bar.layers.some((l) => l.locked);
   const blocked = api.getState().unsupported("layers") ?? (locked ? `${name} is locked.` : null);
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");
   const ids = bar.layers.map((l) => l.id);
-  const act = (what: LayerAct, done: string, undo: string) => api.getState().tryEdit({ type: "layers", ids, act: what }, done, undo);
+  const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, act: what }, done, undo, project);
   // Where nothing was typed, the status says why.
   const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, act: what }, done, undo);
   const trim = (edge: "start" | "end", by: number) => {
@@ -165,7 +164,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   };
   const back = blocked ? null : api.getState().layersBack(bar.layers);
   const fades = (v: number): [LayerAct, string, string] => [{ do: "opacity", to: v }, `Set Opacity on ${name} to ${v}%`, `Set Opacity on ${name}`];
-  const field = (label: string, value: number, unit: "px" | "%", off: string | null, range: [least: number, most?: number] | null, set: (v: number) => Promise<string | null>) => (
+  const field = (label: string, value: number, unit: "px" | "%", off: string | null, range: [least: number, most?: number] | null, set: (v: number, began: Began<number>) => Promise<string | null>) => (
     <NumberField label={`${label} in ${unit === "px" ? "pixels" : "percent"}`} value={value} unit={unit} disabled={!!(blocked ?? off)} {...(range ? { least: range[0], most: range[1] ?? Infinity } : {})} onCommit={set} />
   );
   const animation = one ? animationOf(bar) : [];
@@ -193,7 +192,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         <section className={styles.section}>
           <h3 className={styles.sectionTitle}>Text</h3>
           {words !== undefined ? (
-            <WordsField words={words} disabled={!!blocked} onCommit={(v) => act({ do: "words", words: v }, `Changed ${name} to ${v}`, `Change the words of ${name}`)} />
+            <WordsField words={words} disabled={!!blocked} onCommit={(v, began) => act({ do: "words", words: v }, `Changed ${name} to ${v}`, `Change the words of ${name}`, began)} />
           ) : (
             <>
               <p className={`${css.words} selectable`}>{last.words}</p>
@@ -204,13 +203,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             {last.size !== undefined && (
               <Row label="Size">
                 <span className={styles.unitField}>
-                  {field("Size", said(last.size), "px", null, [1], (v) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`))}
+                  {field("Size", said(last.size), "px", null, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
                 </span>
               </Row>
             )}
             {last.color && (
               <Row label="Colour">
-                <ColorField color={last.color} disabled={!!blocked} onCommit={(v) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`)} />
+                <ColorField color={last.color} disabled={!!blocked} onCommit={(v, began) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`, began)} />
               </Row>
             )}
           </dl>
@@ -229,8 +228,8 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             {(["x", "y"] as const).map((axis) => (
               <span key={axis} className={styles.unitField}>
                 {axis.toUpperCase()}
-                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", null, null, (v) =>
-                  act({ do: "place", [axis]: v }, `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`),
+                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", null, null, (v, began) =>
+                  act({ do: "place", [axis]: v }, `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`, began),
                 )}
               </span>
             ))}
@@ -241,7 +240,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           <span>Scale</span>
           <span className={styles.fields}>
             <span className={styles.unitField}>
-              {field("Scale", scale, "%", noScale, [0.1], (to) => act({ do: "scale", to }, one ? `Set Scale on ${name} to ${to}%` : `Made ${name} ${to}% of its size`, `Set Scale on ${name}`))}
+              {field("Scale", scale, "%", noScale, [0.1], (to, began) => act({ do: "scale", to }, one ? `Set Scale on ${name} to ${to}%` : `Made ${name} ${to}% of its size`, `Set Scale on ${name}`, began))}
             </span>
           </span>
           <KeysMark bar={bar} property="scale" label="Scale" />
@@ -250,7 +249,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           <span>Opacity</span>
           <span className={styles.fields}>
             <OpacitySlider value={opacity} disabled={!!(blocked ?? noOpacity)} onCommit={(v) => now(...fades(v))} />
-            <span className={styles.unitField}>{field("Opacity", opacity, "%", noOpacity, [0, 100], (v) => act(...fades(v)))}</span>
+            <span className={styles.unitField}>{field("Opacity", opacity, "%", noOpacity, [0, 100], (v, began) => act(...fades(v), began))}</span>
           </span>
           <KeysMark bar={bar} property="opacity" label="Opacity" />
         </div>
@@ -259,7 +258,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             <span>Rotation</span>
             <span className={styles.fields}>
               <span className={styles.unitField}>
-                <NumberField label="Rotation in degrees" value={said(last.turn ?? 0)} unit="°" disabled={!!(blocked ?? noTurn)} least={-180} most={180} onCommit={(v) => act({ do: "turn", by: v - (last.turn ?? 0) }, `Turned ${name} to ${v}°`, `Turn ${name}`)} />
+                <NumberField label="Rotation in degrees" value={said(last.turn ?? 0)} unit="°" disabled={!!(blocked ?? noTurn)} least={-180} most={180} onCommit={(v, began) => act({ do: "turn", to: v }, `Turned ${name} to ${v}°`, `Turn ${name}`, began)} />
               </span>
             </span>
             <KeysMark bar={bar} property="rotation" label="Rotation" />

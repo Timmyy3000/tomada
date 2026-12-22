@@ -1,7 +1,7 @@
 import { isExit, retimed, type LayerChange, type Retime } from "../../domain/layerEdits";
 import type { EngineEase, EngineKeyValue, EngineOp, Time } from "./wire";
 import { EngineError } from "./mcp";
-import { add, eq, formatTime, frameAt, frameTime, mul, parseTime, rational, sub, toNumber, type Rational } from "./time";
+import { add, eq, formatTime, frameAt, frameTime, parseTime, rational, sub, toNumber, type Rational } from "./time";
 import { movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
 
 /** A text or vector layer as project_status has it: the parts these edits need. */
@@ -25,6 +25,8 @@ export interface RawLayer {
 /** Places to a thousandth of a pixel; factors to nine digits, as a small drawing's is all in its decimals. */
 const round = (v: number) => Math.round(v * 1000) / 1000;
 const factor = (v: number) => Number(v.toPrecision(9));
+/** The engine takes times to a millionth of a second. Down to one: a thing that begins on a frame still does. */
+const say = (r: Rational) => formatTime(r.d <= 1000000n ? r : rational(r.n >= 0n ? (r.n * 1000000n) / r.d : -((-r.n * 1000000n + r.d - 1n) / r.d), 1000000n));
 const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a));
 
 type Key = NonNullable<RawLayer["keyframes"]>[number]["keys"][number];
@@ -96,7 +98,7 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
     const end = p.end !== undefined ? frameTime(p.end, fps) : p.shift ? ended && add(ended, frameTime(p.shift, fps)) : ended;
     const length = end && sub(end, start);
     const [starts, stays] = [!eq(start, began), length && !(lasted && eq(length, lasted))];
-    if (starts || stays) ops.push({ op: "set_layer", layer: id, ...(starts ? { start: formatTime(start) } : {}), ...(stays ? { duration: formatTime(length as Rational) } : {}) });
+    if (starts || stays) ops.push({ op: "set_layer", layer: id, ...(starts ? { start: say(start) } : {}), ...(stays ? { duration: say(length as Rational) } : {}) });
   }
   if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
   for (const [property, k] of lanes) ops.push({ op: "set_keyframes", layer: id, property, keys: k });
@@ -107,17 +109,16 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
 function retime(id: string, raw: RawLayer, r: Retime, was: { began: Rational; lasted: Rational | null; start: number | undefined; length: true | null }, lanes: Map<string, Key[]>, fps: Rational): EngineOp[] {
   const from = frameAt(was.began, fps);
   const starts = was.start ?? from;
-  const span = { start: r.start, end: was.lasted ? r.end : Infinity };
-  // To whole frames when nothing is squeezed, and then exact; else to a thousandth of one.
-  const time = (frames: number) => mul(rational(BigInt(Math.round(frames * 1000)), 1000n), rational(fps.d, fps.n));
+  // By whole frames when nothing is squeezed, and then exact.
+  const time = (frames: number) => rational(BigInt(Math.floor((frames / toNumber(fps)) * 1e6)), 1000000n);
   const moves = movesOf(raw as { text?: string; motion?: RawMotion; keyframes?: RawLane[] }, was.lasted, fps);
   const place = (m: { from: number; to: number }) => {
-    const exit = isExit(from + m.from, from + m.to, span);
+    const exit = isExit(from + m.from, from + m.to, r.out);
     /** When, on the layer's clock, something at `t` on its old one is. */
     return (t: Time): string => {
       const old = parseTime(t);
-      if (r.pace === 1) return formatTime(add(old, frameTime((exit ? r.to.end - r.end : r.to.start - r.start) - (starts - from), fps)));
-      return formatTime(time(retimed(from + toNumber(old) * toNumber(fps), exit, r) - starts));
+      if (r.pace === 1) return say(add(old, frameTime((exit ? r.to.end - r.end : r.to.start - r.start) - (starts - from), fps)));
+      return say(time(retimed(from + toNumber(old) * toNumber(fps), exit, r) - starts));
     };
   };
   const changed = <T extends { at: Time }>(a: T[], b: T[]) => a.some((k, i) => !eq(parseTime(k.at), parseTime(b[i]!.at)));
@@ -140,7 +141,7 @@ function retime(id: string, raw: RawLayer, r: Retime, was: { began: Rational; la
     const channel = m.channel === "camera" ? motion.camera!.scale! : motion[m.channel as "depth"]!;
     const t = channel.tracks![m.track]!;
     const start = place(m)(t.start ?? "0");
-    const squeezed = (v: Time | undefined) => (v === undefined || r.pace === 1 ? v : formatTime(mul(parseTime(v), rational(BigInt(Math.round(r.pace * 1e6)), 1000000n))));
+    const squeezed = (v: Time | undefined) => (v === undefined || r.pace === 1 ? v : say(rational(BigInt(Math.floor(toNumber(parseTime(v)) * r.pace * 1e6)), 1000000n)));
     const now = { ...t, start, ...(t.duration !== undefined ? { duration: squeezed(t.duration)! } : {}), ...(t.stagger !== undefined ? { stagger: squeezed(t.stagger)! } : {}) };
     if (!eq(parseTime(start), parseTime(t.start ?? 0)) || now.duration !== t.duration || now.stagger !== t.stagger) differs = true;
     channel.tracks![m.track] = now;

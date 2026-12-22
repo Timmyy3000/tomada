@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { ClientContext, type TomadaClient } from "../adapter";
 import { createEditorStore, StoreContext, useEditor, useEditorApi, type EditorState } from "../state/store";
-import { isTauri, onProjectFromSystem } from "../adapter/host/host";
+import { isTauri, onClosing, onProjectFromSystem } from "../adapter/host/host";
 import { Home } from "../features/home/Home";
 import { EditorShell } from "./EditorShell";
 import { SettingsHost } from "../features/settings/SettingsDialog";
@@ -34,10 +34,26 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
         </ScreenBoundary>
         <EngineStopped />
         <ProjectsFromSystem />
+        <SavesOnClose />
         <SettingsHost />
       </StoreContext.Provider>
     </ClientContext.Provider>
   );
+}
+
+/** The window waits a moment for what is typed and the edits under way: closing it stops the engine that saves them. */
+function SavesOnClose() {
+  const api = useEditorApi();
+  useEffect(() => {
+    let gone = false;
+    let stop = () => {};
+    void onClosing(() => api.getState().settle()).then((s) => (gone ? s() : (stop = s)));
+    return () => {
+      gone = true;
+      stop();
+    };
+  }, [api]);
+  return null;
 }
 
 /** Opens the project Windows hands to the app (a double-clicked .toma), once what is under way is done. */

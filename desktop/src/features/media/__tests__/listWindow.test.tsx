@@ -129,12 +129,12 @@ describe("a long list that changes under the person", () => {
         const [at, c] = [list().scrollTop, columnsOf(list())];
         const bottom = (el: HTMLElement) => el.offsetTop + height(list(), Math.floor(indexOf(el) / c));
         const all = items();
-        return { first: indexOf(all.find((el) => bottom(el) > at) ?? all.at(-1)!), full: all[0]!.offsetTop <= at && (indexOf(all.at(-1)!) === 999 || bottom(all.at(-1)!) >= at + 500), drawn: all.length };
+        return { first: indexOf(all.find((el) => bottom(el) > at) ?? all.at(-1)!), full: all[0]!.offsetTop <= at && (all.at(-1)!.getAttribute("aria-setsize") === all.at(-1)!.getAttribute("aria-posinset") || bottom(all.at(-1)!) >= at + 500), drawn: all.length };
       },
     };
   };
   const resizes: (() => void)[] = [];
-  const start = async (view: "grid" | "list") => {
+  const start = async (view: "grid" | "list", files = 1000) => {
     let width = 340;
     vi.stubGlobal("ResizeObserver", class {
       constructor(private readonly cb: () => void) {}
@@ -146,7 +146,7 @@ describe("a long list that changes under the person", () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     const p = store.getState().project!;
-    store.setState({ project: { ...p, media: Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: i })) } });
+    store.setState({ project: { ...p, media: Array.from({ length: files }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: i })) } });
     // Where Media's Import and view buttons go when it is docked.
     useHeaderSlots.setState({ slots: { media: document.body.appendChild(document.createElement("div")) } });
     render(
@@ -180,6 +180,28 @@ describe("a long list that changes under the person", () => {
         expect([y, seen().full, seen().drawn < 90]).toEqual([y, true, true]);
       }
     });
+
+  for (const view of ["grid", "list"] as const)
+    for (const files of [40, 299, 1000])
+      it(`has the first and the last of ${files} files in a ${view} once a wheel has gone to the ends`, { timeout: 20_000 }, async () => {
+        const { list, seen, scroll } = await start(view, files);
+        const drawn = () => screen.getAllByRole("option").map((o) => Number(o.getAttribute("aria-posinset")));
+        const last = () => screen.getAllByRole("option").at(-1)!;
+        // Wheel steps near the ends, where it matters; far from them, a few long ones.
+        for (let y = 0; !drawn().includes(files) && y < 200_000; ) {
+          scroll((y += drawn().at(-1)! < files - 30 ? 1500 : 97));
+          expect([y, seen().full]).toEqual([y, true]);
+        }
+        // As far as it goes: the end of the last file at the bottom.
+        expect(drawn()).toContain(files);
+        for (let y = Math.max(0, last().offsetTop - 400); y > 0; ) {
+          scroll((y = Math.max(0, y - (drawn()[0]! > 30 ? 1500 : 97))));
+          expect([y, seen().full]).toEqual([y, true]);
+        }
+        expect(drawn()[0]).toBe(1);
+        // Nothing but files above the first.
+        expect(list().querySelector("[data-asset-id]")!.previousElementSibling).toBeNull();
+      });
 
   it("keeps the file at the top where it is through another view and another width", async () => {
     const { seen, scroll, toggle, resize } = await start("grid");

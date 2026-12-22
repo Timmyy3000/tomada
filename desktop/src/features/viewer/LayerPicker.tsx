@@ -5,7 +5,7 @@ import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Frames, Id, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorState } from "../../state/store";
-import { FieldWhy, useDraft } from "../properties/useDraft";
+import { FieldWhy, isTheirs, useDraft, type Began } from "../properties/useDraft";
 import { track } from "../timeline/track";
 import { LayerBoxes, type Box } from "./layerBoxes";
 import styles from "./Viewer.module.css";
@@ -68,8 +68,8 @@ export function aligned(box: Box, frame: { width: number; height: number }, othe
 }
 
 /** The words of a text, typed over it in the picture. Saved as in Properties; Escape leaves them as they were. */
-function Retype({ words, size, style, onSave, onDone }: { words: string; size: string; style: CSSProperties; onSave: (v: string) => Promise<string | null>; onDone: () => void }) {
-  const draft = useDraft<string>((text) => (text.trim() && text !== words ? { value: text } : null), onSave, onDone);
+function Retype({ words, size, style, onSave, onDone }: { words: string; size: string; style: CSSProperties; onSave: (v: string, began: Began<string>) => Promise<string | null>; onDone: () => void }) {
+  const draft = useDraft<string, string>(words, (text, shown) => (text.trim() && text !== shown ? { value: text } : null), onSave, onDone);
   const text = draft.text ?? words;
   return (
     <span className={styles.retype} style={style} onPointerDown={(e) => e.stopPropagation()}>
@@ -88,12 +88,12 @@ function Retype({ words, size, style, onSave, onDone }: { words: string; size: s
             e.preventDefault();
             e.currentTarget.blur();
           }
-          if (e.key === "Escape") {
+          if (e.key === "Escape" && isTheirs(e)) {
             draft.drop();
             onDone();
           }
         }}
-        onBlur={() => (draft.text === undefined || draft.text === words ? onDone() : draft.commit())}
+        onBlur={() => (draft.text === undefined ? onDone() : draft.commit())}
       />
       <FieldWhy why={draft.why} />
     </span>
@@ -143,6 +143,8 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
   const [lines, setLines] = useState<{ x: number | null; y: number | null }>({ x: null, y: null });
   const [turning, setTurning] = useState(0);
   const [typing, setTyping] = useState<{ ids: Id[]; words: string; box: Box } | null>(null);
+  // Typed over one frame: on another it closes, and what was typed is saved.
+  useEffect(() => setTyping(null), [frame, project.id]);
   /** Where each layer of a group turns, from its place; it stays while its words and size do. */
   const middles = useRef(new Map<string, { x: number; y: number }>());
   const middleKey = (l: Layer) => [l.id, l.words, l.size, l.tracking, l.placed].join("|");
@@ -374,7 +376,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
           words={typing.words}
           size={`${((typing.box.y1 - typing.box.y0) / seq.frame.width) * 100}cqw`}
           style={place(typing.box)}
-          onSave={(v) => api.getState().tryEdit({ type: "layers", ids: typing.ids, act: { do: "words", words: v } }, `Changed ${typing.words} to ${v}`, `Change the words of ${typing.words}`)}
+          onSave={(v, began) => api.getState().tryEdit({ type: "layers", ids: typing.ids, act: { do: "words", words: v } }, `Changed ${typing.words} to ${v}`, `Change the words of ${typing.words}`, began.project)}
           onDone={() => setTyping(null)}
         />
       )}

@@ -335,8 +335,12 @@ export interface EditorActions {
    * for Undo ("Delete beach.mov"), shown as "Undo Delete beach.mov".
    */
   edit(op: EditOp, label: string, undoLabel?: string): Promise<boolean>;
-  /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. */
-  tryEdit(op: EditOp, label: string, undoLabel?: string): Promise<string | null>;
+  /** The same for a field that says itself why it wasn't taken, and keeps what was typed: null once it is saved. `project`: the one it was typed in; it is saved into no other. */
+  tryEdit(op: EditOp, label: string, undoLabel?: string, project?: Id): Promise<string | null>;
+  /** Keeps a field's typed text in mind until `release`: settle() saves it. */
+  holdDraft(commit: () => Promise<void>): () => void;
+  /** Saves what is typed and waits for every edit under way: the app is closing. */
+  settle(): Promise<void>;
   /** Edits still on their way to the project file. */
   editsWaiting(): number;
   /** What puts these text and graphics layers back as they looked before the first change by hand since the project was opened; null when nothing does. */
@@ -538,6 +542,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const solid = new Map<Id, number>();
     let waiting = 0;
     let choosing = false;
+    const drafts = new Set<() => Promise<void>>();
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
     let captionAbort: AbortController | null = null;
@@ -644,11 +649,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       set({ toast: { id: ++toastId, text: plain.text, undoable: false, ...(plain.detail ? { detail: plain.detail } : {}) } });
     };
 
-    const runEdit = async (asked: EditOp, label: string, undoLabel?: string, tell?: (why: string) => void): Promise<boolean> => {
+    const runEdit = async (asked: EditOp, label: string, undoLabel?: string, tell?: (why: string) => void, of?: Id): Promise<boolean> => {
       const p = get().project;
-      if (!p) tell?.("Its project was closed first.");
+      if (!p || (of !== undefined && of !== p.id)) {
+        tell?.("Its project was closed first.");
+        return false;
+      }
       // Picking is never an edit; ignore stray edit requests until it ends.
-      if (!p || get().picking) return false;
+      if (get().picking) {
+        tell?.("Finish or cancel picking for the agent, then save it again.");
+        return false;
+      }
       let op = asked;
       if (op.type === "layers" && op.act.do === "opacity") {
         const at = new Set(op.ids);
@@ -1235,13 +1246,21 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
 
       edit: (op, label, undoLabel) => ((waiting++), serial(() => runEdit(op, label, undoLabel)).finally(() => waiting--)),
-      tryEdit: async (op, label, undoLabel) => {
+      tryEdit: async (op, label, undoLabel, project) => {
         waiting++;
         let why: string | null = null;
-        await serial(() => runEdit(op, label, undoLabel, (said) => (why = said))).finally(() => waiting--);
+        await serial(() => runEdit(op, label, undoLabel, (said) => (why = said), project)).finally(() => waiting--);
         return why;
       },
       editsWaiting: () => waiting,
+      holdDraft: (commit) => {
+        drafts.add(commit);
+        return () => void drafts.delete(commit);
+      },
+      settle: async () => {
+        await Promise.all([...drafts].map((commit) => commit()));
+        await serial(async () => {});
+      },
       layersBack: (layers) => hand.back(layers),
       saveSettings: (patch) =>
         serial(async () => {
