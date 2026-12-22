@@ -41,8 +41,9 @@ struct Cleared {
     outputs: HashMap<PathBuf, Identity>,
 }
 
-/// Outputs remembered as cleared.
-const MOST_CLEARED: usize = 256;
+/// Outputs remembered as cleared: more than the frames of a long sequence of
+/// stills written over and over, in a few megabytes.
+const MOST_CLEARED: usize = 16_384;
 
 impl Cleared {
     /// Whether `target` is still the very file this process wrote there, under
@@ -216,7 +217,7 @@ impl Root {
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(pending.tmp()).map_err(io)?;
         f.write_all(bytes).map_err(io)?;
         f.sync_all().map_err(io)?;
-        pending.commit()
+        pending.commit(kept)
     }
 
     /// Start an output file without ever opening or truncating an existing
@@ -229,7 +230,8 @@ impl Root {
         let target = self.locate(path, extension)?;
         let name = target.file_name().unwrap().to_string_lossy();
         let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
-        let pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: kept.iter().map(|k| Kept { file: self.main.join(&k.file), what: k.what.clone() }).collect(), cleared: self.cleared.clone() };
+        let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), cleared: self.cleared.clone() };
+        pending.kept = pending.placed(kept);
         pending.check()?;
         Ok(pending)
     }
@@ -294,10 +296,11 @@ impl Identity {
         None
     }
 
-    /// Certain to be two files. One file is one size whatever it is called,
-    /// and has one number on its volume, where the volume numbers them.
-    fn differs(&self, other: &Identity) -> bool {
-        self.size != other.size || (self.volume == other.volume && self.number != 0 && other.number != 0 && self.number != other.number)
+    /// Whether both are one file, where that is certain: a volume that
+    /// numbers its files gives each a number of its own. Size says nothing: a
+    /// file that is being written has another one a moment later.
+    fn same(&self, other: &Identity) -> Option<bool> {
+        (self.volume == other.volume && self.number != 0 && other.number != 0).then_some(self.number == other.number)
     }
 }
 
@@ -329,10 +332,17 @@ pub struct Pending {
     extension: String,
     overwrite: bool,
     kept: Vec<Kept>,
+    /// Where paths of kept files start.
+    main: PathBuf,
     cleared: Arc<Mutex<Cleared>>,
 }
 
 impl Pending {
+    /// The files to keep, by paths that stand on their own.
+    fn placed(&self, kept: &[Kept]) -> Vec<Kept> {
+        kept.iter().map(|k| Kept { file: self.main.join(&k.file), what: k.what.clone() }).collect()
+    }
+
     /// Where to write the output. Does not exist yet.
     pub fn tmp(&self) -> &Path {
         &self.tmp
@@ -373,14 +383,17 @@ impl Pending {
         if now.is_some_and(|now| self.cleared.lock().unwrap_or_else(|e| e.into_inner()).holds(&self.target, &now, &self.kept)) {
             return None;
         }
-        self.kept.iter().find(|kept| match (now, Identity::of(&kept.file)) {
-            (Some(target), Some(kept)) if target.differs(&kept) => false,
-            _ => same_file(&self.target, &kept.file),
+        self.kept.iter().find(|kept| {
+            let certain = now.zip(Identity::of(&kept.file)).and_then(|(target, kept)| target.same(&kept));
+            self.target == kept.file || certain.unwrap_or_else(|| same_file(&self.target, &kept.file))
         })
     }
 
-    /// Rename the finished temporary file onto the target.
-    pub fn commit(self) -> Result<PathBuf> {
+    /// Rename the finished temporary file onto the target. `kept` is read
+    /// again for this: a render takes a while, and what is there by now may
+    /// have become a source meanwhile.
+    pub fn commit(mut self, kept: &[Kept]) -> Result<PathBuf> {
+        self.kept = self.placed(kept);
         self.check()?;
         let checked = self.overwrite && fs::symlink_metadata(&self.target).is_ok();
         fs::rename(&self.tmp, &self.target).map_err(|e| Error::new(Code::Io, format!("writing {:?}: {e}", self.path)))?;
@@ -689,7 +702,51 @@ mod kept_files {
         let pending = root.begin("out.png", "png", true, &list).unwrap();
         fs::write(pending.tmp(), png(0)).unwrap();
         fs::hard_link(dir.0.join("b.png"), dir.0.join("out.png")).unwrap();
-        assert_eq!(pending.commit().unwrap_err().code, Code::UnsafePath);
+        assert_eq!(pending.commit(&list).unwrap_err().code, Code::UnsafePath);
         assert!(fs::read(dir.0.join("b.png")).unwrap() == png(b'b'));
+    }
+
+    #[test]
+    fn an_output_that_became_a_source_while_it_was_made_again_is_not_replaced() {
+        let (dir, root) = folder("became");
+        fs::write(dir.0.join("out.png"), png(b'o')).unwrap();
+        let pending = root.begin("out.png", "png", true, &kept(&["a.png"])).unwrap();
+        fs::write(pending.tmp(), png(0)).unwrap();
+        assert_eq!(pending.commit(&kept(&["a.png", "out.png"])).unwrap_err().code, Code::UnsafePath);
+        assert!(fs::read(dir.0.join("out.png")).unwrap() == png(b'o'));
+    }
+
+    #[test]
+    fn a_source_of_another_size_a_moment_later_is_the_same_source() {
+        let (dir, _root) = folder("sizes");
+        let was = Identity::of(&dir.0.join("a.png")).unwrap();
+        fs::OpenOptions::new().append(true).open(dir.0.join("a.png")).unwrap().write_all(b"more").unwrap();
+        let now = Identity::of(&dir.0.join("a.png")).unwrap();
+        assert!(was.size != now.size && was.same(&now) == Some(true), "{was:?} {now:?}");
+        assert_eq!(was.same(&Identity::of(&dir.0.join("b.png")).unwrap()), Some(false));
+        // Without numbers, or on two volumes, nothing is certain and the files themselves decide.
+        assert_eq!(was.same(&Identity { number: 0, ..now }), None);
+        assert_eq!(was.same(&Identity { volume: now.volume ^ 1, ..now }), None);
+    }
+
+    /// A recorder, a copy or another export may be writing a source all the while.
+    #[test]
+    fn a_source_that_is_being_written_is_never_replaced() {
+        let (dir, root) = folder("growing");
+        fs::hard_link(dir.0.join("a.png"), dir.0.join("other.png")).unwrap();
+        let list = kept(&["a.png", "b.png"]);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut file = fs::OpenOptions::new().append(true).open(dir.0.join("a.png")).unwrap();
+                while !done.load(Ordering::Relaxed) {
+                    file.write_all(&[7; 512]).unwrap();
+                }
+            });
+            let safe = (0..300).all(|_| refused(&root, "a.png", &list) && refused(&root, "sub/../a.png", &list) && refused(&root, "other.png", &list));
+            done.store(true, Ordering::Relaxed);
+            assert!(safe);
+        });
+        assert!(fs::read(dir.0.join("a.png")).unwrap().starts_with(&png(b'a')));
     }
 }

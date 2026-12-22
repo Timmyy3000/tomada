@@ -3083,11 +3083,14 @@ impl Workspace {
     /// The files no output of a project may replace: the project itself and
     /// every source file it links. Where each is now is looked up only when an
     /// output would replace something, in one order so that two lists compare.
-    fn kept(&self, project: &str, library: &Library) -> Vec<Kept> {
-        let sources = library.values().map(|m| Kept { file: PathBuf::from(&m.info.path), what: format!("{:?}, a source file this project links", m.info.name) });
+    /// Read from the project at each call: anyone may have linked a file since the last.
+    fn kept(&self, conn: &Connection, project: &str) -> Result<Vec<Kept>> {
+        let mut infos = store::media_infos(conn)?;
+        infos.iter_mut().for_each(|m| self.place(conn, m));
+        let sources = infos.iter().map(|m| Kept { file: PathBuf::from(&m.path), what: format!("{:?}, a source file this project links", m.name) });
         let mut kept: Vec<Kept> = std::iter::once(Kept { file: PathBuf::from(project), what: "the project file".into() }).chain(sources).collect();
         kept[1..].sort_by(|a, b| (&a.file, &a.what).cmp(&(&b.file, &b.what)));
-        kept
+        Ok(kept)
     }
 
     /// Mix a range of a revision's sound to a 32-bit float stereo `.wav`.
@@ -3119,7 +3122,7 @@ impl Workspace {
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
         let tracks = options.tracks.as_deref();
-        let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(&conn, project)?)?;
         self.job.stage(0.0, 0.9);
         let (mixed, master_gain_db, normalization) = match options.loudness_target {
             None => {
@@ -3175,7 +3178,7 @@ impl Workspace {
         let bytes = audio::wav(&mixed.pcm, tl.audio_rate);
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
         self.job.check()?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         Ok(AudioRender {
@@ -3426,7 +3429,7 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
-        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
         let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
@@ -3458,7 +3461,7 @@ impl Workspace {
         // Cancelled while the file was finished: it is removed, not published.
         self.job.progress(0.5, "writing the file");
         self.job.check()?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
@@ -3662,7 +3665,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let library = self.library(&conn)?;
-        let pending = self.root.begin(output, "otio", overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, "otio", overwrite, &self.kept(&conn, project)?)?;
         let root = self.root.path().to_path_buf();
         let from = pending.tmp().parent().unwrap_or(&root).to_path_buf();
         let url = |m: &MediaInfo| {
@@ -3690,7 +3693,7 @@ impl Workspace {
         }
         let bytes = serde_json::to_vec_pretty(&doc).expect("timeline serialises");
         std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         Ok(Export { path: path.to_string_lossy().into_owned(), revision, state_hash, format: "otio".into(), file_sha256: sha256_hex(&bytes), report })
     }
 
@@ -3707,10 +3710,9 @@ impl Workspace {
         };
         let track = timeline::of(&state)?.captions.as_ref().filter(|c| !c.cues.is_empty()).ok_or_else(|| Error::new(Code::InvalidRequest, format!("revision {revision} has no captions to export")))?;
         let text = crate::captions::sidecar(track, format == "vtt")?;
-        let library = self.library(&conn)?;
-        let pending = self.root.begin(output, &format, overwrite, &self.kept(project, &library))?;
+        let pending = self.root.begin(output, &format, overwrite, &self.kept(&conn, project)?)?;
         std::fs::write(pending.tmp(), text.as_bytes()).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
-        let path = pending.commit()?;
+        let path = pending.commit(&self.kept(&conn, project)?)?;
         let mut report = ExportReport::default();
         let count = track.cues.len();
         report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
@@ -3915,7 +3917,7 @@ impl Workspace {
             }
         };
         let clock = timing::start();
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
+        let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
         let clock = timing::add("output: write the PNG", clock);
         if let Some(key) = key.filter(|_| png.len() + rgb.len() <= PNG_MEMO_BYTES) {
             self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
