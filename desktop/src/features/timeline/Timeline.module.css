@@ -125,6 +125,10 @@
 .header[data-inside]:not(:hover, :focus-within) > .state[aria-pressed="false"] { opacity: 0; }
 .header > .kind[data-grip]:active { cursor: grabbing; }
 .header > .kind[data-invalid]:active { cursor: not-allowed; }
+/* With the mixer open: its level after its kind; the row something is selected on has a ground. */
+.header[data-mixer] > .kind { left: 12.5px; }
+.header[data-mixer][data-on]::before { content: ""; position: absolute; inset: 0 8px; border-radius: 10px; background: var(--color-raised); }
+.toolbar[data-mixer] { gap: var(--space-8); }
 /* Names on hover (title) and keyboard focus (this label; clip-path rounds it, so it isn't mistaken for a focus ring). */
 :global(html[data-input="keyboard"]) .kind[data-name]:focus-visible::after {
   content: attr(data-name);
