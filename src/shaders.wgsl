@@ -214,8 +214,8 @@ fn fs_comp(i: CompOut) -> @location(0) vec4<f32> {
 // ---------- blur: one direction of a separable Gaussian ----------
 //
 // A blurred layer is first composited alone into a float texture with
-// premultiplied alpha, a margin wider than the canvas on every side so ink
-// just outside the picture still spreads into it. Two passes of this shader
+// premultiplied alpha, as large as what it can show and as far round that as
+// the blur reads, so ink just outside the picture still spreads into it. Two passes of this shader
 // blur it across and then down. Taps are loaded texel by texel with weights
 // worked out on the CPU, so no sampler filtering is involved.
 

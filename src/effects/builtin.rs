@@ -10,7 +10,7 @@ const SOURCES: &[&str] = &[include_str!("builtin/colour_adjust.wgsl")];
 
 /// Hashes of versions earlier engines shipped, which projects may still hold.
 /// When a built-in file changes, its hash before goes here.
-const EARLIER: &[&str] = &[];
+const EARLIER: &[&str] = &["4f33a3e99f9bcd976dba3e5e9f81991c4d0d11485157abe2fff8a467e8d246d5"];
 
 pub fn all() -> &'static [Arc<File>] {
     static FILES: OnceLock<Vec<Arc<File>>> = OnceLock::new();

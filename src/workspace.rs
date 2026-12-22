@@ -2548,6 +2548,10 @@ impl Workspace {
             return self.frames_held(conn, state, library, first, end, clean, sink);
         }
 
+        // What stands still from frame to frame is drawn once; for a clean render, in that render.
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| clean) {
+            renderer.forget();
+        }
         let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
@@ -2647,7 +2651,7 @@ impl Workspace {
                 let clock = timing::add("decode: read a source frame", clock);
                 let data = image::rgba_of(rgb);
                 timing::add("cpu: RGB to RGBA", clock);
-                Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data })
+                Ok(image::Rgba { width: files[&clip].1, height: files[&clip].2, data: Arc::new(data) })
             };
             let (under, over) = split(offset, stack);
             let under = match under {

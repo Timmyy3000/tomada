@@ -7,6 +7,7 @@
   "fails_when": "On pictures that are already very bright, where the glow has no room.",
   "kind": "filter",
   "inputs": ["picture", "time"],
+  "reach": 12,
   "params": [
     { "name": "amount", "type": "number", "label": "Amount", "unit": "fraction", "min": 0, "max": 1, "default": 0.5 },
     { "name": "tint", "type": "color", "label": "Tint", "default": "#ffb46a" },
@@ -23,6 +24,10 @@
 // On a clip the picture is opaque. On a text or vector layer it is the
 // layer's box, and empty round the ink: keep picture.a, as below, or the
 // whole frame is painted.
+//
+// reach says how far from the ink, in pixels, this draws or reads: here the 12
+// of blur below. On a layer nothing farther out is drawn. Leave it out to draw
+// anywhere on the canvas, which takes longer.
 fn effect(uv: vec2f) -> vec4f {
     // sample(uv) reads the picture. Past the edge of a clip's it repeats the
     // edge; round a layer it is empty, or whatever ink reaches there.

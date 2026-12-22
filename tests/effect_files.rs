@@ -842,6 +842,129 @@ fn a_shadow_falls_outside_the_ink_also_from_off_the_canvas() {
     assert!(ours.iter().zip(&theirs).all(|(a, b)| a.abs_diff(*b) <= 1) && ours != below);
 }
 
+/// The same effect twice, but for what it says of its reach.
+fn halo(name: &str, reach: &str) -> String {
+    let spread = r#"{ "name": "spread", "type": "number", "label": "Spread", "unit": "px", "min": 0, "max": 20, "default": 8 }"#;
+    let code = "fn effect(uv: vec2f) -> vec4f {\n    let c = sample(uv);\n    let shade = blur(uv - vec2f(6.0, 4.0) / size, params.spread).a;\n    return vec4f(c.rgb * c.a, max(c.a, shade));\n}\n";
+    file(name, "1", "\"picture\"", spread, code).replacen("\"params\"", &format!("{reach}\"params\""), 1)
+}
+
+const ANYWHERE: &str = "";
+const SAID: &str = "\"reach\": [\"spread\", 6], ";
+const SHORT: &str = "\"reach\": 3, ";
+
+/// Give effect `e` the version of the halo that says this of its reach, and draw.
+fn reaching(ws: &mut Workspace, target: (&str, &str), source: &str) -> Vec<u8> {
+    let hash = ws.effect_create(P, Some(source), None).unwrap().hash;
+    let r = edit(ws, json!([{ "op": "update_effect", target.0: target.1, "id": "e", "effect": hash }]));
+    frame(ws, r, 10)
+}
+
+/// Drawing only where an effect says it reaches leaves every pixel as it is
+/// drawn over the whole canvas; and one that says too little is cut, in a
+/// frame as on the sheet.
+#[test]
+fn a_reach_saves_work_and_changes_no_pixel() {
+    let root = Root::new("reach");
+    let mut ws = root.workspace();
+    card(&root, &mut ws);
+    ws.effect_create(P, Some(&halo("halo", ANYWHERE)), None).unwrap();
+    let svg = ws.asset_import(P, "card.svg", tomada::AssetKind::Svg).unwrap().hash;
+    edit(
+        &mut ws,
+        json!([
+            { "op": "add_vector", "id": "other", "svg": svg, "x": 60, "y": 50 },
+            { "op": "add_effect", "layer": "other", "effect": "blur", "radius": 9, "id": "b" },
+            { "op": "add_effect", "layer": "card", "effect": "halo", "id": "e" }
+        ]),
+    );
+    let places = [
+        json!({ "position": { "x": 30, "y": 20 }, "scale": 1, "rotation": 0 }),
+        // Turned and larger; half off each edge; and wholly off, with its halo still in.
+        json!({ "position": { "x": 47.3, "y": 30.6 }, "scale": 1.7, "rotation": 37 }),
+        json!({ "position": { "x": -21, "y": -9 }, "scale": 1, "rotation": 0 }),
+        json!({ "position": { "x": -42, "y": 20 }, "scale": 1, "rotation": 0 }),
+        json!({ "position": { "x": 100, "y": 60 }, "scale": 3, "rotation": -80 }),
+    ];
+    let mut cut = 0;
+    for place in &places {
+        let keys: Vec<Value> = ["position", "scale", "rotation"]
+            .iter()
+            .map(|p| json!({ "op": "set_keyframes", "layer": "card", "property": p, "keys": [{ "at": 0, "value": place[p] }] }))
+            .collect();
+        edit(&mut ws, json!(keys));
+        let mut drawn = Vec::new();
+        for blurred in [false, true] {
+            if blurred {
+                edit(
+                    &mut ws,
+                    json!([{ "op": "add_effect", "layer": "card", "effect": "blur", "radius": 7, "id": "after" }]),
+                );
+            }
+            drawn.extend([SAID, SHORT, ANYWHERE].map(|reach| reaching(&mut ws, ("layer", "card"), &halo("halo", reach))));
+        }
+        edit(&mut ws, json!([{ "op": "remove_effect", "layer": "card", "id": "after" }]));
+        assert!(drawn[0] == drawn[2] && drawn[3] == drawn[5], "{place}");
+        cut += (drawn[1] != drawn[2]) as u32;
+    }
+    assert!(cut >= 4, "a reach that is too small shows: {cut}");
+
+    // On the sheet, over a clip's or a test picture as over the layer itself.
+    for (reach, layer, says) in [
+        (SAID, None, false),
+        (SHORT, None, true),
+        (SAID, Some("card"), false),
+        (SHORT, Some("card"), true),
+        (ANYWHERE, None, false),
+    ] {
+        let hash = ws.effect_create(P, Some(&halo("halo", reach)), None).unwrap().hash;
+        let seen = ws.effect_test_on(P, &hash, "reach.png", None, layer, true).unwrap();
+        let cut = |c: &tomada::EffectCell| c.cut_pixels > 0;
+        assert_eq!(seen.cells.iter().any(cut), says, "{reach} {layer:?}: {:?}", seen.cells);
+        assert_eq!(seen.warnings.iter().any(|w| w.contains("its reach")), says, "{:?}", seen.warnings);
+        if layer.is_none() && reach != ANYWHERE {
+            let labels: Vec<&str> = seen.cells.iter().filter(|c| c.row == "on a mark").map(|c| c.label.as_str()).collect();
+            assert_eq!(labels, if reach == SAID { vec!["defaults", "spread 20"] } else { vec!["defaults"] });
+        }
+    }
+    for (reach, says) in [("-1", "0 to 1024"), ("\"size\"", "\"size\""), ("[]", "1 to 8"), ("[[1]]", "1 to 8")] {
+        let e = ws.effect_create(P, Some(&halo("bad", &format!("\"reach\": {reach}, "))), None).unwrap_err();
+        assert!(e.code == Code::InvalidEffect && e.message.contains(says), "{e}");
+    }
+}
+
+/// The same for a clip: one drawn larger than the canvas and turned is worked
+/// out only where it shows.
+#[test]
+fn what_a_clip_does_not_show_is_not_worked_out() {
+    let root = Root::new("clip-reach");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    let halo = |reach: &str| halo("halo", reach).replace("max(c.a, shade)", "c.a * (0.5 + 0.4 * sample(uv + vec2f(params.spread) / size).r)");
+    ws.effect_create(P, Some(&halo(ANYWHERE)), None).unwrap();
+    edit(
+        &mut ws,
+        json!([
+            { "op": "add_effect", "clip": "v", "effect": "blur", "radius": 5, "id": "a" },
+            { "op": "add_effect", "clip": "v", "effect": "halo", "id": "e" },
+            { "op": "add_effect", "clip": "v", "effect": "blur", "radius": 8, "id": "z" }
+        ]),
+    );
+    for place in [
+        json!({ "x": 20.5 }),
+        json!({ "scale": 3.1, "rotation": 33, "x": 40.3, "y": -21 }),
+        json!({ "scale": 0.4, "x": -60 }),
+        json!({ "scale": 1, "x": 5000 }),
+    ] {
+        let mut op = place.as_object().unwrap().clone();
+        op.insert("op".into(), "set_transform".into());
+        op.insert("clip".into(), "v".into());
+        edit(&mut ws, json!([op]));
+        let drawn = [SAID, ANYWHERE].map(|reach| reaching(&mut ws, ("clip", "v"), &halo(reach)));
+        assert!(drawn[0] == drawn[1], "{place}");
+    }
+}
+
 #[test]
 fn colour_adjust_does_what_its_names_say() {
     let root = Root::new("colour");

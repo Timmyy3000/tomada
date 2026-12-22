@@ -563,8 +563,23 @@ impl Workspace {
                 )
             }),
         };
-        let picture = |shot: &strip::Shot| &pictures[shot.picture.min(pictures.len() - 1)];
-        let shots = strip::shots(&file, &moments);
+        // How far it reaches shows only where something is empty.
+        let bare = layer.is_none() && file.manifest.reach.is_some();
+        let (w, h) = (pictures[0].width as f64, pictures[0].height as f64);
+        let (w, h) = ((w * 960.0 / w.max(h)).ceil() as u32, (h * 960.0 / w.max(h)).ceil() as u32);
+        let mark = bare.then(|| Arc::new(strip::mark(w, h)));
+        let place_of_mark = Place {
+            open: true,
+            ..Place::whole(w, h)
+        };
+        let on = |shot: &strip::Shot| match &mark {
+            Some(mark) if shot.row == strip::ON_A_MARK => (mark, place_of_mark),
+            _ => (&pictures[shot.picture.min(pictures.len() - 1)], places[shot.picture.min(places.len() - 1)]),
+        };
+        let mut shots = strip::shots(&file, &moments);
+        if bare {
+            shots.extend(strip::reaching(&file, moments[moments.len() / 2]));
+        }
         let look = |shot: &strip::Shot| Look::new(file.clone(), &shot.params, shot.time, "effect-test");
         let job = self.job.clone();
         self.compiled(std::slice::from_ref(&file))?;
@@ -572,14 +587,16 @@ impl Workspace {
         for (i, shot) in shots.iter().enumerate() {
             job.check()?;
             job.progress(0.9 * i as f64 / shots.len() as f64, "drawing the effect");
-            let raw = self.look_raw(picture(shot), look(shot), places[shot.picture.min(places.len() - 1)])?;
-            seen.push(strip::look_at(shot, picture(shot), &raw));
+            let ((picture, place), look) = (on(shot), look(shot));
+            let within = strip::within(picture, &look, &place);
+            let raw = self.look_raw(picture, look, place)?;
+            seen.push(strip::look_at(shot, picture, &raw, within));
         }
         // A few again, last first: what was drawn before must not show.
         let mut order_independent = true;
         for i in (0..shots.len()).rev().step_by((shots.len() / 4).max(1)) {
             job.check()?;
-            let raw = self.look_raw(picture(&shots[i]), look(&shots[i]), places[shots[i].picture.min(places.len() - 1)])?;
+            let raw = self.look_raw(on(&shots[i]).0, look(&shots[i]), on(&shots[i]).1)?;
             order_independent &= strip::bits(&raw) == seen[i].bits;
         }
         job.progress(0.95, "measuring the effect");
@@ -589,7 +606,7 @@ impl Workspace {
         })?;
         self.effects.stopped.remove(&file.hash);
         let adapter = self.renderer()?.adapter().clone();
-        let sheet = strip::sheet(&file, picture(&shots[0]), &seen);
+        let sheet = strip::sheet(&file, on(&shots[0]).0, &seen);
         let rgb = self.printed(&sheet)?;
         let png = image::encode_png(sheet.paper.width, sheet.paper.height, &rgb, true)?;
         let path = self.root.write_png(output, &png, overwrite, &self.kept(project, &library))?;
@@ -651,7 +668,7 @@ impl Workspace {
             let whole = Rgba {
                 width,
                 height,
-                data: image::rgba_of(&rgb),
+                data: Arc::new(image::rgba_of(&rgb)),
             };
             pictures.push(Arc::new(if width.max(height) > TEST_SIDE {
                 strip::reduced(&whole, TEST_SIDE)
@@ -700,7 +717,7 @@ impl Workspace {
         let white = Rgba {
             width,
             height,
-            data: vec![255; width as usize * height as usize * 4],
+            data: Arc::new(vec![255; width as usize * height as usize * 4]),
         };
         let (mut moments, mut pictures, mut places) = (Vec::new(), Vec::new(), Vec::new());
         for i in 0..count.min(5) {
@@ -718,7 +735,7 @@ impl Workspace {
             pictures.push(Arc::new(Rgba {
                 width,
                 height,
-                data: data.collect(),
+                data: Arc::new(data.collect()),
             }));
             let drawn = &scene.layers[0];
             let pose = drawn.pose(frame)?.map_or(crate::svg::IDENTITY, |p| p.map());

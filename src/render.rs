@@ -21,6 +21,8 @@
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex};
 
+use sha2::{Digest, Sha256};
+
 use crate::contract::{Adapter, Code, Error, Result};
 use crate::effects::look::Step;
 use crate::image::Rgba;
@@ -28,6 +30,8 @@ use crate::mask_pass;
 use crate::text::Shape;
 
 mod effects;
+mod window;
+use window::Area;
 pub use effects::{apart, files, Frame, Limit, Looks, Raw};
 
 const SEG_FLOATS: usize = 10;
@@ -148,6 +152,15 @@ pub fn gaussian(sigma: f64, radius: u32) -> [f32; BLUR_WEIGHTS] {
     out
 }
 
+type LayerKey = [u8; 32];
+
+/// A layer drawn alone, as it is laid on the canvas.
+struct Finished {
+    key: LayerKey,
+    plan: window::Plan,
+    texture: (TextureKey, wgpu::Texture),
+}
+
 /// A run of groups drawn to one target.
 struct Stage<'a> {
     paints: Vec<&'a Paint<'a>>,
@@ -158,14 +171,44 @@ struct Stage<'a> {
     over: usize,
     looks: Option<&'a Looks>,
     batches: Vec<Batch>,
-    /// The box round every tile, in the target's own pixels.
-    ink: Option<[u32; 4]>,
 }
 
 impl Stage<'_> {
     /// Whether it is composited alone and then laid over the picture.
     fn alone(&self) -> bool {
         self.radius > 0 || self.looks.is_some()
+    }
+
+    /// The box round everything it paints, in canvas pixels.
+    fn ink(&self) -> Option<Area> {
+        let whole = |v: f64| v.clamp(-1.0e6, 1.0e6) as i64;
+        let shapes = self.paints.iter().filter(|p| p.color[3] > 0.0).flat_map(|p| &p.shapes).filter(|s| !s.is_empty());
+        shapes.map(|s| Area::new(whole(s.bounds.x0.floor()), whole(s.bounds.y0.floor()), whole(s.bounds.x1.ceil()), whole(s.bounds.y1.ceil()))).reduce(Area::round)
+    }
+
+    /// Everything that decides what the finished layer is, but its opacity,
+    /// which comes when it is laid down.
+    fn key(&self) -> LayerKey {
+        let mut h = Sha256::new();
+        for paint in &self.paints {
+            h.update(bytemuck::cast_slice(&paint.color));
+            h.update([paint.even_odd as u8]);
+            for shape in &paint.shapes {
+                h.update((shape.segs.len() as u64).to_le_bytes());
+                h.update(bytemuck::cast_slice(&shape.segs));
+            }
+            h.update([0xff]);
+        }
+        h.update(self.sigma.to_le_bytes());
+        if let Some(looks) = self.looks {
+            h.update(looks.place.identity());
+            for step in &looks.steps {
+                let step = step.identity();
+                h.update((step.len() as u64).to_le_bytes());
+                h.update(step);
+            }
+        }
+        h.finalize().into()
     }
 }
 
@@ -288,6 +331,8 @@ struct Asked {
     frames: Cell<u64>,
     /// Textures and buffers made since then.
     made: Cell<u64>,
+    /// Layers drawn alone since then.
+    layers: Cell<u64>,
     /// What the frame being drawn holds, and the most any frame held.
     textures: Cell<u32>,
     buffers: Cell<u32>,
@@ -354,6 +399,9 @@ fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
 pub struct Renderer {
     asked: Asked,
     pool: Pool,
+    /// The layers the last frame drew alone, for the next that has one as it
+    /// was. See [`Renderer::forget`].
+    finished: Vec<Finished>,
     faults: Faults,
     injected: Option<GpuFault>,
     device: wgpu::Device,
@@ -524,7 +572,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), finished: Vec::new(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -553,7 +601,15 @@ impl Renderer {
 
     /// Give back the textures and buffers kept for the next frame.
     pub fn release(&mut self) {
+        self.finished.clear();
         self.pool = Pool::default();
+    }
+
+    /// Draw every layer of the next frame anew, whatever the last one left. A
+    /// clean render starts so, and depends on nothing drawn before it.
+    pub fn forget(&mut self) {
+        let kept = self.finished.drain(..).map(|f| f.texture);
+        self.pool.textures.extend(kept);
     }
 
     /// Put a fault into the next frame.
@@ -631,13 +687,47 @@ impl Renderer {
             let radius = blur_radius(group.blur);
             match stages.last_mut() {
                 Some(last) if radius == 0 && group.looks.is_none() && !last.alone() && last.over == group.over => last.paints.extend(group.paints.iter()),
-                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), batches: Vec::new(), ink: None }),
+                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), batches: Vec::new() }),
             }
         }
-        // Blurred layers are drawn with this margin round the canvas. The
-        // coverage atlas is as large, so any tile (clipped to its target) fits.
-        let margin = stages.iter().map(|s| s.radius + s.looks.map_or(0, |l| l.reach())).max().unwrap_or(0);
-        let (lw, lh) = (w + 2 * margin, h + 2 * margin);
+        // A layer drawn alone has a texture of its own, as large as what it can
+        // show, unless the last frame left it as it is now.
+        let canvas = Area::new(0, 0, w as i64, h as i64);
+        let plans: Vec<Option<window::Plan>> = stages
+            .iter()
+            .map(|s| {
+                // Seen through altogether, or scaled to nothing.
+                let nothing = s.looks.is_some_and(|l| l.fade <= 0.0 || l.place.scale() < 1.0e-9);
+                if !s.alone() || nothing {
+                    return None;
+                }
+                window::plan(canvas, s.ink(), s.radius as i64, &s.looks.map_or(Vec::new(), |l| l.reaches()))
+            })
+            .collect();
+        let mut left = std::mem::take(&mut self.finished);
+        let mut finished: Vec<Finished> = Vec::new();
+        let layers: Vec<Option<(LayerKey, Option<usize>)>> = stages
+            .iter()
+            .zip(&plans)
+            .map(|(stage, plan)| {
+                let plan = plan.as_ref()?;
+                let key = stage.key();
+                let again = left.iter().position(|f| f.key == key && f.plan == *plan).map(|at| {
+                    finished.push(left.swap_remove(at));
+                    finished.len() - 1
+                });
+                Some((key, again))
+            })
+            .collect();
+        spare.borrow_mut().textures.extend(left.into_iter().map(|f| f.texture));
+        // The coverage atlas is as large as the largest target, so any tile, clipped to its target, fits.
+        let (mut lw, mut lh) = (w, h);
+        for (plan, layer) in plans.iter().zip(&layers) {
+            if let (Some(plan), Some((_, None))) = (plan, layer) {
+                lw = lw.max((plan.window.x1 - plan.window.x0) as u32);
+                lh = lh.max((plan.window.y1 - plan.window.y0) as u32);
+            }
+        }
 
         let out_tex = tex("out", w, h, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC);
         let acc_tex = tex("coverage", lw, lh, F::R16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
@@ -698,7 +788,7 @@ impl Renderer {
                 let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
                 let radius = blur_radius(sigma);
                 let (src, (sw, sh)) = if !plate.steps.is_empty() {
-                    let made = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind }, &mut runs);
+                    let made = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind }, &mut runs);
                     (made, (fw as f64, fh as f64))
                 } else if radius == 0 {
                     (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
@@ -745,13 +835,16 @@ impl Renderer {
         // Shelf-pack each shape's bounds inside its stage's target into the
         // atlas. A batch is one coverage pass plus one composite pass;
         // overflow starts a new batch. A stage without a blur targets the
-        // canvas; a blurred one targets the canvas with the margin round it.
+        // canvas; one drawn alone targets its own window.
         let mut segs: Vec<f32> = Vec::new();
         let mut tiles: Vec<f32> = Vec::new();
-        for stage in &mut stages {
+        for ((stage, plan), layer) in stages.iter_mut().zip(&plans).zip(&layers) {
+            if stage.alone() && layer.is_none_or(|(_, again)| again.is_some()) {
+                continue;
+            }
             // The target in canvas coordinates.
-            let pad = if stage.alone() { margin as f64 } else { 0.0 };
-            let (left, top, right, bottom) = (-pad, -pad, w as f64 + pad, h as f64 + pad);
+            let target = plan.as_ref().map_or(canvas, |p| p.window);
+            let [left, top, right, bottom] = [target.x0, target.y0, target.x1, target.y1].map(|v| v as f64);
             let (mut cx, mut cy, mut shelf) = (0u32, 0u32, 0u32);
             let (mut seg_start, mut tile_start) = ((segs.len() / SEG_FLOATS) as u32, (tiles.len() / TILE_FLOATS) as u32);
             for paint in &stage.paints {
@@ -810,10 +903,6 @@ impl Renderer {
                     }
                     // Where the tile lands in its target, in the target's own pixels.
                     let dst = [(tx0 - left) as u32, (ty0 - top) as u32, (tx1 - left) as u32, (ty1 - top) as u32];
-                    stage.ink = Some(match stage.ink {
-                        None => dst,
-                        Some(u) => [u[0].min(dst[0]), u[1].min(dst[1]), u[2].max(dst[2]), u[3].max(dst[3])],
-                    });
                     tiles.extend_from_slice(&[dst[0] as f32, dst[1] as f32, dst[2] as f32, dst[3] as f32, ax, ay, if paint.even_odd { 1.0 } else { 0.0 }, 0.0]);
                     tiles.extend_from_slice(&paint.color);
                 }
@@ -825,43 +914,63 @@ impl Renderer {
         let seg_buf = buffer("segments", bytemuck::cast_slice(&segs), wgpu::BufferUsages::VERTEX);
         let tile_buf = buffer("tiles", bytemuck::cast_slice(&tiles), wgpu::BufferUsages::VERTEX);
 
-        // What a blurred stage needs: two float layers the size of the padded
-        // canvas, and for each stage its two sets of weights.
-        struct Blurred {
-            /// Across and down, when it is blurred.
-            blur: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
-            /// The passes of its effects, and how what they leave is laid down.
-            looks: Option<(Vec<effects::Run>, wgpu::BindGroup)>,
+        // What each layer drawn alone needs to be made, and to be laid down.
+        struct Alone {
+            making: Option<Making>,
+            laid: wgpu::BindGroup,
         }
-        let layers = stages.iter().any(|s| s.alone()).then(|| {
-            let make = |label: &str| tex(label, lw, lh, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
-            let (a, b) = (make("layer"), make("layer blurred across"));
-            let layer_uniform = buffer("layer", bytemuck::cast_slice(&[lw as f32, lh as f32, lw as f32, lh as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
-            let layer_bind = bind("layer", &self.tex_layout, &layer_uniform, Some(&acc_view));
-            let paste_uniform = buffer("paste", bytemuck::cast_slice(&[margin as f32, margin as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
-            let paste_bind = bind("paste", &self.tex_layout, &paste_uniform, Some(&a));
-            (a, b, layer_bind, paste_bind)
-        });
-        let blurred: Vec<Option<Blurred>> = stages
+        struct Making {
+            layer: wgpu::TextureView,
+            ink: wgpu::BindGroup,
+            /// Across and down, when it has a blur of its own.
+            blur: Vec<effects::Run>,
+            steps: Vec<effects::Run>,
+        }
+        const LAYER: wgpu::TextureUsages = U::RENDER_ATTACHMENT.union(U::TEXTURE_BINDING);
+        let alone: Vec<Option<Alone>> = stages
             .iter()
-            .map(|stage| {
-                let (a, b, ..) = layers.as_ref().filter(|_| stage.alone() && stage.ink.is_some())?;
-                let blur = (stage.radius > 0).then(|| {
-                    let weights = gaussian(stage.sigma, stage.radius);
-                    let uniform = |label: &str, step: [f32; 2]| {
-                        let mut data = vec![step[0], step[1], stage.radius as f32, 0.0, lw as f32, lh as f32, 0.0, 0.0];
-                        data.extend_from_slice(&weights);
-                        buffer(label, bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM)
-                    };
-                    (bind("blur across", &self.tex_layout, &uniform("blur across", [1.0, 0.0]), Some(a)), bind("blur down", &self.tex_layout, &uniform("blur down", [0.0, 1.0]), Some(b)))
-                });
-                let looks = stage.looks.map(|looks| {
-                    let mut runs = Vec::new();
-                    let made = self.chain(&looks.steps, a.clone(), (lw, lh), &looks.place.padded(margin as f64), looks.place.scale(), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind }, &mut runs);
-                    let uniform = buffer("paste faded", bytemuck::cast_slice(&[margin as f32, margin as f32, looks.fade, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
-                    (runs, bind("paste faded", &self.tex_layout, &uniform, Some(&made)))
-                });
-                Some(Blurred { blur, looks })
+            .zip(&plans)
+            .zip(&layers)
+            .map(|((stage, plan), layer)| {
+                let (plan, (key, again)) = (plan.as_ref()?, layer.as_ref()?);
+                let window = plan.window;
+                let (tw, th) = ((window.x1 - window.x0) as u32, (window.y1 - window.y0) as u32);
+                let lay = |view: &wgpu::TextureView| {
+                    let fade = stage.looks.map_or(1.0, |l| l.fade);
+                    let uniform = buffer("paste", bytemuck::cast_slice(&[-window.x0 as f32, -window.y0 as f32, fade, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+                    bind("paste", &self.tex_layout, &uniform, Some(view))
+                };
+                if let Some(again) = again {
+                    let view = finished[*again].texture.1.create_view(&Default::default());
+                    return Some(Alone { making: None, laid: lay(&view) });
+                }
+                self.asked.layers.set(self.asked.layers.get() + 1);
+                // Two textures, drawn into in turn.
+                let one = tex("layer", tw, th, F::Rgba16Float, LAYER);
+                let view = one.create_view(&Default::default());
+                let uniform = buffer("layer", bytemuck::cast_slice(&[lw as f32, lh as f32, tw as f32, th as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+                let ink = bind("layer", &self.tex_layout, &uniform, Some(&acc_view));
+                let make = effects::Make { tex: &tex, buffer: &buffer, bind: &bind };
+                let mut turn = effects::Turn::new((tw, th), one);
+                let mut blur = Vec::new();
+                if stage.radius > 0 {
+                    self.blurred(stage.sigma, true, plan.blur.map(|a| a.within(&window)), &mut turn, &make, &mut blur);
+                }
+                let mut steps = Vec::new();
+                if let Some(looks) = stage.looks {
+                    let areas: Vec<[u32; 4]> = plan.steps.iter().map(|a| a.within(&window)).collect();
+                    let place = looks.place.moved(-window.x0 as f64, -window.y0 as f64);
+                    self.chain(&looks.steps, &areas, &place, looks.place.scale(), &mut turn, &make, &mut steps);
+                }
+                let last = turn.last();
+                let laid = lay(&last.create_view(&Default::default()));
+                // Out of the pool, so that no other layer draws over it.
+                let at = used.borrow().textures.iter().position(|(_, t)| *t == last);
+                if let Some(at) = at {
+                    let texture = used.borrow_mut().textures.swap_remove(at);
+                    finished.push(Finished { key: *key, plan: plan.clone(), texture });
+                }
+                Some(Alone { making: Some(Making { layer: view, ink, blur, steps }), laid })
             })
             .collect();
 
@@ -924,16 +1033,16 @@ impl Renderer {
             }
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        for (stage, blurred) in stages.iter().zip(&blurred) {
+        for ((stage, plan), alone) in stages.iter().zip(&plans).zip(&alone) {
             lay(&mut enc, drawn, stage.over.min(plate_binds.len()));
             drawn = drawn.max(stage.over.min(plate_binds.len()));
-            // Where the stage's tiles are composited: the picture, or the layer.
-            let (target, pipe, target_bind) = match (blurred, &layers) {
-                (Some(_), Some((a, _, layer_bind, _))) => (a, &self.layer_pipe, layer_bind),
-                _ if stage.alone() => continue, // one with no ink on its target
-                _ => (&out_view, &self.comp_pipe, &comp_bind),
+            let making = alone.as_ref().and_then(|a| a.making.as_ref());
+            // Where the stage's tiles are composited: the picture, or a layer of its own.
+            let (target, pipe, target_bind) = match making {
+                Some(m) => (&m.layer, &self.layer_pipe, &m.ink),
+                None => (&out_view, &self.comp_pipe, &comp_bind),
             };
-            if blurred.is_some() {
+            if making.is_some() {
                 // Start the layer empty, also when it has no batches to draw.
                 drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("layer"), color_attachments: &[attach(target, clear)], ..Default::default() }));
             }
@@ -953,38 +1062,18 @@ impl Renderer {
                 p.set_vertex_buffer(0, tile_buf.slice(..));
                 p.draw(0..4, b.tiles.clone());
             }
-            let (Some(blurred), Some((a, b, _, paste_bind)), Some(ink)) = (blurred, &layers, stage.ink) else { continue };
-            // Only pixels the ink can reach are worked out: its box widened by
-            // the radius, first across and then down. Everything else stays empty.
-            let r = stage.radius;
-            let across = [ink[0].saturating_sub(r), ink[1], (ink[2] + r).min(lw), ink[3]];
-            let down = [across[0], ink[1].saturating_sub(r), across[2], (ink[3] + r).min(lh)];
-            for (label, view, bind, area) in blurred.blur.iter().flat_map(|(x, y)| [("blur across", b, x, across), ("blur down", a, y, down)]) {
-                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[attach(view, clear)], ..Default::default() });
-                p.set_pipeline(&self.blur_pipe);
-                p.set_bind_group(0, bind, &[]);
-                p.set_scissor_rect(area[0], area[1], area[2] - area[0], area[3] - area[1]);
-                p.draw(0..3, 0..1);
+            if let Some(m) = making {
+                effects::draw(&mut enc, &m.blur);
+                effects::draw(&mut enc, &m.steps);
             }
-            if let Some((runs, laid)) = &blurred.looks {
-                // An effect can draw anywhere, so all of the canvas is laid down.
-                effects::draw(&mut enc, runs);
-                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste faded"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
-                p.set_pipeline(&self.fade_pipe);
-                p.set_bind_group(0, laid, &[]);
-                p.draw(0..3, 0..1);
-                continue;
-            }
-            // The part of the blurred box that is on the canvas.
-            let (x0, y0) = (down[0].max(margin) - margin, down[1].max(margin) - margin);
-            let (x1, y1) = (down[2].min(margin + w).saturating_sub(margin), down[3].min(margin + h).saturating_sub(margin));
-            if x1 > x0 && y1 > y0 {
-                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
-                p.set_pipeline(&self.paste_pipe);
-                p.set_bind_group(0, paste_bind, &[]);
-                p.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                p.draw(0..3, 0..1);
-            }
+            let (Some(alone), Some(plan)) = (alone, plan) else { continue };
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
+            // Without effects there is no opacity to come: the layer as it is.
+            p.set_pipeline(if stage.looks.is_some() { &self.fade_pipe } else { &self.paste_pipe });
+            p.set_bind_group(0, &alone.laid, &[]);
+            let [x, y, across, down] = plan.laid.within(&canvas);
+            p.set_scissor_rect(x, y, across, down);
+            p.draw(0..3, 0..1);
         }
         lay(&mut enc, drawn, plate_binds.len());
         // Rows in the readback buffer are padded to wgpu's 256-byte alignment.
@@ -1020,6 +1109,7 @@ impl Renderer {
         }
         readback.unmap();
         self.pool = used.take();
+        self.finished = finished;
         self.asked.frames.set(self.asked.frames.get() + 1);
         crate::timing::add("cpu: copy the frame out as RGB", clock);
         Ok(rgb)
@@ -1041,7 +1131,7 @@ mod tests {
     }
 
     fn picture(width: u32, height: u32, seed: u32) -> Rgba {
-        Rgba { width, height, data: (0..width * height * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7 + seed * 31) as u8 }).collect() }
+        Rgba { width, height, data: Arc::new((0..width * height * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 7 + seed * 31) as u8 }).collect()) }
     }
 
     fn plate(image: &Rgba, blur: f64) -> Plate<'_> {
@@ -1086,6 +1176,64 @@ mod tests {
         }
         used.release();
         assert!(drawings[1](&mut used) == fresh[1], "and after a release");
+    }
+
+    /// A layer drawn alone is made once for as long as nothing in it changes,
+    /// and what is kept of it is what would be drawn.
+    #[test]
+    fn a_layer_that_stays_as_it_is_is_drawn_once() {
+        let (one, two) = (picture(64, 48, 1), picture(64, 48, 2));
+        let (near, far) = (square(4.0, 20.0), square(30.0, 9.0));
+        let group = |shape, color, blur: f64, looks: Option<Looks>| Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false }], blur, over: 0, looks };
+        let looks = |sigma: f64, at: f64, fade: f32| {
+            let place = crate::effects::look::Place::layer(crate::contract::Rect { x0: 0.0, y0: 0.0, x1: 40.0, y1: 40.0 }, [1.0, 0.0, 0.0, 1.0, at, 0.0]);
+            Some(Looks { steps: vec![Step::Blur(sigma)], place, fade })
+        };
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let mut renderer = Renderer::new().unwrap();
+        // Which of the two layers of each frame is made, after the frame before it.
+        let frames: Vec<(u64, &Rgba, Vec<Group>)> = vec![
+            (2, &one, vec![group(&near, red, 2.0, None), group(&far, red, 0.0, looks(1.5, 0.0, 1.0))]),
+            (0, &two, vec![group(&near, red, 2.0, None), group(&far, red, 0.0, looks(1.5, 0.0, 1.0))]),
+            // Opacity comes after the effects, and an order of layers after both.
+            (0, &two, vec![group(&far, red, 0.0, looks(1.5, 0.0, 0.4)), group(&near, red, 2.0, None)]),
+            (1, &two, vec![group(&far, red, 0.0, looks(1.6, 0.0, 0.4)), group(&near, red, 2.0, None)]),
+            (1, &two, vec![group(&far, red, 0.0, looks(1.6, 1.0, 0.4)), group(&near, red, 2.0, None)]),
+            (1, &two, vec![group(&far, red, 0.0, looks(1.6, 1.0, 0.4)), group(&near, [1.0, 0.0, 0.1, 1.0], 2.0, None)]),
+            (1, &two, vec![group(&far, red, 0.0, looks(1.6, 1.0, 0.4)), group(&far, [1.0, 0.0, 0.1, 1.0], 2.0, None)]),
+            // The same layer twice is two layers.
+            (1, &two, vec![group(&far, red, 0.0, looks(1.6, 1.0, 0.4)), group(&far, red, 0.0, looks(1.6, 1.0, 0.4))]),
+        ];
+        for (i, (made, under, groups)) in frames.iter().enumerate() {
+            let before = renderer.asked.layers.get();
+            let drawn = renderer.render(64, 48, Some(under), &[], groups).unwrap();
+            assert_eq!(renderer.asked.layers.get() - before, *made, "frame {i}");
+            assert!(drawn == Renderer::new().unwrap().render(64, 48, Some(under), &[], groups).unwrap(), "frame {i}");
+        }
+        renderer.forget();
+        let before = renderer.asked.layers.get();
+        let (_, under, groups) = &frames[7];
+        renderer.render(64, 48, Some(under), &[], groups).unwrap();
+        assert_eq!(renderer.asked.layers.get() - before, 2, "a clean render starts from nothing");
+    }
+
+    /// A stack of effects on layers takes two textures for each, however long
+    /// it is.
+    #[test]
+    fn steps_take_two_textures_in_turn() {
+        let far = square(30.0, 9.0);
+        let textures = |steps: usize| {
+            let place = crate::effects::look::Place::whole(64, 48);
+            let looks = Looks { steps: vec![Step::Blur(1.0); steps], place: crate::effects::look::Place { open: true, ..place }, fade: 1.0 };
+            let group = Group { paints: vec![Paint { shapes: vec![&far], color: [1.0; 4], even_odd: false }], blur: 0.0, over: 0, looks: Some(looks) };
+            let image = picture(64, 48, 1);
+            let steps = vec![Step::Blur(1.0); steps];
+            let mut renderer = Renderer::new().unwrap();
+            renderer.render(64, 48, None, &[Plate { steps: &steps, ..plate(&image, 0.0) }], &[group]).unwrap();
+            let floats = |t: &(TextureKey, wgpu::Texture)| t.0 .2 == wgpu::TextureFormat::Rgba16Float;
+            renderer.pool.textures.iter().filter(|t| floats(t)).count() + renderer.finished.len()
+        };
+        assert_eq!((textures(1), textures(2), textures(6)), (4, 4, 4));
     }
 
     /// A long export asks the card for one frame's textures and buffers, once.

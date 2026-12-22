@@ -1,7 +1,10 @@
 //! The pictures of `effect_test`: one to try an effect on, and the sheet its
 //! results are laid out on.
 
+use std::sync::Arc;
+
 use super::file::{File, Input, Param};
+use super::look::{Look, Place};
 use super::types::{EffectCell, EffectParams, ParamValue, Rgb};
 use crate::contract::{Align, Title};
 use crate::image::Rgba;
@@ -62,7 +65,72 @@ pub fn test_picture(width: u32, height: u32) -> Rgba {
             data.push(255);
         }
     }
-    Rgba { width, height, data }
+    Rgba {
+        width,
+        height,
+        data: Arc::new(data),
+    }
+}
+
+/// Two marks with nothing round them, as a layer is: for how far an effect
+/// draws from its ink.
+pub fn mark(width: u32, height: u32) -> Rgba {
+    let mut data = vec![0u8; width as usize * height as usize * 4];
+    let (w, h) = (width as f64, height as f64);
+    let side = w.min(h);
+    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i as u32 % width) as f64 + 0.5, (i as u32 / width) as f64 + 0.5);
+        if (x - w * 0.5 + side * 0.13).hypot(y - h * 0.5) < side * 0.1 {
+            px.copy_from_slice(&[240, 240, 240, 255]);
+        } else if (x - w * 0.5 - side * 0.13).abs() < side * 0.1 && (y - h * 0.5).abs() < side * 0.06 {
+            px.copy_from_slice(&[230, 90, 40, 255]);
+        }
+    }
+    Rgba {
+        width,
+        height,
+        data: Arc::new(data),
+    }
+}
+
+/// The row of an effect drawn on [`mark`]; no parameter can have this name.
+pub const ON_A_MARK: &str = "on a mark";
+
+/// What to draw on [`mark`] for a file that says how far it reaches: its
+/// defaults, and each parameter the reach follows at its highest.
+pub fn reaching(file: &File, time: f64) -> Vec<Shot> {
+    let defaults: EffectParams = file.manifest.params.iter().map(|p| (p.name().to_string(), p.default())).collect();
+    let Some(reach) = &file.manifest.reach else { return Vec::new() };
+    let shot = |label: String, params| Shot {
+        row: ON_A_MARK.into(),
+        label,
+        params,
+        picture: 0,
+        time,
+    };
+    let mut out = vec![shot("defaults".into(), defaults.clone())];
+    for p in file.manifest.params.iter().filter(|p| reach.follows(p.name())) {
+        let (_, high) = tried(p).pop().expect("a number or a point has ends");
+        let label = format!("{} {}", p.name(), shown(&high));
+        out.push(shot(label, defaults.clone().into_iter().chain([(p.name().to_string(), high)]).collect()));
+    }
+    out
+}
+
+/// The pixels an effect may draw on, as x and y from and to: the box round
+/// the ink of `before`, and as far round it as its file says it reaches.
+/// `None`: all.
+pub fn within(before: &Rgba, look: &Look, place: &Place) -> Option<[i64; 4]> {
+    let reach = look.reach_in(place).filter(|_| place.open)?;
+    let mut ink = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for (i, px) in before.data.chunks_exact(4).enumerate() {
+        if px[3] > 0 {
+            let (x, y) = ((i as u32 % before.width) as i64, (i as u32 / before.width) as i64);
+            ink = [ink[0].min(x), ink[1].min(y), ink[2].max(x + 1), ink[3].max(y + 1)];
+        }
+    }
+    let [x0, y0, x1, y1] = ink;
+    Some(if x1 < x0 { [0; 4] } else { [x0 - reach, y0 - reach, x1 + reach, y1 + reach] })
 }
 
 /// One thing to draw: a set of values at one time.
@@ -165,12 +233,13 @@ pub fn bits(raw: &Raw) -> [u8; 32] {
     sha2::Sha256::digest(bytemuck::cast_slice(&raw.pixels)).into()
 }
 
-pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
+/// `within` is where a frame draws the effect; what lies outside is cut off.
+pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw, within: Option<[i64; 4]>) -> Seen {
     let (mut invalid, mut clipped, mut change) = (0u64, 0u64, 0.0f64);
     let mut drawn = Vec::with_capacity(before.data.len());
-    let (mut empty, mut filled, mut endless) = (0u64, 0u64, 0u64);
+    let (mut empty, mut filled, mut endless, mut cut) = (0u64, 0u64, 0u64, 0u64);
     let (mut low, mut high) = ([1.0f32; 4], [0.0f32; 4]);
-    for (px, was) in raw.pixels.iter().zip(before.data.chunks_exact(4)) {
+    for (i, (px, was)) in raw.pixels.iter().zip(before.data.chunks_exact(4)).enumerate() {
         let spent = px[3] == super::check::SPENT;
         let px = if spent { &[1.0, 0.0, 1.0, 1.0] } else { px };
         endless += spent as u64;
@@ -180,7 +249,13 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
             clipped += 1;
         }
         // What drawing makes of it: no number is 0, and the rest is cut off.
-        let px = px.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        let mut px = px.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        let (x, y) = ((i as u32 % before.width) as i64, (i as u32 / before.width) as i64);
+        if within.is_some_and(|[x0, y0, x1, y1]| x < x0 || y < y0 || x >= x1 || y >= y1) {
+            // Less than half a level of 255 is not seen.
+            cut += (px[3] > 0.002) as u64;
+            px = [0.0; 4];
+        }
         empty += (was[3] == 0) as u64;
         filled += (was[3] == 0 && px[3] > 0.95) as u64;
         for (i, v) in px.iter().enumerate() {
@@ -204,6 +279,7 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
             invalid_pixels: invalid,
             endless_pixels: endless,
             clipped_pixels: clipped,
+            cut_pixels: cut,
         },
         small,
         filled: filled as f64 / empty.max(1) as f64,
@@ -246,7 +322,11 @@ fn fitted(width: u32, height: u32, side: u32, at: impl Fn(u32, u32) -> [f32; 4])
             data.push(255);
         }
     }
-    Rgba { width: w, height: h, data }
+    Rgba {
+        width: w,
+        height: h,
+        data: Arc::new(data),
+    }
 }
 
 /// The sheet without its words, and the words.
@@ -258,7 +338,8 @@ pub struct Sheet {
 pub fn sheet(file: &File, before: &Rgba, seen: &[Seen]) -> Sheet {
     let m = &file.manifest;
     let before = reduced(before, CELL);
-    let (cw, ch) = (before.width.max(200), before.height);
+    let largest = |of: fn(&Rgba) -> u32| seen.iter().map(|s| of(&s.small)).fold(of(&before), u32::max);
+    let (cw, ch) = (largest(|p| p.width).max(200), largest(|p| p.height));
     // Rows in the order they were drawn, the picture before first of all.
     let mut rows: Vec<(String, Vec<(String, &Rgba)>)> = vec![("Before and after, at the defaults".into(), vec![("before".into(), &before)])];
     let mut held = "defaults".to_string();
@@ -267,7 +348,9 @@ pub fn sheet(file: &File, before: &Rgba, seen: &[Seen]) -> Sheet {
             held = s.cell.row.clone();
             rows.push((heading(file, &held), Vec::new()));
         }
-        let bad = if s.cell.invalid_pixels > 0 {
+        let bad = if s.cell.cut_pixels > 0 {
+            " (cut off)"
+        } else if s.cell.invalid_pixels > 0 {
             " (invalid pixels)"
         } else if s.cell.blank {
             " (blank)"
@@ -282,8 +365,9 @@ pub fn sheet(file: &File, before: &Rgba, seen: &[Seen]) -> Sheet {
     let mut paper = Rgba {
         width,
         height,
-        data: [PAPER[0], PAPER[1], PAPER[2], 255].repeat(width as usize * height as usize),
+        data: Arc::default(),
     };
+    let mut on = [PAPER[0], PAPER[1], PAPER[2], 255].repeat(width as usize * height as usize);
     let word = |text: String, size: f64, x: u32, y: u32, color: &str| Title {
         id: String::new(),
         text,
@@ -317,11 +401,12 @@ pub fn sheet(file: &File, before: &Rgba, seen: &[Seen]) -> Sheet {
                 let from = (y * picture.width * 4) as usize;
                 let to = (((top + HEADING + y) * width + left) * 4) as usize;
                 let n = picture.width as usize * 4;
-                paper.data[to..to + n].copy_from_slice(&picture.data[from..from + n]);
+                on[to..to + n].copy_from_slice(&picture.data[from..from + n]);
             }
             words.push(word(label.clone(), 15.0, left, top + HEADING + ch + 19, "#c9ccd2"));
         }
     }
+    paper.data = Arc::new(on);
     Sheet { paper, words }
 }
 
@@ -329,6 +414,7 @@ fn heading(file: &File, row: &str) -> String {
     match file.manifest.param(row) {
         Some(Param::Number { label, unit, .. } | Param::Point { label, unit, .. }) => format!("{label}: {row}, {unit}"),
         Some(Param::Color { label, .. } | Param::Toggle { label, .. } | Param::Choice { label, .. }) => format!("{label}: {row}"),
+        None if row == ON_A_MARK => "On a mark, and as far round it as reach says".into(),
         None => "Across time".into(),
     }
 }
@@ -352,6 +438,13 @@ pub fn warnings(file: &File, seen: &[Seen], order_independent: bool, ms: f64, so
     let endless = named(&|c| c.endless_pixels > 0);
     if !endless.is_empty() {
         out.push(format!("loops that did not end and were stopped, drawn magenta, at {}", endless.join(", ")));
+    }
+    let cut = named(&|c| c.cut_pixels > 0);
+    if !cut.is_empty() {
+        out.push(format!(
+            "it draws farther from the ink than its reach, and is cut off there, at {}: make reach larger, or fade to nothing before it",
+            cut.join(", ")
+        ));
     }
     let blank = named(&|c| c.blank);
     if !blank.is_empty() {

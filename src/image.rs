@@ -1,5 +1,7 @@
 //! PNG in and out. Encoding is fixed so equal pixels give equal files.
 
+use std::sync::Arc;
+
 use crate::contract::{Code, Error, Result};
 
 #[derive(Clone)]
@@ -7,7 +9,8 @@ pub struct Rgba {
     pub width: u32,
     pub height: u32,
     /// Opaque RGBA8, row by row. Source alpha is flattened over black.
-    pub data: Vec<u8>,
+    /// Shared: a frame handed to another thread is not copied.
+    pub data: Arc<Vec<u8>>,
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Rgba> {
@@ -36,7 +39,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<Rgba> {
         }),
         other => return Err(bad(format!("unsupported colour type {other:?}"))),
     }
-    Ok(Rgba { width, height, data })
+    Ok(Rgba { width, height, data: Arc::new(data) })
 }
 
 /// Encode packed RGB8 as an 8-bit truecolour PNG. The bytes are the same on

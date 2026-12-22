@@ -40,6 +40,25 @@ impl Look {
         Look { file, values, time, seed }
     }
 
+    /// How far from what it is made from a pixel can lie, in the picture's own
+    /// pixels, when the file says.
+    pub fn reach(&self) -> Option<f64> {
+        let m = &self.file.manifest;
+        let of = |name: &str| {
+            m.params
+                .iter()
+                .position(|p| p.name() == name)
+                .map_or(0.0, |i| self.values[i][0].abs().max(self.values[i][1].abs()) as f64)
+        };
+        Some(m.reach.as_ref()?.pixels(of))
+    }
+
+    /// The same in whole pixels of the texture, and one more: a sample lies
+    /// between two pixels.
+    pub fn reach_in(&self, place: &Place) -> Option<i64> {
+        self.reach().map(|r| (r * place.widest()).ceil().min(1.0e6) as i64 + 1)
+    }
+
     /// The uniform the shader reads, for a texture of this size in which the
     /// picture lies as `place` says.
     pub fn given(&self, width: u32, height: u32, place: &Place) -> Vec<f32> {
@@ -87,17 +106,24 @@ impl Place {
         }
     }
 
-    /// The same with `margin` more pixels round the texture.
-    pub fn padded(mut self, margin: f64) -> Place {
-        self.there[4] += margin;
-        self.there[5] += margin;
+    /// The same in a texture whose corner is elsewhere.
+    pub fn moved(mut self, x: f64, y: f64) -> Place {
+        self.there[4] += x;
+        self.there[5] += y;
         self
     }
 
-    /// How much larger than at rest a length is drawn.
+    /// How much larger than at rest a length is drawn: the same in every
+    /// direction for a blur, which stays round under an uneven scale.
     pub fn scale(&self) -> f64 {
         let [a, b, c, d, ..] = self.there;
         (a * d - b * c).abs().sqrt()
+    }
+
+    /// How far a square one pixel to every side reaches in the texture.
+    fn widest(&self) -> f64 {
+        let [a, b, c, d, ..] = self.there;
+        (a.abs() + c.abs()).max(b.abs() + d.abs())
     }
 
     pub fn identity(&self) -> Vec<u8> {

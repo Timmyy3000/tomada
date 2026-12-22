@@ -286,6 +286,10 @@ pub struct EffectCell {
     pub endless_pixels: u64,
     /// Pixels with a value outside 0 to 1, which drawing cuts off.
     pub clipped_pixels: u64,
+    /// Pixels it drew farther from the ink than the file's `reach`, which a
+    /// frame leaves out.
+    #[serde(default, skip_serializing_if = "no_pixels")]
+    pub cut_pixels: u64,
 }
 
 fn no_pixels(n: &u64) -> bool {

@@ -209,6 +209,51 @@ pub struct Manifest {
     pub params: Vec<Param>,
     #[serde(default = "passes")]
     pub passes: Vec<Pass>,
+    /// How far from the ink it draws, and reads what it draws from. Absent:
+    /// anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+}
+
+/// A distance in the picture's own pixels.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Reach {
+    Pixels(f64),
+    /// As far as this parameter's value, a number or the larger side of a point.
+    Param(String),
+    /// These added up.
+    Sum(Vec<Reach>),
+}
+
+impl Reach {
+    pub fn pixels(&self, of: impl Fn(&str) -> f64 + Copy) -> f64 {
+        match self {
+            Reach::Pixels(v) => *v,
+            Reach::Param(name) => of(name),
+            Reach::Sum(all) => all.iter().map(|r| r.pixels(of)).sum(),
+        }
+    }
+
+    fn valid(&self, m: &Manifest) -> Result<()> {
+        match self {
+            Reach::Pixels(v) if (0.0..=1024.0).contains(v) => Ok(()),
+            Reach::Pixels(v) => Err(wrong(format!("reach is 0 to 1024 pixels, not {v}"))),
+            Reach::Param(name) if matches!(m.param(name), Some(Param::Number { .. } | Param::Point { .. })) => Ok(()),
+            Reach::Param(name) => Err(wrong(format!("reach names {name:?}, which is no number or point among the params"))),
+            Reach::Sum(all) if !all.is_empty() && all.len() <= 8 && all.iter().all(|r| !matches!(r, Reach::Sum(_))) => all.iter().try_for_each(|r| r.valid(m)),
+            Reach::Sum(_) => Err(wrong("a list in reach is 1 to 8 numbers and names of params")),
+        }
+    }
+
+    /// The parameters it follows.
+    pub fn follows(&self, name: &str) -> bool {
+        match self {
+            Reach::Pixels(_) => false,
+            Reach::Param(p) => p == name,
+            Reach::Sum(all) => all.iter().any(|r| r.follows(name)),
+        }
+    }
 }
 
 impl Manifest {
@@ -463,5 +508,5 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
         }
         p.valid(&p.default()).map_err(|e| wrong(format!("the default of param {name:?}: {e}")))?;
     }
-    Ok(())
+    m.reach.iter().try_for_each(|r| r.valid(m))
 }

@@ -44,7 +44,7 @@ fn line_endings_do_not_change_the_hash() {
 #[test]
 fn built_in_files_keep_their_hashes() {
     let held: Vec<(&str, &str)> = builtin::all().iter().map(|f| (f.manifest.name.as_str(), &f.hash[..16])).collect();
-    assert_eq!(held, [("colour_adjust", "4f33a3e99f9bcd97")]);
+    assert_eq!(held, [("colour_adjust", "6e44a9b8695bedcd")]);
 }
 
 /// Every error names the author's own line, whatever Tomada adds below.

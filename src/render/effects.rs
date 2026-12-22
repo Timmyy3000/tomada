@@ -13,7 +13,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{blur_radius, err, gaussian, whole, Group, Paint, Plate, Renderer};
+use super::window::Area;
+use super::{blur_radius, err, gaussian, turn, whole, Group, Paint, Plate, Renderer};
 use crate::contract::{Code, Error, Result};
 use crate::effects::look::{Look, Place, Step};
 use crate::effects::File;
@@ -182,19 +183,61 @@ pub struct Looks {
     pub fade: f32,
 }
 
-/// Room round the canvas, in pixels, for ink outside it to be read from it.
-const REACH: u32 = 64;
-/// The most room there is.
-const MAX_MARGIN: u32 = 1024;
-
 impl Looks {
-    /// How far outside the canvas something can show in it.
-    pub(super) fn reach(&self) -> u32 {
-        let of = |s: &Step| match s {
-            Step::Blur(sigma) => blur_radius(sigma * self.place.scale()),
-            Step::Look(_) => REACH,
-        };
-        self.steps.iter().map(of).sum::<u32>().min(MAX_MARGIN)
+    /// How far from the ink each step can draw, or read what it draws from, in
+    /// canvas pixels. `None`: its file does not say.
+    pub(super) fn reaches(&self) -> Vec<Option<i64>> {
+        self.steps.iter().map(|s| reach(s, self.place.scale(), &self.place)).collect()
+    }
+}
+
+/// The reach of one step on a picture that lies as `place` says, where a blur
+/// is drawn `scale` times as wide.
+fn reach(step: &Step, scale: f64, place: &Place) -> Option<i64> {
+    match step {
+        Step::Blur(sigma) => Some(blur_radius(sigma * scale) as i64),
+        Step::Look(look) => look.reach_in(place),
+    }
+}
+
+/// Textures of one size that passes draw into in turn: each reads what the
+/// one before it left.
+pub(super) struct Turn {
+    size: (u32, u32),
+    /// The one to read, and one that is done with.
+    held: wgpu::Texture,
+    other: Option<wgpu::Texture>,
+}
+
+impl Turn {
+    pub fn new(size: (u32, u32), first: wgpu::Texture) -> Turn {
+        Turn {
+            size,
+            held: first,
+            other: None,
+        }
+    }
+
+    /// What the last pass left.
+    pub fn last(&self) -> wgpu::Texture {
+        self.held.clone()
+    }
+
+    fn next(&mut self, make: &Make) -> wgpu::Texture {
+        use wgpu::TextureUsages as U;
+        let (width, height) = self.size;
+        let next = self.other.take().unwrap_or_else(|| {
+            (make.tex)(
+                "effect",
+                width,
+                height,
+                wgpu::TextureFormat::Rgba16Float,
+                U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            )
+        });
+        // What a plate starts from has a format of its own, and is not drawn on.
+        self.other = Some(std::mem::replace(&mut self.held, next.clone())).filter(|t| t.format() == next.format());
+        next
     }
 }
 
@@ -223,6 +266,8 @@ pub(super) struct Run {
     pipe: wgpu::RenderPipeline,
     bind: wgpu::BindGroup,
     clear: wgpu::Color,
+    /// x, y, width and height to draw; the rest is left clear. `None`: all.
+    area: Option<[u32; 4]>,
 }
 
 type MakeTexture<'a> = &'a dyn Fn(&str, u32, u32, wgpu::TextureFormat, wgpu::TextureUsages) -> wgpu::Texture;
@@ -252,6 +297,12 @@ pub(super) fn draw(enc: &mut wgpu::CommandEncoder, runs: &[Run]) {
         });
         pass.set_pipeline(&run.pipe);
         pass.set_bind_group(0, &run.bind, &[]);
+        if let Some([x, y, width, height]) = run.area {
+            if width == 0 || height == 0 {
+                continue;
+            }
+            pass.set_scissor_rect(x, y, width, height);
+        }
         pass.draw(0..3, 0..1);
     }
 }
@@ -331,10 +382,17 @@ impl Renderer {
 
     /// The passes that draw a plate's steps at `width` x `height`, added to
     /// `runs`, and the texture the last one leaves.
-    pub(super) fn steps(&self, plate: &Plate, picture: &wgpu::TextureView, (width, height): (u32, u32), make: &Make, runs: &mut Vec<Run>) -> wgpu::TextureView {
+    pub(super) fn steps(
+        &self,
+        plate: &Plate,
+        picture: &wgpu::TextureView,
+        (width, height): (u32, u32),
+        canvas: (u32, u32),
+        make: &Make,
+        runs: &mut Vec<Run>,
+    ) -> wgpu::TextureView {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
-        let target = |label: &str, format| (make.tex)(label, width, height, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
         let uniform = |label: &str, data: &[f32]| (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
         // First the picture at its framed size, opaque.
         let (w, h) = (width as f32, height as f32);
@@ -356,71 +414,89 @@ impl Renderer {
             0.0,
             0.0,
         ];
-        let framed = target("framed", F::Rgba8Unorm);
+        let framed = (make.tex)("framed", width, height, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        // Only what the canvas shows is worked out, and before it what that is made from.
+        let whole = Area::new(0, 0, width as i64, height as i64);
+        let shown = shown(plate, canvas, (width, height));
+        let place = Place::whole(width, height);
+        // A picture too large for the card is held smaller, and blurred less by as much.
+        let held_at = (width as f64 / plate.width.max(1.0)).min(height as f64 / plate.height.max(1.0)).min(1.0);
+        let reaches: Vec<Option<i64>> = plate.steps.iter().map(|s| reach(s, held_at, &place)).collect();
+        let before = |k: usize| {
+            reaches[k..]
+                .iter()
+                .try_fold(0i64, |sum, r| Some(sum + (*r)?))
+                .map_or(whole, |r| shown.grown(r).both(whole))
+        };
+        let areas: Vec<[u32; 4]> = (0..reaches.len())
+            .map(|k| if shown.is_empty() { [0; 4] } else { before(k + 1).within(&whole) })
+            .collect();
         runs.push(Run {
             label: "framing",
-            target: framed.clone(),
+            area: Some(before(0).within(&whole)),
+            target: framed.create_view(&Default::default()),
             pipe: self.plate_pipe.clone(),
             bind: (make.bind)("framing", &self.tex_layout, &uniform("framing", &framing), Some(picture)),
             clear: wgpu::Color::BLACK,
         });
-        // A picture too large for the card is held smaller, and blurred less by as much.
-        let held_at = (width as f64 / plate.width.max(1.0)).min(height as f64 / plate.height.max(1.0)).min(1.0);
-        self.chain(plate.steps, framed, (width, height), &Place::whole(width, height), held_at, make, runs)
+        let mut turn = Turn::new((width, height), framed);
+        self.chain(plate.steps, &areas, &place, held_at, &mut turn, make, runs);
+        turn.last().create_view(&Default::default())
     }
 
-    /// The passes that draw `steps` one after another over `picture`, a
-    /// texture of `width` x `height`, and the texture the last one leaves.
-    /// Blurs are drawn `scale` times as wide.
+    /// The passes that draw `steps` one after another over what `turn` holds,
+    /// each only in its area. Blurs are drawn `scale` times as wide.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn chain(
-        &self,
-        steps: &[Step],
-        picture: wgpu::TextureView,
-        (width, height): (u32, u32),
-        place: &Place,
-        scale: f64,
-        make: &Make,
-        runs: &mut Vec<Run>,
-    ) -> wgpu::TextureView {
-        use wgpu::TextureUsages as U;
-        let mut held = picture;
-        let mut run = |label: &'static str, pipe: &wgpu::RenderPipeline, data: &[f32]| {
-            let next = (make.tex)(
-                label,
-                width,
-                height,
-                wgpu::TextureFormat::Rgba16Float,
-                U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
-            )
-            .create_view(&Default::default());
-            let uniform = (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
-            runs.push(Run {
-                label,
-                target: next.clone(),
-                pipe: pipe.clone(),
-                bind: (make.bind)(label, &self.tex_layout, &uniform, Some(&held)),
-                clear: wgpu::Color::TRANSPARENT,
-            });
-            held = next;
-        };
-        for step in steps {
+    pub(super) fn chain(&self, steps: &[Step], areas: &[[u32; 4]], place: &Place, scale: f64, turn: &mut Turn, make: &Make, runs: &mut Vec<Run>) {
+        for (step, area) in steps.iter().zip(areas) {
             match step {
                 Step::Blur(sigma) => {
                     let sigma = sigma * scale;
-                    let radius = blur_radius(sigma);
-                    let weights = gaussian(sigma, radius);
-                    for (label, across, down) in [("effect blur across", 1.0, 0.0), ("effect blur down", 0.0, 1.0)] {
-                        let edge = if place.open { 0.0 } else { 1.0 };
-                        let mut data = vec![across, down, radius as f32, edge, width as f32, height as f32, 0.0, 0.0];
-                        data.extend_from_slice(&weights);
-                        run(label, &self.blur_pipe, &data);
-                    }
+                    // Across, every row the pass down will read.
+                    let (r, height) = (blur_radius(sigma), turn.size.1);
+                    let top = area[1].saturating_sub(r);
+                    let across = [area[0], top, area[2], (area[1] + area[3] + r).min(height) - top];
+                    self.blurred(sigma, place.open, [across, *area], turn, make, runs);
                 }
-                Step::Look(look) => run("effect file", &self.compiled[&look.file.hash].draw, &look.given(width, height, place)),
+                Step::Look(look) => self.pass(
+                    "effect file",
+                    &self.compiled[&look.file.hash].draw,
+                    &look.given(turn.size.0, turn.size.1, place),
+                    *area,
+                    turn,
+                    make,
+                    runs,
+                ),
             }
         }
-        held
+    }
+
+    /// The two passes of a Gaussian. `open`: nothing lies outside the
+    /// texture; otherwise its edge goes on.
+    pub(super) fn blurred(&self, sigma: f64, open: bool, areas: [[u32; 4]; 2], turn: &mut Turn, make: &Make, runs: &mut Vec<Run>) {
+        let radius = blur_radius(sigma);
+        let weights = gaussian(sigma, radius);
+        for (label, [across, down], area) in [("blur across", [1.0, 0.0], areas[0]), ("blur down", [0.0, 1.0], areas[1])] {
+            let edge = if open { 0.0 } else { 1.0 };
+            let mut data = vec![across, down, radius as f32, edge, turn.size.0 as f32, turn.size.1 as f32, 0.0, 0.0];
+            data.extend_from_slice(&weights);
+            self.pass(label, &self.blur_pipe, &data, area, turn, make, runs);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pass(&self, label: &'static str, pipe: &wgpu::RenderPipeline, data: &[f32], area: [u32; 4], turn: &mut Turn, make: &Make, runs: &mut Vec<Run>) {
+        let from = turn.last().create_view(&Default::default());
+        let to = turn.next(make);
+        let uniform = (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
+        runs.push(Run {
+            label,
+            target: to.create_view(&Default::default()),
+            pipe: pipe.clone(),
+            bind: (make.bind)(label, &self.tex_layout, &uniform, Some(&from)),
+            clear: wgpu::Color::TRANSPARENT,
+            area: Some(area),
+        });
     }
 
     /// Draw an effect file over a whole picture and read its own values.
@@ -446,6 +522,7 @@ impl Renderer {
                     pipe,
                     bind,
                     clear: wgpu::Color::TRANSPARENT,
+                    area: None,
                 }],
             );
             enc.copy_texture_to_buffer(
@@ -506,6 +583,7 @@ impl Renderer {
                             pipe: pipe.clone(),
                             bind: bind.clone(),
                             clear: wgpu::Color::TRANSPARENT,
+                            area: None,
                         }],
                     );
                 }
@@ -594,7 +672,7 @@ impl Renderer {
 /// textures between passes hold them.
 fn premultiplied(picture: &Rgba) -> std::borrow::Cow<'_, [u8]> {
     if picture.data.chunks_exact(4).all(|px| px[3] == 255) {
-        return (&picture.data).into();
+        return picture.data.as_slice().into();
     }
     let times = |v: u8, a: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
     picture
@@ -603,4 +681,23 @@ fn premultiplied(picture: &Rgba) -> std::borrow::Cow<'_, [u8]> {
         .flat_map(|px| [times(px[0], px[3]), times(px[1], px[3]), times(px[2], px[3]), px[3]])
         .collect::<Vec<u8>>()
         .into()
+}
+
+/// What of a plate's framed picture, held at `size`, the canvas can show.
+fn shown(plate: &Plate, canvas: (u32, u32), size: (u32, u32)) -> Area {
+    let (cos, sin) = turn(plate.rotation);
+    let whole = Area::new(0, 0, size.0 as i64, size.1 as i64);
+    // The canvas's corners carried back into the picture, and the box round them.
+    let (across, down) = (size.0 as f64 / plate.width, size.1 as f64 / plate.height);
+    let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| {
+        let (dx, dy) = (x * canvas.0 as f64 - plate.x, y * canvas.1 as f64 - plate.y);
+        (
+            (((cos * dx + sin * dy) / plate.scale) + plate.width / 2.0) * across,
+            (((cos * dy - sin * dx) / plate.scale) + plate.height / 2.0) * down,
+        )
+    });
+    let most = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::NEG_INFINITY, f64::max).clamp(-1.0e6, 1.0e6).ceil() as i64;
+    let around = Area::new(-most(|c| -c.0), -most(|c| -c.1), most(|c| c.0), most(|c| c.1));
+    // Two more all round: a pixel laid down lies between four.
+    around.grown(2).both(whole)
 }
