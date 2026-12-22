@@ -962,6 +962,18 @@ export function movePermutation(stream: "video" | "audio", from: number, to: num
   return moves;
 }
 
+/** Where each track ends up after all the track moves among `ops`, one after another; undefined when there are none. */
+export function movesOf(ops: readonly EngineOp[]): Map<Id, Id> | undefined {
+  let all: Map<Id, Id> | undefined;
+  for (const o of ops) {
+    if (o.op !== "move_track") continue;
+    const next = movePermutation(o.stream, o.from, o.to);
+    const so: Map<Id, Id> = all ?? new Map();
+    all = new Map([...new Set([...so.keys(), ...next.keys()])].map((id) => [id, next.get(so.get(id) ?? id) ?? so.get(id) ?? id]));
+  }
+  return all;
+}
+
 /**
  * A best guess at tracks that swapped places between two timelines with the same clips, for moves this client
  * didn't make (an agent's): old track id -> new, when every clip on each moved track went to one track and the moved

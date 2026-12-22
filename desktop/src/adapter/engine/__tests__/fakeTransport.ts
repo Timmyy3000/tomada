@@ -22,7 +22,7 @@ export class FakeTransport implements LineTransport {
         queueMicrotask(() => this.emit(toolResult(msg.id!, { error: { code: "invalid_request", message: "project_status without detail \"full\" is a summary (0.28)" } }, true)));
         return;
       }
-      const out = this.responder(msg);
+      const out = this.responder(msg) ?? (msg.params?.name === "history_list" ? toolResult(msg.id, { revisions: [] }) : undefined);
       if (out !== undefined) queueMicrotask(() => this.emit(out));
     }
   }

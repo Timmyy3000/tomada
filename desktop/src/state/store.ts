@@ -213,8 +213,6 @@ export interface EditorState {
   saveState: SaveState;
   canUndo: boolean;
   canRedo: boolean;
-  /** Undone steps that a later edit put out of Redo's reach are still there to bring back. */
-  canBringBack: boolean;
   /** What Undo would take back, when the client says (the engine's edit label). */
   undoLabel: string | null;
   toast: Toast | null;
@@ -602,7 +600,6 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           frame: Math.min(frame, end),
           canUndo: r.canUndo,
           canRedo: r.canRedo,
-          canBringBack: r.canBringBack ?? false,
           undoLabel: r.undoLabel ?? null,
           // A preview was built on the clip as it was: any edit (undo, the agent's) makes it stale.
           effectPreview: null,
@@ -712,7 +709,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // The engine commits each edit to the project file before answering.
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
         // A trim that shortened a level change or a fade says so under Details, in the engine's words.
-        toast: { id: ++toastId, text: label + note, undoable: true, projectId: p.id, ...(r.endedRedo ? { offer: "bringBack" as const } : {}), ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
+        toast: { id: ++toastId, text: label + note, undoable: !r.local, projectId: p.id, ...(r.endedRedo ? { offer: "bringBack" as const } : {}), ...(r.notes?.length ? { detail: r.notes.join("\n"), detailLabel: "The engine also changed:" } : {}) },
       });
       return true;
     };
@@ -782,7 +779,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         set({ canRedo: false });
         return false;
       }
-      applyResult(r);
+      // "Took back …" with its Redo is over: pressed again, it would make one more step than it says.
+      applyResult(r, get().toast?.offer === "redo" ? { toast: null } : {});
       return true;
     };
     const runBringBack = async (): Promise<boolean> => {
@@ -795,12 +793,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       } catch (e) {
         if (!sameSession(mine, p.id)) return false;
         const why = plainError(e);
-        if ((e as { code?: string }).code === "stale_revision") await failed(p.id, e);
+        // An engine that stopped or took too long is another matter than a change in the way.
+        if ((e as { code?: string }).code !== "invalid_op") await failed(p.id, e);
         else set({ toast: { id: ++toastId, text: "It doesn't fit with what you changed since. Undo that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
         return false;
       }
       if (!sameSession(mine, p.id)) return false;
-      if (!r) set({ canBringBack: false });
+      if (!r) set({ toast: { id: ++toastId, text: "There's nothing undone left to bring back.", undoable: false } });
       else applyResult(r, { toast: { id: ++toastId, text: "Brought back what you undid", undoable: true, projectId: p.id } });
       return !!r;
     };
@@ -944,7 +943,6 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: project.modifiedAt },
         canUndo: history.canUndo,
         canRedo: history.canRedo,
-        canBringBack: history.canBringBack ?? false,
         undoLabel: history.undoLabel ?? null,
         selectedClipIds: [],
         effectPreview: null,
@@ -1008,7 +1006,6 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       saveState: { kind: "unsaved" },
       canUndo: false,
       canRedo: false,
-      canBringBack: false,
       undoLabel: null,
       toast: null,
       selectedClipIds: [],

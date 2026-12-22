@@ -17,12 +17,12 @@ export function tookBack(before: Sequence, r: Pick<EditResult, "sequence" | "und
   };
   const sound = new Set(before.tracks.filter((t) => t.ref.startsWith("A")).map((t) => t.id));
   const clips = gone(before.clips, after.clips);
-  const layers = gone(before.layers, after.layers);
   const cues = gone(before.captions?.cues, after.captions?.cues);
-  const total = clips.length + layers.length + cues.length;
+  const layers = r.undone?.layers ?? 0;
+  const total = clips.length + layers + cues.length;
   if (!r.undone?.agent && total < A_LOT) return null;
   const heard = clips.filter((c) => sound.has(c.trackId)).length;
-  const what = [...some(clips.length - heard, "video clip", "video clips"), ...some(heard, "sound clip", "sound clips"), ...some(layers.length, "text or graphic", "texts and graphics"), ...some(cues.length, "caption", "captions")];
+  const what = [...some(clips.length - heard, "video clip", "video clips"), ...some(heard, "sound clip", "sound clips"), ...some(layers, "text or graphic", "texts and graphics"), ...some(cues.length, "caption", "captions")];
   const name = r.undone?.label ? `\u201c${r.undone.label}\u201d` : r.undone?.agent ? "the agent's step" : "a step";
   return `Took back ${name}${what.length ? `: ${what.join(", ")}` : ""}.`;
 }

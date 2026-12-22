@@ -36,7 +36,6 @@ export function MenuBar() {
   // Only what the menus show: the whole store changes every frame while playing.
   const canUndo = useEditor((st) => st.canUndo);
   const canRedo = useEditor((st) => st.canRedo);
-  const canBringBack = useEditor((st) => st.canBringBack);
   const railTool = useEditor((st) => st.railTool);
   const client = useEditor((st) => st.client);
   const s = api.getState();
@@ -89,7 +88,7 @@ export function MenuBar() {
       items: [
         { label: "Undo", keys: "Ctrl+Z", disabled: !canUndo, run: () => s.undo() },
         { label: "Redo", keys: "Ctrl+Shift+Z", disabled: !canRedo, run: () => s.redo() },
-        ...(canBringBack ? [{ label: "Bring back what you undid", run: () => s.bringBack() }] : []),
+        ...(s.client.bringBack ? [{ label: "Bring back what you undid", run: () => s.bringBack() }] : []),
         "separator",
         { label: "Split at playhead", keys: "Ctrl+K", ...timeline("split") },
         { label: "Split all eligible tracks", keys: "Ctrl+Shift+K", ...timeline("splitAll") },

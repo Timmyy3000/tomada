@@ -1,83 +1,95 @@
 /*
  * What Undo, Redo and "Bring back what you undid" cover: the steps since the project was opened in the app, whoever
- * made them. The engine keeps every step for good; this says which of them the app takes back, and which wait to come
- * back. Read from the engine's own rows (history_list), or kept up step by step as this client commits.
+ * made them. The engine keeps every step for good, and what is done, undone and lost is always read from its rows
+ * (history_list, and this client's own commits as they are answered). Only where the project was opened is remembered:
+ * bookkeeping beside the history would drift from it.
  */
 
 /** A revision, as history_list gives it. */
 export interface Row {
   revision: number;
-  parent: number | null;
+  parent?: number | null;
   kind: "edit" | "undo" | "redo" | (string & {});
+  /** For an undo: the edit or redo it took back. */
   undoes?: number | null;
   label?: string | null;
   author?: string | null;
   batch_id?: string | null;
+  state_hash?: string;
 }
 
 export interface Step {
   /** The edit first made: an undo's redo makes the same one again. */
   root: number;
+  /** The revision that made it, the last time. */
+  at: number;
   label?: string;
-  /** Made by someone else than this app. */
+  /** Made by someone else than the person: an agent, the app's own too. */
   agent: boolean;
 }
 
-export interface Visit {
-  /** The project as it was when it was opened: Undo goes no further back. */
-  readonly floor: number;
-  /** The newest revision counted in. Behind the project's own: someone else has edited it. */
-  tip: number;
-  done: Step[];
-  /** Taken back, the last one last: Redo makes it again. */
-  undone: Step[];
-  /** What waited for Redo when a new edit was made, the newest last. */
-  lost: Step[][];
+/** What waited for Redo when an edit ended it. */
+export interface Lost {
+  /** The edit that ended it: no two groups have the same. */
+  by: number;
+  steps: Step[];
 }
+
+export interface Steps {
+  /** Since the opening, the newest last: what Undo takes back. */
+  done: Step[];
+  /** Taken back, the last one last: Redo makes it again. Also from before the opening: it only brings work back. */
+  undone: Step[];
+  lost: Lost[];
+}
+
+/** This client's name to the engine. Its other engines have longer ones: the agent's is not the person. */
+export const PERSON = "tomada-desktop";
 
 /** What this app's commits say of themselves in their batch id, which the engine keeps. */
-const ASIDE = "aside-";
-const AGAIN = "again-";
-const BACK = "back-";
 export const batchId = {
   /** A setting of a track with nothing on it: Redo goes on after it. */
-  aside: (id: string) => ASIDE + id,
+  aside: (id: string) => `aside-${id}`,
   /** A step made again past such a setting, where the engine's own redo has ended. */
-  again: (id: string) => AGAIN + id,
-  /** Steps brought back after a new edit. */
-  back: (id: string) => BACK + id,
+  again: (id: string) => `again-${id}`,
+  /** The group an edit had put out of reach, brought back. */
+  back: (by: number, id: string) => `back-${by}-${id}`,
 };
 
-export const visitFrom = (floor: number): Visit => ({ floor, tip: floor, done: [], undone: [], lost: [] });
-
-/** Counts in the next revision. */
-export function count(v: Visit, row: Row): void {
-  v.tip = row.revision;
-  if (row.kind === "undo") {
-    // Nothing of this visit left: another client went further back.
-    v.undone.push(v.done.pop() ?? { root: row.undoes ?? row.revision, agent: false });
-    return;
-  }
-  const made: Step = { root: row.revision, ...(row.label ? { label: row.label } : {}), agent: !!row.author && !row.author.startsWith("tomada-desktop") };
-  const id = row.batch_id ?? "";
-  if (row.kind === "redo" || id.startsWith(AGAIN)) {
-    v.done.push(v.undone.pop() ?? made);
-    return;
-  }
-  v.done.push(made);
-  if (id.startsWith(ASIDE)) return;
-  if (id.startsWith(BACK)) made.agent = v.lost.pop()?.some((s) => s.agent) ?? false;
-  if (v.undone.length) v.lost.push(v.undone);
-  v.undone = [];
-}
-
-/** The visit as the engine's rows tell it, up to `tip`. */
-export function visitOf(floor: number, tip: number, rows: readonly Row[]): Visit {
-  const byId = new Map(rows.map((r) => [r.revision, r]));
+/** The steps up to `head`, or null when `rows` don't go back from it to where the project was opened. */
+export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, Row>): Steps | null {
   const path: Row[] = [];
-  for (let r = byId.get(tip); r && r.revision > floor; r = r.parent === null ? undefined : byId.get(r.parent)) path.push(r);
-  const v = visitFrom(floor);
-  for (const r of path.reverse()) count(v, r);
-  v.tip = tip;
-  return v;
+  let at: number | null | undefined = head;
+  for (let r = rows.get(head); r; r = at == null ? undefined : rows.get(at)) {
+    path.push(r);
+    at = r.parent;
+  }
+  // The rows ended on one that isn't known, above the opening.
+  if (at != null && at > floor) return null;
+
+  const done: Step[] = [];
+  const undone: Step[] = [];
+  let lost: Lost[] = [];
+  for (const row of path.reverse()) {
+    const id = row.batch_id ?? "";
+    const made: Step = { root: row.revision, at: row.revision, ...(row.label ? { label: row.label } : {}), agent: !!row.author && row.author !== PERSON };
+    if (row.kind === "undo") {
+      const i = done.findLastIndex((s) => s.at === row.undoes);
+      // Not among the rows known: it was made before the opening, and another client took it back.
+      undone.push(i < 0 ? { root: row.undoes ?? row.revision, at: row.undoes ?? row.revision, agent: false } : done.splice(i, 1)[0]!);
+    } else if (row.kind === "redo" || id.startsWith("again-")) {
+      done.push({ ...(undone.pop() ?? made), at: row.revision });
+    } else if (row.kind === "edit") {
+      const back = /^back-(\d+)-/.exec(id);
+      if (back) {
+        const group = lost.find((g) => g.by === Number(back[1]));
+        made.agent = !!group?.steps.some((s) => s.agent);
+        lost = lost.filter((g) => g !== group);
+      }
+      done.push(made);
+      if (id.startsWith("aside-") || !undone.length) continue;
+      lost.push({ by: row.revision, steps: undone.splice(0) });
+    }
+  }
+  return { done: done.filter((s) => s.at > floor), undone, lost };
 }
