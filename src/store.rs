@@ -1100,6 +1100,14 @@ pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
     rows.collect::<rusqlite::Result<_>>().map_err(db)
 }
 
+/// What an embedded asset is, without its bytes.
+pub fn asset_info(conn: &Connection, hash: &str) -> Result<AssetInfo> {
+    let row = conn.query_row("SELECT kind, name, length(bytes), width, height FROM assets WHERE hash = ?1", [hash], |r| {
+        Ok(AssetInfo { hash: hash.to_string(), kind: kind_of(&r.get::<_, String>(0)?), name: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, width: r.get(3)?, height: r.get(4)? })
+    });
+    row.optional().map_err(db)?.ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
+}
+
 pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
     let bytes: Option<Vec<u8>> = conn.query_row("SELECT bytes FROM assets WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
     let bytes = bytes.ok_or_else(|| Error::new(Code::NotFound, format!("no embedded asset {hash}")))?;

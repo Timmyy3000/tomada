@@ -9,6 +9,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `project_create` | New project with a fixed canvas. Give `frame_rate` for a timeline. Revision 0. |
 | `project_status` | A summary at a revision with its hash and counts. Pass `detail: "full"` for state, branches, embedded assets and linked media. |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. Returns its SHA-256, which edits refer to. |
+| `asset_read` | Read an embedded asset back by its hash: an SVG as `text`, a font or image as base64 in `data`. |
 | `media_import` | Link a video or audio file by SHA-256 and index its frame times and samples. The file stays where it is. |
 | `media_import_many` | `media_import` for up to 500 files in one call, several read at once; each path is imported or refused on its own. |
 | `media_verify` | Read each media file whole and check it is the content imported: ok, missing or changed. |
@@ -20,7 +21,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `branch_create` | Start a named version at any saved revision. |
 | `history_list` | Every revision with its parent and stored operations, and every branch. |
 | `timeline_inspect` | Where each clip and caption cue lands on the output grid and which source frames and samples each run uses. No rendering. |
-| `render_png` | Render a revision to a PNG inside the workspace: the layers at rest, or with `frame` one output frame of the timeline, motion included. `clean` draws it without the cache. |
+| `render_png` | Render a revision to a PNG inside the workspace: the layers at rest, or with `frame` one output frame of the timeline, motion included. `clean` draws it without the cache. `only` draws some layers and clips on a transparent background and `without` leaves them out, for [editing by hand](engine-process.md#editing-by-hand). |
 | `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). Reports which frames were reused and which drawn. `clean` draws every frame. `branch` renders a branch's tip. With an MCP progress token it reports progress, and an MCP cancel stops it and removes the file ([docs/engine-process.md](engine-process.md)). |
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
 | `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
@@ -38,7 +39,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `effect_read` | One effect with its source, or `template`, a commented example to start from. |
 | `effect_allow` | Let this computer draw effect files that came with a project from someone else. |
 | `app_session` | The projects open in the Tomada desktop app, with the value to pass as `project` and the revision to edit from, and the folders this server may read and write. |
-| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame, its keyframed position, scale, rotation and opacity, and every evaluated motion value. |
+| `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame, its keyframed position, scale, rotation and opacity, and every evaluated motion value. Without `layer`: the box of everything that shows in a frame, topmost first. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `captions_export` | Write the caption track as an `.srt` or `.vtt` subtitle file. |
 | `project_export` | Copy a project and its original media into a new folder to move, send and edit elsewhere. |

@@ -25,6 +25,7 @@ use crate::timeline::{self, Library, Placed, Stack};
 use crate::{locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 mod effects;
+mod parts;
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -2251,16 +2252,21 @@ impl Workspace {
     /// Lay one layer out in device space: shape its text, or place its
     /// paths. With a frame rate, a layer that has a motion also gets its rig.
     fn lay(conn: &Connection, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
+        Self::lay_with(&mut |hash| store::asset_bytes(conn, hash).map(std::rc::Rc::new), layer, canvas, rate)
+    }
+
+    /// [`Workspace::lay`], with `asset` to read the embedded files it needs.
+    fn lay_with(asset: &mut dyn FnMut(&str) -> Result<std::rc::Rc<Vec<u8>>>, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
         let id = layer.id().to_string();
         // What names its picture in the cache. A lock changes nothing about that.
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&asset(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stored: json },
             Layer::Text(t) => {
-                let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| store::asset_bytes(conn, hash)).collect::<Result<Vec<_>>>()?;
-                let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+                let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| asset(hash)).collect::<Result<Vec<_>>>()?;
+                let fonts: Vec<&[u8]> = fonts.iter().map(|f| f.as_slice()).collect();
                 let line = shape::layout(&fonts, t)?;
                 let rig = match (&t.motion, rate.zip(span)) {
                     (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, t, m, span, canvas, rate)?)),
@@ -2269,7 +2275,7 @@ impl Workspace {
                 Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stored: json }
             }
             Layer::Vector(v) => {
-                let doc = svg::parse(&store::asset_bytes(conn, &v.svg)?)?;
+                let doc = svg::parse(&asset(&v.svg)?)?;
                 let paths = svg::place(&doc, v)?;
                 let rig = match (&v.motion, rate.zip(span)) {
                     (Some(m), Some((rate, span))) => Some(Rig::Paths(PathRig::new(&paths, m, span, rate)?)),
@@ -2284,7 +2290,10 @@ impl Workspace {
 
     fn scene(&mut self, conn: &Connection, state: &State) -> Result<Scene> {
         let background = match &state.background {
-            Some(hash) => Some(image::decode_png(&store::asset_bytes(conn, hash)?)?),
+            Some(hash) => Some(match parts::still(hash) {
+                Some(still) => still,
+                None => image::decode_png(&store::asset_bytes(conn, hash)?)?,
+            }),
             None => None,
         };
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
@@ -2349,11 +2358,22 @@ impl Workspace {
     /// every layer as its motion has it then. Frames past the last clip show
     /// the still background or black under the layers.
     fn frame_rgb(&mut self, conn: &Connection, state: &State, library: &Library, frame: i64, clean: bool) -> Result<OneFrame> {
+        Self::on_timeline(state, frame)?;
+        self.frame_of(conn, state, library, frame, clean)
+    }
+
+    /// Refuse a frame the timeline does not have.
+    fn on_timeline(state: &State, frame: i64) -> Result<()> {
         timeline::of(state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out, or create the project with frame_rate"))?;
         let frames = timeline::frames(state)?;
         if !(0..frames).contains(&frame) {
             return Err(Error::new(Code::InvalidRequest, format!("frame {frame} is outside the timeline, which has frames 0 .. {frames}")));
         }
+        Ok(())
+    }
+
+    /// [`Workspace::frame_rgb`] of a frame known to be there.
+    fn frame_of(&mut self, conn: &Connection, state: &State, library: &Library, frame: i64, clean: bool) -> Result<OneFrame> {
         let mut out = None;
         let pass = self.frames(conn, state, library, frame, frame + 1, clean, |_, rgb| {
             out = Some(rgb.to_vec());
@@ -3878,28 +3898,37 @@ impl Workspace {
 
     /// Every layer at rest, over the still background.
     pub fn render_png(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Render> {
-        self.render_png_at(project, output, revision, overwrite, None, false)
+        self.render_png_at(project, output, revision, overwrite, None, &[], false)
     }
 
     /// One output frame of a timeline as a PNG.
     pub fn render_frame_png(&mut self, project: &str, output: &str, revision: Option<i64>, frame: i64, overwrite: bool) -> Result<Render> {
-        self.render_png_at(project, output, revision, overwrite, Some(frame), false)
+        self.render_png_at(project, output, revision, overwrite, Some(frame), &[], false)
     }
 
     /// [`Workspace::render_frame_png`] drawn from the project alone, without
     /// the frame cache.
     pub fn render_frame_png_clean(&mut self, project: &str, output: &str, revision: Option<i64>, frame: i64, overwrite: bool) -> Result<Render> {
-        self.render_png_at(project, output, revision, overwrite, Some(frame), true)
+        self.render_png_at(project, output, revision, overwrite, Some(frame), &[], true)
     }
 
-    fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, clean: bool) -> Result<Render> {
+    /// The PNG of a frame, or of the layers at rest, as if every one of
+    /// `without` were hidden.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, without: &[DrawnItem], clean: bool) -> Result<Render> {
         let conn = self.open(project)?;
-        let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let (revision, mut state, state_hash) = store::replay(&conn, revision)?;
         let library = self.library(&conn)?;
+        if let Some(frame) = frame {
+            Self::on_timeline(&state, frame)?;
+        }
+        if !without.is_empty() {
+            state = parts::without(&state, without)?;
+        }
         // Layers at rest are one still and are always drawn.
         let (rgb, reuse, drawn, key) = match frame {
             Some(frame) => {
-                let one = self.frame_rgb(&conn, &state, &library, frame, clean)?;
+                let one = self.frame_of(&conn, &state, &library, frame, clean)?;
                 (one.rgb, Some(one.reuse), one.composited, one.key)
             }
             None => (self.draw(&conn, &state)?, None, true, None),
@@ -3942,6 +3971,8 @@ impl Workspace {
             adapter,
             frame,
             reuse,
+            region: None,
+            clipped: false,
         })
     }
 
@@ -4216,8 +4247,13 @@ impl Workspace {
             Request::TimelineExport { project, output, revision, overwrite, absolute_media_paths } => out(self.timeline_export(&project, &output, revision, overwrite, absolute_media_paths)?),
             Request::ProjectExport { project, output } => out(self.project_export(&project, &output)?),
             Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
-            Request::RenderPng { project, output, revision, overwrite, frame, clean } => out(self.render_png_at(&project, &output, revision, overwrite, frame, clean)?),
-            Request::LayerInspect { project, layer, revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
+            Request::RenderPng { only, without, .. } if !only.is_empty() && !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
+            Request::RenderPng { project, output, revision, overwrite, frame, only, clean, .. } if !only.is_empty() => out(self.render_only(&project, &output, revision, frame, &only, overwrite, clean)?),
+            Request::RenderPng { project, output, revision, overwrite, frame, without, clean, .. } => out(self.render_png_at(&project, &output, revision, overwrite, frame, &without, clean)?),
+            Request::LayerInspect { layer: None, range, path, .. } if range.is_some() || path.is_some() => Err(Error::new(Code::InvalidRequest, "range and path are parts of one layer: name it with layer")),
+            Request::LayerInspect { project, layer: None, revision, frame, .. } => out(self.boxes(&project, revision, frame)?),
+            Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
+            Request::LayerInspect { project, layer: Some(layer), revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;

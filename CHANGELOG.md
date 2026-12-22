@@ -13,6 +13,7 @@
 - A batch no longer fails because one of its operations asks for what is so already: that one is left out, with a note. Errors about an operation that does not fit name it and its key, and `ease` can be left out in `set_keyframes`.
 - An engine can be allowed to read single files outside its folders (`--file`, `--file-list`, and `files` in the app's record), so a project that links one clip in Downloads does not open all of Downloads.
 - Hide and lock for video tracks, audio tracks and layers, stored in the project. See [hide and lock](docs/hide-and-lock.md).
+- For editing by hand in an app: `render_png` can draw a frame `without` some layers and clips, or `only` those on a transparent background; `layer_inspect` without a layer gives the box of everything that shows; `asset_read` gives back an embedded font or SVG.
 - New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
 - Contract 0.41.0. A project that uses these answers `newer_format` in an older engine.
 

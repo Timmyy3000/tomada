@@ -181,7 +181,8 @@ fn what_is_hidden_is_in_no_picture_and_covers_nothing() {
     s.edit(json!([{ "op": "set_transform", "clip": "blue", "x": 3 }, { "op": "split_clip", "id": "blue", "at": 1, "new_id": "blue2" },
         { "op": "add_transition", "id": "tr", "transition": "dissolve", "from": "blue", "to": "blue2", "before": "1/5", "after": "1/5" }, layer(json!({ "hidden": true }))]));
     let report = serde_json::to_string(&s.ws.timeline_export(P, "cut.otio", Some(s.head), true, false).unwrap().report).unwrap();
-    assert!(!["\"blue", "\"tr\"", "\"dot\""].iter().any(|hidden| report.contains(hidden)) && report.contains("video track 1"), "{report}");
+    assert!(report.contains(r#"{"item":"dot","note":"hidden in the project, so it is not in the file"}"#), "{report}");
+    assert!(!["\"blue", "\"tr\""].iter().any(|hidden| report.contains(hidden)) && report.contains("video track 1"), "{report}");
     s.undo();
     // What is not drawn is not needed.
     std::fs::rename(root.0.join("blue.mkv"), root.0.join("away.mkv")).unwrap();
@@ -386,6 +387,48 @@ fn a_removed_layer_comes_back_as_it_was() {
     s.ws.project_replay(P).unwrap();
 }
 
+/// What is locked is copied once for a batch and kept in step with its ops: every way that could go wrong.
+#[test]
+fn a_batch_meets_the_locks_its_own_ops_made() {
+    let root = Root::new("batch");
+    let mut s = Studio::new(&root);
+    let media = s.ws.media_import(P, "red.mkv").unwrap().hash;
+    let svg = serde_json::to_value(s.ws.project_status(P, None).unwrap()).unwrap()["state"]["layers"][0]["svg"].clone();
+    let nudge = json!({ "op": "update_vector", "id": "dot", "x": 1 });
+    let shift = |clip: &str| json!({ "op": "set_transform", "clip": clip, "x": 3 });
+    let (dot, video) = ("layer \"dot\" is locked", "is locked; unlock it first with set_track, stream video");
+    let locked = |on: bool| json!({ "locked": on });
+    let named = json!({ "op": "set_project_name", "name": "n" });
+    for (ops, at, says) in [
+        // Locked, then edited; also with others between, and one that was left out.
+        (json!([layer(locked(true)), nudge]), 1, dot),
+        (json!([layer(locked(true)), named, { "op": "set_canvas", "width": 80, "height": 36 }, shift("red"), nudge]), 4, dot),
+        (json!([layer(locked(true)), layer(locked(true)), nudge]), 2, dot),
+        (json!([layer(locked(true)), layer(json!({ "hidden": true })), nudge]), 2, dot),
+        (json!([track("video", 1, locked(true)), shift("red"), shift("blue")]), 2, video),
+        // The locked track has another number: it is held under that one, and the other is free.
+        (json!([track("video", 1, locked(true)), { "op": "move_track", "stream": "video", "from": 0, "to": 1 }, shift("red"), shift("blue")]), 3, "video track 0 is locked"),
+        (json!([track("video", 1, locked(true)), { "op": "move_track", "stream": "video", "from": 0, "to": 1 }, { "op": "move_track", "stream": "video", "from": 0, "to": 1 }]), 2, "video track 0 is locked"),
+        (json!([track("video", 1, locked(true)), { "op": "add_clip", "media": media, "stream": "video", "track": 1, "start": 6, "duration": 1 }]), 1, video),
+        // The same id, on another layer.
+        (json!([{ "op": "remove_layer", "id": "dot" }, { "op": "add_vector", "id": "dot", "svg": svg, "x": 5, "y": 5 }, nudge, layer(locked(true)), nudge]), 4, dot),
+    ] {
+        let mut ops = ops;
+        // An op that would change nothing the second time is left out, so the last nudge asks for more.
+        if let Some(last) = ops.as_array_mut().unwrap().last_mut().filter(|o| o["op"] == "update_vector") {
+            last["x"] = json!(2);
+        }
+        let e = s.try_edit(ops.clone()).expect_err(&ops.to_string());
+        assert!(e.message.starts_with(&format!("ops[{at}]")) && e.message.contains(says), "{ops}: {}", e.message);
+    }
+    // Unlocked on the way, each is free again.
+    s.edit(json!([layer(locked(true)), track("video", 1, locked(true)), layer(locked(false)), nudge, track("video", 1, locked(false)), shift("blue")]));
+    s.edit(json!([layer(locked(true))]));
+    s.refused(json!({ "op": "update_vector", "id": "dot", "x": 4 }), dot);
+    s.edit(json!([layer(locked(false)), { "op": "remove_layer", "id": "dot" }, { "op": "add_vector", "id": "dot", "svg": svg, "x": 5, "y": 5 }, { "op": "update_vector", "id": "dot", "x": 9 }]));
+    s.ws.project_replay(P).unwrap();
+}
+
 /// A lock is no part of a picture: what was drawn before it is used after it.
 #[test]
 fn locking_draws_nothing_again() {
@@ -484,6 +527,9 @@ fn locks_cost_a_large_batch_next_to_nothing() {
     time(&mut s, "layers, 500 others and two tracks locked", layers);
     s.edit(lock(0..500, true));
     time(&mut s, "clips, every layer and two tracks locked", moves);
+    let captions: Value = (0..500).map(|i| json!({ "op": "set_caption_style", "size": 20 + i % 50 })).collect();
+    s.edit(json!([{ "op": "add_cue", "id": "cue", "start": 0, "end": 1, "text": "word" }]));
+    time(&mut s, "caption styles, every layer and two tracks locked", captions);
     time(&mut s, "unlocking 500 layers", lock(0..500, false));
     let slow: Vec<_> = worst.iter().filter(|(took, _)| took.as_millis() >= 100).collect();
     assert!(slow.is_empty(), "{slow:?}");

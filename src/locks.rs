@@ -147,6 +147,8 @@ fn reach(op: &Op) -> Reach<'_> {
         Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } => Reach::Timeline,
         Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } => Reach::Timeline,
         Op::AddCue { .. } | Op::UpdateCue { .. } | Op::RemoveCue { .. } | Op::SetDuck { .. } | Op::RemoveDuck { .. } => Reach::Timeline,
+        Op::SetCaptions { .. } | Op::SetCaptionStyle { .. } | Op::SetCaptionTrack { .. } => Reach::Timeline,
+        Op::SetBackground { .. } | Op::SetProjectName { .. } | Op::SetMasterGain { .. } | Op::SetTargetDuration { .. } => Reach::Timeline,
         Op::SetTrack { stream, track, .. } => Reach::Track(stream.unwrap_or(Stream::Audio), *track),
         Op::MoveTrack { stream, from, .. } => Reach::Order(*stream, *from),
         Op::SetCanvas { .. } | Op::SetTimelineRates { .. } => Reach::Project,

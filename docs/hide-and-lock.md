@@ -51,3 +51,5 @@ What else can touch something locked:
 Contract 0.41.0. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.
 
 Layers of a project without a timeline can be hidden and locked too; only `start`, `duration` and `below_track` need one. Locking redraws nothing: frames in the cache are used as before.
+
+A project in which a layer was removed and the removal undone holds the operation `restore_layer`, with or without anything hidden or locked. Engines older than 0.41.0, the first alpha among them, answer `newer_format` for it.

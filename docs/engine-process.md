@@ -179,6 +179,9 @@ A project may link media outside its folder, such as one clip in Downloads. Allo
 | Step forward again | `edit_redo` |
 | Read exact boundaries | `timeline_inspect` |
 | Show a frame | `render_png` with `frame` |
+| Drag something without waiting for the engine | `render_png` with `frame` twice: `without` it, and `only` it. See [editing by hand](#editing-by-hand) |
+| Find what is under the pointer | `layer_inspect` with `frame` and no `layer` |
+| Draw a layer in the app itself | `asset_read` for its font or SVG |
 | Play a range | `render_range` to `.mp4`, or `render_audio` for sound alone |
 | Feed a player its sound, window by window | `render_pcm_window` on one pinned revision |
 | Decode a player's sound ahead of it | `audio_prewarm` on the same revision |
@@ -187,6 +190,32 @@ A project may link media outside its folder, such as one clip in Downloads. Allo
 `scripts/perf.py` measures the paths a client waits on (imports, a preview frame anywhere in a long file, reads and edits on a 200-clip project, 1080p render) against the budgets in `perf/baseline.json`; run it with `--check --machine <name>` before pushing a change to any of them.
 
 The README lists every operation. `scripts/engine_smoke.py` shows these in order with real arguments.
+
+## Editing by hand
+
+A frame takes too long to draw for a picture to follow a hand. When something is selected, fetch the frame in two parts and move one over the other in the app; send the edit when the hand lets go.
+
+```json
+{"name":"render_png","arguments":{"project":"film.toma","output":".app/rest.png","overwrite":true,"frame":90,"without":[{"layer":"title"}]}}
+{"name":"render_png","arguments":{"project":"film.toma","output":".app/title.png","overwrite":true,"frame":90,"only":[{"layer":"title"}]}}
+```
+
+- `without` gives the whole canvas as if those items were hidden. `only` gives them with their effects, masks, blur and opacity on a transparent background, RGBA with straight alpha, cut to what shows. `region` is the canvas pixels the picture covers. Laid there over the first, the two make the frame, to within 2 of 255 in a channel.
+- An item is `{"layer": id}` or `{"clip": id}`, a video clip. Without `frame`, layers are drawn at rest. A hidden item stays hidden. With nothing to show, `region` is absent and the picture is one clear pixel.
+- `layer_inspect` with `frame` and no `layer` lists what shows, topmost first: `bounds` is the upright box round the outlines, `corners` the item's own box as it is moved, scaled and turned. Test a click against `corners` in that order.
+
+Moving the picture is what the edit will give, except here. Draw the real frame when the hand lets go in every case.
+
+| When | What differs |
+| --- | --- |
+| Something is drawn over the item: a higher layer or clip, or captions | The app shows it on top. The list says what is above it; fetch that with `only` as a third picture to lay over it. Captions are in the first picture |
+| `clipped` is true | What lay past the edge of the canvas is not in the picture, so moving it inwards shows a cut edge |
+| A text with a motion that has `depth` or `camera` | Its letters are seen from a point fixed on the canvas, so moving it changes how they are spread |
+| The move is not whole pixels, or the item is scaled or turned | The app resamples a picture; the engine draws outlines afresh, sharp at any size |
+| A clip in a dissolve | Alone it is drawn without the dissolve, at its own opacity |
+| A clip that filled the canvas, or a layer with `below_track` | Moving it can uncover or hide other things; `without` shows what is behind it |
+
+Effects, effect files and masks of a clip are worked out on its own picture and move with it.
 
 ## Windows
 

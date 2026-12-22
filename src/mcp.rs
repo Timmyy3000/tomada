@@ -68,6 +68,7 @@ pub fn tools() -> Value {
     let render_branch = json!({ "type": "string", "description": "Render the tip of this branch, read once when the call starts. Not with revision. Default: main's tip." });
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
+    let drawn_item = json!({ "type": "object" });
     let clean = json!({ "type": "boolean", "description": "Draw every frame from the project alone: the frame cache is neither read nor written. Default false." });
     let tracks = json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 63 }, "description": "Mix only the clips on these audio tracks. Default every track." });
     let master = json!({ "type": "number", "minimum": -120, "maximum": 24, "description": "A fixed level for the whole mix, in decibels. Default 0." });
@@ -506,13 +507,15 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .png. Its directory must exist." },
                     "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." },
                     "frame": { "type": "integer", "minimum": 0, "description": "Output frame to render: frame k is the instant k / frame_rate. Frames past the last clip show the layers over the still background or black." },
+                    "only": { "type": "array", "items": drawn_item, "description": "Just these, each { \"layer\": id } or { \"clip\": id }, on a transparent background and cut to what shows; region is where that lies on the canvas" },
+                    "without": { "type": "array", "items": drawn_item, "description": "Everything but these" },
                     "clean": clean }),
             &["project", "output"]),
         tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the layer is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To center visible ink, shift x and baseline y by the difference between the desired center and the midpoint of these bounds. With frame, order lists everything drawn in it, lowest first. A text layer also returns shaping (base direction, runs, and each cluster with its characters, glyph names and advance box: a ligature is one cluster over several characters) and every named range with its advance boxes, outline bounds and measured ink. A vector layer returns every path with its id, path data, fill, stroke and measured ink. With frame, the layer is measured as its motion and keyframes have it at that output frame: ink and outline bounds are of that frame, pose gives the frames it is on screen, the seconds since it appeared, and its position, scale, rotation, opacity and anchor, and motion gives the frames it is on screen, the time on its clock, and per cluster the depth, opacity, squash, perspective and outline box, the camera scale and centre, or per stroked path the length drawn. Ink is measured at full opacity, so a cluster that has not faded in yet still counts. An empty frame with the camera target's outline box around the whole canvas means the camera is inside that letter's opening.",
-            json!({ "project": project, "layer": { "type": "string", "description": "Layer id" }, "revision": revision,
+            json!({ "project": project, "layer": { "type": "string", "description": "Layer id. Leave out for the box of everything that shows, topmost first: bounds is upright, corners follow the turn" }, "revision": revision,
                     "range": { "type": "string", "description": "Text layers: measure only this named range." },
                     "path": { "type": "string", "description": "Vector layers: measure only this path and return its full path data." },
-                    "frame": { "type": "integer", "minimum": 0, "description": "Measure the layer at this output frame of the timeline instead of at rest. Not with range or path." } }), &["project", "layer"]),
+                    "frame": { "type": "integer", "minimum": 0, "description": "Measure the layer at this output frame of the timeline instead of at rest. Not with range or path." } }), &["project"]),
         tool("project_replay", "Rebuild the project from its stored operations alone and verify every revision's state hash on every branch.", json!({ "project": project }), &["project"]),
         tool("media_import", "Link a video or audio file from the workspace and index it. The file stays where it is: the project keeps its SHA-256, where it was seen, and its exact frame times and sample count. Returns the hash clips refer to, plus size, rates and source duration; audio.sample_rate and audio.channels say what the sound is, and a file with no audio field has no sound to place. Not an edit: the revision does not change. Importing a moved file again relinks it.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root (mp4, mov, mkv, webm, wav and similar)" } }),
@@ -617,6 +620,8 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             json!({ "effect": { "type": "string", "description": "A name, a hash, or template" }, "project": { "type": "string", "description": "Look in this project first" } }), &["effect"]),
         tool("effect_allow", "Let this computer draw effect files that came with a project from someone else. Until then a render that needs one is refused with effect_not_allowed. Call it only once the person using this computer has said they trust the project. Effects made here with effect_create are already allowed.",
             json!({ "project": project, "effect": { "type": "string", "description": "One effect, by name or hash. Default all the project has" } }), &["project"]),
+        tool("asset_read", "Read back a file embedded in the project by its hash: an SVG as text; a font or image as base64 in data, up to 16 MB, meant for an app.",
+            json!({ "project": project, "asset": { "type": "string", "description": "Its hash" } }), &["project", "asset"]),
         tool("app_session", "What the Tomada desktop app has open, and where this server may read and write. Call it first when the user means the project they have open and gives no path. apps has one entry per running app, each with its open projects: project is the value to pass as project to every other tool, branch is the branch the app is on, revision is the tip of that branch in the file now (pass it as expected_revision), and shown_revision is what the app last said it was showing. An empty apps means no app is running or none has a project open: ask the user for the project. roots lists every folder a path may be in; relative paths start at the first. files lists single files that may be read besides, by their full paths. Reads only.",
             json!({}), &[]),
         tool("project_watch", "For an app that shows a project; an agent that edits and reads results has no use for this. From this call on the server sends notifications/tomada/revision each time the tip of the branch moves, whoever committed it, notifications/tomada/media when media is linked, and notifications/tomada/watch_ended if the file can no longer be read. Returns the tip at the moment watching began. Watching a project again moves the watch to the branch named. See docs/engine-process.md.",
@@ -707,8 +712,8 @@ fn call_reply(id: &Value, outcome: crate::Result<Value>) -> Value {
         Ok(v) => (v, false),
         Err(e) => (json!({ "error": e }), true),
     };
-    // Samples and peak levels go once, in structuredContent; the text says what they are.
-    let bulky: Vec<(&str, Value)> = ["pcm", "peaks"].into_iter().filter_map(|k| Some((k, body.as_object_mut()?.remove(k)?))).collect();
+    // Samples, peak levels and files go once, in structuredContent; the text says what they are.
+    let bulky: Vec<(&str, Value)> = ["pcm", "peaks", "data"].into_iter().filter_map(|k| Some((k, body.as_object_mut()?.remove(k)?))).collect();
     let text = body.to_string();
     if let Some(o) = body.as_object_mut() {
         for (k, v) in bulky {
@@ -996,6 +1001,7 @@ mod tests {
                     (Some("integer"), _) => json!(1),
                     (Some("number"), _) => json!(-1.5),
                     (Some("array"), _) if schema["items"]["type"] == "string" => json!(["1"]),
+                    (Some("array"), _) if schema["items"]["type"] == "object" => json!([{ "layer": "x" }]),
                     (Some("array"), _) => json!([1]),
                     (Some("boolean"), _) => json!(true),
                     _ => json!("1"),

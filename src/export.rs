@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 use crate::contract::*;
 use crate::timeline::{self, Library};
 
+/// More hidden layers than this are reported by their number alone.
+const MAX_HIDDEN_NOTES: usize = 12;
+
 fn rational_time(value: f64, rate: f64) -> Value {
     json!({ "OTIO_SCHEMA": "RationalTime.1", "rate": rate, "value": value })
 }
@@ -176,6 +179,12 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             None => format!("audio track {}", t.track),
         };
         note(&mut report.dropped, &item, format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
+    }
+    let hidden: Vec<&Layer> = state.layers.iter().filter(|l| crate::order::hidden(l)).collect();
+    if hidden.len() > MAX_HIDDEN_NOTES {
+        note(&mut report.dropped, "hidden layers", format!("{} layers are hidden in the project and not in the file", hidden.len()));
+    } else {
+        hidden.iter().for_each(|l| note(&mut report.dropped, l.id(), "hidden in the project, so it is not in the file".to_string()));
     }
     for layer in state.layers.iter().filter(|l| !crate::order::hidden(l)) {
         let what = match layer {

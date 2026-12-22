@@ -2081,13 +2081,23 @@ pub enum Request {
         /// every layer as its motion has it then. Absent: the layers at rest.
         #[serde(default)]
         frame: Option<i64>,
+        /// These alone, with nothing behind them. See [`Render::region`].
+        #[serde(default)]
+        only: Vec<DrawnItem>,
+        /// Everything but these, as if they were hidden.
+        #[serde(default)]
+        without: Vec<DrawnItem>,
         /// Draw the frame from the project alone, neither reading nor filling the frame cache.
         #[serde(default)]
         clean: bool,
     },
+    /// One embedded asset of the project, by hash.
+    AssetRead { project: String, asset: String },
     LayerInspect {
         project: String,
-        layer: String,
+        /// Absent: where everything lies, as [`Boxes`].
+        #[serde(default)]
+        layer: Option<String>,
         #[serde(default)]
         revision: Option<i64>,
         /// Measure only this named range of a text layer.
@@ -2350,6 +2360,7 @@ pub const TOOLS: &[&str] = &[
     "effect_list",
     "effect_read",
     "effect_allow",
+    "asset_read",
     "app_session",
     "project_watch",
     "project_unwatch",
@@ -2546,6 +2557,63 @@ pub struct Render {
     /// How the frame was obtained, when one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse: Option<Reuse>,
+    /// With `only`: the canvas pixels the picture covers. It is RGBA with
+    /// straight alpha, cut to what shows. Absent when nothing does: the
+    /// picture is then one clear pixel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<PixelRect>,
+    /// With `only`: the picture reaches the edge of the canvas, and what lies
+    /// past it is not in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clipped: bool,
+}
+
+/// Everything that shows in a frame and where it lies, topmost first.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Boxes {
+    pub revision: i64,
+    /// Absent: the layers at rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    pub canvas: Canvas,
+    /// What is hidden, off screen, see-through or below a clip that fills the
+    /// canvas is not listed. Captions are over all of it.
+    pub items: Vec<ItemBox>,
+}
+
+/// Where one thing lies on the canvas, in canvas pixels.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ItemBox {
+    /// `"layer": id` or `"clip": id`.
+    #[serde(flatten)]
+    pub item: DrawnItem,
+    /// Of a layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<LayerKind>,
+    /// The upright box round its outlines as they are in the frame; round the
+    /// whole picture of a clip.
+    pub bounds: Rect,
+    /// The corners of its own box as it is moved, scaled and turned: top
+    /// left, top right, bottom right, bottom left. The line box of a text, the
+    /// viewBox of a vector layer, the framed picture of a clip. For a text whose
+    /// motion sets out its letters, those of `bounds`.
+    pub corners: [[f64; 2]; 4],
+    /// It, or the clip's track, refuses edits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+/// An embedded asset with what is in it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AssetContent {
+    #[serde(flatten)]
+    pub info: AssetInfo,
+    /// The source of an SVG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Anything else, as standard base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
