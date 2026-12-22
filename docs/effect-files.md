@@ -79,7 +79,7 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 | `sample(uv)` | The picture there, between its nearest pixels. Past the edge of a clip, the edge. Round a layer, whatever ink is there, or nothing. |
 | `load(at: vec2i)` | One exact pixel. |
 | `blur(uv, radius)` | The picture softened over `radius` pixels, from 32 samples. Smooth to about 16; for more, use `soft`. |
-| `soft(uv)` | When the manifest has `soft`: the picture blurred by the engine's own Gaussian, smooth at any radius, and quick. It is the same blur as the `blur` effect of that radius. Give `reach` as well, at least that radius. |
+| `soft(uv)` | When the manifest has `soft`: the picture blurred by the engine's own Gaussian, smooth at any radius, and quick. It is the same blur as the `blur` effect of that radius. Give `reach` as well, at least that radius. On a layer it grows with the layer's scale, up to 192 canvas pixels; past that it stays as wide while the rest grows. `effect_test` with `layer` warns of it. |
 | `noise(p)`, `random(p)` | Smooth and rough noise, 0 to 1, always the same for the same `p`. |
 | `luma(rgb)` | How light a colour looks. |
 | `to_linear(rgb)`, `to_srgb(rgb)` | For adding light as light adds up. |
@@ -152,7 +152,7 @@ fn effect(uv: vec2f) -> vec4f {
 
 - `before(uv)` is the frame with the clip going out, `after(uv)` the one with the clip coming in: each clip as it lies on the canvas, with its effects, mask and transform. Where a clip does not cover the canvas its frame is empty, and what is below shows.
 - `progress` runs from 0 to 1 and is worked out for every output frame, so a movement is as smooth as the film. There is no `time`; `seed` is different for each transition.
-- **Return `before(uv)` at 0 and `after(uv)` at 1**, or the film jumps. `effect_test` draws a transition between two test pictures at five points, tries each param half way, and warns of a jump at either end.
+- **Return `before(uv)` at 0 and `after(uv)` at 1**, or the film jumps. `effect_test` draws a transition between two test pictures at five points, tries each param half way, and warns of a jump at either end, also with each param at its lowest and highest and with each choice.
 - Which cut, how long and what an edit does to it is as for a dissolve: see [transitions](effects-keyframes-transitions.md).
 
 ## Built in
@@ -191,7 +191,8 @@ All but `blur` are effect files like any other: `effect_read` returns one, to le
 - Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
 - `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.46.0 for a file with `reach`, `soft` or `past_edge`, and for a transition other than `dissolve`.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.46.0 for a transition other than `dissolve`.
+- Tomada 0.2.0 does not know `reach`, `soft` and `past_edge`. It opens a project whose clips or layers use a file with one of them, `glow`, `soft_shadow` and the newer `colour_adjust` among them, but answers `invalid_effect` when it draws it. The file is sound: a newer Tomada draws it.
 
 ## Safety
 

@@ -88,19 +88,35 @@ pub struct Plate<'a> {
     pub join: Option<(&'a Step, Side)>,
 }
 
+/// The part of a plate a texture holds, in the plate's own pixels: its size,
+/// and where in it the middle of the plate is.
+#[derive(Clone, Copy, Debug)]
+struct Lies {
+    size: (f64, f64),
+    middle: (f64, f64),
+}
+
+impl Lies {
+    fn of(plate: &Plate) -> Lies {
+        Lies { size: (plate.width, plate.height), middle: (plate.width / 2.0, plate.height / 2.0) }
+    }
+}
+
 impl Plate<'_> {
-    /// The pixels of a `w` x `h` canvas the picture can reach, as x, y, width
-    /// and height: the box round it as it lies there, and a pixel more for
-    /// its soft edge. `None`: it lies off the canvas.
-    fn reach(&self, w: u32, h: u32) -> Option<[u32; 4]> {
+    /// The pixels of a `w` x `h` canvas that `part` of it can reach, as x, y,
+    /// width and height: the box round it as it lies there, and a pixel more
+    /// for its soft edge. `None`: it lies off the canvas.
+    fn reach(&self, part: Lies, w: u32, h: u32) -> Option<[u32; 4]> {
         let (cos, sin) = turn(self.rotation);
-        let (hw, hh) = (self.width / 2.0 * self.scale, self.height / 2.0 * self.scale);
+        let (hw, hh) = (part.size.0 / 2.0 * self.scale, part.size.1 / 2.0 * self.scale);
+        // From the middle of the plate to the middle of the part.
+        let (mx, my) = (hw - part.middle.0 * self.scale, hh - part.middle.1 * self.scale);
         let side = |middle: f64, half: f64, most: u32| {
             let within = |v: f64| v.clamp(0.0, most as f64) as u32;
             (within((middle - half - 1.0).floor()), within((middle + half + 1.0).ceil()))
         };
-        let (x0, x1) = side(w as f64 / 2.0 + self.x, cos.abs() * hw + sin.abs() * hh, w);
-        let (y0, y1) = side(h as f64 / 2.0 + self.y, sin.abs() * hw + cos.abs() * hh, h);
+        let (x0, x1) = side(w as f64 / 2.0 + self.x + cos * mx - sin * my, cos.abs() * hw + sin.abs() * hh, w);
+        let (y0, y1) = side(h as f64 / 2.0 + self.y + sin * mx + cos * my, sin.abs() * hw + cos.abs() * hh, h);
         (x1 > x0 && y1 > y0).then(|| [x0, y0, x1 - x0, y1 - y0])
     }
 }
@@ -989,8 +1005,8 @@ impl Renderer {
         };
         // The passes that effect files draw, in order.
         let mut runs: Vec<effects::Run> = Vec::new();
-        // Each with the size it lies at, which an effect can have made larger.
-        let (plate_binds, sizes): (Vec<wgpu::BindGroup>, Vec<(f64, f64)>) = plates
+        // Each with the part of it that is held, which is another where an effect draws past its edge.
+        let (plate_binds, parts): (Vec<wgpu::BindGroup>, Vec<Lies>) = plates
             .iter()
             .map(|plate| {
                 let img = plate.image;
@@ -1001,10 +1017,10 @@ impl Renderer {
                 let (fw, fh) = ((plate.width.round() as u32).clamp(1, MAX_FRAMED), (plate.height.round() as u32).clamp(1, MAX_FRAMED));
                 let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
                 let radius = blur_radius(sigma);
-                let mut size = (plate.width, plate.height);
+                let mut part = Lies::of(plate);
                 let (src, (sw, sh)) = if !plate.steps.is_empty() {
-                    let (made, held, stands_for) = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
-                    size = stands_for;
+                    let (made, held, lies) = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
+                    part = lies;
                     (made, (held.0 as f64, held.1 as f64))
                 } else if radius == 0 {
                     (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
@@ -1032,8 +1048,8 @@ impl Renderer {
                 let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
                 let data = [
                     cos / plate.scale, sin / plate.scale, -sin / plate.scale, cos / plate.scale,
-                    cx + plate.x, cy + plate.y, size.0 / 2.0, size.1 / 2.0,
-                    sw, sh, size.0, size.1,
+                    cx + plate.x, cy + plate.y, part.middle.0, part.middle.1,
+                    sw, sh, part.size.0, part.size.1,
                     plate.scale, plate.opacity, 0.0, 0.0,
                 ]
                 .map(|v| v as f32);
@@ -1041,10 +1057,10 @@ impl Renderer {
                     let shown = self.masks.plan(mask, &lent, &mut mask_passes);
                     let grid = [mask.fit.width as f64 / plate.width, mask.fit.height as f64 / plate.height, mask.fit.margin as f64, mask.invert as u8 as f64].map(|v| v as f32);
                     let uniform = buffer("masked plate", bytemuck::cast_slice(&[&data[..], &grid[..]].concat()), wgpu::BufferUsages::UNIFORM);
-                    return (self.masks.bind(device, &uniform, &src, &shown), size);
+                    return (self.masks.bind(device, &uniform, &src, &shown), part);
                 }
                 let uniform = buffer("plate", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM);
-                (bind("plate", &self.tex_layout, &uniform, Some(&src)), size)
+                (bind("plate", &self.tex_layout, &uniform, Some(&src)), part)
             })
             .unzip();
 
@@ -1268,8 +1284,7 @@ impl Renderer {
         };
         // Only the pixels a plate can reach are worked out: a small picture costs what it covers.
         let scissor = |p: &mut wgpu::RenderPass, i: usize| {
-            let (width, height) = sizes[i];
-            let reach = Plate { width, height, ..plates[i] }.reach(w, h);
+            let reach = plates[i].reach(parts[i], w, h);
             reach.map(|[x, y, width, height]| p.set_scissor_rect(x, y, width, height)).is_some()
         };
         let draw_plate = |p: &mut wgpu::RenderPass, i: usize| {
@@ -1546,6 +1561,32 @@ mod tests {
         assert_eq!(renderer.asked.layers.get() - before, 2, "a clean render starts from nothing");
     }
 
+    /// A clip with a shadow takes textures as large as what shows of it, however
+    /// large it is, and the picture is the same whatever is left out: each
+    /// small canvas is the middle of a large one.
+    #[test]
+    fn past_its_edge_a_clip_is_held_only_as_far_as_it_shows() {
+        let file = crate::effects::builtin::find("soft_shadow").unwrap();
+        let params = serde_json::from_str(r#"{ "radius": 9, "offset": { "x": 7, "y": -5 }, "opacity": 0.8 }"#).unwrap();
+        let shadow = Step::Look(crate::effects::look::Look::new(file, &params, 0.0, "s"));
+        let steps = [Step::Blur(1.0), shadow, Step::Blur(1.5)];
+        let image = picture(64, 48, 1);
+        let mut renderer = Renderer::new().unwrap();
+        for (width, x, y, scale, rotation) in [(900.0, 300.0, 440.0, 1.0, 0.0), (900.0, -455.0, 0.0, 1.0, 20.0), (40.0, 9.5, -6.25, 0.8, -33.0), (70.0, 0.0, 0.0, 1.0, 0.0), (300.0, 0.0, 0.0, 0.15, 0.0), (40.0, 900.0, 0.0, 1.0, 0.0)] {
+            let plate = Plate { width, height: width, x, y, scale, rotation, opacity: 0.9, steps: &steps, ..plate(&image, 0.0) };
+            let plates = std::slice::from_ref(&plate);
+            let white = Rgba { width: 1, height: 1, data: Arc::new(vec![255; 4]) };
+            let small = renderer.render(64, 48, Some(&white), plates, &[]).unwrap();
+            let floats = renderer.pools.iter().flat_map(|p| &p.textures).filter(|t| t.0 .2 == wgpu::TextureFormat::Rgba16Float && t.0 .0.max(t.0 .1) > 512);
+            // The first blur keeps to the clip's own edge, and is held at the clip's size; one that shows little is not.
+            assert!(floats.count() <= 2, "{width}");
+            let large = renderer.render(640, 480, Some(&white), plates, &[]).unwrap();
+            let middle: Vec<u8> = (0..48).flat_map(|row| large[((216 + row) * 640 + 288) * 3..][..64 * 3].to_vec()).collect();
+            let far = small.iter().zip(&middle).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(far <= 1, "{width} {rotation}: {far}");
+        }
+    }
+
     /// A stack of effects on layers takes two textures for each, however long
     /// it is.
     #[test]
@@ -1613,7 +1654,7 @@ mod tests {
         for i in 0..60u32 {
             let f = |k: u32| ((i * k) % 97) as f64;
             let plate = Plate { image: &white, width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[], join: None };
-            let [x, y, w, h] = plate.reach(96, 64).unwrap_or([0; 4]);
+            let [x, y, w, h] = plate.reach(Lies::of(&plate), 96, 64).unwrap_or([0; 4]);
             let rgb = renderer.render(96, 64, None, std::slice::from_ref(&plate), &[]).unwrap();
             let ink = |px: u32, py: u32| rgb[((py * 96 + px) * 3) as usize] > 0;
             // Work the coverage out as the shader does, on every pixel.

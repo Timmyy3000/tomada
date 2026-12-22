@@ -4355,7 +4355,8 @@ impl Workspace {
                     // And what a transition by an effect file makes of it.
                     let joined = timeline::joined(tl, *clip, k).ok().flatten().map(|j| {
                         let t = &tl.transitions[j.transition];
-                        (t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
+                        // Its id decides its seed.
+                        (t.id.clone(), t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
                     });
                     (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })

@@ -297,7 +297,7 @@ pub fn at_line(source: &str, line: usize, what: &str) -> Error {
 }
 
 /// The largest radius of a softened copy, in the picture's own pixels.
-const MAX_SOFT: f64 = 192.0;
+pub const MAX_SOFT: f64 = 192.0;
 
 /// Names of effects the engine has or will have, and of the example.
 const RESERVED: &[&str] = &[

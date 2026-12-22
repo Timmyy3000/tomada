@@ -220,12 +220,23 @@ impl Workspace {
             let clips: HashSet<usize> = stacks.iter().flatten().map(|(clip, _)| *clip).collect();
             users.extend(clips.into_iter().map(|i| (format!("clip {:?}", tl.clips[i].id), of(&tl.clips[i].effects))));
         }
-        if let (Some(tl), Some((first, end))) = (&state.timeline, range) {
-            for t in timeline::transitions_in(tl, first, end)? {
-                let file = t.hash.clone().map(|hash| (t.transition.as_str().to_string(), hash));
-                users.push((format!("transition {:?}", t.id), file.into_iter().collect()));
+        // Those of the transitions that are drawn: a cut on a hidden track, or behind a clip, is not.
+        let mut cuts = BTreeMap::new();
+        if let (Some(tl), Some((first, _))) = (&state.timeline, range) {
+            for (offset, stack) in stacks.iter().enumerate() {
+                for (clip, _) in stack {
+                    if let Some(j) = timeline::joined(tl, *clip, first + offset as i64)? {
+                        cuts.insert(j.transition, &tl.transitions[j.transition]);
+                    }
+                }
             }
         }
+        let on_clips = users.len();
+        users.extend(cuts.values().map(|t| {
+            let file = t.hash.clone().map(|hash| (t.transition.as_str().to_string(), hash));
+            (format!("transition {:?}", t.id), file.into_iter().collect())
+        }));
+        let after_cuts = users.len();
         for layer in &state.layers {
             let Some(staging) = layer.staging() else { continue };
             let span = match (&state.timeline, range) {
@@ -239,17 +250,31 @@ impl Workspace {
                 users.push((format!("layer {:?}", layer.id()), of(&staging.effects)));
             }
         }
-        for (what, effects) in users {
+        for (i, (what, effects)) in users.into_iter().enumerate() {
+            // A transition has no bypass and no versions to change between.
+            let transition = (on_clips..after_cuts).contains(&i);
             for (name, hash) in effects.iter().filter(|(_, hash)| !out.contains_key(hash)).cloned().collect::<Vec<_>>() {
                 let hash = &hash;
                 if !self.effect_allowed(hash) {
                     return Err(not_allowed(
                         &format!("{what} uses the effect {name:?}, which"),
-                        " To see the picture without it, bypass the effect.",
+                        if transition {
+                            " To see the picture without it, take the transition off with remove_transition."
+                        } else {
+                            " To see the picture without it, bypass the effect."
+                        },
                     ));
                 }
                 if let Some(why) = self.effects.stopped.get(hash) {
-                    return Err(Error::new(Code::EffectFailed, format!("the effect {name:?} of {what} is not drawn: {why}. Make it lighter and take the new version with update_effect, try it again with effect_test, or bypass it")));
+                    let instead = if transition {
+                        "Try it again with effect_test, or take the transition off with remove_transition; to use a lighter version, add it again after that"
+                    } else {
+                        "Make it lighter and take the new version with update_effect, try it again with effect_test, or bypass it"
+                    };
+                    return Err(Error::new(
+                        Code::EffectFailed,
+                        format!("the effect {name:?} of {what} is not drawn: {why}. {instead}"),
+                    ));
                 }
                 let file = self.effect_file(conn, hash)?;
                 out.insert(hash.clone(), file);
@@ -629,7 +654,7 @@ impl Workspace {
         let look = |shot: &strip::Shot| Look::new(file.clone(), &shot.params, shot.time, "effect-test");
         let job = self.job.clone();
         self.compiled(std::slice::from_ref(&file))?;
-        let (mut seen, mut jumps) = (Vec::new(), Vec::new());
+        let (mut seen, mut widest) = (Vec::new(), 0.0f64);
         for (i, shot) in shots.iter().enumerate() {
             job.check()?;
             job.progress(0.9 * i as f64 / shots.len() as f64, "drawing the effect");
@@ -637,21 +662,26 @@ impl Workspace {
             let within = strip::within(picture, &look, &place);
             let cropped = strip::cropped(picture, &look, &place);
             let raw = self.look_raw(picture, second.as_ref(), look.clone(), place)?;
-            if let Some(second) = second.as_ref().filter(|_| shot.row == "progress") {
-                let (at, should, says) = if shot.time == 0.0 { (0, picture, "start") } else { (1, second, "end") };
-                if shot.time == at as f64 && strip::misses(&raw, should) {
-                    jumps.push(format!(
-                        "at progress {at} it is not the {} picture alone, so the film jumps where the transition {says}s",
-                        if at == 0 { "first" } else { "second" }
-                    ));
-                }
-            }
+            widest = widest.max(look.soft().unwrap_or(0.0) * place.scale());
             let mut drawn = strip::look_at(shot, picture, &raw, within);
             if let Some((cut, middle)) = cropped {
                 let other = self.look_raw(&Arc::new(cut), None, look, place)?;
                 drawn.cell.misread_pixels = strip::misread(&raw, &other, middle, picture.width);
             }
             seen.push(drawn);
+        }
+        // A transition starts on the one picture and ends on the other, whatever its params are.
+        let mut jumps = [Vec::new(), Vec::new()];
+        if let Some(second) = &second {
+            for (label, params) in strip::ends(&file) {
+                for (at, should) in [&pictures[0], second].into_iter().enumerate() {
+                    job.check()?;
+                    let look = Look::new(file.clone(), &params, at as f64, "effect-test");
+                    if strip::misses(&self.look_raw(&pictures[0], Some(second), look, places[0])?, should) {
+                        jumps[at].push(label.clone());
+                    }
+                }
+            }
         }
         // A few again, last first: what was drawn before must not show.
         let mut order_independent = true;
@@ -673,7 +703,21 @@ impl Workspace {
         let png = image::encode_png(sheet.paper.width, sheet.paper.height, &rgb, true)?;
         let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
         let mut warnings = strip::warnings(&file, &seen, order_independent, ms, adapter.software);
-        warnings.extend(jumps);
+        for (at, which, says) in [(0, "first", "starts"), (1, "second", "ends")] {
+            if !jumps[at].is_empty() {
+                warnings.push(format!(
+                    "at progress {at} it is not the {which} picture alone, so the film jumps where the transition {says}, at {}",
+                    jumps[at].join(", ")
+                ));
+            }
+        }
+        // A little room: a scale is worked out from a matrix.
+        if widest > effects::file::MAX_SOFT + 0.5 {
+            warnings.push(format!(
+                "at this layer's scale soft would be {widest:.0} canvas pixels wide; {} is the most that is drawn, so it stops growing with the layer",
+                effects::file::MAX_SOFT
+            ));
+        }
         Ok(EffectTest {
             path: path.to_string_lossy().into_owned(),
             name: file.manifest.name.clone(),

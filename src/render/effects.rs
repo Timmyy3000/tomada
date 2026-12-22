@@ -13,8 +13,8 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::window::Area;
-use super::{blur_radius, err, gaussian, turn, whole, Group, Paint, Plate, Renderer, MAX_FRAMED};
+use super::window::{self, Area};
+use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Plate, Renderer};
 use crate::contract::{Code, Error, Result};
 use crate::effects::check::TELLERS;
 use crate::effects::file::Kind;
@@ -539,9 +539,8 @@ impl Renderer {
     }
 
     /// The passes that draw a plate's steps at `width` x `height`, added to
-    /// `runs`. Gives the texture the last one leaves, its size, and the size it
-    /// stands for as the plate's: larger than the plate's own, about the same
-    /// centre, where an effect draws past its edge.
+    /// `runs`. Gives the texture the last one leaves, its size, and how it lies:
+    /// another part than the plate's own where an effect draws past its edge.
     pub(super) fn steps(
         &self,
         plate: &Plate,
@@ -550,7 +549,7 @@ impl Renderer {
         canvas: (u32, u32),
         make: &Make,
         runs: &mut Vec<Run>,
-    ) -> (wgpu::TextureView, (u32, u32), (f64, f64)) {
+    ) -> (wgpu::TextureView, (u32, u32), Lies) {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let uniform = |label: &str, data: &[f32]| (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
@@ -585,12 +584,6 @@ impl Renderer {
         let place = Place::whole(width, height);
         let reaches = |steps: &[Step]| -> Vec<Option<i64>> { steps.iter().map(|s| reach(s, held_at, &place)).collect() };
         let (inner_reaches, outer_reaches) = (reaches(inner), reaches(outer));
-        let most = ((MAX_FRAMED - width.max(height)) / 2).min(1024) as i64;
-        let room = outer_reaches.iter().map(|r| r.unwrap_or(64)).sum::<i64>().min(most);
-        let full = (width + 2 * room as u32, height + 2 * room as u32);
-        let stands_for = (plate.width * full.0 as f64 / width as f64, plate.height * full.1 as f64 / height as f64);
-        // Only what the canvas shows is worked out, and before it what that is made from.
-        let shown = shown(plate, stands_for, canvas, full);
         let needed = |reaches: &[Option<i64>], from: Area, whole: Area| {
             let all = reaches.iter().try_fold(0i64, |sum, r| Some(sum + (*r)?));
             if from.is_empty() {
@@ -599,10 +592,25 @@ impl Renderer {
                 all.map_or(whole, |r| from.grown(r).both(whole))
             }
         };
-        let (whole, all) = (Area::new(0, 0, width as i64, height as i64), Area::new(0, 0, full.0 as i64, full.1 as i64));
-        let outer_areas: Vec<[u32; 4]> = (0..outer.len()).map(|k| needed(&outer_reaches[k + 1..], shown, all).within(&all)).collect();
-        let start = needed(&outer_reaches, shown, all);
-        let start = Area::new(start.x0 - room, start.y0 - room, start.x1 - room, start.y1 - room).both(whole);
+        // Only what the canvas shows is worked out, and before it what that is
+        // made from. Past the edge as for a layer: a texture as large as what
+        // shows and as far round that as the effects read.
+        let whole = Area::new(0, 0, width as i64, height as i64);
+        let visible = visible(plate, canvas, (width, height));
+        let reaching: Vec<Option<i64>> = outer_reaches.iter().map(|r| Some(r.unwrap_or(window::UNSAID))).collect();
+        // One that does not say may read any of the picture.
+        let said = outer_reaches.iter().all(Option::is_some);
+        let all = whole.grown(reaching.iter().flatten().sum());
+        let plan = (!outer.is_empty()).then(|| {
+            window::plan(if said { visible } else { all }, Some(whole), 0, &reaching).unwrap_or(window::Plan {
+                // Nothing of it shows.
+                window: Area::new(0, 0, 1, 1),
+                blur: [Area::new(0, 0, 0, 0); 2],
+                steps: vec![Area::new(0, 0, 0, 0); outer.len()],
+                laid: Area::new(0, 0, 0, 0),
+            })
+        });
+        let start = plan.as_ref().map_or(visible, |p| if p.laid.is_empty() { p.laid } else { p.window }).both(whole);
         let inner_areas: Vec<[u32; 4]> = (0..inner.len()).map(|k| needed(&inner_reaches[k + 1..], start, whole).within(&whole)).collect();
         runs.push(Run {
             label: "framing",
@@ -614,31 +622,55 @@ impl Renderer {
         });
         let mut turn = Turn::new((width, height), framed);
         self.chain(inner, &inner_areas, &place, held_at, &mut turn, make, runs);
-        if !outer.is_empty() {
+        // How a pixel of the texture is stretched to the plate's own size.
+        let (across, down) = (plate.width / width as f64, plate.height / height as f64);
+        let mut lies = Lies::of(plate);
+        let mut held = (width, height);
+        if let Some(plan) = plan {
+            let window = plan.window;
+            held = ((window.x1 - window.x0) as u32, (window.y1 - window.y0) as u32);
+            let middle = (width as f64 / 2.0 - window.x0 as f64, height as f64 / 2.0 - window.y0 as f64);
+            lies = Lies {
+                size: (held.0 as f64 * across, held.1 as f64 * down),
+                middle: (middle.0 * across, middle.1 * down),
+            };
             let last = turn.last();
-            let roomy = (make.tex)("room", full.0, full.1, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
-            let (fw, fh) = (full.0 as f32, full.1 as f32);
-            let laid = [1.0, 0.0, 0.0, 1.0, fw / 2.0, fh / 2.0, w / 2.0, h / 2.0, w, h, w, h, 1.0, 1.0, 0.0, 0.0];
+            let roomy = (make.tex)("room", held.0, held.1, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+            let laid = [
+                1.0,
+                0.0,
+                0.0,
+                1.0,
+                middle.0 as f32,
+                middle.1 as f32,
+                w / 2.0,
+                h / 2.0,
+                w,
+                h,
+                w,
+                h,
+                1.0,
+                1.0,
+                0.0,
+                0.0,
+            ];
             runs.push(Run {
                 label: "room",
-                area: Some(needed(&outer_reaches, shown, all).within(&all)),
+                area: Some(start.within(&window)),
                 target: roomy.create_view(&Default::default()),
                 pipe: self.solo.alpha.clone(),
                 bind: (make.bind)("room", &self.tex_layout, &uniform("room", &laid), Some(&last.create_view(&Default::default()))),
                 clear: wgpu::Color::TRANSPARENT,
             });
             turn.rest().into_iter().chain([last]).for_each(make.done);
-            turn = Turn::new(full, roomy);
-            let place = Place {
-                there: [1.0, 0.0, 0.0, 1.0, room as f64, room as f64],
-                open: true,
-                ..place
-            };
-            self.chain(outer, &outer_areas, &place, held_at, &mut turn, make, runs);
+            turn = Turn::new(held, roomy);
+            let place = Place { open: true, ..place }.from(window.x0, window.y0);
+            let areas: Vec<[u32; 4]> = plan.steps.iter().map(|a| a.within(&window)).collect();
+            self.chain(outer, &areas, &place, held_at, &mut turn, make, runs);
         }
         let last = turn.last();
         turn.rest().into_iter().for_each(make.done);
-        (last.create_view(&Default::default()), full, stands_for)
+        (last.create_view(&Default::default()), held, lies)
     }
 
     /// The passes that draw `steps` one after another over what `turn` holds,
@@ -1023,22 +1055,21 @@ fn premultiplied(picture: &Rgba) -> std::borrow::Cow<'_, [u8]> {
         .into()
 }
 
-/// What of a plate's picture, `width` by `height` about its centre and held at
-/// `size`, the canvas can show.
-fn shown(plate: &Plate, (width, height): (f64, f64), canvas: (u32, u32), size: (u32, u32)) -> Area {
+/// What of a plate's framed picture, held at `size`, the canvas can show, and
+/// what beside it.
+fn visible(plate: &Plate, canvas: (u32, u32), size: (u32, u32)) -> Area {
     let (cos, sin) = turn(plate.rotation);
-    let whole = Area::new(0, 0, size.0 as i64, size.1 as i64);
     // The canvas's corners carried back into the picture, and the box round them.
-    let (across, down) = (size.0 as f64 / width, size.1 as f64 / height);
+    let (across, down) = (size.0 as f64 / plate.width, size.1 as f64 / plate.height);
     let corners = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| {
         let (dx, dy) = (x * canvas.0 as f64 - plate.x, y * canvas.1 as f64 - plate.y);
         (
-            (((cos * dx + sin * dy) / plate.scale) + width / 2.0) * across,
-            (((cos * dy - sin * dx) / plate.scale) + height / 2.0) * down,
+            (((cos * dx + sin * dy) / plate.scale) + plate.width / 2.0) * across,
+            (((cos * dy - sin * dx) / plate.scale) + plate.height / 2.0) * down,
         )
     });
     let most = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::NEG_INFINITY, f64::max).clamp(-1.0e6, 1.0e6).ceil() as i64;
     let around = Area::new(-most(|c| -c.0), -most(|c| -c.1), most(|c| c.0), most(|c| c.1));
     // Two more all round: a pixel laid down lies between four.
-    around.grown(2).both(whole)
+    around.grown(2)
 }

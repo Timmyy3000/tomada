@@ -1777,6 +1777,27 @@ fn a_soft_copy_is_the_blur() {
     }
 }
 
+/// A soft copy stops growing at the widest blur there is, and that is said.
+#[test]
+fn a_soft_copy_at_its_widest_is_told() {
+    let root = Root::new("widest");
+    let mut ws = root.workspace();
+    card(&root, &mut ws);
+    let warned = |ws: &mut Workspace| {
+        ws.effect_test_on(P, "glow", "w.png", None, Some("card"), true)
+            .unwrap()
+            .warnings
+            .iter()
+            .any(|w| w.contains("stops growing"))
+    };
+    assert!(!warned(&mut ws));
+    edit(
+        &mut ws,
+        json!([{ "op": "set_keyframes", "layer": "card", "property": "scale", "keys": [{ "at": 0, "value": 6 }] }]),
+    );
+    assert!(warned(&mut ws));
+}
+
 /// Light beside the ink in its colour, and a shadow where it is said to fall.
 #[test]
 fn glow_and_soft_shadow_draw_round_words_and_pictures() {
@@ -1971,4 +1992,185 @@ fn a_transition_of_ones_own_is_an_effect_file() {
     ws.effect_create(P, Some(&bad), None).unwrap();
     let seen = ws.effect_test(P, "jumpy", "jumpy.png", None, false).unwrap();
     assert_eq!(seen.warnings.iter().filter(|w| w.contains("jumps")).count(), 2, "{:?}", seen.warnings);
+    // One that is right at its defaults only.
+    let by = r#"{ "name": "by", "type": "number", "label": "By", "unit": "fraction", "min": 0, "max": 1, "default": 1 }, { "name": "way", "type": "choice", "label": "Way", "choices": ["a", "b"], "default": "a" }"#;
+    let code = "fn effect(uv: vec2f) -> vec4f { var p = progress * params.by; if (params.way == WAY_B) { p = 0.5; } return mix(before(uv), after(uv), p); }\n";
+    let source = file("partly", "1", "\"picture\"", by, code).replacen("\"filter\"", "\"transition\"", 1);
+    ws.effect_create(P, Some(&source), None).unwrap();
+    let seen = ws.effect_test(P, "partly", "partly.png", None, false).unwrap();
+    let said: Vec<&String> = seen.warnings.iter().filter(|w| w.contains("jumps")).collect();
+    assert!(
+        said.len() == 2 && said[0].ends_with("starts, at way b") && said[1].ends_with("ends, at by 0, way b"),
+        "{said:?}"
+    );
+}
+
+/// A clip that fills the frame goes to a smaller one, over a graphic below
+/// their track: what the blocks open is seen through at once, on every frame.
+#[test]
+fn a_layer_below_a_transition_shows_where_it_opens() {
+    let root = Root::new("below-cut");
+    let mut ws = root.workspace();
+    cut(&mut ws);
+    std::fs::write(
+        root.0.join("full.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 72"><path d="M0 0h128v72h-128z" fill="#ff00ff"/></svg>"##,
+    )
+    .unwrap();
+    let svg = ws.asset_import(P, "full.svg", tomada::AssetKind::Svg).unwrap().hash;
+    let on = edit(
+        &mut ws,
+        json!([
+            { "op": "add_vector", "id": "under", "svg": svg, "x": 0, "y": 0, "below_track": 0, "start": 0, "duration": 4 },
+            { "op": "set_transform", "clip": "w", "scale": 0.3 },
+            { "op": "add_transition", "transition": "block_wipe", "from": "v", "to": "w", "before": "1/2", "after": "1/2", "params": { "scatter": 0 } }
+        ]),
+    );
+    let seen = |rgb: &[u8]| rgb.chunks_exact(3).filter(|p| **p == [255, 0, 255]).count();
+    let counts: Vec<usize> = (46..76).map(|k| seen(&frame(&mut ws, on, k))).collect();
+    assert!(counts[8] > 200 && counts.windows(2).all(|w| w[1] >= w[0]), "{counts:?}");
+    // Nothing is black where the graphic belongs.
+    let half = frame(&mut ws, on, 60);
+    assert_eq!(at(&half, 3, 3), [255, 0, 255]);
+}
+
+/// The two sides of a transition are the frames of the plain cut: clips with
+/// a mask, effects and transforms, of another size and frame rate.
+#[test]
+fn each_side_of_a_transition_is_the_plain_cut() {
+    let root = Root::new("sides");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    let made = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=200x90:rate=24:duration=3",
+            "-c:v",
+            "ffv1",
+        ])
+        .arg(root.0.join("other.mkv"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let other = ws.media_import(P, "other.mkv").unwrap().hash;
+    let head = ws.project_status(P, None).unwrap().revision;
+    let later = Op::AddClip {
+        id: Some("w".into()),
+        media: other,
+        stream: Stream::Video,
+        track: 0,
+        start: Time::int(2),
+        source_in: Time::new(1, 2).unwrap(),
+        duration: Time::int(2),
+        gains: vec![],
+        resampler: None,
+        framing: Some(tomada::Framing::Fit),
+    };
+    ws.edit_apply(P, head, &[later], None, None).unwrap();
+    let plain = edit(
+        &mut ws,
+        json!([
+            { "op": "set_mask", "clip": "v", "mask": { "path": "M20 10h70v50h-70z", "feather": 4 } },
+            { "op": "add_effect", "clip": "v", "effect": "colour_adjust", "params": { "exposure": 0.5 } },
+            { "op": "set_transform", "clip": "v", "rotation": 12, "scale": 0.9 },
+            { "op": "add_effect", "clip": "w", "effect": "soft_shadow", "params": { "radius": 9 } },
+            { "op": "set_transform", "clip": "w", "scale": 0.6, "x": 14 }
+        ]),
+    );
+    let was: Vec<Vec<u8>> = [45, 52, 59, 60, 67, 74].iter().map(|k| frame(&mut ws, plain, *k)).collect();
+    for name in ["before", "after"] {
+        let code = format!("fn effect(uv: vec2f) -> vec4f {{ return {name}(uv); }}\n");
+        let source = file(&format!("only_{name}"), "1", "\"picture\"", "", &code).replacen("\"filter\"", "\"transition\"", 1);
+        ws.effect_create(P, Some(&source), None).unwrap();
+    }
+    let near_enough = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1);
+    let add = |name: &str| json!([{ "op": "add_transition", "id": "t", "transition": name, "from": "v", "to": "w", "before": "1/2", "after": "1/2" }]);
+    // Up to the cut the one going out, and from it the one coming in.
+    for (name, frames) in [("only_before", [(45, 0), (52, 1), (59, 2)]), ("only_after", [(60, 3), (67, 4), (74, 5)])] {
+        let on = edit(&mut ws, add(name));
+        for (k, i) in frames {
+            assert!(near_enough(&frame(&mut ws, on, k), &was[i]), "{name} at {k}");
+        }
+        edit(&mut ws, json!([{ "op": "remove_transition", "id": "t" }]));
+    }
+    // And the one that is shipped starts on it.
+    let on = edit(&mut ws, add("block_wipe"));
+    assert!(near_enough(&frame(&mut ws, on, 45), &was[0]) && !near_enough(&frame(&mut ws, on, 59), &was[2]));
+    assert!(ws.render_verify(P, Some(on), Some(Time::int(1)), Some(Time::int(3))).unwrap().identical);
+    // Its id is its seed: another is another picture, and a comparison says so.
+    let again = edit(
+        &mut ws,
+        json!([{ "op": "remove_transition", "id": "t" }, { "op": "add_transition", "id": "u", "transition": "block_wipe", "from": "v", "to": "w", "before": "1/2", "after": "1/2" }]),
+    );
+    let told = ws.render_compare(P, on, again, None, None).unwrap();
+    assert!(!told.differing_frames.is_empty() && told.unexpected_frames.is_empty(), "{told:?}");
+}
+
+/// What draws past the edge of a clip goes as far as it says, also farther
+/// than there is room round the canvas.
+#[test]
+fn a_clips_effect_reaches_past_a_thousand_pixels() {
+    let root = Root::new("clip-far");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, 1600, 40, Time::int(30), None).unwrap();
+    let flat = ws.media_import(P, "flat.mkv").unwrap().hash;
+    let clip = Op::AddClip {
+        id: Some("v".into()),
+        media: flat,
+        stream: Stream::Video,
+        track: 0,
+        start: Time::ZERO,
+        source_in: Time::ZERO,
+        duration: Time::int(1),
+        gains: vec![],
+        resampler: None,
+        framing: Some(tomada::Framing::Fit),
+    };
+    ws.edit_apply(P, 0, &[clip], None, None).unwrap();
+    let code = "fn effect(uv: vec2f) -> vec4f {\n    let p = uv * size;\n    if (p.x > 0.0 && p.x < 1300.0 && p.y > 0.0 && p.y < size.y) { return vec4f(1.0); }\n    return vec4f(0.0);\n}\n";
+    let source = file("bar", "1", "\"picture\"", "", code).replacen("\"params\"", "\"reach\": [1000, 300], \"past_edge\": true, \"params\"", 1);
+    ws.effect_create(P, Some(&source), None).unwrap();
+    let r = edit(
+        &mut ws,
+        json!([{ "op": "set_transform", "clip": "v", "x": -700 }, { "op": "add_effect", "clip": "v", "effect": "bar", "id": "b" }]),
+    );
+    let rgb = frame(&mut ws, r, 5);
+    let lit = (0..1600).filter(|x| rgb[(20 * 1600 + x) * 3] > 128).count();
+    // It starts at the clip's left edge.
+    assert!((1298..=1303).contains(&lit), "{lit}");
+}
+
+/// A transition nobody sees holds nothing up, and what is said of one that is
+/// drawn can be done with a transition.
+#[test]
+fn a_transition_is_refused_only_where_it_is_drawn() {
+    let root = Root::new("unseen");
+    let mut ws = root.workspace();
+    cut(&mut ws);
+    let source = file(
+        "fade",
+        "1",
+        "\"picture\"",
+        "",
+        "fn effect(uv: vec2f) -> vec4f { return mix(before(uv), after(uv), progress); }\n",
+    )
+    .replacen("\"filter\"", "\"transition\"", 1);
+    ws.effect_create(P, Some(&source), None).unwrap();
+    let on = edit(
+        &mut ws,
+        json!([{ "op": "add_transition", "transition": "fade", "from": "v", "to": "w", "before": "1/2", "after": "1/2" }]),
+    );
+    let hidden = edit(&mut ws, json!([{ "op": "set_track", "stream": "video", "track": 0, "hidden": true }]));
+    let mut other = root.on("elsewhere");
+    let e = other.render_frame_pixels_clean(P, Some(on), 60).unwrap_err();
+    assert!(
+        e.code == Code::EffectNotAllowed && e.message.contains("remove_transition") && !e.message.contains("bypass"),
+        "{e}"
+    );
+    other.render_frame_pixels_clean(P, Some(hidden), 60).unwrap();
 }

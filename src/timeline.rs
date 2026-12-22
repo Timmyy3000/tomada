@@ -283,13 +283,6 @@ pub fn joined(tl: &Timeline, clip: usize, k: i64) -> Result<Option<Joined>> {
     Ok(None)
 }
 
-/// The transitions by an effect file that draw any of the frames `first .. end`.
-pub fn transitions_in(tl: &Timeline, first: i64, end: i64) -> Result<Vec<&Transition>> {
-    let windows = windows(tl)?;
-    let drawn = tl.transitions.iter().zip(windows).filter(|(t, w)| t.transition != TransitionKind::Dissolve && w.first < end && first < w.end);
-    Ok(drawn.map(|(t, _)| t).collect())
-}
-
 /// Whether a clip lies differently from frame to frame: it has keys, or a
 /// transition brings it in, or takes it out by an effect file.
 pub fn varies(tl: &Timeline, clip: usize) -> bool {

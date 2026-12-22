@@ -155,6 +155,28 @@ pub fn reaching(file: &File, time: f64) -> Vec<Shot> {
     out
 }
 
+/// What the ends of a transition are looked at with: its defaults, both ends
+/// of every param and every choice.
+pub fn ends(file: &File) -> Vec<(String, EffectParams)> {
+    let defaults: EffectParams = file.manifest.params.iter().map(|p| (p.name().to_string(), p.default())).collect();
+    let mut out = vec![("the defaults".to_string(), defaults.clone())];
+    for p in &file.manifest.params {
+        let values = match p {
+            Param::Choice { choices, .. } => choices.iter().cloned().map(ParamValue::Choice).collect(),
+            _ => tried(p)
+                .into_iter()
+                .filter(|(at, _)| *at != "default")
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>(),
+        };
+        out.extend(values.into_iter().map(|value| {
+            let label = format!("{} {}", p.name(), shown(&value));
+            (label, defaults.clone().into_iter().chain([(p.name().to_string(), value)]).collect())
+        }));
+    }
+    out
+}
+
 /// The pixels an effect may draw on, as x and y from and to: the box round
 /// the ink of `before`, and as far round it as its file says it reaches.
 /// `None`: all.

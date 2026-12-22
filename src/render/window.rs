@@ -43,7 +43,7 @@ impl Area {
 }
 
 /// How far a step whose file does not say is taken to read from.
-const UNSAID: i64 = 64;
+pub(super) const UNSAID: i64 = 64;
 /// The most room there is round the canvas: ink farther out than this, or what
 /// is made of it there, is not drawn. It limits nothing on the canvas.
 const MOST: i64 = 1024;
@@ -57,6 +57,11 @@ const LARGEST: i64 = super::MAX_FRAMED as i64;
 /// One side of a window: made a whole number of steps long and no longer than
 /// a texture may be, with all of what is shown still in it.
 fn side((mut from, to): (i64, i64), shown: (i64, i64)) -> (i64, i64) {
+    if shown.1 - shown.0 > LARGEST {
+        // Only a clip can be: its middle is what there is room for.
+        let from = (shown.0 + shown.1 - LARGEST) / 2;
+        return (from, from + LARGEST);
+    }
     let over = to - from - LARGEST;
     if over > 0 {
         from += (over / 2).clamp((over - (to - shown.1)).max(0), (shown.0 - from).max(0));
@@ -121,7 +126,7 @@ pub(super) fn plan(canvas: Area, ink: Option<Area>, radius: i64, reaches: &[Opti
         window,
         blur,
         steps,
-        laid: shown,
+        laid: shown.both(window),
     })
 }
 
@@ -156,6 +161,13 @@ mod tests {
             assert!(p.window.both(CANVAS.grown(76)) == CANVAS.grown(76));
         }
         assert!(plan(CANVAS, None, 9, &[Some(5)]).is_none());
+    }
+
+    #[test]
+    fn what_shows_is_never_larger_than_a_texture() {
+        let wide = Area::new(0, 0, 9000, 100);
+        let p = plan(wide, Some(wide), 0, &[Some(50)]).unwrap();
+        assert_eq!((p.window.x0, p.window.x1, p.laid.x1), (404, 8596, 8596));
     }
 
     /// However far an effect says it reaches, it is not cut there on the canvas.
