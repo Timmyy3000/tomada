@@ -476,7 +476,8 @@ function ViewerBody({ project }: { project: Project }) {
   // Never black at a cut: until the new top picture has presented a frame, the last one that did stays under it,
   // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
-  const topKey = picture?.asset.kind === "video" ? keyOf(picture) : null;
+  // One that is never looked at (on another computer) never will: nothing is held under it, and it is said.
+  const topKey = picture?.asset.kind === "video" && !picture.asset.blocked ? keyOf(picture) : null;
   topKeyNow.current = topKey;
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
   if (!topKey) lastPresented.current = null;
@@ -529,7 +530,7 @@ function ViewerBody({ project }: { project: Project }) {
   useEffect(() => setMasterLevel(master), [master]);
 
   // Only what is shown or heard now: a standby's failure is said when it plays, not up to 2 s before.
-  const failedAsset: MediaAsset | undefined = [...shownLayers.map((l) => l.asset), ...slots.filter((v) => v && !v.standby).map((v) => v!.asset)].find((a) => a?.url && a.url === failedUrl);
+  const failedAsset: MediaAsset | undefined = [...shownLayers.map((l) => l.asset), ...slots.filter((v) => v && !v.standby).map((v) => v!.asset)].find((a) => a?.blocked || (a?.url && a.url === failedUrl));
 
   // Never a silent black viewer: what this computer can't decode is said, and remembered per file.
   const pictureVideo = picture?.asset.kind === "video" ? picture.asset : undefined;

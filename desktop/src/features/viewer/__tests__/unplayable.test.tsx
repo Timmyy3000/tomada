@@ -289,3 +289,24 @@ describe("a file this computer can't decode is said, never a silent black viewer
     expect(mark.getAttribute("title")).toMatch(/^Can't preview here\. This computer can't decode this file\. Convert it to MP4/);
   });
 });
+
+it("says why a file on another computer isn't shown, paused and playing, and holds no other picture under it", async () => {
+  const { store, shown } = await setup();
+  const why = "Not available: \\\\server\\share\\b.mp4 isn't on this computer's own disks.";
+  const p = store.getState().project!;
+  const { url: _, ...rest } = shown;
+  const far: MediaAsset = { ...rest, id: "far", name: "b.mp4", status: "noPreview", statusDetail: why, blocked: true };
+  const first = p.sequence.clips.find((c) => c.assetId === shown.id)!;
+  // Half a second of a file that plays, then one that is never looked at.
+  const clips = [{ ...first, start: 0, duration: 15 }, { ...first, id: "far-clip", assetId: "far", start: 15, duration: 60 }].map(({ linkId: _l, ...c }) => c);
+  act(() => store.setState({ project: { ...p, media: [shown, far], sequence: { ...p.sequence, clips } }, frame: 14, playing: true }));
+  const video = document.querySelector<HTMLVideoElement>(`video[data-layer="${first.id}"]`)!;
+  Object.defineProperty(video, "readyState", { configurable: true, value: 4 });
+  fireEvent.loadedData(video);
+  expect(screen.queryByText(/Not available/)).toBeNull();
+  act(() => store.setState({ frame: 16 }));
+  expect(screen.getByText(`Can't play b.mp4. ${why}`)).toBeInTheDocument();
+  expect(document.querySelector("video[data-held]")).toBeNull();
+  act(() => store.setState({ playing: false, frame: 20 }));
+  expect(screen.getByText(`Can't play b.mp4. ${why}`)).toBeInTheDocument();
+});
