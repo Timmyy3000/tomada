@@ -16,7 +16,7 @@ import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
 import { barHeight, levelAt, usePeaks } from "./peaks";
 import { envelopePath } from "../timeline/Waveform";
-import { UnplayableMark } from "./UnplayableMark";
+import { UnplayableMark, useEngineDraws } from "./UnplayableMark";
 import { OverlayScroll } from "../../components/OverlayScroll";
 
 type TypeFilter = "all" | MediaKind;
@@ -796,6 +796,7 @@ function textMeasure(): CanvasRenderingContext2D | null {
 
 function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; duration: string; grid: boolean; fps: number; used: boolean }) {
   const poster = usePoster(asset);
+  const engineDraws = useEngineDraws();
   const [broken, setBroken] = useState<string | null>(null);
   // On a tile the duration sits on the picture; in a row it's the line under the name.
   const badge = grid && asset.status === "ready" && <span className={styles.durationBadge}>{formatRuler(asset.duration, fps)}</span>;
@@ -810,9 +811,11 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
   }
   // A file Tomada can't reach here shows the No preview fallback, whatever poster it had (UX).
   const unreachable = asset.status === "missing" || asset.status === "noPreview";
+  // The engine draws it on the timeline: it has no thumbnail, and nothing is wrong with it.
+  const drawn = engineDraws && asset.status === "ready";
   const state = unreachable || (poster.state === "ready" && broken === poster.url) ? "failed" : poster.state;
   return (
-    <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" ? "No preview" : undefined}>
+    <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" && !drawn ? "No preview" : undefined}>
       {poster.state === "ready" && state === "ready" && <img src={poster.url} alt="" draggable={false} onError={() => setBroken(poster.url)} />}
       {state === "loading" && (
         <>
@@ -820,7 +823,8 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
           {!grid && <span className={styles.thumbDuration}>{duration}</span>}
         </>
       )}
-      {state === "failed" && (
+      {state === "failed" && drawn && <Film size={14} />}
+      {state === "failed" && !drawn && (
         <>
           <ImageOff size={12} />
           <span className={styles.thumbLabel}>No preview</span>

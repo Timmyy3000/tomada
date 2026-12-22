@@ -23,6 +23,12 @@ export interface PictureWork {
   exporting: boolean;
 }
 
+/** Why a picture couldn't be drawn, with the engine's error code when it has one. */
+export interface Failure {
+  message: string;
+  code?: string;
+}
+
 /** Stills kept, each in a file of its own that is written over in turn: stepping back shows one at once. */
 const STILLS = 8;
 export const NO_ROOM = "There isn't enough free disk space for it.";
@@ -38,7 +44,7 @@ export class PictureQueue {
   readonly stills = new Map<string, string>();
   readonly ready = new Map<string, string>();
   /** Keys that failed, with why: not tried again until the project changes or Play is pressed. */
-  readonly failed = new Map<string, string>();
+  readonly failed = new Map<string, Failure>();
   private work: PictureWork | null = null;
   private running: { key: string; still: boolean; stop: AbortController } | null = null;
   /** The file number each kept still is in. */
@@ -104,7 +110,8 @@ export class PictureQueue {
       await job.run(stop.signal);
     } catch (e) {
       if (!stop.signal.aborted) {
-        this.failed.set(job.key, e instanceof Error ? e.message : String(e));
+        const code = (e as { code?: unknown } | null)?.code;
+        this.failed.set(job.key, { message: e instanceof Error ? e.message : String(e), ...(typeof code === "string" ? { code } : {}) });
         trace("pictureFailed", null, { key: job.key, message: String(e) });
       }
     } finally {

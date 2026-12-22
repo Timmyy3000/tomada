@@ -124,8 +124,9 @@ export interface Clip {
  */
 export interface Effect {
   id: Id;
-  effect: "blur";
-  /** Blur radius in canvas pixels at the framed size (transform scale 1), 0–100. */
+  /** "blur", or the name of an effect file (docs/effect-files.md), which only the engine draws. */
+  effect: string;
+  /** Blur radius in canvas pixels at the framed size (transform scale 1), 0–100. 0 for any other effect. */
   radius: number;
   /** Off in preview and export, kept in the stack (the eye in Properties). */
   bypass?: true;

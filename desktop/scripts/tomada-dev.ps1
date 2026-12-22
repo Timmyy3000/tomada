@@ -14,6 +14,7 @@
              The app stays open until the engine has passed. If the new pair doesn't start, the old one is put back.
     back     Switch to the engine and app from before the last update. Again: forward.
     stop     Close it.
+             update, back and stop refuse while a project is open in it, unless given -Force.
     status   Say what runs.
 
   The first update sets it up and needs -Root and -Workspace. It also makes the desktop shortcut. After that, run the
@@ -37,6 +38,8 @@ param(
   [string]$Root = '',
   [string]$Workspace = '',
   [switch]$SkipSmoke,
+  # Let update, back and stop close the app while a project is open in it.
+  [switch]$Force,
   # How many compilers may run at once.
   [int]$Jobs = 6
 )
@@ -116,6 +119,13 @@ function Get-Runner {
   if (-not $run) { return $null }
   return Get-Process -Id $run.pid -ErrorAction SilentlyContinue | Where-Object { "$($_.StartTime.Ticks)" -eq $run.started }
 }
+# Someone may be working in it: closing it then takes -Force. The app writes what it has open (src-tauri/src/session.rs).
+function Assert-NotInUse {
+  $app = Get-Program 'tomada-desktop'
+  if ($Force -or -not $app) { return }
+  $session = Read-Json (Join-Path $env:APPDATA "Tomada Dev\sessions\$($app.Id).json")
+  if ($session -and @($session.projects).Count) { throw "Tomada Dev has a project open: $(@($session.projects)[0].path). Nothing was changed. Ask whoever is using it, or pass -Force." }
+}
 function Stop-App {
   $runner = Get-Runner
   if (-not $runner) { return }
@@ -188,6 +198,7 @@ function Same-Pair($A, $B) {
 # From $State's current pair to $Next. If $Next doesn't start, the current pair is put back.
 function Switch-To($Next) {
   Assert-CleanApp $Next.app
+  Assert-NotInUse
   $was = $State.current
   # The same pair again (a new workspace, a restart) is no update: `back` still goes to the one before it.
   $before = if (Same-Pair $was $Next) { $State.previous } else { $was }
@@ -218,7 +229,7 @@ switch ($Command) {
     Write-Host "Workspace: $($State.workspace)"
   }
   'start' { Start-App }
-  'stop' { Stop-App }
+  'stop' { Assert-NotInUse; Stop-App }
   'back' {
     if (-not $State.previous) { throw 'There is nothing to go back to: Tomada Dev was updated only once.' }
     Switch-To $State.previous

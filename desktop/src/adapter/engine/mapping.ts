@@ -129,7 +129,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       duration: span.duration,
       ...(link ? { linkId: link } : {}),
       ...placement(c),
-      ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
+      ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
     };
@@ -382,9 +382,9 @@ const PERCENT = new Set(["scale", "opacity"]);
 const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? fromPercent(v) : v);
 const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? toPercent(v) : v);
 
-/** A clip's key lanes as the app's tracks, empty ones left out. */
+/** A clip's key lanes as the app's tracks, empty ones left out, and those of an effect file's params: the agent's for now. */
 export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
-  return (c.keyframes ?? []).filter((l) => l.keys.length).map(({ property, effect, param, keys }) => ({
+  return (c.keyframes ?? []).filter((l) => l.keys.length && (l.property !== "effect" || l.param === "radius")).map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
     keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
@@ -775,7 +775,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "removeEffect":
     {
       // Bypass is counted in the cap, so it plays no part here.
-      const why = effectProblem((clipOf(ctx, op.clipId).effects ?? []).map(({ bypass: _b, ...e }) => e), op);
+      const why = effectProblem((clipOf(ctx, op.clipId).effects ?? []).map((e) => ({ id: e.id, effect: e.effect, radius: e.radius ?? 0 })), op);
       if (why) throw invalid(why);
       return [effectOp(op)];
     }

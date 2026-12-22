@@ -144,6 +144,8 @@ powershell -ExecutionPolicy Bypass -File desktop\scripts\tomada-dev.ps1 update -
 | `back` | Return to the engine and app from before the last update. Run it again to go forward. |
 | `start`, `stop`, `status` | Open it, close it, or say what it runs. |
 
+`update`, `back` and `stop` refuse while a project is open in it, unless given `-Force`.
+
 It runs `tauri dev` in `<Root>\app`, a worktree of this clone, so an interface change saved there shows at once. Commit there before updating to another app commit. Tomada Dev expects the contract its engine reported when it was built, so an engine newer than `engine-pin.json` works without a change here; an older one is refused. The released app takes only the pinned contract. An agent's own `tomada-mcp` finds the released app unless `TOMADA_HOME` is set to `%APPDATA%\Tomada Dev`.
 
 None of this is in a release: the native side is behind the `dev-app` Cargo feature, which refuses to compile without debug assertions, and the web side is dropped from every `vite build`.

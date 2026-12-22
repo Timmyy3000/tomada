@@ -377,6 +377,11 @@ export class EngineClient implements TomadaClient {
     };
   }
 
+  async allowEffects(projectId: Id): Promise<void> {
+    const p = await this.require(projectId);
+    await this.mcp.callTool("effect_allow", { project: p.rel });
+  }
+
   unsupported(cap: Capability): string | null {
     switch (cap) {
       case "importFiles":

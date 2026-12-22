@@ -152,6 +152,9 @@ export interface TomadaClient {
    */
   enginePicture?(projectId: Id): EnginePicture | null;
 
+  /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
+  allowEffects?(projectId: Id): Promise<void>;
+
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;
   restoreRecent(recent: RecentProject): Promise<void>;

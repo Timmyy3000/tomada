@@ -10,12 +10,14 @@ compile_error!("the dev-app feature is for `tauri dev` only: a release must not 
 /// The name in tauri.devapp.conf.json. The web profile (settings, caches) is kept under it.
 const IDENTIFIER: &str = "dev.tomada.desktop.dev";
 
-/// Stops unless this build has its own identifier, and gives this process and the engines and agents it starts a
+/// Stops unless this build has its own identifier (or one under it, `<IDENTIFIER>.<name>`, for a further copy that tests
+/// run beside the one in use), and gives this process and the engines and agents it starts a
 /// per-user folder of its own (`TOMADA_HOME`, else they'd use the released app's).
 pub fn separate(identifier: &str) {
-    assert_eq!(identifier, IDENTIFIER, "Tomada Dev needs its own identity: start it with scripts/tomada-dev.ps1");
+    let copy = identifier.strip_prefix(IDENTIFIER).filter(|rest| rest.is_empty() || rest.starts_with('.'));
+    let copy = copy.expect("Tomada Dev needs its own identity: start it with scripts/tomada-dev.ps1");
     let base = std::env::var_os(if cfg!(windows) { "APPDATA" } else { "HOME" }).filter(|v| !v.is_empty()).expect("no per-user folder");
-    std::env::set_var("TOMADA_HOME", PathBuf::from(base).join("Tomada Dev"));
+    std::env::set_var("TOMADA_HOME", PathBuf::from(base).join(format!("Tomada Dev{copy}")));
 }
 
 /// The folder scripts/tomada-dev.ps1 was given. The web side reads the same variable (src/devApp.ts).
