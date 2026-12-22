@@ -35,9 +35,9 @@ export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" |
 export type EngineKeyValue = number | { x: number; y: number };
 /** A lane's property: position is { x, y }; effect names one effect's param. Values in the static transform's units. */
 export interface EngineLaneRef {
-  property: "position" | "scale" | "rotation" | "opacity" | "effect";
+  property: "position" | "scale" | "rotation" | "opacity" | "effect" | "mask";
   effect?: string;
-  param?: "radius";
+  param?: "radius" | "position" | "scale" | "rotation" | "feather" | "grow";
 }
 export interface EngineKeyLane extends EngineLaneRef {
   /** `at` is seconds on the clip from its first frame. */

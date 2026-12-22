@@ -369,9 +369,9 @@ const PERCENT = new Set(["scale", "opacity"]);
 const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? fromPercent(v) : v);
 const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? toPercent(v) : v);
 
-/** A clip's key lanes as the app's tracks, empty ones left out. */
+/** A clip's key lanes as the app's tracks, empty ones left out, and a mask's, which the app has no controls for. */
 export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
-  return (c.keyframes ?? []).filter((l) => l.keys.length).map(({ property, effect, param, keys }) => ({
+  return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask").map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
     keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
