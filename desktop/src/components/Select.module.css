@@ -38,3 +38,7 @@
 .option { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: var(--radius-small); font-size: var(--type-ui-size); white-space: nowrap; cursor: pointer; }
 .option[data-active] { background: var(--color-hover); }
 .check { display: inline-flex; flex: none; width: 16px; color: var(--color-text-muted); }
+/* It grows out of what opened it. From the keyboard it is there at once, and it always closes at once. */
+.list { transform-origin: top; transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out); }
+@starting-style { .list { opacity: 0; transform: scale(0.97); } }
+:global(:root[data-input="keyboard"]) .list { transform-origin: top; transition: none; }

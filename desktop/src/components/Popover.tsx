@@ -51,6 +51,8 @@ export function Popover({
       const left = (align === "end" ? anchor.right - w : anchor.left) + offset;
       el.style.left = `${left + shift(left, left + w, vw)}px`;
       el.style.top = `${top + shift(top, top + h, vh)}px`;
+      // Its motion begins at the trigger.
+      el.style.transformOrigin = `${(anchor.left + anchor.right) / 2 - parseFloat(el.style.left)}px ${top === below ? 0 : h}px`;
       if (flip) el.dataset.flipped = "";
       else delete el.dataset.flipped;
     };

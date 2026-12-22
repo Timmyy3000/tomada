@@ -15,9 +15,12 @@
   white-space: nowrap;
   background: var(--control-fill, var(--color-field));
   color: var(--color-text);
+  transition: transform 100ms var(--ease-out);
 }
 .button:hover:not(:disabled) { background: var(--control-hover, var(--color-hover)); }
 .button:active:not(:disabled) { background: var(--color-pressed); }
+/* A filled button gives a little under the press. */
+.button:active:not(:disabled, .quiet) { transform: scale(0.98); transition-duration: 60ms; }
 .button:disabled { color: var(--color-text-dim); background: var(--color-raised); }
 
 .primary { background: var(--color-primary); color: var(--color-on-primary); }

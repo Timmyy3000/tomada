@@ -24,6 +24,8 @@ export const underHead = (el: Element): MenuPlace => {
 export function PlacedMenu({ label, at, anchor, width, first, onClose, onKeyDown, children }: { label: string; at: MenuPlace; anchor?: HTMLElement | null; width: number; first?: boolean; onClose: () => void; onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: at.x, top: at.y });
+  // Read before the menu takes the focus, and once: StrictMode runs the effect below twice, the second time from inside.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useLayoutEffect(() => {
     const { offsetWidth: w, offsetHeight: h } = ref.current!;
     const room = window.innerHeight - 8;
@@ -31,7 +33,7 @@ export function PlacedMenu({ label, at, anchor, width, first, onClose, onKeyDown
     setPos({ left: Math.max(8, Math.min(at.x, window.innerWidth - w - 8)), top: Math.max(8, top) });
   }, [at.x, at.y, at.above]);
   useEffect(() => {
-    const from = anchor ?? (document.activeElement as HTMLElement | null);
+    const from = anchor ?? opener;
     if (first) ref.current!.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
     else focusMenu(ref.current);
     const beside = () => [...document.querySelectorAll('[role="menu"]')].filter((m) => ref.current!.compareDocumentPosition(m) & Node.DOCUMENT_POSITION_FOLLOWING);

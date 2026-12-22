@@ -18,7 +18,7 @@
 }
 .toggle:hover .chevron { color: var(--color-text); }
 .state { flex: 1; min-width: 0; overflow: hidden; color: var(--color-text-muted); font-weight: var(--weight-regular); text-align: end; text-overflow: ellipsis; white-space: nowrap; }
-.chevron { flex: none; color: var(--color-text-dim); }
+.chevron { flex: none; color: var(--color-text-dim); transition: transform 120ms var(--ease-out); }
 .toggle[aria-expanded="true"] .chevron { transform: rotate(90deg); }
 /* Beside the chevron; the button under it can't hold another. */
 .action { position: absolute; top: 6px; right: 40px; display: flex; }

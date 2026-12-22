@@ -15,3 +15,5 @@
 .sub[data-of="Theme"] { left: 482px; min-width: 180px; }
 /* The arrow's own point, not its box, ends where the keys do. */
 .more { display: flex; align-items: center; gap: 10px; margin-right: -4px; color: var(--color-text-dim); }
+/* Pointing along the menu opens these one after the other: no motion of their own. */
+.sub.sub { transition: none; }

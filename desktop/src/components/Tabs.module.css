@@ -20,5 +20,9 @@
   --focus-ring-offset: calc(-1 * var(--stroke-focus));
 }
 .tab:hover:not(:disabled) { color: var(--color-text); }
-.tab:is([aria-selected="true"], [aria-checked="true"]) { background: var(--tab-fill, var(--color-tab)); color: var(--color-text); font-weight: var(--weight-semibold); }
+.tab:is([aria-selected="true"], [aria-checked="true"]) { color: var(--color-text); font-weight: var(--weight-semibold); }
+/* The patch under the chosen one: Tabs.tsx slides it over from the last. The other names stay above it. */
+.tab { position: relative; z-index: 1; }
+.tab:is([aria-selected="true"], [aria-checked="true"]) { z-index: 0; isolation: isolate; }
+.tab:is([aria-selected="true"], [aria-checked="true"])::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--tab-fill, var(--color-tab)); }
 .tab:disabled { color: var(--color-text-off); }
