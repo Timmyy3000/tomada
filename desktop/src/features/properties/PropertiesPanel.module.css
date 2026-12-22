@@ -1,14 +1,7 @@
 /* OverlayScroll box: fills the tab; the panel body inside it scrolls. */
-.panelWrap { height: 100%; }
-.panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-24);
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-16);
-}
+.panelWrap { height: 100%; container: properties / inline-size; }
+.panel { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow-y: auto; }
+.old { display: flex; flex-direction: column; gap: var(--space-24); padding: var(--space-16); }
 .empty { margin: auto 0; text-align: center; color: var(--color-text-muted); }
 .header { display: flex; flex-direction: column; gap: var(--space-4); }
 /* Thumbnail beside the name and its line (60334). */
