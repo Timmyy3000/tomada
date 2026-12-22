@@ -61,7 +61,7 @@ projects folder is used where it is.
 ## Connecting the agent
 
 The agent uses your own Claude Code or Codex. Tomada doesn't install either one. Install one and sign in to it, then open
-**Settings > Providers** in Tomada and select **Connect** beside it.
+**Settings > Agent** in Tomada and select **Connect** beside it.
 
 ## Uninstalling
 
