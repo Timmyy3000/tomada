@@ -19,3 +19,4 @@
 .body > p { margin: 0 0 var(--space-12); }
 /* Something to say beside the buttons goes first, with margin-inline-end: auto. */
 .actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-8); flex: none; padding: 22px var(--space-24) 20px; }
+.actions[data-alert] { padding-block: var(--space-24); }
