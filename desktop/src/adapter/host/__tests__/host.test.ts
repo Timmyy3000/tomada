@@ -12,7 +12,10 @@ const norm = (p: string) => p.replace(/\\/g, "/");
 
 vi.mock("@tauri-apps/plugin-fs", () => ({
   exists: async (p: string) => fake.files.has(norm(p)) || fake.dirs.has(norm(p)),
-  mkdir: async (p: string) => void fake.dirs.add(norm(p)),
+  mkdir: async (p: string) => {
+    if ([...fake.files.keys()].some((f) => norm(p).startsWith(`${f}/`))) throw new Error("The system cannot find the path specified. (os error 3)");
+    fake.dirs.add(norm(p));
+  },
   copyFile: async (from: string, to: string) => {
     const data = fake.files.get(norm(from));
     if (!data) throw new Error(`no such file ${from}`);
@@ -23,7 +26,7 @@ vi.mock("@tauri-apps/plugin-fs", () => ({
   stat: async (p: string) => {
     const data = fake.files.get(norm(p));
     if (!data) throw new Error(`no such file ${p}`);
-    return { isFile: true, size: data.length };
+    return { isFile: true, isDirectory: false, size: data.length };
   },
   open: async (p: string) => {
     const data = fake.files.get(norm(p))!;
@@ -59,7 +62,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 const host = await import("../host");
 
 const bytes = (s: string) => new TextEncoder().encode(s);
-const ROOT = "C:\\Users\\me\\Documents\\Tomada Test";
+const ROOT = "C:\\Users\\me\\Documents\\Tomada";
 
 beforeEach(() => {
   fake.files.clear();
@@ -72,7 +75,7 @@ beforeEach(() => {
 describe("ensureInWorkspace", () => {
   it("uses a file already inside the workspace where it is", async () => {
     expect(await host.ensureInWorkspace(ROOT, `${ROOT}\\shots\\a.mp4`)).toBe("shots/a.mp4");
-    expect(await host.ensureInWorkspace(`\\\\?\\${ROOT}`, "c:/users/me/documents/tomada test/a.mp4")).toBe("a.mp4");
+    expect(await host.ensureInWorkspace(`\\\\?\\${ROOT}`, "c:/users/me/documents/tomada/a.mp4")).toBe("a.mp4");
     expect(fake.copies).toEqual([]);
   });
 
@@ -112,8 +115,15 @@ describe("ensureInWorkspace", () => {
 });
 
 describe("workspace and dialogs", () => {
-  it("defaults to Documents/Tomada Test", async () => {
+  it("defaults to Documents/Tomada, and makes it when it's missing", async () => {
     expect(await host.defaultWorkspace()).toBe(ROOT);
+    await host.ensureWorkspace(ROOT);
+    expect(fake.dirs).toContain("C:/Users/me/Documents/Tomada/media");
+  });
+
+  it("says plainly when a file has the workspace's name", async () => {
+    fake.files.set("C:/Users/me/Documents/Tomada", bytes("x"));
+    await expect(host.ensureWorkspace(ROOT)).rejects.toThrow(`Tomada keeps your projects in a folder called Tomada, but a file has that name: ${ROOT}. Rename or move the file, then start Tomada again.`);
   });
 
   it("lists top-level .toma files only, sorted", async () => {

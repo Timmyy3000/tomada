@@ -16,7 +16,7 @@ fn inside(root: &Path, path: &str) -> Result<PathBuf, String> {
     }
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let real = named.canonicalize().map_err(|e| e.to_string())?;
-    // By whole folder names: "Tomada Test 2" isn't inside "Tomada Test".
+    // By whole folder names: "Tomada Test" isn't inside "Tomada".
     if real == root || !real.starts_with(&root) {
         return Err("outside the workspace".into());
     }
@@ -169,16 +169,16 @@ mod tests {
     impl Place {
         fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("tomada-reveal-{name}-{}", std::process::id()));
-            for d in ["Tomada Test/exports/Copy", "Tomada Test 2", "Private"] {
+            for d in ["Tomada/exports/Copy", "Tomada Test", "Private"] {
                 fs::create_dir_all(dir.join(d)).unwrap();
             }
-            for f in ["Tomada Test/cut.toma", "Tomada Test/exports/cut.mp4", "Tomada Test 2/cut.mp4", "Private/film.mp4"] {
+            for f in ["Tomada/cut.toma", "Tomada/exports/cut.mp4", "Tomada Test/cut.mp4", "Private/film.mp4"] {
                 fs::write(dir.join(f), b"x").unwrap();
             }
             Place(dir)
         }
         fn root(&self) -> PathBuf {
-            self.0.join("Tomada Test")
+            self.0.join("Tomada")
         }
         fn at(&self, rel: &str) -> String {
             self.0.join(rel).to_str().unwrap().to_owned()
@@ -201,10 +201,10 @@ mod tests {
     #[test]
     fn files_and_folders_in_the_workspace_are_found() {
         let p = Place::new("found");
-        for f in ["Tomada Test/cut.toma", "Tomada Test/exports/cut.mp4", "Tomada Test/exports/Copy", "Tomada Test/exports/../cut.toma"] {
+        for f in ["Tomada/cut.toma", "Tomada/exports/cut.mp4", "Tomada/exports/Copy", "Tomada/exports/../cut.toma"] {
             assert!(inside(&p.root(), &p.at(f)).is_ok(), "{f}");
         }
-        assert!(video(&p.root(), &p.at("Tomada Test/exports/cut.mp4")).is_ok());
+        assert!(video(&p.root(), &p.at("Tomada/exports/cut.mp4")).is_ok());
     }
 
     #[test]
@@ -212,10 +212,10 @@ mod tests {
         let p = Place::new("outside");
         for f in [
             "Private/film.mp4",
-            "Tomada Test/../Private/film.mp4",
-            "Tomada Test 2/cut.mp4", // only starts like the workspace
-            "Tomada Test",           // the workspace itself: show_workspace does that
-            "Tomada Test/gone.mp4",
+            "Tomada/../Private/film.mp4",
+            "Tomada Test/cut.mp4", // only starts like the workspace
+            "Tomada",           // the workspace itself: show_workspace does that
+            "Tomada/gone.mp4",
         ] {
             assert!(inside(&p.root(), &p.at(f)).is_err(), "{f}");
             assert!(video(&p.root(), &p.at(f)).is_err(), "{f}");
@@ -230,11 +230,11 @@ mod tests {
         let p = Place::new("link");
         link_folder(&p.0.join("Private"), &p.root().join("exports/out"));
         link_folder(&p.root().join("exports"), &p.root().join("in"));
-        assert!(Path::new(&p.at("Tomada Test/exports/out/film.mp4")).is_file(), "the link works");
-        assert!(inside(&p.root(), &p.at("Tomada Test/exports/out/film.mp4")).is_err());
-        assert!(video(&p.root(), &p.at("Tomada Test/exports/out/film.mp4")).is_err());
-        assert!(inside(&p.root(), &p.at("Tomada Test/exports/out")).is_err());
-        assert!(video(&p.root(), &p.at("Tomada Test/in/cut.mp4")).is_ok());
+        assert!(Path::new(&p.at("Tomada/exports/out/film.mp4")).is_file(), "the link works");
+        assert!(inside(&p.root(), &p.at("Tomada/exports/out/film.mp4")).is_err());
+        assert!(video(&p.root(), &p.at("Tomada/exports/out/film.mp4")).is_err());
+        assert!(inside(&p.root(), &p.at("Tomada/exports/out")).is_err());
+        assert!(video(&p.root(), &p.at("Tomada/in/cut.mp4")).is_ok());
     }
 
     #[test]
@@ -245,16 +245,16 @@ mod tests {
         }
         fs::create_dir_all(p.root().join("folder.mp4")).unwrap();
         for f in ["run.exe", "run.mp4.exe", "page.html", "mp4", "folder.mp4", "cut.toma", "exports/Copy"] {
-            assert!(video(&p.root(), &p.at(&format!("Tomada Test/{f}"))).is_err(), "{f}");
-            assert!(inside(&p.root(), &p.at(&format!("Tomada Test/{f}"))).is_ok(), "{f} can still be shown");
+            assert!(video(&p.root(), &p.at(&format!("Tomada/{f}"))).is_err(), "{f}");
+            assert!(inside(&p.root(), &p.at(&format!("Tomada/{f}"))).is_ok(), "{f} can still be shown");
         }
-        assert!(video(&p.root(), &p.at("Tomada Test/UPPER.MP4")).is_ok());
+        assert!(video(&p.root(), &p.at("Tomada/UPPER.MP4")).is_ok());
         // A stream of another file, named to look like a video.
         #[cfg(windows)]
         {
-            fs::write(p.at("Tomada Test/run.exe:clip.mp4"), b"x").unwrap();
-            assert!(inside(&p.root(), &p.at("Tomada Test/run.exe:clip.mp4")).is_err());
-            assert!(video(&p.root(), &p.at("Tomada Test/run.exe:clip.mp4")).is_err());
+            fs::write(p.at("Tomada/run.exe:clip.mp4"), b"x").unwrap();
+            assert!(inside(&p.root(), &p.at("Tomada/run.exe:clip.mp4")).is_err());
+            assert!(video(&p.root(), &p.at("Tomada/run.exe:clip.mp4")).is_err());
         }
     }
 

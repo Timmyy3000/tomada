@@ -109,7 +109,7 @@ It checks the tools, builds the engine at the pinned commit, runs the engine smo
 | `-SkipSmoke` | Skip `scripts\engine_smoke.py`. If the engine commit doesn't have that script, the step is skipped with a note. If the smoke test fails, the script stops and prints the path of the saved output. Send that file to core. |
 | `-Build` | Run `bun run tauri build` instead of `tauri dev`. |
 | `-NoLaunch` | Do everything except start the app. |
-| `-Workspace <folder>` | Tester workspace. Only the default, `Documents\Tomada Test`, is supported for now; the script stops on any other folder. |
+| `-Workspace <folder>` | Tester workspace. Only the default, `Documents\Tomada`, is supported for now; the script stops on any other folder. |
 | `-EngineDir <folder>` | Where the engine is built. Default: `%LOCALAPPDATA%\Tomada\engine-build`. |
 
 The desktop and the engine are different commits of one repo, so the engine is built in a detached `git worktree` of your clone at `-EngineDir`. It is not a second clone, and it keeps its own cargo cache so later builds are incremental.
@@ -149,7 +149,7 @@ From the repo root, with the engine commit from `desktop\engine-pin.json`:
 
 ### The test workspace
 
-- The workspace is the folder where projects (`*.toma`) and copies of imported media (`media\`) live. It defaults to `Documents\Tomada Test`. Only this default workspace is supported for now: the app's file and media access is granted to that folder alone, so `windows-test.ps1` stops on any other `-Workspace`, and the app ignores any other folder and opens the default. There's no folder picker in the app yet. Projects saved in the workspace are listed on Home after a restart.
+- The workspace is the folder where projects (`*.toma`) and copies of imported media (`media\`) live. It defaults to `Documents\Tomada`. Only this default workspace is supported for now: the app's file and media access is granted to that folder alone, so `windows-test.ps1` stops on any other `-Workspace`, and the app ignores any other folder and opens the default. There's no folder picker in the app yet. Projects saved in the workspace are listed on Home after a restart.
 - **Keep it outside every checkout and build folder.** Updating the desktop or the engine, switching commits or rebuilding never touches it. The script creates it if it's missing and refuses a workspace inside the repo or the engine build folder. No script deletes, cleans or moves anything in it.
 - Media you import from outside the workspace is copied into `media\`. Existing files are never overwritten. A file with the same name and identical bytes is reused. A different file gets a new name such as `clip-1.mp4`.
 - The engine keeps a render cache in `.tomada-cache\` inside the workspace, up to 2 GiB. You can delete it while the app is closed; the engine rebuilds it.

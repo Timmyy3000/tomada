@@ -45,7 +45,7 @@ describe("stripVerbatimPrefix", () => {
 
 describe("relativeToRoot", () => {
   it("finds files inside a Windows root, ignoring case and separators", () => {
-    expect(relativeToRoot("C:\\Users\\Me\\Tomada Test", "c:/users/me/tomada test/media/a.mp4")).toBe("media/a.mp4");
+    expect(relativeToRoot("C:\\Users\\Me\\Tomada", "c:/users/me/tomada/media/a.mp4")).toBe("media/a.mp4");
     expect(relativeToRoot("\\\\?\\C:\\W", "C:\\W\\x\\..\\a.mp4")).toBe("a.mp4");
     expect(relativeToRoot("\\\\srv\\share\\w", "\\\\?\\UNC\\srv\\share\\w\\a.mp4")).toBe("a.mp4");
   });

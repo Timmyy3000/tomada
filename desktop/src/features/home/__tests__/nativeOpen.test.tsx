@@ -19,7 +19,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async (cb: (e: { payload: unknown }) => void) => ((deliver = cb), () => (deliver = null)) }),
 }));
 
-const ROOT = "C:\\Users\\ana\\Documents\\Tomada Test";
+const ROOT = "C:\\Users\\ana\\Documents\\Tomada";
 
 /** Projects by engine path; opening one that isn't here answers as the engine does. */
 function fakeEngine(projects: Record<string, "ok" | "corrupt" | "newer_format">) {
@@ -166,7 +166,7 @@ describe("Open project in the desktop app", () => {
     await act(() => s().openProject("cut.toma"));
     act(() => s().setDraft("half a thought"));
     act(() => s().goHome());
-    os.pickProject.mockResolvedValue("c:/users/ANA/documents/tomada test/CUT.toma");
+    os.pickProject.mockResolvedValue("c:/users/ANA/documents/tomada/CUT.toma");
     await user.click(openButton());
     await waitFor(() => expect(s().screen).toBe("editor"));
     expect(s().project!.id).toBe("cut.toma");
@@ -185,6 +185,17 @@ describe("Open project in the desktop app", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.keyDown(window, { key: "o", ctrlKey: true });
     expect(os.pickProject).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses one in the workspace of older builds, whose name only starts the same, and shows the new folder", async () => {
+    const { os, engine, user } = await home();
+    os.pickProject.mockResolvedValue("C:\\Users\\ana\\Documents\\Tomada Test\\Cut.toma");
+    await user.click(openButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent(`Cut.toma is outside your Tomada workspace, so Tomada can't open it. Move its folder, with the media in it, into ${ROOT}, then open it from there.`);
+    expect(ROOT).toBe("C:\\Users\\ana\\Documents\\Tomada");
+    expect(engine.t.sent.some((m) => m.params?.name === "project_status")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Show folder" }));
+    expect(os.showWorkspace).toHaveBeenCalledTimes(1);
   });
 
   it("refuses one outside the workspace without asking the engine, says where it goes, and shows that folder", async () => {

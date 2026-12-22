@@ -34,8 +34,8 @@ beforeEach(() => {
 
 describe("the agent host, started natively", () => {
   it("asks the native side for the agent on the project file, never naming a program, arguments or environment", async () => {
-    const t = await spawnAgentHost("C:/Users/me/Documents/Tomada Test/intro/cut.toma");
-    expect(native.calls[0]).toMatchObject({ cmd: "sidecar_start", args: { kind: "agent", path: "C:/Users/me/Documents/Tomada Test/intro/cut.toma" } });
+    const t = await spawnAgentHost("C:/Users/me/Documents/Tomada/intro/cut.toma");
+    expect(native.calls[0]).toMatchObject({ cmd: "sidecar_start", args: { kind: "agent", path: "C:/Users/me/Documents/Tomada/intro/cut.toma" } });
     expect(Object.keys(native.calls[0]!.args).sort()).toEqual(["kind", "onEvent", "path"]);
     await t.send('{"cmd":"status"}');
     expect(native.calls[1]).toEqual({ cmd: "sidecar_write", args: { id: 7, line: '{"cmd":"status"}' } });
@@ -66,8 +66,8 @@ describe("the agent host, started natively", () => {
 
 describe("the engine, started natively", () => {
   it("asks for the engine on the workspace folder, in its plain form", async () => {
-    const t = await spawnEngine("\\\\?\\C:\\Users\\me\\Tomada Test");
-    expect(native.calls[0]).toMatchObject({ cmd: "sidecar_start", args: { kind: "engine", path: "C:\\Users\\me\\Tomada Test" } });
+    const t = await spawnEngine("\\\\?\\C:\\Users\\me\\Tomada");
+    expect(native.calls[0]).toMatchObject({ cmd: "sidecar_start", args: { kind: "engine", path: "C:\\Users\\me\\Tomada" } });
     native.channel!.onmessage({ type: "exit", code: null, stderr: "" });
     await expect(t.send("x")).rejects.toThrow("The Tomada engine has stopped.");
   });

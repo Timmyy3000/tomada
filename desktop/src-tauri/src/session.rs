@@ -182,10 +182,13 @@ mod tests {
     fn writes_the_record_and_roots_the_engine_reads_then_removes_it() {
         let home = temp_home("write");
         let s = Session::new(home.clone(), "0.1.0");
-        s.set_roots(&[r"\\?\C:\Users\me\Documents\Tomada Test".into(), "relative".into()]).unwrap();
+        // An older build's workspace, still in the file: the new list replaces it.
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("roots.json"), r#"{ "version": 1, "roots": ["C:\\Users\\me\\Documents\\Tomada Test"] }"#).unwrap();
+        s.set_roots(&[r"\\?\C:\Users\me\Documents\Tomada".into(), "relative".into()]).unwrap();
         let roots: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("roots.json")).unwrap()).unwrap();
         if cfg!(windows) {
-            assert_eq!(roots, serde_json::json!({ "version": 1, "roots": [r"C:\Users\me\Documents\Tomada Test"] }));
+            assert_eq!(roots, serde_json::json!({ "version": 1, "roots": [r"C:\Users\me\Documents\Tomada"] }));
         }
         let abs = if cfg!(windows) { r"\\?\C:\Work\Cut.toma" } else { "/work/Cut.toma" };
         s.set_projects(vec![Project { path: abs.into(), branch: "main".into(), revision: 12 }, Project { path: "rel.toma".into(), branch: "main".into(), revision: 1 }]).unwrap();

@@ -27,7 +27,7 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "$DOCUMENT/Tomada Test/**"
+          "$DOCUMENT/Tomada/**"
         ]
       }
     }

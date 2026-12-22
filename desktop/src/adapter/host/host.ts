@@ -10,13 +10,13 @@ import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix
  * this module and the transport touch `@tauri-apps/*`; the UI reaches the
  * engine through `TomadaClient`.
  *
- * The workspace is a folder the tester owns (default `Documents/Tomada Test`).
+ * The workspace is a folder the user owns (default `Documents/Tomada`).
  * It must live outside any checkout or build folder, and nothing here deletes
  * from it: media is copied in, never moved or overwritten.
  */
 
 export const MEDIA_DIR = "media";
-export const DEFAULT_WORKSPACE_NAME = "Tomada Test";
+export const DEFAULT_WORKSPACE_NAME = "Tomada";
 export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "wav", "m4a"] as const;
 const LAST_WORKSPACE_KEY = "tomada.host.lastWorkspace";
 
@@ -28,20 +28,26 @@ export function isTauri(): boolean {
   }
 }
 
-/** `Documents/Tomada Test` for this user. Statically in fs and asset scope, so it works without a dialog. */
+/** `Documents/Tomada` for this user. Statically in fs and asset scope, so it works without a dialog. */
 export async function defaultWorkspace(): Promise<string> {
   return joinNative(await documentDir(), DEFAULT_WORKSPACE_NAME);
 }
 
 /** Create the workspace and its media folder if they're missing. Never removes anything. */
 export async function ensureWorkspace(root: string): Promise<void> {
-  await mkdir(joinNative(stripVerbatimPrefix(root), MEDIA_DIR), { recursive: true });
+  const folder = stripVerbatimPrefix(root);
+  try {
+    await mkdir(joinNative(folder, MEDIA_DIR), { recursive: true });
+  } catch (e) {
+    const there = await stat(folder).catch(() => null);
+    if (there && !there.isDirectory) throw new Error(`Tomada keeps your projects in a folder called ${baseName(folder)}, but a file has that name: ${folder}. Rename or move the file, then start Tomada again.`);
+    throw e;
+  }
 }
 
 /**
  * Ask for a workspace folder. Picking it through the dialog adds it (recursively)
- * to the fs and asset-protocol scopes; the persisted-scope plugin keeps that
- * across restarts. Remembers the choice.
+ * to the fs and asset-protocol scopes until the app closes. Remembers the choice.
  */
 export async function pickWorkspace(): Promise<string | null> {
   const picked = await openDialog({

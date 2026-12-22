@@ -78,9 +78,10 @@ fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The one workspace folder: Documents/Tomada Test (the capability's static scope and `src/adapter/host/host.ts` name it too).
+/// The one workspace folder, Documents/Tomada. capabilities/default.json, tauri.conf.json's asset scope and
+/// `src/adapter/host/host.ts` name it too; workspaceFolder.test.ts checks that they agree.
 fn workspace(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada Test"))
+    Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada"))
 }
 
 /// Open project: the native picker, starting in the workspace. Only the path comes back. The dialog plugin's own
@@ -148,9 +149,8 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        // After fs: restores the fs and asset-protocol scopes the dialog granted
-        // (the chosen workspace) when the app restarts.
-        .plugin(tauri_plugin_persisted_scope::init())
+        // No grant outlives the app: picked files are copied in at once, and `allow_media` runs again when a project
+        // opens. (Builds before 0.1.0-alpha.1 saved theirs in .persisted-scope, an older workspace among them.)
         // Captures the sidecars' environment now, at startup.
         .manage(sidecar::Sidecars::new())
         .setup(|app| {
@@ -167,7 +167,7 @@ pub fn run() {
             }
             app.manage(session);
             // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
-            // capability's static default (Documents/Tomada Test, keep in sync) goes in it too.
+            // capability's static default (Documents/Tomada, keep in sync) goes in it too.
             {
                 use tauri_plugin_fs::FsExt;
                 if let Ok(dir) = workspace(app.handle()) {

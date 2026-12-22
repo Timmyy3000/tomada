@@ -41,9 +41,9 @@ Only do this for an installer you downloaded from the project's own Releases pag
 | What | Where |
 |---|---|
 | The app, engine, agent host and ffmpeg | `%LOCALAPPDATA%\Tomada\` |
-| Your projects | `Documents\Tomada Test\` |
-| Copies of the media you import | `Documents\Tomada Test\media\` |
-| Exported videos and project copies | `Documents\Tomada Test\exports\` |
+| Your projects | `Documents\Tomada\` |
+| Copies of the media you import | `Documents\Tomada\media\` |
+| Exported videos and project copies | `Documents\Tomada\exports\` |
 | Recent projects and session records | `%APPDATA%\Tomada\` |
 | Speech models for captions | `%LOCALAPPDATA%\Tomada\models\` |
 | The app's WebView data (cache, storage) | `%LOCALAPPDATA%\dev.tomada.desktop\` |

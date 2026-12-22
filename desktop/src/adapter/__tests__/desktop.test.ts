@@ -6,7 +6,7 @@ import { ENGINE_CONTRACT, EngineClient } from "../engine/engineClient";
 import type { Host } from "../host/host";
 import { FakeTransport, initResult, toolResult } from "../engine/__tests__/fakeTransport";
 
-const ROOT = "/home/ana/Tomada Test";
+const ROOT = "/home/ana/Tomada";
 
 function fakeHost(over: Partial<Host> = {}): Host {
   return {
@@ -90,12 +90,29 @@ describe("startDesktopEngine", () => {
     warn.mockRestore();
   });
 
+  it("never goes back to the folder an older build remembered, Documents\\Tomada Test", async () => {
+    const documents = "C:\\Users\\ana\\Documents";
+    const root = `${documents}\\Tomada`;
+    const os = fakeHost({ defaultWorkspace: async () => root, lastWorkspace: () => `${documents}\\Tomada Test` });
+    const spawn = vi.fn(async () => engine());
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = await startDesktopEngine(os, spawn, null);
+    expect(spawn).toHaveBeenCalledWith(root);
+    // What it remembers and tells agents' engines from now on is the new folder alone.
+    expect(os.rememberWorkspace).toHaveBeenCalledWith(root);
+    expect(os.reportRoots).toHaveBeenCalledWith([root]);
+    expect(client.defaultFolder).toBe(root);
+    expect(client.projectAt(`${documents}\\Tomada Test\\Cut.toma`)).toBeNull();
+    expect(client.projectAt(`${root}\\Cut.toma`)).toBe("Cut.toma");
+    vi.mocked(console.warn).mockRestore();
+  });
+
   it("takes the default workspace written another way without a warning", async () => {
-    const os = fakeHost({ defaultWorkspace: async () => "C:\\Users\\ana\\Documents\\Tomada Test" });
+    const os = fakeHost({ defaultWorkspace: async () => "C:\\Users\\ana\\Documents\\Tomada" });
     const spawn = vi.fn(async () => engine());
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await startDesktopEngine(os, spawn, "c:/users/ana/Documents/Tomada Test/");
-    expect(spawn).toHaveBeenCalledWith("C:\\Users\\ana\\Documents\\Tomada Test");
+    await startDesktopEngine(os, spawn, "c:/users/ana/Documents/Tomada/");
+    expect(spawn).toHaveBeenCalledWith("C:\\Users\\ana\\Documents\\Tomada");
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });

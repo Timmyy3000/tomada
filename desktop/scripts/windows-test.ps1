@@ -18,7 +18,7 @@
   sidecar, bun install --frozen-lockfile, then `bun run tauri dev` (or
   `tauri build` with -Build).
 
-  The tester workspace, Documents\Tomada Test, is created if missing and is
+  The tester workspace, Documents\Tomada, is created if missing and is
   never deleted, cleaned or moved. It is the only workspace supported for now:
   the script stops on any other -Workspace.
 
@@ -33,7 +33,7 @@ param(
   [string]$DesktopRef = '',
   # Commit or tag for the engine. Empty: engineCommit from desktop\engine-pin.json.
   [string]$EngineRef = '',
-  # Tester workspace. Only <Documents>\Tomada Test (the default) is supported for now.
+  # Tester workspace. Only <Documents>\Tomada (the default) is supported for now.
   [string]$Workspace = '',
   # Where the engine worktree lives.
   [string]$EngineDir = (Join-Path $env:LOCALAPPDATA 'Tomada\engine-build'),
@@ -154,7 +154,7 @@ Info "pin     engine $($pin.engineCommit), contract $($pin.contractVersion)"
 
 # --- workspace (never deleted) ------------------------------------------------
 Step 'Tester workspace'
-$DefaultWorkspace = Full (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Tomada Test')
+$DefaultWorkspace = Full (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Tomada')
 if (-not $Workspace) { $Workspace = $DefaultWorkspace }
 $Workspace = Full $Workspace
 # The app's file and media access is granted to the default workspace only.
@@ -162,7 +162,7 @@ if ($Workspace.TrimEnd('\', '/') -ine $DefaultWorkspace.TrimEnd('\', '/')) {
   Fail "Only the default workspace is supported for now: $DefaultWorkspace. The app can't open $Workspace until the desktop host grants access to other folders. Run again without -Workspace."
 }
 if ((IsInside $Workspace $Repo) -or (IsInside $Workspace $EngineDir)) {
-  Fail "Workspace $Workspace is inside a checkout or build folder. Choose a folder outside both, e.g. Documents\Tomada Test."
+  Fail "Workspace $Workspace is inside a checkout or build folder. Choose a folder outside both, e.g. Documents\Tomada."
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $Workspace 'media') | Out-Null
 Info "$Workspace (kept across updates; this script never deletes from it)"
