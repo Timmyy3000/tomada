@@ -62,6 +62,20 @@ describe("OS file drops on Home (desktop app)", () => {
     await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.assetId === "m-os-0" && c.start === 0)).toBe(true));
   });
 
+  it("several files become one project with all of them on the timeline, one after another as chosen", async () => {
+    const client = new DropClient();
+    const { store, drop } = await renderHome(client);
+    drop(["C:\\clips\\two.mov", "C:\\clips\\one.mov", "C:\\clips\\three.mov"]);
+    await waitFor(() => expect(store.getState().busy).toBeNull());
+    expect(client.names).toEqual(["two"]);
+    const { sequence, media } = store.getState().project!;
+    const picture = sequence.clips.filter((c) => sequence.tracks.find((t) => t.id === c.trackId)!.role === "video");
+    expect(picture.map((c) => [media.find((m) => m.id === c.assetId)!.name, c.start])).toEqual([["two.mov", 0], ["one.mov", 120], ["three.mov", 240]]);
+    // One step to take back.
+    await act(() => store.getState().undo().then(() => {}));
+    expect(store.getState().project!.sequence.clips).toEqual([]);
+  });
+
   it("a second drop while the first is still creating is ignored: no empty extra project", async () => {
     const client = new DropClient();
     const { store, drop } = await renderHome(client);

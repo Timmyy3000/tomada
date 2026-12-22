@@ -291,7 +291,7 @@ export interface EditorActions {
   /**
    * Desktop app: footage dropped on Home, by path. Creates a project named
    * after the first file in the default folder, imports the files, then places
-   * a single file on the timeline or cues the first video of several as Source.
+   * them on the timeline one after another, in the order given.
    */
   createFromPaths(paths: string[]): Promise<void>;
   removeRecent(id: Id): Promise<void>;
@@ -1015,9 +1015,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           // The new project stays in Recent for later.
           if (mine !== session) return;
           await enterProject(project, result, true);
-          const firstVideo = result.imported.find((a) => a.kind === "video");
-          // Several files: cue the first video as Source and keep the timeline empty.
-          if (files.length > 1 && firstVideo) get().previewSource(firstVideo.id);
+          // One is on the timeline already; several go there one after another, in the order they were chosen.
+          if (files.length > 1 && project.media.length) await get().placeAssets(project.media.map((m) => m.id), 0);
         } catch (e) {
           set({ homeError: (e as Error).message });
         } finally {
@@ -1048,9 +1047,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           await enterProject(project, null, true);
           const result = await get().importDroppedPaths(paths);
           const ids = [...new Set(result?.imported.map((a) => a.id) ?? [])];
-          const firstVideo = result?.imported.find((a) => a.kind === "video");
-          if (ids.length === 1) await get().placeAssets(ids, 0);
-          else if (firstVideo) get().previewSource(firstVideo.id);
+          // One after another, in the order they were chosen.
+          if (ids.length) await get().placeAssets(ids, 0);
         } catch (e) {
           set({ homeError: plainError(e).text });
         } finally {
