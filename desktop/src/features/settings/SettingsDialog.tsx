@@ -1,10 +1,12 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
+import { Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { Tabs } from "../../components/Tabs";
 import { TextField } from "../../components/TextField";
+import { draftOf, patchOf } from "../home/projectSettings";
+import { useProjectForm } from "../home/ProjectSettingsDialog";
 import appIcon from "../../../src-tauri/icons/128x128.png";
 import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
@@ -45,40 +47,61 @@ const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
   { id: "about", label: "About", icon: Info },
 ];
 
-/** Settings: a dialog with its pages on the left. */
+/** Settings: a dialog with its pages on the left. The open project's page comes first. */
 export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; onPage: (p: SettingsPage) => void; onClose: () => void }) {
+  const api = useEditorApi();
+  const project = useEditor((s) => (s.screen === "editor" ? s.project : null));
+  // Here and not on the page, so what was typed stays while another page is looked at.
+  const [start] = useState(() => draftOf(project?.name ?? "", project?.sequence));
+  const form = useProjectForm({
+    mode: "edit",
+    initial: start,
+    onSubmit: async (d) => {
+      await api.getState().saveSettings(patchOf(start, d));
+      onClose();
+    },
+    onClose,
+  });
+  const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...PAGES] : PAGES;
+  const at = pages.some((p) => p.id === page) ? page : "general";
+  const close = project ? form.dismiss : onClose;
   return (
-    <DialogFrame title="Settings" bare width={920} height={640} onClose={onClose}>
-      <div className={styles.layout}>
-        <nav className={styles.nav} aria-label="Settings pages">
-          <h2 className={styles.title}>Settings</h2>
-          {PAGES.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              className={styles.navItem}
-              aria-current={p.id === page ? "page" : undefined}
-              data-first={p.id === page || undefined}
-              onClick={() => onPage(p.id)}
-            >
-              <p.icon size={16} aria-hidden />
-              {p.label}
-            </button>
-          ))}
-        </nav>
-        <main className={styles.main}>
-          <div className={styles.head}>
-            <h2 className={styles.pageTitle}>{PAGES.find((p) => p.id === page)?.label}</h2>
-            <IconButton label="Close" data-close onClick={onClose}>
-              <X size={18} />
-            </IconButton>
-          </div>
-          <OverlayScroll wrapperClassName={styles.scroll} className={styles.body}>
-            {page === "general" ? <General /> : page === "providers" ? <Providers /> : page === "about" ? <About /> : <Shortcuts />}
-          </OverlayScroll>
-        </main>
-      </div>
-    </DialogFrame>
+    <>
+      <DialogFrame title="Settings" bare width={920} height={640} onClose={close}>
+        <div className={styles.layout}>
+          <nav className={styles.nav} aria-label="Settings pages">
+            <h2 className={styles.title}>Settings</h2>
+            {pages.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={styles.navItem}
+              data-apart={p.id === "project" || undefined}
+                aria-current={p.id === at ? "page" : undefined}
+                data-first={p.id === at || undefined}
+                onClick={() => onPage(p.id)}
+              >
+                <p.icon size={16} aria-hidden />
+                {p.label}
+              </button>
+            ))}
+          </nav>
+          <main className={styles.main}>
+            <div className={styles.head}>
+              <h2 className={styles.pageTitle}>{pages.find((p) => p.id === at)?.label}</h2>
+              <IconButton label="Close" data-close onClick={close}>
+                <X size={18} />
+              </IconButton>
+            </div>
+            <OverlayScroll wrapperClassName={styles.scroll} className={styles.body}>
+              {at === "project" ? form.fields : at === "general" ? <General /> : at === "providers" ? <Providers /> : at === "about" ? <About /> : <Shortcuts />}
+            </OverlayScroll>
+            {at === "project" && <div className={styles.foot}>{form.footer}</div>}
+          </main>
+        </div>
+      </DialogFrame>
+      {project && form.question}
+    </>
   );
 }
 

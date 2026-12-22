@@ -168,7 +168,7 @@ describe("Home", () => {
       await user.click(screen.getByRole("button", { name: "Swap width and height" }));
       expect(screen.getByLabelText("Width in pixels")).toHaveValue("2160");
       expect(screen.getByLabelText("Height in pixels")).toHaveValue("3840");
-      expect(screen.getByText("9:16 · Portrait")).toBeInTheDocument();
+      expect(screen.getByText("9:16, portrait")).toBeInTheDocument();
     });
 
     it("checks a custom size and a target before creating", async () => {

@@ -17,6 +17,7 @@
 .title { margin: 0; font-size: 28px; line-height: 34px; font-weight: var(--weight-semibold); letter-spacing: -0.4px; overflow-wrap: anywhere; }
 
 .hero { display: flex; gap: 40px; }
+.heroTitle { cursor: pointer; }
 .hero p { margin: 0; font-size: var(--type-reading-size); line-height: var(--type-reading-leading); color: var(--color-text-muted); overflow-wrap: anywhere; }
 /* As large as the design draws it, and no taller than leaves a row of projects in the window. */
 .heroStill { flex: 0 1 min(928px, (100vh - 378px) * 16 / 9); min-width: 320px; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-panel); background: var(--color-raised); cursor: pointer; }
