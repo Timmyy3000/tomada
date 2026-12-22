@@ -43,7 +43,7 @@ describe("engine stopped (L16)", () => {
     const { client, store } = await mount();
     act(() => store.setState({ saveState: { kind: "saved", at: 0 } }));
     act(() => client.stop());
-    expect(screen.getByRole("alert")).toHaveTextContent("The engine stopped. Your edits are saved.");
+    expect(screen.getByRole("alert")).toHaveTextContent("The engine stoppedYour edits are saved. Editing and playing wait until it runs again.");
   });
 
   it("sets the watch up again only once the project is open in the new engine", async () => {
@@ -69,7 +69,7 @@ describe("engine stopped (L16)", () => {
     act(() => store.setState({ playing: true }));
     act(() => client.stop());
     // The demo header says "Not saved to disk", so the banner doesn't claim the edits are saved.
-    expect(screen.getByRole("alert")).toHaveTextContent(/^The engine stopped\.Restart engine$/);
+    expect(screen.getByRole("alert")).toHaveTextContent(/^The engine stoppedEditing and playing wait until it runs again\.Restart engine$/);
     expect(store.getState().playing).toBe(false);
     const open = vi.spyOn(client, "openProject");
     await user.click(screen.getByRole("button", { name: "Restart engine" }));
@@ -86,7 +86,7 @@ describe("engine stopped (L16)", () => {
     act(() => client.stop());
     await user.click(screen.getByRole("button", { name: "Restart engine" }));
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(/^Couldn't restart the engine\./);
+    expect(alert).toHaveTextContent(/^Couldn't restart the engine/);
     expect(alert.querySelector("details")).toHaveTextContent("tomada-mcp.exe wasn't found.");
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
