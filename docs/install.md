@@ -1,7 +1,7 @@
 # Installing Tomada on Windows (alpha)
 
 Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
-Windows 10 and 11, 64-bit: about 124 MB to download and 300 MB installed.
+Windows 11, 64-bit: about 124 MB to download and 300 MB installed. Windows 10 should work but hasn't been tested.
 
 `SHA256SUMS.txt` beside it holds the installer's SHA-256. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
@@ -41,12 +41,20 @@ Only do this for an installer you downloaded from the project's own Releases pag
 | What | Where |
 |---|---|
 | The app, engine, agent host and ffmpeg | `%LOCALAPPDATA%\Tomada\` |
-| Your projects (the default workspace) | `Documents\Tomada Test\` |
+| Your projects | `Documents\Tomada Test\` |
+| Copies of the media you import | `Documents\Tomada Test\media\` |
+| Exported videos and project copies | `Documents\Tomada Test\exports\` |
 | Recent projects and session records | `%APPDATA%\Tomada\` |
 | Speech models for captions | `%LOCALAPPDATA%\Tomada\models\` |
 | The app's WebView data (cache, storage) | `%LOCALAPPDATA%\dev.tomada.desktop\` |
 
-Agent turns use your own Claude Code or Codex, installed and signed in as usual. Tomada doesn't install either one.
+Importing copies a file into `media`, so allow for a second copy of your footage. A file that is already in the
+projects folder is used where it is.
+
+## Connecting the agent
+
+The agent uses your own Claude Code or Codex. Tomada doesn't install either one. Install one and sign in to it, then open
+**Settings > Providers** in Tomada and select **Connect** beside it.
 
 ## Uninstalling
 
