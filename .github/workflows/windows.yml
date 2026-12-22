@@ -1,0 +1,31 @@
+name: Windows check
+
+# The engine is tested on Linux (ci.yml). This compiles what is only for Windows, without linking or running it.
+on:
+  push:
+    branches: [main, "ci/**"]
+    paths: ["src/**", "tests/**", "examples/**", "build.rs", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked --target x86_64-pc-windows-msvc --all-targets
