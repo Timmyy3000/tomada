@@ -175,7 +175,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
                   }}
                 />
                 <span className={styles.well} aria-hidden>
-                  <span key={turn} className={styles.outline} data-turn={turn > 0 || undefined} style={{ width: (36 * pw) / Math.max(pw, ph), height: (36 * ph) / Math.max(pw, ph) }} />
+                  <span key={turn} className={styles.outline} data-turn={turn > 0 || undefined} style={{ width: (37.5 * pw) / Math.max(pw, ph * 1.25), height: (37.5 * ph) / Math.max(pw, ph * 1.25) }} />
                 </span>
               </>
             )}
@@ -251,6 +251,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
       alert
       title={mode === "new" ? "Discard new project?" : "Discard changes?"}
       width={400}
+      height={172}
       onClose={() => setConfirm(false)}
       actions={
         <>
@@ -282,6 +283,7 @@ export function ProjectSettingsDialog(props: Props) {
       <DialogFrame
         title={props.mode === "new" ? "New project" : "Project settings"}
         width={480}
+        height={456}
         onClose={form.dismiss}
         actions={
           <>
@@ -290,7 +292,7 @@ export function ProjectSettingsDialog(props: Props) {
           </>
         }
       >
-        {form.fields}
+        <div className={styles.inDialog}>{form.fields}</div>
       </DialogFrame>
       {form.question}
     </>

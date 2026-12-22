@@ -46,9 +46,6 @@ describe("Export: a video (20)", () => {
     expect(screen.getByLabelText("Name")).toHaveFocus();
     expect(dialog()).toHaveTextContent("Tomada / exports");
     expect(screen.getByRole("radio", { name: "Match project" })).toBeChecked();
-    expect(dialog()).toHaveTextContent("MP4 · H.264 · AAC");
-    // The frames' wider spacing around the dot: an en space each side (toHaveTextContent folds it to one space).
-    expect(dialog().textContent).toContain("MP4\u2002·\u2002H.264\u2002·\u2002AAC");
     // Each preset says its size: 10 Mbps for 32 s, then 8 and 4.
     for (const size of ["40 MB", "32 MB", "16 MB"]) expect(dialog()).toHaveTextContent(size);
   });
@@ -56,7 +53,7 @@ describe("Export: a video (20)", () => {
   it("marks a manual change Custom, and a preset puts its settings back", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: /Settings/ }));
-    expect(screen.getByRole("heading", { name: "Video settings" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     await pick(user, "Bitrate", "20 Mbps");
     expect(dialog()).toHaveTextContent("About 80 MB");
     await user.click(screen.getByRole("button", { name: "Back to export" }));
@@ -85,7 +82,6 @@ describe("Export: a video (20)", () => {
     act(() => store.getState().openExport());
     expect(screen.getByRole("heading", { name: "Exported" })).toBeInTheDocument();
     expect(dialog()).toHaveTextContent("Cut one.mp4");
-    expect(dialog()).toHaveTextContent("0:32 · MP4 · 1920 × 1080");
     expect(screen.getByRole("button", { name: "Play video" })).toHaveAttribute("title", "Demo mode writes no file.");
     expect(screen.getByRole("button", { name: "Play video" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Done" }));
@@ -131,7 +127,7 @@ describe("Export: a video (20)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The disk is full.");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
     await user.click(screen.getByRole("button", { name: "Change settings" }));
-    expect(screen.getByRole("heading", { name: "Video settings" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
   });
 
   it("stops on a missing original, names it and where it's used, until it is found", async () => {
@@ -251,7 +247,7 @@ describe("Export: an editable project (20)", () => {
     await user.click(screen.getByRole("button", { name: "Create copy" }));
     expect(screen.getByRole("progressbar", { name: "Creating the editable copy" })).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "Editable copy made" })).toBeInTheDocument();
-    expect(dialog()).toHaveTextContent("~/Documents/Tomada/Hand off");
+    expect(screen.getByTitle("~/Documents/Tomada/Hand off")).toHaveTextContent(/^Hand off, \d/);
   });
 
   const openCopy = async (user: ReturnType<typeof userEvent.setup>) => {

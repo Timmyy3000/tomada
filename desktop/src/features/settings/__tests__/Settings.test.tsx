@@ -88,7 +88,7 @@ describe("Settings (24)", () => {
     expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
     // Swatches show the palette in the appearance now in use.
     const swatch = within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
-    expect(swatch.style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+    expect(swatch.style.background).toBe("rgb(17, 29, 38)"); // ocean's dark ground, #111d26
     await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
     expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
     const again = createEditorStore(new FixtureClient());
@@ -114,10 +114,10 @@ describe("Settings (24)", () => {
       openWithKeys();
       await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
       const swatch = () => within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
-      expect(swatch().style.background).toBe("rgb(246, 251, 253)"); // ocean's light panel, #f6fbfd
+      expect(swatch().style.background).toBe("rgb(234, 242, 246)"); // ocean's light ground, #eaf2f6
       dark = true;
       act(() => listeners.forEach((cb) => cb()));
-      expect(swatch().style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+      expect(swatch().style.background).toBe("rgb(17, 29, 38)"); // ocean's dark ground, #111d26
     } finally {
       window.matchMedia = was;
     }

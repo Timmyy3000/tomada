@@ -347,7 +347,9 @@ export function Home() {
               </div>
             </>
           )}
-          <SettingsButton />
+          <span className={styles.gear}>
+            <SettingsButton />
+          </span>
         </div>
         <WindowControls className={styles.windowControls} />
       </header>
@@ -396,7 +398,7 @@ export function Home() {
                 </>
               ) : (
                 <>
-                  <h2 id="recent-heading" className={styles.heading} role="status">
+                  <h2 id="recent-heading" className={`${styles.heading} ${styles.found}`} role="status">
                     {visible.length === 1 ? "1 project matches" : `${visible.length} projects match`}
                   </h2>
                   <div className={styles.grid}>{cards(visible)}</div>
@@ -606,7 +608,7 @@ function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: A
       label={`${recent.name} options`}
       trigger={
         <IconButton label={`More for ${recent.name}`} aria-haspopup="dialog" aria-expanded={open} data-popover-trigger onClick={() => setOpen((o) => !o)} onKeyDown={onKeyDown}>
-          <Ellipsis size={16} aria-hidden />
+          <Ellipsis size={17} aria-hidden />
         </IconButton>
       }
     >
@@ -675,7 +677,8 @@ function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting
               Continue
             </Button>
           )}
-          {menu}
+          {/* A missing one shows both of its menu's lines already. */}
+          {!recent.missing && menu}
         </div>
       </div>
     </section>
