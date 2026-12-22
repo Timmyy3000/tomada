@@ -122,9 +122,9 @@ const GHOST_ABOVE_RULE = 36;
  */
 const MIXER_BUTTON = 80;
 const TOOLS = 121;
-/** The row height slider and its icon. */
-const ROWS = 74;
-export const TOOLBAR_FULL = 560 + MIXER_BUTTON + TOOLS + ROWS;
+export const TOOLBAR_FULL = 560 + MIXER_BUTTON + TOOLS;
+/** With the row height slider too: it is the first to go. */
+const TOOLBAR_ROWS = TOOLBAR_FULL + 74;
 export const TOOLBAR_NO_SLIDER = 480 + MIXER_BUTTON + TOOLS;
 /** Space under the last row (10D bottom inset). */
 const CONTENT_BOTTOM = 12;
@@ -333,6 +333,7 @@ function TimelineBody({ project }: { project: Project }) {
   // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Q, W, Delete, Fit and the zoom
   // buttons move into More. The tools, Snap and the time always stay.
   const noSlider = panelWidth < TOOLBAR_FULL;
+  const noRowSlider = panelWidth < TOOLBAR_ROWS;
   const compactTools = panelWidth < TOOLBAR_NO_SLIDER;
   const ppf = scale.pxPerFrame;
   const fit = zoom <= 1;
@@ -1239,7 +1240,7 @@ function TimelineBody({ project }: { project: Project }) {
         </div>
       )}
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
-      <Keep deps={[seq, selected, tool, trimStart, trimEnd, rippleDelete, splitNow, canDelete, snapping, fps, duration, compactTools, noSlider, mixerOpen, menuOpen, fit, closest, playing, playTarget, picking, range]}>
+      <Keep deps={[seq, selected, tool, trimStart, trimEnd, rippleDelete, splitNow, canDelete, snapping, fps, duration, compactTools, noSlider, noRowSlider, mixerOpen, menuOpen, fit, closest, playing, playTarget, picking, range]}>
         {() => (
           <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
             <div className={styles.group}>
@@ -1301,7 +1302,7 @@ function TimelineBody({ project }: { project: Project }) {
               {!noSlider && (
                 <ZoomSlider />
               )}
-              {!noSlider && <RowSlider onFit={() => fitNow.current()} />}
+              {!noRowSlider && <RowSlider onFit={() => fitNow.current()} />}
               {!compactTools && (
                 <IconButton label="Zoom in" title="Zoom in  =" aria-keyshortcuts="=" disabled={closest} onClick={() => api.getState().setZoom(api.getState().zoom * 2)}>
                   <ZoomIn size={16} />

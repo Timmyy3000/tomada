@@ -5,9 +5,9 @@ import type { EnginePicture } from "../../../adapter/engine/engineClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Viewer } from "../Viewer";
 
-/** The viewer on a project with a word over all of it, which only the engine can draw; its stretches never end. */
+/** The viewer on a project with a word over all of it, which only the engine can draw; its stretches only end when stopped. */
 async function shown(frame: EnginePicture["frame"]) {
-  const stretch = vi.fn<EnginePicture["stretch"]>(() => new Promise(() => {}));
+  const stretch = vi.fn<EnginePicture["stretch"]>((_from, _to, _key, signal) => new Promise((_done, stopped) => signal.addEventListener("abort", () => stopped(new Error("cancelled")))));
   const engine: EnginePicture = {
     state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] }, layers: [{ id: "t", kind: "text", text: "Words" }] },
     fps: { n: 30n, d: 1n },
