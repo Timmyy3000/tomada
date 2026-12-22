@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import "@fontsource/dm-sans/400.css";
+import "@fontsource-variable/dm-sans"; // the interface, in weights between the usual ones
+import "@fontsource/dm-sans/400.css"; // captions, from here to Manrope
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
 import "@fontsource/dm-sans/700.css"; // Bold captions, as the engine draws them
@@ -16,6 +17,7 @@ import { installInputModality } from "./app/inputModality";
 installViewCommands();
 installInputModality();
 // Before anything needs them: a weight first used by the editor would hold up a project's first picture.
+void document.fonts?.load('450 13px "DM Sans Variable"').catch(() => {});
 for (const weight of [400, 500, 600, 700]) void document.fonts?.load(`${weight} 14px "DM Sans"`).catch(() => {});
 
 /** Start the engine (desktop) or the demo client (browser), then show the app. */

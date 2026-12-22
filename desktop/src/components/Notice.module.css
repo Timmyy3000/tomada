@@ -5,7 +5,7 @@
   gap: var(--space-12);
   padding: var(--space-12) 14px;
   border: 1px solid var(--color-control-border);
-  border-radius: var(--radius-popover);
+  border-radius: 13px;
   background: var(--color-popover);
   color: var(--color-text-muted);
   font-size: var(--type-ui-size);

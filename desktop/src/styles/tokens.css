@@ -34,10 +34,10 @@
   --type-heading-leading: 32px;
   --type-display-size: 34px;
   --type-display-leading: 42px;
-  --font-sans: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Manrope", "DM Sans", system-ui, sans-serif;
-  --weight-regular: 400;
-  --weight-medium: 500;
+  --weight-regular: 450;
+  --weight-medium: 550;
   --weight-semibold: 600;
   --weight-display: 700;
   --stroke-control: 1px;

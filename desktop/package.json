@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.353",
+    "@fontsource-variable/dm-sans": "5.3.1",
     "@fontsource/dm-sans": "5.3.1",
     "@fontsource/manrope": "5.3.2",
     "@tauri-apps/api": "2.13.0",
