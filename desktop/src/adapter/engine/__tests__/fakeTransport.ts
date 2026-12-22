@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import type { LineTransport } from "../transport";
 
 type Msg = { jsonrpc: "2.0"; id?: number; method: string; params?: Record<string, unknown> };
@@ -49,7 +50,7 @@ export const toolResult = (id: number, body: unknown, isError = false) => ({
   result: { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body, isError },
 });
 
-export const initResult = (id: number, contract = "0.37.1") => ({
+export const initResult = (id: number, contract = ENGINE_CONTRACT) => ({
   jsonrpc: "2.0",
   id,
   result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tomada", version: "0.0.1", contract } },

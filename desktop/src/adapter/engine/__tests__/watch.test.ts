@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import { EngineClient } from "../engineClient";
 import type { EngineClip, EngineStatus, TimelineDiff } from "../wire";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
@@ -20,7 +21,7 @@ function engine(diff: Partial<TimelineDiff> = {}) {
   let watchRevision = 1;
   const fail = { diff: 0, status: 0 };
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: 1,
     head_revision: 1,
     state_hash: "1",

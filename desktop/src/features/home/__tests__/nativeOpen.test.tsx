@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../../../adapter/engine/engineClient";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,7 +30,7 @@ function fakeEngine(projects: Record<string, "ok" | "corrupt" | "newer_format">)
   let head = 0;
   const created: string[] = [];
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: head,
     head_revision: head,
     state_hash: String(head),

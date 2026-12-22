@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import { EngineClient } from "../engineClient";
 import type { EngineClip, EngineStatus } from "../wire";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
@@ -12,7 +13,7 @@ function engine() {
   let clips = [clip("mine", "0")];
   let reads = 0;
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: head,
     head_revision: head,
     state_hash: String(head),
@@ -68,7 +69,7 @@ describe("asset durations follow a frame-rate change", () => {
     let head = 1;
     let rate = "30";
     const status = (): EngineStatus => ({
-      contract: "0.37.1",
+      contract: ENGINE_CONTRACT,
       revision: head,
       head_revision: head,
       state_hash: String(head),
@@ -102,7 +103,7 @@ describe("where Undo stops", () => {
     const t = new FakeTransport();
     let head = start;
     const status = (): EngineStatus => ({
-      contract: "0.37.1",
+      contract: ENGINE_CONTRACT,
       revision: head,
       head_revision: head,
       state_hash: `${start}-${head}`,
@@ -150,7 +151,7 @@ describe("where Undo stops", () => {
   it("offers no undo of a setting only the app holds: there is no revision to take back", async () => {
     const client = engineAt(5);
     await client.openProject("p.toma");
-    expect(await client.applyEdit("p.toma", { type: "track", trackId: "V1", patch: { hidden: true } })).toMatchObject({ local: true });
+    expect(await client.applyEdit("p.toma", { type: "track", trackId: "V1", patch: { color: "rose" } })).toMatchObject({ local: true });
     expect((await client.applyEdit("p.toma", mute)).local).toBeUndefined();
   });
 });

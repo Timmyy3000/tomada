@@ -46,7 +46,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
   };
 }
 
-function engine(contract = "0.37.1") {
+function engine(contract = ENGINE_CONTRACT) {
   const t = new FakeTransport();
   t.responder = (m) => (m.method === "initialize" ? initResult(m.id!, contract) : undefined);
   return t;
@@ -228,7 +228,7 @@ describe("DesktopEngineClient", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.37.1",
+          contract: ENGINE_CONTRACT,
           revision: head,
           head_revision: head,
           state_hash: String(head),
@@ -278,7 +278,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.37.1",
+          contract: ENGINE_CONTRACT,
           revision: 1,
           head_revision: 1,
           state_hash: "1",
@@ -469,13 +469,6 @@ describe("DesktopEngineClient.exportVideo", () => {
     await expect(client.allowEffects("Cut.toma")).rejects.toThrow(/couldn't save.*access denied/);
   });
 
-  it("says plainly when the engine is too old to change text and graphics", async () => {
-    const client = new DesktopEngineClient(withProject("media/a.mp4"), ROOT, fakeHost());
-    await client.connect();
-    expect(client.unsupported("layers")).toMatch(/^This Tomada's engine is too old to change text and graphics by hand \(it is 0\.37\.\d+, and that needs 0\.38\.0\)\. Update Tomada/);
-    expect(client.unsupported("removeLayers")).toBe(client.unsupported("layers"));
-  });
-
   it("exports media at a whole path inside the workspace (only outside is refused)", async () => {
     const exportEngine = vi.fn(async (): Promise<FakeTransport> => {
       throw new Error("export engine started");
@@ -538,7 +531,7 @@ describe("DesktopEngineClient.exportVideo", () => {
       const name = (m.params as { name?: string } | undefined)?.name;
       if (name === "project_status")
         return toolResult(m.id!, {
-          contract: "0.37.1",
+          contract: ENGINE_CONTRACT,
           revision: 1,
           head_revision: 1,
           state_hash: "1",
