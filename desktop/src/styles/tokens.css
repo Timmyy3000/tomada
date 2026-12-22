@@ -212,6 +212,10 @@
     --color-warning: #f0c37a;
     --color-error: #ff9d94;
     --color-error-bg: #3a2422;
+    --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));
+    --color-error-bg-pressed: color-mix(in srgb, var(--color-error) 12%, var(--color-error-bg));
+    --color-error-strong: color-mix(in srgb, var(--color-error) 75%, var(--color-text));
+    --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
     --color-playhead: #ffab87;
     --color-popover: #232323;
     --color-dialog: #1b1b1b;
@@ -285,6 +289,10 @@
   --color-warning: #f0c37a;
   --color-error: #ff9d94;
   --color-error-bg: #3a2422;
+  --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));
+  --color-error-bg-pressed: color-mix(in srgb, var(--color-error) 12%, var(--color-error-bg));
+  --color-error-strong: color-mix(in srgb, var(--color-error) 75%, var(--color-text));
+  --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
   --color-playhead: #ffab87;
   --color-popover: #232323;
   --color-dialog: #1b1b1b;

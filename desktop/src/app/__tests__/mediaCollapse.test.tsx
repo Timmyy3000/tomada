@@ -28,6 +28,10 @@ const panel = () => document.getElementById("left-panels")!;
 const railMedia = () => screen.getByRole("button", { name: "Media" });
 const collapseButton = () => screen.getByRole("button", { name: "Collapse left panel", hidden: true });
 const search = () => screen.getByRole("searchbox", { name: "Search media", hidden: true });
+const searchFor = async (user: ReturnType<typeof userEvent.setup>, words: string) => {
+  await user.click(screen.getByRole("button", { name: "Search media" }));
+  await user.type(search(), words);
+};
 const shell = () => panel().parentElement!;
 /** Hidden Media takes no column and no gutter (the patch's .mediaHidden, here driven by CSS variables). */
 const mediaHidden = () => shell().style.getPropertyValue("--media-width") === "0px" && shell().style.getPropertyValue("--media-gutter") === "0px";
@@ -65,7 +69,7 @@ describe("collapsing the Media panel", () => {
 
   it("keeps the search text and filtered list through collapse and reopen", async () => {
     const user = userEvent.setup();
-    await user.type(search(), "beach");
+    await searchFor(user, "beach");
     expect(within(panel()).getAllByRole("option")).toHaveLength(1);
     await user.click(collapseButton());
     await user.click(railMedia());
@@ -75,7 +79,7 @@ describe("collapsing the Media panel", () => {
 
   it("keeps the panel's state behind another rail tool too", async () => {
     const user = userEvent.setup();
-    await user.type(search(), "street");
+    await searchFor(user, "street");
     await user.click(screen.getByRole("button", { name: "Captions" }));
     expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
     await user.click(railMedia());
@@ -85,7 +89,7 @@ describe("collapsing the Media panel", () => {
 
   it("shows Effects in Media's place from the wand, and Media comes back as it was (17A)", async () => {
     const user = userEvent.setup();
-    await user.type(search(), "street");
+    await searchFor(user, "street");
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(screen.getByRole("tab", { name: "Effects" })).toBeVisible();
     expect(screen.getByRole("searchbox", { name: "Search filters" })).toBeVisible();
@@ -98,7 +102,7 @@ describe("collapsing the Media panel", () => {
 
   it("shows Captions in Media's place from the rail, and Media comes back as it was (18A)", async () => {
     const user = userEvent.setup();
-    await user.type(search(), "street");
+    await searchFor(user, "street");
     await user.click(screen.getByRole("button", { name: "Captions" }));
     expect(screen.getByRole("tab", { name: "Captions" })).toBeVisible();
     expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
