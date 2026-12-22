@@ -8,6 +8,8 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -179,7 +181,7 @@ pub fn asks_matrix(video: &VideoInfo) -> bool {
 pub fn matrices(files: &[PathBuf]) -> Result<Vec<String>> {
     let (next, said) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
-        for _ in 0..files.len().min(SIDE_BY_SIDE) {
+        for _ in 0..files.len().min(side_by_side()) {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(file) = files.get(i) else { break };
@@ -776,27 +778,51 @@ pub struct Wanted {
 /// frame, so files share one.
 const SHARED: usize = 8;
 const SIDE_BY_SIDE: usize = 8;
+/// The most bytes of RGB8 one FFmpeg stacks; a frame larger than that has it to itself.
+const STACKED: usize = 32 << 20;
 
-/// One frame of each of many files as packed RGB8, in the order asked for:
-/// the pixels a [`FrameReader`] gives, without a process for each.
+/// How many run side by side here: half the processor's threads at most, as
+/// each also has the program's own start to get through.
+fn side_by_side() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, SIDE_BY_SIDE)
+}
+
+/// One frame of each of many files as opaque RGBA8, in the order asked for:
+/// the pixels a [`FrameReader`] gives, without a process for each. Beside the
+/// frames themselves it holds at most [`STACKED`] bytes for each process, or
+/// one frame where that is more.
 pub fn frames_at_once(wanted: &[Wanted]) -> Result<Vec<Vec<u8>>> {
     // Frames of one width are stacked into one picture, exactly as they are.
     let mut widths: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
     wanted.iter().enumerate().for_each(|(i, w)| widths.entry(w.width).or_default().push(i));
-    let batches: Vec<&[usize]> = widths.values().flat_map(|of| of.chunks(SHARED)).collect();
+    let size = |i: usize| wanted[i].width as usize * wanted[i].height as usize * 3;
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    for of in widths.values() {
+        let (mut batch, mut bytes) = (Vec::new(), 0);
+        for i in of {
+            if !batch.is_empty() && (batch.len() == SHARED || bytes + size(*i) > STACKED) {
+                batches.push(std::mem::take(&mut batch));
+                bytes = 0;
+            }
+            batch.push(*i);
+            bytes += size(*i);
+        }
+        batches.push(batch);
+    }
     let (next, made) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(vec![None; wanted.len()]));
     std::thread::scope(|scope| {
-        for _ in 0..batches.len().min(SIDE_BY_SIDE) {
+        for _ in 0..batches.len().min(side_by_side()) {
             scope.spawn(|| {
                 while let Some(batch) = batches.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                     let of: Vec<&Wanted> = batch.iter().map(|i| &wanted[*i]).collect();
                     // Whatever a batch cannot do is read file by file below, which also says what is wrong.
                     let Some(stacked) = stacked(&of) else { continue };
                     let mut rest = &stacked[..];
-                    let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
-                    for i in *batch {
-                        let (frame, after) = rest.split_at(wanted[*i].width as usize * wanted[*i].height as usize * 3);
-                        (made[*i], rest) = (Some(frame.to_vec()), after);
+                    for i in batch {
+                        let (frame, after) = rest.split_at(size(*i));
+                        let frame = crate::image::rgba_of(frame);
+                        made.lock().unwrap_or_else(|e| e.into_inner())[*i] = Some(frame);
+                        rest = after;
                     }
                 }
             });
@@ -807,7 +833,7 @@ pub fn frames_at_once(wanted: &[Wanted]) -> Result<Vec<Vec<u8>>> {
         .zip(wanted)
         .map(|(made, w)| match made {
             Some(frame) => Ok(frame),
-            None => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref())?.frame(w.frame).map(<[u8]>::to_vec),
+            None => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref())?.frame(w.frame).map(crate::image::rgba_of),
         })
         .collect()
 }
@@ -844,7 +870,9 @@ pub const LOOK_AHEAD: i64 = 240;
 
 /// Decodes a run of source video frames in order as packed RGB8.
 pub struct FrameReader {
-    child: Child,
+    child: Arc<Mutex<Child>>,
+    /// Set when nobody wants more of it, from whichever thread.
+    ended: Arc<AtomicBool>,
     stdout: ChildStdout,
     first: i64,
     /// Index of the frame held in `frame`; `first - 1` before any read.
@@ -905,7 +933,7 @@ impl FrameReader {
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some(), part, matrix })
+        Ok(FrameReader { child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some(), part, matrix })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -933,10 +961,16 @@ impl FrameReader {
                     return Err(stopped(&self.file, index));
                 }
                 let file = self.file.clone();
-                // The buffer keeps its size; only the process is new.
-                let frame = std::mem::take(&mut self.frame);
-                *self = FrameReader::start(&file, (0, 0), self.part, self.first, self.last, None, self.matrix)?;
-                self.frame = frame;
+                // The buffer keeps its size; only the process is new. The old one ends with `new`.
+                let mut new = FrameReader::start(&file, (0, 0), self.part, self.first, self.last, None, self.matrix)?;
+                {
+                    let mut child = held(&self.child);
+                    if self.ended.load(Ordering::SeqCst) {
+                        return Err(err("reading the source frames was ended"));
+                    }
+                    std::mem::swap(&mut *child, &mut *held(&new.child));
+                }
+                std::mem::swap(&mut self.stdout, &mut new.stdout);
                 continue;
             }
             self.at += 1;
@@ -947,8 +981,82 @@ impl FrameReader {
 
 impl Drop for FrameReader {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let mut child = held(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn held<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads the frames of a run on a thread of its own, ahead of the frame being
+/// drawn, and makes of each what the drawing needs.
+pub struct Ahead<T> {
+    made: Option<std::sync::mpsc::Receiver<Result<(i64, T)>>>,
+    held: Option<(i64, T)>,
+    /// The frames still to come, last first.
+    coming: Vec<i64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// The reader's process, to end a read that is under way.
+    child: Arc<Mutex<Child>>,
+    ended: Arc<AtomicBool>,
+}
+
+impl<T: Clone + Send + 'static> Ahead<T> {
+    /// Read the frames of `run`, in rising order, from `reader`. `make` gets
+    /// each frame's RGB8. At most `waiting` made frames wait for their turn,
+    /// beside one in the making and the one last asked for.
+    pub fn new(mut reader: FrameReader, run: Vec<i64>, waiting: usize, make: impl Fn(i64, &[u8]) -> T + Send + 'static) -> Ahead<T> {
+        let (give, made) = std::sync::mpsc::sync_channel(waiting);
+        let frames = run.clone();
+        let (child, ended) = (reader.child.clone(), reader.ended.clone());
+        let thread = std::thread::spawn(move || {
+            for frame in frames {
+                let clock = crate::timing::start();
+                let read = reader.frame(frame);
+                let clock = crate::timing::add("beside: read a source frame", clock);
+                let one = read.map(|rgb| (frame, make(frame, rgb)));
+                crate::timing::add("beside: convert a source frame", clock);
+                let failed = one.is_err();
+                // Nobody waits for more: the render ended early.
+                if give.send(one).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        Ahead { made: Some(made), held: None, coming: run.into_iter().rev().collect(), thread: Some(thread), child, ended }
+    }
+
+    /// True when `frame` is the one last given or still to come.
+    pub fn reaches(&self, frame: i64) -> bool {
+        self.held.as_ref().is_some_and(|(at, _)| *at == frame) || self.coming.binary_search_by(|f| frame.cmp(f)).is_ok()
+    }
+
+    pub fn frame(&mut self, frame: i64) -> Result<T> {
+        while self.held.as_ref().is_none_or(|(at, _)| *at < frame) {
+            let next = self.made.as_ref().and_then(|made| made.recv().ok());
+            self.held = Some(next.ok_or_else(|| err(format!("the decoder stopped before source frame {frame}")))??);
+            self.coming.pop();
+        }
+        match &self.held {
+            Some((at, made)) if *at == frame => Ok(made.clone()),
+            _ => Err(err(format!("source frame {frame} was not asked for ahead"))),
+        }
+    }
+}
+
+impl<T> Drop for Ahead<T> {
+    fn drop(&mut self) {
+        // The thread stops at the next frame it would give. A read under way, which may take long or
+        // never end, ends with its process. Said first, so that no other is started in its place.
+        self.made = None;
+        self.ended.store(true, Ordering::SeqCst);
+        let _ = held(&self.child).kill();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

@@ -18,6 +18,9 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
 use sha2::{Digest, Sha256};
@@ -100,6 +103,108 @@ pub struct FrameCache {
     session: Session,
     /// The frame stored last: its key, the hash of its pixels and its PNG.
     last: Option<(Key, [u8; 32], Vec<u8>)>,
+    /// Frames handed over by [`FrameCache::put_later`] and not in place yet.
+    later: Option<Later>,
+}
+
+/// Threads that make entries of frames while a render draws the next ones.
+/// They pack, hash and write; putting an entry in place and keeping the
+/// directory under its limit stays with the cache itself.
+struct Later {
+    jobs: Option<SyncSender<Job>>,
+    made: Receiver<(Key, Option<(PathBuf, u64)>)>,
+    /// The pixels of each frame on its way, so that it is there meanwhile.
+    pending: HashMap<Key, Arc<Vec<u8>>>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+/// A frame to make an entry of: its key, its pixels and size, and where the
+/// entry will be.
+struct Job {
+    key: Key,
+    width: u32,
+    height: u32,
+    rgb: Arc<Vec<u8>>,
+    path: PathBuf,
+}
+
+impl Later {
+    fn start() -> Later {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4);
+        // As many wait as are being made; a render that gets further ahead waits here.
+        let (jobs, take) = sync_channel::<Job>(threads);
+        let (give, made) = channel();
+        let take = Arc::new(Mutex::new(take));
+        let threads = (0..threads)
+            .map(|_| {
+                let (take, give) = (take.clone(), give.clone());
+                std::thread::spawn(move || loop {
+                    let job = take.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(job) = job else { break };
+                    // Whatever happens to one frame, its key is answered for: `settle` waits for each.
+                    let make = || entry(&job.key, job.width, job.height, &job.rgb).and_then(|(head, _, png)| written(&job.path, &head, &png).map(|tmp| (tmp, (head.len() + png.len()) as u64)));
+                    let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or(None);
+                    if give.send((job.key, entry)).is_err() {
+                        break;
+                    }
+                })
+            })
+            .collect();
+        Later { jobs: Some(jobs), made, pending: HashMap::new(), threads }
+    }
+}
+
+impl Drop for Later {
+    fn drop(&mut self) {
+        self.jobs = None;
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+        // Entries nobody put in place are only temporary files.
+        while let Ok((_, entry)) = self.made.try_recv() {
+            if let Some((tmp, _)) = entry {
+                let _ = fs::remove_file(tmp);
+            }
+        }
+    }
+}
+
+/// The head of a frame's entry, the hash of its pixels and its body, the PNG
+/// `render_png` writes for this frame.
+fn entry(key: &Key, width: u32, height: u32, rgb: &[u8]) -> Option<(Vec<u8>, [u8; 32], Vec<u8>)> {
+    let clock = crate::timing::start();
+    let png = crate::image::encode_png(width, height, rgb, true).ok()?;
+    let clock = crate::timing::add("cache: pack a frame", clock);
+    let pixels: [u8; 32] = Sha256::digest(rgb).into();
+    crate::timing::add("cache: hash a frame", clock);
+    let mut head = Vec::with_capacity(HEADER);
+    head.extend(MAGIC);
+    head.extend(key);
+    head.extend(width.to_le_bytes());
+    head.extend(height.to_le_bytes());
+    head.extend(pixels);
+    Some((head, pixels, png))
+}
+
+/// An entry written whole beside `path`, where it is to be renamed to.
+/// Refused through a link, before anything is made.
+fn written(path: &Path, head: &[u8], body: &[u8]) -> Option<PathBuf> {
+    unlinked(path).ok()?;
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let write = || -> std::io::Result<()> {
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(head)?;
+        file.write_all(body)
+    };
+    match write() {
+        Ok(()) => Some(tmp),
+        Err(_) => {
+            let _ = fs::remove_file(&tmp);
+            None
+        }
+    }
 }
 
 /// `path`, unless its folder or it is a link. The cache makes no links, and
@@ -138,7 +243,7 @@ impl FrameCache {
         // The directory is not read here: opening costs the same however full
         // it is. It is read, and brought under its limit, before the first
         // entry is stored and whenever its size is asked for.
-        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), read: false, session: Session::default(), last: None })
+        Ok(FrameCache { dir, max_bytes, known: HashMap::new(), bytes: 0, claimed: HashSet::new(), sound: (0, 0), read: false, session: Session::default(), last: None, later: None })
     }
 
     pub fn dir(&self) -> &Path {
@@ -201,10 +306,14 @@ impl FrameCache {
         self.sound = (sound().count() as u64, sound().map(|f| f.2).sum());
     }
 
+    fn on_its_way(&self, key: &Key) -> Option<&Arc<Vec<u8>>> {
+        self.later.as_ref()?.pending.get(key)
+    }
+
     /// Whether an entry is there to be read. A cheap look that does not
     /// count as a use; `get` is what verifies it.
     pub fn has(&mut self, key: &Key) -> bool {
-        if self.known.contains_key(key) {
+        if self.known.contains_key(key) || self.on_its_way(key).is_some() {
             return true;
         }
         let path = self.path(key);
@@ -249,6 +358,7 @@ impl FrameCache {
 
     /// Delete an entry that turned out to be wrong.
     pub fn purge(&mut self, key: &Key) {
+        self.settle();
         self.forget(key);
         self.session.rejected += 1;
     }
@@ -256,6 +366,10 @@ impl FrameCache {
     /// The pixels stored under `key`, as packed RGB8 of exactly this size, or
     /// `None` when there is no entry. An entry that fails any check is deleted.
     pub fn get(&mut self, key: &Key, width: u32, height: u32) -> Option<Vec<u8>> {
+        if let Some(rgb) = self.on_its_way(key).filter(|rgb| rgb.len() == width as usize * height as usize * 3).map(|rgb| rgb.to_vec()) {
+            self.session.hits += 1;
+            return Some(rgb);
+        }
         let path = self.path(key);
         let mut bytes = Vec::new();
         let clock = crate::timing::start();
@@ -297,24 +411,59 @@ impl FrameCache {
         if rgb.len() != width as usize * height as usize * 3 {
             return;
         }
-        let clock = crate::timing::start();
-        // The bytes `render_png` writes for this frame.
-        let Ok(packed) = crate::image::encode_png(width, height, rgb, true) else { return };
-        let clock = crate::timing::add("cache: pack a frame", clock);
-        if (HEADER + packed.len()) as u64 > self.max_bytes {
+        let Some((head, pixels, png)) = entry(key, width, height, rgb) else { return };
+        if (HEADER + png.len()) as u64 > self.max_bytes {
             return;
         }
-        let mut head = Vec::with_capacity(HEADER);
-        head.extend(MAGIC);
-        head.extend(key);
-        head.extend(width.to_le_bytes());
-        head.extend(height.to_le_bytes());
-        let pixels: [u8; 32] = Sha256::digest(rgb).into();
-        head.extend(pixels);
-        let clock = crate::timing::add("cache: hash a frame", clock);
-        self.store(key, self.path(key), &head, &packed);
-        self.last = Some((*key, pixels, packed));
+        let clock = crate::timing::start();
+        self.store(key, self.path(key), &head, &png);
+        self.last = Some((*key, pixels, png));
         crate::timing::add("cache: write a frame", clock);
+    }
+
+    /// Store a frame while the caller goes on: it is there from now on, and
+    /// on disk by the time [`FrameCache::settle`] returns.
+    pub fn put_later(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>) {
+        if rgb.len() != width as usize * height as usize * 3 {
+            return;
+        }
+        let job = Job { key: *key, width, height, rgb: rgb.clone(), path: self.path(key) };
+        let later = self.later.get_or_insert_with(Later::start);
+        if later.pending.insert(*key, rgb.clone()).is_some() {
+            return;
+        }
+        let clock = crate::timing::start();
+        if later.jobs.as_ref().is_none_or(|jobs| jobs.send(job).is_err()) {
+            later.pending.remove(key);
+        }
+        crate::timing::add("cache: hand a frame over", clock);
+        while let Some(made) = self.later.as_ref().and_then(|l| l.made.try_recv().ok()) {
+            self.place(made);
+        }
+    }
+
+    /// Wait until every frame handed over is stored.
+    pub fn settle(&mut self) {
+        while self.later.as_ref().is_some_and(|l| !l.pending.is_empty()) {
+            match self.later.as_ref().map(|l| l.made.recv()) {
+                Some(Ok(made)) => self.place(made),
+                _ => self.later = None,
+            }
+        }
+    }
+
+    /// Put an entry the threads made in its place, and make room for it.
+    fn place(&mut self, (key, entry): (Key, Option<(PathBuf, u64)>)) {
+        if let Some((tmp, size)) = entry {
+            if size > self.max_bytes || fs::rename(&tmp, self.path(&key)).is_err() {
+                let _ = fs::remove_file(&tmp);
+            } else {
+                self.stored(&key, size);
+            }
+        }
+        if let Some(later) = self.later.as_mut() {
+            later.pending.remove(&key);
+        }
     }
 
     /// The PNG of the frame stored last and the hash of its pixels, if that
@@ -325,25 +474,16 @@ impl FrameCache {
 
     /// Write an entry as a new file renamed into place, and make room for it.
     fn store(&mut self, key: &Key, path: PathBuf, head: &[u8], body: &[u8]) {
-        let size = (head.len() + body.len()) as u64;
-        static COUNTER: AtomicU32 = AtomicU32::new(0);
-        let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
-        let write = || -> std::io::Result<()> {
-            fs::create_dir_all(path.parent().unwrap())?;
-            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            file.write_all(head)?;
-            file.write_all(body)?;
-            drop(file);
-            fs::rename(&tmp, &path)
-        };
-        // Refused before anything is made, so there is nothing to clean up.
-        if unlinked(&path).is_err() {
+        let Some(tmp) = written(&path, head, body) else { return };
+        if fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&tmp);
             return;
         }
-        if write().is_err() {
-            remove(&tmp);
-            return;
-        }
+        self.stored(key, (head.len() + body.len()) as u64);
+    }
+
+    /// Count an entry just put in place, and make room for it.
+    fn stored(&mut self, key: &Key, size: u64) {
         if let Some(old) = self.known.insert(*key, size) {
             self.bytes -= old.min(self.bytes);
         }
@@ -447,6 +587,7 @@ impl FrameCache {
 
     /// Delete every entry.
     pub fn clear(&mut self) -> CacheCleared {
+        self.settle();
         let found = self.scan();
         let mut cleared = CacheCleared { entries: 0, bytes: 0 };
         for (_, path, size, _) in &found {
@@ -460,6 +601,7 @@ impl FrameCache {
     }
 
     pub fn status(&mut self) -> CacheStatus {
+        self.settle();
         self.evict(None);
         let s = self.session;
         CacheStatus {
@@ -675,5 +817,43 @@ mod tests {
         let cleared = FrameCache::open(&dir, limit).unwrap().clear();
         assert_eq!((cleared.entries, cleared.bytes), (0, 0));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Handed over, a frame is there at once, is the entry a direct store
+    /// makes once settled, and leaves no other file behind.
+    #[test]
+    fn a_frame_stored_later_is_the_frame_stored_now() {
+        let root = std::env::temp_dir().join(format!("tomada-cache-later-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let key = |n: u8| [n; 32];
+        let mut now = FrameCache::open(&root.join("now"), DEFAULT_MAX_BYTES).unwrap();
+        let mut later = FrameCache::open(&root.join("later"), DEFAULT_MAX_BYTES).unwrap();
+        for n in 0..40u8 {
+            now.put(&key(n), 32, 16, &frame(n));
+            later.put_later(&key(n), 32, 16, &Arc::new(frame(n)));
+            assert!(later.has(&key(n)) && later.get(&key(n), 32, 16).unwrap() == frame(n), "{n} is there meanwhile");
+        }
+        later.settle();
+        assert_eq!((later.status().entries, later.status().bytes), (40, now.status().bytes));
+        for n in 0..40u8 {
+            assert!(fs::read(now.path(&key(n))).unwrap() == fs::read(later.path(&key(n))).unwrap(), "{n}");
+        }
+        let files = |dir: &Path| fs::read_dir(dir).unwrap().flatten().filter(|s| s.path().is_dir()).flat_map(|s| fs::read_dir(s.path()).unwrap().flatten()).count();
+        assert_eq!(files(&later.dir), 40);
+
+        // Under a limit, and cleared or let go with frames still on their way.
+        let one = (HEADER + crate::image::encode_png(32, 16, &frame(0), true).unwrap().len()) as u64;
+        let mut small = FrameCache::open(&root.join("small"), one * 6).unwrap();
+        (0..40u8).for_each(|n| small.put_later(&key(n), 32, 16, &Arc::new(frame(n))));
+        small.settle();
+        assert!(small.status().bytes <= one * 6 && small.status().entries > 0);
+        (0..8u8).for_each(|n| small.put_later(&key(n), 32, 16, &Arc::new(frame(n))));
+        small.clear();
+        assert!(small.status().entries == 0 && !small.has(&key(1)));
+        (0..8u8).for_each(|n| small.put_later(&key(n), 32, 16, &Arc::new(frame(n))));
+        let dir = small.dir.clone();
+        drop(small);
+        assert!(FrameCache::open(&dir, one * 6).unwrap().scan().len() == files(&dir), "only whole entries are left");
+        let _ = fs::remove_dir_all(&root);
     }
 }

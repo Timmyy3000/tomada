@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::*;
 use crate::frames::Frames;
-use crate::media::{Encoder, Format, FrameReader, SoundReader};
+use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
@@ -34,9 +34,15 @@ const MAX_RANGE_FRAMES: i64 = 216_000;
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
 /// How long the cutout models stay loaded after their last use.
 const MODELS_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
+/// A frame given to the card, or already drawn.
+enum Drawing {
+    Flying(crate::render::Flight),
+    Done(Vec<u8>),
+}
+
 /// One output frame, and how it came to be.
 struct OneFrame {
-    rgb: Vec<u8>,
+    rgb: Arc<Vec<u8>>,
     reuse: Reuse,
     /// True when the compositor drew it, now or when it was cached.
     composited: bool,
@@ -47,7 +53,7 @@ struct OneFrame {
 /// is neither read from the cache nor encoded again.
 struct PngMemo {
     key: Key,
-    rgb: Vec<u8>,
+    rgb: Arc<Vec<u8>>,
     png: Vec<u8>,
     pixels_sha256: String,
     file_sha256: String,
@@ -74,6 +80,50 @@ const READ_ON_SECONDS: i64 = 10;
 const RUNS: usize = 8;
 /// Longest range one prewarm decodes, in seconds.
 const PREWARM_SECONDS: i64 = 30;
+/// Finished frames that may wait for the encoder while the next are drawn.
+const FRAMES_AHEAD: usize = 3;
+/// Bytes of source frames the clips of one frame of a range together hold
+/// while they are read ahead.
+const READ_AHEAD_BYTES: usize = 128 << 20;
+
+/// How many frames of a clip wait to be drawn, when at most `clips` share the
+/// picture with it. Counted with them are the one last drawn, the one in the
+/// making and the one the decoder fills, each `pixels` large, and as many of
+/// its matte. Zero: too large to read ahead at all.
+fn frames_ahead(clips: usize, pixels: usize, matte: usize) -> usize {
+    // RGB8 as it is read, RGBA for the card; a matte is kept as its brightness.
+    let (waiting, held) = (pixels * 4 + matte, pixels * (3 + 4 + 4) + matte * (3 + 1 + 1));
+    ((READ_AHEAD_BYTES / clips.max(1)).saturating_sub(held) / waiting.max(1)).min(FRAMES_AHEAD)
+}
+
+/// A source frame read ahead: as it is, if it goes out so, and for the card, if it is drawn.
+#[derive(Clone)]
+struct Taken {
+    rgb: Option<Arc<Vec<u8>>>,
+    rgba: Option<Arc<image::Rgba>>,
+}
+
+impl Taken {
+    /// As it is. Made from the other form when it was not expected to go out
+    /// so, as when a frame counted on from the cache turns out damaged.
+    fn whole(self) -> Result<Arc<Vec<u8>>> {
+        match (self.rgb, self.rgba) {
+            (Some(rgb), _) => Ok(rgb),
+            (None, Some(rgba)) => Ok(Arc::new(rgba.data.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect())),
+            (None, None) => Err(Error::new(Code::Render, "a source frame was read and not kept")),
+        }
+    }
+
+    /// For the card, made from the other form likewise.
+    fn drawn(self, width: u32, height: u32) -> Result<Arc<image::Rgba>> {
+        match (self.rgba, self.rgb) {
+            (Some(rgba), _) => Ok(rgba),
+            (None, Some(rgb)) => Ok(Arc::new(image::Rgba { width, height, data: image::rgba_of(&rgb) })),
+            (None, None) => Err(Error::new(Code::Render, "a source frame was read and not kept")),
+        }
+    }
+}
+
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
 /// Sound decoders kept waiting between requests: one for each source a
@@ -638,6 +688,14 @@ struct Pass {
     composited: bool,
     how: Vec<How>,
     /// The cache key of each frame that had one.
+    keys: Vec<Option<Key>>,
+}
+
+/// What is known of the frames of a range as they are drawn, in their order:
+/// how each was obtained and its key.
+#[derive(Default)]
+struct Told {
+    how: Vec<How>,
     keys: Vec<Option<Key>>,
 }
 
@@ -1229,6 +1287,7 @@ fn fault_from_environment() -> Option<(u32, GpuFault)> {
         "memory" => GpuFault::Memory,
         "lost" => GpuFault::Lost,
         "refused" => GpuFault::Refused,
+        "late" => GpuFault::LostLate,
         _ => return None,
     };
     Some((frames.parse().ok()?, fault))
@@ -2405,7 +2464,7 @@ impl Workspace {
 
     /// Draw one frame on the GPU. After any failure the renderer is let go,
     /// which gives back the memory it held; the next use starts a new one.
-    fn drawn(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+    fn launched(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Drawing> {
         let fault = match &mut self.gpu_fault {
             Some((0, _)) => self.gpu_fault.take().map(|(_, fault)| fault),
             Some((frames, _)) => {
@@ -2420,10 +2479,31 @@ impl Workspace {
         }
         let files = crate::render::files(crate::render::steps_of(plates, groups));
         if !files.is_empty() {
-            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files);
+            // A frame still on the card is not these files' doing, nor is the time it takes.
+            let settled = renderer.settle();
+            settled.map_err(|e| self.let_go(e, &[]))?;
+            // On a thread of its own with a time limit: it is waited for here.
+            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files).map(Drawing::Done);
         }
-        let out = renderer.render(width, height, background, plates, groups);
-        out.map_err(|e| self.let_go(e, &[]))
+        let out = renderer.launch(width, height, background, plates, groups);
+        out.map(Drawing::Flying).map_err(|e| self.let_go(e, &[]))
+    }
+
+    /// One frame drawn and waited for.
+    fn drawn(&mut self, width: u32, height: u32, background: Option<&image::Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
+        let drawing = self.launched(width, height, background, plates, groups)?;
+        self.landed(drawing)
+    }
+
+    /// The pixels of a frame given to the card.
+    fn landed(&mut self, drawing: Drawing) -> Result<Vec<u8>> {
+        match drawing {
+            Drawing::Done(rgb) => Ok(rgb),
+            Drawing::Flying(flight) => {
+                let out = self.renderer()?.land(flight);
+                out.map_err(|e| self.let_go(e, &[]))
+            }
+        }
     }
 
     /// Make the GPU fail after `frames` more drawn frames, once. For tests.
@@ -2555,6 +2635,12 @@ impl Workspace {
     /// that show on it are drawn over everything. `seats` says how many
     /// pictures of `over` lie below each layer.
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Vec<u8>> {
+        let drawing = self.composite_ahead(scene, picture, over, seats, frame)?;
+        self.landed(drawing)
+    }
+
+    /// [`Workspace::composite`], returning while the card draws.
+    fn composite_ahead(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Drawing> {
         let clock = timing::start();
         let made = scene.made(frame)?;
         let mut groups = scene.groups(&made, scene.looks(frame)?, seats);
@@ -2566,7 +2652,7 @@ impl Workspace {
             .iter()
             .map(|(image, p, steps, mask)| Plate { image, steps, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
-        self.drawn(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
+        self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
@@ -2598,7 +2684,7 @@ impl Workspace {
     fn frame_of(&mut self, conn: &Connection, state: &State, library: &Library, frame: i64, clean: bool) -> Result<OneFrame> {
         let mut out = None;
         let pass = self.frames(conn, state, library, frame, frame + 1, clean, |_, rgb| {
-            out = Some(rgb.to_vec());
+            out = Some(rgb.clone());
             Ok(())
         })?;
         let rgb = out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))?;
@@ -2633,21 +2719,60 @@ impl Workspace {
     /// first, and stored under it once drawn. A frame that is found is not
     /// decoded, posed or drawn.
     #[allow(clippy::too_many_arguments)]
-    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
-        let pass = self.frames_held(conn, state, library, first, end, clean, sink);
+    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<Pass> {
+        // Frames are handed over by several paths, and some are still on the card while others are
+        // ready. Whoever takes them gets each once and in its turn, or an error.
+        let next = std::cell::Cell::new(first);
+        let mut in_turn = |k: i64, rgb: &Arc<Vec<u8>>| {
+            if k != next.get() {
+                return Err(Error::new(Code::Render, format!("frame {k} was ready when frame {} was due", next.get())));
+            }
+            sink(k, rgb)?;
+            next.set(k + 1);
+            Ok(())
+        };
+        let mut told = Told::default();
+        let mut pass = self.frames_held(conn, state, library, first, end, clean, false, &mut told, &mut in_turn);
+        if end - first > 1 && next.get() < end && pass.as_ref().is_err_and(|e| e.code == Code::GpuMemory) {
+            // Two frames at once did not fit on the card. One at a time may: go on from the first not handed over.
+            eprintln!("[tomada] going on from frame {} with one frame on the card at a time", next.get());
+            let done = (next.get() - first) as usize;
+            told.how.truncate(done);
+            told.keys.truncate(done);
+            if let Some(cache) = self.cache.as_mut() {
+                cache.settle();
+                cache.release();
+            }
+            pass = self.frames_held(conn, state, library, next.get(), end, clean, true, &mut told, &mut in_turn);
+            if pass.is_ok() {
+                pass = timeline::stacks(timeline::of(state)?, library, state.canvas, first, end).map(|stacks| (stacks, true));
+            }
+        }
+        if pass.is_ok() && next.get() != end {
+            pass = Err(Error::new(Code::Render, format!("frame {} was not drawn", next.get())));
+        }
+        // A frame left on the card by a render that ended early is not the next call's affair.
+        if pass.is_err() {
+            if let Some(Err(e)) = self.renderer.as_mut().map(Renderer::settle) {
+                self.let_go(e, &[]);
+            }
+        }
         // Whatever the render planned to read from the cache, it is done with.
         if let Some(cache) = self.cache.as_mut() {
+            // Frames being stored in the background are in place before the call returns.
+            cache.settle();
             cache.release();
         }
         // After a range, the card's memory goes back; between previews one frame's worth is kept.
         if let Some(renderer) = self.renderer.as_mut().filter(|_| end - first > 1) {
             renderer.release();
         }
-        pass
+        pass.map(|(stacks, composited)| Pass { stacks, composited, how: told.how, keys: told.keys })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
+    // `land!` keeps the frame it fetched for the next also where a frame of its own follows.
+    #[allow(clippy::too_many_arguments, unused_assignments)]
+    fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, one_by_one: bool, told: &mut Told, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<(Vec<Stack>, bool)> {
         // Hidden layers are not even laid out.
         let state = &*order::shown(state);
         let clock = timing::start();
@@ -2779,7 +2904,7 @@ impl Workspace {
         // is not the one noted, make the keys again with the one that will draw the frames.
         let decodes = stacks.iter().zip(&expected).any(|(stack, expected)| !stack.is_empty() && !expected);
         if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
-            return self.frames_held(conn, state, library, first, end, clean, sink);
+            return self.frames_held(conn, state, library, first, end, clean, one_by_one, told, sink);
         }
 
         let clock = timing::add("prepare: place the clips and make the keys", clock);
@@ -2789,27 +2914,55 @@ impl Workspace {
             self.ask_matrices(library, clips.iter().flat_map(|clip| files.get(clip).into_iter().chain(mattes.get(clip))))?;
         }
         timing::add("prepare: ask files about their colours", clock);
-        let mut how = Vec::with_capacity(stacks.len());
+        told.keys.extend_from_slice(&keys);
+        let how = &mut told.how;
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
-        let mut memo: Option<(Key, Vec<u8>)> = None;
+        let mut memo: Option<(Key, Arc<Vec<u8>>)> = None;
         // Without keys, frames with no clip and no motion all look the same.
-        let mut still: Option<Vec<u8>> = None;
-        let mut black: Option<Vec<u8>> = None;
+        let mut still: Option<Arc<Vec<u8>>> = None;
+        let mut black: Option<Arc<Vec<u8>>> = None;
         // One decoder for each clip being read.
         let mut readers: HashMap<usize, FrameReader> = HashMap::new();
+        // In a range each reads ahead on a thread of its own.
+        let mut ahead: HashMap<usize, Ahead<Taken>> = HashMap::new();
+        let mut matte_ahead: HashMap<usize, Ahead<Arc<Vec<u8>>>> = HashMap::new();
         let mut matte_readers: HashMap<usize, FrameReader> = HashMap::new();
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
         let job = self.job.clone();
+        // The frame the card is drawing while the next is prepared: its number, its key.
+        let mut flying: Option<(i64, Option<Key>, Drawing)> = None;
+        // Fetch it and pass it on, in its turn.
+        macro_rules! land {
+            () => {
+                if let Some((k, key, drawing)) = flying.take() {
+                    let rgb = Arc::new(self.landed(drawing)?);
+                    let clock = timing::start();
+                    sink(k, &rgb)?;
+                    timing::add("encode: hand the frame on", clock);
+                    if let Some(key) = key {
+                        self.keep_frame(&key, width, height, &rgb, preview);
+                        memo = Some((key, rgb));
+                    }
+                }
+            };
+        }
         for (offset, stack) in stacks.iter().enumerate() {
             job.check()?;
             job.progress(offset as f64 / stacks.len() as f64, "drawing frames");
             let k = first + offset as i64;
             let key = keys[offset];
+            // The same picture as the one being drawn: it is needed now.
+            if key.is_some() && flying.as_ref().is_some_and(|(_, of, _)| *of == key) {
+                land!();
+            }
             if let Some(key) = key {
                 if let Some((_, rgb)) = memo.as_ref().filter(|(held, _)| *held == key) {
-                    sink(k, rgb)?;
+                    let rgb = rgb.clone();
+                    land!();
+                    sink(k, &rgb)?;
+                    memo = Some((key, rgb));
                     (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
@@ -2817,13 +2970,15 @@ impl Workspace {
                 if let Some(m) = self.png_memo.as_ref().filter(|_| remembered) {
                     // The last PNG's frame, still in memory and still in the cache: no need to read it.
                     let rgb = m.rgb.clone();
+                    land!();
                     sink(k, &rgb)?;
                     memo = Some((key, rgb));
                     (composited, _) = (composited || !direct[offset], how.push(How::Reused));
                     continue;
                 }
                 let cache = self.cache.as_mut().expect("keys are made only with a cache");
-                if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten() {
+                if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten().map(Arc::new) {
+                    land!();
                     let clock = timing::start();
                     sink(k, &rgb)?;
                     timing::add("encode: hand the frame on", clock);
@@ -2834,22 +2989,27 @@ impl Workspace {
             }
             if stack.is_empty() {
                 if direct[offset] {
-                    sink(k, black.get_or_insert_with(|| vec![0; width as usize * height as usize * 3]))?;
+                    land!();
+                    sink(k, black.get_or_insert_with(|| Arc::new(vec![0; width as usize * height as usize * 3])))?;
                     how.push(How::Direct);
                     continue;
                 }
-                if still.is_none() || key.is_some() || moving {
-                    still = Some(self.composite(&scene, None, &[], &seats[offset], at(k))?);
+                if key.is_some() || moving {
+                    let drawing = self.composite_ahead(&scene, None, &[], &seats[offset], at(k))?;
+                    land!();
+                    flying = Some((k, key, drawing));
+                    if one_by_one {
+                        land!();
+                    }
+                    (composited, _) = (true, how.push(How::Rendered));
+                    continue;
                 }
-                let rgb = still.as_ref().unwrap();
-                let clock = timing::start();
-                sink(k, rgb)?;
-                timing::add("encode: hand the frame on", clock);
+                land!();
+                if still.is_none() {
+                    still = Some(Arc::new(self.composite(&scene, None, &[], &seats[offset], at(k))?));
+                }
+                sink(k, still.as_ref().expect("drawn above"))?;
                 (composited, _) = (true, how.push(How::Rendered));
-                if let Some(key) = key {
-                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
-                    memo = still.take().map(|rgb| (key, rgb));
-                }
                 continue;
             }
             // Expected from the cache, and not there after all, or not whole: this frame is decoded
@@ -2873,10 +3033,57 @@ impl Workspace {
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            matte_ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             for (clip, source) in stack.iter().copied() {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
+                // Read on a thread beside this one, or here: a clip stays with what it began with.
+                let waiting = if preview || readers.contains_key(&clip) {
+                    0
+                } else if ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
+                    1
+                } else {
+                    let pixels = |of: &Source| of.width as usize * of.height as usize;
+                    let sharing = stacks[offset..].iter().take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
+                    frames_ahead(sharing, pixels(&files[&clip]), mattes.get(&clip).map_or(0, pixels)).max(ahead.contains_key(&clip) as usize)
+                };
+                if waiting > 0 {
+                    let rising = |mut frames: Vec<i64>| {
+                        frames.sort_unstable();
+                        frames.dedup();
+                        frames
+                    };
+                    if !ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
+                        let of = &files[&clip];
+                        let (width, height) = (of.width, of.height);
+                        // Which of them go out as they are and which are drawn.
+                        let mut uses: HashMap<i64, (bool, bool)> = HashMap::new();
+                        let shown = stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
+                        for (i, frame) in shown.filter(|(i, _)| *i == 0 || !expected[offset + i]) {
+                            let of = uses.entry(frame).or_default();
+                            (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
+                        }
+                        let frames = rising(uses.keys().copied().collect());
+                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false)?;
+                        ahead.remove(&clip);
+                        ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, rgb| {
+                            let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
+                            Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: image::rgba_of(rgb) })) }
+                        }));
+                    }
+                    if let Some(first) = matte_of(clip, source)? {
+                        if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
+                            let of = &mattes[&clip];
+                            let frames = rising(run().map(|f| matte_of(clip, f)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
+                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false)?;
+                            matte_ahead.remove(&clip);
+                            matte_ahead.insert(clip, Ahead::new(reader, frames, waiting, |_, rgb| Arc::new(mask::brightness(rgb, 3))));
+                        }
+                    }
+                    continue;
+                }
                 if !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview)?);
@@ -2892,13 +3099,18 @@ impl Workspace {
             if direct[offset] {
                 let (clip, source) = stack[0];
                 let clock = timing::start();
-                let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
-                let clock = timing::add("decode: read a source frame", clock);
+                let rgb = &match ahead.get_mut(&clip) {
+                    Some(ahead) => ahead.frame(source)?.whole()?,
+                    None => Arc::new(readers.get_mut(&clip).expect("opened above").frame(source)?.to_vec()),
+                };
+                timing::add("decode: read a source frame", clock);
+                land!();
+                let clock = timing::start();
                 sink(k, rgb)?;
                 timing::add("encode: hand the frame on", clock);
                 how.push(How::Direct);
                 if let Some(key) = key {
-                    self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
+                    self.keep_frame(&key, width, height, rgb, preview);
                 }
                 continue;
             }
@@ -2918,7 +3130,13 @@ impl Workspace {
                 }
                 Ok(made)
             };
-            let mut picture = |clip: usize, source: i64| take(&files[&clip], source, readers.get_mut(&clip));
+            let mut picture = |clip: usize, source: i64| {
+                let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)) };
+                let clock = timing::start();
+                let made = ahead.frame(source)?.drawn(files[&clip].width, files[&clip].height)?;
+                timing::add("decode: wait for a source frame", clock);
+                Ok(made)
+            };
             let (under, over) = split(offset, stack);
             let under = match under {
                 Some((clip, source)) => Some(picture(clip, source)?),
@@ -2940,18 +3158,19 @@ impl Workspace {
                             }
                             (None, _) => {
                                 let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
-                                let alpha = match held.get(&(m.matte.clone().unwrap_or_default(), frame)) {
-                                    Some(matte) => mask::brightness(&matte.data, 4),
-                                    None => {
+                                let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame))) {
+                                    (Some(ahead), _) => ahead.frame(frame)?,
+                                    (None, Some(matte)) => Arc::new(mask::brightness(&matte.data, 4)),
+                                    (None, None) => {
                                         let rgb = matte_readers.get_mut(&clip).expect("opened above").frame(frame)?;
                                         if remember {
                                             let made = image::Rgba { width: mattes[&clip].width, height: mattes[&clip].height, data: image::rgba_of(rgb) };
                                             kept_mattes.push((m.matte.clone().unwrap_or_default(), frame, Arc::new(made)));
                                         }
-                                        mask::brightness(rgb, 3)
+                                        Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha: Arc::new(alpha), width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
+                                mask::Image { alpha, width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
                             }
                         })
                     }
@@ -2960,16 +3179,16 @@ impl Workspace {
                 pictures.push((image, placed, steps(clip, offset)?, mask));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
-            let rgb = self.composite(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?;
-            let clock = timing::start();
-            sink(k, &rgb)?;
-            timing::add("encode: hand the frame on", clock);
-            (composited, _) = (true, how.push(How::Rendered));
-            if let Some(key) = key {
-                self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, &rgb);
-                memo = Some((key, rgb));
+            // The card starts on this frame before the one before it is fetched.
+            let drawing = self.composite_ahead(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?;
+            land!();
+            flying = Some((k, key, drawing));
+            if one_by_one {
+                land!();
             }
+            (composited, _) = (true, how.push(How::Rendered));
         }
+        land!();
         timing::report("frames", end - first);
         let clock = timing::start();
         // Keep the decoders that have frames left, for a request that follows on. A few at most.
@@ -2984,7 +3203,17 @@ impl Workspace {
             }
         }
         timing::add("decode: stop the decoders", clock);
-        Ok(Pass { stacks, composited, how, keys })
+        Ok((stacks, composited))
+    }
+
+    /// Store a drawn frame in the cache: for a preview now, as its file is the
+    /// same PNG; in a range while the next frames are drawn.
+    fn keep_frame(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>, preview: bool) {
+        let cache = self.cache.as_mut().expect("keys are made only with a cache");
+        match preview {
+            true => cache.put(key, width, height, rgb),
+            false => cache.put_later(key, width, height, rgb),
+        }
     }
 
     /// Ask the files of `media` that are about to be decoded what they say of
@@ -3050,8 +3279,8 @@ impl Workspace {
         }
         let made = media::frames_at_once(&asked)?;
         timing::add("decode: many clips at once", clock);
-        for ((of, frame), rgb) in missing.into_iter().zip(made) {
-            let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: image::rgba_of(&rgb) });
+        for ((of, frame), data) in missing.into_iter().zip(made) {
+            let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data });
             if remember {
                 self.sources.put(&of.media, frame, &picture);
             }
@@ -3844,19 +4073,32 @@ impl Workspace {
         let pcm = pcm_bytes(&pcm);
         std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
 
-        let mut encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
-        let mut all = Sha256::new();
-        let mut each = frame_hashes.then(Vec::new);
+        let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
+        // Frames are hashed and given to the encoder on a thread of their own, a few behind the one being drawn.
+        let (hand, take) = std::sync::mpsc::sync_channel::<Arc<Vec<u8>>>(FRAMES_AHEAD);
+        let handing = std::thread::spawn(move || -> Result<(Encoder, Sha256, Option<Vec<String>>)> {
+            let (mut encoder, mut all, mut each) = (encoder, Sha256::new(), frame_hashes.then(Vec::new));
+            for rgb in take {
+                let clock = timing::start();
+                all.update(&rgb[..]);
+                if let Some(each) = each.as_mut() {
+                    each.push(sha256_hex(&rgb));
+                }
+                let clock = timing::add("beside: hash the frame", clock);
+                encoder.frame(&rgb)?;
+                timing::add("beside: write to the encoder", clock);
+            }
+            Ok((encoder, all, each))
+        });
         self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
-            let clock = timing::start();
-            all.update(rgb);
-            if let Some(each) = each.as_mut() {
-                each.push(sha256_hex(rgb));
-            }
-            timing::add("of handing on: hash the frame", clock);
-            encoder.frame(rgb)
-        })?;
+            hand.send(rgb.clone()).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+        });
+        // The thread ends once it has taken every frame. A render that failed or was cancelled ends here, and its encoder with it.
+        drop(hand);
+        let handed = handing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")));
+        let pass = pass?;
+        let (encoder, all, each) = handed?;
         self.job.stage(0.97, 1.0);
         self.job.progress(0.0, "finishing the file");
         self.job.check()?;
@@ -3922,15 +4164,15 @@ impl Workspace {
         let (mut all, mut each) = (Sha256::new(), Vec::<[u8; 32]>::new());
         self.job.stage(0.0, 0.5);
         let incremental = self.frames(&conn, &state, &library, first_frame, end_frame, false, |_, rgb| {
-            all.update(rgb);
-            each.push(Sha256::digest(rgb).into());
+            all.update(&rgb[..]);
+            each.push(Sha256::digest(&rgb[..]).into());
             Ok(())
         })?;
         let (mut clean_all, mut differs) = (Sha256::new(), Vec::<bool>::new());
         self.job.stage(0.5, 1.0);
         self.frames(&conn, &state, &library, first_frame, end_frame, true, |_, rgb| {
-            clean_all.update(rgb);
-            let same = each.get(differs.len()).is_some_and(|hash| hash[..] == Sha256::digest(rgb)[..]);
+            clean_all.update(&rgb[..]);
+            let same = each.get(differs.len()).is_some_and(|hash| hash[..] == Sha256::digest(&rgb[..])[..]);
             differs.push(!same);
             Ok(())
         })?;
@@ -3995,7 +4237,7 @@ impl Workspace {
         let render = |ws: &mut Workspace, state: &State| -> Result<(Vec<Stack>, Vec<[u8; 32]>, Reuse)> {
             let mut hashes = Vec::new();
             let pass = ws.frames(&conn, state, &library, first_frame, end_frame, clean, |_, rgb| {
-                hashes.push(Sha256::digest(rgb).into());
+                hashes.push(Sha256::digest(&rgb[..]).into());
                 Ok(())
             })?;
             Ok((pass.stacks, hashes, reuse_of(ws.mode(clean), first_frame, &pass.how)))
@@ -4480,7 +4722,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
         let library = self.library(&conn)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb))
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb.to_vec()))
     }
 
     /// [`Workspace::render_frame_pixels`] drawn from the project alone,
@@ -4489,7 +4731,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
         let library = self.library(&conn)?;
-        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb))
+        Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb.to_vec()))
     }
 
     /// Every layer at rest, over the still background.
@@ -4531,7 +4773,7 @@ impl Workspace {
                 let one = self.frame_of(&conn, &state, &library, frame, clean)?;
                 (one.rgb, Some(one.reuse), one.composited, one.key)
             }
-            None => (self.draw(&conn, &state)?, None, true, None),
+            None => (Arc::new(self.draw(&conn, &state)?), None, true, None),
         };
         let Canvas { width, height } = state.canvas;
         let clock = timing::start();
@@ -4938,5 +5180,27 @@ mod restart_tests {
         job.cancel();
         assert_eq!(fail(Code::Render), Code::Render);
         assert_eq!(tries, 2);
+    }
+}
+
+#[cfg(test)]
+mod ahead_tests {
+    use super::*;
+
+    /// All that is held for the clips of one picture stays within the limit.
+    #[test]
+    fn reading_ahead_counts_every_frame_it_holds() {
+        let (hd, uhd) = (1920 * 1080, 3840 * 2160);
+        assert_eq!((frames_ahead(1, hd, 0), frames_ahead(1, uhd, 0)), (3, 1));
+        assert_eq!((frames_ahead(2, uhd, 0), frames_ahead(30, uhd, 0)), (0, 0), "too large together: read as they are drawn");
+        for pixels in [160 * 90, 1280 * 720, hd, uhd] {
+            for matte in [0, pixels] {
+                for clips in 1..70 {
+                    let waiting = frames_ahead(clips, pixels, matte);
+                    let held = clips * (pixels * (7 + 4 * (waiting + 1)) + matte * (4 + waiting + 1));
+                    assert!(waiting == 0 || held <= READ_AHEAD_BYTES, "{clips} clips of {pixels} pixels hold {held} bytes");
+                }
+            }
+        }
     }
 }
