@@ -9,7 +9,7 @@ import { formatCompact } from "../../domain/time";
 import type { Cue, Id } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Foot, HeadActions } from "../media/library";
-import shared from "../media/library.module.css";
+import { showInProperties } from "../properties/parts";
 import styles from "./CaptionsPanel.module.css";
 
 /**
@@ -62,13 +62,14 @@ export function Transcript({
           onClose={closeMenu}
           label="Caption options"
           placement="below"
+          offset={-140}
           trigger={
             <IconButton label="Caption options" data-popover-trigger aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((o) => !o)}>
               <Ellipsis size={17} aria-hidden />
             </IconButton>
           }
         >
-          <Menu label="Caption options" className={`${styles.menu} ${shared.thin}`}>
+          <Menu label="Caption options" className={styles.menu}>
             {onGenerate && (
               <MenuItem icon={<RefreshCw size={15} />} reason={autoBlocked} onClick={from(onGenerate)}>
                 Generate again
@@ -84,7 +85,7 @@ export function Transcript({
                 // Properties shows the style of the picked caption, and of all of them.
                 const s = api.getState();
                 if (!cues.some((c) => c.id === s.selectedCueId)) s.selectCue(now ?? cues[0]!.id);
-                s.setDockTab("properties");
+                showInProperties("style");
               })}
             >
               Style in Properties

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import { useLayout } from "../../../app/layout/store";
 import { createEditorStore, StoreContext, useEditor } from "../../../state/store";
 import { Timeline } from "../../timeline/Timeline";
 import { CutTransitionOverlay } from "../CutTransitionOverlay";
@@ -46,11 +47,13 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     expect(screen.getByRole("button", { name: "Add a transition at 0:24" })).toBeInTheDocument();
   });
 
-  it("picks the cut and opens Transitions from its +", async () => {
+  it("picks the cut and opens Transitions from its +, the library too when it is closed", async () => {
     const { store, user } = await setup();
+    act(() => useLayout.getState().setCollapsed("left", true));
     await user.click(screen.getByRole("button", { name: "Add a transition at 0:06" }));
     expect(store.getState().selectedCut).toEqual(CUT);
     expect(store.getState().railTool).toBe("transitions");
+    expect(useLayout.getState().layout.left.collapsed).toBe(false);
   });
 
   it("shows a preview outline before Apply", async () => {

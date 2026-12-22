@@ -5,7 +5,7 @@ import { Popover } from "../../components/Popover";
 import { PROVIDER_LABEL } from "../../adapter/agent";
 import type { AgentConnection, ChatMessage } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
-import { AgentTurn } from "./AgentTurn";
+import { AgentTurn, changedNothing } from "./AgentTurn";
 import { Answer } from "./Answer";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
@@ -383,10 +383,12 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
     );
   }
 
-  // The last request once more, as it was. Not over a draft: that is already the next request.
+  // The last request once more, as it was. Not over a draft: that is already the next request. Nor after a turn that
+  // changed something, which it would do twice.
   const asked = messages.findLast((m) => m.role === "user");
+  const last = messages.at(-1);
   const retry =
-    asked && !drafting && connection?.status === "connected"
+    asked && !drafting && (!last?.activity || changedNothing(last.activity)) && connection?.status === "connected"
       ? () => {
           const s = api.getState();
           s.setDraft(asked.text);
@@ -394,7 +396,6 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
           void s.send();
         }
       : undefined;
-  const last = messages.at(-1);
   const waiting = last?.activity?.asks.some((q) => !q.answer);
 
   return (

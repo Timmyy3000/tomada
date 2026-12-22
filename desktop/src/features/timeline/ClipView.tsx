@@ -6,7 +6,7 @@ import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, MediaAsset, Track } from "../../domain/types";
 import { clampTrim } from "./editMath";
 import { timeToX, trimZoneWidth } from "./timelineMath";
-import { clipColor, colorVar, isAudioTrack } from "./trackStyle";
+import { clipColor, clipTone, colorVar, isAudioTrack } from "./trackStyle";
 import styles from "./Timeline.module.css";
 import { ClipThumb } from "./ClipThumb";
 import { soundLayout, Waveform } from "./Waveform";
@@ -73,11 +73,13 @@ export const ClipView = memo(function ClipView({
   on: RefObject<ClipHandlers>;
 }) {
   const audio = isAudioTrack(t);
+  // The volume line is drawn only while a sound clip is pointed at or selected: calm, and nothing to work out for the rest.
+  const [over, setOver] = useState(false);
   const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
-  // 10D: a clip is its projected duration less a 2 px trailing gap.
+  // A clip is its projected duration less a 2 px trailing gap.
   const width = Math.max(2, timeToX(dur, ppf) - 2);
   const edgeZone = trimZoneWidth(width);
-  // Diamonds on the body are the 10D title's; a media clip's keys show only in its track's lanes (17G, 60522).
+  // Diamonds at the foot of a title; a media clip's keys show only in its track's lanes (17G, 60522).
   const keyTimes = clip.text ? keyframeTimes(clip) : [];
   // Whether the sound clip's name fits is measured as rendered, re-measured when its size changes (a font swap, a rename).
   const nameRef = useRef<HTMLSpanElement>(null);
@@ -120,8 +122,8 @@ export const ClipView = memo(function ClipView({
   // waveform shows, across the clip, and the name stays in the clip's label and title.
   const lay = soundLayout(drawW, height, shortest);
   const nameHidden = audio && lay.nameHidden;
-  // Track colour, or the role's automatic colour. Never changes the video.
-  const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
+  // The colour chosen for the track, else what the clip is (data-tone). Never changes the video.
+  const style = { left: timeToX(start, ppf), width, height, ...(t.color ? { "--clip-tint": colorVar(t.color) } : {}) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
   const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
   return (
@@ -135,12 +137,17 @@ export const ClipView = memo(function ClipView({
       title={nameHidden ? name : undefined}
       data-clip-id={clip.id}
       data-color={clipColor(t)}
+      data-tone={t.color ? undefined : clipTone(t, !!clip.text)}
+      data-tinted={t.color ? "" : undefined}
       data-selected={selected || undefined}
       data-dim={dimmed || undefined}
       data-locked={t.locked || undefined}
       data-audio={audio || undefined}
+      data-film={(!audio && !clip.text) || undefined}
       data-keyframed={keyTimes.length > 0 || undefined}
       data-referable={referable || undefined}
+      onPointerEnter={audio ? () => setOver(true) : undefined}
+      onPointerLeave={audio ? () => setOver(false) : undefined}
       onPointerDown={(e) => {
         if (referable && e.altKey && e.button === 0) {
           beginItemDrag({ kind: "reference", target: { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur } }, e);
@@ -162,28 +169,30 @@ export const ClipView = memo(function ClipView({
             {name}
           </span>
           {!nameHidden && <UnplayableMark asset={asset} className={styles.unplayable} />}
-          <GainLine
-            clipId={clip.id}
-            levels={levelsOf(clip, fps, 0)}
-            duration={dur / fps}
-            pps={(drawW / dur) * fps}
-            width={drawW}
-            top={lay.waveTop}
-            bottom={height - 2}
-            editable={!t.locked && !picking && tool === "select"}
-            onCommit={(op, label) => on.current.gain(op, label)}
-            // As a body click: a clip already in the selection keeps the selection as it is.
-            onSelect={() => !selected && on.current.select(clip)}
-          />
+          {(over || selected) && (
+            <GainLine
+              clipId={clip.id}
+              levels={levelsOf(clip, fps, 0)}
+              duration={dur / fps}
+              pps={(drawW / dur) * fps}
+              width={drawW}
+              top={lay.waveTop}
+              bottom={height - 3}
+              editable={!t.locked && !picking && tool === "select"}
+              onCommit={(op, label) => on.current.gain(op, label)}
+              // As a body click: a clip already in the selection keeps the selection as it is.
+              onSelect={() => !selected && on.current.select(clip)}
+            />
+          )}
         </>
       ) : (
         <>
-          {!clip.text && width > 64 && <ClipThumb asset={asset} />}
-          <span className={styles.name}>{name}</span>
+          {!clip.text && <ClipThumb asset={asset} />}
+          {width >= 18 && <span className={styles.name}>{clip.text?.words || name}</span>}
           <UnplayableMark asset={asset} className={styles.unplayable} />
           <ClipFxBadge clip={clip} room={width > NAMED_MARKS} />
           {keyTimes.map((at) => (
-            <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf), top: "50%" }} aria-hidden />
+            <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf) }} aria-hidden />
           ))}
         </>
       )}

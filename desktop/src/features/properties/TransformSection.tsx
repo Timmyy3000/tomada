@@ -1,7 +1,7 @@
 import { minus, NumberField, said } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
 import { Slider } from "../../components/Slider";
-import { framedSize, framingOf, positionAt, valueAt, type NumberTarget } from "../../domain/properties";
+import { framedSize, framingOf, positionAt, RANGE, rangeOf, valueAt, type NumberTarget } from "../../domain/properties";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Diamond, KeyCard, type Animated } from "./Keys";
@@ -42,6 +42,8 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
 
   const field = (f: Field, label: string, unit: "px" | "%" | "°", axis?: string) => (
     <NumberField
+      least={(typeof f === "string" ? RANGE[f] : rangeOf(f)).min}
+      most={(typeof f === "string" ? RANGE[f] : rangeOf(f)).max}
       {...(axis ? { axis } : {})}
       label={`${label} in ${{ px: "pixels", "%": "percent", "°": "degrees" }[unit]}`}
       value={now(f)}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { clampTrim, rowKind, ripplePlan, splitPlan, type DragContext } from "./editMath";
+import { clampTrim, rowKind, type DragContext } from "./editMath";
 import { DEFAULT_PANEL_WIDTH, MAX_ZOOM, RULER_HEIGHT, scrollForZoom, snapThresholdFrames, timelineScale, timeToX, TRACK_AREA_LEFT, TRACK_AREA_RIGHT_INSET, xToTime, scrollTo, fitRows, tallRow } from "./timelineMath";
 import { CORNER_INSET, OverlayScroll } from "../../components/OverlayScroll";
 import { isAudioTrack } from "./trackStyle";
@@ -11,11 +11,11 @@ import { CutTransitionOverlay } from "../effects/CutTransitionOverlay";
 import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, keyLanesHeight } from "../keyframes/KeyLanes";
 import { inView, useViewport } from "./viewport";
-import { LAYER_ROW, LayerRows, useLayerRows } from "./LayerRows";
+import { LayerRows, usualRow, useLayerRows } from "./LayerRows";
 import { Keep } from "./Keep";
 import { EmptyBed } from "./EmptyBed";
 import { ClipView, TrimGhost, MIN_SOUND_BOX, NO_HANDLERS, NO_HANDLERS_REF, type ClipHandlers } from "./ClipView";
-import { TimelineToolbar, type Allowed } from "./TimelineToolbar";
+import { TimelineToolbar } from "./TimelineToolbar";
 import { Playhead, RulerBand } from "./Ruler";
 import { DragReadouts, DragMarks } from "./DragReadouts";
 import { TrackHead } from "./TrackHead";
@@ -25,10 +25,10 @@ import { useRulerDrag } from "./useRulerDrag";
 import { useTimelineDrop } from "./useTimelineDrop";
 import { useTrackReorder, ROW_GAP } from "./useTrackReorder";
 
-/** Space under the last row (10D bottom inset). */
+/** Space under the last row. */
 const CONTENT_BOTTOM = 12;
-/** Row heights from 10D: title 30, picture 44, sound 36. */
-const usualHeight = (t: Track) => (isAudioTrack(t) ? 36 : t.role === "title" ? 30 : 44);
+/** Usual row heights: titles 30, pictures 52, sound 42. */
+const usualHeight = (t: Track) => (isAudioTrack(t) ? 42 : t.role === "title" ? 30 : 52);
 
 export function Timeline() {
   const project = useEditor((s) => s.project);
@@ -54,7 +54,6 @@ function TimelineBody({ project }: { project: Project }) {
   const [linkHover, setLinkHover] = useState<Id | null>(null);
   const [trackMenu, setTrackMenu] = useState<Id | null>(null);
   const roleButtons = useRef(new Map<Id, HTMLButtonElement>());
-  const trackMenuAnchor = useRef<HTMLButtonElement | null>(null);
 
   const seq = project.sequence;
   const fps = seq.fps;
@@ -62,7 +61,6 @@ function TimelineBody({ project }: { project: Project }) {
   const layerRows = useLayerRows(seq);
   const rowScale = useEditor((s) => s.rowScale);
   const rowHeight = (t: Track) => tallRow(usualHeight(t), rowScale);
-  const layerRow = tallRow(LAYER_ROW, rowScale);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
   const ppf = scale.pxPerFrame;
   const fit = zoom <= 1;
@@ -226,7 +224,7 @@ function TimelineBody({ project }: { project: Project }) {
   let y = RULER_HEIGHT + (ccLane ? CC_LANE + ROW_GAP : 0);
   // Text and graphics: over every clip above the tracks, or under a video track just below its row, as they are drawn.
   const layersTop = y;
-  y += layerRows.over.length * (layerRow + ROW_GAP);
+  y += layerRows.over.places.height;
   const layersBelow: { track: number; top: number }[] = [];
   const rowTop = new Map<Id, number>();
   // A row and its open keyframe lanes: what the next row starts below.
@@ -237,7 +235,7 @@ function TimelineBody({ project }: { project: Project }) {
     while (waiting.length && waiting[0]! >= track) {
       const at = waiting.shift()!;
       layersBelow.push({ track: at, top: y });
-      y += layerRows.below.get(at)!.length * (layerRow + ROW_GAP);
+      y += layerRows.below.get(at)!.places.height;
     }
   };
   for (const t of tracks) {
@@ -260,10 +258,10 @@ function TimelineBody({ project }: { project: Project }) {
     const s = api.getState();
     const ids = s.selectedLayerIds;
     let found: { top: number; height: number; start: Frames; end: Frames } | undefined;
-    for (const { rows, top } of [{ rows: layerRows.over, top: layersTop }, ...layersBelow.map((b) => ({ rows: layerRows.below.get(b.track)!, top: b.top }))]) {
+    for (const { rows, places, top } of [{ ...layerRows.over, top: layersTop }, ...layersBelow.map((b) => ({ ...layerRows.below.get(b.track)!, top: b.top }))]) {
       rows.forEach((row, i) => {
         const bar = row.bars.find((b) => ids.length > 0 && b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
-        if (bar) found = { top: top + i * (layerRow + ROW_GAP), height: layerRow, start: bar.start, end: bar.end };
+        if (bar) found = { top: top + places.rows[i]!.top, height: places.rows[i]!.height, start: bar.start, end: bar.end };
       });
     }
     // Its picture, before the sound linked to it.
@@ -305,30 +303,12 @@ function TimelineBody({ project }: { project: Project }) {
   }, [rowScale, contentHeight]);
   /** All rows in view at once, as tall as that allows. */
   const fitRowsToView = () => {
-    const usual = [...tracks.map(usualHeight), ...[layerRows.over, ...layerRows.below.values()].flatMap((rows) => rows.map(() => LAYER_ROW))];
-    const now = [...tracks.map(rowHeight), ...usual.slice(tracks.length).map(() => layerRow)].reduce((a, b) => a + b, 0);
+    const usual = [...tracks.map(usualHeight), ...[layerRows.over, ...layerRows.below.values()].flatMap((l) => l.rows.map(usualRow))];
+    const now = usual.reduce((sum, h) => sum + tallRow(h, rowScale), 0);
     api.getState().setRowScale(fitRows(usual, (scrollerRef.current?.clientHeight ?? 0) - (contentHeight - now)));
   };
   fitNow.current = fitRowsToView;
 
-  // What the playhead allows: worked out on each tick, but the timeline renders only when one of them changes.
-  // It goes through every clip twice, so once per frame of the film, not once per render: a drag or a zoom has many.
-  const allowedAt = useMemo(() => {
-    let frame = -1;
-    let said = "";
-    return (at: Frames) => {
-      if (at === frame) return said;
-      const split = splitPlan(seq, selected, at);
-      const gap = ripplePlan(seq, "delete", at, selected, project.media);
-      frame = at;
-      return (said = JSON.stringify([{ n: split.ids.length, reason: split.reason }, gap.ok ? { ok: true } : { ok: false, reason: gap.reason }]));
-    };
-  }, [seq, selected, project.media]);
-  const atPlayhead = useEditor((s) => allowedAt(s.frame));
-  const [splitNow, closeGap] = useMemo(
-    () => JSON.parse(atPlayhead) as [{ n: number; reason: string | null }, Allowed],
-    [atPlayhead],
-  );
   // Delete needs an editable selection: something selected on an unlocked track (decision 15).
   const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
   const layerPicked = useEditor((s) => s.selectedLayerIds.length > 0 && !!s.project?.sequence.layers?.some((l) => !l.locked && s.selectedLayerIds.includes(l.id)));
@@ -347,6 +327,8 @@ function TimelineBody({ project }: { project: Project }) {
     if (row) row.push(c);
     else clipsOn.set(id, [c]);
   }
+  /** The tracks with something selected on them. */
+  const litTracks = useMemo(() => new Set(seq.clips.filter((c) => selected.includes(c.id)).map((c) => c.trackId)), [seq.clips, selected]);
   const heldClip = held && seq.clips.find((c) => c.id === held);
   const pinned = new Set([focused?.closest<HTMLElement>("[data-track-id]")?.dataset.trackId, reorder?.id, trackMenu, heldClip && heldClip.trackId, heldClip && geom(heldClip).trackId]);
   const handlers = useRef<ClipHandlers>(NO_HANDLERS);
@@ -369,8 +351,8 @@ function TimelineBody({ project }: { project: Project }) {
         </div>
       )}
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
-      <Keep deps={[seq, selected, closeGap, splitNow, canDelete, empty, fps, duration, fit, closest]}>
-        {() => <TimelineToolbar splitNow={splitNow} closeGap={closeGap} canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
+      <Keep deps={[canDelete, empty, fps, duration, fit, closest]}>
+        {() => <TimelineToolbar canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
       </Keep>
 
       <OverlayScroll
@@ -407,19 +389,15 @@ function TimelineBody({ project }: { project: Project }) {
             </span>
           )}
           {reorderTrack && reorder?.gap != null && (
-            <div className={styles.reorderRule} style={{ top: reorderRuleY(reorderTrack, reorder.gap) - 1, width: TRACK_AREA_LEFT + scale.contentWidth }} aria-hidden />
+            <div className={styles.reorderRule} style={{ top: reorderRuleY(reorderTrack, reorder.gap) - 1.5, width: TRACK_AREA_LEFT + scale.contentWidth - 14 }} aria-hidden />
           )}
           {/* Tracks */}
           {empty && (
-            <EmptyBed
-              left={TRACK_AREA_LEFT}
-              width={scale.contentWidth}
-              hasMedia={project.media.length > 0}
-            />
+            <EmptyBed hasMedia={project.media.length > 0} />
           )}
           {ccLane && <CaptionLane seq={seq} top={RULER_HEIGHT} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} />}
-          {!empty && <LayerRows rows={layerRows.over} top={layersTop} height={layerRow} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />}
-          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} height={layerRow} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />)}
+          {!empty && <LayerRows of={layerRows.over} top={layersTop} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />}
+          {!empty && layersBelow.map((b) => <LayerRows key={b.track} of={layerRows.below.get(b.track)!} top={b.top} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />)}
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;
@@ -478,29 +456,30 @@ function TimelineBody({ project }: { project: Project }) {
               <div
                 key={t.id}
                 className={styles.row}
-                style={{ top, height: h }}
+                style={{ top, height: h, ...(reorder?.id === t.id ? { transform: `translateY(${reorder.by}px)` } : {}) }}
+                data-moving={reorder?.id === t.id || undefined}
                 data-track-id={t.id}
                 data-kind={rowKind(t)}
                 data-locked={t.locked || undefined}
                 data-reject={rejectTrack === t.id || undefined}
               >
                 {/* Neither the zoom nor the scroll changes it, so they don't draw it again. */}
-                <Keep deps={[seq, tracks, linkUp, keyLanes, layerRows, t, i, top, h, silent, picking, trackMenu === t.id, linkHover, reorder]}>
+                <Keep deps={[seq, tracks, linkUp, keyLanes, layerRows, t, i, top, h, litTracks.has(t.id), picking, trackMenu === t.id, linkHover, reorder]}>
                   {() => (
                     <TrackHead
                       seq={seq}
                       track={t}
                       top={top}
                       height={h}
+                      on={litTracks.has(t.id)}
                       picking={!!picking}
                       moving={moving}
                       menuOpen={trackMenu === t.id}
                       setTrackMenu={setTrackMenu}
                       onCloseMenu={closeTrackMenu}
-                      trackMenuAnchor={trackMenuAnchor}
                       roleButtons={roleButtons}
-                      // Centred between the two role icons, by the real distance between the rows (lanes may be open above).
-                      linkTop={linkUp.has(t.id) ? (h / 2 + rowHeight(tracks[i - 1]!) / 2 - (rowTop.get(t.id)! - rowTop.get(tracks[i - 1]!.id)!)) / 2 - 14 : null}
+                      // Centred between the two kind icons, by the real distance between the rows (lanes may be open above).
+                      linkTop={linkUp.has(t.id) ? (h / 2 + rowHeight(tracks[i - 1]!) / 2 - (rowTop.get(t.id)! - rowTop.get(tracks[i - 1]!.id)!)) / 2 - 6.5 : null}
                       linkShown={linkHover === t.id}
                       onLinkHover={(on) => setLinkHover(on ? linkKey(t.id) : null)}
                     />
@@ -508,6 +487,7 @@ function TimelineBody({ project }: { project: Project }) {
                 </Keep>
                 <div
                   className={styles.lane}
+                  data-dim={dimmed || undefined}
                   style={{ left: TRACK_AREA_LEFT, width: scale.contentWidth }}
                   onPointerDown={(e) => {
                     if (e.target === e.currentTarget && e.button === 0 && !api.getState().picking) api.getState().selectClips([]);
@@ -551,7 +531,7 @@ function TimelineBody({ project }: { project: Project }) {
           <DragMarks ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} fileSlot={fileSlot} pending={pending} tracks={tracks} rowTop={rowTop} rowHeight={rowHeight} lastRowBottom={lastRowBottom} />
           {/* The shaft runs from under the ruler to the bottom of the scroll area, even when tracks end early (decision: full height). */}
           {!empty && (
-            <Playhead ppf={ppf} scroller={scrollerRef} style={{ top: RULER_HEIGHT, bottom: 0 }} data-playhead-line aria-hidden />
+            <Playhead ppf={ppf} scroller={scrollerRef} style={{ top: RULER_HEIGHT, bottom: 8 }} data-playhead-line aria-hidden />
           )}
         </div>
       </OverlayScroll>

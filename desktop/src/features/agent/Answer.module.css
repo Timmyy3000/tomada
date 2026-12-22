@@ -26,4 +26,5 @@
 .table th { color: var(--color-text-muted); font-weight: var(--weight-medium); }
 .link { border-radius: var(--radius-thumb); color: var(--color-accent); cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; overflow-wrap: anywhere; }
 .link:hover { text-decoration-thickness: 2px; }
+.info, .owner { color: var(--color-text-muted); }
 .copied { color: var(--color-text-dim); font-size: var(--type-small-size); }

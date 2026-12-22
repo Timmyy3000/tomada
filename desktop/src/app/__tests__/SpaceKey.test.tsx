@@ -67,7 +67,7 @@ describe("Space plays and pauses wherever focus is", () => {
 
   it("on the other track header buttons: no mute, hide or lock", async () => {
     const { store, user, toggles } = await setup();
-    for (const name of ["Mute A1", "Hide V2", "Lock V1"]) {
+    for (const name of ["Mute A1", "Hide V2", "Hide V1"]) {
       screen.getByRole("button", { name }).focus();
       await user.keyboard(" ");
     }
@@ -254,7 +254,8 @@ describe("Space keeps its meaning where it is typed or chosen", () => {
     const { store, user, toggles } = await setup();
     await user.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
     const menu = screen.getByRole("menu", { name: "Track V1 role and colour" });
-    within(menu).getByRole("menuitemradio", { name: "B-roll" }).focus();
+    await user.click(within(menu).getByRole("menuitem", { name: /^Role/ }));
+    within(screen.getByRole("menu", { name: "Role" })).getByRole("menuitemradio", { name: "B-roll" }).focus();
     await user.keyboard(" ");
     expect(toggles).toEqual([]);
     expect(store.getState().project!.sequence.tracks.find((t) => t.id === "t-v1")!.role).toBe("broll");
