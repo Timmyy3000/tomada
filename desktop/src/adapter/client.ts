@@ -159,7 +159,9 @@ export interface TomadaClient {
   enginePicture?(projectId: Id): EnginePicture | null;
 
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
-  layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number } | null>;
+  layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } } | null>;
+  /** The point a layer turns about (`mid` of its box), where it rests, in canvas pixels, also while it isn't on screen; null when that isn't known. */
+  layerMiddle?(projectId: Id, layerId: Id): Promise<{ x: number; y: number } | null>;
 
   /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
   allowEffects?(projectId: Id): Promise<void>;

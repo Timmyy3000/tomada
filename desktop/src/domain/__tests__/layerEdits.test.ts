@@ -92,6 +92,8 @@ describe("changing text and graphics by hand", () => {
     const [shade, first] = pick(after(group, { do: "turn", by: 90, about: { x: 10, y: 10 }, mids }), "x", "y", "turn");
     expect(shade!.map((v) => Math.round(v!))).toEqual([20, 80, 90]);
     expect(first!.map((v) => Math.round(v!))).toEqual([10, 90, 90]);
+    // It is still read as the line it is.
+    expect(barOf(after(group, { do: "turn", by: 60, about: { x: 10, y: 10 }, mids })).label).toBe("We are");
   });
 
   it("goes back to how it was before the first change by hand, and leaves what an agent set since", () => {

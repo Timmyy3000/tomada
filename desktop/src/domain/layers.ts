@@ -120,12 +120,15 @@ function runs<T extends { start: Frames; end: Frames }>(of: readonly T[], follow
   return out;
 }
 
+/** The line a text is on: its height in the frame. Texts turned alike were turned together, and are read as one line. */
+const lineOf = (b: LayerBar): string => (b.layers[0]!.turn ? `turned ${Math.round(b.layers[0]!.turn)}` : String(Math.round(b.layers[0]!.y)));
+
 /** What the words say, in the order they come on: "We are here", or "SAM · editor" for lines under each other. */
 function sentence(texts: LayerBar[]): string {
   const said = [...texts].sort((a, b) => a.start - b.start || a.layers[0]!.y - b.layers[0]!.y || a.layers[0]!.x - b.layers[0]!.x);
   // A counter says only where it ends.
   const kept = said.filter((t, i) => !(/^\d+$/.test(wordsIn(t)) && said[i + 1] && /^\d+$/.test(wordsIn(said[i + 1]!))));
-  const lines = new Set(kept.map((t) => Math.round(t.layers[0]!.y)));
+  const lines = new Set(kept.map(lineOf));
   return kept.map(wordsIn).join(lines.size === kept.length ? " · " : " ");
 }
 
@@ -152,11 +155,11 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
   const ordered = (items: LayerBar[]): LayerBar[] => {
     const out = [...items].sort((a, b) => top(a) - top(b));
     const texts = out.filter((b) => wordsIn(b));
-    for (const line of groupBy(texts, (b) => String(Math.round(b.layers[0]!.y)))) {
+    for (const line of groupBy(texts, lineOf)) {
       const slots = line.map((b) => out.indexOf(b));
       // One at a time in the same place: as they come on. Together: from left to right.
       const inTurn = runs(line, (end, next) => next.start < end).length === line.length;
-      const read = [...line].sort((a, b) => (inTurn ? 0 : b.layers[0]!.x - a.layers[0]!.x) || b.start - a.start);
+      const read = [...line].sort((a, b) => (inTurn || a.layers[0]!.turn ? 0 : b.layers[0]!.x - a.layers[0]!.x) || b.start - a.start);
       slots.forEach((slot, i) => (out[slot] = read[i]!));
     }
     return out;

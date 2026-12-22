@@ -6,7 +6,7 @@ import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import { formatTenths } from "../../domain/captions";
 import { formatTimecode } from "../../domain/time";
 import type { Id, Project, Sequence } from "../../domain/types";
-import { useEditorApi } from "../../state/store";
+import { useEditor, useEditorApi } from "../../state/store";
 import { LayerSwitches } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import styles from "./PropertiesPanel.module.css";
@@ -39,6 +39,18 @@ function animationOf(bar: LayerBar): { at: number; what: string }[] {
   // Each state of a word carries the whole word's motion: said once, unless it happens again after the word's change.
   const changes = (bar.colors ?? []).slice(1).map((c) => c.at);
   return all.filter((a, i) => !all.slice(0, i).some((b) => b.what === a.what && (b.at === a.at || changes.some((c) => a.at <= c + 1))));
+}
+
+/** Whether a property has keyframes, and one at the playhead. Shown as a clip's are; changing them is the agent's for now. */
+function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position" | "scale" | "opacity" | "rotation"; label: string }) {
+  const at = bar.layers.flatMap((l) => l.keys?.[property] ?? []);
+  const here = useEditor((s) => at.includes(s.frame));
+  const what = here ? `${label} has a keyframe here` : at.length ? `${label} has keyframes` : `${label} has no keyframes`;
+  return (
+    <span className={`${styles.diamond} ${css.mark}`} role="img" aria-label={what} title={`${what}. Ask the agent to ${at.length ? "change them" : "animate it"}.`} data-state={here ? "on" : at.length ? "animated" : undefined}>
+      <span aria-hidden className={styles.diamondShape} />
+    </span>
+  );
 }
 
 const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");
@@ -142,6 +154,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const blocked = api.getState().unsupported("layers") ?? (locked ? `${name} is locked.` : null);
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
+  const noTurn = keyedReason(bar, "rotation");
   const ids = bar.layers.map((l) => l.id);
   const act = (what: LayerAct, done: string, undo: string) => api.getState().tryEdit({ type: "layers", ids, act: what }, done, undo);
   // Where nothing was typed, the status says why.
@@ -222,6 +235,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
               </span>
             ))}
           </span>
+          <KeysMark bar={bar} property="position" label="Position" />
         </div>
         <div className={styles.effectRow} title={noScale ?? undefined}>
           <span>Scale</span>
@@ -230,6 +244,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
               {field("Scale", scale, "%", noScale, [0.1], (to) => act({ do: "scale", to }, one ? `Set Scale on ${name} to ${to}%` : `Made ${name} ${to}% of its size`, `Set Scale on ${name}`))}
             </span>
           </span>
+          <KeysMark bar={bar} property="scale" label="Scale" />
         </div>
         <div className={styles.effectRow} title={noOpacity ?? undefined}>
           <span>Opacity</span>
@@ -237,7 +252,19 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             <OpacitySlider value={opacity} disabled={!!(blocked ?? noOpacity)} onCommit={(v) => now(...fades(v))} />
             <span className={styles.unitField}>{field("Opacity", opacity, "%", noOpacity, [0, 100], (v) => act(...fades(v)))}</span>
           </span>
+          <KeysMark bar={bar} property="opacity" label="Opacity" />
         </div>
+        {one && (!!last.turn || !!last.keys?.rotation) && (
+          <div className={styles.effectRow} title={noTurn ?? undefined}>
+            <span>Rotation</span>
+            <span className={styles.fields}>
+              <span className={styles.unitField}>
+                <NumberField label="Rotation in degrees" value={said(last.turn ?? 0)} unit="°" disabled={!!(blocked ?? noTurn)} least={-180} most={180} onCommit={(v) => act({ do: "turn", by: v - (last.turn ?? 0) }, `Turned ${name} to ${v}°`, `Turn ${name}`)} />
+              </span>
+            </span>
+            <KeysMark bar={bar} property="rotation" label="Rotation" />
+          </div>
+        )}
         {[blocked, noScale, noOpacity].filter(Boolean).map((why) => (
           <p key={why} className={styles.hint}>
             {why}
@@ -257,7 +284,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             <span className={styles.tc}>{formatTimecode(bar.end - bar.start, seq.fps)}</span>
           </Row>
         </dl>
-        <p className={styles.hint}>{one ? "Trim by a frame here or drag the edges on the timeline." : "Moving, trimming or deleting the group does the same to everything in it."}</p>
+        <p className={styles.hint}>Trim by a frame here or drag the edges on the timeline.</p>
       </section>
       {animation.length > 0 && (
         <section className={styles.section}>
@@ -295,6 +322,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
               );
             })}
           </ul>
+          <p className={styles.hint}>Moving, trimming or deleting the group does the same to everything in it.</p>
         </section>
       )}
       <div className={styles.actions}>

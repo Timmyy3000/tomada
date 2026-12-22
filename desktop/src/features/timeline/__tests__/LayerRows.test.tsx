@@ -508,6 +508,67 @@ describe("text and graphics on the timeline", () => {
       await vi.waitFor(() => expect(layer(store, "line-are-3").x).toBe(140));
     });
 
+    it("lines up with the frame and other things while it is dragged, and shows on what", async () => {
+      const { store } = await pressed();
+      const lines = () => [...document.querySelectorAll("[data-guide]")].map((l) => l.getAttribute("data-guide"));
+      store.setState({ snapping: true });
+      // Its middle, at 500, comes within 4 px of the frame's, at 960.
+      click(500, 150);
+      fireEvent.pointerMove(window, { clientX: 956, clientY: 160 });
+      expect(at()).toEqual([860, 110, 200]);
+      expect(lines()).toEqual(["x"]);
+      fireEvent.pointerMove(window, { clientX: 900, clientY: 160 });
+      expect([at()[0], lines()]).toEqual([800, []]);
+      fireEvent.pointerMove(window, { clientX: 956, clientY: 160 });
+      await act(async () => void fireEvent.pointerUp(window));
+      expect(lines()).toEqual([]);
+      expect(layer(store, "line-are-3").x).toBe(90 + 460);
+    });
+
+    it("turns by the handle above it, and stops upright", async () => {
+      const { store } = await pressed();
+      const turn = () => document.querySelector("[data-turn]")!;
+      const pull = async (x: number, y: number, shiftKey = false) => {
+        fireEvent.pointerDown(turn(), { button: 0, clientX: 500, clientY: 80 });
+        fireEvent.pointerMove(window, { clientX: x, clientY: y, shiftKey });
+        await act(async () => void fireEvent.pointerUp(window));
+      };
+      // The box's middle is 500, 150: to its right is a quarter turn.
+      await pull(700, 152);
+      expect(layer(store, "line-are-3").turn).toBe(90);
+      expect(screen.getByLabelText("Rotation in degrees")).toHaveValue("90");
+      await act(async () => void fireEvent.click(bar(/^Reset Transform on are/)));
+      expect(layer(store, "line-are-3").turn ?? 0).toBe(0);
+      expect(bar(/^Reset Transform on are/)).toBeDisabled();
+    });
+
+    it("types over a text pressed twice, and keeps it there when it can't be saved", async () => {
+      const { store, client } = await pressed();
+      const user = userEvent.setup({ delay: null });
+      const field = () => screen.queryByLabelText("Words in the picture");
+      const twice = async () => {
+        for (let i = 0; i < 2; i++) {
+          click(500, 150);
+          fireEvent.pointerUp(window);
+        }
+        await vi.waitFor(() => expect(field()).toHaveFocus());
+      };
+      await twice();
+      await user.keyboard("were{Enter}");
+      await vi.waitFor(() => expect(field()).toBeNull());
+      expect(layer(store, "line-are-3").words).toBe("were");
+      await vi.waitFor(() => expect(shown()).toBeTruthy());
+      await twice();
+      await user.keyboard("not{Escape}");
+      expect(field()).toBeNull();
+      expect(layer(store, "line-are-3").words).toBe("were");
+      await twice();
+      client.applyEdit = () => Promise.reject(Object.assign(new Error("no"), { code: "no_space" }));
+      await user.keyboard("lost{Enter}");
+      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("There isn't enough free space"));
+      expect(field()).toHaveValue("lost");
+    });
+
     it("still selects what is clicked inside the box, and holds a locked layer", async () => {
       const { store } = await setup();
       fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
@@ -579,5 +640,18 @@ describe("text and graphics on the timeline", () => {
       expect(screen.getByLabelText("Words")).toHaveValue("They");
       expect(screen.getByRole("alert")).toHaveTextContent("There isn't enough free space on the disk.");
     });
+  });
+
+  it("marks what has keyframes, and says a group's hint under what is in it", async () => {
+    const keys = (...at: string[]) => at.map((t, i) => ({ at: t, value: { x: i, y: 0 } }));
+    const { store } = await setup(null, [RAW[0]!, RAW[1]!, RAW[2]!, { id: "line-are-3", kind: "text", text: "are", x: 90, y: 20, start: "3/2", duration: "2", keyframes: [{ property: "position", keys: keys("0", "1/2") }] }]);
+    fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
+    fireEvent.pointerDown(bar(/^are, text/), { button: 0 });
+    expect(screen.getByRole("img", { name: "Position has a keyframe here" })).toHaveAttribute("data-state", "on");
+    act(() => store.setState({ frame: 61 }));
+    expect(screen.getByRole("img", { name: "Position has keyframes" })).toHaveAttribute("data-state", "animated");
+    expect(screen.getByRole("img", { name: "Scale has no keyframes" })).not.toHaveAttribute("data-state");
+    fireEvent.click(screen.getByRole("button", { name: "We are" }));
+    expect(screen.getByRole("list", { name: "In this group" }).nextElementSibling).toHaveTextContent("Moving, trimming or deleting the group does the same to everything in it.");
   });
 });

@@ -1,16 +1,21 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { clipEnd } from "../../domain/edits";
-import { barNow, layersAfter, placeOf, type LayerAct } from "../../domain/layerEdits";
+import { barNow, keyedReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Frames, Id, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorState } from "../../state/store";
+import { FieldWhy, useDraft } from "../properties/useDraft";
 import { track } from "../timeline/track";
 import { LayerBoxes, type Box } from "./layerBoxes";
 import styles from "./Viewer.module.css";
 
 /** At most this many of a selection are measured for its box, which grows as they come: each takes the engine a sixth of a second. */
 const MEASURED = 60;
+/** A group turns about its middle only when where each of its layers turns is known; one of more than this can't be turned here. */
+const TURNED = 30;
+/** This near (screen px, degrees) a drag meets a line, or a turn an upright one. */
+const REACH = 6;
 /** A layer covering this much of the frame is taken for a backdrop. */
 const WHOLE = 0.8;
 
@@ -47,6 +52,52 @@ export function dragged(box: Box, corner: (typeof CORNERS)[number] | undefined, 
   const by = Math.max(0.05, 1 + (dx * right * w + dy * down * h) / (w * w + h * h));
   const at = (v: number, o: number) => o + (v - o) * by;
   return { box: { x0: at(box.x0, about.x), y0: at(box.y0, about.y), x1: at(box.x1, about.x), y1: at(box.y1, about.y) }, grow: [by, about] };
+}
+
+/** How far `edges` have to go to meet the nearest of `lines`, when one is within reach, and which that is. */
+function meets(edges: number[], lines: number[], reach: number): { by: number; line: number } | null {
+  let best: { by: number; line: number } | null = null;
+  for (const line of lines) for (const e of edges) if (Math.abs(line - e) <= Math.min(reach, best ? Math.abs(best.by) - 1e-6 : Infinity)) best = { by: line - e, line };
+  return best;
+}
+/** A box moved so that its edges or middle meet those of the frame or of another thing, when they nearly do, and the lines they meet on. */
+export function aligned(box: Box, frame: { width: number; height: number }, others: Box[], reach: number): { dx: number; dy: number; x: number | null; y: number | null } {
+  const x = meets([(box.x0 + box.x1) / 2, box.x0, box.x1], [frame.width / 2, 0, frame.width, ...others.flatMap((o) => [o.x0, (o.x0 + o.x1) / 2, o.x1])], reach);
+  const y = meets([(box.y0 + box.y1) / 2, box.y0, box.y1], [frame.height / 2, 0, frame.height, ...others.flatMap((o) => [o.y0, (o.y0 + o.y1) / 2, o.y1])], reach);
+  return { dx: x?.by ?? 0, dy: y?.by ?? 0, x: x?.line ?? null, y: y?.line ?? null };
+}
+
+/** The words of a text, typed over it in the picture. Saved as in Properties; Escape leaves them as they were. */
+function Retype({ words, size, style, onSave, onDone }: { words: string; size: string; style: CSSProperties; onSave: (v: string) => Promise<string | null>; onDone: () => void }) {
+  const draft = useDraft<string>((text) => (text.trim() && text !== words ? { value: text } : null), onSave, onDone);
+  const text = draft.text ?? words;
+  return (
+    <span className={styles.retype} style={style} onPointerDown={(e) => e.stopPropagation()}>
+      <textarea
+        autoFocus
+        aria-label="Words in the picture"
+        aria-invalid={draft.why ? true : undefined}
+        rows={text.split("\n").length}
+        style={{ fontSize: size }}
+        value={text}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => draft.type(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+          if (e.key === "Escape") {
+            draft.drop();
+            onDone();
+          }
+        }}
+        onBlur={() => (draft.text === undefined || draft.text === words ? onDone() : draft.commit())}
+      />
+      <FieldWhy why={draft.why} />
+    </span>
+  );
 }
 
 /** What is selected, whatever it is: another value once anyone has selected anything since. */
@@ -89,6 +140,13 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
   const [settled, setSettled] = useState(0);
   // The box of a few of its layers is another box: a corner of that isn't one to pull.
   const [whole, setWhole] = useState(false);
+  const [lines, setLines] = useState<{ x: number | null; y: number | null }>({ x: null, y: null });
+  const [turning, setTurning] = useState(0);
+  const [typing, setTyping] = useState<{ ids: Id[]; words: string; box: Box } | null>(null);
+  /** Where each layer of a group turns, from its place; it stays while its words and size do. */
+  const middles = useRef(new Map<string, { x: number; y: number }>());
+  const middleKey = (l: Layer) => [l.id, l.words, l.size, l.tracking, l.placed].join("|");
+  const [mids, setMids] = useState<Record<Id, { x: number; y: number }> | null>(null);
   useEffect(() => {
     let live = true;
     setBox(null);
@@ -104,7 +162,10 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
         setBox(union(got));
       }
       setWhole(shown.length <= MEASURED);
-      if (!holding.current && !waiting.current) setHeld(null);
+      if (!holding.current && !waiting.current) {
+        setHeld(null);
+        setTurning(0);
+      }
       if (rest.length < 2 || rest.length > MEASURED) return;
       const all = await Promise.all(rest.map((id) => boxes.box(id)));
       if (live && !all.includes(undefined)) setAround(union(all.filter((b) => !!b)));
@@ -113,6 +174,30 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
       live = false;
     };
   }, [boxes, key, frame, seq.layers, settled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const bar = path?.at(-1);
+  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !api.getState().unsupported("layers");
+  useEffect(() => {
+    let live = true;
+    setMids(null);
+    if (!whole || !editable || !bar.items || bar.layers.length > TURNED || !client.layerMiddle) return;
+    void (async () => {
+      const got: Record<Id, { x: number; y: number }> = {};
+      for (const l of bar.layers) {
+        const known = middles.current.get(middleKey(l));
+        const at = known ? null : boxes.middle(l.id) ?? await client.layerMiddle!(project.id, l.id).catch(() => null);
+        if (!live || (!known && !at)) return;
+        const mid = known ?? { x: at!.x - l.x, y: at!.y - l.y };
+        middles.current.set(middleKey(l), mid);
+        got[l.id] = mid;
+      }
+      setMids(got);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [whole, editable, bar, client, project.id, boxes]);
+  const turns = editable && whole && !keyedReason(bar, "rotation") && (!bar.items || !!mids);
 
   // With the pointer over the picture a click is likely: measure ahead, so it is answered from what is known.
   const [over, setOver] = useState(false);
@@ -150,8 +235,18 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     if (whole) select(whole);
   };
 
-  const bar = path?.at(-1);
-  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !api.getState().unsupported("layers");
+  /** The last click's answer: which layer it was on can take a moment. */
+  const picked = useRef<Promise<void>>(Promise.resolve());
+  const last = useRef({ at: 0, x: 0, y: 0 });
+  /** Two in the same place are a double click: the browser sends none, as the box under them is drawn anew in between. */
+  const click = (x: number, y: number) => {
+    const { at, ...was } = last.current;
+    const now = performance.now();
+    const twice = now - at < 500 && Math.hypot(x - was.x, y - was.y) < 12;
+    last.current = { at: twice ? 0 : now, x, y };
+    picked.current = pick(x, y);
+    if (twice) void retype();
+  };
   const press = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || picking) return;
     const r = e.currentTarget.getBoundingClientRect();
@@ -160,16 +255,20 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     const [fromX, fromY] = [e.clientX, e.clientY];
     const now = held ?? box;
     const corner = (e.target as HTMLElement).dataset.corner as (typeof CORNERS)[number] | undefined;
-    if (!editable || !now || (!corner && (x < now.x0 || x > now.x1 || y < now.y0 || y > now.y1))) return void pick(x, y);
+    const turn = (e.target as HTMLElement).dataset.turn !== undefined;
+    if (!editable || !now || (!corner && !turn && (x < now.x0 || x > now.x1 || y < now.y0 || y > now.y1))) return click(x, y);
     e.preventDefault();
     if (corner && !whole) return;
     // From where it is with what was let go before, saved or not.
     const from = { layers: ahead.current ?? seq.layers!, fps: seq.fps };
     const ids = bar.layers.map((l) => l.id);
+    if (turn) return void turnBy(now, from, ids, r, per);
+    const others = boxes.others(ids);
     let to: ReturnType<typeof dragged> | null = null;
     const stop = () => {
       holding.current = false;
       setHeld(waiting.current ? now : null);
+      setLines({ x: null, y: null });
     };
     track(
       (ev) => {
@@ -177,11 +276,17 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
         if (!to && Math.hypot(dx, dy) < 3) return;
         holding.current = true;
         to = dragged(now, corner, dx * per, dy * per);
+        if (!corner && api.getState().snapping) {
+          const to_ = aligned(to.box, seq.frame, others, REACH * per);
+          to = dragged(now, corner, dx * per + to_.dx, dy * per + to_.dy);
+          setLines({ x: to_.x, y: to_.y });
+        }
         setHeld(to.box);
       },
       () => {
+        setLines({ x: null, y: null });
         // Not dragged: a click, on what is under it.
-        if (!to) return corner ? undefined : void pick(x, y);
+        if (!to) if (!to) return corner ? undefined : click(x, y);
         if (to.move ? !to.move[0] && !to.move[1] : to.grow![0] === 1) return stop();
         holding.current = false;
         const at = barNow(from, ids);
@@ -194,6 +299,46 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
       },
       stop,
     );
+  };
+  /** The handle over the box: the thing goes round with the pointer, and stops at upright and at each quarter. */
+  const turnBy = (now: Box, from: { layers: Layer[]; fps: number }, ids: Id[], r: DOMRect, per: number) => {
+    const mid = { x: (now.x0 + now.x1) / 2, y: (now.y0 + now.y1) / 2 };
+    const was = turning;
+    const own = barNow(from, ids)?.layers.at(-1)?.turn ?? 0;
+    let by = 0;
+    track(
+      (ev) => {
+        holding.current = true;
+        // Straight up is no turn: that is where the handle is.
+        const angle = (Math.atan2((ev.clientX - r.left) * per - mid.x, mid.y - (ev.clientY - r.top) * per) * 180) / Math.PI - was;
+        const round = (v: number, to: number) => Math.round(v / to) * to;
+        const stops = round(own + angle, ev.shiftKey ? 15 : 90);
+        by = Math.round((ev.shiftKey || (api.getState().snapping && Math.abs(own + angle - stops) < REACH / 2) ? stops - own : angle) * 10) / 10;
+        setHeld(now);
+        setTurning(was + by);
+      },
+      () => {
+        holding.current = false;
+        const at = barNow(from, ids);
+        if (!by || !at) return;
+        const place = placeOf(at);
+        save(ids, { do: "turn", by, ...(bar?.items && mids ? { about: { x: mid.x - place.x, y: mid.y - place.y }, mids } : {}) }, `Turned ${bar?.label} by ${String(by).replace("-", "\u2212")}°`, `Turn ${bar?.label}`);
+      },
+      () => {
+        holding.current = false;
+        setTurning(was);
+        setHeld(waiting.current ? now : null);
+      },
+    );
+  };
+  /** A text pressed twice is typed over where it is. */
+  const retype = async () => {
+    await picked.current;
+    const now = barNow(api.getState().project!.sequence, api.getState().selectedLayerIds);
+    const words = now && !now.items && !api.getState().unsupported("layers") && !now.layers.some((l) => l.locked) ? wordsOf(now) : undefined;
+    const last = here.find((l) => now?.layers.some((n) => n.id === l.id));
+    const at = words !== undefined && last ? await boxes.box(last.id, true) : null;
+    if (at) setTyping({ ids: now!.layers.map((l) => l.id), words: words!, box: at });
   };
   const save = (ids: Id[], act: LayerAct, done: string, what: string) => {
     ahead.current = layersAfter({ layers: ahead.current ?? seq.layers!, fps: seq.fps }, ids, act);
@@ -215,10 +360,23 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
   return (
     <div className={styles.picker} onPointerDown={press} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} data-layer-picker>
       {around && <div className={styles.around} style={place(around)} data-layer-group-box aria-hidden />}
-      {(held ?? box) && (
-        <div className={styles.picked} style={place((held ?? box)!)} data-layer-box data-editable={editable || undefined} aria-hidden>
-          {editable && whole && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
+      {lines.x !== null && <span className={styles.line} style={{ left: pct(lines.x, seq.frame.width), top: 0, bottom: 0 }} data-guide="x" aria-hidden />}
+      {lines.y !== null && <span className={styles.line} style={{ top: pct(lines.y, seq.frame.height), left: 0, right: 0 }} data-guide="y" aria-hidden />}
+      {(held ?? box) && !typing && (
+        <div className={styles.picked} style={{ ...place((held ?? box)!), ...(turning ? { rotate: `${turning}deg` } : {}) }} data-layer-box data-editable={editable || undefined} aria-hidden>
+          {turns && <span className={styles.turn} data-turn />}
+          {editable && whole && !turning && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
         </div>
+      )}
+      {typing && (
+        <Retype
+          key={typing.ids.join()}
+          words={typing.words}
+          size={`${((typing.box.y1 - typing.box.y0) / seq.frame.width) * 100}cqw`}
+          style={place(typing.box)}
+          onSave={(v) => api.getState().tryEdit({ type: "layers", ids: typing.ids, act: { do: "words", words: v } }, `Changed ${typing.words} to ${v}`, `Change the words of ${typing.words}`)}
+          onDone={() => setTyping(null)}
+        />
       )}
     </div>
   );

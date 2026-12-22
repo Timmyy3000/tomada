@@ -16,11 +16,11 @@ interface Draft {
  * edit, another panel). Text that can't be saved stays in the field with the reason; when the field has gone, the
  * status says both. `save` says why it couldn't, or null.
  */
-export function useDraft<T>(read: (text: string) => Read<T>, save: (value: T) => Promise<string | null>) {
+export function useDraft<T>(read: (text: string) => Read<T>, save: (value: T) => Promise<string | null>, saved?: () => void) {
   const api = useEditorApi();
   const [draft, setDraft] = useState<Draft | null>(null);
-  const live = useRef({ draft, read, save, here: true, saving: null as string | null });
-  Object.assign(live.current, { draft, read, save });
+  const live = useRef({ draft, read, save, here: true, saving: null as string | null, saved });
+  Object.assign(live.current, { draft, read, save, saved });
 
   const commit = useCallback(async () => {
     const now = live.current;
@@ -36,8 +36,13 @@ export function useDraft<T>(read: (text: string) => Read<T>, save: (value: T) =>
     now.saving = text;
     const why = await now.save(got.value);
     now.saving = null;
-    if (why) refused(why);
-    else if (now.here) setDraft((d) => (d?.text === text ? null : d));
+    if (why) return refused(why);
+    // At once, or a field that goes away right after would save it a second time.
+    if (now.draft?.text === text) now.draft = null;
+    if (now.here) {
+      setDraft((d) => (d?.text === text ? null : d));
+      now.saved?.();
+    }
   }, [api]);
 
   useEffect(() => {
@@ -53,7 +58,11 @@ export function useDraft<T>(read: (text: string) => Read<T>, save: (value: T) =>
     text: draft?.text,
     why: draft?.why,
     type: (text: string) => setDraft({ text }),
-    drop: () => setDraft(null),
+    /** At once: a field dropped as it goes away has nothing to save. */
+    drop: () => {
+      live.current.draft = null;
+      setDraft(null);
+    },
     commit: () => void commit(),
   };
 }

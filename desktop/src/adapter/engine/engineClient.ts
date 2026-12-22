@@ -101,6 +101,13 @@ export interface EngineClientOptions {
 /** The first contract whose layers have a time and keyframes of their own. */
 const LAYERS_SINCE = "0.38.0";
 
+interface Rect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
 interface Open {
   rel: string;
   head: number;
@@ -402,12 +409,24 @@ export class EngineClient implements TomadaClient {
   }
 
   /** In an engine of its own: the picture's may be busy drawing ahead for seconds. */
-  async layerBox(projectId: Id, layer: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number } | null> {
+  async layerBox(projectId: Id, layer: Id, frame: number): Promise<(Rect & { mid?: { x: number; y: number } }) | null> {
+    const { ink_bounds: ink, mid } = await this.inspectLayer(projectId, layer, frame);
+    return ink ? { ...ink, ...(mid ? { mid } : {}) } : null;
+  }
+
+  async layerMiddle(projectId: Id, layer: Id): Promise<{ x: number; y: number } | null> {
+    return (await this.inspectLayer(projectId, layer)).mid;
+  }
+
+  private async inspectLayer(projectId: Id, layer: Id, frame?: number): Promise<{ ink_bounds?: Rect | null; mid: { x: number; y: number } | null }> {
     const o = this.open.get(projectId);
     const engine = this.closing ? null : this.sideEngine("layers", "layers' engine");
-    if (!o || !engine) return null;
-    const r = await (await engine).callTool<{ ink_bounds?: { x0: number; y0: number; x1: number; y1: number } | null }>("layer_inspect", { project: o.rel, revision: o.head, layer, frame });
-    return r.ink_bounds ?? null;
+    if (!o || !engine) return { mid: null };
+    const r = await (await engine).callTool<{ ink_bounds?: Rect | null; line_box?: Rect | null }>("layer_inspect", { project: o.rel, revision: o.head, layer, ...(frame === undefined ? {} : { frame }) });
+    // It turns about its anchor, which is the middle of its box unless an agent moved it.
+    const { x, y } = (o.state.layers as { id: string; anchor?: { x: number; y: number } }[] | undefined)?.find((l) => l.id === layer)?.anchor ?? { x: 0.5, y: 0.5 };
+    const b = r.line_box;
+    return { ink_bounds: r.ink_bounds ?? null, mid: b ? { x: b.x0 + (b.x1 - b.x0) * x, y: b.y0 + (b.y1 - b.y0) * y } : null };
   }
 
   async allowEffects(projectId: Id): Promise<void> {
