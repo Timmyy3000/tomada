@@ -231,7 +231,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     await user.click(screen.getByRole("button", { name: "Add effect" }));
     expect(store.getState().railTool).toBe("effects");
     act(() => store.getState().selectClips(["c-music"]));
-    expect(screen.queryByRole("button", { name: /^Effects / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Effects/, expanded: false })).toBeNull();
   });
 
   it("treats the sound half of a video as sound: no Effects in Properties, no target here (review P1)", async () => {

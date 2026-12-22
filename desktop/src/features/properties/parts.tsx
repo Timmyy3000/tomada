@@ -7,7 +7,6 @@ import { Section } from "../../components/Section";
 import type { Clip, Frames, Project } from "../../domain/types";
 import { usePoster } from "../media/posters";
 import styles from "./parts.module.css";
-import old from "./PropertiesPanel.module.css";
 
 /** 0:57.30, to a hundredth: every frame says another time. */
 export function clock(f: Frames, fps: number): string {
@@ -81,22 +80,11 @@ export const Main = ({ children }: { children: ReactNode }) => <div className={s
 export const OpenSection = createContext<{ open: string | null; setOpen: (id: string | null) => void }>({ open: null, setOpen: () => {} });
 
 /** Everything else: a line that says its state and opens in place, closing the one that was open. */
-export function Fold({ id, ...section }: { id: string } & Omit<ComponentProps<typeof Section>, "defaultOpen">) {
+export function Fold({ id, ...section }: { id: string } & Omit<ComponentProps<typeof Section>, "open" | "onToggle">) {
   const { open, setOpen } = useContext(OpenSection);
-  const on = open === id;
-  // Section keeps for itself whether it is open. A press changes both together; anything else draws it anew.
-  const [drawn, setDrawn] = useState({ on, key: 0 });
-  if (drawn.on !== on) setDrawn({ on, key: drawn.key + 1 });
   return (
-    <div
-      className={styles.fold}
-      onClick={(e) => {
-        if (!(e.target as Element).closest("h3 > button")) return;
-        setDrawn({ on: !on, key: drawn.key });
-        setOpen(on ? null : id);
-      }}
-    >
-      <Section key={drawn.key} {...section} defaultOpen={on} />
+    <div className={styles.fold}>
+      <Section {...section} open={open === id} onToggle={() => setOpen(open === id ? null : id)} />
     </div>
   );
 }
@@ -175,33 +163,4 @@ export function Why({ children, onUnlock }: { children: string | null | undefine
       {onUnlock && <Button onClick={onUnlock}>Unlock</Button>}
     </p>
   );
-}
-
-export function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className={old.row}>
-      <dt>{label}</dt>
-      <dd className="selectable">{children}</dd>
-    </div>
-  );
-}
-
-/** A time with − and + for one frame. */
-export function Stepper({ label, value, disabled, onStep }: { label: string; value: string; disabled: boolean; onStep: (delta: number) => void }) {
-  return (
-    <span className={old.stepper}>
-      <IconButton className={old.step} label={`${label} −1 frame`} disabled={disabled} onClick={() => onStep(-1)}>
-        <Minus size={14} />
-      </IconButton>
-      <span className={old.tc}>{value}</span>
-      <IconButton className={old.step} label={`${label} +1 frame`} disabled={disabled} onClick={() => onStep(1)}>
-        <Plus size={14} />
-      </IconButton>
-    </span>
-  );
-}
-
-export function PairThumb({ project, clip }: { project: Project; clip: Clip }) {
-  const poster = usePoster(project.media.find((m) => m.id === clip.assetId));
-  return <span className={old.pairThumb}>{poster.state === "ready" && <img src={poster.url} alt="" />}</span>;
 }

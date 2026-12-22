@@ -1,18 +1,17 @@
-import { useId, useState, type HTMLAttributes, type ReactNode } from "react";
+import { useId, type HTMLAttributes, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import styles from "./Section.module.css";
 
 /**
- * A line that says its name and what it is set to, and opens in place. `state` shows while it is closed; `action`
- * (Reset, +) while it is open. Its lines run edge to edge: put it in a panel without side padding.
+ * A line that says its name and what it is set to, and opens in place, which its owner keeps, so that only one of several is
+ * open. `state` shows while it is closed; `action` (Reset, +) while it is open. Its lines run edge to edge: put it in a panel without side padding.
  */
-export function Section({ title, state, action, defaultOpen = false, children }: { title: string; state?: ReactNode; action?: ReactNode; defaultOpen?: boolean; children: ReactNode }) {
-  const [open, setOpen] = useState(defaultOpen);
+export function Section({ title, state, action, open, onToggle, children }: { title: string; state?: ReactNode; action?: ReactNode; open: boolean; onToggle: () => void; children: ReactNode }) {
   const id = useId();
   return (
     <section className={styles.section} aria-labelledby={`${id}-title`}>
       <h3 className={styles.head}>
-        <button type="button" className={styles.toggle} aria-expanded={open} aria-controls={open ? `${id}-body` : undefined} onClick={() => setOpen(!open)}>
+        <button type="button" className={styles.toggle} aria-expanded={open} aria-controls={open ? `${id}-body` : undefined} onClick={onToggle}>
           <span id={`${id}-title`}>{title}</span>{" "}
           <span className={styles.state}>{!open && state}</span>
           <ChevronRight size={14} aria-hidden className={styles.chevron} />

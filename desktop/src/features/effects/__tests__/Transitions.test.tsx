@@ -56,8 +56,8 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     const { store, user } = await setup();
     act(() => store.getState().selectCut(CUT));
     expect(store.getState().railTool).toBe("transitions");
-    expect(screen.getByRole("heading", { name: "street.mov → interview-b.mp4" })).toBeInTheDocument();
-    expect(screen.getByText("A hard cut. Pick a transition for it in Effects.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Cut" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Its clips" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["street.movends here", "interview-b.mp4starts here"]);
     await user.click(dissolveTile());
     expect(store.getState().transitionPreview).toEqual({ id: "tr1", transition: "dissolve", ...CUT, before: 6, after: 6 });
     expect(dissolveTile()).toHaveAttribute("aria-pressed", "true");
@@ -103,9 +103,9 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     expect(store.getState().selectedTransitionId).toBe("tr1");
     expect(store.getState().toast?.text).toBe("Added a dissolve at 0:06");
     expect(screen.getByRole("heading", { name: "Dissolve" })).toBeInTheDocument();
-    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.4 s");
+    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.40 s");
     expect(screen.getByTestId("transition-frames")).toHaveTextContent("12 frames");
-    expect(screen.getByText("Holds 6 frames at each edge. Clip timing and audio stay unchanged.")).toBeInTheDocument();
+    for (const side of ["Before cut", "After cut"]) expect(screen.getByText(side).nextElementSibling).toHaveTextContent("0.20 s");
     // Effects stays on the new dissolve, not back at "Point at a cut".
     expect(store.getState().railTool).toBe("transitions");
     expect(screen.getByText("Dissolve · 0.4 s")).toBeInTheDocument();
@@ -120,11 +120,17 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     await act(() => store.getState().edit({ type: "addTransition", transition: { id: "tr1", transition: "dissolve", ...CUT, before: 9, after: 8 } }, "x"));
     act(() => store.getState().selectTransition("tr1"));
     expect(screen.getByTestId("transition-frames")).toHaveTextContent("17 frames");
-    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.6 s");
-    expect(screen.getByText("9 frames before the cut and 8 after. Clip timing and audio stay unchanged.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Delete the dissolve at 0:06" }));
+    expect(screen.getByTestId("transition-seconds")).toHaveTextContent("0.57 s");
+    expect(screen.getByText("Before cut").nextElementSibling).toHaveTextContent("0.30 s");
+    expect(screen.getByText("After cut").nextElementSibling).toHaveTextContent("0.27 s");
+    await user.click(screen.getByRole("radio", { name: "Cut" }));
     await waitFor(() => expect(transitions(store)).toBeUndefined());
     expect(store.getState().toast?.text).toBe("Deleted the dissolve at 0:06");
+    // The cut stays selected, and a dissolve can be put back on it here.
+    expect(screen.getByRole("heading", { name: "Cut" })).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Dissolve" }));
+    await waitFor(() => expect(transitions(store)).toMatchObject([{ ...CUT, before: 6, after: 6 }]));
+    expect(screen.getByRole("heading", { name: "Dissolve" })).toBeInTheDocument();
   });
 
   it("says so when an edit separates the clips and takes the dissolve with it", async () => {
@@ -152,7 +158,8 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     act(() => store.getState().selectCut(CUT));
     await user.click(dissolveTile());
     expect(screen.getByRole("button", { name: "Apply to cut" })).toBeDisabled();
-    expect(screen.getByText("The engine has no transitions yet.")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Dissolve" })).toBeDisabled();
+    expect(screen.getAllByText("The engine has no transitions yet.")).toHaveLength(2); // in Effects and in Properties
   });
 
   it("a cut picked while Effects or Motion is open brings Transitions forward; while Media is, it doesn't", async () => {
