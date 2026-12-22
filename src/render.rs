@@ -32,6 +32,8 @@ pub use effects::{apart, files, Frame, Limit, Looks, Raw};
 
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
+/// A shape with more edges than this has their heights put on steps. See [`Renderer::render`].
+const MANY_EDGES: usize = 1000;
 
 /// Shapes painted with one straight-alpha colour. Each shape is filled on
 /// its own: glyphs and non-zero paths by winding, `even_odd` paths by parity.
@@ -835,6 +837,11 @@ impl Renderer {
                     let (ax, ay) = (cx as f32, cy as f32);
                     cx += tw;
                     shelf = shelf.max(th);
+                    // Coverage adds up in 16-bit floats, which hold steps of 1/256 exactly up to 8. With
+                    // so many edges what rounding leaves could be seen beside the shape, so their
+                    // heights are put on such steps: at most 1/512 of a pixel off.
+                    let many = shape.segs.len() > MANY_EDGES;
+                    let step = |y: f64| if many { (y * 256.0).round() / 256.0 } else { y };
                     for s in &shape.segs {
                         let (mut x0, mut y0, mut x1, mut y1) = (s[0], s[1], s[2], s[3]);
                         if y0.max(y1) <= ty0 || y0.min(y1) >= ty1 || x0.min(x1) >= tx1 {
@@ -846,7 +853,10 @@ impl Renderer {
                         let clip = |y: f64| (sx0 + (y.clamp(ty0, ty1) - sy0) * dxdy, y.clamp(ty0, ty1));
                         (x0, y0) = clip(y0);
                         (x1, y1) = clip(y1);
-                        if y0 == y1 || x0.min(x1) >= tx1 {
+                        (y0, y1) = (step(y0), step(y1));
+                        // Level as the card sees it, in 32 bits: the edge has no area, and the shader
+                        // would divide by its height, spoiling the row up to the right of the tile.
+                        if (y0 - ty0) as f32 == (y1 - ty0) as f32 || x0.min(x1) >= tx1 {
                             continue;
                         }
                         if x0.max(x1) <= tx0 {

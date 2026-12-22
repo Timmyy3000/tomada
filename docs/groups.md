@@ -25,7 +25,7 @@ Being in a group changes nothing about the paint order: layers of a group need n
 | `set_group` | `hidden`, `locked`, `anchor` and `keyframes`, below. Only what is given changes. |
 | `move_group` | Moves every layer by `dx`, `dy` canvas pixels, and in time by `by` seconds or `delta_frames`. Position keys, and the group's own keys and anchor, go along. |
 | `trim_group` | Moves one `edge` of the group in time, `to` a timeline second or by `delta_frames`. A layer past the new end is cut there. When the group grows, layers that were at the old end follow. A layer that would be gone refuses the op. A layer whose start moves takes its animation with it. |
-| `rename_group` | `to` another path, which can be inside another group. `null` ungroups: the layers stay, in the group around it if there is one. |
+| `rename_group` | `to` another path, which can be inside another group. `null` ungroups: the layers stay, in the group around it if there is one. Refused when a group of that name, or of the name a group inside would get, is there already, and when it leads into a locked one. |
 | `remove_group` | Removes the group and every layer in it. |
 
 Each acts on everything in the group, groups inside it too, is one op, and is undone as one.
@@ -41,7 +41,8 @@ A group's keys come on top of what each layer does: first the layer's motion and
 - `at` is in timeline seconds, not from when a layer appears.
 - `position` is how far the group is moved, in canvas pixels; `scale`, `rotation` and `opacity` are as for a layer. At rest they are 0, 0, then 1, 0 and 1.
 - It scales and turns about `anchor`, in canvas pixels from the middle of the canvas, x to the right and y down. Without one that is the middle.
-- `opacity` multiplies each layer's. Two layers that overlap show through each other as the group fades; it does not fade as one flat picture.
+- A layer is drawn at most 100 times its size, by its own scale keys and those of all its groups together. An edit that asks for more is refused.
+- `opacity` multiplies each layer's. Two layers that overlap show through each other as the group fades; it does not fade as one flat picture. That is what a scene will be for.
 - `keyframes` has an entry for each property to set, which replaces all keys of that property. An empty `keys` clears them.
 
 Outlines are drawn afresh at the size they have in each frame, so words stay sharp however far a push goes in. A layer's `blur` is in canvas pixels and does not grow with the group.

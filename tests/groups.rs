@@ -326,7 +326,6 @@ fn hiding_and_locking_a_group_holds_for_all_in_it() {
     let e = s.try_edit(json!([{ "op": "set_layer", "layer": "b", "locked": false }, { "op": "set_group", "group": "page", "locked": true }, { "op": "update_vector", "id": "c", "x": 1 }])).unwrap_err();
     assert!(e.message.starts_with("ops[2]") && e.message.contains("locked with its group"), "{e}");
     s.edit(json!([{ "op": "set_layer", "layer": "b", "locked": false }, { "op": "set_group", "group": "page", "locked": true }, { "op": "set_group", "group": "page", "locked": false }, { "op": "move_group", "group": "page", "dx": 1 }]));
-    // The export to another editor says it once.
     s.edit(json!([{ "op": "set_group", "group": "page", "hidden": true }]));
     s.ws.project_replay(P).unwrap();
 }
@@ -435,7 +434,11 @@ fn a_layer_with_effects_goes_along() {
     let at = |rgb: &[u8], x: usize, y: usize| rgb[(y * W + x) * 3] as i32;
     let edge = (190..250).map(|x| at(&still, x, 30)).filter(|v| (20..235).contains(v)).count();
     assert!(edge >= 8, "{edge} soft pixels");
-    let off = (185..255).flat_map(|x| (8..52).map(move |y| (x, y))).map(|(x, y)| (at(&still, x, y) - at(&moved, x - 30, y + 100)).abs()).max().unwrap();
+    let off = (185..255)
+        .flat_map(|x| (8..52).map(move |y| (x, y)))
+        .map(|(x, y)| (at(&still, x, y) - at(&moved, x - 30, y + 100)).abs())
+        .max()
+        .unwrap();
     assert!(off <= 1, "off by {off}");
     // Faded with its group, after its effects.
     s.edit(json!([{ "op": "set_group", "group": "page", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 0.5 }] }] }]));
@@ -443,7 +446,10 @@ fn a_layer_with_effects_goes_along() {
     let (full, half) = (at(&moved, 190, 130), at(&faded, 190, 130));
     assert!((half * 2 - full).abs() <= 3, "{half} of {full}");
     s.edit(json!([{ "op": "set_group", "group": "page", "locked": true }]));
-    s.refused(json!({ "op": "add_effect", "layer": "c", "effect": "blur", "radius": 1 }), "locked with its group");
+    s.refused(
+        json!({ "op": "add_effect", "layer": "c", "effect": "blur", "radius": 1 }),
+        "locked with its group",
+    );
 }
 
 /// A name and a lock change no picture, and a push that holds still is drawn once.
@@ -464,4 +470,139 @@ fn a_group_redraws_only_what_it_moves() {
     s.edit(json!([{ "op": "set_group", "group": "sheet", "locked": false }, { "op": "set_group", "group": "sheet", "keyframes": [{ "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": "3/2", "value": 1 }, { "at": 2, "value": 2 }] }] }]));
     let (rendered, reused) = made(&mut s);
     assert_eq!((rendered, reused), (15, 15), "drawn once until 3/2 s");
+}
+
+/// A name that is taken is not joined, and nothing comes into a locked group by a rename.
+#[test]
+fn a_rename_joins_and_enters_nothing() {
+    let root = Root::new("rename");
+    let mut s = Studio::new(&root);
+    s.edit(json!([{ "op": "set_layer", "layer": "d", "group": "card" }, { "op": "set_layer", "layer": "a", "group": "page/card/inner" }, { "op": "set_layer", "layer": "c", "group": "x" }, { "op": "set_group", "group": "card", "hidden": true }]));
+    let before = s.hash();
+    // `page` goes: its `card` would be the hidden one beside it.
+    s.refused(
+        json!({ "op": "rename_group", "group": "page", "to": null }),
+        "a group \"card\" is there already",
+    );
+    // One step in, the same for a group inside, and for what is set on one with no layers left.
+    s.edit(json!([{ "op": "set_layer", "layer": "b", "group": "page/inner" }]));
+    s.refused(
+        json!({ "op": "rename_group", "group": "page/card", "to": null }),
+        "a group \"page/inner\" is there already",
+    );
+    s.edit(json!([{ "op": "set_layer", "layer": "b", "group": "page/empty" }, { "op": "set_group", "group": "page/empty", "hidden": true }, { "op": "set_layer", "layer": "b", "group": "page/card" },
+        { "op": "set_layer", "layer": "a", "group": "page/card/empty" }]));
+    s.refused(
+        json!({ "op": "rename_group", "group": "page/card", "to": null }),
+        "a group \"page/empty\" is there already",
+    );
+    // Into a locked one, by its name and by an outer one's.
+    s.edit(json!([{ "op": "set_group", "group": "page", "locked": true }]));
+    for to in ["page/x", "page/card/x", "page/new/x"] {
+        s.refused(json!({ "op": "rename_group", "group": "x", "to": to }), "group \"page\" is locked");
+    }
+    let e = s
+        .try_edit(json!([{ "op": "set_group", "group": "x", "locked": true }, { "op": "rename_group", "group": "card", "to": "x/card" }]))
+        .unwrap_err();
+    assert!(e.message.starts_with("ops[1]") && e.message.contains("group \"x\" is locked"), "{e}");
+    // Into one that is not, and out into the one around it, is what it is for. An anchor alone goes with the name.
+    s.edit(json!([{ "op": "set_group", "group": "page", "locked": false }, { "op": "remove_group", "group": "page/empty" }]));
+    s.there_and_back(json!([{ "op": "rename_group", "group": "x", "to": "page/x" }]));
+    s.there_and_back(json!([{ "op": "set_group", "group": "page/card", "anchor": { "x": 1, "y": 2 } }, { "op": "move_group", "group": "page", "dx": 10 }]));
+    assert!(
+        s.state()["layer_groups"]
+            .to_string()
+            .contains(r#"{"anchor":{"x":11.0,"y":2.0},"group":"page/card"}"#),
+        "an anchor goes along without keys"
+    );
+    s.there_and_back(json!([{ "op": "rename_group", "group": "page/card", "to": null }]));
+    assert!(!s.state()["layer_groups"].to_string().contains("page/card"));
+    assert_ne!(s.hash(), before);
+    s.ws.project_replay(P).unwrap();
+}
+
+/// Groups in groups may ask for no more than a layer may, and far into a drawing only what shows is worked out.
+#[test]
+fn a_push_has_a_limit_and_draws_only_what_shows() {
+    let root = Root::new("deep");
+    let mut s = Studio::new(&root);
+    let scale = |group: &str, to: Value| json!({ "op": "set_group", "group": group, "keyframes": [{ "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": 1, "value": to }] }] });
+    s.edit(json!([scale("page", json!(20))]));
+    s.refused(scale("page/card", json!(6)), "would be drawn 120 times its size");
+    s.refused(
+        json!({ "op": "set_keyframe", "layer": "c", "property": "scale", "at": 0, "value": 6 }),
+        "120 times its size",
+    );
+    s.edit(json!([scale("page/card", json!(5)), { "op": "set_layer", "layer": "d", "group": "other" }, scale("other", json!(2))]));
+    s.refused(json!({ "op": "rename_group", "group": "other", "to": "page/card/x" }), "200 times its size");
+    // A drawing of many curves is judged at the size its groups give it, however it comes to be in them.
+    let waves: String = (0..900).map(|i| format!("C{} 0 {} 9000 {} 4000", i * 9, i * 9 + 3, i * 9 + 9)).collect();
+    std::fs::write(
+        root.0.join("waves.svg"),
+        format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8100 9000"><path d="M0 4000{waves}Z" fill="#ff0000"/></svg>"##),
+    )
+    .unwrap();
+    let waves = s.ws.asset_import(P, "waves.svg", AssetKind::Svg).unwrap().hash;
+    let add = |id: &str, group: Option<&str>| {
+        let mut op = json!({ "op": "add_vector", "id": id, "svg": waves, "x": 0, "y": 0 });
+        if let Some(group) = group {
+            op["group"] = json!(group);
+        }
+        op
+    };
+    let far = "line segments at this size";
+    s.edit(json!([add("w", None)]));
+    s.refused(add("v", Some("page/card")), far);
+    s.refused(json!({ "op": "set_layer", "layer": "w", "group": "page/card" }), far);
+    s.edit(json!([{ "op": "set_layer", "layer": "w", "group": "waves" }]));
+    s.refused(scale("waves", json!(100)), far);
+    s.refused(json!({ "op": "rename_group", "group": "waves", "to": "page/card/waves" }), far);
+
+    // Uneven in a turned group in an uneven one: the parts that show are what they are when nothing is left out.
+    s.edit(json!([{ "op": "remove_group", "group": "waves" }, scale("page", json!({ "x": 9, "y": 5 })), scale("page/card", json!({ "x": 2, "y": 4 })),
+        { "op": "set_group", "group": "page/card", "anchor": { "x": -60, "y": 0 }, "keyframes": [{ "property": "rotation", "keys": [{ "at": 0, "value": 0 }, { "at": 2, "value": 70 }] }] },
+        { "op": "add_vector", "id": "stroke", "svg": s.line.clone(), "x": 90, "y": 60, "group": "page/card" }]));
+    for k in [0, 9, 20, 30, 44, 60] {
+        // An effect that changes nothing has every layer worked out whole.
+        let near = s.frame(k);
+        let head = s.head;
+        let all: Vec<Value> = ["a", "b", "c", "word", "stroke"]
+            .iter()
+            .map(|id| json!({ "op": "add_effect", "layer": id, "effect": "blur", "radius": 0 }))
+            .collect();
+        s.edit(json!(all));
+        let (most, _) = apart(&near, &s.frame(k));
+        s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+        assert!(most <= 2 && s.head > head, "frame {k}: off by {most}");
+    }
+}
+
+/// A layer that goes from a group that moves to one that does not is a change of the picture.
+#[test]
+fn a_comparison_knows_what_a_group_moves() {
+    let root = Root::new("compare");
+    let mut s = Studio::new(&root);
+    s.edit(json!([{ "op": "set_layer", "layer": "d", "group": "still" }, { "op": "set_group", "group": "page/card", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": 9, "y": 9 } }] }] }]));
+    let a = s.head;
+    s.edit(json!([{ "op": "set_layer", "layer": "d", "group": "page/card" }]));
+    let b = s.head;
+    s.edit(json!([{ "op": "rename_group", "group": "page", "to": "sheet" }]));
+    let part = |s: &mut Studio, a, b| s.ws.render_compare(P, a, b, Some(Time::ZERO), Some(Time::new(1, 3).unwrap())).unwrap();
+    let moved = part(&mut s, a, b);
+    assert!(moved.unexpected_frames.is_empty() && moved.differing_frames == [[0, 10]]);
+    let head = s.head;
+    let renamed = part(&mut s, b, head);
+    assert!(renamed.differing_frames.is_empty() && renamed.affected_frames.is_empty());
+}
+
+/// A project that uses none of this is stored and hashed as before there were groups.
+#[test]
+fn a_project_without_groups_is_as_it_was() {
+    let root = Root::new("plain");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
+    let svg = ws.asset_import(P, "box.svg", AssetKind::Svg).unwrap().hash;
+    let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "add_vector", "id": "a", "svg": svg, "x": 1, "y": 2 }])).unwrap();
+    let hash = ws.edit_apply(P, 0, &ops, None, None).unwrap().state_hash;
+    assert_eq!(hash, "f9e22f5e388640322ebb47b0241698a76cc34402ecfdceff9a0572a75b8b0b53");
 }

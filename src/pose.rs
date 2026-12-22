@@ -118,6 +118,9 @@ impl Poser {
             let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
             read(lanes, Time::int(frame).over(self.rate)?, &mut g)?;
             g.by = (g.x, g.y);
+            // However the groups are nested, and whatever a file asks for, no more than one layer may.
+            let most = MAX_SCALE / (p.outer_size * p.scale.0.max(p.scale.1).max(1.0));
+            g.scale = (g.scale.0.min(most), g.scale.1.min(most));
             p.outer = svg::compose(p.outer, g.map());
             p.outer_size *= g.size();
             p.opacity *= g.opacity;
@@ -213,7 +216,7 @@ impl Pose {
         [self.x, self.y, self.scale.0, self.scale.1, self.rotation, self.opacity]
             .map(f64::to_le_bytes)
             .into_iter()
-            .chain(self.outer.iter().filter(|_| self.outer != IDENTITY).map(|v| v.to_le_bytes()))
+            .chain(self.outer.iter().chain([&self.outer_size]).filter(|_| self.outer != IDENTITY).map(|v| v.to_le_bytes()))
             .flatten()
             .collect()
     }

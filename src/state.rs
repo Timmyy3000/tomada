@@ -26,7 +26,8 @@ pub trait AssetCheck {
     fn svg_paths(&self, hash: &str) -> Result<Vec<String>>;
     /// Place a vector layer's paths on the canvas. An error names a path
     /// that cannot be drawn at this size, or a trim with no stroke to draw.
-    fn place_vector(&self, vector: &Vector) -> Result<()>;
+    /// `outer`: how much larger the groups it is in ever make it.
+    fn place_vector(&self, vector: &Vector, outer: f64) -> Result<()>;
     /// An effect file of the project with its hash, by hash, or by name for
     /// the version stored last.
     fn effect(&self, name: &str) -> Result<Option<(String, Manifest)>>;
@@ -395,7 +396,7 @@ fn validate_vector(v: &Vector, check: Option<&dyn AssetCheck>) -> Result<()> {
         for e in &v.paths {
             known_path(check, &v.svg, &e.path)?;
         }
-        check.place_vector(v).map_err(|e| invalid(e.message))?;
+        check.place_vector(v, 1.0).map_err(|e| invalid(e.message))?;
     }
     Ok(())
 }
@@ -826,6 +827,7 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
 pub fn apply_new(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: &dyn AssetCheck, held: &mut locks::Held) -> Result<(Op, Op)> {
     held.see(state);
     let done = apply_whole(state, op, rev, index_in_batch, Some(check))?;
+    groups::judge(state, &done.0, check)?;
     // Judged now, when transitions have followed their clips.
     held.check(op, state)?;
     Ok(done)
@@ -2389,7 +2391,7 @@ mod tests {
         fn svg_paths(&self, _: &str) -> Result<Vec<String>> {
             Ok(Vec::new())
         }
-        fn place_vector(&self, _: &Vector) -> Result<()> {
+        fn place_vector(&self, _: &Vector, _: f64) -> Result<()> {
             Ok(())
         }
     }

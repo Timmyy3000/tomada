@@ -83,6 +83,7 @@ impl Shape {
         }
     }
     fn curve(&mut self, cur: &mut (f64, f64), end: (f64, f64), n: usize, at: impl Fn(f64) -> (f64, f64)) {
+        let n = if self.segs.len() + n > crate::svg::MAX_SEGMENTS { 1 } else { n };
         for i in 1..=n {
             let q = if i == n { end } else { at(i as f64 / n as f64) };
             self.seg(*cur, q);
@@ -90,6 +91,21 @@ impl Shape {
         }
     }
     pub fn add_outline(&mut self, cmds: &[Cmd], xf: Xf) {
+        self.add_outline_in(cmds, xf, None);
+    }
+
+    /// [`Shape::add_outline`] for a picture that shows only `view`. A curve
+    /// that lies wholly to one side of it is one straight edge: above, below
+    /// and to the right it covers nothing there, and to the left it covers by
+    /// its height alone. A shape stops being split finely at
+    /// [`MAX_SEGMENTS`](crate::svg::MAX_SEGMENTS), whatever a file asks for.
+    pub(crate) fn add_outline_in(&mut self, cmds: &[Cmd], xf: Xf, view: Option<Rect>) {
+        let aside = |points: &[(f64, f64)]| {
+            view.is_some_and(|v| {
+                let all = |f: &dyn Fn(&(f64, f64)) -> bool| points.iter().all(f);
+                all(&|p| p.0 <= v.x0) || all(&|p| p.0 >= v.x1) || all(&|p| p.1 <= v.y0) || all(&|p| p.1 >= v.y1)
+            })
+        };
         let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
         let (mut start, mut cur, mut open) = ((0.0, 0.0), (0.0, 0.0), false);
         for c in cmds {
@@ -110,7 +126,8 @@ impl Shape {
                 Cmd::Quad(x1, y1, x, y) => {
                     let (p0, c1, p) = (cur, xf.apply(x1, y1), xf.apply(x, y));
                     let m = (p0.0 - 2.0 * c1.0 + p.0).hypot(p0.1 - 2.0 * c1.1 + p.1);
-                    self.curve(&mut cur, p, steps(2.0 * m), |t| {
+                    let n = if aside(&[p0, c1, p]) { 1 } else { steps(2.0 * m) };
+                    self.curve(&mut cur, p, n, |t| {
                         let u = 1.0 - t;
                         (u * u * p0.0 + 2.0 * u * t * c1.0 + t * t * p.0, u * u * p0.1 + 2.0 * u * t * c1.1 + t * t * p.1)
                     });
@@ -119,7 +136,8 @@ impl Shape {
                     let (p0, c1, c2, p) = (cur, xf.apply(x1, y1), xf.apply(x2, y2), xf.apply(x, y));
                     let m1 = (p0.0 - 2.0 * c1.0 + c2.0).hypot(p0.1 - 2.0 * c1.1 + c2.1);
                     let m2 = (c1.0 - 2.0 * c2.0 + p.0).hypot(c1.1 - 2.0 * c2.1 + p.1);
-                    self.curve(&mut cur, p, steps(6.0 * m1.max(m2)), |t| {
+                    let n = if aside(&[p0, c1, c2, p]) { 1 } else { steps(6.0 * m1.max(m2)) };
+                    self.curve(&mut cur, p, n, |t| {
                         let u = 1.0 - t;
                         let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
                         (a * p0.0 + b * c1.0 + c * c2.0 + d * p.0, a * p0.1 + b * c1.1 + c * c2.1 + d * p.1)

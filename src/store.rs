@@ -697,11 +697,11 @@ impl AssetCheck for Check<'_> {
     fn svg_paths(&self, hash: &str) -> Result<Vec<String>> {
         Ok(svg::parse(&asset_bytes(self.0, hash)?)?.paths.into_iter().map(|p| p.id).collect())
     }
-    fn place_vector(&self, v: &Vector) -> Result<()> {
+    fn place_vector(&self, v: &Vector, outer: f64) -> Result<()> {
         let doc = svg::parse(&asset_bytes(self.0, &v.svg)?)?;
         let placed = svg::place(&doc, v)?;
         // Keys may draw it larger than it rests: judge it at that size too.
-        let largest = crate::staging::largest_scale(&v.staging);
+        let largest = crate::staging::largest_scale(&v.staging) * outer;
         if largest > 1.0 {
             svg::place(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
         }

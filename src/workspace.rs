@@ -890,6 +890,18 @@ impl Drawn {
     /// it is painted at rest. Nothing made: it is not on screen then, and
     /// neither is evaluated.
     fn made(&self, frame: Option<i64>) -> Result<Option<Posed>> {
+        self.made_in(frame, None)
+    }
+
+    /// [`Drawn::made`] for a picture of this size: what is outside it is left
+    /// out or worked out roughly, where none of it can show.
+    fn made_in(&self, frame: Option<i64>, canvas: Option<Canvas>) -> Result<Option<Posed>> {
+        // Effects may bring in what is outside.
+        let canvas = canvas.filter(|_| self.stack.is_none());
+        let view = |blur: Option<f64>| {
+            let reach = rig::blur_reach(blur.unwrap_or(0.0)) as f64 + 1.0;
+            canvas.map(|c| Rect { x0: -reach, y0: -reach, x1: c.width as f64 + reach, y1: c.height as f64 + reach })
+        };
         let Some(frame) = frame else { return Ok(None) };
         if !self.covers(frame) {
             return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
@@ -909,7 +921,7 @@ impl Drawn {
         Ok(Some(match (&self.rig, &self.laid) {
             (None, Laid::Text(line)) => {
                 let shapes = line.glyphs.iter().map(|g| match &keyed {
-                    Some(p) => svg::shape_through(&g.outline, svg::compose(p.map(), [g.scale, 0.0, 0.0, -g.scale, g.origin.0, g.origin.1])),
+                    Some(p) => svg::shape_through(&g.outline, svg::compose(p.map(), [g.scale, 0.0, 0.0, -g.scale, g.origin.0, g.origin.1]), view(None)),
                     None => g.shape.clone(),
                 });
                 Posed { made: vec![Made { shapes: shapes.collect(), color: [r, g, b, alpha as f32], even_odd: false }], blur: 0.0 }
@@ -924,16 +936,17 @@ impl Drawn {
                     Some(Rig::Paths(rig)) => Some((rig, rig.pose(&self.id, frame)?)),
                     _ => None,
                 };
+                let view = view(trims.as_ref().and_then(|(_, pose)| pose.blur));
                 let mut out = Vec::new();
                 for (i, p) in paths.iter().enumerate() {
                     if let Some(fill) = p.fill {
-                        let shape = keyed.map_or_else(|| p.shape.clone(), |at| p.fill_at(&at));
+                        let shape = keyed.map_or_else(|| p.shape.clone(), |at| p.fill_at(&at, view));
                         out.push(Made { shapes: vec![shape], color: rgba(fill, p.opacity * alpha), even_odd: p.even_odd });
                     }
                     let Some(s) = &p.stroke else { continue };
                     let state = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n]));
                     let shape = match (&keyed, state) {
-                        (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction)).unwrap_or_default(),
+                        (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction), view).unwrap_or_default(),
                         (None, Some(state)) if state.fraction < 1.0 => s.drawn(state.drawn_length),
                         // A whole stroke is the stroke at rest, to the bit.
                         _ => s.shape.clone(),
@@ -984,7 +997,7 @@ impl Scene {
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
     fn made(&self, frame: Option<i64>) -> Result<Vec<Option<Posed>>> {
-        self.layers.iter().map(|l| l.made(frame)).collect()
+        self.layers.iter().map(|l| l.made_in(frame, Some(self.canvas))).collect()
     }
 
     /// Per layer, what its effects do at `frame`. See [`Drawn::looks`].
@@ -3737,9 +3750,12 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         };
-        let drawn = |state: &State| order::shown(state).layers.iter().map(order::pictured).collect::<Vec<_>>();
-        let moved = |state: &State| state.layer_groups.iter().filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, g.keyframes.clone())).collect::<Vec<_>>();
-        let scene_differs = drawn(&state_a) != drawn(&state_b) || moved(&state_a) != moved(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
+        // Each layer that is not hidden, with the keys of the groups round it, whatever those are called.
+        let drawn = |state: &State| {
+            let moved = |l: &Layer| groups::around(state, groups::of(l)).filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, g.keyframes.clone())).collect::<Vec<_>>();
+            order::shown(state).layers.iter().map(|l| (order::pictured(l), moved(l))).collect::<Vec<_>>()
+        };
+        let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
         type Shown = (i64, i64, (String, CaptionStyle, Vec<String>));
         let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {

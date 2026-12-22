@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Animated, Code, Edge, Error, GroupState, Keyframes, Layer, Op, Result, State, Time, MAX_KEYS};
+use crate::contract::{Animated, Code, Edge, Error, GroupState, Keyframes, Layer, Op, Result, State, Time, MAX_KEYS, MAX_SCALE};
 use crate::staging::{self, Anchor};
 use crate::state::AssetCheck;
 
@@ -44,6 +44,8 @@ pub struct LayerAt {
 /// Most names in a path, and most characters in one.
 const MAX_DEPTH: usize = 8;
 const MAX_NAME: usize = 64;
+/// Most groups with something set on them.
+const MAX_GROUPS: usize = 1000;
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
@@ -122,6 +124,13 @@ fn put(groups: &mut Vec<LayerGroup>, after: LayerGroup) {
         groups.push(after);
         groups.sort_by(|a, b| a.group.split('/').cmp(b.group.split('/')));
     }
+}
+
+fn few(groups: &[LayerGroup]) -> Result<()> {
+    if groups.len() > MAX_GROUPS {
+        return Err(invalid(format!("at most {MAX_GROUPS} groups can have something set on them")));
+    }
+    Ok(())
 }
 
 /// The rules of what is set on a group, whatever made it.
@@ -258,6 +267,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
             check(&new)?;
             let had = state.layer_groups.clone();
             put(&mut state.layer_groups, new);
+            few(&state.layer_groups)?;
             Op::RestoreLayers {
                 layers: Vec::new(),
                 gone: Vec::new(),
@@ -299,7 +309,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                     k.at = by.map_or(Ok(k.at), |by| k.at.plus(by))?;
                 }
                 // It goes on turning about the same point of what is in it.
-                if (dx, dy) != (0.0, 0.0) && !g.keyframes.is_empty() {
+                if (dx, dy) != (0.0, 0.0) && (g.anchor.is_some() || !g.keyframes.is_empty()) {
                     let a = g.anchor.unwrap_or(Anchor { x: 0.0, y: 0.0 });
                     g.anchor = Some(Anchor { x: a.x + dx, y: a.y + dy }).filter(|a| (a.x, a.y) != (0.0, 0.0));
                 }
@@ -366,15 +376,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                         "group {to:?} is there already or inside {group:?}; choose another name, or move layers one by one with group in set_layer"
                     )));
                 }
-            } else if let Some(g) = state.layer_groups.iter().find(|g| g.group == *group) {
-                let set = if g.keyframes.is_empty() {
-                    "hidden or locked"
-                } else {
-                    "moved by keyframes of its own"
-                };
-                return Err(invalid(format!(
-                    "group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group"
-                )));
+            } else if let Some(g) = state.layer_groups.iter().find(|g| g.group == *group && (g.hidden || g.locked || !g.keyframes.is_empty())) {
+                // An anchor alone does nothing, and goes with the name.
+                let set = if g.keyframes.is_empty() { "hidden or locked" } else { "moved by keyframes of its own" };
+                return Err(invalid(format!("group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group")));
             }
             // What is left of a path below the group, on its new place.
             let place = |path: &str| -> Option<String> {
@@ -387,20 +392,31 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                     (Some(head), rest) => Some(format!("{head}/{rest}")),
                 }
             };
+            // Every path that comes out, before anything is moved: one that is there already would be
+            // joined, and its layers hidden, moved or locked by what is set on it.
+            let named = state.layers.iter().filter_map(of).chain(state.layer_groups.iter().map(|g| g.group.as_str()));
+            let (inside, elsewhere): (Vec<&str>, Vec<&str>) = named.partition(|path| within(path, group));
+            for path in inside.iter().filter_map(|path| place(path)) {
+                valid(&path)?;
+                // The groups on the way to it, but for the one the layers are meant to join and those around it.
+                let mut ways = path.match_indices('/').map(|(i, _)| &path[..i]).chain([path.as_str()]);
+                let joins = |p: &str| to.as_deref().and_then(|to| to.rsplit_once('/').map(|(outer, _)| outer)).or(outer).is_some_and(|outer| within(outer, p));
+                if let Some(taken) = ways.find(|p| !joins(p) && elsewhere.iter().any(|e| within(e, p))) {
+                    return Err(invalid(format!("a group {taken:?} is there already, and the two would become one; rename one of them first")));
+                }
+            }
             let layers = each(state, group, |layer| {
                 let s = layer.staging_mut().expect("only these are in a group");
                 s.group = s.group.as_deref().and_then(place);
-                s.group.as_deref().map_or(Ok(()), valid)
+                Ok(())
             })?;
-            let (mut groups, moved): (Vec<_>, Vec<_>) = state.layer_groups.iter().cloned().partition(|g| !within(&g.group, group));
-            for g in moved {
-                let path = place(&g.group).expect("a group with something set keeps a name");
-                if groups.iter().any(|o| o.group == path) {
-                    return Err(invalid(format!("group {path:?} is there already; rename one of the two first")));
+            let mut groups: Vec<LayerGroup> = state.layer_groups.iter().filter(|g| !within(&g.group, group)).cloned().collect();
+            for g in state.layer_groups.iter().filter(|g| within(&g.group, group)) {
+                match place(&g.group) {
+                    // The group itself, when it is taken away: there is nothing set on it but an anchor.
+                    Some(path) if to.is_some() || g.group != *group => put(&mut groups, LayerGroup { group: path, ..g.clone() }),
+                    _ => {}
                 }
-                let g = LayerGroup { group: path, ..g };
-                check(&g)?;
-                put(&mut groups, g);
             }
             swap(state, layers, groups)
         }
@@ -417,6 +433,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 ));
             }
             groups.iter().try_for_each(check)?;
+            if groups.windows(2).any(|w| w[0].group.split('/').ge(w[1].group.split('/'))) {
+                return Err(invalid("what is set on groups is stored in order of path, once for each"));
+            }
+            few(groups)?;
             let mut now = state.layers.clone();
             now.retain(|l| !gone.iter().any(|id| id == l.id()));
             for LayerAt { index, layer } in layers {
@@ -458,11 +478,54 @@ pub(crate) fn check_path(path: Option<&str>) -> Result<()> {
     path.map_or(Ok(()), valid)
 }
 
+/// How much larger the groups `path` is in ever make what is in them.
+fn largest(state: &State, path: Option<&str>) -> f64 {
+    around(state, path).map(|g| staging::largest_of(&g.keyframes)).product()
+}
+
+/// Whether what a new edit made of a layer can still be drawn when its groups
+/// are at their largest: `op` is the edit as stored, and done.
+pub(crate) fn judge(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<()> {
+    let one = |id: &str| state.layers.iter().filter(|l| l.id() == id).collect::<Vec<_>>();
+    let layers: Vec<&Layer> = match op {
+        Op::SetGroup { group, keyframes, .. } if keyframes.iter().any(|l| l.property == Animated::Scale) => state.layers.iter().filter(holds(group)).collect(),
+        Op::RenameGroup { to: Some(to), .. } => state.layers.iter().filter(holds(to)).collect(),
+        Op::RenameGroup { group, to: None } => {
+            let outer = group.rsplit_once('/').map_or("", |(outer, _)| outer);
+            state.layers.iter().filter(holds(outer)).collect()
+        }
+        Op::SetLayer { layer, group: Some(Some(_)), .. } | Op::UpdatePath { layer, .. } => one(layer),
+        Op::SetKeyframe { layer: Some(layer), property: Animated::Scale, .. } | Op::SetKeyframes { layer: Some(layer), property: Animated::Scale, .. } => one(layer),
+        Op::AddVector { id: Some(id), .. } | Op::AddText { id: Some(id), .. } | Op::UpdateVector { id, .. } => one(id),
+        _ => return Ok(()),
+    };
+    // Layers often share a drawing and a size: each is judged once.
+    let mut judged = std::collections::HashSet::new();
+    for layer in layers {
+        let (Some(s), outer) = (layer.staging(), largest(state, of(layer))) else { continue };
+        if outer <= 1.0 {
+            continue;
+        }
+        let own = staging::largest_scale(s);
+        if own * outer > MAX_SCALE {
+            return Err(invalid(format!("layer {:?} would be drawn {} times its size, by its own keys and those of the groups it is in together; the most is {MAX_SCALE}", layer.id(), own * outer)));
+        }
+        if let Layer::Vector(v) = layer {
+            let same = serde_json::to_string(&(&v.svg, v.scale, &v.paths, own * outer)).expect("it serialises");
+            if judged.insert(same) {
+                check.place_vector(v, outer).map_err(|e| invalid(format!("layer {:?}, as large as its groups make it: {}", v.id, e.message)))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The group an op puts a layer in.
 pub(crate) fn enters(op: &Op) -> Option<&str> {
     match op {
         Op::AddText { group, .. } | Op::AddVector { group, .. } => group.as_deref(),
         Op::SetLayer { group: Some(group), .. } => group.as_deref(),
+        Op::RenameGroup { to, .. } => to.as_deref(),
         _ => None,
     }
 }

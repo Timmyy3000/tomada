@@ -269,7 +269,7 @@ fn everything_that_shows_has_a_box_in_order() {
             .map(|n| n.as_f64().unwrap())
             .collect::<Vec<_>>()
     };
-    let near = |a: &Value, b: Value| numbers(a).iter().zip(numbers(&b)).all(|(a, b)| (a - b).abs() < 1e-6);
+    let near = |a: &Value, b: Value| numbers(a).len() == numbers(&b).len() && numbers(a).iter().zip(numbers(&b)).all(|(a, b)| (a - b).abs() < 1e-6);
     let seen = s.boxes(3);
     let names: Vec<&str> = seen.iter().map(|b| b.get("layer").or(b.get("clip")).unwrap().as_str().unwrap()).collect();
     assert_eq!(

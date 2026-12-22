@@ -357,7 +357,7 @@ fn edit<T>(state: &mut State, id: &str, check: Option<&dyn AssetCheck>, change: 
     let made = change(&mut layer)?;
     self::check(&layer)?;
     if let (Some(check), Layer::Vector(v)) = (check, &layer) {
-        check.place_vector(v).map_err(|e| invalid(e.message))?;
+        check.place_vector(v, 1.0).map_err(|e| invalid(e.message))?;
     }
     if let (Some(check), Some(s)) = (check, layer.staging()) {
         stored::checked(&s.effects, &s.keyframes, check)?;
@@ -722,7 +722,11 @@ fn position_keys(layer: &mut Layer) -> impl Iterator<Item = &mut Keyframe> {
 
 /// The largest scale a layer's keys ask for, to judge its outlines by.
 pub(crate) fn largest_scale(s: &Staging) -> f64 {
-    let keys = s.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys);
+    largest_of(&s.keyframes)
+}
+
+pub(crate) fn largest_of(lanes: &[Keyframes]) -> f64 {
+    let keys = lanes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys);
     keys.map(|k| match k.value {
         KeyValue::Number(v) => v,
         KeyValue::Point { x, y } => x.max(y),

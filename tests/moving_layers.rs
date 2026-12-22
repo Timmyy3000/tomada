@@ -582,7 +582,10 @@ fn what_makes_no_sense_is_refused_and_says_why() {
         "a scale key is a number",
     );
     s.refused(json!({ "op": "clear_keyframes", "layer": "v", "property": "scale" }), "has no keys");
-    s.refused(json!({ "op": "set_layer", "layer": "v" }), "needs start, duration, anchor, below_track, group, hidden or locked");
+    s.refused(
+        json!({ "op": "set_layer", "layer": "v" }),
+        "needs start, duration, anchor, below_track, group, hidden or locked",
+    );
     s.refused(json!({ "op": "set_layer", "layer": "v", "duration": 0 }), "greater than 0");
     s.refused(json!({ "op": "set_layer", "layer": "v", "start": -1 }), "between 0 and");
     let layer = serde_json::to_value(s.layer("v")).unwrap();
@@ -795,4 +798,59 @@ fn graphics_alone_make_a_film() {
     assert_eq!((film.first_frame, film.end_frame, film.end_sample), (0, 105, 105 * 1600));
     assert!(s.frame(20).iter().all(|v| *v == 0));
     near(lit_box(&s.frame(104)), [140.0, 80.0, 180.0, 100.0], "to the last frame");
+}
+
+/// The top and bottom of a scaled circle have edges as good as level, which once left lines to the right of it.
+#[test]
+fn hundreds_of_scaled_circles_leave_nothing_between_them() {
+    let dir = std::env::temp_dir().join(format!("tomada-circles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let circles: String = (0..200)
+        .map(|i| {
+            let (x, y, r) = (10 + i % 20 * 15, 10 + i / 20 * 15, 2 + i % 4);
+            // Every other one by relative arcs, whose ends do not come out quite level.
+            match i % 2 {
+                0 => format!("M{} {y}A{r} {r} 0 1 0 {} {y}A{r} {r} 0 1 0 {} {y}Z", x - r, x + r, x - r),
+                _ => format!("M{} {y}a{r} {r} 0 1 1 {} 0a{r} {r} 0 1 1 {} 0", x - r, 2 * r, -2 * r),
+            }
+        })
+        .collect();
+    std::fs::write(
+        dir.join("dots.svg"),
+        format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 310 160"><path d="{circles}" fill="#ffffff"/></svg>"##),
+    )
+    .unwrap();
+    let mut ws = Workspace::without_cache(&dir).unwrap();
+    ws.project_create_timeline("d.toma", 420, 220, Time::int(30), None).unwrap();
+    let svg = ws.asset_import("d.toma", "dots.svg", AssetKind::Svg).unwrap().hash;
+    let ops = json!([{ "op": "add_vector", "id": "v", "svg": svg, "x": 55, "y": 30, "duration": 1 },
+        { "op": "set_keyframes", "layer": "v", "property": "scale", "keys": [{ "at": 0, "value": 0.8 }, { "at": 1, "value": 1.3 }] }]);
+    ws.edit_apply("d.toma", 0, &serde_json::from_value::<Vec<Op>>(ops).unwrap(), None, None)
+        .unwrap();
+    let mut stray = Vec::new();
+    for k in 0..30 {
+        let scale = 0.8 + 0.5 * k as f64 / 30.0;
+        let rgb = ws.render_frame_pixels("d.toma", None, k).unwrap().1;
+        for (i, px) in rgb.chunks_exact(3).enumerate().filter(|(_, px)| px[0] > 0) {
+            // Back to the drawing, scaled about its middle at (210, 110).
+            let (x, y) = (
+                ((i % 420) as f64 + 0.5 - 210.0) / scale + 155.0,
+                ((i / 420) as f64 + 0.5 - 110.0) / scale + 80.0,
+            );
+            let (cx, cy) = (((x - 10.0) / 15.0).round().clamp(0.0, 19.0), ((y - 10.0) / 15.0).round().clamp(0.0, 9.0));
+            let r = 2.0 + ((cy * 20.0 + cx) as usize % 4) as f64;
+            let away = (x - 10.0 - cx * 15.0).hypot(y - 10.0 - cy * 15.0) - r;
+            if away >= 1.0 / scale {
+                stray.push((px[0], k, i % 420, i / 420));
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        stray.is_empty(),
+        "{} stray pixels, such as (level, frame, x, y) {:?}",
+        stray.len(),
+        stray.iter().max()
+    );
 }

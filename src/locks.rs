@@ -281,6 +281,11 @@ impl Held {
             Reach::Anything => {
                 kept.tracks_stay(after)?;
                 kept.layers_stay(after)?;
+                // By whatever way a layer came into a locked group.
+                let came = |l: &&Layer| kept.groups.iter().any(|g| groups::of(l).is_some_and(|path| groups::within(path, g))) && !kept.layers.contains_key(l.id());
+                if let Some(path) = after.layers.iter().find(came).and_then(groups::of) {
+                    return Err(invalid(format!("group {path:?} is locked, or in one that is; unlock it first with set_group, locked false, in an op of its own")));
+                }
                 self.kept = None;
             }
         }
