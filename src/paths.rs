@@ -707,6 +707,56 @@ impl Drop for Pending {
     }
 }
 
+/// Held by a process while it writes into a folder it shares with others:
+/// see [`making`]. The lock ends with the process, however that ends.
+pub struct Making {
+    path: PathBuf,
+    lock: Option<fs::File>,
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.lock = None;
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Say that this process is writing temporary files in `dir`, and remove
+/// those of processes that ended without tidying up: the ones whose lock
+/// nobody holds, and, of engines that hold none, the ones an hour old.
+pub fn making(dir: &Path) -> Result<Making> {
+    // The folder may have come with a project from somebody else: a link in it is not opened.
+    let own = |e: &fs::DirEntry| e.file_type().is_ok_and(|t| t.is_file());
+    let entries = || fs::read_dir(dir).into_iter().flatten().flatten().filter(own).map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()));
+    // By process: whether any lock of it is still held.
+    let mut held: std::collections::HashMap<String, bool> = Default::default();
+    for (name, path) in entries() {
+        let Some(process) = name.strip_prefix(MAKING).and_then(|n| n.strip_suffix(LOCK)).and_then(|n| n.split('-').next()) else { continue };
+        let ended = fs::OpenOptions::new().write(true).open(&path).is_ok_and(|f| f.try_lock().is_ok());
+        *held.entry(process.to_string()).or_default() |= !ended;
+        if ended {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    for (name, path) in entries() {
+        // `.name.<process>-<number>.tmp`, or with `.side` before the end.
+        let Some(stem) = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp")) else { continue };
+        let process = stem.strip_suffix(".side").unwrap_or(stem).rsplit('.').next().and_then(|n| n.split('-').next()).unwrap_or("");
+        let old = || fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 3600));
+        if held.get(process).map_or_else(old, |held| !held) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    let path = dir.join(format!("{MAKING}{}-{}{LOCK}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let io = |e: std::io::Error| Error::new(Code::Io, format!("making {}: {e}", path.display()));
+    let lock = fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(io)?;
+    lock.try_lock().map_err(|e| Error::new(Code::Io, format!("locking {}: {e}", path.display())))?;
+    Ok(Making { path, lock: Some(lock) })
+}
+
+const MAKING: &str = ".making-";
+const LOCK: &str = ".lock";
+
 /// What the temporary names of a folder being filled end in: the folder, and
 /// the file its process holds locked beside it. A lock ends with its process,
 /// however that ends, so a folder whose file is not locked is abandoned.
@@ -882,6 +932,37 @@ mod tests {
         }
         let long = portable_name(&format!("{}.mp4", "é".repeat(300)));
         assert!(long.len() <= 204 && long.ends_with("é.mp4"));
+    }
+
+    #[test]
+    fn only_what_nobody_is_making_any_more_is_removed() {
+        let dir = std::env::temp_dir().join(format!("tomada-making-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        let file = |name: &str, old: bool| {
+            let path = dir.join(name);
+            fs::write(&path, "half").unwrap();
+            if old {
+                fs::File::options().write(true).open(&path).unwrap().set_modified(long_ago).unwrap();
+            }
+            path
+        };
+        let me = std::process::id();
+        let first = making(&dir).unwrap();
+        // Mine, slow, and still being made; and side files the same.
+        let (slow, side) = (file(&format!(".a.b.mkv.{me}-7.tmp"), true), file(&format!(".a.mkv.{me}-7.side.tmp"), true));
+        // Of a process that ended, a moment ago; of an engine without locks, old and new; and a matte.
+        fs::write(dir.join(".making-1-0.lock"), "").unwrap();
+        let (ended, old, new) = (file(".x.mkv.1-3.tmp", false), file(".y.mkv.2-0.tmp", true), file(".z.mkv.2-1.tmp", false));
+        let matte = file("raw.mkv", true);
+        let second = making(&dir).unwrap();
+        assert!(slow.exists() && side.exists() && new.exists() && matte.exists());
+        assert!(!ended.exists() && !old.exists() && !dir.join(".making-1-0.lock").exists());
+        drop((first, second));
+        let left = fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".lock")).count();
+        assert_eq!(left, 0);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

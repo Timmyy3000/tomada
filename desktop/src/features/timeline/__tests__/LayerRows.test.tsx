@@ -419,6 +419,30 @@ describe("text and graphics on the timeline", () => {
     expect(screen.getByRole("button", { name: "Delete graphic" })).toBeDisabled();
   });
 
+  it("leaves what an animated group carries where it is, by any way, and says why; its words and colour can change", async () => {
+    const { store } = await setup(null, RAW.map((l) => ({ ...l, group: "page/line" })), [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "0", value: 2 }] }] }]);
+    const why = "It moves with its group. Ask the agent to change it.";
+    const layers = () => JSON.stringify(store.getState().project!.sequence.layers);
+    const before = layers();
+    const pull = async (press: () => void) => {
+      press();
+      fireEvent.pointerMove(window, { clientX: 600, clientY: 150 });
+      await act(async () => void fireEvent.pointerUp(window, { clientX: 600, clientY: 150 }));
+    };
+    // In the picture it is only selected: no corners, and a pull does nothing.
+    click(500, 150);
+    await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
+    await pull(() => click(500, 150));
+    expect(document.querySelector("[data-corner]")).toBeNull();
+    for (const field of ["Position X in pixels", "Position Y in pixels", "Size in pixels", "Scale in percent"]) expect(screen.getByLabelText(field)).toBeDisabled();
+    expect(screen.getByLabelText("Words")).toBeEnabled();
+    expect(screen.getByLabelText("Colour")).toBeEnabled();
+    // On the timeline.
+    await pull(() => fireEvent.pointerDown(bar(/^page, 5 layers/), { button: 0, clientX: 500 }));
+    expect(JSON.stringify(store.getState().toast)).toContain(why);
+    expect(layers()).toBe(before);
+  });
+
   describe("a group the project has", () => {
     const PAGE = RAW.map((l) => (l.id.startsWith("line-") ? { ...l, group: l.id === "line-are-3" ? "page/end" : "page" } : l));
     const KEYS = [{ group: "page", keyframes: [{ property: "scale" as const, keys: [{ at: "1", value: 1 }, { at: "3", value: 2 }] }, { property: "position" as const, keys: [{ at: "1", value: { x: 0, y: 0 } }] }] }];

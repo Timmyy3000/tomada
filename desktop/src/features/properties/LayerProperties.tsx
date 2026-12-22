@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Layers, Shapes, Trash2, Type } from "lucide-react";
 import { Button } from "../../components/Button";
-import { keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import { formatTenths } from "../../domain/captions";
 import { formatTimecode } from "../../domain/time";
@@ -151,6 +151,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const opacity = said(opacityOf(bar));
   const locked = bar.layers.some((l) => l.locked);
   const blocked = api.getState().unsupported("layers") ?? (locked ? `${name} is locked.` : null);
+  const noMove = carriedReason(bar, "move");
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");
@@ -203,7 +204,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             {last.size !== undefined && (
               <Row label="Size">
                 <span className={styles.unitField}>
-                  {field("Size", said(last.size), "px", null, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
+                  {field("Size", said(last.size), "px", noMove, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
                 </span>
               </Row>
             )}
@@ -222,13 +223,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             Reset
           </Button>
         </div>
-        <div className={styles.effectRow}>
+        <div className={styles.effectRow} title={noMove ?? undefined}>
           <span>Position</span>
           <span className={styles.fields}>
             {(["x", "y"] as const).map((axis) => (
               <span key={axis} className={styles.unitField}>
                 {axis.toUpperCase()}
-                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", null, null, (v, began) =>
+                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", noMove, null, (v, began) =>
                   act({ do: "place", [axis]: v }, `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`, began),
                 )}
               </span>

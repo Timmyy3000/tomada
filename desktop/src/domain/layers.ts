@@ -49,6 +49,8 @@ export interface Layer {
   locked?: boolean;
   /** The outermost group it is hidden or locked with, and whether it would be by itself too. */
   held?: Partial<Record<LayerFlag, { by: string; own: boolean }>>;
+  /** A group of the engine's around it is animated: it "moves" it, so what is seen is not where its own numbers say, or only "fades" it. */
+  carried?: "moves" | "fades";
 }
 
 export type LayerFlag = "hidden" | "locked";
@@ -72,10 +74,10 @@ export const within = (path: string | undefined, group: string) => path === grou
 /** Hidden or locked by itself, whatever its groups are. */
 export const ownState = (l: Layer, flag: LayerFlag): boolean => l.held?.[flag]?.own ?? !!l[flag];
 
-/** The layers hidden and locked as they are with their groups. */
+/** The layers as their groups make them: hidden, locked and carried along. */
 export function withGroups(layers: readonly Layer[], groups: readonly LayerGroup[]): Layer[] {
   return layers.map((l) => {
-    const { hidden: _h, locked: _l, held: _held, ...rest } = l;
+    const { hidden: _h, locked: _l, held: _held, carried: _c, ...rest } = l;
     const out: Layer = rest;
     for (const flag of FLAGS) {
       const own = ownState(l, flag);
@@ -84,6 +86,8 @@ export function withGroups(layers: readonly Layer[], groups: readonly LayerGroup
       if (own || by) out[flag] = true;
       if (by) out.held = { ...out.held, [flag]: { by, own } };
     }
+    const lanes = groups.filter((g) => within(l.group, g.path)).flatMap((g) => g.keyframes ?? []);
+    if (lanes.length) out.carried = lanes.some((k) => k.property !== "opacity") ? "moves" : "fades";
     return out;
   });
 }

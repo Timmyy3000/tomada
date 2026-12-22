@@ -4,12 +4,12 @@
 //! SAM 2.1 tiny tells one person from another; MODNet draws the soft edge.
 //! Both are Apache-2.0, code and weights.
 
-use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ort::session::builder::GraphOptimizationLevel;
@@ -18,6 +18,7 @@ use ort::value::Tensor;
 use sha2::{Digest, Sha256};
 
 use super::grid::G;
+use super::kept::Kept;
 use super::{Candidate, Models, Prompt, Rect, SEE};
 use crate::contract::{Code, Error, Result};
 
@@ -410,32 +411,59 @@ fn failed(what: &str, e: impl std::fmt::Display) -> Error {
 }
 
 /// A model that is loaded, or being loaded on another thread.
-enum Slot {
-    Coming(std::thread::JoinHandle<Result<Session>>),
-    Here(Session),
+struct Slot {
+    coming: Option<JoinHandle<Result<Session>>>,
+    here: Option<Session>,
 }
 
 impl Slot {
     fn get(&mut self) -> Result<&mut Session> {
-        if let Slot::Coming(_) = self {
-            // Something to stand in its place while the thread is waited for.
-            let held = std::mem::replace(
-                self,
-                Slot::Coming(std::thread::spawn(|| Err(failed("loading the models", "an earlier try failed")))),
-            );
-            if let Slot::Coming(thread) = held {
-                *self = Slot::Here(thread.join().map_err(|_| failed("loading the models", "it stopped"))??);
-            }
+        if let Some(thread) = self.coming.take() {
+            self.here = Some(thread.join().map_err(|_| failed("loading the models", "it stopped"))??);
         }
-        match self {
-            Slot::Here(s) => Ok(s),
-            Slot::Coming(_) => Err(failed("loading the models", "it stopped")),
-        }
+        self.here.as_mut().ok_or_else(|| failed("loading the models", "an earlier try failed"))
     }
 }
 
-/// A thread that answers one kind of picture after another.
-type Asked<A> = (Sender<Vec<f32>>, Receiver<Result<A>>);
+/// Unloading is waited for, and done alone on the card like a run: whoever
+/// loads the models anew must not find the old ones still at work.
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let coming = self.coming.take().map(|thread| thread.join());
+        let _alone = on_the_card();
+        drop(coming);
+        self.here = None;
+    }
+}
+
+/// A thread that answers one kind of picture after another, until dropped.
+struct Asked<A> {
+    send: Option<Sender<Vec<f32>>>,
+    receive: Receiver<Result<A>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl<A> Asked<A> {
+    fn ask(&self, picture: Vec<f32>) -> Result<()> {
+        self.send.as_ref().ok_or_else(gone)?.send(picture).map_err(|_| gone())
+    }
+
+    fn answer(&self) -> Result<A> {
+        self.receive.recv().map_err(|_| gone())?
+    }
+}
+
+impl<A> Drop for Asked<A> {
+    fn drop(&mut self) {
+        // Pictures still waiting are not looked at any more.
+        self.stop.store(true, Ordering::Relaxed);
+        self.send = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 
 /// What SAM makes of a picture.
 type Seen = Vec<Tensor<f32>>;
@@ -458,16 +486,9 @@ pub struct Real {
     /// The picker for a question of any other shape: about someone new, or
     /// with many points. On the processor, where the shape costs nothing.
     unboxed: Slot,
-    /// Frames to go on to, and whether each has to be waited for.
-    coming: VecDeque<(i64, bool)>,
-    now: i64,
     /// One per picture size: a graphics card runs a fixed size much faster.
     edges: Vec<((usize, usize), Slot)>,
-    video: String,
-    seen: HashMap<i64, (Seen, Vec<f32>)>,
-    drawn: Option<(Rect, (usize, usize))>,
-    /// To 255, as they are used.
-    outlines: HashMap<i64, Vec<u8>>,
+    kept: Kept<Seen>,
 }
 
 impl Real {
@@ -496,13 +517,8 @@ impl Real {
             glance,
             picker,
             unboxed,
-            coming: VecDeque::new(),
-            now: 0,
             edges: vec![(USUAL, usual)],
-            video: String::new(),
-            seen: HashMap::new(),
-            drawn: None,
-            outlines: HashMap::new(),
+            kept: Kept::new(SEEN_KEPT, EDGES_KEPT),
         };
         Ok(real)
     }
@@ -543,12 +559,40 @@ fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'s
         let _beside = card.map(|_| CARD.read().unwrap_or_else(|e| e.into_inner()));
         b.commit_from_file(path)
     };
-    Slot::Coming(std::thread::spawn(move || {
+    let dir = dir.to_path_buf();
+    let coming = std::thread::spawn(move || {
         let clock = crate::timing::start();
-        let made = make().map_err(|e| failed(&format!("loading {file}"), e));
+        // A file that was damaged since it was downloaded is not the card's fault.
+        let made = make().map_err(|e| damaged(&dir, FILES, file).unwrap_or_else(|| failed(&format!("loading {file}"), e)));
         crate::timing::add(file, clock);
         made
-    }))
+    });
+    Slot {
+        coming: Some(coming),
+        here: None,
+    }
+}
+
+/// Whether the files of model `file` are no longer what was downloaded. Then
+/// they are deleted, so that the next call offers the download again.
+fn damaged(dir: &Path, files: &[Source], file: &str) -> Option<Error> {
+    let own = |s: &&Source| s.path.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest == "_data");
+    let bad: Vec<PathBuf> = files
+        .iter()
+        .filter(own)
+        .filter(|s| std::fs::read(dir.join(s.path)).map_or(true, |b| crate::state::hex(&Sha256::digest(&b)) != s.sha256))
+        .map(|s| dir.join(s.path))
+        .collect();
+    if bad.is_empty() {
+        return None;
+    }
+    let left = bad.iter().filter(|p| std::fs::remove_file(p).is_err() && p.exists()).count();
+    let next = if left == 0 {
+        "It was deleted. Call matte_make again: it offers the download anew".to_string()
+    } else {
+        format!("Delete the folder {}, restart Tomada, and call matte_make again: it offers the download anew", dir.display())
+    };
+    Some(Error::new(Code::NotFound, format!("the model file {} is damaged. {next}", bad[0].display())))
 }
 
 fn gone() -> Error {
@@ -568,14 +612,21 @@ fn floats<'a>(out: &'a SessionOutputs, name: &str) -> Result<(Vec<usize>, &'a [f
 /// about them, so the card is not left waiting: it slows down when it is.
 fn answering<A: Send + 'static>(mut model: Slot, ask: impl Fn(&mut Slot, Vec<f32>) -> Result<A> + Send + 'static) -> Asked<A> {
     let ((send, pictures), (give, receive)) = (channel::<Vec<f32>>(), channel());
-    std::thread::spawn(move || {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let thread = std::thread::spawn(move || {
         for picture in pictures {
-            if give.send(ask(&mut model, picture)).is_err() {
+            if stopped.load(Ordering::Relaxed) || give.send(ask(&mut model, picture)).is_err() {
                 break;
             }
         }
     });
-    (send, receive)
+    Asked {
+        send: Some(send),
+        receive,
+        stop,
+        thread: Some(thread),
+    }
 }
 
 fn outline(edges: &mut Slot, mut picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
@@ -620,40 +671,23 @@ impl Models for Real {
     }
 
     fn begin(&mut self, video: &str, first: i64, last: i64) {
-        if self.video != video {
-            self.seen.clear();
-            self.outlines.clear();
-            self.drawn = None;
-            self.video = video.to_string();
-        }
-        self.seen.retain(|at, _| (first..=last).contains(at));
-        self.outlines.retain(|at, _| (first..=last).contains(at));
+        self.kept.begin(video, first, last);
     }
 
     fn ahead(&mut self, at: i64, picture: Vec<f32>, low: Vec<f32>) -> Result<()> {
-        // Asked about before, or a moment ago: then it is there by its turn.
-        let known = self.seen.contains_key(&at);
-        if !known {
-            self.seer.0.send(picture).map_err(|_| gone())?;
-            self.glance.0.send(low).map_err(|_| gone())?;
+        if self.kept.next(at) {
+            self.seer.ask(picture)?;
+            self.glance.ask(low)?;
         }
-        self.coming.push_back((at, !known));
         Ok(())
     }
 
     fn see(&mut self) -> Result<Vec<f32>> {
-        let (at, wait) = self.coming.pop_front().ok_or_else(gone)?;
-        if wait {
-            // The frame before is let go of unless there is room to keep it.
-            if self.seen.len() > SEEN_KEPT && !self.coming.iter().any(|c| c.0 == self.now) {
-                self.seen.remove(&self.now);
-            }
-            let low = self.glance.1.recv().map_err(|_| gone())??;
-            let seen = self.seer.1.recv().map_err(|_| gone())??;
-            self.seen.insert(at, (seen, low));
-        }
-        self.now = at;
-        Ok(self.seen.get(&at).ok_or_else(gone)?.1.clone())
+        let (seer, glance) = (&self.seer, &self.glance);
+        self.kept.go_on(|| {
+            let low = glance.answer()?;
+            Ok((seer.answer()?, low))
+        })
     }
 
     fn pick(&mut self, prompt: &Prompt) -> Result<Vec<Candidate>> {
@@ -679,7 +713,7 @@ impl Models for Real {
             tensor(vec![1, 1, 4], boxes)?
         };
         let picker = if usual { &mut self.picker } else { &mut self.unboxed };
-        let seen = &self.seen.get(&self.now).ok_or_else(gone)?.0;
+        let seen = self.kept.now().ok_or_else(gone)?;
         let picker = picker.get()?;
         let alone = usual.then(on_the_card);
         let out = picker
@@ -702,20 +736,13 @@ impl Models for Real {
     }
 
     fn edges(&mut self, at: i64, part: Rect, picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
-        if self.drawn != Some((part, (w, h))) {
-            self.outlines.clear();
-            self.drawn = Some((part, (w, h)));
+        if let Some(kept) = self.kept.outline(at, (part, (w, h))) {
+            return Ok(kept);
         }
-        if !self.outlines.contains_key(&at) {
-            self.edges_soon(w, h);
-            let model = &mut self.edges.iter_mut().find(|e| e.0 == (w, h)).ok_or_else(gone)?.1;
-            let made: Vec<u8> = outline(model, picture, w, h)?.iter().map(|v| (v * 255.0 + 0.5) as u8).collect();
-            if self.outlines.len() >= EDGES_KEPT {
-                return Ok(made.iter().map(|v| *v as f32 / 255.0).collect());
-            }
-            self.outlines.insert(at, made);
-        }
-        Ok(self.outlines[&at].iter().map(|v| *v as f32 / 255.0).collect())
+        self.edges_soon(w, h);
+        let model = &mut self.edges.iter_mut().find(|e| e.0 == (w, h)).ok_or_else(gone)?.1;
+        let made = outline(model, picture, w, h)?;
+        Ok(self.kept.keep_outline(at, &made))
     }
 
     fn sizes(&self) -> Vec<(usize, usize)> {
@@ -723,7 +750,7 @@ impl Models for Real {
     }
 
     fn drawn(&self) -> Option<(Rect, (usize, usize))> {
-        self.drawn.filter(|_| !self.outlines.is_empty())
+        self.kept.drawn()
     }
 
     fn edges_soon(&mut self, w: usize, h: usize) {
@@ -890,5 +917,56 @@ mod tests {
         assert_eq!(fetch(&dir, &[&s], None, &|_| {}, &|| true).unwrap_err().code, Code::Cancelled);
         drop(held);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_model_is_told_from_a_failing_card_and_offered_again() {
+        let dir = std::env::temp_dir().join(format!("tomada-cutout-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("m")).unwrap();
+        let of = |path: &'static str, body: &[u8]| Source {
+            path,
+            url: "",
+            sha256: leak(crate::state::hex(&Sha256::digest(body))),
+            bytes: body.len() as u64,
+        };
+        let files = [of("m/a.onnx", b"model"), of("m/a.onnx_data", b"weights"), of("m/b.onnx", b"other")];
+        for (path, body) in [("m/a.onnx", "model"), ("m/a.onnx_data", "weights"), ("m/b.onnx", "0ther")] {
+            std::fs::write(dir.join(path), body).unwrap();
+        }
+        assert!(damaged(&dir, &files, "m/a.onnx").is_none(), "sound files: the card's fault");
+        // The same size, but not the same.
+        std::fs::write(dir.join("m/a.onnx_data"), "weighty").unwrap();
+        let e = damaged(&dir, &files, "m/a.onnx").unwrap();
+        assert!(e.code == Code::NotFound && e.message.contains("a.onnx_data") && e.message.contains("download"), "{e}");
+        assert!(!dir.join("m/a.onnx_data").exists() && dir.join("m/a.onnx").exists() && dir.join("m/b.onnx").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn letting_go_of_a_model_waits_until_it_is_at_rest() {
+        use std::sync::atomic::AtomicU32;
+        let at_work = Arc::new(AtomicU32::new(0));
+        let work = at_work.clone();
+        let asked = answering(
+            Slot {
+                coming: None,
+                here: None,
+            },
+            move |_, picture| {
+                work.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(100));
+                work.fetch_sub(1, Ordering::SeqCst);
+                Ok(picture.len())
+            },
+        );
+        for n in 1..=20 {
+            asked.ask(vec![0.0; n]).unwrap();
+        }
+        assert_eq!(asked.answer().unwrap(), 1);
+        let start = Instant::now();
+        drop(asked);
+        assert_eq!(at_work.load(Ordering::SeqCst), 0);
+        assert!(start.elapsed() < Duration::from_millis(1000), "what still waited was not looked at: {:?}", start.elapsed());
     }
 }

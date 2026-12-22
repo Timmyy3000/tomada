@@ -3,7 +3,7 @@ import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarge
 import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
-import { flagged, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
+import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn } from "../../domain/layerEdits";
 import { layerOps, type RawLayer } from "./layerOps";
@@ -937,6 +937,12 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "layerState": {
       if (!ctx.keepsState) throw unsupported(LAYER_STATE);
+      // Shown or unlocked by itself it would still be hidden or locked with its group: that would seem to do nothing.
+      for (const l of (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)))
+        for (const k of ["hidden", "locked"] as const) {
+          const held = l.held?.[k];
+          if (op.patch[k] === false && held && !held.own) throw unsupported(`It's ${k} with the group ${groupName(held.by)}. ${k === "hidden" ? "Show" : "Unlock"} the group instead.`);
+        }
       // What is so already is left out: the engine refuses an edit that changes nothing.
       const { onGroups, onLayers } = flagged(ctx.seq.layers ?? [], ctx.seq.layerGroups ?? [], op, op.patch);
       // From the outermost group in: what is in a locked one can't be unlocked before it is.

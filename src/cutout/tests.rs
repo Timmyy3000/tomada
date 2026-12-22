@@ -604,13 +604,13 @@ fn a_part_looked_at_before_does_only_with_the_same_detail() {
     let used = part_of(on, 720, 404, &[(608, 512)]);
     assert!(detail(&used) > 0.93 * detail(&fresh));
     assert_ne!(part_of(on, 720, 404, &[(256, 256)]).1, (256, 256));
-    // Always even, inside the picture, and round the person.
+    // To the last row and column of a picture with odd sides.
+    assert_eq!(part_of((0, 0, 256, 256), 719, 405, &[]).0, (0, 0, 719, 405));
+    // Even corners, inside the picture, and round the person.
     for on in [(0, 0, 256, 256), (3, 7, 9, 11), (251, 250, 256, 256), (100, 20, 141, 201)] {
         let ((x0, y0, x1, y1), _) = part_of(on, 719, 405, &[(608, 512)]);
-        assert!(
-            [x0, y0, x1, y1].iter().all(|v| v % 2 == 0) && x1 <= 719 && y1 <= 405 && x0 < x1 && y0 < y1,
-            "{on:?}"
-        );
+        assert!(x0 % 2 == 0 && y0 % 2 == 0 && (x1 % 2 == 0 || x1 == 719) && (y1 % 2 == 0 || y1 == 405), "{on:?}");
+        assert!(x1 <= 719 && y1 <= 405 && x0 < x1 && y0 < y1, "{on:?}");
     }
 }
 
@@ -661,6 +661,11 @@ impl<F: Fn(i64, f32, f32) -> (bool, bool)> Models for Knows<F> {
 /// the body that both models take for the person.
 const FAIR: &str = "color=0xDACCBC:s=320x180:r=30:d=2[w];color=0xE2C4B0:s=120x120:r=30:d=2[p];[w][p]overlay=100:60,format=rgb24";
 
+/// The doubt nearest to a frame.
+fn doubt_at(made: &Made, frame: i64) -> f64 {
+    made.doubts.iter().min_by_key(|d| ((d.at.as_f64() * 30.0).round() as i64 - frame).abs()).expect("some doubts").doubt
+}
+
 /// How far in from the left edge of the body at 100 row `y` was taken away.
 fn bitten(a: &[u8], y: usize) -> usize {
     (100..220).take_while(|x| a[y * W + x] < 128).count()
@@ -692,6 +697,17 @@ fn a_point_beside_someone_the_colour_of_the_wall_takes_little_of_them() {
         before.doubts[0]
     );
     assert!(made.doubts[0].why.contains("a point"), "{:?}", made.doubts[0]);
+    // Nor does a point on them, on something both models rightly take for them.
+    let o = Order {
+        touches: vec![touch(30, 104.0, 110.0, false)],
+        ..o
+    };
+    let (made, out) = run(&o, &mut knows(body));
+    let most = out.iter().map(|a| (100..121).map(|y| bitten(a, y)).max().unwrap()).max().unwrap();
+    assert!(most <= 5, "{most} pixels in from the edge, of 320, by a point on them");
+    // In a still picture it is counted as much on every frame.
+    let (first, last) = (doubt_at(&made, 25), doubt_at(&made, 50));
+    assert!(last > 0.8 * first, "{first} and later {last}: {:?}", made.doubts);
     // A point that says this does belong keeps its surroundings whole.
     let o = Order {
         touches: vec![touch(30, 90.0, 110.0, false), touch(30, 104.0, 110.0, true)],
@@ -790,16 +806,18 @@ fn a_point_against_one_of_everyone_takes_nothing_of_the_other() {
         let on = (100.0..220.0).contains(&x) && y > 60.0;
         (on, on)
     };
-    // Right beside the line between them.
-    let o = Order {
-        touches: vec![touch(30, 166.0, 110.0, false)],
-        ..clip.order(&file)
-    };
-    let (made, out) = run(&o, &mut Two(knows(both)));
-    assert_eq!(made.people.iter().filter(|p| p.chosen).count(), 1, "{:?}", made.people);
-    for (f, a) in out.iter().enumerate() {
-        let kept = (104..116).flat_map(|y| (146..156).map(move |x| a[y * W + x])).min().unwrap();
-        assert!(kept > 200, "frame {f}: {kept} of 255 of the one who stays");
+    // Right beside the line between them; and once more, on whom is left out by then.
+    for touches in [vec![touch(30, 166.0, 110.0, false)], vec![touch(20, 190.0, 110.0, false), touch(40, 166.0, 110.0, false)]] {
+        let o = Order {
+            touches,
+            ..clip.order(&file)
+        };
+        let (made, out) = run(&o, &mut Two(knows(both)));
+        assert_eq!(made.people.iter().filter(|p| p.chosen).count(), 1, "{:?}", made.people);
+        for (f, a) in out.iter().enumerate() {
+            let kept = (104..116).flat_map(|y| (146..156).map(move |x| a[y * W + x])).min().unwrap();
+            assert!(kept > 200, "frame {f}: {kept} of 255 of the one who stays");
+        }
     }
 }
 
@@ -841,4 +859,164 @@ fn a_person_does_not_become_a_scrap_when_scraps_are_all_the_model_offers() {
     for (f, a) in out.iter().enumerate() {
         assert!(shown(a, places(f).1) > 0.95, "frame {f}: {} of the person", shown(a, places(f).1));
     }
+}
+
+/// [`Blocks`] that keep what they made of the frames, as the real models do.
+struct Remembers {
+    blocks: Blocks,
+    kept: kept::Kept<Vec<f32>>,
+    looked: usize,
+}
+
+impl Remembers {
+    fn new() -> Remembers {
+        Remembers {
+            blocks: Blocks::default(),
+            kept: kept::Kept::new(40, 900),
+            looked: 0,
+        }
+    }
+}
+
+impl Models for Remembers {
+    fn device(&self) -> String {
+        self.blocks.device()
+    }
+    fn begin(&mut self, video: &str, first: i64, last: i64) {
+        self.kept.begin(video, first, last);
+    }
+    fn ahead(&mut self, at: i64, p: Vec<f32>, low: Vec<f32>) -> Result<()> {
+        if self.kept.next(at) {
+            self.looked += 1;
+            self.blocks.ahead(at, p, low)?;
+        }
+        Ok(())
+    }
+    fn see(&mut self) -> Result<Vec<f32>> {
+        let blocks = &mut self.blocks;
+        let low = self.kept.go_on(|| {
+            let low = blocks.see()?;
+            Ok((blocks.picture.clone(), low))
+        })?;
+        self.blocks.picture = self.kept.now().expect("just gone on to").clone();
+        Ok(low)
+    }
+    fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
+        self.blocks.pick(ask)
+    }
+    fn edges(&mut self, at: i64, part: Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        if let Some(kept) = self.kept.outline(at, (part, (w, h))) {
+            return Ok(kept);
+        }
+        let made = self.blocks.outline(p, w, h)?;
+        Ok(self.kept.keep_outline(at, &made))
+    }
+    fn drawn(&self) -> Option<(Rect, (usize, usize))> {
+        self.kept.drawn()
+    }
+}
+
+#[test]
+fn a_matte_from_kept_answers_is_the_one_a_fresh_start_gives() {
+    let clip = Clip::new("kept");
+    let file = clip.dir.join("two.mkv");
+    let blue = Some(touch(0, 200.0, 120.0, true));
+    let red = Some(touch(33, 125.0, 120.0, true));
+    // In the order someone would ask: one person, corrections, everyone, the other, part of it.
+    let order = |person: Option<Touch>, touches: Vec<Touch>| Order {
+        person,
+        touches,
+        ..clip.order(&file)
+    };
+    let orders = [
+        order(blue, vec![]),
+        order(blue, vec![touch(30, 310.0, 90.0, true)]),
+        order(blue, vec![touch(22, 150.0, 30.0, false)]),
+        order(None, vec![]),
+        order(red, vec![]),
+        Order {
+            first: 10,
+            last: 44,
+            ..order(red, vec![])
+        },
+    ];
+    let mut one = Remembers::new();
+    let mut looked = Vec::new();
+    for (i, o) in orders.iter().enumerate() {
+        let before = one.looked;
+        let (kept, a) = run(o, &mut one);
+        looked.push(one.looked - before);
+        let (fresh, b) = run(o, &mut Remembers::new());
+        assert_eq!(kept.people, fresh.people, "request {i}");
+        for (f, (a, b)) in a.iter().zip(&b).enumerate() {
+            // The last asks for less of the video, where a fresh start looks at a
+            // smaller part of the picture. The part kept still does, so its edges
+            // may fall otherwise between pixels, and nothing else may change.
+            let near = |at: usize| {
+                let (x, y) = (at % W, at / W);
+                let round = (y.max(2) - 2..(y + 3).min(H)).flat_map(|y| (x.max(2) - 2..(x + 3).min(W)).map(move |x| b[y * W + x]));
+                round.fold((255, 0), |(lo, hi), v| (v.min(lo), v.max(hi)))
+            };
+            let off = |at: usize| match i {
+                5 => a[at].saturating_add(8) < near(at).0 || a[at] > near(at).1.saturating_add(8),
+                _ => a[at] != b[at],
+            };
+            let off: Vec<_> = (0..W * H).filter(|at| off(*at)).map(|at| (at % W, at / W, a[at], b[at])).collect();
+            assert!(off.is_empty(), "request {i}, frame {f}: {} pixels differ: {:?}", off.len(), &off[..off.len().min(12)]);
+        }
+    }
+    // Every key frame at first, and later only those not asked about before.
+    assert!(looked[0] >= 13 && looked[1..].iter().sum::<usize>() < 13, "{looked:?}");
+    // Another video, by its content, has nothing to do with this one.
+    let before = one.looked;
+    let other = Order {
+        video: "another",
+        ..order(blue, vec![])
+    };
+    run(&other, &mut one);
+    assert!(one.looked - before >= 13);
+}
+
+#[test]
+fn large_pictures_wait_in_shorter_queues() {
+    let of = |w: usize, h: usize| depth(w * h * 3, 60_000_000, 3);
+    assert_eq!([of(720, 404), of(1920, 1080), of(3840, 2160), of(7680, 4320)], [3, 3, 2, 0]);
+}
+
+#[test]
+fn a_thing_goes_whole_and_the_body_beside_it_does_not() {
+    // On the grid: a body, a block that hangs on it by a neck, and a hand apart.
+    let mut on = vec![0f32; CELLS];
+    let mut fill = |x: std::ops::Range<usize>, y: std::ops::Range<usize>| y.for_each(|y| x.clone().for_each(|x| on[y * G + x] = 1.0));
+    fill(60..120, 60..200);
+    fill(120..126, 90..93);
+    fill(126..150, 80..104);
+    fill(20..40, 150..170);
+    let bodies = body(&on);
+    let cells = |x: usize, y: usize| foreign(&on, &bodies, &touch(0, (x as f32 + 0.5) * W as f32 / G as f32, (y as f32 + 0.5) * H as f32 / G as f32, false));
+    let size = |v: &[f32]| v.iter().sum::<f32>() as usize;
+    assert_eq!(size(&cells(140, 90)), 24 * 24, "the block, and not the body it hangs on");
+    assert_eq!(size(&cells(30, 160)), 20 * 20, "the hand, when the point is on it");
+    assert_eq!(size(&cells(43, 160)), 0, "and not when it is beside it");
+    assert_eq!(size(&cells(64, 100)), 0, "nothing of the body");
+}
+
+#[test]
+fn someone_who_leaves_after_a_correction_is_said_to_be_lost() {
+    let clip = Clip::of(
+        "leaves",
+        "color=0x202020:s=320x180:r=30:d=2[w];color=0xC82828:s=120x120:r=30:d=2[p];[w][p]overlay=100:60:enable='lt(n,36)',format=rgb24",
+    );
+    let file = clip.dir.join("two.mkv");
+    let who = |at: i64, x: f32, y: f32| {
+        let on = at < 36 && (100.0..220.0).contains(&x) && y > 60.0;
+        (on, on)
+    };
+    let o = Order {
+        person: Some(touch(0, 160.0, 120.0, true)),
+        touches: vec![touch(30, 90.0, 110.0, false)],
+        ..clip.order(&file)
+    };
+    let (made, _) = run(&o, &mut knows(who));
+    assert_eq!(made.lost, [(40, 59)]);
 }
