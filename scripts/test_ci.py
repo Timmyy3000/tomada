@@ -23,15 +23,16 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.plan("refs/pull/1/merge", {"base": [WORDS]}, event="pull_request"), NOTHING)
 
     def test_main_and_releases_run_everything(self):
-        for ref in ("refs/heads/main", "refs/heads/release/v1.0.0"):
-            self.assertEqual(self.plan(ref, {"base": [WORDS]}), ALL)
+        for ref in ("refs/heads/main", "refs/heads/release/v1.0.0", "refs/heads/feat/redesign"):
+            for file in (WORDS, APP):
+                self.assertEqual(self.plan(ref, {"base": [file]}), ALL)
 
     def test_by_hand_and_again_run_everything(self):
         for event in ("workflow_dispatch", "again"):
             self.assertEqual(self.plan("refs/heads/ci/x", {"base": []}, event=event), ALL)
 
     def test_the_app_alone_leaves_out_the_engines_tests_on_feature_branches(self):
-        for ref in ("refs/heads/feat/x", "refs/heads/ci/x"):
+        for ref in ("refs/heads/feat/x", "refs/heads/feat/redesign-home", "refs/heads/ci/x"):
             self.assertEqual(self.plan(ref, {"base": [APP, WORDS]}), APP_ONLY)
         self.assertEqual(self.plan("refs/heads/ui2/x", {"base": [APP]}), ALL)
         self.assertEqual(self.plan("refs/pull/1/merge", {"base": [APP]}, event="pull_request"), ALL)
