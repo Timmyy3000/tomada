@@ -3,6 +3,7 @@
 <p align="center">
   <a href="https://tomada.video/">Website</a> ·
   <a href="https://tomada.video/#demo">Watch the demo</a> ·
+  <a href="#download">Download</a> ·
   <a href="docs/examples.md">Examples</a> ·
   <a href="docs/reference.md">Engine reference</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
@@ -17,9 +18,17 @@ Tomada gives an AI agent a timeline it can edit. It can cut footage, mix audio, 
 
 That’s the edit in the [first cut example](scripts/first_cut.py). Tomada branches from the original cut, moves the insert and checks that the audio in both versions matches sample for sample.
 
-This repository contains the **editing engine**, a local **MCP server** and a **Rust SDK**. The desktop app is developed separately.
+This repository contains the **editing engine**, a local **MCP server**, a **Rust SDK** and the **[desktop app](desktop/README.md)** built on them.
 
-## Try it locally
+## Download
+
+The desktop app is in alpha for Windows 10 and 11, 64-bit. Get the installer from [Releases](https://github.com/Timmyy3000/tomada/releases), where each version lists what works and its known limits.
+
+You can edit by hand, or ask an agent to do it. The agent uses your own Claude Code or Codex, installed and signed in. The installer isn’t signed yet, so Windows asks before running it. The [install guide](docs/install.md) shows that step, what gets installed and how to remove it.
+
+There’s no macOS or Linux app yet.
+
+## Try the engine locally
 
 The example generates its own footage and drives the engine over the Model Context Protocol (MCP). You can run it without an AI account or your own media.
 
@@ -87,4 +96,4 @@ See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit o
 
 ## License
 
-Tomada is available under the [MIT License](LICENSE). The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.
+Tomada is available under the [MIT License](LICENSE). The Windows installer also carries FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.1.0-alpha.1.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.

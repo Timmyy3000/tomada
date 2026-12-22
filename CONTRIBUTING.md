@@ -19,7 +19,7 @@ cargo check --locked --all-targets
 cargo test --locked --test clip_trims
 ```
 
-Replace `clip_trims` with the relevant file name from [tests](tests), without the extension. The [first cut example](README.md#try-it-locally) exercises the server with generated footage. See the [test guide](docs/development.md) for graphics and media dependencies.
+Replace `clip_trims` with the relevant file name from [tests](tests), without the extension. The [first cut example](README.md#try-the-engine-locally) exercises the server with generated footage. See the [test guide](docs/development.md) for graphics and media dependencies.
 
 ## Send a pull request
 

@@ -1,5 +1,6 @@
 import { failure, landedRevision, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
+import { version as VERSION } from "../package.json";
 
 /*
  * Codex through the installed `codex app-server` (JSON-RPC over stdio), signed in as the user already is. One
@@ -10,8 +11,6 @@ import { RpcPeer, type LineIO } from "./jsonRpc";
 
 /** A started `codex app-server`: its stdio as lines, and a way to stop it. */
 export type CodexProcess = LineIO & { kill(): void };
-
-const VERSION = "0.1.0";
 
 /**
  * Codex features that reach past the workspace. Checked against codex 0.179 app-server and each model its picker

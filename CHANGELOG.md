@@ -1,8 +1,23 @@
 # Changelog
 
-Significant changes to the Tomada editing engine are collected here. The [interactive changelog](https://tomada.video/changelog/) lets you try selected effects in your browser.
+Significant changes to Tomada, its editing engine and desktop app, are collected here. The [interactive changelog](https://tomada.video/changelog/) lets you try selected effects in your browser.
 
 ## Unreleased
+
+Nothing yet.
+
+## 0.1.0-alpha.1
+
+The first release, and the first public version of the desktop app. [Release notes](docs/releases/v0.1.0-alpha.1.md) list what works and the known limits.
+
+### Desktop app for Windows
+
+- Edit on a timeline: import, cut, trim, split, move and layer clips, with undo for every step.
+- Mix sound, animate clips with keyframes, blur them and dissolve between them.
+- Import captions from an SRT file, correct and style them, and burn them into the video.
+- Ask Claude Code or Codex for an edit in the Agent panel and watch it change the open project.
+- Export an MP4, or an editable copy of the project with its original media.
+- [Install for one user](docs/install.md), without administrator rights. FFmpeg comes with it.
 
 ### Timeline and effects
 
@@ -23,4 +38,4 @@ Significant changes to the Tomada editing engine are collected here. The [intera
 - Preview a selected range, reuse unchanged frames across edits and export a cuts-only OpenTimelineIO timeline with a report of omitted effects.
 - [Copy a project with its original media](docs/reference.md#export) into one folder that opens and edits on another machine.
 
-The numbers in the [engine contract](docs/engine-process.md) describe API compatibility. Published releases will be listed separately here.
+The numbers in the [engine contract](docs/engine-process.md) describe API compatibility. They are separate from the release versions above.

@@ -19,6 +19,6 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include the commit, OS and any relevant FFmpeg, GPU or MCP client details.
+      description: Include the Tomada version or commit, OS and any relevant FFmpeg, GPU or MCP client details.
     validations:
       required: true

@@ -1,8 +1,10 @@
 # Installing Tomada on Windows (alpha)
 
-The alpha installer is `Tomada_<version>_x64-setup.exe`. GitHub Actions builds it with the **Installer** workflow
-(`.github/workflows/installer.yml`): run it by hand, push a `v*` tag, or change what goes into it. A tag must be `v` and the app's version in `desktop/src-tauri/tauri.conf.json` (`v0.0.0` today), or the job stops. It is the
-`tomada-windows-installer` artifact of that run.
+Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
+Windows 10 and 11, 64-bit: about 124 MB to download and 300 MB installed.
+
+`SHA256SUMS.txt` beside it holds the installer's SHA-256. Compare it with
+`Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
 
 ## What the installer does
 
@@ -32,7 +34,7 @@ The alpha installer isn't signed, so SmartScreen stops it the first time with "W
 2. Check that the app is `Tomada_<version>_x64-setup.exe` and the publisher is "Unknown publisher".
 3. Select **Run anyway**.
 
-Only do this for an installer you downloaded from the project's own GitHub Actions run.
+Only do this for an installer you downloaded from the project's own Releases page.
 
 ## Where things live
 
@@ -59,3 +61,12 @@ It keeps:
 The uninstaller offers to "Delete the application data". That removes only the WebView data folder
 (`%LOCALAPPDATA%\dev.tomada.desktop\`, plus `%APPDATA%\dev.tomada.desktop\` if it exists). Projects, session
 records and models stay either way.
+
+## How the installer is built
+
+GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`). The same build can be run
+by hand or by changing what goes into it; its installer is the `tomada-windows-installer` artifact of that run.
+
+To release a version, set it in `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and
+`desktop/package.json`, write `docs/releases/v<version>.md`, and push the tag `v<version>`. The workflow then puts the
+installer and `SHA256SUMS.txt` on a **draft** release. It never publishes one, and never changes one that is published.

@@ -1,3 +1,4 @@
+import { version } from "../../../package.json";
 import type { LackingOriginal } from "../client";
 import type { LineTransport } from "./transport";
 
@@ -130,7 +131,7 @@ export class McpClient {
     const result = await this.request("initialize", {
       protocolVersion: PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: this.options.clientName ?? "tomada-desktop", version: this.options.clientVersion ?? "0" },
+      clientInfo: { name: this.options.clientName ?? "tomada-desktop", version: this.options.clientVersion ?? version },
     });
     if (!isObj(result) || !isObj(result.serverInfo)) throw new EngineError("protocol", "The engine's initialize reply has no serverInfo.");
     const s = result.serverInfo;
