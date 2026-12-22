@@ -57,7 +57,7 @@ pub enum Code {
     /// An effect file is not one this engine takes. The message gives the
     /// line in the file. Nothing was stored.
     InvalidEffect,
-    /// The project has an effect file from somewhere else that this computer
+    /// The project has an effect file made on another computer that this one
     /// has not been told to draw, or is asked to create again. Only the
     /// person can say so: in the app, or through `effect_allow`.
     EffectNotAllowed,

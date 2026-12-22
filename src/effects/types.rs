@@ -280,8 +280,16 @@ pub struct EffectCell {
     pub blank: bool,
     /// Pixels with a value that is not a number or is infinite. Drawn as 0.
     pub invalid_pixels: u64,
+    /// Pixels whose loops did not end by themselves and were stopped. Drawn
+    /// magenta.
+    #[serde(default, skip_serializing_if = "no_pixels")]
+    pub endless_pixels: u64,
     /// Pixels with a value outside 0 to 1, which drawing cuts off.
     pub clipped_pixels: u64,
+}
+
+fn no_pixels(n: &u64) -> bool {
+    *n == 0
 }
 
 /// What `effect_test` drew and measured.

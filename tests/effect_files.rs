@@ -1308,6 +1308,49 @@ fn an_agent_makes_a_look_over_mcp() {
         .any(|e| e["name"] == "dusk" && e["hash"] == created["hash"]));
 }
 
+/// A few words can make the reader of WGSL ask for more memory than there is,
+/// before anything can look at them. The library is read without being asked.
+#[test]
+fn text_that_eats_memory_costs_one_file() {
+    let root = Root::new("memory");
+    std::fs::create_dir(root.0.join("effects")).unwrap();
+    let effect = "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n";
+    let bomb = |name: &str, code: &str| {
+        std::fs::write(
+            root.0.join(format!("effects/{name}.wgsl")),
+            file(name, "1", "\"picture\"", "", &format!("{code}\n{effect}")),
+        )
+        .unwrap()
+    };
+    bomb("a_large_number", "const X = -array<f32, 4000000000u>();");
+    // No large number in sight.
+    bomb("b_product", "const N = 65536u * 60000u;\nconst X = -array<f32, N>();");
+    bomb("c_deep", &format!("const D = {}1{};", "(".repeat(20_000), ")".repeat(20_000)));
+    std::fs::write(root.0.join("effects/fine.wgsl"), tint("1")).unwrap();
+    let mut s = Server::start(&root, &[]);
+    let listed = s.call("effect_list", json!({})).unwrap();
+    let of = |name: &str| {
+        listed["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name || e["path"] == format!("effects/{name}.wgsl"))
+            .unwrap_or_else(|| panic!("{name}: {listed}"))
+            .clone()
+    };
+    for name in ["a_large_number", "b_product", "c_deep"] {
+        assert!(of(name)["problem"].as_str().is_some_and(|p| p.contains("to check")), "{name}: {}", of(name));
+    }
+    assert!(of("wash")["problem"].is_null() && of("wash")["hash"].is_string());
+    s.call("project_create", json!({ "project": P, "width": W, "height": H, "frame_rate": 30 }))
+        .unwrap();
+    let (code, _) = s
+        .call("effect_create", json!({ "project": P, "path": "effects/a_large_number.wgsl" }))
+        .unwrap_err();
+    assert_eq!(code, "invalid_effect");
+    s.call("effect_create", json!({ "project": P, "path": "effects/fine.wgsl" })).unwrap();
+}
+
 /// An effect that never ends cannot be stored. Were one to get past the
 /// check, the call that draws it fails in time, and the engine, the project
 /// and every other frame are as they were. Only ever run on a processor:

@@ -3,14 +3,17 @@
 //!
 //! - [`builtin`]: the engine's own effects, files like any other.
 //! - [`file`]: the format, its manifest and its checks.
+//! - [`apart`]: a text is read first where it can do no harm.
 //! - `check`: the WGSL checks. Every loop has a constant bound and one pixel
-//!   a bounded amount of work, so no stored effect can run for ever.
+//!   a bounded amount of work; and should one get past that, every loop also
+//!   counts down a budget as it runs, and stops when it is spent.
 //! - [`stored`]: what an edit may store on a clip.
 //! - [`look`]: what the stack does at one frame.
 //! - [`strip`]: the pictures and measures of `effect_test`.
 //!
 //! See `docs/effect-files.md`.
 
+pub mod apart;
 pub mod builtin;
 mod check;
 pub mod file;

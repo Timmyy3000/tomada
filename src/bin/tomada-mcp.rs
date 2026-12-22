@@ -1,7 +1,62 @@
 //! `tomada-mcp [--root <dir>]... [--no-app] [--no-cache | --cache-dir <dir>] [--cache-max-bytes <n>]`:
 //! MCP server on stdio. Logs go to stderr.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tomada::effects::apart;
 use tomada::{CacheConfig, Workspace};
+
+/// The system's allocator, which ends the process when a helper that checks
+/// an effect file holds more than it may. Everywhere else it only passes on.
+struct Counted;
+
+/// Bytes the process may hold. Zero: as many as there are.
+static MOST: AtomicUsize = AtomicUsize::new(0);
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+impl Counted {
+    fn take(&self, bytes: usize) {
+        let most = MOST.load(Ordering::Relaxed);
+        if most > 0 && HELD.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) > most {
+            leave(3);
+        }
+    }
+
+    fn give(&self, bytes: usize) {
+        if MOST.load(Ordering::Relaxed) > 0 {
+            // What was taken before counting began is given back too.
+            let _ = HELD.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |held| Some(held.saturating_sub(bytes)));
+        }
+    }
+}
+
+// SAFETY: every call is the system allocator's, with the same arguments.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        self.take(layout.size());
+        System.alloc(layout)
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        self.take(layout.size());
+        System.alloc_zeroed(layout)
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        self.give(layout.size());
+        System.dealloc(at, layout)
+    }
+
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        self.take(size);
+        self.give(layout.size());
+        System.realloc(at, layout, size)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counted = Counted;
 
 const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 
@@ -15,6 +70,13 @@ const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--no-a
   --cache-max-bytes   Keep the cache directory at or under this size. Default: 2147483648.";
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(apart::FLAG) {
+        MOST.store(apart::MEMORY, Ordering::Relaxed);
+        return apart::serve_checks();
+    }
+    if let Ok(program) = std::env::current_exe() {
+        apart::check_with(program);
+    }
     let mut args = std::env::args().skip(1);
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     let mut app = true;
@@ -72,7 +134,7 @@ fn main() {
         // The card is still busy with an effect that took too long, and the
         // driver would wait for it on the way out. Every file is closed or
         // was renamed into place, so nothing is lost by not waiting.
-        abandon();
+        leave(0);
     }
     // Dropped first: it waits for a GPU still starting, which must not be torn down mid-start.
     drop(workspace);
@@ -84,11 +146,11 @@ fn main() {
 
 /// End the process at once, without the driver's own clean-up. Windows ends
 /// the other threads first by itself.
-fn abandon() -> ! {
+fn leave(code: i32) -> ! {
     #[cfg(unix)]
     unsafe {
-        libc::_exit(0)
+        libc::_exit(code)
     }
     #[cfg(not(unix))]
-    std::process::exit(0)
+    std::process::exit(code)
 }

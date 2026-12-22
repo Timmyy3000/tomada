@@ -286,7 +286,7 @@ impl Renderer {
         let device = &self.device;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("effect file"),
-            source: wgpu::ShaderSource::Wgsl(file.wgsl.as_str().into()),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(file.module.clone())),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("effect file"),

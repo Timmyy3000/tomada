@@ -87,9 +87,9 @@ Alpha below 1 lets the tracks below show, also under a clip that would otherwise
 
 **Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, the condition and the step read `i` itself and not a copy made before the loop, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused.
 
-**Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 200,000 operations. To index an array held by `let` or `const` with a number worked out in the code copies all of it each time: put it in a `var` first. `effect_create` returns the count as `work`. One `sample` is about 175, so 64 of them come to about 11,000.
+**Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 200,000 operations. To index an array held by `let` or `const` with a number worked out in the code copies all of it each time, and doing so twice to one value is refused: put it in a `var` first. `effect_create` returns the count as `work`. One `sample` is about 175, so 64 of them come to about 11,000.
 
-**Not allowed**: bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, and more than 64 KB of variables held at once. The file is at most 64 KB.
+**Not allowed**: `@size` and `@align` that change a struct's layout, bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, and more than 64 KB of variables held at once. The file is at most 64 KB.
 
 An error names the line in your file: ``line 14: no definition in scope for identifier: `smaple` ``.
 
@@ -125,7 +125,7 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 
 | In the reply | |
 | --- | --- |
-| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels` and `clipped_pixels`. |
+| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels`, `clipped_pixels` and, only when there are some, `endless_pixels`. |
 | `ms_per_1080p_frame` | The time the card takes to draw it once at 1920 × 1080, without upload and readback. |
 | `order_independent` | Pictures drawn again in the opposite order were the same, bit for bit. |
 | `warnings` | What to look at first: values that are not numbers, a blank picture, a parameter that changes nothing. Empty when nothing stood out. |
@@ -142,9 +142,11 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 ## Safety
 
 - **Nothing endless is stored.** Every loop's bound is worked out from the checked code, not from its text, and checked again when a project is opened somewhere else.
+- **And none runs on.** Every loop also counts down a budget as it runs, twice what the check allows it, and stops when that is spent. An effect that passed never gets near it. Should one get past the check, its pixels are magenta, and `effect_test` reports them as `endless_pixels`.
+- **A text is read apart first.** A few words can make the reader of WGSL ask for more memory than there is. The engine's program starts itself as a short-lived helper to read each new text, with 256 MB, 10 seconds and a small stack; what ends the helper is refused as `invalid_effect`, also for the files of the library that `effect_list` looks at. A program that uses the engine as a Rust library reads texts itself, unless it calls `effects::apart::check_with`.
 - **A time limit.** A frame with effect files may take 5 seconds on a graphics card and 60 on a processor. It is drawn on a thread of its own; past the limit the call fails with `effect_failed`, the engine starts a new renderer for the next one, and the project and every other frame are as they were.
 - **Not twice.** An effect that ran out of time, or was being drawn when the card stopped (`gpu_lost`), is not drawn again until `effect_test` has drawn it or the engine starts anew.
-- **Projects from someone else.** An effect file runs only on a computer where it was made with `effect_create` or allowed by the person, in the app or through `effect_allow`. Until then a render that needs it fails with `effect_not_allowed`, also when the frame is in the cache; the project can be read and edited, and the effect bypassed. What is allowed is kept by hash in `allowed-effects.txt` in the per-user Tomada folder, not in the project.
+- **Projects from another computer**, someone else's or your own. An effect file runs only on a computer where it was made with `effect_create` or allowed by the person, in the app or through `effect_allow`. Until then a render that needs it fails with `effect_not_allowed`, also when the frame is in the cache; the project can be read and edited, and the effect bypassed. What is allowed is kept by hash in `allowed-effects.txt` in the per-user Tomada folder, not in the project.
   `effect_create` with the same text as such a file in the project is refused the same way.
   This stops code nobody has looked at from running unasked. It does not stop an agent that writes a slightly different copy, or creates the text in another project: that counts as made here. What either can do is small: an effect file reads the picture it is given, cannot read files or use the network, and is held to the limits above.
 - An effect file reads the picture it is given and nothing else: no files, no network, no other clip.

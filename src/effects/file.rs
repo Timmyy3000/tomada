@@ -4,8 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::check::{self, Guard};
 use super::types::{Name, ParamValue, Rgb};
-use super::{check, MAX_PARAMS, MAX_PASSES, MAX_SOURCE_BYTES};
+use super::{apart, MAX_PARAMS, MAX_PASSES, MAX_SOURCE_BYTES};
 use crate::contract::{Code, Error, Result};
 use crate::state::sha256_hex;
 
@@ -226,8 +227,8 @@ pub struct File {
     pub hash: String,
     pub source: String,
     pub manifest: Manifest,
-    /// The author's code with Tomada's added below it, ready to compile.
-    pub wgsl: String,
+    /// The author's code with Tomada's added, checked and ready to compile.
+    pub module: wgpu::naga::Module,
     /// The most work one pixel can take. See [`super::MAX_WORK`].
     pub work: u64,
 }
@@ -277,24 +278,32 @@ impl File {
     /// Read and check an effect file. Whatever is wrong is told with the
     /// line it is on in the file.
     pub fn parse(source: &str) -> Result<File> {
-        // Set only by the test of what happens when a loop never ends.
-        let bounded = std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_none();
-        File::parse_as(normal(source), true, bounded)
+        File::parse_as(normal(source), true, asked_guard(), true)
     }
 
     /// A file a project holds. It may have a name only Tomada takes: a
     /// built-in one, of this engine or of a later one.
     pub fn parse_stored(source: &str) -> Result<File> {
-        let bounded = std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_none();
-        File::parse_as(normal(source), false, bounded)
+        File::parse_as(normal(source), false, asked_guard(), true)
+    }
+
+    /// Read here and now, without a helper: what the helper does.
+    pub(super) fn parse_here(source: &str) -> Result<File> {
+        File::parse_as(normal(source), false, asked_guard(), false)
     }
 
     /// The engine's own example, which keeps a name nobody else may take.
     pub(crate) fn parse_own(source: &str) -> Result<File> {
-        File::parse_as(normal(source), false, true)
+        File::parse_as(normal(source), false, Guard::Whole, false)
     }
 
-    fn parse_as(source: String, reserve: bool, bounded: bool) -> Result<File> {
+    /// With the budget alone, to see that it is enough.
+    #[cfg(test)]
+    pub(crate) fn parse_on_a_budget(source: &str, turns: u32) -> Result<File> {
+        File::parse_as(normal(source), false, Guard::Budget(turns), false)
+    }
+
+    fn parse_as(source: String, reserve: bool, guard: Guard, unseen: bool) -> Result<File> {
         if source.len() > MAX_SOURCE_BYTES {
             return Err(wrong(format!(
                 "the file is {} bytes; an effect file is at most {MAX_SOURCE_BYTES}",
@@ -303,14 +312,28 @@ impl File {
         }
         let manifest = manifest(&source)?;
         valid(&manifest, reserve)?;
-        let checked = check::check(&source, &manifest, bounded)?;
+        let hash = sha256_hex(source.as_bytes());
+        if unseen {
+            apart::try_out(&source, &hash)?;
+        }
+        let checked = check::check(&source, &manifest, guard)?;
         Ok(File {
-            hash: sha256_hex(source.as_bytes()),
+            hash,
             source,
             manifest,
-            wgsl: checked.wgsl,
+            module: checked.module,
             work: checked.work,
         })
+    }
+}
+
+/// Every guard, unless the test of what the time limit does when a loop never
+/// ends has asked for none.
+fn asked_guard() -> Guard {
+    if std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_some() {
+        Guard::None
+    } else {
+        Guard::Whole
     }
 }
 

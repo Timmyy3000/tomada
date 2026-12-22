@@ -766,7 +766,7 @@ impl Workspace {
 /// The refusal of a file that came with a project. Not every agent has
 /// `effect_allow`: in the app it is the person who allows.
 fn not_allowed(what: &str, more: &str) -> Error {
-    Error::new(Code::EffectNotAllowed, format!("{what} came with this project and has not been allowed on this computer. Ask the person whether they trust where the project came from. If they do, they can allow it in the Tomada app, or you can call effect_allow if you have that tool.{more}"))
+    Error::new(Code::EffectNotAllowed, format!("{what} was not made on this computer and has not been allowed on it yet. It may be someone else's, or the person's own from another computer. Ask them whether they trust where the project came from. If they do, they can allow it in the Tomada app, or you can call effect_allow if you have that tool.{more}"))
 }
 
 fn read_effect(path: &Path) -> Result<String> {

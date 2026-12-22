@@ -168,9 +168,12 @@ pub fn bits(raw: &Raw) -> [u8; 32] {
 pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
     let (mut invalid, mut clipped, mut change) = (0u64, 0u64, 0.0f64);
     let mut drawn = Vec::with_capacity(before.data.len());
-    let (mut empty, mut filled) = (0u64, 0u64);
+    let (mut empty, mut filled, mut endless) = (0u64, 0u64, 0u64);
     let (mut low, mut high) = ([1.0f32; 4], [0.0f32; 4]);
     for (px, was) in raw.pixels.iter().zip(before.data.chunks_exact(4)) {
+        let spent = px[3] == super::check::SPENT;
+        let px = if spent { &[1.0, 0.0, 1.0, 1.0] } else { px };
+        endless += spent as u64;
         if px.iter().any(|v| !v.is_finite()) {
             invalid += 1;
         } else if px.iter().any(|v| !(-0.001..=1.001).contains(v)) {
@@ -199,6 +202,7 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw) -> Seen {
             mean_change,
             blank,
             invalid_pixels: invalid,
+            endless_pixels: endless,
             clipped_pixels: clipped,
         },
         small,
@@ -344,6 +348,10 @@ pub fn warnings(file: &File, seen: &[Seen], order_independent: bool, ms: f64, so
             "pixels that are not numbers, drawn as 0, at {}: look for a division by 0, or pow or sqrt of a negative number",
             invalid.join(", ")
         ));
+    }
+    let endless = named(&|c| c.endless_pixels > 0);
+    if !endless.is_empty() {
+        out.push(format!("loops that did not end and were stopped, drawn magenta, at {}", endless.join(", ")));
     }
     let blank = named(&|c| c.blank);
     if !blank.is_empty() {
