@@ -4,12 +4,13 @@ import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
 import type { Layer } from "../../domain/layers";
-import { animationOf, type RawLane, type RawMotion } from "./layerMotion";
+import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
+import { changesIn } from "../../domain/layerEdits";
 import { layerOps, type RawLayer } from "./layerOps";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
-import { frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
+import { add, frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
 import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
@@ -100,18 +101,22 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
 export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
   return (layers as Raw[]).map((l): Layer => {
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
     const from = frameAt(start, fps);
     const animation = animationOf(l.motion, l.keyframes, start, { x: l.x ?? 0, y: l.y ?? 0 }, fps);
-    // One key is a fixed value, not an animation.
+    // One key is a fixed value, not an animation; but the layer's own opacity isn't used while there is any.
     const lane = (property: string) => l.keyframes?.find((k) => k.property === property)?.keys ?? [];
     const fixed = lane("scale").length === 1 ? (lane("scale")[0]!.value as number | { x: number }) : 1;
-    const base = typeof l.scale === "object" ? l.scale?.x : l.scale;
-    const scale = (base ?? 1) * (typeof fixed === "object" ? fixed.x : fixed);
-    const keyed = (["position", "scale", "opacity"] as const).filter((k) => lane(k).length > (k === "opacity" ? 0 : k === "position" ? 0 : 1));
+    const placed = (typeof l.scale === "object" ? l.scale?.x : l.scale) ?? 1;
+    const scale = placed * (typeof fixed === "object" ? fixed.x : fixed);
+    const turn = lane("rotation").length === 1 ? (lane("rotation")[0]!.value as number) : 0;
+    const path = lane("position").map((k) => k.value as { x: number; y: number });
+    const keys = Object.fromEntries((["position", "scale", "rotation", "opacity"] as const).filter((p) => lane(p).length > (p === "opacity" ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
+    const duration = own.duration == null ? null : parseTime(own.duration);
+    const moves = movesOf(l, duration, fps).map(({ from: a, to: b }): [number, number] => [from + a, from + b]);
     return {
       id: l.id,
       kind: l.kind === "vector" ? "vector" : "text",
@@ -126,9 +131,14 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
       ...(l.hidden ? { hidden: true } : {}),
       ...(l.locked ? { locked: true } : {}),
+      ...(l.tracking_px ? { tracking: l.tracking_px } : {}),
       ...(scale !== 1 ? { scale: scale * 100 } : {}),
+      ...(placed !== 1 ? { placed } : {}),
+      ...(turn ? { turn } : {}),
+      ...(path.length ? { path } : {}),
       ...(own.duration == null ? { open: true as const } : {}),
-      ...(keyed.length ? { keyed } : {}),
+      ...(Object.keys(keys).length ? { keys } : {}),
+      ...(moves.length ? { moves } : {}),
       ...(animation.length ? { animation } : {}),
     };
   });
@@ -898,7 +908,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "layers": {
       const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
-      return op.changes.flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
+      return changesIn(ctx.seq, op.ids, op.act).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
     }
     case "removeLayers":
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));

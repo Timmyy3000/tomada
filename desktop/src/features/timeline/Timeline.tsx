@@ -104,7 +104,7 @@ import { KeyLanes, KeyLanesToggle, keyLanesHeight } from "../keyframes/KeyLanes"
 import { inView, useViewport } from "./viewport";
 import { LAYER_ROW, LayerRows, useLayerRows } from "./LayerRows";
 import { track } from "./track";
-import { moveInTime } from "../../domain/layerEdits";
+import { shiftBy } from "../../domain/layerEdits";
 import { barsFor, groupsOf } from "../../domain/layers";
 
 const ROW_GAP = 6;
@@ -496,8 +496,8 @@ function TimelineBody({ project }: { project: Project }) {
       const s = api.getState();
       const bar = s.selectedLayerIds.length ? barsFor(groupsOf(s.project?.sequence.layers ?? [], s.project?.sequence.fps ?? 30), s.selectedLayerIds)?.at(-1) : undefined;
       if (bar && !bar.layers.some((l) => l.locked)) {
-        const { changes, by } = moveInTime(bar, dir);
-        if (changes.length) await s.edit({ type: "layers", changes }, moveLabel([bar.label], by, s.project!.sequence.fps), `Move ${bar.label}`);
+        const by = shiftBy(bar, dir);
+        if (by) await s.edit({ type: "layers", ids: s.selectedLayerIds, act: { do: "shift", by } }, moveLabel([bar.label], by, s.project!.sequence.fps), `Move ${bar.label}`);
         return;
       }
       if (!s.project || s.selectedClipIds.length === 0) return;

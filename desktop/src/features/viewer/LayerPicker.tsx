@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { clipEnd } from "../../domain/edits";
-import { growAbout, moveBy, type LayerChange } from "../../domain/layerEdits";
+import { barNow, layersAfter, placeOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Frames, Id, Project } from "../../domain/types";
@@ -83,9 +83,16 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
   // Where the hand has put it: shown until the engine says where it is after the edit.
   const [held, setHeld] = useState<Box | null>(null);
   const holding = useRef(false);
+  /** Changes let go and not saved yet, and the layers as they will be with them: another drag goes on from there. */
+  const waiting = useRef(0);
+  const ahead = useRef<Layer[] | null>(null);
+  const [settled, setSettled] = useState(0);
+  // The box of a few of its layers is another box: a corner of that isn't one to pull.
+  const [whole, setWhole] = useState(false);
   useEffect(() => {
     let live = true;
     setBox(null);
+    setWhole(false);
     setAround(null);
     void (async () => {
       const got: Box[] = [];
@@ -96,7 +103,8 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
         got.push(b);
         setBox(union(got));
       }
-      if (!holding.current) setHeld(null);
+      setWhole(shown.length <= MEASURED);
+      if (!holding.current && !waiting.current) setHeld(null);
       if (rest.length < 2 || rest.length > MEASURED) return;
       const all = await Promise.all(rest.map((id) => boxes.box(id)));
       if (live && !all.includes(undefined)) setAround(union(all.filter((b) => !!b)));
@@ -104,7 +112,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     return () => {
       live = false;
     };
-  }, [boxes, key, frame, seq.layers]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [boxes, key, frame, seq.layers, settled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // With the pointer over the picture a click is likely: measure ahead, so it is answered from what is known.
   const [over, setOver] = useState(false);
@@ -154,10 +162,14 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
     const corner = (e.target as HTMLElement).dataset.corner as (typeof CORNERS)[number] | undefined;
     if (!editable || !now || (!corner && (x < now.x0 || x > now.x1 || y < now.y0 || y > now.y1))) return void pick(x, y);
     e.preventDefault();
+    if (corner && !whole) return;
+    // From where it is with what was let go before, saved or not.
+    const from = { layers: ahead.current ?? seq.layers!, fps: seq.fps };
+    const ids = bar.layers.map((l) => l.id);
     let to: ReturnType<typeof dragged> | null = null;
     const stop = () => {
       holding.current = false;
-      setHeld(null);
+      setHeld(waiting.current ? now : null);
     };
     track(
       (ev) => {
@@ -170,19 +182,31 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
       () => {
         // Not dragged: a click, on what is under it.
         if (!to) return corner ? undefined : void pick(x, y);
-        const changes: LayerChange[] = to.move ? moveBy(bar, ...to.move) : growAbout(bar, ...to.grow!);
         if (to.move ? !to.move[0] && !to.move[1] : to.grow![0] === 1) return stop();
         holding.current = false;
+        const at = barNow(from, ids);
+        if (!at) return stop();
+        const place = placeOf(at);
+        // About a point of the thing itself, wherever that is by the time it is saved.
+        const act: LayerAct = to.move ? { do: "move", dx: to.move[0], dy: to.move[1] } : { do: "grow", by: to.grow![0], about: { x: to.grow![1].x - place.x, y: to.grow![1].y - place.y } };
         const [done, what] = to.move ? [`Moved ${bar.label}`, `Move ${bar.label}`] : [`Made ${bar.label} ${to.grow![0] < 1 ? "smaller" : "bigger"}`, `Resize ${bar.label}`];
-        void api
-          .getState()
-          .edit({ type: "layers", changes }, done, what)
-          .then((ok) => {
-            if (!ok) stop();
-          });
+        save(ids, act, done!, what!);
       },
       stop,
     );
+  };
+  const save = (ids: Id[], act: LayerAct, done: string, what: string) => {
+    ahead.current = layersAfter({ layers: ahead.current ?? seq.layers!, fps: seq.fps }, ids, act);
+    waiting.current++;
+    void api
+      .getState()
+      .edit({ type: "layers", ids, act }, done, what)
+      .finally(() => {
+        if (--waiting.current) return;
+        ahead.current = null;
+        // Measured anew, also when it wasn't taken: the box goes back to where the thing is.
+        setSettled((n) => n + 1);
+      });
   };
 
   if (!here.length || !client.layerBox) return null;
@@ -193,7 +217,7 @@ export function LayerPicker({ project, frame }: { project: Project; frame: Frame
       {around && <div className={styles.around} style={place(around)} data-layer-group-box aria-hidden />}
       {(held ?? box) && (
         <div className={styles.picked} style={place((held ?? box)!)} data-layer-box data-editable={editable || undefined} aria-hidden>
-          {editable && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
+          {editable && whole && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
         </div>
       )}
     </div>

@@ -1,5 +1,7 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { changesIn } from "../../../domain/layerEdits";
 import { layerOps, type RawLayer } from "../layerOps";
+import { layersOf } from "../mapping";
 
 const FPS = { n: 30n, d: 1n };
 const word: RawLayer = { id: "w", kind: "text", x: 100, y: 200, size_px: 124, tracking_px: 2, motion: { start: "79/75", duration: "1/3" } };
@@ -36,4 +38,66 @@ it("changes times exactly: a move keeps the length, a trim the other end", () =>
   expect(layerOps({ id: "c", patch: { end: 90 } }, card, FPS)).toEqual([{ op: "set_layer", layer: "c", duration: "1" }]);
   // No end of its own: a later start leaves it that way.
   expect(layerOps({ id: "o", patch: { start: 30 } }, { id: "o", kind: "text" }, FPS)).toEqual([{ op: "set_layer", layer: "o", start: "1" }]);
+});
+
+it("leaves out what stays as it is, so the engine doesn't refuse the whole group", () => {
+  const same = { ...word, text: "We", color: "#FFFFFF", opacity: 0.5 };
+  expect(layerOps({ id: "w", patch: { words: "We", color: "#ffffff", opacity: 50, x: 100, size: 124, scale: 100, turn: 0, shift: 0 } }, same, FPS)).toEqual([]);
+  expect(layerOps({ id: "c", patch: { end: 210, scale: 50 } }, card, FPS)).toEqual([]);
+});
+
+it("moves one that begins between two frames to the very start, its end with it", () => {
+  // It begins at 31.6 frames and is seen from the 32nd.
+  expect(layerOps({ id: "w", patch: { shift: -32 } }, word, FPS)).toEqual([{ op: "set_layer", layer: "w", start: "0", duration: "8/25" }]);
+});
+
+it("keeps all of a small drawing's scale, and one that differs by direction", () => {
+  const small: RawLayer = { id: "s", kind: "vector", x: 0, y: 0, scale: 0.0123456, keyframes: [{ property: "scale", keys: [{ at: "0", value: { x: 2, y: 0.5 } }] }] };
+  expect(layerOps({ id: "s", patch: { grow: 1.1 } }, small, FPS)).toEqual([{ op: "update_vector", id: "s", scale: 0.01358016 }]);
+  // From 2.46912 % across to twice that.
+  expect(layerOps({ id: "s", patch: { scale: 4.93824 } }, small, FPS)).toEqual([{ op: "set_keyframes", layer: "s", property: "scale", keys: [{ at: "0", value: { x: 4, y: 1 }, ease: "linear" }] }]);
+});
+
+it("turns by one key, and takes it away at 0", () => {
+  expect(layerOps({ id: "w", patch: { turn: 12.3456 } }, word, FPS)).toEqual([{ op: "set_keyframes", layer: "w", property: "rotation", keys: [{ at: "0", value: 12.346, ease: "linear" }] }]);
+  expect(layerOps({ id: "w", patch: { turn: 0 } }, { ...word, keyframes: [{ property: "rotation", keys: [{ at: "0", value: 30 }] }] }, FPS)).toEqual([{ op: "clear_keyframes", layer: "w", property: "rotation" }]);
+});
+
+describe("trimming what is animated", () => {
+  /** On for 3 s: fades and slides in for a fifth of a second, fades out for the last half. */
+  const moving: RawLayer = {
+    id: "m",
+    kind: "text",
+    text: "Hi",
+    motion: { start: "1", duration: "3", opacity: { base: 0, tracks: [{ amount: 1, start: "0", duration: "1/5" }, { amount: -1, start: "5/2", duration: "1/2" }] } },
+    keyframes: [{ property: "position", keys: [{ at: "0", value: { x: 0, y: 0 } }, { at: "1/5", value: { x: 9, y: 0 } }, { at: "14/5", value: { x: 9, y: 0 } }, { at: "3", value: { x: 50, y: 0 } }] }],
+  };
+  const trim = (edge: "start" | "end", by: number) => {
+    const seq = { layers: layersOf([moving], FPS, 900), fps: 30 };
+    return changesIn(seq, ["m"], { do: "trim", edge, by }).flatMap((c) => layerOps(c, moving, FPS));
+  };
+  type Moved = { op: string; motion?: { opacity: { tracks: { start: string; duration: string }[] }; start?: string }; keys?: { at: string }[]; start?: string; duration?: string };
+  const summary = (ops: unknown[]) => {
+    const [time, motion, path] = ["set_layer", "set_motion", "set_keyframes"].map((op) => (ops as Moved[]).find((o) => o.op === op));
+    return { time: [time?.start, time?.duration], fades: motion?.motion!.opacity.tracks.map((t) => [t.start, t.duration]), own: motion?.motion!.start, path: path?.keys!.map((k) => k.at) };
+  };
+
+  it("takes the way out along with the end", () => {
+    expect(summary(trim("end", -30))).toEqual({ time: [undefined, "2"], fades: [["0", "1/5"], ["3/2", "1/2"]], own: undefined, path: ["0", "1/5", "9/5", "2"] });
+    expect(summary(trim("end", 15)).fades).toEqual([["0", "1/5"], ["3", "1/2"]]);
+  });
+
+  it("takes the way in along with the start, the way out staying where it is in the film", () => {
+    // Half a second later: on its own clock the way out is half a second earlier.
+    expect(summary(trim("start", 15))).toEqual({ time: ["3/2", "5/2"], fades: [["0", "1/5"], ["2", "1/2"]], own: undefined, path: ["0", "1/5", "23/10", "5/2"] });
+  });
+
+  it("shortens both evenly when they no longer fit", () => {
+    // 11 frames for the 21 they take.
+    const { time, fades, path } = summary(trim("end", -79));
+    expect(time[1]).toBe("11/30");
+    const [quick, slow] = fades!.map(([, d]) => Number(d!.split("/")[0]) / Number(d!.split("/")[1]));
+    expect([quick, slow! / quick!]).toEqual([expect.closeTo((0.2 * 11) / 21, 4), expect.closeTo(2.5, 3)]);
+    expect(path).toHaveLength(4);
+  });
 });

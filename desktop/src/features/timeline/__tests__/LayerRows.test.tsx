@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { layersOf } from "../../../adapter/engine/mapping";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -319,6 +320,7 @@ describe("text and graphics on the timeline", () => {
     };
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
     fireEvent.pointerDown(bar(/^We, 2 layers/), { button: 0 });
+    fireEvent.pointerUp(window);
     await type("Words", "They");
     expect(now("words")).toEqual(["They", "They", "are"]);
     await type("Words", "  ");
@@ -328,7 +330,12 @@ describe("text and graphics on the timeline", () => {
     await type("Colour", "00FF00");
     expect(now("color")).toEqual(["#ff6a4d", "#00ff00", "#ffffff"]);
     await type("Colour", "green");
-    expect(screen.getByLabelText("Colour")).toHaveValue("#00FF00");
+    // What isn't a colour stays to be put right, with the reason.
+    expect(screen.getByLabelText("Colour")).toHaveValue("green");
+    expect(screen.getByRole("alert")).toHaveTextContent("six digits or letters from A to F");
+    expect(now("color")[1]).toBe("#00ff00");
+    fireEvent.keyDown(screen.getByLabelText("Colour"), { key: "Escape" });
+    expect(screen.queryByRole("alert")).toBeNull();
     // The swatch: saved when the system's picker is left, not on its every move.
     const swatch = screen.getByLabelText<HTMLInputElement>("Pick a colour");
     fireEvent.input(swatch, { target: { value: "#0000ff" } });
@@ -479,6 +486,28 @@ describe("text and graphics on the timeline", () => {
       expect([are.size, are.x, are.y]).toEqual([62, 345, 110]);
     });
 
+    it("builds a second quick drag on the first, and on what an agent did meanwhile", async () => {
+      const { store, client } = await pressed();
+      const real = client.applyEdit.bind(client);
+      const gates: (() => void)[] = [];
+      client.applyEdit = async (...a) => (await new Promise<void>((f) => gates.push(f)), real(...a));
+      const pull = (dx: number) => {
+        const x = at()[0]! + 50;
+        click(x, 150);
+        fireEvent.pointerMove(window, { clientX: x + dx, clientY: 150 });
+        fireEvent.pointerUp(window);
+      };
+      pull(30);
+      expect(at()[0]).toBe(430);
+      pull(20);
+      expect(at()[0]).toBe(450);
+      for (let i = 0; i < 2; i++) {
+        await vi.waitFor(() => expect(gates.length).toBe(i + 1));
+        await act(async () => gates[i]!());
+      }
+      await vi.waitFor(() => expect(layer(store, "line-are-3").x).toBe(140));
+    });
+
     it("still selects what is clicked inside the box, and holds a locked layer", async () => {
       const { store } = await setup();
       fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
@@ -490,6 +519,65 @@ describe("text and graphics on the timeline", () => {
       await act(async () => void (await store.getState().edit({ type: "layerState", ids: ["line-are-3"], patch: { locked: true } }, "Locked")));
       await vi.waitFor(() => expect(shown()).not.toHaveAttribute("data-editable"));
       expect(document.querySelector("[data-corner]")).toBeNull();
+    });
+  });
+
+  describe("what is typed", () => {
+    const user = userEvent.setup({ delay: null });
+    const layers = (store: Awaited<ReturnType<typeof setup>>["store"]) => store.getState().project!.sequence.layers!;
+    const settles = () => act(async () => void (await new Promise((f) => setTimeout(f, 0))));
+    const press = async (name: RegExp) => {
+      await user.pointer([{ keys: "[MouseLeft>]", target: bar(name) }, { keys: "[/MouseLeft]" }]);
+      await settles();
+    };
+    const type = async (label: string, text: string) => {
+      await user.clear(screen.getByLabelText(label));
+      await user.type(screen.getByLabelText(label), text);
+    };
+    const opened = async () => {
+      const it = await setup();
+      await user.click(screen.getByRole("button", { name: "Open We are" }));
+      return it;
+    };
+
+    it("is saved to the word it was typed for when something else is pressed", async () => {
+      const { store } = await opened();
+      await press(/^We, 2 layers/);
+      await type("Words", "They");
+      await press(/^are, text/);
+      expect(layers(store).map((l) => l.words)).toEqual([undefined, "They", "They", "are", "BEHIND"]);
+      expect(screen.getByLabelText("Words")).toHaveValue("are");
+      // A number too, and by a press on nothing or on a clip.
+      await type("Position X in pixels", "500");
+      act(() => store.getState().selectClips(["c-street"]));
+      await settles();
+      expect(layers(store).map((l) => l.x)).toEqual([0, 10, 10, 500, 0]);
+    });
+
+    it("typed for a word never goes to its group, though both begin with the same layer", async () => {
+      const { store } = await opened();
+      await press(/^We, 2 layers/);
+      await type("Position X in pixels", "500");
+      await press(/^We are, 3 layers|^They are/);
+      expect(layers(store).map((l) => l.x)).toEqual([0, 500, 500, 90, 0]);
+      expect(screen.getByLabelText("Position X in pixels")).toHaveValue("90");
+    });
+
+    it("is said, with what happened, when its word is gone or its save is refused", async () => {
+      const { store, agent, client } = await opened();
+      await press(/^are, text/);
+      await type("Words", "were");
+      await agent(RAW.filter((l) => l.id !== "line-are-3"));
+      await settles();
+      expect(store.getState().toast).toMatchObject({ text: "“were” wasn't saved. It isn't in the project any more.", keep: true });
+
+      await press(/^We, |^We$|^We are/);
+      await type("Words", "They");
+      client.applyEdit = () => Promise.reject(Object.assign(new Error("no space"), { code: "no_space" }));
+      await user.tab();
+      await settles();
+      expect(screen.getByLabelText("Words")).toHaveValue("They");
+      expect(screen.getByRole("alert")).toHaveTextContent("There isn't enough free space on the disk.");
     });
   });
 });

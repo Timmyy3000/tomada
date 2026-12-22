@@ -1,4 +1,4 @@
-import { growAbout, moveInTime, setColor, setOpacity, setScale, setWords, trimTo, type LayerChange } from "../../../domain/layerEdits";
+import type { LayerAct } from "../../../domain/layerEdits";
 import { groupsOf, type LayerBar } from "../../../domain/layers";
 import { EngineClient } from "../engineClient";
 import { McpClient } from "../mcp";
@@ -55,35 +55,44 @@ describe.skipIf(!BIN)("layers changed by hand in the engine (TOMADA_MCP)", { tim
     const layers = () => seq.layers!;
     const group = (): LayerBar => groupsOf(layers(), seq.fps)[0]!;
     const we = () => group().items!.find((b) => b.label !== "Mark" && b.layers.some((l) => l.kind === "text"))!;
-    const edit = async (changes: LayerChange[]) => void (seq = (await client.applyEdit(id, { type: "layers", changes })).sequence);
+    const edit = async (bar: LayerBar, act: LayerAct) => void (seq = (await client.applyEdit(id, { type: "layers", ids: bar.layers.map((l) => l.id), act })).sequence);
     const first = JSON.stringify(layers());
     expect(group().layers).toHaveLength(3);
 
-    await edit([...setWords(we(), "They")]);
-    await edit(setColor(we(), "#00ff00"));
+    await edit(we(), { do: "words", words: "They" });
+    await edit(we(), { do: "color", color: "#00ff00" });
     expect(layers().map((l) => [l.words, l.color])).toEqual([[undefined, undefined], ["They", "#ff6a4d"], ["They", "#00ff00"]]);
-    await edit(setOpacity(group(), 50));
+    await edit(group(), { do: "opacity", to: 50 });
     expect(layers().map((l) => l.opacity)).toEqual([50, 50, 50]);
-    await edit(setScale(we(), 150));
+    await edit(we(), { do: "scale", to: 150 });
     expect(we().layers.map((l) => l.scale)).toEqual([150, 150]);
-    await edit(setScale(we(), 100));
+    await edit(we(), { do: "scale", to: 100 });
     expect(we().layers.map((l) => l.scale ?? 100)).toEqual([100, 100]);
+    await edit(we(), { do: "turn", by: 30 });
+    expect(we().layers.map((l) => l.turn)).toEqual([30, 30]);
 
-    // Twice as big about the frame's corner: places, sizes and the way the mark comes in.
-    await edit(growAbout(group(), 2, { x: 0, y: 0 }));
-    expect(layers().map((l) => [l.x, l.y, l.size ?? l.scale])).toEqual([[200, 200, undefined], [400, 600, 200], [400, 600, 200]]);
+    // Twice as big about its place: places, sizes and the way the mark comes in.
+    await edit(group(), { do: "grow", by: 2, about: { x: 0, y: 0 } });
+    expect(layers().map((l) => [l.x, l.y, l.size ?? l.scale])).toEqual([[100, 100, undefined], [300, 500, 200], [300, 500, 200]]);
 
     const f = Math.round(seq.fps);
     const times = () => layers().map((l) => [l.start / f, l.end / f].map((x) => Math.round(x * 100) / 100));
-    await edit(moveInTime(group(), f).changes);
+    await edit(group(), { do: "shift", by: f });
     expect(times()).toEqual([[2, 5], [2, 2.33], [2.33, 5]]);
-    await edit(trimTo(group(), "end", 4 * f).changes);
-    await edit(trimTo(group(), "start", Math.round(1.5 * f)).changes);
-    expect(times()).toEqual([[1.5, 4], [1.5, 2.33], [2.33, 4]]);
+    await edit(group(), { do: "trim", edge: "end", by: -f });
+    // The word's orange goes with its start.
+    await edit(group(), { do: "trim", edge: "start", by: -Math.round(f / 2) });
+    expect(times()).toEqual([[1.5, 4], [1.5, 1.83], [1.83, 4]]);
+    // Shorter than it takes to come in: that is squeezed, in keys and in motion.
+    await edit(group(), { do: "trim", edge: "end", by: -(group().end - group().start) + 6 });
+    expect(layers()[0]!.end - layers()[0]!.start).toBe(6);
+    // Back to the first frame, though a third of a second isn't a whole one everywhere.
+    await edit(group(), { do: "shift", by: -999 });
+    expect(group().start).toBe(0);
 
     seq = (await client.applyEdit(id, { type: "removeLayers", ids: we().layers.map((l) => l.id) })).sequence;
     expect(layers().map((l) => l.id)).toEqual(["line-mark"]);
-    for (let i = 0; i < 10; i++) seq = (await client.undo(id))!.sequence;
+    for (let i = 0; i < 13; i++) seq = (await client.undo(id))!.sequence;
     expect(JSON.stringify(layers())).toBe(first);
   });
 });

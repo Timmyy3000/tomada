@@ -7,6 +7,7 @@ import { formatCompact } from "../../domain/time";
 import type { Clip, Ease, KeyTarget, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./PropertiesPanel.module.css";
+import { FieldWhy, useDraft } from "./useDraft";
 
 /*
  * Transform with keyframes (17F). Each property has a diamond: it adds a key at the playhead, or removes the one
@@ -44,9 +45,9 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
   const position = positionAt(clip, frame);
   const now = (f: Field) => Math.round(typeof f === "string" ? position[f] : valueAt(clip, f, frame));
   const set = (f: Field, value: number, label: string, unit: string) =>
-    void api
+    api
       .getState()
-      .edit(
+      .tryEdit(
         { type: "value", clipIds: [clip.id], ...(typeof f === "string" ? { target: POSITION, axis: f } : { target: f }), value, frame },
         `Set ${label} on ${name} to ${minus(value)}${unit}`,
         `Set ${label} on ${name}`,
@@ -111,7 +112,7 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
       {row(
         { target: OPACITY, label: "Opacity" },
         <>
-          <OpacitySlider value={now(OPACITY)} disabled={!!blocked} onCommit={(v) => set(OPACITY, v, "Opacity", "%")} />
+          <OpacitySlider value={now(OPACITY)} disabled={!!blocked} onCommit={(v) => void set(OPACITY, v, "Opacity", "%").then((why) => why && api.getState().notify(why))} />
           <span className={styles.unitField}>{field(OPACITY, "Opacity", "%")}</span>
         </>,
       )}
@@ -120,30 +121,38 @@ export function TransformSection({ project, clip, name, locked }: { project: Pro
   );
 }
 
-/** A number typed and saved on Enter or leaving the field; blank or not a number puts the old value back. */
-export function NumberField({ label, value, unit, disabled, onCommit }: { label: string; value: number; unit: string; disabled: boolean; onCommit: (v: number) => void }) {
-  const [text, setText] = useState<string | null>(null);
+/** What a number field says of a value: whole, or with the decimals that matter for a small one. */
+export const said = (v: number) => (Math.abs(v) >= 10 || Number.isInteger(v) ? Math.round(v) : Number(v.toPrecision(2)));
+
+/** A number typed and saved on Enter or leaving the field (useDraft.tsx); left blank, the old value is back. */
+export function NumberField({ label, value, unit, disabled, least = -Infinity, most = Infinity, onCommit }: { label: string; value: number; unit: string; disabled: boolean; least?: number; most?: number; onCommit: (v: number) => Promise<string | null> }) {
+  const draft = useDraft<number>((text) => {
+    if (!text.trim()) return null;
+    const v = Number(text.trim().replace("\u2212", "-").replace(",", ".").replace(/\s*(px|%|°)$/, ""));
+    if (!Number.isFinite(v)) return { why: "Type a number." };
+    const to = said(Math.min(most, Math.max(least, v)));
+    return to === value ? null : { value: to };
+  }, onCommit);
+  const shown = draft.text ?? minus(value);
   return (
     <>
       <input
         type="text"
         inputMode="numeric"
         aria-label={label}
-        value={text ?? minus(value)}
+        aria-invalid={draft.why ? true : undefined}
+        value={shown}
         disabled={disabled}
-        style={{ width: `${Math.max(3, minus(value).length)}ch` }}
-        onChange={(e) => setText(e.currentTarget.value)}
+        style={{ width: `${Math.max(3, shown.length)}ch` }}
+        onChange={(e) => draft.type(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") setText(null);
+          if (e.key === "Escape") draft.drop();
         }}
-        onBlur={() => {
-          const v = text === null || !text.trim() ? NaN : Number(text.replace("\u2212", "-"));
-          setText(null);
-          if (Number.isFinite(v) && Math.round(v) !== value) onCommit(Math.round(v));
-        }}
+        onBlur={draft.commit}
       />
       {unit}
+      <FieldWhy why={draft.why} />
     </>
   );
 }

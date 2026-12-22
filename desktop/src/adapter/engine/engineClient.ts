@@ -14,7 +14,7 @@ import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
 import type { EngineClip, EngineCommit, EngineMedia, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
-import { EXPECTED_ENGINE_CONTRACT } from "../host/engineVersion";
+import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
 /** The contract this app speaks: the one in engine-pin.json, so the pin is the only place to change it. */
@@ -97,6 +97,9 @@ export interface EngineClientOptions {
   /** The folder for preview pictures, made and relative to the root, and what is in it. With exportEngine: enginePicture. */
   previewFolder?: () => Promise<PreviewFolder>;
 }
+
+/** The first contract whose layers have a time and keyframes of their own. */
+const LAYERS_SINCE = "0.38.0";
 
 interface Open {
   rel: string;
@@ -456,9 +459,19 @@ export class EngineClient implements TomadaClient {
         return null;
       case "captionFont":
         return CAPTION_FONT;
+      case "layers":
+      case "removeLayers":
+        return this.layersTooOld();
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }
+  }
+
+  /** Text and graphics have times and keyframes of their own since contract 0.38: an older engine refuses a change to them. */
+  private layersTooOld(): string | null {
+    const contract = this.serverInfo?.contract;
+    if (!contract || !parseVersion(contract) || compareVersions(contract, LAYERS_SINCE) >= 0) return null;
+    return `This Tomada's engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the agent.`;
   }
 
   unsupportedEdit(op: EditOp, seq: Sequence): string | null {

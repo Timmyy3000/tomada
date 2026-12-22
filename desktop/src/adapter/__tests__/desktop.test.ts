@@ -469,6 +469,13 @@ describe("DesktopEngineClient.exportVideo", () => {
     await expect(client.allowEffects("Cut.toma")).rejects.toThrow(/couldn't save.*access denied/);
   });
 
+  it("says plainly when the engine is too old to change text and graphics", async () => {
+    const client = new DesktopEngineClient(withProject("media/a.mp4"), ROOT, fakeHost());
+    await client.connect();
+    expect(client.unsupported("layers")).toMatch(/^This Tomada's engine is too old to change text and graphics by hand \(it is 0\.37\.\d+, and that needs 0\.38\.0\)\. Update Tomada/);
+    expect(client.unsupported("removeLayers")).toBe(client.unsupported("layers"));
+  });
+
   it("exports media at a whole path inside the workspace (only outside is refused)", async () => {
     const exportEngine = vi.fn(async (): Promise<FakeTransport> => {
       throw new Error("export engine started");

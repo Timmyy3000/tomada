@@ -1,30 +1,72 @@
-import type { Layer, LayerBar } from "./layers";
-import type { Frames, Id } from "./types";
+import { barsFor, groupsOf, type Layer, type LayerBar } from "./layers";
+import type { Frames, Id, Sequence } from "./types";
 
 /*
- * Changing text and graphics by hand (spec 005). A change to a bar is one to every layer in it, as one edit: these
- * work out which layer gets what. Each layer's change is a LayerPatch; the client turns them into the engine's.
+ * Changing text and graphics by hand (spec 005). What a person does is a LayerAct on some layers: "20 px to the right",
+ * "a frame shorter". What each layer becomes is worked out from the layers as they are when it is applied, so a second
+ * change made before the first is saved, or an agent's in between, is never written over. The same change to a group is
+ * one to every layer in it, as one edit. The client turns each layer's LayerPatch into the engine's.
  */
+
+interface Point {
+  x: number;
+  y: number;
+}
+
+export type LayerAct =
+  | { do: "words"; words: string }
+  /** px */
+  | { do: "size"; size: number }
+  /** #rrggbb */
+  | { do: "color"; color: string }
+  /** Its place, as Properties shows it. */
+  | { do: "place"; x?: number; y?: number }
+  | { do: "move"; dx: number; dy: number }
+  /** Bigger or smaller about a point given from its place. */
+  | { do: "grow"; by: number; about: Point }
+  /** Degrees clockwise. A group turns about `about`, given from its place; `mids` is each layer's middle from the layer's own. */
+  | { do: "turn"; by: number; about?: Point; mids?: Record<Id, Point> }
+  /** Per cent. A group's is of the size it has now. */
+  | { do: "scale"; to: number }
+  /** 0–100. `balance`: what each layer had before the whole was faded to nothing. */
+  | { do: "opacity"; to: number; balance?: Record<Id, number> }
+  | { do: "shift"; by: Frames }
+  | { do: "trim"; edge: "start" | "end"; by: Frames }
+  | { do: "restore"; to: Record<Id, LayerPatch> };
+
+/** Where a layer's animation goes when it is trimmed: what is near the start stays with it, what is near the end with that. */
+export interface Retime {
+  start: Frames;
+  end: Frames;
+  to: { start: Frames; end: Frames };
+  /** 1, or less when the way in and the way out no longer fit: both are that much shorter. */
+  pace: number;
+}
 
 /** A change to one layer; what is absent stays. */
 export interface LayerPatch {
   words?: string;
-  /** px */
   size?: number;
-  /** #rrggbb */
+  tracking?: number;
   color?: string;
   x?: number;
   y?: number;
   /** Per cent, about its middle. */
   scale?: number;
-  /** 0–100. */
+  /** A drawing's own scale, about its place. */
+  placed?: number;
   opacity?: number;
+  /** Degrees. */
+  turn?: number;
+  /** Its position keys' values. */
+  path?: Point[];
   /** Bigger or smaller by this factor with its place in x and y, as a picture is resized: a text's size, a drawing's scale. */
   grow?: number;
   /** Its time on screen, moved with all it does. */
   shift?: Frames;
   start?: Frames;
   end?: Frames;
+  retime?: Retime;
 }
 export interface LayerChange {
   id: Id;
@@ -34,16 +76,16 @@ export interface LayerChange {
 /** A layer after a change, as the engine will have it. */
 export function patched(l: Layer, p: LayerPatch): Layer {
   const { shift = 0, grow = 1 } = p;
+  const { words, size, tracking, color, x, y, scale, placed, opacity, turn, path } = p;
+  const given = Object.fromEntries(Object.entries({ words, size, tracking, color, x, y, scale, placed, opacity, turn, path }).filter(([, v]) => v !== undefined));
+  const [dx, dy] = [(x ?? l.x) - l.x, (y ?? l.y) - l.y];
   return {
     ...l,
-    ...(p.words !== undefined ? { words: p.words } : {}),
-    ...(p.color !== undefined ? { color: p.color } : {}),
-    ...(p.x !== undefined ? { x: p.x } : {}),
-    ...(p.y !== undefined ? { y: p.y } : {}),
-    ...(p.opacity !== undefined ? { opacity: p.opacity } : {}),
-    ...(p.size !== undefined ? { size: p.size } : grow !== 1 && l.size !== undefined ? { size: l.size * grow } : {}),
-    ...(p.scale !== undefined ? { scale: p.scale } : grow !== 1 && l.kind === "vector" ? { scale: (l.scale ?? 100) * grow } : {}),
-    start: p.start ?? l.start + shift,
+    ...(grow !== 1 && l.kind === "text" && l.size !== undefined ? { size: l.size * grow, ...(l.tracking ? { tracking: l.tracking * grow } : {}) } : {}),
+    ...(grow !== 1 && l.kind === "vector" ? { scale: (l.scale ?? 100) * grow, placed: (l.placed ?? 1) * grow } : {}),
+    ...(l.path && (dx || dy || grow !== 1) ? { path: l.path.map((k) => ({ x: l.x + dx + (k.x - l.x) * grow, y: l.y + dy + (k.y - l.y) * grow })) } : {}),
+    ...given,
+    start: p.start ?? Math.max(0, l.start + shift),
     end: p.end ?? (l.open ? l.end : l.end + shift),
     ...(p.end !== undefined && l.open ? { open: undefined } : {}),
   } as Layer;
@@ -60,67 +102,215 @@ export function wordsOf(bar: LayerBar): string | undefined {
   return words !== undefined && bar.layers.every((l) => l.words === words) ? words : undefined;
 }
 
-export const setWords = (bar: LayerBar, words: string): LayerChange[] => all(bar, () => ({ words }));
-/** Its size once settled; a state that is bigger or smaller on the way there stays so by as much. */
-export function setSize(bar: LayerBar, size: number): LayerChange[] {
-  const now = settledOf(bar).at(-1)?.size ?? size;
-  return all(bar, (l) => ({ size: ((l.size ?? now) * size) / now }));
-}
-
-/** The colour it settles in; one it has only on the way there stays. */
-export function setColor(bar: LayerBar, color: string): LayerChange[] {
-  const now = settledOf(bar).at(-1)?.color;
-  return bar.layers.filter((l) => l.color === now).map((l) => ({ id: l.id, patch: { color } }));
-}
-
 /** Where a bar is: the left- and topmost of its layers' places. */
-export function placeOf(bar: LayerBar): { x: number; y: number } {
-  const now = settledOf(bar);
+export function placeOf(bar: Pick<LayerBar, "layers" | "end">): Point {
+  const now = bar.layers.filter((l) => l.end === bar.end);
   return { x: Math.min(...now.map((l) => l.x)), y: Math.min(...now.map((l) => l.y)) };
-}
-
-export const moveBy = (bar: LayerBar, dx: number, dy: number): LayerChange[] => all(bar, (l) => ({ ...(dx ? { x: l.x + dx } : {}), ...(dy ? { y: l.y + dy } : {}) }));
-
-/** Bigger or smaller by `factor` about a point of the frame, everything in it keeping its place in the whole. */
-export const growAbout = (bar: LayerBar, factor: number, about: { x: number; y: number }): LayerChange[] =>
-  all(bar, (l) => ({ grow: factor, x: about.x + (l.x - about.x) * factor, y: about.y + (l.y - about.y) * factor }));
-
-/** One thing's scale, about its own middle; its states and steps keep theirs next to one another. */
-export function setScale(bar: LayerBar, scale: number): LayerChange[] {
-  const now = settledOf(bar).at(-1)?.scale ?? 100;
-  return all(bar, (l) => ({ scale: ((l.scale ?? 100) * scale) / now }));
 }
 
 /** The opacity of a bar: its most solid layer's. */
 export const opacityOf = (bar: LayerBar): number => Math.max(...bar.layers.map((l) => l.opacity));
 
-/** The most solid of its layers gets `opacity` and the others go with it, so a shade stays lighter than its text. */
-export function setOpacity(bar: LayerBar, opacity: number): LayerChange[] {
-  const now = opacityOf(bar);
-  return all(bar, (l) => ({ opacity: now > 0 ? (l.opacity * opacity) / now : opacity }));
+const moved = (bar: LayerBar, dx: number, dy: number) => all(bar, (l) => ({ ...(dx ? { x: l.x + dx } : {}), ...(dy ? { y: l.y + dy } : {}) }));
+
+/** Bigger or smaller by `by` about a point of the frame, everything in it keeping its place in the whole. */
+const grown = (bar: LayerBar, by: number, about: Point) => all(bar, (l) => ({ grow: by, x: about.x + (l.x - about.x) * by, y: about.y + (l.y - about.y) * by }));
+
+/** Everything in it multiplied, so a shade stays lighter than its text, also back from nothing at all. */
+function faded(bar: LayerBar, to: number, balance: Record<Id, number> = {}): LayerChange[] {
+  const own = opacityOf(bar) > 0 ? (l: Layer) => l.opacity : (l: Layer) => balance[l.id] ?? (Object.keys(balance).length ? 0 : 100);
+  const most = Math.max(...bar.layers.map(own)) || 100;
+  return all(bar, (l) => ({ opacity: (own(l) * to) / most }));
+}
+
+function turned(bar: LayerBar, by: number, about?: Point, mids: Record<Id, Point> = {}): LayerChange[] {
+  const [sin, cos] = [Math.sin((by * Math.PI) / 180), Math.cos((by * Math.PI) / 180)];
+  const at = placeOf(bar);
+  return all(bar, (l) => {
+    // Within ±180°: that is how it is said.
+    const turn = ((((l.turn ?? 0) + by + 180) % 360) + 360) % 360 - 180;
+    const mid = mids[l.id];
+    if (!about || !mid) return { turn };
+    const [x, y] = [l.x + mid.x - at.x - about.x, l.y + mid.y - at.y - about.y];
+    return { turn, x: l.x + x * cos - y * sin - x, y: l.y + x * sin + y * cos - y };
+  });
+}
+
+/* ---------------------------------------------------------------- time */
+
+/** The words and drawings in a bar, each on its own: a word in two colours is one, each step of a thing drawn in steps too. */
+const thingsIn = (bar: LayerBar): LayerBar[] => (bar.items ? bar.items.flatMap(thingsIn) : [bar]);
+/** A frame for each thing it is in turn. */
+const least = (thing: LayerBar) => new Set(thing.layers.map((l) => l.start)).size;
+
+/** Whether what happens from `a` to `b` belongs to the way out: it is nearer the end than the start. */
+export const isExit = (a: Frames, b: Frames, of: { start: Frames; end: Frames }): boolean => of.end - b < a - of.start;
+/** A time of the film once trimmed. */
+export const retimed = (t: Frames, exit: boolean, r: Retime): Frames => (exit ? r.to.end - (r.end - t) * r.pace : r.to.start + (t - r.start) * r.pace);
+
+/** One word or drawing on screen from `start` to `end`: it still arrives and leaves as it did. */
+function trimThing(thing: LayerBar, start: Frames, end: Frames): LayerChange[] {
+  // What has no end of its own never leaves.
+  const span = { start: thing.start, end: thing.layers.some((l) => l.open) ? Infinity : thing.end };
+  const happens = thing.layers.flatMap((l): [Frames, Frames][] => [...(l.moves ?? []), [l.start, l.start], ...(l.open ? [] : [[l.end, l.end] as [Frames, Frames]])]);
+  let [arrives, leaves] = [0, 0];
+  for (const [a, b] of happens)
+    if (isExit(a, b, span)) leaves = Math.max(leaves, span.end - a);
+    else arrives = Math.max(arrives, b - span.start);
+  const pace = Math.min(1, (end - start) / Math.min(thing.end - thing.start, arrives + leaves || Infinity));
+  const retime: Retime = { start: thing.start, end: thing.end, to: { start, end }, pace };
+  const at = (t: Frames) => Math.min(end, Math.max(start, Math.round(retimed(t, isExit(t, t, span), retime))));
+  const begins = new Map(thing.layers.map((l) => [l.start, Math.min(end - 1, at(l.start))]));
+  return thing.layers.map((l) => {
+    const from = begins.get(l.start)!;
+    // To where the next state begins, when one does as it ends.
+    const to = l.open && end === thing.end ? l.end : Math.max(from + 1, l.end === thing.end ? end : (begins.get(l.end) ?? at(l.end)));
+    return { id: l.id, patch: { ...(from !== l.start ? { start: from } : {}), ...(to !== l.end ? { end: to } : {}), ...(l.moves?.length ? { retime } : {}) } };
+  });
+}
+
+/** How far an edge of the bar can go of `by`: every layer in it keeps a frame, and none starts before the film. */
+export function trimBy(bar: LayerBar, edge: "start" | "end", by: Frames): Frames {
+  const things = thingsIn(bar);
+  if (edge === "start") return Math.max(0, Math.min(bar.start + by, ...things.map((t) => t.end - least(t)))) - bar.start;
+  return Math.max(bar.end + by, ...things.map((t) => t.start + least(t))) - bar.end;
+}
+
+/** What reaches the edge moves with it, what would go past it is trimmed there, and the rest stays. */
+function trimmed(bar: LayerBar, edge: "start" | "end", wish: Frames): LayerChange[] {
+  const by = trimBy(bar, edge, wish);
+  if (!by) return [];
+  const at = bar[edge] + by;
+  return thingsIn(bar).flatMap((t) => {
+    if (edge === "start") return t.start === bar.start || t.start < at ? trimThing(t, at, t.end) : [];
+    return t.end === bar.end || t.end > at ? trimThing(t, t.start, at) : [];
+  });
 }
 
 /** Everything in it later or earlier, but never before the film begins. */
-export function moveInTime(bar: LayerBar, by: Frames): { changes: LayerChange[]; by: Frames } {
-  const d = Math.max(by, -bar.start);
-  return { by: d, changes: d ? all(bar, () => ({ shift: d })) : [] };
+export const shiftBy = (bar: LayerBar, by: Frames): Frames => Math.max(by, -bar.start);
+
+/* ---------------------------------------------------------------- all */
+
+/** What `act` makes of each layer of `bar`, by how they are now. */
+export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
+  const last = settledOf(bar).at(-1)!;
+  switch (act.do) {
+    case "words":
+      return all(bar, () => ({ words: act.words }));
+    case "size": {
+      // The size it settles in; a state that is bigger or smaller on the way there stays so by as much.
+      const now = last.size ?? act.size;
+      return all(bar, (l) => ({ size: ((l.size ?? now) * act.size) / now }));
+    }
+    case "color":
+      // The colour it settles in; one it has only on the way there stays.
+      return bar.layers.filter((l) => l.color === last.color).map((l) => ({ id: l.id, patch: { color: act.color } }));
+    case "place": {
+      const at = placeOf(bar);
+      return moved(bar, (act.x ?? at.x) - at.x, (act.y ?? at.y) - at.y);
+    }
+    case "move":
+      return moved(bar, act.dx, act.dy);
+    case "grow": {
+      const at = placeOf(bar);
+      return grown(bar, act.by, { x: at.x + act.about.x, y: at.y + act.about.y });
+    }
+    case "turn":
+      return turned(bar, act.by, act.about, act.mids);
+    case "scale": {
+      if (bar.items) return grown(bar, act.to / 100, placeOf(bar));
+      const now = last.scale ?? 100;
+      return all(bar, (l) => ({ scale: ((l.scale ?? 100) * act.to) / now }));
+    }
+    case "opacity":
+      return faded(bar, act.to, act.balance);
+    case "shift": {
+      const by = shiftBy(bar, act.by);
+      return by ? all(bar, () => ({ shift: by })) : [];
+    }
+    case "trim":
+      return trimmed(bar, act.edge, act.by);
+    case "restore":
+      return bar.layers.filter((l) => act.to[l.id]).map((l) => ({ id: l.id, patch: act.to[l.id]! }));
+  }
 }
 
-/**
- * The bar's start or end at `to`. What reaches that edge moves with it, what would go past it is cut there, and the rest
- * stays. No layer is cut away: each keeps a frame, which is as far as the edge goes.
- */
-export function trimTo(bar: LayerBar, edge: "start" | "end", to: Frames): { changes: LayerChange[]; at: Frames } {
-  const { layers } = bar;
-  if (edge === "start") {
-    const at = Math.max(0, Math.min(to, ...layers.map((l) => l.end - 1)));
-    return { at, changes: layers.filter((l) => l.start !== at && (l.start === bar.start || l.start < at)).map((l) => ({ id: l.id, patch: { start: at } })) };
-  }
-  const at = Math.max(to, ...layers.map((l) => l.start + 1));
-  return { at, changes: layers.filter((l) => l.end !== at && (l.end === bar.end || l.end > at)).map((l) => ({ id: l.id, patch: { end: at } })) };
+/** The bar of these layers as they are now; when they are no bar any more, each of them on its own. */
+export function barNow(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[]): LayerBar | null {
+  const layers = (seq.layers ?? []).filter((l) => ids.includes(l.id));
+  if (!layers.length) return null;
+  const bar = barsFor(groupsOf(seq.layers!, seq.fps), layers.map((l) => l.id))?.at(-1);
+  if (bar) return bar;
+  const one = (l: Layer): LayerBar => ({ key: l.id, label: "", start: l.start, end: l.end, layers: [l] });
+  return { key: "", label: "", start: Math.min(...layers.map((l) => l.start)), end: Math.max(...layers.map((l) => l.end)), layers, ...(layers.length > 1 ? { items: layers.map(one) } : {}) };
+}
+
+/** `act` on the layers `ids` as they are in `seq`. Throws when none of them is there any more. */
+export function changesIn(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct): LayerChange[] {
+  const bar = barNow(seq, ids);
+  if (!bar) throw new Error("It isn't in the project any more.");
+  return changesTo(bar, act);
+}
+
+/** The layers of `seq` after `act`. */
+export function layersAfter(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct): Layer[] {
+  const patches = new Map(changesIn(seq, ids, act).map((c) => [c.id, c.patch]));
+  return seq.layers!.map((l) => (patches.has(l.id) ? patched(l, patches.get(l.id)!) : l));
 }
 
 /** Why a value can't be set by hand: it has keyframes, which are the agent's for now. Moving takes them along. */
-export function keyedReason(bar: LayerBar, property: "scale" | "opacity"): string | null {
-  return bar.layers.some((l) => l.keyed?.includes(property)) ? `Its ${property} is animated. Ask the agent to change it.` : null;
+export function keyedReason(bar: LayerBar, property: "scale" | "opacity" | "rotation"): string | null {
+  return bar.layers.some((l) => (l.keys?.[property]?.length ?? 0) > 0) ? `Its ${property} is animated. Ask the agent to change it.` : null;
+}
+
+/* ------------------------------------------------- back to how it was */
+
+const LOOK = ["x", "y", "size", "tracking", "scale", "placed", "opacity", "turn", "path"] as const;
+type Look = (typeof LOOK)[number];
+const AT_REST: Partial<Record<Look, number>> = { tracking: 0, scale: 100, placed: 1, turn: 0 };
+const lookOf = (l: Layer, k: Look): unknown => l[k] ?? AT_REST[k];
+/** The same, but for what saving rounds. */
+const same = (a: unknown, b: unknown): boolean =>
+  typeof a === "number" && typeof b === "number" ? Math.abs(a - b) <= 1e-3 * Math.max(1e-3, Math.min(1, Math.abs(a))) + 1e-6 : JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * How layers looked before the first change by hand. Only what a hand changed is remembered, and it is given back only
+ * while it is as a hand left it: what an agent has set since is the agent's.
+ */
+export class HandChanges {
+  private readonly was = new Map<Id, Map<Look, { was: unknown; ours: unknown[] }>>();
+
+  /** An edit by hand has turned `before` into `after`. */
+  note(before: readonly Layer[], after: readonly Layer[], ids: readonly Id[]): void {
+    const now = new Map(after.map((l) => [l.id, l]));
+    for (const l of before) {
+      const to = now.get(l.id);
+      if (!to || !ids.includes(l.id)) continue;
+      const looks = this.was.get(l.id) ?? new Map<Look, { was: unknown; ours: unknown[] }>();
+      for (const k of LOOK) {
+        const [a, b] = [lookOf(l, k), lookOf(to, k)];
+        if (same(a, b)) continue;
+        const had = looks.get(k);
+        if (had && [had.was, ...had.ours].some((v) => same(v, a))) had.ours.push(b);
+        else looks.set(k, { was: a, ours: [b] });
+      }
+      if (looks.size) this.was.set(l.id, looks);
+    }
+  }
+
+  /** What puts these layers back, or null when there is nothing to put back. */
+  back(layers: readonly Layer[]): Record<Id, LayerPatch> | null {
+    const out: Record<Id, LayerPatch> = {};
+    for (const l of layers)
+      for (const [k, { was, ours }] of this.was.get(l.id) ?? []) {
+        const now = lookOf(l, k);
+        if (was !== undefined && !same(now, was) && ours.some((v) => same(v, now))) out[l.id] = { ...out[l.id], [k]: was };
+      }
+    return Object.keys(out).length ? out : null;
+  }
+
+  clear(): void {
+    this.was.clear();
+  }
 }

@@ -44,34 +44,32 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v4
-      - name: Read the engine pin
-        id: pin
-        run: echo "commit=$(jq -r .engineCommit engine-pin.json)" >> "$GITHUB_OUTPUT"
+      # The app is tested with the engine of its own tree: a branch can need one newer than the released pin. What the
+      # release pairs is tested where the pin is used, in installer.yml.
+      - name: Read the engine's contract
+        id: engine
+        run: |
+          echo "contract=$(sed -nE 's/^pub const CONTRACT_VERSION: &str = "(.+)";/\1/p' ../src/contract.rs)" >> "$GITHUB_OUTPUT"
+          echo "build=${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}" >> "$GITHUB_OUTPUT"
       - name: Install ffmpeg and a software Vulkan driver
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends ffmpeg mesa-vulkan-drivers libvulkan1
 
-      # The engine at the pin, built once per pin and then restored from the cache.
-      - name: Restore the pinned engine
+      # Built once per engine and then restored from the cache.
+      - name: Restore the engine
         id: engine-cache
         uses: actions/cache@v4
         with:
           path: ~/tomada-engine/tomada-mcp
-          key: tomada-mcp-${{ runner.os }}-${{ steps.pin.outputs.commit }}
-      - name: Check out the engine at the pin
-        if: steps.engine-cache.outputs.cache-hit != 'true'
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.pin.outputs.commit }}
-          path: engine-pin
+          key: tomada-mcp-${{ runner.os }}-${{ steps.engine.outputs.build }}
       - uses: dtolnay/rust-toolchain@master
         if: steps.engine-cache.outputs.cache-hit != 'true'
         with:
           toolchain: 1.91.1
-      - name: Build the pinned engine
+      - name: Build the engine
         if: steps.engine-cache.outputs.cache-hit != 'true'
-        working-directory: engine-pin
+        working-directory: .
         run: |
           cargo build --locked --release --bin tomada-mcp
           mkdir -p ~/tomada-engine
@@ -88,11 +86,14 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bunx tsc -p tsconfig.json --noEmit
       - run: bunx tsc -p agent-host --noEmit
-      # A disk of 60 MB, less than the 64 MB project_export leaves spare, for its no_space refusal.
-      - name: vitest (with the engine integration tests)
+      - run: bunx vitest run
+      # A disk of 60 MB, less than the 64 MB project_export leaves spare, for its no_space refusal. The app expects the
+      # contract it is told here, as Tomada Dev does, not the released pin's.
+      - name: vitest with the engine
         run: |
           sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=60m,mode=1777 tmpfs /mnt/small
-          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run
+          export VITE_TOMADA_DEV_CONTRACT="${{ steps.engine.outputs.contract }}" VITE_TOMADA_DEV_WORKSPACE=/tmp VITE_TOMADA_DEV_ENGINE=ci
+          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run .integration.test
       - run: bunx vite build
       # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
       - name: no dev hooks in the build

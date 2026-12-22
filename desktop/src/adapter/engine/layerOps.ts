@@ -1,13 +1,16 @@
-import type { LayerChange } from "../../domain/layerEdits";
+import { isExit, retimed, type LayerChange, type Retime } from "../../domain/layerEdits";
 import type { EngineEase, EngineKeyValue, EngineOp, Time } from "./wire";
 import { EngineError } from "./mcp";
-import { add, formatTime, frameTime, parseTime, sub, type Rational } from "./time";
-import type { RawMotion } from "./layerMotion";
+import { add, eq, formatTime, frameAt, frameTime, mul, parseTime, rational, sub, toNumber, type Rational } from "./time";
+import { movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
 
 /** A text or vector layer as project_status has it: the parts these edits need. */
 export interface RawLayer {
   id: string;
   kind?: string;
+  text?: string;
+  color?: string;
+  opacity?: number;
   x?: number;
   y?: number;
   size_px?: number;
@@ -19,50 +22,135 @@ export interface RawLayer {
   keyframes?: { property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }[];
 }
 
+/** Places to a thousandth of a pixel; factors to nine digits, as a small drawing's is all in its decimals. */
 const round = (v: number) => Math.round(v * 1000) / 1000;
+const factor = (v: number) => Number(v.toPrecision(9));
+const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a));
 
-/** One layer's change as engine ops. Its place and keyframes are what the engine has now, not what is shown. */
+type Key = NonNullable<RawLayer["keyframes"]>[number]["keys"][number];
+
+/**
+ * One layer's change as engine ops, from what the engine has now. What stays as it is is left out: the engine refuses
+ * an edit that changes nothing, and the whole group's with it.
+ */
 export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefined, fps: Rational): EngineOp[] {
-  if (!raw) throw new EngineError("not_found", "That text or graphic isn't in the project any more.");
+  if (!raw) throw new EngineError("not_found", "It isn't in the project any more.");
   const text = raw.kind !== "vector";
   const ops: EngineOp[] = [];
-  const grow = p.grow ?? 1;
-  const [x, y] = [raw.x ?? 0, raw.y ?? 0];
-  const place = { ...(p.x !== undefined ? { x: round(p.x) } : {}), ...(p.y !== undefined ? { y: round(p.y) } : {}) };
-  const look = { ...place, ...(p.opacity !== undefined ? { opacity: round(p.opacity / 100) } : {}) };
-  const own = text
-    ? {
-        ...look,
-        ...(p.words !== undefined ? { text: p.words } : {}),
-        ...(p.color !== undefined ? { color: p.color } : {}),
-        ...(p.size !== undefined ? { size_px: round(p.size) } : grow !== 1 && raw.size_px ? { size_px: round(raw.size_px * grow) } : {}),
-        ...(grow !== 1 && raw.tracking_px ? { tracking_px: round(raw.tracking_px * grow) } : {}),
-      }
-    : { ...look, ...(grow !== 1 ? { scale: round((raw.scale ?? 1) * grow) } : {}) };
+  const lane = (property: string) => raw.keyframes?.find((l) => l.property === property)?.keys ?? [];
+  const [x, y, was] = [raw.x ?? 0, raw.y ?? 0, raw.scale ?? 1];
+  const grow = p.grow ?? (p.placed !== undefined ? p.placed / was : 1);
+  const to = { x: p.x === undefined ? x : round(p.x), y: p.y === undefined ? y : round(p.y) };
+
+  const own: Record<string, string | number> = {};
+  const put = (key: string, now: string | number | undefined, then: string | number | undefined) => {
+    if (then !== undefined && then !== now) own[key] = then;
+  };
+  put("x", x, to.x);
+  put("y", y, to.y);
+  if (p.opacity !== undefined && !near(p.opacity / 100, raw.opacity ?? 1)) put("opacity", raw.opacity ?? 1, factor(p.opacity / 100));
+  if (text) {
+    put("text", raw.text, p.words);
+    put("color", raw.color?.toLowerCase(), p.color);
+    put("size_px", raw.size_px, p.size !== undefined ? round(p.size) : raw.size_px && round(raw.size_px * grow));
+    put("tracking_px", raw.tracking_px, p.tracking !== undefined ? round(p.tracking) : raw.tracking_px && round(raw.tracking_px * grow));
+  } else if (grow !== 1) put("scale", was, factor(was * grow));
   if (Object.keys(own).length) ops.push(text ? { op: "update_text", id, ...own } : { op: "update_vector", id, ...own });
 
-  // Its keys say where it is, in the same units: they go along.
-  const lane = (property: string) => raw.keyframes?.find((l) => l.property === property)?.keys;
-  const path = lane("position");
-  if (path?.length && Object.keys(place).length) {
-    const to = (k: number, from: number, now: number | undefined) => round(now === undefined ? k : now + (k - from) * grow);
-    ops.push({ op: "set_keyframes", layer: id, property: "position", keys: path.map((k) => ({ ...k, value: { x: to((k.value as { x: number }).x, x, p.x), y: to((k.value as { y: number }).y, y, p.y) } })) });
+  // Its position keys say where it is, in the same units: they go along.
+  const path = lane("position") as (Key & { value: { x: number; y: number } })[];
+  let keys: Key[] = path;
+  if (path.length && p.path?.length === path.length) keys = path.map((k, i) => ({ ...k, value: { x: round(p.path![i]!.x), y: round(p.path![i]!.y) } }));
+  else if (path.length && (to.x !== x || to.y !== y || grow !== 1)) keys = path.map((k) => ({ ...k, value: { x: round(to.x + (k.value.x - x) * grow), y: round(to.y + (k.value.y - y) * grow) } }));
+  const lanes = new Map<string, Key[]>();
+  if (JSON.stringify(keys) !== JSON.stringify(path)) lanes.set("position", keys);
+
+  // One key is a fixed value: of the scale about its middle, on top of a drawing's own, which can differ by direction.
+  const fixed = lane("scale");
+  if (p.scale !== undefined && fixed.length < 2) {
+    const key = fixed[0]?.value ?? 1;
+    const [w, h] = typeof key === "number" ? [key, key] : [(key as { x: number }).x, (key as { y: number }).y];
+    const base = text ? 1 : was * grow;
+    const by = p.scale / 100 / base / w;
+    const [kx, ky] = [factor(w * by), factor(h * by)];
+    const value = near(kx, ky) ? kx : { x: kx, y: ky };
+    if (typeof value === "number" && near(value, 1)) fixed.length && ops.push({ op: "clear_keyframes", layer: id, property: "scale" });
+    else if (!near(kx, w) || !near(ky, h)) lanes.set("scale", [{ at: fixed[0]?.at ?? "0", value, ease: "linear" }]);
   }
-  if (p.scale !== undefined) {
-    // One key is a fixed scale about the middle; a drawing's own scale is what it is placed at.
-    const value = round(p.scale / 100 / (text ? 1 : (raw.scale ?? 1)));
-    if (value !== 1) ops.push({ op: "set_keyframes", layer: id, property: "scale", keys: [{ at: "0", value, ease: "linear" }] });
-    else if (lane("scale")?.length) ops.push({ op: "clear_keyframes", layer: id, property: "scale" });
+  const turned = lane("rotation");
+  if (p.turn !== undefined && turned.length < 2) {
+    const value = round(p.turn);
+    if (value === 0) turned.length && ops.push({ op: "clear_keyframes", layer: id, property: "rotation" });
+    else if (value !== turned[0]?.value) lanes.set("rotation", [{ at: turned[0]?.at ?? "0", value, ease: "linear" }]);
   }
 
-  if (p.shift !== undefined || p.start !== undefined || p.end !== undefined) {
-    // The layer's own time, or its motion's, which set_layer makes its own. Exact, so a move leaves its length alone.
-    const own = raw.start != null || raw.duration != null ? raw : (raw.motion ?? {});
-    const was = parseTime(own.start ?? 0);
-    const start = p.start !== undefined ? frameTime(p.start, fps) : p.shift ? add(was, frameTime(p.shift, fps)) : was;
-    const end = p.end !== undefined ? frameTime(p.end, fps) : own.duration != null && p.start !== undefined ? add(was, parseTime(own.duration)) : undefined;
-    ops.push({ op: "set_layer", layer: id, ...(p.start !== undefined || p.shift ? { start: formatTime(start) } : {}), ...(end ? { duration: formatTime(sub(end, start)) } : {}) });
+  // The layer's own time, or its motion's, which set_layer makes its own. Exact, so a move leaves its length alone.
+  const timed = raw.start != null || raw.duration != null ? raw : (raw.motion ?? {});
+  const began = parseTime(timed.start ?? 0);
+  const lasted = timed.duration == null ? null : parseTime(timed.duration);
+  if (p.shift || p.start !== undefined || p.end !== undefined) {
+    let start = p.start !== undefined ? frameTime(p.start, fps) : add(began, frameTime(p.shift ?? 0, fps));
+    // One that begins between two frames would begin just before the film.
+    if (start.n < 0n) start = rational(0n);
+    const ended = lasted && add(began, lasted);
+    const end = p.end !== undefined ? frameTime(p.end, fps) : p.shift ? ended && add(ended, frameTime(p.shift, fps)) : ended;
+    const length = end && sub(end, start);
+    const [starts, stays] = [!eq(start, began), length && !(lasted && eq(length, lasted))];
+    if (starts || stays) ops.push({ op: "set_layer", layer: id, ...(starts ? { start: formatTime(start) } : {}), ...(stays ? { duration: formatTime(length as Rational) } : {}) });
   }
+  if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
+  for (const [property, k] of lanes) ops.push({ op: "set_keyframes", layer: id, property, keys: k });
   return ops;
 }
 
+/** Moves what a trimmed layer does to where it belongs, on the layer's own clock. Fills `lanes` with keys that change. */
+function retime(id: string, raw: RawLayer, r: Retime, was: { began: Rational; lasted: Rational | null; start: number | undefined; length: true | null }, lanes: Map<string, Key[]>, fps: Rational): EngineOp[] {
+  const from = frameAt(was.began, fps);
+  const starts = was.start ?? from;
+  const span = { start: r.start, end: was.lasted ? r.end : Infinity };
+  // To whole frames when nothing is squeezed, and then exact; else to a thousandth of one.
+  const time = (frames: number) => mul(rational(BigInt(Math.round(frames * 1000)), 1000n), rational(fps.d, fps.n));
+  const moves = movesOf(raw as { text?: string; motion?: RawMotion; keyframes?: RawLane[] }, was.lasted, fps);
+  const place = (m: { from: number; to: number }) => {
+    const exit = isExit(from + m.from, from + m.to, span);
+    /** When, on the layer's clock, something at `t` on its old one is. */
+    return (t: Time): string => {
+      const old = parseTime(t);
+      if (r.pace === 1) return formatTime(add(old, frameTime((exit ? r.to.end - r.end : r.to.start - r.start) - (starts - from), fps)));
+      return formatTime(time(retimed(from + toNumber(old) * toNumber(fps), exit, r) - starts));
+    };
+  };
+  const changed = <T extends { at: Time }>(a: T[], b: T[]) => a.some((k, i) => !eq(parseTime(k.at), parseTime(b[i]!.at)));
+
+  for (const l of raw.keyframes ?? []) {
+    const mine = moves.filter((m) => m.lane === l.property);
+    if (!mine.length) continue;
+    const before = lanes.get(l.property) ?? l.keys;
+    const after = before.map((k, i) => ({ ...k, at: place(mine.find((m) => m.keys!.includes(i))!)(k.at) }));
+    // On its clock and in order: two that fall together are one.
+    const kept = after.filter((k, i) => parseTime(k.at).n >= 0n && !after.slice(i + 1).some((n) => toNumber(parseTime(n.at)) <= toNumber(parseTime(k.at))));
+    if (kept.length && (kept.length !== before.length || changed(before, after))) lanes.set(l.property, kept);
+  }
+
+  if (!raw.motion) return [];
+  const motion = structuredClone(raw.motion) as RawMotion & { camera?: { scale?: Channel } };
+  let differs = false;
+  for (const m of moves) {
+    if (m.track === undefined) continue;
+    const channel = m.channel === "camera" ? motion.camera!.scale! : motion[m.channel as "depth"]!;
+    const t = channel.tracks![m.track]!;
+    const start = place(m)(t.start ?? "0");
+    const squeezed = (v: Time | undefined) => (v === undefined || r.pace === 1 ? v : formatTime(mul(parseTime(v), rational(BigInt(Math.round(r.pace * 1e6)), 1000000n))));
+    const now = { ...t, start, ...(t.duration !== undefined ? { duration: squeezed(t.duration)! } : {}), ...(t.stagger !== undefined ? { stagger: squeezed(t.stagger)! } : {}) };
+    if (!eq(parseTime(start), parseTime(t.start ?? 0)) || now.duration !== t.duration || now.stagger !== t.stagger) differs = true;
+    channel.tracks![m.track] = now;
+  }
+  if (!differs) return [];
+  // The time is the layer's own from here on: set_layer has just made it so, or it was.
+  const own = was.length || raw.start != null || raw.duration != null;
+  if (own) {
+    delete motion.start;
+    delete motion.duration;
+  }
+  return [{ op: "set_motion", layer: id, motion }];
+}

@@ -244,8 +244,9 @@ export type EngineOp =
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null }
   | { op: "remove_layer"; id: string }
-  | { op: "set_keyframes"; layer: string; property: "position" | "scale"; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }
-  | { op: "clear_keyframes"; layer: string; property: "scale" }
+  | { op: "set_motion"; layer: string; motion: object | null }
+  | { op: "set_keyframes"; layer: string; property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }
+  | { op: "clear_keyframes"; layer: string; property: "scale" | "rotation" }
   | { op: "set_project_name"; name?: string }
   | { op: "set_canvas"; width: number; height: number }
   | { op: "move_track"; stream: "video" | "audio"; from: number; to: number }

@@ -25,8 +25,18 @@ export interface Layer {
   scale?: number;
   /** It has no end of its own: it is there to the end of the film. */
   open?: true;
-  /** What has keyframes of its own, more than one. */
-  keyed?: ("position" | "scale" | "opacity")[];
+  /** px between letters. */
+  tracking?: number;
+  /** A drawing's own scale, which `scale` is on top of; 1 when absent. */
+  placed?: number;
+  /** Degrees clockwise about its middle. */
+  turn?: number;
+  /** Where its position keys put it, when it has any. */
+  path?: { x: number; y: number }[];
+  /** When its keyframes are, by property. One fixed value for all of its time isn't there. */
+  keys?: Partial<Record<"position" | "scale" | "rotation" | "opacity", Frames[]>>;
+  /** From when to when anything about it changes, in frames of the film and parts of them. */
+  moves?: [Frames, Frames][];
   /** What its motion does and when, in words. */
   animation?: { at: Frames; what: string }[];
   /** Under the clips of this video track (0 is the lowest) and of those above it; absent is over every clip. */

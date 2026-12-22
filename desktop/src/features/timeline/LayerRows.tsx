@@ -1,6 +1,6 @@
 import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDown, ChevronRight, Layers, Shapes, Type } from "lucide-react";
-import { moveInTime, patched, trimTo, type LayerChange } from "../../domain/layerEdits";
+import { changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
 import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
@@ -44,7 +44,7 @@ interface Drag {
 function held(bar: LayerBar, drag: Drag | null): LayerBar {
   if (!drag || !bar.layers.some((l) => drag.layers.has(l.id))) return bar;
   const now = bar.layers.map((l) => drag.layers.get(l.id) ?? l);
-  return { ...bar, start: Math.min(...now.map((l) => l.start)), end: Math.max(...now.map((l) => l.end)), ...(bar.colors ? { colors: bar.colors.map((c) => ({ ...c, at: c.at + drag.by })) } : {}) };
+  return { ...bar, layers: now, start: Math.min(...now.map((l) => l.start)), end: Math.max(...now.map((l) => l.end)), ...(bar.colors ? { colors: bar.colors.map((c) => ({ ...c, at: c.at + drag.by })) } : {}) };
 }
 
 type Grip = "move" | "start" | "end";
@@ -70,12 +70,12 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
       const others = [...new Set((seq.layers ?? []).filter((l) => !mine.has(l.id)).flatMap((l) => [l.start, l.end]))].map((frame) => ({ frame, label: "" }));
       const targets = [...snapTargets(seq, media, [], s.frame), ...others];
       const edges = grip === "move" ? [bar.start, bar.end] : [bar[grip]];
-      const plan = (raw: Frames): { changes: LayerChange[]; by: Frames } => {
-        if (grip === "move") return moveInTime(bar, raw);
-        const { changes, at } = trimTo(bar, grip, bar[grip] + raw);
-        return { changes, by: at - bar[grip] };
+      // "By so much", worked out anew when it is saved: what is shown may be a change ahead of the project, or behind it.
+      const plan = (raw: Frames): { act: LayerAct; by: Frames } => {
+        const by = grip === "move" ? shiftBy(bar, raw) : trimBy(bar, grip, raw);
+        return { act: grip === "move" ? { do: "shift", by } : { do: "trim", edge: grip, by }, by };
       };
-      let now: { changes: LayerChange[]; by: Frames } | null = null;
+      let now: ReturnType<typeof plan> | null = null;
       let shown: Drag | null = null;
       track(
         (ev) => {
@@ -84,17 +84,17 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
           const snap = api.getState().snapping ? nearestSnap(edges.map((x) => x + raw), targets, snapThresholdFrames(ppf)) : null;
           const to = raw + (snap?.offset ?? 0);
           now = plan(to);
-          const patches = new Map(now.changes.map((c) => [c.id, c.patch]));
+          const patches = new Map(changesTo(bar, now.act).map((c) => [c.id, c.patch]));
           shown = { layers: new Map(bar.layers.filter((l) => patches.has(l.id)).map((l) => [l.id, patched(l, patches.get(l.id)!)])), by: grip === "move" ? now.by : 0, guide: snap && now.by === to ? snap.target.frame : null };
           setDrag(shown);
         },
         () => {
-          if (!now?.changes.length) return setDrag(null);
+          if (!now?.by) return setDrag(null);
           const left = { ...shown!, guide: null };
           setDrag(left);
           const label = grip === "move" ? moveLabel([bar.label], now.by, seq.fps) : trimLabel(bar.label, grip, now.by, seq.fps);
           // It stays where it was let go until the project says so too.
-          void api.getState().edit({ type: "layers", changes: now.changes }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`).finally(() => setDrag((d) => (d === left ? null : d)));
+          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`).finally(() => setDrag((d) => (d === left ? null : d)));
         },
         () => setDrag(null),
       );

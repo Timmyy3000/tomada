@@ -1,16 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Layers, Shapes, Trash2, Type } from "lucide-react";
 import { Button } from "../../components/Button";
-import { growAbout, keyedReason, moveBy, opacityOf, placeOf, setColor, setOpacity, setScale, setSize, setWords, settledOf, trimTo, wordsOf, type LayerChange } from "../../domain/layerEdits";
+import { keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import { formatTenths } from "../../domain/captions";
 import { formatTimecode } from "../../domain/time";
-import type { Id, Project } from "../../domain/types";
+import type { Id, Project, Sequence } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
 import { LayerSwitches } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import styles from "./PropertiesPanel.module.css";
-import { NumberField, OpacitySlider, Stepper } from "./TransformSection";
+import { NumberField, OpacitySlider, said, Stepper } from "./TransformSection";
+import { FieldWhy, useDraft } from "./useDraft";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -43,46 +44,50 @@ function animationOf(bar: LayerBar): { at: number; what: string }[] {
 const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");
 
 /** What a text says. Enter or leaving the field saves it, Shift and Enter starts a line; left empty, it stays as it was. */
-function WordsField({ words, disabled, onCommit }: { words: string; disabled: boolean; onCommit: (v: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
-  const text = draft ?? words;
+function WordsField({ words, disabled, onCommit }: { words: string; disabled: boolean; onCommit: (v: string) => Promise<string | null> }) {
+  const draft = useDraft<string>((text) => (text.trim() && text !== words ? { value: text } : null), onCommit);
+  const text = draft.text ?? words;
   return (
-    <textarea
-      className={css.words}
-      aria-label="Words"
-      rows={text.split("\n").length}
-      value={text}
-      disabled={disabled}
-      onChange={(e) => setDraft(e.currentTarget.value)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-          e.preventDefault();
-          e.currentTarget.blur();
-        }
-        if (e.key === "Escape") setDraft(null);
-      }}
-      onBlur={() => {
-        setDraft(null);
-        if (draft?.trim() && draft !== words) onCommit(draft);
-      }}
-    />
+    <span className={css.field}>
+      <textarea
+        className={css.words}
+        aria-label="Words"
+        aria-invalid={draft.why ? true : undefined}
+        rows={text.split("\n").length}
+        value={text}
+        disabled={disabled}
+        onChange={(e) => draft.type(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+          if (e.key === "Escape") draft.drop();
+        }}
+        onBlur={draft.commit}
+      />
+      <FieldWhy why={draft.why} />
+    </span>
   );
 }
 
 /** A colour by its swatch (the system's picker, saved when it closes) or typed as #RRGGBB. */
-function ColorField({ color, disabled, onCommit }: { color: string; disabled: boolean; onCommit: (v: string) => void }) {
-  const [draft, setDraft] = useState<string | null>(null);
+function ColorField({ color, disabled, onCommit }: { color: string; disabled: boolean; onCommit: (v: string) => Promise<string | null> }) {
+  const api = useEditorApi();
+  const draft = useDraft<string>((text) => {
+    const typed = text.trim().replace("#", "").toLowerCase();
+    if (!typed) return null;
+    const hex = `#${/^[0-9a-f]{3}$/.test(typed) ? [...typed].map((c) => c + c).join("") : typed}`;
+    if (!/^#[0-9a-f]{6}$/.test(hex)) return { why: "Type a colour as six digits or letters from A to F, like #FF8800." };
+    return hex === color.toLowerCase() ? null : { value: hex };
+  }, onCommit);
   const swatch = useRef<HTMLInputElement>(null);
-  const save = (typed: string) => {
-    const hex = `#${typed.trim().replace("#", "").toLowerCase()}`;
-    if (/^#[0-9a-f]{6}$/.test(hex) && hex !== color.toLowerCase()) onCommit(hex);
-  };
-  const saved = useRef(save);
-  saved.current = save;
+  const picked = useRef((_: string) => {});
+  picked.current = (hex) => void (hex !== color.toLowerCase() && onCommit(hex).then((why) => why && api.getState().notify(why)));
   // React's onChange is the picker's every move; the browser's own "change" is the one it was left with.
   useEffect(() => {
     const el = swatch.current!;
-    const done = () => saved.current(el.value);
+    const done = () => picked.current(el.value);
     el.addEventListener("change", done);
     return () => el.removeEventListener("change", done);
   }, []);
@@ -93,34 +98,36 @@ function ColorField({ color, disabled, onCommit }: { color: string; disabled: bo
       <input
         type="text"
         aria-label="Colour"
+        aria-invalid={draft.why ? true : undefined}
         spellCheck={false}
-        value={draft ?? color.toUpperCase()}
+        value={draft.text ?? color.toUpperCase()}
         disabled={disabled}
-        onChange={(e) => setDraft(e.currentTarget.value)}
+        onChange={(e) => draft.type(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") setDraft(null);
+          if (e.key === "Escape") draft.drop();
         }}
-        onBlur={() => {
-          setDraft(null);
-          if (draft !== null) save(draft);
-        }}
+        onBlur={draft.commit}
       />
+      <FieldWhy why={draft.why} />
     </span>
   );
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
-
-/** What a selected text, graphic or group is, to change by hand. A group's change is one to everything in it, as one undo. */
+/** What a selected text, graphic or group is, to change by hand. */
 export function LayerProperties({ project, ids }: { project: Project; ids: Id[] }) {
-  const api = useEditorApi();
   const { sequence: seq } = project;
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
   const path = useMemo(() => barsFor(groups, ids), [groups, ids]);
   const bar = path?.at(-1);
   if (!bar) return <p className={styles.empty}>{ids.length} layers selected.</p>;
-  const parent = path!.at(-2);
+  // A word and its group can begin with the same layer, but their keys differ: what is typed for one is that one's.
+  return <BarProperties key={bar.key} seq={seq} bar={bar} parent={path!.at(-2)} />;
+}
+
+/** One bar's. A group's change is one to everything in it, as one undo. */
+function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; parent: LayerBar | undefined }) {
+  const api = useEditorApi();
   const select = (b: LayerBar) => api.getState().selectLayers(b.layers.map((l) => l.id));
   const settled = settledOf(bar);
   const last = settled.at(-1)!;
@@ -129,29 +136,24 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
   const words = one ? wordsOf(bar) : undefined;
   const place = placeOf(bar);
   // A group has no scale of its own: it is always at 100 %, and what is typed makes everything in it that much bigger.
-  const scale = one ? Math.round(last.scale ?? 100) : 100;
+  const scale = one ? said(last.scale ?? 100) : 100;
   const opacity = Math.round(opacityOf(bar));
   const locked = bar.layers.some((l) => l.locked);
   const blocked = api.getState().unsupported("layers") ?? (locked ? `${name} is locked.` : null);
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
-  const change = (changes: LayerChange[], done: string, what: string) => {
-    if (changes.length) void api.getState().edit({ type: "layers", changes }, done, what);
-  };
+  const ids = bar.layers.map((l) => l.id);
+  const act = (what: LayerAct, done: string, undo: string) => api.getState().tryEdit({ type: "layers", ids, act: what }, done, undo);
+  // Where nothing was typed, the status says why.
+  const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, act: what }, done, undo);
   const trim = (edge: "start" | "end", by: number) => {
     const longer = (edge === "start") === by < 0;
-    change(trimTo(bar, edge, bar[edge] + by).changes, `${longer ? "Extended" : "Shortened"} ${name} by 1 frame at the ${edge}`, `Trim ${name}`);
+    if (trimBy(bar, edge, by)) now({ do: "trim", edge, by }, `${longer ? "Extended" : "Shortened"} ${name} by 1 frame at the ${edge}`, `Trim ${name}`);
   };
-  const reset = () => {
-    const sized = !one || noScale || scale === 100 ? [] : setScale(bar, 100);
-    const solid = noOpacity || opacity === 100 ? [] : setOpacity(bar, 100);
-    const all = new Map(sized.map((c) => [c.id, c.patch]));
-    for (const c of solid) all.set(c.id, { ...all.get(c.id), ...c.patch });
-    change([...all].map(([id, patch]) => ({ id, patch })), `Reset Transform on ${name}`, `Reset Transform on ${name}`);
-  };
-  const fades = (v: number) => change(setOpacity(bar, clamp(v, 0, 100)), `Set Opacity on ${name} to ${clamp(v, 0, 100)}%`, `Set Opacity on ${name}`);
-  const field = (label: string, value: number, unit: "px" | "%", off: string | null, set: (v: number) => void) => (
-    <NumberField label={`${label} in ${unit === "px" ? "pixels" : "percent"}`} value={value} unit={unit} disabled={!!(blocked ?? off)} onCommit={set} />
+  const back = blocked ? null : api.getState().layersBack(bar.layers);
+  const fades = (v: number): [LayerAct, string, string] => [{ do: "opacity", to: v }, `Set Opacity on ${name} to ${v}%`, `Set Opacity on ${name}`];
+  const field = (label: string, value: number, unit: "px" | "%", off: string | null, range: [least: number, most?: number] | null, set: (v: number) => Promise<string | null>) => (
+    <NumberField label={`${label} in ${unit === "px" ? "pixels" : "percent"}`} value={value} unit={unit} disabled={!!(blocked ?? off)} {...(range ? { least: range[0], most: range[1] ?? Infinity } : {})} onCommit={set} />
   );
   const animation = one ? animationOf(bar) : [];
   const time = (f: number) => formatTenths(f, seq.fps);
@@ -178,7 +180,7 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
         <section className={styles.section}>
           <h3 className={styles.sectionTitle}>Text</h3>
           {words !== undefined ? (
-            <WordsField words={words} disabled={!!blocked} onCommit={(v) => change(setWords(bar, v), `Changed ${name} to ${v}`, `Change the words of ${name}`)} />
+            <WordsField words={words} disabled={!!blocked} onCommit={(v) => act({ do: "words", words: v }, `Changed ${name} to ${v}`, `Change the words of ${name}`)} />
           ) : (
             <>
               <p className={`${css.words} selectable`}>{last.words}</p>
@@ -189,13 +191,13 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
             {last.size !== undefined && (
               <Row label="Size">
                 <span className={styles.unitField}>
-                  {field("Size", Math.round(last.size), "px", null, (v) => change(setSize(bar, Math.max(1, v)), `Set the size of ${name} to ${Math.max(1, v)} px`, `Set the size of ${name}`))}
+                  {field("Size", said(last.size), "px", null, [1], (v) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`))}
                 </span>
               </Row>
             )}
             {last.color && (
               <Row label="Colour">
-                <ColorField color={last.color} disabled={!!blocked} onCommit={(v) => change(setColor(bar, v), `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`)} />
+                <ColorField color={last.color} disabled={!!blocked} onCommit={(v) => act({ do: "color", color: v }, `Set the colour of ${name} to ${v.toUpperCase()}`, `Set the colour of ${name}`)} />
               </Row>
             )}
           </dl>
@@ -204,7 +206,7 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
       <section className={styles.section}>
         <div className={styles.sectionHead}>
           <h3 className={styles.sectionTitle}>Transform</h3>
-          <Button variant="quiet" compact disabled={!!blocked} aria-label={`Reset Transform on ${name}`} onClick={reset}>
+          <Button variant="quiet" compact disabled={!back} title={back ? "Back to how it was before your first change since the project was opened" : undefined} aria-label={`Reset Transform on ${name}`} onClick={() => back && now({ do: "restore", to: back }, `Reset Transform on ${name}`, `Reset Transform on ${name}`)}>
             Reset
           </Button>
         </div>
@@ -214,8 +216,8 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
             {(["x", "y"] as const).map((axis) => (
               <span key={axis} className={styles.unitField}>
                 {axis.toUpperCase()}
-                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", null, (v) =>
-                  change(axis === "x" ? moveBy(bar, v - place.x, 0) : moveBy(bar, 0, v - place.y), `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`),
+                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", null, null, (v) =>
+                  act({ do: "place", [axis]: v }, `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`),
                 )}
               </span>
             ))}
@@ -225,18 +227,15 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
           <span>Scale</span>
           <span className={styles.fields}>
             <span className={styles.unitField}>
-              {field("Scale", scale, "%", noScale, (v) => {
-                const to = Math.max(1, v);
-                change(one ? setScale(bar, to) : growAbout(bar, to / 100, place), one ? `Set Scale on ${name} to ${to}%` : `Made ${name} ${to}% of its size`, `Set Scale on ${name}`);
-              })}
+              {field("Scale", scale, "%", noScale, [0.1], (to) => act({ do: "scale", to }, one ? `Set Scale on ${name} to ${to}%` : `Made ${name} ${to}% of its size`, `Set Scale on ${name}`))}
             </span>
           </span>
         </div>
         <div className={styles.effectRow} title={noOpacity ?? undefined}>
           <span>Opacity</span>
           <span className={styles.fields}>
-            <OpacitySlider value={opacity} disabled={!!(blocked ?? noOpacity)} onCommit={fades} />
-            <span className={styles.unitField}>{field("Opacity", opacity, "%", noOpacity, fades)}</span>
+            <OpacitySlider value={opacity} disabled={!!(blocked ?? noOpacity)} onCommit={(v) => now(...fades(v))} />
+            <span className={styles.unitField}>{field("Opacity", opacity, "%", noOpacity, [0, 100], (v) => act(...fades(v)))}</span>
           </span>
         </div>
         {[blocked, noScale, noOpacity].filter(Boolean).map((why) => (
