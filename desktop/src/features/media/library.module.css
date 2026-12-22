@@ -1,7 +1,8 @@
 /* What Media, Captions, Effects, Transitions and Motion share: their buttons, their empty states and their foot. */
-/* The library's icons are drawn a little thinner than the icon set's own. */
+/* The library's icons: lines of 1.8 px, whatever the size of the icon. */
 .headIcons { display: contents; }
 .headIcons svg, .head svg, .blank svg, .foot svg, .thin svg { stroke-width: 1.8; }
+:is(.headIcons, .head, .blank, .foot, .thin) svg:not([data-wave]) * { vector-effect: non-scaling-stroke; }
 .head { display: flex; align-items: center; justify-content: flex-end; flex: none; padding: var(--space-8) var(--space-8) 0; }
 
 .blank { display: flex; flex-direction: column; gap: 6px; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); overflow-wrap: anywhere; }

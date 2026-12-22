@@ -43,7 +43,7 @@
 /* And as pictures. The ring of the picked one stands outside it, so the sides keep room for it. */
 .grid { display: grid; align-content: start; gap: var(--space-8); height: 100%; padding: var(--space-4) var(--space-16) var(--space-16); overflow-y: auto; }
 .tile { position: relative; min-width: 0; border-radius: var(--radius-small); cursor: default; user-select: none; }
-.tile[aria-selected="true"] { box-shadow: 0 0 0 2px var(--color-panel), 0 0 0 3.5px var(--color-accent); --focus-ring-offset: 4px; }
+.tile[aria-selected="true"] { box-shadow: 0 0 0 3.5px var(--color-accent); --focus-ring-offset: 4px; }
 
 .thumb {
   position: relative;

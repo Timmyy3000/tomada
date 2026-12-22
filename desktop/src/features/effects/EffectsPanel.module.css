@@ -14,6 +14,8 @@
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 112px)); gap: var(--space-12) var(--space-8); flex: none; }
 .tile { display: flex; flex: none; flex-direction: column; gap: 6px; max-width: 320px; padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: var(--color-text-muted); font-size: var(--type-small-size); line-height: var(--type-small-leading); text-align: start; }
+/* A tile of the whole width. */
+.body > .tile { margin: 2px 0; }
 .tile:hover:not([aria-disabled]), .tile[data-on] { color: var(--color-text); }
 .tile[aria-disabled] { cursor: default; }
 .thumb { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-control); background: var(--color-raised); }
