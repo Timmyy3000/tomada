@@ -1584,7 +1584,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           ...(clipIds.length ? { selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedCueId: null } : {}),
           // A selected key belongs to its clip.
           ...(s.selectedKey && !clipIds.includes(s.selectedKey.clipId) ? { selectedKey: null } : {}),
-          selectedAssetId: clipIds.length ? (s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? null) : s.selectedAssetId,
+          // Nothing selected is nothing at all: not the file of the clip that was.
+          selectedAssetId: s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? (additive ? s.selectedAssetId : null),
         })),
       selectAsset: (id) => set({ selectedAssetId: id }),
 

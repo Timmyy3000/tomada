@@ -78,11 +78,15 @@ it("Slider says each step while dragged and saves once, on release, no further t
 
 it("Section says its state while closed and opens in place", async () => {
   const user = userEvent.setup();
-  render(
-    <Section title="Effects" state="Blur" action={<Button>Reset</Button>}>
-      <p>Radius</p>
-    </Section>,
-  );
+  const Host = () => {
+    const [open, setOpen] = useState(false);
+    return (
+      <Section title="Effects" state="Blur" action={<Button>Reset</Button>} open={open} onToggle={() => setOpen(!open)}>
+        <p>Radius</p>
+      </Section>
+    );
+  };
+  render(<Host />);
   const line = screen.getByRole("button", { name: "Effects Blur", expanded: false });
   expect(screen.queryByText("Radius")).toBeNull();
   expect(screen.queryByRole("button", { name: "Reset" })).toBeNull();
