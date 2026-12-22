@@ -2878,8 +2878,8 @@ impl Workspace {
         }
         let made = media::frames_at_once(&asked)?;
         timing::add("decode: many clips at once", clock);
-        for ((of, frame), rgb) in missing.into_iter().zip(made) {
-            let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: image::rgba_of(&rgb) });
+        for ((of, frame), data) in missing.into_iter().zip(made) {
+            let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data });
             if remember {
                 self.sources.put(&of.media, frame, &picture);
             }

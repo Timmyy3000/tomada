@@ -133,7 +133,7 @@ pub fn asks_matrix(video: &VideoInfo) -> bool {
 pub fn matrices(files: &[PathBuf]) -> Result<Vec<String>> {
     let (next, said) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
     std::thread::scope(|scope| {
-        for _ in 0..files.len().min(SIDE_BY_SIDE) {
+        for _ in 0..files.len().min(side_by_side()) {
             scope.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let Some(file) = files.get(i) else { break };
@@ -726,27 +726,51 @@ pub struct Wanted {
 /// frame, so files share one.
 const SHARED: usize = 8;
 const SIDE_BY_SIDE: usize = 8;
+/// The most bytes of RGB8 one FFmpeg stacks; a frame larger than that has it to itself.
+const STACKED: usize = 32 << 20;
 
-/// One frame of each of many files as packed RGB8, in the order asked for:
-/// the pixels a [`FrameReader`] gives, without a process for each.
+/// How many run side by side here: half the processor's threads at most, as
+/// each also has the program's own start to get through.
+fn side_by_side() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, SIDE_BY_SIDE)
+}
+
+/// One frame of each of many files as opaque RGBA8, in the order asked for:
+/// the pixels a [`FrameReader`] gives, without a process for each. Beside the
+/// frames themselves it holds at most [`STACKED`] bytes for each process, or
+/// one frame where that is more.
 pub fn frames_at_once(wanted: &[Wanted]) -> Result<Vec<Vec<u8>>> {
     // Frames of one width are stacked into one picture, exactly as they are.
     let mut widths: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
     wanted.iter().enumerate().for_each(|(i, w)| widths.entry(w.width).or_default().push(i));
-    let batches: Vec<&[usize]> = widths.values().flat_map(|of| of.chunks(SHARED)).collect();
+    let size = |i: usize| wanted[i].width as usize * wanted[i].height as usize * 3;
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    for of in widths.values() {
+        let (mut batch, mut bytes) = (Vec::new(), 0);
+        for i in of {
+            if !batch.is_empty() && (batch.len() == SHARED || bytes + size(*i) > STACKED) {
+                batches.push(std::mem::take(&mut batch));
+                bytes = 0;
+            }
+            batch.push(*i);
+            bytes += size(*i);
+        }
+        batches.push(batch);
+    }
     let (next, made) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(vec![None; wanted.len()]));
     std::thread::scope(|scope| {
-        for _ in 0..batches.len().min(SIDE_BY_SIDE) {
+        for _ in 0..batches.len().min(side_by_side()) {
             scope.spawn(|| {
                 while let Some(batch) = batches.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                     let of: Vec<&Wanted> = batch.iter().map(|i| &wanted[*i]).collect();
                     // Whatever a batch cannot do is read file by file below, which also says what is wrong.
                     let Some(stacked) = stacked(&of) else { continue };
                     let mut rest = &stacked[..];
-                    let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
-                    for i in *batch {
-                        let (frame, after) = rest.split_at(wanted[*i].width as usize * wanted[*i].height as usize * 3);
-                        (made[*i], rest) = (Some(frame.to_vec()), after);
+                    for i in batch {
+                        let (frame, after) = rest.split_at(size(*i));
+                        let frame = crate::image::rgba_of(frame);
+                        made.lock().unwrap_or_else(|e| e.into_inner())[*i] = Some(frame);
+                        rest = after;
                     }
                 }
             });
@@ -757,7 +781,7 @@ pub fn frames_at_once(wanted: &[Wanted]) -> Result<Vec<Vec<u8>>> {
         .zip(wanted)
         .map(|(made, w)| match made {
             Some(frame) => Ok(frame),
-            None => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref())?.frame(w.frame).map(<[u8]>::to_vec),
+            None => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref())?.frame(w.frame).map(crate::image::rgba_of),
         })
         .collect()
 }
