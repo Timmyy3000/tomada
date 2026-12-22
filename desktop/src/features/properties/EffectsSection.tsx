@@ -9,7 +9,7 @@ import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
 import { useEditor, useEditorApi } from "../../state/store";
-import { Diamond, KeyCard } from "./TransformSection";
+import { Diamond, KeyCard } from "./Keys";
 import styles from "./PropertiesPanel.module.css";
 
 /**

@@ -5,8 +5,8 @@ import { formatCompact, framesText } from "../../domain/time";
 import { cutOf } from "../../domain/transitions";
 import type { Clip, Project, Transition } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
-import { usePoster } from "../media/posters";
 import { formatSeconds } from "../timeline/editMath";
+import { PairThumb } from "./parts";
 import styles from "./PropertiesPanel.module.css";
 
 /** The clip pair and cut a transition or a picked cut sits on: thumbnails, "V1 · 0:08", "street.mov → interview-b.mp4". */
@@ -27,11 +27,6 @@ function CutHeader({ project, from, to, at }: { project: Project; from: Clip; to
       </h2>
     </header>
   );
-}
-
-export function PairThumb({ project, clip }: { project: Project; clip: Clip }) {
-  const poster = usePoster(project.media.find((m) => m.id === clip.assetId));
-  return <span className={styles.pairThumb}>{poster.state === "ready" && <img src={poster.url} alt="" />}</span>;
 }
 
 /** 17D: a selected dissolve. Its edges are dragged on the timeline; here it reads back and can be deleted. */
