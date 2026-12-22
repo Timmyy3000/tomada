@@ -125,6 +125,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     const s = await setup();
     act(() => s.store.getState().selectClips(["c-product"]));
     await act(() => s.store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "Applied Blur to product.mp4"));
+    await s.user.click(screen.getByRole("button", { name: /^Effects/ }));
     return s;
   }
   const radius = (store: Store) => product(store).effects?.[0]?.radius;
@@ -143,7 +144,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(radius(store)).toBe(12);
   });
 
-  it("types a radius, kept whole and in range", async () => {
+  it("types a radius, kept whole, and refuses one out of range with the reason", async () => {
     const { store, user } = await blurred();
     const field = screen.getByRole("textbox", { name: "Blur radius in pixels" });
     await user.clear(field);
@@ -151,7 +152,9 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(radius(store)).toBe(30));
     await user.clear(field);
     await user.type(field, "500{Enter}");
-    await waitFor(() => expect(radius(store)).toBe(100));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Blur radius goes from 0 to 100.");
+    expect(field).toHaveValue("500");
+    expect(radius(store)).toBe(30);
   });
 
   it("leaves the radius as it was when its box is cleared, with no edit", async () => {
@@ -189,7 +192,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(store.getState().effectPreview).toBeNull();
   });
 
-  it("keeps a clip's blurs under the 192 cap: Apply is off, the radius stops short, the demo refuses", async () => {
+  it("keeps a clip's blurs under the 192 cap: Apply is off, a radius past it is refused, the demo refuses", async () => {
     const { store, user } = await blurred();
     for (const [id, radius] of [["fx1", 100], ["fx2", 100], ["fx3", 100], ["fx4", 82]] as const) {
       if (id === "fx1") await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id, patch: { radius } }, "x"));
@@ -205,7 +208,8 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(product(store).effects?.[3]?.radius).toBe(50));
     await user.clear(fields[3]!);
     await user.type(fields[3]!, "95{Enter}");
-    await waitFor(() => expect(product(store).effects?.[3]?.radius).toBe(82));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Blur radius goes from 0 to 82.");
+    expect(product(store).effects?.[3]?.radius).toBe(50);
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx5", effect: "blur", radius: 12 } }, "x"));
     expect(product(store).effects).toHaveLength(4);
   });
@@ -228,8 +232,10 @@ describe("Properties: a clip's Blur (17B)", () => {
   it("opens Effects from +, and has no Effects section for sound clips", async () => {
     const { store, user } = await blurred();
     act(() => store.getState().setRailTool("media"));
+    act(() => useLayout.getState().setCollapsed("left", true));
     await user.click(screen.getByRole("button", { name: "Add effect" }));
     expect(store.getState().railTool).toBe("effects");
+    expect(useLayout.getState().layout.left.collapsed).toBe(false);
     act(() => store.getState().selectClips(["c-music"]));
     expect(screen.queryByRole("button", { name: /^Effects/, expanded: false })).toBeNull();
   });

@@ -231,7 +231,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
         </p>
       )}
       {/* Enter in a field submits through this; the button seen is in the dialog's foot, outside the form. */}
-      <button type="submit" hidden disabled={blocked} />
+      <button type="submit" hidden disabled={blocked} tabIndex={-1} />
     </form>
   );
 

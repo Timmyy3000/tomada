@@ -1330,10 +1330,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         await serial(async () => {});
       },
       layersBack: (layers) => hand.back(layers),
-      saveSettings: (patch) =>
-        serial(async () => {
+      saveSettings: (patch) => {
+        // Typed for the project on screen now: by the time its turn comes, another may have been opened.
+        const meant = get().project?.id;
+        return serial(async () => {
           const p = get().project;
           if (!p) throw new Error("No project is open.");
+          if (p.id !== meant) throw new Error("Another project is open now. Nothing was saved.");
           const mine = session;
           let r: EditResult;
           try {
@@ -1353,7 +1356,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
             toast: { id: ++toastId, text: "Project settings changed", undoable: true, projectId: p.id },
           });
-        }),
+        });
+      },
       placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;

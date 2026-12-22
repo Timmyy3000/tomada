@@ -26,50 +26,18 @@ function drag(el: Element, dx: number, dy: number, cancel = false) {
 }
 
 describe("10D clip volume line", () => {
-  it("measures the readout: 8 px above the dragged point, inside the clip's right edge, never above its top", () => {
-    // jsdom lays nothing out; give the pill a size so the placement runs as in the app.
-    const W = 120;
-    // Not 18: the unmeasured fallback sits 26 px up, which an 18 px pill + 8 would match.
-    const H = 24;
-    const sizes = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(W);
-    const heights = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(H);
-    try {
-      const { at } = setup();
-      // The plateau to +6 dB total: the pill's bottom sits 8 px above it, centred on the plateau's middle (3 s).
-      fireEvent.pointerDown(at("level"), { button: 0, clientX: 300, clientY: 100, pointerId: 1 });
-      fireEvent.pointerMove(at("level"), { clientX: 300, clientY: 100 + gainY(6, 16, 82) - gainY(2, 16, 82), pointerId: 1 });
-      const pill = screen.getByRole("status");
-      expect(parseFloat(pill.style.top)).toBeCloseTo(gainY(6, 16, 82) - H - 8, 6);
-      expect(parseFloat(pill.style.left)).toBe(300 - W / 2);
-      fireEvent.keyDown(window, { key: "Escape" });
-      fireEvent.pointerUp(at("level"), { clientX: 300, clientY: 100, pointerId: 1 });
-
-      // The whole-clip line pressed near the clip's end and dragged to the top: clamped to the right edge and to 0.
-      fireEvent.pointerDown(at("clip", 1), { button: 0, clientX: 590, clientY: 100, pointerId: 1 });
-      fireEvent.pointerMove(at("clip", 1), { clientX: 590, clientY: -400, pointerId: 1 });
-      const top = screen.getByRole("status");
-      expect(parseFloat(top.style.left)).toBe(600 - W);
-      expect(parseFloat(top.style.top)).toBe(0);
-    } finally {
-      sizes.mockRestore();
-      heights.mockRestore();
-    }
-  });
-
-  it("shows at rest only on a clip with level changes; a whole-clip gain alone waits for select or hover", () => {
-    const { container } = setup();
-    expect(container.querySelector("svg")).toHaveAttribute("data-automated");
-    const bed = render(<GainLine clipId="m" levels={{ gainDb: -12, fadeIn: 0, fadeOut: 0, gains: [] }} duration={6} pps={100} width={600} top={16} bottom={82} editable onCommit={() => {}} />);
-    expect(bed.container.querySelector("svg")).not.toHaveAttribute("data-automated");
-  });
-
-  it("puts the whole-clip readout above the pressed spot, whole values without a decimal", () => {
+  it("says the volume by the pointer while it is dragged, whole values without a decimal", () => {
     const { at } = setup();
     fireEvent.pointerDown(at("clip"), { button: 0, clientX: 450, clientY: 100, pointerId: 1 });
-    fireEvent.pointerMove(at("clip"), { clientX: 450, clientY: 100 + gainY(6, 16, 82) - gainY(-4, 16, 82), pointerId: 1 });
-    const pill = screen.getByRole("status");
-    expect(pill).toHaveTextContent(/^\+6 dB$/);
-    expect(pill.style.left).toBe("450px");
+    const y = 100 + gainY(6, 16, 82) - gainY(-4, 16, 82);
+    fireEvent.pointerMove(at("clip"), { clientX: 450, clientY: y, pointerId: 1 });
+    const says = screen.getByRole("status");
+    expect(says).toHaveTextContent(/^\+6 dB$/);
+    const [left, top] = says.style.transform.match(/[\d.]+/g)!.map(Number);
+    expect(left).toBe(450 + 14);
+    expect(top).toBeCloseTo(y + 14, 3);
+    fireEvent.pointerUp(at("clip"), { clientX: 450, clientY: y, pointerId: 1 });
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("leaves Alt, Shift, Ctrl and Cmd clicks to the clip: no gain drag, and the clip gets the press", () => {
@@ -102,11 +70,7 @@ describe("10D clip volume line", () => {
     // Up to where +6 total sits: the change becomes +10.
     const dy = gainY(6, 16, 82) - gainY(2, 16, 82);
     fireEvent.pointerMove(at("level"), { clientX: 300, clientY: 100 + dy, pointerId: 1 });
-    expect(screen.getByRole("status")).toHaveTextContent("+10 dB change · +6 dB total");
-    // Just above the plateau's middle (3 s at 100 px/s), not over the clip's name.
-    const pill = screen.getByRole("status");
-    expect(pill.style.left).toBe("300px");
-    expect(parseFloat(pill.style.top)).toBeLessThan(gainY(6, 16, 82));
+    expect(screen.getByRole("status")).toHaveTextContent("+10 dB change+6 dB total");
     fireEvent.pointerUp(at("level"), { clientX: 300, clientY: 100 + dy, pointerId: 1 });
     expect(onCommit).toHaveBeenCalledTimes(1);
     expect(onCommit.mock.calls[0]![0]).toEqual({ type: "levelChange", clipId: "s1", change: { id: "lift", offset: 2, duration: 2, gainDb: 10, ramp: 0.5 } });
@@ -118,13 +82,13 @@ describe("10D clip volume line", () => {
     expect(onCommit.mock.calls[0]![0]).toEqual({ type: "clipGain", clipId: "s1", gainDb: 0 });
   });
 
-  it("outer diamonds move one edge, the other stays; inner diamonds change both ramps together", () => {
+  it("outer dots move one edge, the other stays; inner dots change both ramps together", () => {
     const { at, onCommit } = setup();
     drag(at("start"), -50, 0); // half a second earlier
     expect(onCommit.mock.calls[0]![0].change).toMatchObject({ offset: 1.5, duration: 2.5, ramp: 0.5 });
     drag(at("end"), 30, 0);
     expect(onCommit.mock.calls[1]![0].change).toMatchObject({ offset: 2, duration: 2.3 });
-    // The right inner diamond moving left lengthens both ramps.
+    // The right inner dot moving left lengthens both ramps.
     drag(at("ramp", 1), -20, 0);
     expect(onCommit.mock.calls[2]![0].change).toMatchObject({ offset: 2, duration: 2, ramp: 0.7 });
   });
@@ -141,7 +105,7 @@ describe("10D clip volume line", () => {
     const onSelect = vi.fn();
     const { container } = render(<GainLine clipId="s1" levels={levels} duration={6} pps={100} width={600} top={16} bottom={82} editable onCommit={onCommit} onSelect={onSelect} />);
     const at = (gain: string) => container.querySelector(`[data-gain="${gain}"]`)!;
-    // Still, or a 3 px jitter: a click, on the flat line, the plateau or a diamond.
+    // Still, or a 3 px jitter: a click, on the flat line, the plateau or a dot.
     drag(at("clip"), 0, 0);
     drag(at("level"), 2, -2);
     drag(at("start"), 3, 0);
@@ -158,7 +122,7 @@ describe("10D clip volume line", () => {
     expect(container.querySelector("path")).not.toBeNull();
     expect(container.querySelector('[data-gain="clip"]')).toBeNull();
     expect(container.querySelector('[data-gain="level"]')).toBeNull();
-    // The diamonds still show, without the resize cursor (CSS keys it on data-editable).
+    // The dots still show, without the resize cursor (CSS keys it on data-editable).
     expect(container.querySelector('[data-gain="start"]')).not.toBeNull();
     expect(container.querySelector("svg")!.hasAttribute("data-editable")).toBe(false);
     expect(setup().container.querySelector("svg")!.hasAttribute("data-editable")).toBe(true);

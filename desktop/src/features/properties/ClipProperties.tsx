@@ -36,14 +36,22 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
   const picture = isPictureClip(project, clip);
   const effects = effectsOf(clip);
 
-  // An effect just added, or the key of one picked on the timeline, is what is worked on next.
+  // What the person has just applied in Effects, or the key of one they picked on the timeline, is what they work on next.
+  // An effect that comes any other way (an agent's, an undo) opens nothing: they may be in another section.
   const { setOpen } = useContext(OpenSection);
-  const had = useRef(effects.length);
+  // Apply puts its preview away before it saves: what was tried last is told apart from what an agent added by being the same.
+  const preview = useEditor((s) => (s.effectPreview?.clipId === clip.id ? s.effectPreview.effects : null));
+  const tried = useRef(preview);
+  const count = useRef(effects.length);
   const effectKey = useEditor((s) => s.selectedKey?.clipId === clip.id && s.selectedKey.target.property === "effect");
   useEffect(() => {
-    if (effects.length > had.current || effectKey) setOpen("effects");
-    had.current = effects.length;
-  }, [effects.length, effectKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (effectKey) setOpen("effects");
+  }, [effectKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (preview) tried.current = preview;
+    else if (effects.length > count.current && JSON.stringify(tried.current) === JSON.stringify(effects)) setOpen("effects");
+    count.current = effects.length;
+  }, [effects, preview]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const trim = (edge: "start" | "end", delta: number) => {
     const dir = (edge === "start") === delta < 0 ? "Extended" : "Shortened";

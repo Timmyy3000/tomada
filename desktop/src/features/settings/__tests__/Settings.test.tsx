@@ -267,6 +267,25 @@ describe("Settings > Project", () => {
     expect(store.getState().project?.name).toBe("Renamed cut");
   });
 
+  it("starts over for another project, and never saves one's name into the other", async () => {
+    const user = await openProject();
+    await user.type(within(dialog()).getByLabelText("Name"), " two");
+    await act(async () => void (await store.getState().openProject("p-launch")));
+    expect(within(dialog()).getByLabelText("Name")).toHaveValue("Launch teaser");
+    expect(within(dialog()).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(store.getState().project?.name).toBe("Launch teaser");
+  });
+
+  it("refuses a save whose turn comes after another project has opened", async () => {
+    mount();
+    await act(async () => void (await store.getState().openProject("p-walkthrough")));
+    const next = store.getState().project!;
+    const save = store.getState().saveSettings({ title: "Typed for the first" });
+    store.setState({ project: { ...next, id: "p-other", name: "Other" } });
+    await expect(save).rejects.toThrow("Another project is open now. Nothing was saved.");
+    expect(store.getState().project?.name).toBe("Other");
+  });
+
   it("asks before closing drops what was typed, also from another page", async () => {
     const user = await openProject();
     await user.type(within(dialog()).getByLabelText("Name"), " two");

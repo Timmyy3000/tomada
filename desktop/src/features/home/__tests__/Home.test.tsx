@@ -171,6 +171,18 @@ describe("Home", () => {
       expect(screen.getByText("9:16, portrait")).toBeInTheDocument();
     });
 
+    it("Tab goes on from Target duration to Cancel and Create project", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      screen.getByLabelText("Target duration").focus();
+      await user.tab();
+      expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+      await user.tab();
+      expect(screen.getByRole("button", { name: "Create project" })).toHaveFocus();
+    });
+
     it("checks a custom size and a target before creating", async () => {
       const user = userEvent.setup();
       renderHome();

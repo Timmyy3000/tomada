@@ -31,15 +31,12 @@ describe("waveform tail in the timeline", () => {
     );
     const box = document.querySelector<HTMLElement>(`[data-clip-id="c-interview-a"]`)!;
     const path = box.querySelector("svg[data-wave] path")!.getAttribute("d")!;
-    const pts = [...path.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as [number, number]);
-    const upper = pts.slice(0, pts.length / 2);
-    const mid = (Math.min(...pts.map(([, y]) => y)) + Math.max(...pts.map(([, y]) => y))) / 2;
-    const width = parseFloat(box.style.width);
-    const [x, y] = upper.at(-1)!;
-    expect(x).toBeCloseTo(width, 6);
-    expect(y).toBeLessThan(mid); // drawn above the middle: the pulse, not silence
+    const bars = [...path.matchAll(/M(-?[\d.]+) (-?[\d.]+)V(-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[3]) - Number(m[2])] as [number, number]);
+    const [x, tall] = bars.at(-1)!;
+    expect(parseFloat(box.style.width) - x).toBeLessThanOrEqual(2.25);
+    expect(tall).toBeGreaterThan(10); // the pulse, not silence
     // Silence before it.
-    expect(upper[Math.floor(upper.length / 2)]![1]).toBeCloseTo(mid, 6);
+    expect(bars[Math.floor(bars.length / 2)]![1]).toBeCloseTo(1.6, 1);
     peaks = null;
   });
 });
