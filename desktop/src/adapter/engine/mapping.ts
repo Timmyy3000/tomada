@@ -963,7 +963,7 @@ export function movePermutation(stream: "video" | "audio", from: number, to: num
 }
 
 /** Where each track ends up after all the track moves among `ops`, one after another; undefined when there are none. */
-export function movesOf(ops: readonly EngineOp[]): Map<Id, Id> | undefined {
+export function trackMovesIn(ops: readonly EngineOp[]): Map<Id, Id> | undefined {
   let all: Map<Id, Id> | undefined;
   for (const o of ops) {
     if (o.op !== "move_track") continue;

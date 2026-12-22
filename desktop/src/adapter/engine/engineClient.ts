@@ -9,7 +9,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, layersOf, mergeLocal, movesOf, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, layersOf, mergeLocal, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
@@ -813,7 +813,7 @@ export class EngineClient implements TomadaClient {
     });
     this.setLocal(projectId, local);
     this.note(projectId, { revision: commit.revision, parent: commit.parent, kind: "edit", label: label ?? null, batch_id: batch, state_hash: commit.state_hash });
-    const moves = movesOf(ops);
+    const moves = trackMovesIn(ops);
     if (moves) p.trackMoves.set(commit.revision, moves);
     const fps = p.seq.fps;
     await this.refresh(projectId, p, moves);
