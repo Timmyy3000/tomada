@@ -41,10 +41,10 @@ describe("a file this computer can't decode is said, never a silent black viewer
     const read = fileReadable(true);
     Object.defineProperty(video, "error", { configurable: true, value: { code: 4 } });
     fireEvent.error(video);
-    expect(await screen.findByText(/^This PC can't play /)).toBeInTheDocument();
+    expect(await screen.findByText(`This PC can't play ${shown.name}`)).toBeInTheDocument();
     expect(read.mock.calls[0]![1]).toMatchObject({ headers: { Range: "bytes=0-0" } });
     expect(screen.getByText(/Convert it to MP4 \(H\.264 video, AAC sound\)/)).toBeInTheDocument();
-    expect(screen.getByText(new RegExp(`${shown.name}: This computer can't decode this file`))).toBeInTheDocument();
+    expect(screen.getByText(/^This computer can't decode this file/)).toBeInTheDocument();
   });
 
   it("on a network error it keeps the old message, not a decoding one", async () => {
