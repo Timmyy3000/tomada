@@ -124,11 +124,25 @@ describe("Properties panel", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "End −1 frame" })).toBeEnabled());
   });
 
+  it("keeps the section one is in when an effect comes from elsewhere, and opens Effects for a key of one", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    await open(user, "Time");
+    await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    expect(screen.getByRole("button", { name: "End +1 frame" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Blur radius in pixels" })).toBeNull();
+    const target = { property: "effect", effect: "b1", param: "radius" } as const;
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target, at: 0, set: { value: 5, ease: "linear" } }, "Key")));
+    act(() => store.getState().selectKey({ clipId: "c-product", target, at: 0 }));
+    expect(screen.getByRole("textbox", { name: "Blur radius in pixels" })).toBeInTheDocument();
+  });
+
   it("opens one section at a time, saves what was typed in the one that closes, and leaves the next clip's open", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
     await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
-    const radius = screen.getByRole("textbox", { name: "Blur radius in pixels" }); // opened by the effect that was added
+    await open(user, "Effects");
+    const radius = screen.getByRole("textbox", { name: "Blur radius in pixels" });
     await user.clear(radius);
     await user.type(radius, "9");
     await open(user, "Time");
