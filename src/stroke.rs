@@ -28,8 +28,15 @@ fn distance(a: (f64, f64), b: (f64, f64)) -> f64 {
 /// Path commands, already in canvas pixels, as polylines: one per subpath.
 /// Curves are split by the same rule the fill flattener uses. Points that
 /// repeat the one before are dropped, so every segment has a length.
+/// Past [`MAX_SEGMENTS`](crate::svg::MAX_SEGMENTS) a curve is one segment.
 pub fn flatten(cmds: &[Cmd]) -> Vec<Polyline> {
-    let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
+    let made = std::cell::Cell::new(0);
+    let steps = |deviation: f64| {
+        let n = ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
+        let n = if made.get() + n > crate::svg::MAX_SEGMENTS { 1 } else { n };
+        made.set(made.get() + n);
+        n
+    };
     let mut out: Vec<Polyline> = Vec::new();
     let mut cur = (0.0, 0.0);
     let mut start = (0.0, 0.0);

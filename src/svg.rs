@@ -388,10 +388,36 @@ fn outline(moved: &[Cmd]) -> Shape {
     shape
 }
 
-/// Outlines carried through any `m`, flattened there. Not limited in detail:
-/// what is drawn over time was judged when it was committed.
-pub(crate) fn shape_through(cmds: &[Cmd], m: Affine) -> Shape {
-    outline(&moved(cmds, m))
+/// Outlines carried through any `m`, flattened there. With `view`, for a
+/// picture that shows only that: nothing when it is all outside, and what is
+/// outside is not worked out finely.
+pub(crate) fn shape_through(cmds: &[Cmd], m: Affine, view: Option<Rect>) -> Shape {
+    let moved = moved(cmds, m);
+    let mut shape = Shape::new();
+    if !view.is_some_and(|v| outside(hull(&moved), v)) {
+        shape.add_outline_in(&moved, Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }, view);
+    }
+    shape
+}
+
+/// The box round every point of a path, those its curves bend towards too:
+/// the path is inside it.
+fn hull(cmds: &[Cmd]) -> Rect {
+    let mut out = Rect { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY };
+    let mut add = |x: f64, y: f64| out = Rect { x0: out.x0.min(x), y0: out.y0.min(y), x1: out.x1.max(x), y1: out.y1.max(y) };
+    for c in cmds {
+        match *c {
+            Cmd::Move(x, y) | Cmd::Line(x, y) => add(x, y),
+            Cmd::Quad(x1, y1, x, y) => [(x1, y1), (x, y)].into_iter().for_each(|(x, y)| add(x, y)),
+            Cmd::Cubic(x1, y1, x2, y2, x, y) => [(x1, y1), (x2, y2), (x, y)].into_iter().for_each(|(x, y)| add(x, y)),
+            Cmd::Close => {}
+        }
+    }
+    out
+}
+
+fn outside(r: Rect, view: Rect) -> bool {
+    !(r.x1 > view.x0 && r.x0 < view.x1 && r.y1 > view.y0 && r.y0 < view.y1)
 }
 
 /// A path's stroke on the canvas: its centre line, ready to be cut to a
@@ -418,15 +444,22 @@ impl PlacedStroke {
 
 impl Placed {
     /// The path's fill as the layer's keys have it at a frame.
-    pub fn fill_at(&self, pose: &Pose) -> Shape {
-        shape_through(&self.cmds, compose(pose.map(), self.matrix))
+    pub fn fill_at(&self, pose: &Pose, view: Option<Rect>) -> Shape {
+        shape_through(&self.cmds, compose(pose.map(), self.matrix), view)
     }
 
     /// The first `fraction` of the path's stroke, cut and outlined at rest and
     /// then carried along, so an uneven scale stretches the stroke with it.
-    pub fn stroke_at(&self, pose: &Pose, fraction: f64) -> Option<Shape> {
+    /// With `view`, nothing when none of it can reach that.
+    pub fn stroke_at(&self, pose: &Pose, fraction: f64, view: Option<Rect>) -> Option<Shape> {
         let s = self.stroke.as_ref()?;
         let size = pose.size();
+        // A mitre reaches out by its limit times half the width.
+        let reach = s.width * size * s.miter_limit.max(1.0);
+        let wide = |v: Rect| Rect { x0: v.x0 - reach, y0: v.y0 - reach, x1: v.x1 + reach, y1: v.y1 + reach };
+        if view.is_some_and(|v| outside(hull(&moved(&self.cmds, compose(pose.map(), self.matrix))), wide(v))) {
+            return Some(Shape::new());
+        }
         let lines = stroke::flatten(&moved(&self.cmds, compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix)));
         let lines = if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) };
         Some(stroke::outline_through(&lines, s.width * size, s.miter_limit, pose.map_sized()))

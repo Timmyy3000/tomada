@@ -2,15 +2,40 @@
 //! vector layer just below the track it names or over every clip, then the
 //! captions. Layers in one place keep their paint order.
 
+use std::borrow::Cow;
+
 use crate::contract::{DrawnItem, DrawnSpan, Layer, Result, State};
 use crate::motion::rig::Span;
 use crate::pose;
 use crate::timeline::{self, Library, Stack};
 
-/// How many pictures of `stack` lie below `layer`, or `None` when a clip that
-/// fills the canvas hides it. `covered` says the lowest picture of the stack
+/// Whether a layer is left out of every picture, by itself or with a group it is in.
+pub use crate::groups::hidden;
+
+/// The state as it is drawn: without its hidden layers.
+pub fn shown(state: &State) -> Cow<'_, State> {
+    if !state.layers.iter().any(|l| hidden(state, l)) {
+        return Cow::Borrowed(state);
+    }
+    let mut out = state.clone();
+    out.layers.retain(|l| !hidden(state, l));
+    Cow::Owned(out)
+}
+
+/// A layer by what decides its picture: a lock and the name of its group change nothing about that.
+pub fn pictured(layer: &Layer) -> Layer {
+    let mut layer = layer.clone();
+    layer.staging_mut().into_iter().for_each(|s| (s.locked, s.group) = (false, None));
+    layer
+}
+
+/// How many pictures of `stack` lie below `layer`, or `None` when it is hidden,
+/// or behind a clip that fills the canvas. `covered` says the lowest picture of the stack
 /// is such a clip; the stack holds nothing below one.
-pub fn seat(layer: &Layer, tl: &crate::contract::Timeline, stack: &Stack, covered: bool) -> Option<usize> {
+fn seat(state: &State, layer: &Layer, tl: &crate::contract::Timeline, stack: &Stack, covered: bool) -> Option<usize> {
+    if hidden(state, layer) {
+        return None;
+    }
     let Some(track) = layer.staging().and_then(|s| s.below_track) else {
         return Some(stack.len());
     };
@@ -31,10 +56,10 @@ pub fn covered(state: &State, library: &Library, stack: &Stack, k: i64) -> Resul
 pub fn seats(state: &State, library: &Library, stack: &Stack, k: i64) -> Result<Vec<Option<usize>>> {
     let tl = timeline::of(state)?;
     if state.layers.iter().all(|l| l.staging().is_none_or(|s| s.below_track.is_none())) {
-        return Ok(vec![Some(stack.len()); state.layers.len()]);
+        return Ok(state.layers.iter().map(|l| (!hidden(state, l)).then_some(stack.len())).collect());
     }
     let covered = covered(state, library, stack, k)?;
-    Ok(state.layers.iter().map(|l| seat(l, tl, stack, covered)).collect())
+    Ok(state.layers.iter().map(|l| seat(state, l, tl, stack, covered)).collect())
 }
 
 /// Runs of output frames with one drawing order, lowest first: the clips that

@@ -316,3 +316,264 @@ fn a_server_told_not_to_follow_the_app_does_not() {
     assert_eq!((refused["isError"].as_bool(), refused["structuredContent"]["error"]["code"].as_str()), (Some(true), Some("unsafe_path")));
     mcp.stop();
 }
+
+/// One file outside the roots, allowed by itself: read, and nothing else.
+/// Needs ffmpeg.
+#[test]
+fn a_single_file_can_be_read_and_nothing_beside_it() {
+    let (root, downloads, list_dir) = (Dir::new("file-root"), Dir::new("file-downloads"), Dir::new("file-list"));
+    make_media::plate(downloads.path(), 64, 36, 1);
+    for name in ["other.mp4", "secret.mp4"] {
+        std::fs::copy(downloads.path().join("plate.mp4"), downloads.path().join(name)).unwrap();
+    }
+    let (clip, other) = (downloads.file("plate.mp4"), downloads.file("other.mp4"));
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    let refused = |e: tomada::Error| assert!(e.code == Code::UnsafePath && e.message.contains("outside the workspace root"), "{e:?}");
+    refused(ws.media_import("p.toma", &clip).unwrap_err());
+
+    ws.add_file(&clip).unwrap();
+    assert_eq!(ws.app_session().files, std::slice::from_ref(&clip));
+    assert_eq!(ws.app_session().roots, [root.path().to_str().unwrap()], "its folder is no root");
+    let media = ws.media_import("p.toma", &clip).unwrap();
+    assert_eq!(media.path, clip, "it is linked by its full path");
+    let add: Vec<Op> = serde_json::from_value(json!([{ "op": "add_clip", "id": "a", "media": media.hash, "stream": "video", "start": 0, "duration": 1 }])).unwrap();
+    let revision = ws.edit_apply("p.toma", 0, &add, None, None).unwrap().revision;
+    let drawn = ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap().1;
+
+    // Nothing beside it, by any spelling; nothing written there; and it is never replaced.
+    refused(ws.media_import("p.toma", &other).unwrap_err());
+    refused(ws.media_import("p.toma", &format!("{}/../{}/other.mp4", downloads.path().display(), downloads.path().file_name().unwrap().to_str().unwrap())).unwrap_err());
+    assert_eq!(ws.media_import("p.toma", &format!("{}/./plate.mp4", downloads.path().display())).unwrap().hash, media.hash, "the same file spelled otherwise");
+    let before = std::fs::read(&clip).unwrap();
+    for out in [clip.as_str(), &downloads.file("new.mp4")] {
+        assert_eq!(ws.render_range("p.toma", out, None, None, None, true, false).unwrap_err().code, Code::UnsafePath, "{out}");
+    }
+    assert!(std::fs::read(&clip).unwrap() == before && !downloads.path().join("new.mp4").exists());
+    assert_eq!(ws.add_file(downloads.path()).unwrap_err().code, Code::NotFound, "a folder is not a file");
+    assert_eq!(ws.add_file(downloads.path().join("missing.mp4")).unwrap_err().code, Code::NotFound);
+    assert!(ws.media_import("p.toma", downloads.path().to_str().unwrap()).is_err());
+
+    // A project is written to, so allowing its file opens nothing.
+    let far = Dir::new("file-project");
+    Workspace::without_cache(far.path()).unwrap().project_create("far.toma", 64, 36).unwrap();
+    ws.add_file(far.path().join("far.toma")).unwrap();
+    assert_eq!(ws.project_status(&far.file("far.toma"), None).unwrap_err().code, Code::UnsafePath);
+    // Assets are read the same way.
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/mark.svg"), far.path().join("mark.svg")).unwrap();
+    refused(ws.asset_import("p.toma", &far.file("mark.svg"), tomada::AssetKind::Svg).unwrap_err());
+    ws.add_file(far.path().join("mark.svg")).unwrap();
+    ws.asset_import("p.toma", &far.file("mark.svg"), tomada::AssetKind::Svg).unwrap();
+
+    // A list is read at every call: what it stops naming is refused at once, also where a project links it.
+    let list = list_dir.path().join("files.json");
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.follow_file_list(&list);
+    let gone = ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap_err();
+    assert_eq!(gone.code, Code::NotFound, "{gone}");
+    std::fs::write(&list, json!({ "version": 1, "files": [clip, "relative.mp4", downloads.file("missing.mp4")] }).to_string()).unwrap();
+    assert!(ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap().1 == drawn);
+    assert_eq!(ws.app_session().files, std::slice::from_ref(&clip));
+    std::fs::write(&list, "{ not json").unwrap();
+    assert_eq!(ws.render_frame_pixels("p.toma", Some(revision), 3).unwrap_err().code, Code::NotFound);
+
+    // Links are judged by where they lead.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        std::fs::write(&list, json!({ "files": [clip] }).to_string()).unwrap();
+        // To the allowed file: read as it from inside the root. From outside, the link is a
+        // path like any other there: refused by its text, before it is looked at.
+        symlink(&clip, root.path().join("in.mp4")).unwrap();
+        symlink(&clip, downloads.path().join("beside.mp4")).unwrap();
+        assert_eq!(ws.media_import("p.toma", "in.mp4").unwrap().path, clip);
+        refused(ws.media_import("p.toma", &downloads.file("beside.mp4")).unwrap_err());
+        // To another file: refused, by whatever name, also the allowed one's own.
+        symlink(downloads.path().join("secret.mp4"), root.path().join("trick.mp4")).unwrap();
+        assert_eq!(ws.media_import("p.toma", "trick.mp4").unwrap_err().code, Code::UnsafePath);
+        std::fs::rename(&clip, downloads.path().join("moved.mp4")).unwrap();
+        symlink(downloads.path().join("secret.mp4"), &clip).unwrap();
+        assert!(ws.app_session().files.is_empty(), "a link in the place of the file named is passed over");
+        assert_eq!(ws.media_import("p.toma", &clip).unwrap_err().code, Code::UnsafePath);
+        // And with a file allowed at the start: what it led to then is what may be read.
+        let mut ws = Workspace::without_cache(root.path()).unwrap();
+        ws.add_file(&clip).unwrap();
+        assert_eq!(ws.app_session().files, [downloads.file("secret.mp4")]);
+        std::fs::remove_file(&clip).unwrap();
+        symlink(&other, &clip).unwrap();
+        assert_eq!(ws.media_import("p.toma", &clip).unwrap_err().code, Code::UnsafePath, "the link was turned to another file since");
+    }
+}
+
+/// The same through the app's record and the real server's arguments.
+#[test]
+fn a_server_reads_the_files_the_app_and_its_caller_allow() {
+    let (root, home, downloads) = (Dir::new("serve-root"), Dir::new("serve-home"), Dir::new("serve-downloads"));
+    make_media::plate(downloads.path(), 64, 36, 1);
+    let clip = downloads.file("plate.mp4");
+    let write = |files: Value| {
+        std::fs::create_dir_all(home.path().join("sessions")).unwrap();
+        std::fs::write(home.path().join("sessions/7.json"), json!({ "version": 1, "projects": [], "files": files }).to_string()).unwrap();
+    };
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    ws.follow_app(home.path());
+    assert_eq!(ws.media_import("p.toma", &clip).unwrap_err().code, Code::UnsafePath);
+    write(json!([clip]));
+    ws.media_import("p.toma", &clip).unwrap();
+    age(&home.path().join("sessions/7.json"), session::STALE_SECONDS + 5);
+    assert!(ws.app_session().files.is_empty(), "the record of an app that is gone allows nothing");
+
+    let import = |extra: &[&str]| -> Value {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
+            .args(["--root", root.path().to_str().unwrap(), "--no-app", "--no-cache"])
+            .args(extra)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "media_import", "arguments": { "project": "p.toma", "path": clip } } });
+        writeln!(child.stdin.take().unwrap(), "{call}").unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        child.wait().unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
+    };
+    let list = home.file("list.json");
+    std::fs::write(&list, json!({ "version": 1, "files": [clip] }).to_string()).unwrap();
+    assert_eq!(import(&[])["structuredContent"]["error"]["code"], "unsafe_path");
+    assert_eq!(import(&["--file", &clip])["isError"], false);
+    assert_eq!(import(&["--file-list", &list])["isError"], false);
+}
+
+/// A mono 16-bit WAV of `n` samples at 48 kHz, all of `level`: a file unlike any of another level.
+fn wav(level: i16, n: u32) -> Vec<u8> {
+    let bytes = n * 2;
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+    out.extend_from_slice(&48_000u32.to_le_bytes());
+    out.extend_from_slice(&96_000u32.to_le_bytes());
+    out.extend_from_slice(b"\x02\0\x10\0data");
+    out.extend_from_slice(&bytes.to_le_bytes());
+    (0..n).for_each(|_| out.extend_from_slice(&level.to_le_bytes()));
+    out
+}
+
+/// What was decoded of a file is no more to be had than the file. Needs ffmpeg.
+#[test]
+fn what_is_kept_of_a_withdrawn_file_is_not_used() {
+    let (root, far, lists) = (Dir::new("kept-root"), Dir::new("kept-far"), Dir::new("kept-list"));
+    std::fs::write(far.path().join("tone.wav"), wav(9000, 48_000)).unwrap();
+    std::fs::write(root.path().join("near.wav"), wav(7000, 48_000)).unwrap();
+    let (tone, list) = (far.file("tone.wav"), lists.path().join("files.json"));
+    let allow = |files: Value| std::fs::write(&list, json!({ "files": files }).to_string()).unwrap();
+    allow(json!([tone]));
+    let mut ws = Workspace::with_cache(root.path(), tomada::CacheConfig::default()).unwrap();
+    ws.follow_file_list(&list);
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    let (far_sound, near) = (ws.media_import("p.toma", &tone).unwrap().hash, ws.media_import("p.toma", "near.wav").unwrap().hash);
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "add_clip", "id": "far", "media": far_sound, "stream": "audio", "track": 0, "start": 0, "duration": "1/2" },
+        { "op": "add_clip", "id": "near", "media": near, "stream": "audio", "track": 0, "start": "1/2", "duration": "1/2" } ]))
+    .unwrap();
+    let head = ws.edit_apply("p.toma", 0, &ops, None, None).unwrap().revision;
+    let window = |ws: &mut Workspace, from: i64| ws.render_pcm_window("p.toma", head, from, 1000, None, None, false);
+    let (heard, beside) = (window(&mut ws, 0).unwrap().pcm, window(&mut ws, 24_000).unwrap().pcm);
+    ws.media_peaks("p.toma", &far_sound, None, None, Some(4), None).unwrap();
+    assert!(window(&mut ws, 0).unwrap().pcm == heard && ws.sound_decoders_started() == 2, "from the cache");
+
+    allow(json!([]));
+    for restarted in [false, true] {
+        if restarted {
+            ws = Workspace::with_cache(root.path(), tomada::CacheConfig::default()).unwrap();
+            ws.follow_file_list(&list);
+        }
+        for e in [
+            window(&mut ws, 0).unwrap_err(),
+            ws.media_peaks("p.toma", &far_sound, None, None, Some(4), None).unwrap_err(),
+            ws.media_silences("p.toma", &far_sound, None, None, None, None).unwrap_err(),
+            ws.audio_prewarm("p.toma", head, 0, 1000, None).unwrap_err(),
+            ws.audio_measure("p.toma", &tomada::MixOptions::default()).unwrap_err(),
+        ] {
+            assert!(e.code == Code::NotFound && e.message.contains("tone.wav") && e.message.contains("may not read"), "{e}");
+        }
+        assert!(window(&mut ws, 24_000).unwrap().pcm == beside, "a part without it plays on");
+    }
+    allow(json!([tone]));
+    assert!(window(&mut ws, 0).unwrap().pcm == heard);
+    // A file in the roots that is gone is another matter: what was decoded of it is still its sound.
+    std::fs::remove_file(root.path().join("near.wav")).unwrap();
+    assert!(window(&mut ws, 24_000).unwrap().pcm == beside);
+}
+
+/// Three hundred files allowed one by one cost a call about what their folder does.
+#[test]
+fn many_single_files_are_as_quick_as_their_folder() {
+    let (root, far, lists) = (Dir::new("many-root"), Dir::new("many-far"), Dir::new("many-list"));
+    let files: Vec<String> = (0..300)
+        .map(|i| {
+            let file = far.path().join(format!("{i}.wav"));
+            std::fs::write(&file, wav(i as i16 + 1, 480)).unwrap();
+            file.to_str().unwrap().to_string()
+        })
+        .collect();
+    let list = lists.path().join("files.json");
+    std::fs::write(&list, json!({ "files": files }).to_string()).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/mark.svg"), root.path().join("mark.svg")).unwrap();
+    let mut listed = Workspace::without_cache(root.path()).unwrap();
+    listed.follow_file_list(&list);
+    listed.project_create("p.toma", 64, 36).unwrap();
+    let imported = listed.media_import_many("p.toma", &files).unwrap();
+    assert_eq!(imported.imported, 300);
+    let svg = listed.asset_import("p.toma", "mark.svg", tomada::AssetKind::Svg).unwrap().hash;
+    let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "add_vector", "svg": svg, "x": 0, "y": 0 }])).unwrap();
+    listed.edit_apply("p.toma", 0, &ops, None, None).unwrap();
+    let mut folder = Workspace::without_cache(root.path()).unwrap();
+    folder.add_root(far.path()).unwrap();
+
+    let still = |ws: &mut Workspace| {
+        // The first starts the graphics adapter; the best of the rest is the call itself.
+        (0..5)
+            .map(|_| {
+                let began = std::time::Instant::now();
+                ws.render_png("p.toma", "still.png", None, true).unwrap();
+                began.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (by_folder, by_list) = (still(&mut folder), still(&mut listed));
+    eprintln!("300 linked files: {by_folder:?} by folder, {by_list:?} by list");
+    assert!(by_list < by_folder * 2 + Duration::from_millis(60), "{by_list:?} by list, {by_folder:?} by folder");
+}
+
+/// A file allowed by itself opens nothing it names: a playlist called a video
+/// is refused, whatever it points to. The kinds are in tests/media_formats.rs.
+#[test]
+fn a_single_file_that_is_a_playlist_opens_nothing() {
+    let (root, far) = (Dir::new("list-root"), Dir::new("list-far"));
+    make_media::plate(far.path(), 64, 36, 1);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = format!("http://{}/plate.mp4", listener.local_addr().unwrap());
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    for (i, of) in ["plate.mp4".to_string(), far.file("plate.mp4"), address].iter().enumerate() {
+        let concat = format!("ffconcat version 1.0\nfile '{of}'\n");
+        let hls = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\n{of}\n#EXT-X-ENDLIST\n");
+        let dash = format!(
+            "<?xml version=\"1.0\"?>\n<MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\" type=\"static\" mediaPresentationDuration=\"PT1S\" minBufferTime=\"PT1S\"><Period><AdaptationSet mimeType=\"video/mp4\"><Representation id=\"1\" bandwidth=\"1000\" width=\"64\" height=\"36\" codecs=\"avc1.42c00a\"><BaseURL>{of}</BaseURL></Representation></AdaptationSet></Period></MPD>\n"
+        );
+        for (kind, text) in [("concat", concat), ("hls", hls), ("dash", dash)] {
+            let file = far.path().join(format!("{kind}-{i}.mp4"));
+            std::fs::write(&file, text).unwrap();
+            ws.add_file(&file).unwrap();
+            let e = ws.media_import("p.toma", file.to_str().unwrap()).unwrap_err();
+            assert!(e.code == Code::Media && e.message.contains("never playlists"), "{kind} of {of}: {e}");
+        }
+    }
+    assert!(listener.accept().is_err(), "no address was asked");
+}

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.42.0";
+pub const CONTRACT_VERSION: &str = "0.44.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -398,6 +398,7 @@ impl Layer {
 }
 
 pub use crate::staging::{Anchor, Staging};
+pub use crate::groups::{LayerAt, LayerGroup, LayerWas};
 
 impl<'de> Deserialize<'de> for Layer {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Layer, D::Error> {
@@ -429,6 +430,9 @@ pub struct State {
     /// Present when the project was created with a frame rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Timeline>,
+    /// What is set on groups of layers, in order of path. See [`LayerGroup`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_groups: Vec<LayerGroup>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -797,6 +801,10 @@ pub struct Timeline {
     /// set has no entry, and a timeline with none has no field at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audio_tracks: Vec<AudioTrack>,
+    /// What is set on video tracks, sorted by track, those with nothing set
+    /// left out. See [`VideoTrack`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_tracks: Vec<VideoTrack>,
     /// The level of the whole mix in decibels, between [`GAIN_DB`]: the
     /// master fader. Applied to the sum of the heard tracks in every mix,
     /// render and export. 0, which is never stored, changes nothing. See
@@ -1024,6 +1032,24 @@ pub struct AudioTrack {
     pub gain_db: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
+    /// Edits to the track and its clips are refused until it is unlocked.
+    /// Mute and lock can still be changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+/// What is set on a video track. Its clips stay in the project, and the
+/// timeline keeps its length, whatever is set.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct VideoTrack {
+    pub track: u32,
+    /// Left out of every picture and export. A hidden clip covers nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Edits to its clips are refused until it is unlocked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// The longest attack or recovery of a duck, in seconds.
@@ -1093,7 +1119,7 @@ fn duck_recovery() -> Time {
 }
 
 /// Tells an absent field (leave it) from `null` (clear it).
-fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
+pub(crate) fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
 }
 
@@ -1170,6 +1196,78 @@ pub enum Op {
         /// `null`: over every clip.
         #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
         below_track: Option<Option<u32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
+        /// The group it is in, as a path. `null`: none.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        group: Option<Option<String>>,
+    },
+    /// Hides or locks everything in a group, or moves it as one with
+    /// keyframes. Only the fields given change. See [`LayerGroup`].
+    SetGroup {
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
+        /// `null`: the middle of the canvas.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        anchor: Option<Option<Anchor>>,
+        /// Each replaces every key of its property; no keys clears it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keyframes: Vec<Keyframes>,
+    },
+    /// Moves everything in a group: on the canvas by `dx`, `dy` pixels, and in
+    /// time by `by` seconds or `delta_frames`. The group's own keys go along.
+    MoveGroup {
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dx: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dy: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta_frames: Option<i64>,
+    },
+    /// Moves one end of a group in time. A layer that is on screen past the
+    /// new end is cut there; one at the old end follows when the group grows.
+    TrimGroup {
+        group: String,
+        edge: Edge,
+        /// Timeline seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta_frames: Option<i64>,
+    },
+    /// Gives a group another path, and with it another place among the
+    /// groups. `null` takes the group away and leaves its layers in the one it
+    /// was in, if any.
+    RenameGroup {
+        group: String,
+        to: Option<String>,
+    },
+    /// Removes a group with everything in it.
+    RemoveGroup {
+        group: String,
+    },
+    /// Puts back layers and what is set on groups. What the engine stores to
+    /// undo an edit of a group; leave it to the engine.
+    RestoreLayers {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<LayerAt>,
+        /// Layers to take away.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gone: Vec<String>,
+        /// Layers that were only moved, in place, time or group.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        changed: Vec<LayerWas>,
+        /// Everything set on groups.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<LayerGroup>,
     },
     /// Puts a layer back exactly as it was, in place of the one with its id
     /// or, when there is none, at `index`. What the engine stores to undo an
@@ -1550,8 +1648,19 @@ pub enum Op {
     },
     /// Sets the role, the mute or the level of an audio track. Only the
     /// fields given change. See [`AudioTrack`] for which tracks are then heard.
+    ///
+    /// With `stream` `video` it is a video track's, which takes `hidden` and
+    /// `locked`: see [`VideoTrack`]. An audio track takes `locked` too. Mute,
+    /// hide and lock can be changed while a track is locked.
     SetTrack {
+        /// Default `audio`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream: Option<Stream>,
         track: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         role: Option<Role>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1819,6 +1928,9 @@ pub enum Op {
         /// The video track the layer is drawn below. See [`Staging::below_track`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below_track: Option<u32>,
+        /// The group the layer is in. See [`LayerGroup`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     /// Changes only the fields that are present. A new `text` is applied as
     /// the smallest replacement between the old and new text, and named
@@ -1902,6 +2014,9 @@ pub enum Op {
         /// The video track the layer is drawn below. See [`Staging::below_track`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below_track: Option<u32>,
+        /// The group the layer is in. See [`LayerGroup`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     /// Changes only the fields that are present.
     UpdateVector {
@@ -2005,6 +2120,35 @@ pub enum Request {
         #[serde(default)]
         format: Option<PeaksFormat>,
     },
+    /// Cut people out of a stretch of video: a matte for [`Op::SetMask`],
+    /// made on this machine and linked to the project like any media.
+    MatteMake {
+        project: String,
+        /// What to cut out of: a video clip, for the part of its source it plays.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Or a media file, by SHA-256 or by a file name only one media has.
+        #[serde(default)]
+        media: Option<String>,
+        /// With `clip`: the revision to look it up in. Default the head.
+        #[serde(default)]
+        revision: Option<i64>,
+        /// Source seconds. Default the whole clip or file.
+        #[serde(default)]
+        start: Option<Time>,
+        /// Source seconds, exclusive.
+        #[serde(default)]
+        end: Option<Time>,
+        /// The one person wanted. Default everyone.
+        #[serde(default)]
+        person: Option<MattePoint>,
+        /// Corrections.
+        #[serde(default)]
+        points: Vec<MatteTouch>,
+        /// The user has agreed to download the models.
+        #[serde(default)]
+        download: bool,
+    },
     /// The quiet stretches of a media file's sound, from its peak levels.
     MediaSilences {
         project: String,
@@ -2057,13 +2201,23 @@ pub enum Request {
         /// every layer as its motion has it then. Absent: the layers at rest.
         #[serde(default)]
         frame: Option<i64>,
+        /// These alone, with nothing behind them. See [`Render::region`].
+        #[serde(default)]
+        only: Option<Vec<DrawnItem>>,
+        /// Everything but these, as if they were hidden.
+        #[serde(default)]
+        without: Vec<DrawnItem>,
         /// Draw the frame from the project alone, neither reading nor filling the frame cache.
         #[serde(default)]
         clean: bool,
     },
+    /// One embedded asset of the project, by hash.
+    AssetRead { project: String, asset: String },
     LayerInspect {
         project: String,
-        layer: String,
+        /// Absent: where everything lies, as [`Boxes`].
+        #[serde(default)]
+        layer: Option<String>,
         #[serde(default)]
         revision: Option<i64>,
         /// Measure only this named range of a text layer.
@@ -2310,6 +2464,7 @@ pub const TOOLS: &[&str] = &[
     "media_verify",
     "media_peaks",
     "media_silences",
+    "matte_make",
     "branch_create",
     "timeline_inspect",
     "render_range",
@@ -2329,6 +2484,7 @@ pub const TOOLS: &[&str] = &[
     "effect_list",
     "effect_read",
     "effect_allow",
+    "asset_read",
     "app_session",
     "project_watch",
     "project_unwatch",
@@ -2522,9 +2678,94 @@ pub struct Render {
     /// The output frame rendered, when one was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<i64>,
-    /// How the frame was obtained, when one was asked for.
+    /// How the frame was obtained, when one was asked for. With `only` it is
+    /// drawn twice, and counts as reused when neither drew anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse: Option<Reuse>,
+    /// With `only`: the canvas pixels the picture covers. It is RGBA with
+    /// straight alpha, cut to what shows. Absent when nothing does: the
+    /// picture is then one clear pixel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<PixelRect>,
+    /// With `only`: what else is drawn between those items, lowest first, and
+    /// is not in the picture. While there is any, no one place for the picture
+    /// is right: ask for the items below it and above it apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub between: Vec<DrawnItem>,
+    /// With `only`: what is drawn over the highest of those items, lowest
+    /// first. Captions, which are over all of it, are not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<DrawnItem>,
+    /// With `only`: the picture reaches the edge of the canvas, and what lies
+    /// past it is not in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clipped: bool,
+}
+
+/// A group of layers: what is in it, when it is on screen and what is set on it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GroupState {
+    #[serde(flatten)]
+    pub set: LayerGroup,
+    /// Its layers by id, in paint order, those of groups inside it too.
+    pub layers: Vec<String>,
+    /// When the first of them appears and the last goes, in timeline seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Time>,
+    /// Absent: it stays to the end of the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Time>,
+}
+
+/// Everything that shows in a frame and where it lies, topmost first.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Boxes {
+    pub revision: i64,
+    /// Absent: the layers at rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    pub canvas: Canvas,
+    /// What is hidden, off screen, see-through or below a clip that fills the
+    /// canvas is not listed. Captions are over all of it.
+    pub items: Vec<ItemBox>,
+}
+
+/// Where one thing lies on the canvas, in canvas pixels.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ItemBox {
+    /// `"layer": id` or `"clip": id`.
+    #[serde(flatten)]
+    pub item: DrawnItem,
+    /// Of a layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<LayerKind>,
+    /// The group a layer is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// The upright box round its outlines as they are in the frame; round the
+    /// whole picture of a clip.
+    pub bounds: Rect,
+    /// The corners of its own box as it is moved, scaled and turned: top
+    /// left, top right, bottom right, bottom left. The line box of a text, the
+    /// viewBox of a vector layer, the framed picture of a clip. For a text whose
+    /// motion sets out its letters, those of `bounds`.
+    pub corners: [[f64; 2]; 4],
+    /// It, or the clip's track, refuses edits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+}
+
+/// An embedded asset with what is in it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AssetContent {
+    #[serde(flatten)]
+    pub info: AssetInfo,
+    /// The source of an SVG.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Anything else, as standard base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -2782,6 +3023,12 @@ pub struct Inspection {
     /// or keyframes: the layer as a whole at that frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose: Option<PoseInspection>,
+    /// The layer is left out of every picture. It is measured here all the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    /// Edits to the layer are refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
     /// Present when a `frame` was asked for: everything drawn in it, lowest
     /// first, captions aside. A layer that is not listed is off screen, or
     /// below a clip that fills the canvas.
@@ -2902,6 +3149,9 @@ pub struct TrackState {
     pub gain_db: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck: Option<Duck>,
+    /// Edits to the track are refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// One clip a track ducks under, and where that lands on the output samples.
@@ -3054,6 +3304,100 @@ pub enum MediaCheckStatus {
     Missing,
     /// A file is there, with other content.
     Changed,
+}
+
+/// A point on a source picture: when, and where in its own pixels from the
+/// top left.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MattePoint {
+    /// Source seconds.
+    pub at: Time,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// A correction to a matte: what is at the point belongs in it, or does not.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MatteTouch {
+    pub at: Time,
+    pub x: f64,
+    pub y: f64,
+    pub belongs: bool,
+}
+
+/// What to make a matte of. See [`Request::MatteMake`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MatteOrder {
+    pub clip: Option<String>,
+    pub media: Option<String>,
+    pub revision: Option<i64>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub person: Option<MattePoint>,
+    pub points: Vec<MatteTouch>,
+    pub download: bool,
+}
+
+/// Somebody the models found, and a point on them to ask for them by.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MattePerson {
+    pub at: Time,
+    pub x: f64,
+    pub y: f64,
+    /// Whether they are in the matte.
+    pub chosen: bool,
+}
+
+/// A frame of the contact sheet, and how likely it is to be wrong.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MatteDoubt {
+    /// Source seconds, as written on the sheet.
+    pub at: Time,
+    /// About the share of the person in doubt; 0 is none.
+    pub doubt: f64,
+    pub why: String,
+}
+
+/// The cutout over a bright colour, to look at before it is used.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MatteSheet {
+    pub path: String,
+    /// The frames shown, left to right and down, the most doubtful first.
+    pub frames: Vec<MatteDoubt>,
+    /// The part of the source picture every frame shows, in its pixels.
+    pub shows: PixelRect,
+    /// How large that part is on the sheet.
+    pub cell_width: u32,
+    pub cell_height: u32,
+}
+
+/// The mask to give [`Op::SetMask`] for a matte.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MatteMask {
+    pub matte: String,
+    pub matte_start: Time,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Matte {
+    /// Pass this as the mask of any clip of the same source.
+    pub mask: MatteMask,
+    /// The matte as linked to the project.
+    pub media: MediaInfo,
+    /// Source seconds it covers.
+    pub start: Time,
+    pub end: Time,
+    pub frames: u64,
+    pub people: Vec<MattePerson>,
+    pub sheet: MatteSheet,
+    /// The graphics card it was made on, or `processor`.
+    pub device: String,
+    /// True when the same matte had been made before and was used again.
+    pub reused: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// How [`Request::MediaPeaks`] returns its levels.
@@ -3286,6 +3630,17 @@ pub struct TimelineInspection {
     /// order, hidden track or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CueTiming>,
+    /// Every video track that has a clip or a setting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_tracks: Vec<VideoTrack>,
+    /// Text and vector layers that are hidden, and that are locked, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_layers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_layers: Vec<String>,
+    /// Every group of layers, outer ones first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupState>,
     /// What is drawn over what in the inspected range, for a project with
     /// text or vector layers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3579,6 +3934,10 @@ pub struct AppSession {
     /// Every folder a path may be in, as absolute paths. Relative paths
     /// start at the first.
     pub roots: Vec<String>,
+    /// Single files that may be read besides, as absolute paths: imported,
+    /// and used where a project links them. Their folders are not open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     /// False when this workspace does not look at the app's records.
     pub following: bool,
     /// The folder the app's records are read from.

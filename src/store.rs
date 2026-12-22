@@ -65,6 +65,7 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
             return Err(Error::new(Code::InvalidRequest, "frame_rate must be between 1 and 240 (for example 30 or \"30000/1001\") and audio_rate between 8000 and 192000"));
         }
     }
+    beside(path)?;
     let mut conn = Connection::open(path).map_err(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     tx.execute_batch(&format!(
@@ -81,7 +82,7 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
              ops TEXT NOT NULL, inverse TEXT NOT NULL, state_hash TEXT NOT NULL);"
     ))
     .map_err(db)?;
-    let initial = State { name: None, canvas, background: None, layers: Vec::new(), timeline };
+    let initial = State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new() };
     tx.execute("INSERT INTO meta VALUES ('contract', ?1), ('canvas', ?2)", params![CONTRACT_VERSION, serde_json::to_string(&canvas).unwrap()])
         .map_err(db)?;
     if let Some(tl) = &initial.timeline {
@@ -94,7 +95,40 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
     Ok(conn)
 }
 
+/// Look at the files SQLite opens by itself with a project, before it does. A
+/// project may come from somebody else, with these beside it. None of them may
+/// be a link, and an unfinished change (`-journal`) may not name a further file,
+/// which SQLite would look for wherever that is; the engine never writes one that does.
+fn beside(path: &Path) -> Result<()> {
+    let refuse = |file: &Path, why: &str| Err(Error::new(Code::UnsafePath, format!("{} {why}, and the engine does not follow it. If the project came from somebody else, ask for the .toma file alone; if it is yours, move that file away and open the project again", file.display())));
+    for ending in ["-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(ending);
+        let file = std::path::PathBuf::from(name);
+        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+        if meta.is_symlink() {
+            return refuse(&file, "is a link");
+        }
+        if ending == "-journal" && names_another(&file).unwrap_or(false) {
+            return refuse(&file, "names another file");
+        }
+    }
+    Ok(())
+}
+
+/// Whether a rollback journal ends in the name of a super-journal: the name,
+/// its length and sum as four bytes each, and the eight a journal is known by.
+fn names_another(journal: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(journal)?;
+    let mut end = [0u8; 16];
+    file.seek(SeekFrom::End(-16))?;
+    file.read_exact(&mut end)?;
+    Ok(end[8..] == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7] && end[..4] != [0; 4])
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
+    beside(path)?;
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
@@ -281,7 +315,7 @@ fn initial(conn: &Connection) -> Result<State> {
         Some(s) => Some(json(&s, "timeline")?),
         None => None,
     };
-    Ok(State { name: None, canvas, background: None, layers: Vec::new(), timeline })
+    Ok(State { name: None, canvas, background: None, layers: Vec::new(), timeline, layer_groups: Vec::new() })
 }
 
 pub fn revisions(conn: &Connection) -> Result<Vec<Revision>> {
@@ -732,11 +766,11 @@ impl AssetCheck for Check<'_> {
     fn svg_paths(&self, hash: &str) -> Result<Vec<String>> {
         Ok(svg::parse(&asset_bytes(self.0, hash)?)?.paths.into_iter().map(|p| p.id).collect())
     }
-    fn place_vector(&self, v: &Vector) -> Result<()> {
+    fn place_vector(&self, v: &Vector, outer: f64) -> Result<()> {
         let doc = svg::parse(&asset_bytes(self.0, &v.svg)?)?;
         let placed = svg::place(&doc, v)?;
         // Keys may draw it larger than it rests: judge it at that size too.
-        let largest = crate::staging::largest_scale(&v.staging);
+        let largest = crate::staging::largest_scale(&v.staging) * outer;
         if largest > 1.0 {
             svg::place(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
         }
@@ -838,6 +872,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
     let mut nothing = None;
+    let mut held = crate::locks::Held::default();
     for (i, op) in ops.iter().enumerate() {
         let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
         let transitions = transitions_of(&state);
@@ -845,7 +880,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
         };
-        let (s, inv) = match state::apply(&mut state, op, revision, i, Some(&Check(&tx))) {
+        let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
             Ok(done) => done,
             // Asks for what is so already: left out. A refused op may have begun
             // its change, so the state is made again from what came before it.
@@ -869,6 +904,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
         stored.push(s);
         inverse.push(inv);
     }
+    held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
     // A batch that changes nothing at all makes no revision, and nothing to undo.
     if let Some(e) = nothing.filter(|_| stored.is_empty()) {
@@ -1187,6 +1223,14 @@ pub fn assets(conn: &Connection) -> Result<Vec<AssetInfo>> {
     rows.collect::<rusqlite::Result<_>>().map_err(db)
 }
 
+/// What an embedded asset is, without its bytes.
+pub fn asset_info(conn: &Connection, hash: &str) -> Result<AssetInfo> {
+    let row = conn.query_row("SELECT kind, name, length(bytes), width, height FROM assets WHERE hash = ?1", [hash], |r| {
+        Ok(AssetInfo { hash: hash.to_string(), kind: kind_of(&r.get::<_, String>(0)?), name: r.get(1)?, bytes: r.get::<_, i64>(2)? as u64, width: r.get(3)?, height: r.get(4)? })
+    });
+    row.optional().map_err(db)?.ok_or_else(|| Error::new(Code::NotFound, format!("this project has no asset {hash}")))
+}
+
 pub fn asset_bytes(conn: &Connection, hash: &str) -> Result<Vec<u8>> {
     let bytes: Option<Vec<u8>> = conn.query_row("SELECT bytes FROM assets WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
     let bytes = bytes.ok_or_else(|| Error::new(Code::NotFound, format!("no embedded asset {hash}")))?;
@@ -1283,5 +1327,54 @@ mod move_media_tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(left.is_empty(), "{} left: {:?}", left.len(), &left[..left.len().min(12)]);
+    }
+}
+
+#[cfg(test)]
+mod beside_tests {
+    use super::*;
+
+    /// What came beside a project is looked at before SQLite opens it: a link is not
+    /// followed and a journal cannot send it looking for a further file. One that an
+    /// interrupted save left is rolled back as always.
+    #[test]
+    fn files_beside_a_project_lead_nowhere() {
+        let dir = std::env::temp_dir().join(format!("tomada-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("cut")).unwrap();
+        let project = dir.join("p.toma");
+        let conn = create(&project, Canvas { width: 160, height: 90 }, None).unwrap();
+
+        // Copied in the middle of a save, as a crash leaves it.
+        conn.execute_batch("PRAGMA cache_size = 1; BEGIN IMMEDIATE; UPDATE meta SET value = 'gone' WHERE key = 'canvas';").unwrap();
+        conn.execute("INSERT INTO meta VALUES ('big', ?1)", [format!("{:?}", vec![7u8; 200_000])]).unwrap();
+        let (cut, journal) = (dir.join("cut/p.toma"), dir.join("cut/p.toma-journal"));
+        std::fs::copy(dir.join("p.toma-journal"), &journal).unwrap();
+        std::fs::copy(&project, &cut).unwrap();
+        conn.execute_batch("ROLLBACK").unwrap();
+        drop(conn);
+        assert!(std::fs::metadata(&journal).unwrap().len() > 512);
+        assert_eq!(replay(&open(&cut).unwrap(), None).unwrap().1.canvas, Canvas { width: 160, height: 90 });
+        assert!(!journal.exists(), "used, and gone");
+
+        // One that names a further file is refused, and left as it is.
+        let name = br"\\server\share\x-mj";
+        let sum: u32 = name.iter().map(|b| *b as u32).sum();
+        let named = [&[0u8; 512][..], &1u32.to_be_bytes(), name, &(name.len() as u32).to_be_bytes(), &sum.to_be_bytes(), &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]].concat();
+        std::fs::write(&journal, &named).unwrap();
+        let e = open(&cut).err().unwrap();
+        assert!(e.code == Code::UnsafePath && e.message.contains("names another file"), "{e}");
+        assert_eq!(std::fs::read(&journal).unwrap(), named);
+        std::fs::remove_file(&journal).unwrap();
+        #[cfg(unix)]
+        for ending in ["-journal", "-wal", "-shm"] {
+            let beside = dir.join(format!("cut/p.toma{ending}"));
+            std::os::unix::fs::symlink(dir.join("elsewhere"), &beside).unwrap();
+            let e = open(&cut).err().unwrap();
+            assert!(e.code == Code::UnsafePath && e.message.contains("is a link"), "{ending}: {e}");
+            std::fs::remove_file(&beside).unwrap();
+        }
+        open(&cut).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

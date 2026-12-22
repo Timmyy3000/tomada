@@ -14,10 +14,11 @@ const INSTRUCTIONS: &str = "Tomada edits stills, type, vector art, motion and vi
 When the user means the project they have open in the Tomada app and gives no path, call app_session first: it lists the projects open in the app, the value to pass as project for each, and the revision to edit from. \
 Every edit names the revision it expects; on stale_revision read project_status and retry. For the entire state pass detail=full to project_status. A batch commits completely or not at all, and repeating a batch_id returns the saved result instead of editing twice. \
 Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply with set_background, add_text and add_vector, render_png, then layer_inspect to check where the ink landed. \
-Type: add_text shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
+Type: add_text needs a font from asset_import: when the user has none, path \"DM Sans\" with kind font gives a bundled one. It shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
 Name parts of a line with ranges (start..end in characters, end exclusive). To change wording use edit_text on just the characters that change: ranges before them keep their numbers, ranges after them shift, and an edit that would cut through a range is refused. \
 Vector: add_vector places an imported SVG; layer_inspect lists its paths by id; update_path changes one path's d, fill or opacity and leaves every other path alone. Paths may be filled and stroked (butt caps, mitre joins). SVG features that cannot be drawn exactly (gradients, dashes, round caps, shapes other than path) are refused by name at import. \
 Motion needs a project with frame_rate. To move, scale, turn or fade a whole graphic or line of text, give it a start and duration (add_text, add_vector or set_layer) and keyframes: set_keyframes with layer, one property at a time, the same as for a video clip. ease spring or back on the last key makes it overshoot and settle. \
+Group: give layers that belong together a group (add_text, add_vector or set_layer), such as page or page/card; then set_group moves, scales, turns, fades, hides or locks them as one, and move_group, trim_group and remove_group edit them as one. A camera over a page of live words is scale and position keys on its group. \
 For letters one by one, and for drawing strokes, set_motion: it gives a text layer channels over time: depth (pixels behind the picture, toward a vanishing point), opacity, squash (vertical scale on the baseline), tracking (extra pixels between clusters) and a camera that zooms the line about one cluster; a vector layer takes trim, the fraction of each stroke that is drawn. Both take blur, a Gaussian blur of the whole layer in pixels. \
 A channel is a base value plus tracks; a track adds amount * ease(progress) over start..start+duration, in exact seconds on the motion's own clock, and stagger delays it per cluster. The layer is on screen only for the motion's start..start+duration. \
 Every frame is a pure function of the project and the frame number: render_png with frame renders one output frame, the same pixels as that frame of render_range (ask for frame_hashes to compare), in any order. layer_inspect with frame returns every channel's value and where the ink lands at that frame. \
@@ -31,7 +32,7 @@ timeline_export writes a cuts-only timeline for another editor and reports what 
 Captions: add_cue puts a cue of text on timeline time, burned over everything in renders and previews; set_caption_style sets the font, weight, size, position and background of every cue or one; set_caption_track hides or locks the track; captions_export writes the cues as .srt or .vtt. \
 Rendering is incremental: a composited frame is kept under a key made of everything that decides its pixels, and render_png, render_range and render_compare reuse it from any revision, branch or range in which that picture appears again. Each result's reuse says which frames were reused, which were rendered and which needed no compositing. \
 After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. cache_status shows the cache and its size limit; cache_clear empties it. \
-Picture: on a timeline the video clip on the highest track is on top and fills the canvas; set_transform scales, turns, moves or fades a clip, and then the clips on the tracks below show round and through it. set_mask shows only part of a clip, by a shape or a matte. \
+Picture: on a timeline the video clip on the highest track is on top and fills the canvas; set_transform scales, turns, moves or fades a clip, and then the clips on the tracks below show round and through it. set_mask shows only part of a clip, by a shape or a matte; matte_make cuts people out and gives the matte. \
 Effects: add_effect puts one on a video clip or on a text or vector layer: blur, colour_adjust (exposure, temperature, tint, contrast, saturation; for skin or white of the wrong colour), or an effect file by name, which is one drawing function in WGSL with a manifest of its parameters. To make a new look, effect_read template for a commented example, write your own, effect_create to check and store it, effect_test to see it on a sheet and measure it, then add_effect with params; set_keyframe moves any number, colour or point of it. effect_list shows what there is; effect_read gives any effect's source to learn from. \
 Sound: every audio clip is a whole-sample copy of its source and all heard tracks are summed: a track that is muted is left out of every mix, render and export; render_audio, audio_measure and render_range list it in silent_tracks when it has a clip in the range, and render_compare does not report it. set_clip_gain sets the level of a whole clip and stays with it through trims, moves and cuts; set_gain changes the level of part of one clip, such as a single word, by exact timeline seconds; it touches only that clip's samples inside the interval, which timeline_inspect lists under gains. set_fade fades a clip in and out; set_track gives a track a role, mutes it or sets its level (to hear some tracks alone, pass tracks to the render; solo is not stored); set_master_gain sets the level of the whole mix, stored in the project, and timeline_inspect lists every track with whether it is heard; set_duck makes a track such as music go down under every clip placed on tracks with the roles it names, such as voiceover, and timeline_inspect lists each duck with its samples. \
 render_audio writes a range of the mix as a .wav at a fixed master_gain_db (a level for that render, on top of the project's own master level), for previewing an edit and for comparing two revisions sample by sample; render only the edited interval for a quick preview. render_audio and audio_measure keep decoded sound in the cache by the content of its file, so a mix after an edit does not decode again; the mix itself is always computed. render_range and render_compare decode their sound on every call. \
@@ -63,11 +64,12 @@ pub fn tools() -> Value {
     let project = json!({ "type": "string", "description": "Project file path relative to the workspace root, ending in .toma" });
     let revision = json!({ "type": "integer", "description": "Revision to read. Defaults to the head." });
     let expected = json!({ "type": "integer", "description": "The head revision this edit was planned against. The edit is refused if the head has moved." });
-    let time = |what: &str| json!({ "type": ["string", "integer"], "description": format!("{what}. Exact seconds, such as 2 or \"3/2\".") });
+    let time = |what: &str| json!({ "type": ["string", "integer"], "description": format!("{what}. Seconds, 2 or \"3/2\"") });
     let branch = json!({ "type": "string", "description": "Branch to edit. Default main. Create others with branch_create." });
     let render_branch = json!({ "type": "string", "description": "Render the tip of this branch, read once when the call starts. Not with revision. Default: main's tip." });
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
+    let drawn_item = json!({ "type": "object" });
     let clean = json!({ "type": "boolean", "description": "Draw every frame from the project alone: the frame cache is neither read nor written. Default false." });
     let tracks = json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 63 }, "description": "Mix only the clips on these audio tracks. Default every track." });
     let master = json!({ "type": "number", "minimum": -120, "maximum": 24, "description": "A fixed level for the whole mix, in decibels. Default 0." });
@@ -115,7 +117,7 @@ pub fn tools() -> Value {
         json!({ "type": "object", "description": description, "properties": p, "required": required, "additionalProperties": false })
     };
     let layer_id = |what: &str| json!({ "type": "string", "description": what });
-    // A channel is described once, in the motion's description; each copy carries only its shape.
+    // A channel is described once, in the motion's description.
     let exact = json!({ "type": ["string", "integer"] });
     // The shape of an ease stays in the schema itself: a client that drops descriptions still sees it.
     let power = json!({ "type": "integer", "minimum": 1, "maximum": 8 });
@@ -132,6 +134,8 @@ pub fn tools() -> Value {
                     "ease": ease },
                   "required": ["amount", "start", "duration", "ease"], "additionalProperties": false } } },
         "required": ["base"], "additionalProperties": false });
+    // The shape is written out once, for blur, which every layer takes.
+    let like_blur = |what: &str| json!({ "type": "object", "description": format!("{what} Shaped as blur is"), "properties": { "base": {}, "tracks": {} }, "required": ["base"], "additionalProperties": false });
     let motion = json!({
         "type": ["object", "null"],
         "description": "How the layer moves. The layer is on screen only for start..start+duration. Text layers take depth, opacity, squash, tracking, projection and camera; vector layers take trim; both take blur. A channel left out keeps its resting value. null removes the motion. \
@@ -140,16 +144,16 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         "properties": {
             "start": time("Timeline time at which the layer appears and the motion's clock reads 0. Default 0"),
             "duration": time("How long the layer stays (end exclusive). Left out: to the end of the timeline"),
-            "depth": channel("Text: pixels behind the picture plane, per cluster. A cluster shrinks toward the vanishing point by focal / (focal + depth). Rest is 0."),
-            "opacity": channel("Text: per cluster, clamped to 0..1, multiplied by the layer's opacity. Rest is 1."),
-            "squash": channel("Text: vertical scale of each cluster about the middle of its advance on the baseline. Rest is 1."),
-            "tracking": channel("Text: extra pixels between clusters, added to tracking_px. The line stays aligned as it widens, and optional ligatures are off. Rest is 0."),
+            "depth": like_blur("Text: pixels behind the picture plane, per cluster. A cluster shrinks toward the vanishing point by focal / (focal + depth). Rest is 0."),
+            "opacity": like_blur("Text: per cluster, clamped to 0..1, multiplied by the layer's opacity. Rest is 1."),
+            "squash": like_blur("Text: vertical scale of each cluster about the middle of its advance on the baseline. Rest is 1."),
+            "tracking": like_blur("Text: extra pixels between clusters, added to tracking_px. The line stays aligned as it widens, and optional ligatures are off. Rest is 0."),
             "projection": { "type": "object", "description": "Text: where depth recedes to. Default: the centre of the canvas, focal 1000.",
                 "properties": { "vanish_x": { "type": "number" }, "vanish_y": { "type": "number" }, "focal": { "type": "number", "exclusiveMinimum": 0 } },
                 "required": ["vanish_x", "vanish_y", "focal"], "additionalProperties": false },
             "camera": { "type": "object", "description": "Text: zoom the whole line about the centre of one cluster's resting ink. That point never moves, so a zoom into a letter with an opening passes through it.",
                 "properties": {
-                    "scale": channel("1 is no zoom. Must stay above 0."),
+                    "scale": like_blur("1 is no zoom. Must stay above 0."),
                     "target": { "type": "object", "description": "Exactly one of range, text and cluster.",
                         "properties": {
                             "range": { "type": "string", "description": "A named range covering one cluster. Follows the letter through edits to the wording." },
@@ -158,7 +162,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                             "cluster": { "type": "integer", "minimum": 0, "description": "Position in the line from the left, from 0." } },
                         "additionalProperties": false } },
                 "required": ["scale", "target"], "additionalProperties": false },
-            "trim": channel("Vector: the fraction of each stroked path's length that is drawn, from its start, clamped to 0..1. Rest is 1. Fills are not trimmed."),
+            "trim": like_blur("Vector: the fraction of each stroked path's length that is drawn, from its start, clamped to 0..1. Rest is 1. Fills are not trimmed."),
             "blur": channel("Text and vector: a Gaussian blur of the whole layer, as its standard deviation in canvas pixels, 0 to 64. Ink spreads about three times that far. Rest is 0, which draws the layer exactly as without a blur. Stagger does not apply.")
         },
         "additionalProperties": false });
@@ -198,6 +202,8 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
     let motion_ref = json!({ "type": ["object", "null"], "description": "A motion, exactly as set_motion takes it (see set_motion for every channel). Often clearer to add the layer first and give it set_motion." });
     let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in Unicode code points. Must not fall inside an accented letter or other grapheme." });
     let effect_params = json!({ "type": "object", "description": "Effect files only: values by param name: a number, \"#rrggbb\", { x, y }, true or false, or a choice. One left out has its default", "additionalProperties": true });
+    let group_name = json!({ "type": "string", "description": "A group to put it in, such as page, or page/card for one inside another. A group is there as soon as a layer names it; the group ops act on all its layers" });
+    let group_path = json!({ "type": "string" });
     let ops = json!({
         "type": "array",
         "minItems": 1,
@@ -211,7 +217,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                  "add_title", &["op", "text", "font", "size_px", "x", "y"]),
             with(json!({ "id": { "type": "string", "description": "Layer to change. Only the fields given are changed." } }), "update_title", &["op", "id"]),
             { "type": "object", "properties": { "op": { "const": "remove_layer" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Place one stream of an imported media file on the timeline. It occupies start .. start + duration (end exclusive) and plays the source from source_in. Picture and sound are separate clips. Sound must be mono or stereo; more channels are refused, there is no downmix. Sound at another sample rate than the timeline's (8000 to 192000 Hz) is resampled by the engine, and the clip then carries a resampler field naming the filter; never send that field.",
+            { "type": "object", "description": "Place one stream of an imported media file on the timeline. It occupies start .. start + duration (end exclusive) and plays the source from source_in. Picture and sound are separate clips. Sound must be mono or stereo; at another rate than the timeline's (8000 to 192000 Hz) it is resampled, and the clip then carries a resampler field: never send that field.",
               "properties": { "op": { "const": "add_clip" },
                 "id": { "type": "string", "description": "Optional clip id. Assigned and returned when omitted." },
                 "media": { "type": "string", "description": "hash of an imported media file" },
@@ -226,7 +232,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                       "gain_db": { "type": "number", "minimum": -120, "maximum": 24 }, "ramp": time("Length of each ramp. Default 0") },
                     "required": ["id", "offset", "duration", "gain_db"], "additionalProperties": false } } },
               "required": ["op", "media", "stream", "start", "duration"], "additionalProperties": false },
-            { "type": "object", "description": "Set the level of part of an audio clip, such as one word, or replace the level change that has this id. Give the interval as start and end on the timeline, or as offset and duration on the clip; never a mix. It is stored on the clip and moves with it. It changes output samples ceil(start * audio_rate) .. ceil(end * audio_rate) of that clip and no others; timeline_inspect lists them. Changes on one clip cannot overlap.",
+            { "type": "object", "description": "Set the level of part of an audio clip, such as one word, or replace the level change that has this id. Give the interval as start and end on the timeline, or as offset and duration on the clip; never a mix. It is stored on the clip and moves with it. Changes on one clip cannot overlap.",
               "properties": { "op": { "const": "set_gain" },
                 "clip": { "type": "string", "description": "An audio clip" },
                 "id": { "type": "string", "description": "Optional id of the level change. Assigned and returned when omitted. An existing id is replaced." },
@@ -237,50 +243,53 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "gain_db": { "type": "number", "minimum": -120, "maximum": 24, "description": "Decibels. Every sample of the clip inside is multiplied by 10^(gain_db / 20): -6.0206 halves it, 0 changes nothing." },
                 "ramp": time("Default 0, a step at both ends. Otherwise the level moves in a straight line of amplitude over this long at the start and back over this long at the end, both inside the interval") },
               "required": ["op", "clip", "gain_db"], "additionalProperties": false },
-            { "type": "object", "description": "Set the level of a whole audio clip in decibels: the simple volume of a clip. It belongs to the clip, so trim_clip, move_clip and split_clip leave it as it is and both parts of a cut clip keep it; 0 puts the clip back to its source level. Use set_gain instead for part of a clip, such as one word. The clip's level, its fades, its level changes and its track's duck multiply. The clip in timeline_inspect and full project_status carries gain_db when it is not 0.",
+            { "type": "object", "description": "Set the volume of a whole audio clip in decibels. It stays with the clip through trims, moves and cuts; 0 is the source level. For part of a clip, such as one word, use set_gain. The clip's level, fades, level changes and its track's duck multiply.",
               "properties": { "op": { "const": "set_clip_gain" }, "clip": { "type": "string", "description": "An audio clip" },
                 "gain_db": { "type": "number", "minimum": -120, "maximum": 24, "description": "Decibels. Negative is quieter; -6 is about half the amplitude" } },
               "required": ["op", "clip", "gain_db"], "additionalProperties": false },
-            { "type": "object", "description": "Set how an audio clip comes up from silence at its start (fade_in) and goes down to silence at its end (fade_out), in exact seconds; only the fields given change and 0 removes a fade. A fade is a straight line of amplitude inside the clip: no sample outside the fade changes. The two must fit in the clip. For a crossfade, put the two clips on different tracks, overlapping, one fading out under the other fading in. timeline_inspect lists the samples under fades.",
+            { "type": "object", "description": "Fade an audio clip up from silence at its start (fade_in) and down to silence at its end (fade_out). Only the fields given change; 0 removes a fade. A fade is a straight line of amplitude inside the clip, and the two must fit in it. For a crossfade, overlap two clips on different tracks, one fading out under the other fading in.",
               "properties": { "op": { "const": "set_fade" }, "clip": { "type": "string", "description": "An audio clip" },
                 "fade_in": time("Length of the fade at the start of the clip"), "fade_out": time("Length of the fade at the end of the clip") },
               "required": ["op", "clip"], "additionalProperties": false },
-            { "type": "object", "description": "Cut a clip in two at a time on the timeline. Nothing seen or heard changes: the two clips together play exactly what the one played. Give exactly one of at and frame. The first clip keeps the id and ends at the cut; the second starts there and takes new_id, or a generated id that the returned op reports. Each keeps what lies on its side: the fade in stays with the first, the fade out with the second, and a level change goes to the clip it lies in; a level change the cut crosses is divided at the cut, and a ramped one keeps its whole shape in both parts (cut_before and cut_after on each part say how much of it lies outside the clip). Refused with nothing changed if the cut is not inside the clip or is inside one of its fades: change the fade first. To cut a picture and its sound together, put one split_clip for each in the same ops batch: both happen or neither, and one undo reverses both.",
+            { "type": "object", "description": "Cut a clip in two at a time on the timeline: give one of at and frame. Together the two play exactly what the one played. The first keeps the id and the fade in; the second takes new_id and the fade out. A level change stays on its side, or is divided at the cut. Refused if the cut is not inside the clip or is inside a fade. To cut a picture and its sound together, put one split_clip for each in the same batch.",
               "properties": { "op": { "const": "split_clip" }, "id": { "type": "string" },
                 "at": time("Where to cut, strictly inside the clip"),
                 "frame": { "type": "integer", "description": "Where to cut, as a timeline frame number, instead of at" },
                 "new_id": { "type": "string", "description": "Id for the second clip. Default: generated." } },
               "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Make one clip of two that a cut separates. next must start where id ends, on the same track, from the same media, going on in the source exactly where id stops. The result keeps id, the fade in of id, the fade out of next and every level change of both; nothing seen or heard changes. This is what undo stores for split_clip, and it heals a cut made by one. Refused with nothing changed if the two do not meet like that or there is a fade at the cut.",
+            { "type": "object", "description": "Heal a cut: make one clip of two. next must start where id ends, on the same track, from the same media, going on in the source where id stops, with no fade at the cut. The result keeps id, the fade in of id, the fade out of next and every level change; nothing seen or heard changes.",
               "properties": { "op": { "const": "join_clips" }, "id": { "type": "string", "description": "The earlier clip; its id is kept" }, "next": { "type": "string", "description": "The clip that follows it" } },
               "required": ["op", "id", "next"], "additionalProperties": false },
-            { "type": "object", "description": "Set what an audio track is for, mute it, or set its level: the track's fader. Only the fields given change. A track is heard when it is not muted, in every mix, render and export. A role is a label and never changes the sound. gain_db multiplies every clip on the track, together with each clip's own level, its fades, level changes and duck; 0 puts it back. Do not use solo: it is no longer stored and solo true is refused. To hear some tracks alone, pass tracks to render_audio, render_range or audio_measure; solo false only clears a solo an older Tomada stored. timeline_inspect lists every track with whether it is heard.",
-              "properties": { "op": { "const": "set_track" }, "track": { "type": "integer", "minimum": 0, "maximum": 63, "description": "An audio track number. It needs no clips." },
-                "role": { "enum": ["dialogue", "voiceover", "music", "effects", "audio"], "description": "audio is the default: nothing in particular." },
-                "muted": { "type": "boolean" },
-                "gain_db": { "type": "number", "minimum": -120, "maximum": 24, "description": "The track's level in decibels. Negative is quieter; 0 is the source level" },
-                "solo": { "type": "boolean", "description": "Only false, to clear a solo an older Tomada stored. Do not set it to true." } },
+            { "type": "object", "description": "Set what an audio track is for, mute it, or set its level; or hide a video track. Lock either. Only the fields given change. A role is a label and never changes the sound. A muted track is left out of every mix; a hidden one is left out of every picture and export and covers nothing, and the film keeps its length. A locked track refuses every edit to it and its clips; mute, hide and lock can always be changed. To hear some tracks alone, pass tracks to a render instead.",
+              "properties": { "op": { "const": "set_track" }, "stream": { "enum": ["audio", "video"], "description": "Which kind of track. Default audio" },
+                "track": { "type": "integer", "minimum": 0, "maximum": 63, "description": "It needs no clips." },
+                "role": { "enum": ["dialogue", "voiceover", "music", "effects", "audio"], "description": "Audio. audio is the default: nothing in particular." },
+                "muted": { "type": "boolean", "description": "Audio" },
+                "gain_db": { "type": "number", "minimum": -120, "maximum": 24, "description": "Audio: decibels; negative is quieter, 0 the source level" },
+                "hidden": { "type": "boolean", "description": "Video" },
+                "locked": { "type": "boolean" },
+                "solo": { "type": "boolean", "description": "Only false, to clear a solo an older Tomada stored" } },
               "required": ["op", "track"], "additionalProperties": false },
-            { "type": "object", "description": "Set the level of the whole mix in decibels: the master fader, stored in the project and undone like any edit. It multiplies the sum of the heard tracks in every mix, render and export, including render_range, audio_measure and a loudness_target render (which then measures the mix with it). 0 puts it back. project_status carries it as timeline.master_gain_db when it is not 0. render_audio's own master_gain_db is a separate level for that one render, applied on top.",
+            { "type": "object", "description": "Set the level of the whole mix in decibels, stored in the project. It applies to every mix, render and export; 0 puts it back. render_audio's own master_gain_db is for that one render, on top.",
               "properties": { "op": { "const": "set_master_gain" },
                 "gain_db": { "type": "number", "minimum": -120, "maximum": 24, "description": "Decibels. Negative is quieter" } },
               "required": ["op", "gain_db"], "additionalProperties": false },
-            { "type": "object", "description": "Move a track to another place among the tracks of its kind, as a list is reordered: the track at from goes to to, and the tracks between shift by one to make room. Its clips, with their level changes, fades and transforms, and an audio track's role, mute, level and duck go with it. For video the higher track is drawn on top, so moving a track up puts its pictures over the others; for audio only the numbering changes. One undo puts every track back.",
+            { "type": "object", "description": "Move a track to another place among the tracks of its kind, as a list is reordered: those between shift by one. Its clips and settings go with it. A higher video track is drawn on top, so this changes what covers what; for audio only the numbers change.",
               "properties": { "op": { "const": "move_track" }, "stream": { "enum": ["video", "audio"] },
                 "from": { "type": "integer", "minimum": 0, "maximum": 63, "description": "The track to move" },
                 "to": { "type": "integer", "minimum": 0, "maximum": 63, "description": "Where it goes" } },
               "required": ["op", "stream", "from", "to"], "additionalProperties": false },
-            { "type": "object", "description": "Change the canvas size: resolution, a swap of width and height, square or any custom size. Video clips are framed afresh on the new canvas (their framing fits, fills or stretches to it) and their transforms, measured from the centre, stay as they are, so the picture keeps its framing. Titles, text and vector layers keep their size in pixels and their offset from the centre: each position, and a text motion's vanishing point, moves by half the change in width and height. Undo puts every layer back exactly. Renders and exports from then on are at the new size.",
+            { "type": "object", "description": "Change the canvas size. Video clips are framed afresh, and their transforms, measured from the centre, stay. Titles, text and vector layers keep their size in pixels and their offset from the centre.",
               "properties": { "op": { "const": "set_canvas" },
                 "width": { "type": "integer", "minimum": 16, "maximum": 4096 },
                 "height": { "type": "integer", "minimum": 16, "maximum": 4096 } },
               "required": ["op", "width", "height"], "additionalProperties": false },
-            { "type": "object", "description": "Change the timeline's frame rate, audio rate or both. No time is moved: clip, gain, fade and motion times are exact seconds, and each output frame or sample belongs to the clip whose half-open interval holds its start, at whatever rate, so clips that touch still touch. Audio clips whose source is not at the new audio rate are resampled when the sound is decoded. Refused, naming the clip, if a clip that holds at least one frame (video) or sample (audio) would hold none.",
+            { "type": "object", "description": "Change the timeline's frame rate, audio rate or both. No time is moved: all times are exact seconds. Refused, naming the clip, if a clip would no longer hold a whole frame or sample.",
               "properties": { "op": { "const": "set_timeline_rates" },
                 "frame_rate": { "type": ["string", "integer"], "description": "Frames per second, 1 to 240, exact: 30, or a fraction string such as \"30000/1001\"" },
                 "audio_rate": { "type": "integer", "minimum": 8000, "maximum": 192000, "description": "Samples per second" } },
               "required": ["op"], "additionalProperties": false },
-            { "type": "object", "description": "Set how long the finished piece should be, as duration in seconds or frames at the timeline's frame rate; give neither to clear it. A goal for agents and the app to read in project_status as timeline.target_duration (seconds): it changes nothing that is drawn or heard.",
+            { "type": "object", "description": "Set how long the finished piece should be, as duration or frames; give neither to clear it. A goal to read in project_status: it changes nothing drawn or heard.",
               "properties": { "op": { "const": "set_target_duration" },
                 "duration": time("The target length, more than 0 and at most 86400 s"),
                 "frames": { "type": "integer", "minimum": 1, "description": "The target length in frames at the timeline's frame rate. Not with duration" } },
@@ -289,7 +298,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
               "properties": { "op": { "const": "set_project_name" },
                 "name": { "type": "string", "minLength": 1, "maxLength": 200, "description": "1 to 200 characters, no control characters or space at either end" } },
               "required": ["op"], "additionalProperties": false },
-            { "type": "object", "description": "Make an audio track quieter while clips on other tracks play: music under a voice. The track ducks under every clip on another heard audio track whose role is in by (set roles with set_track). It is where those clips are placed that counts, not what they sound like. The track falls over the attack before each clip starts, stays depth_db down while the clip lasts and comes back over the recovery after it ends; where clips are close the deepest wins. This is a rule for the whole track and for every clip on tracks with those roles, including clips added later; it cannot be pointed at one clip. To lower the music under one chosen clip only, use set_gain on the music over that clip's interval instead. Setting it again replaces it. timeline_inspect lists every duck with its samples.",
+            { "type": "object", "description": "Make an audio track quieter while clips on other tracks play: music under a voice. It ducks under every clip, now or added later, on another heard audio track whose role is in by (set roles with set_track): down over the attack before each clip starts, depth_db down while it lasts, back over the recovery. Where the clips are counts, not what they sound like. To lower music under one chosen clip only, use set_gain. Setting it again replaces it.",
               "properties": { "op": { "const": "set_duck" }, "track": { "type": "integer", "minimum": 0, "maximum": 63, "description": "The audio track that ducks" },
                 "by": { "type": "array", "minItems": 1, "items": { "enum": ["dialogue", "voiceover", "music", "effects", "audio"] }, "description": "Roles of the tracks to duck under, for example [\"voiceover\", \"dialogue\"]" },
                 "depth_db": { "type": "number", "minimum": -120, "exclusiveMaximum": 0, "description": "How far down, for example -12" },
@@ -301,13 +310,13 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
               "properties": { "op": { "const": "restore_clip" }, "clip": { "type": "object" } }, "required": ["op", "clip"], "additionalProperties": false },
             { "type": "object", "description": "Remove one level change from an audio clip.",
               "properties": { "op": { "const": "remove_gain" }, "clip": { "type": "string" }, "id": { "type": "string" } }, "required": ["op", "clip", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Move a clip in time, to another track of its own kind, or both in one step. It stays the same clip: its id, source_in, duration, level changes and fades are kept. Give start or delta_frames (not both) to move in time, track to change track, or one of each. Where it lands must be free on that track, or nothing moves. Role, mute, solo and duck belong to the track, so the clip is heard as its new track is.",
+            { "type": "object", "description": "Move a clip in time (start or delta_frames), to another track of its kind (track), or both. It keeps its id, source_in, duration, level changes and fades. Where it lands must be free, or nothing moves.",
               "properties": { "op": { "const": "move_clip" }, "id": { "type": "string" },
                 "start": time("New timeline position"),
                 "delta_frames": { "type": "integer", "description": "Timeline frames to move by. Negative is earlier: -6 moves the clip six frames earlier." },
                 "track": { "type": "integer", "minimum": 0, "maximum": 63, "description": "The track to move to: a video track for a video clip, an audio track for an audio clip. Leave out to stay on the same track." } },
               "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Set where a video clip's picture is drawn and how strongly. Without a transform a clip sits centred at the size its framing gives, which is the whole canvas unless it is framed fit or fill, and a clip that covers the canvas hides the video tracks below it. With one, that picture is scaled and turned about its own centre, its centre is put x, y pixels from the centre of the canvas, and it is mixed over what is below by opacity: the clips on lower video tracks, then the still background, then black. Use it for an inset such as picture in picture: put the inset on a higher track and give it a scale and a position. framing sets how the source is sized to the canvas before the rest applies, as add_clip describes it. Nothing is cut off before the transform, only at the canvas edge after it, so a fill clip at scale 0.5 shows the whole filled picture at half size. Only the fields given change; the rest stay as they are, starting from x 0, y 0, scale 1, rotation 0, opacity 1, framing stretch. Setting all of them back to those removes the transform. The clip keeps its transform when moved or trimmed. Full project_status shows it on the clip and timeline_inspect lists the clips showing under each one.",
+            { "type": "object", "description": "Set where a video clip's picture is drawn and how strongly. Without a transform it sits centred at the size its framing gives, and a clip that covers the canvas hides the video tracks below. With one, the picture is scaled and turned about its centre, put x, y pixels from the centre of the canvas, and mixed over what is below by opacity. For picture in picture, put the inset on a higher track with a scale and a position. Only the canvas edge cuts it off. Only the fields given change, from x 0, y 0, scale 1, rotation 0, opacity 1, framing stretch.",
               "properties": { "op": { "const": "set_transform" }, "clip": { "type": "string", "description": "A video clip" },
                 "x": { "type": "number", "minimum": -65536, "maximum": 65536, "description": "Canvas pixels the clip's centre is to the right of the canvas centre; negative is left" },
                 "y": { "type": "number", "minimum": -65536, "maximum": 65536, "description": "Canvas pixels the clip's centre is below the canvas centre; negative is up" },
@@ -336,7 +345,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Remove an effect from a clip or layer, with its keys.",
               "properties": { "op": { "const": "remove_effect" }, "clip": { "type": "string" }, "layer": { "type": "string" }, "id": { "type": "string" } },
               "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Show only part of a video clip's picture: a shape, or a matte. What it hides lets the tracks and layers below show. Give exactly one of svg, path and matte. It applies to the picture as framed and after the clip's effects, before its transform, so it moves with the clip. A shape is in canvas pixels as the clip lies without a transform. To keep one part sharp over a soft background, put the same clip on two tracks at one start and source_in: blur the lower, mask the upper; a layer with below_track goes between. Animate it with set_keyframes, property mask. null removes the mask and its keys.",
+            { "type": "object", "description": "Show only part of a video clip's picture: a shape, or a matte. What it hides lets the tracks and layers below show. Give exactly one of svg, path and matte. It applies after the clip's effects and before its transform, so it moves with the clip. A shape is in canvas pixels as the clip lies without a transform. To keep one part sharp over a soft background, put the same clip on two tracks at one start and source_in: blur the lower, mask the upper; a layer with below_track goes between. Animate it with set_keyframes, property mask. null removes the mask and its keys.",
               "properties": { "op": { "const": "set_mask" }, "clip": { "type": "string", "description": "A video clip" },
                 "mask": { "type": ["object", "null"], "properties": {
                     "svg": { "type": "string", "description": "hash of an imported SVG asset. Whatever it paints shows, whatever its colour" },
@@ -350,7 +359,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                     "grow": { "type": "number", "minimum": -100, "maximum": 100, "description": "Moves the edge outward, or inward when negative, before it is softened" } },
                   "additionalProperties": false } },
               "required": ["op", "clip", "mask"], "additionalProperties": false },
-            { "type": "object", "description": "Put a dissolve on a cut: video clip from ends exactly where video clip to starts, on the same track. Over cut - before to cut + after, to is drawn over from with opacity rising linearly from 0 to 1; the cut and both clips' timing stay as they are, and sound is unchanged. Past the cut from plays on into its source after its out point and to from before its in point; where the source has no frames there, it holds its last or first frame. Each clip keeps its own effects, keyframes and transform. Refused when either side is negative, both are 0, before is longer than from or after than to, the cut already has one, or a clip between two transitions would not hold the after of the one into it and the before of the one out of it. An edit that separates the clips removes the transition, and a side that no longer fits its clip is shortened; the result's notes list each, and undo restores them. Each op of a batch counts on its own: a batch that separates the clips and closes the gap again removes it, so add it again at the end of that batch.",
+            { "type": "object", "description": "Put a dissolve on a cut: video clip from ends exactly where video clip to starts, on the same track. Over cut - before to cut + after, to is drawn over from with opacity rising linearly from 0 to 1. The cut, both clips' timing and the sound stay as they are; past the cut each plays on in its source, or holds its last or first frame where there is none. Refused when either side is negative or both are 0, when a side is longer than its clip, or when the cut already has one. An edit that separates the clips removes it and one that shortens them shortens it, with a note; in a batch each op counts on its own, so add it again at the end.",
               "properties": { "op": { "const": "add_transition" }, "transition": { "enum": ["dissolve"] },
                 "from": { "type": "string", "description": "The video clip before the cut" },
                 "to": { "type": "string", "description": "The video clip after the cut, on the same track" },
@@ -366,7 +375,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Remove a transition; the cut is a straight cut again.",
               "properties": { "op": { "const": "remove_transition" }, "id": { "type": "string" } },
               "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Replace the caption track whole, or remove it with null. A track is cues in time order that never overlap, a style, hidden and locked. Cues are burned over everything else in renders and previews unless the track is hidden. Refused while the track is locked, when cues overlap, a cue has no visible text, a blank line, a leading or trailing line break or more than 1000 characters, there are more than 20000, a font is not one imported into the project, or a font lacks a character of a cue (the refusal names it).",
+            { "type": "object", "description": "Replace the caption track whole, or remove it with null. A track is cues in time order that never overlap, a style, hidden and locked. Cues are burned over everything else in renders and previews unless the track is hidden. Refused while locked, or when cues overlap, a cue has nothing visible or a blank line, or a font lacks a character of it (the refusal names it).",
               "properties": { "op": { "const": "set_captions" },
                 "captions": { "type": ["object", "null"], "properties": {
                   "cues": { "type": "array", "description": "Any order; stored in time order. A cue without an id takes one", "items": { "type": "object", "properties": { "id": { "type": "string" }, "start": time("Shown from"), "end": time("Shown until, not including"), "text": { "type": "string" }, "heard": { "type": "string", "description": "What recognition heard, kept apart from corrections. Never shown" }, "style": { "type": "object", "description": "Over the track's, with the fields of set_caption_style; null inherits", "properties": { "font": { "type": ["string", "null"] },
@@ -383,7 +392,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                   "source": { "type": "object", "properties": { "track": { "type": "integer" }, "stamp": { "type": "string" } }, "required": ["track", "stamp"], "additionalProperties": false } },
                   "additionalProperties": false } },
               "required": ["op", "captions"], "additionalProperties": false },
-            { "type": "object", "description": "Add a caption cue on timeline time, and the caption track in the default style when there is none. Refused while locked, when it overlaps another cue, its text has nothing visible, a blank line or a leading or trailing line break, or a font lacks a character of it.",
+            { "type": "object", "description": "Add a caption cue on timeline time, and the caption track in the default style when there is none. Refused as set_captions is.",
               "properties": { "op": { "const": "add_cue" }, "start": time("Shown from"), "end": time("Shown until, not including"),
                 "text": { "type": "string", "description": "Line breaks (\\n) are kept; long lines wrap at 90% of the canvas width" },
                 "id": { "type": "string", "description": "New in the track. Assigned when omitted" } },
@@ -394,7 +403,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Remove a cue; it leaves a gap. Refused while locked.",
               "properties": { "op": { "const": "remove_cue" }, "id": { "type": "string" } },
               "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Set style fields for every cue, or with cue for that cue alone over the track's style. null clears a field (as clear does): a cue's inherits the track's, a track's goes to its default. reset first puts that scope back: the track to the defaults, or the cue's own style removed. Refused while locked or when a font lacks a character of a cue it applies to.",
+            { "type": "object", "description": "Set style fields for every cue, or with cue for that cue alone over the track's style. null clears a field (as clear does), and reset all of them: a cue then has the track's, the track the defaults. Refused while locked or when a font lacks a character of a cue it applies to.",
               "properties": { "op": { "const": "set_caption_style" }, "cue": { "type": "string" },
                 "font": { "type": ["string", "null"], "description": "An imported font's media hash. Every character of the affected cues must be in it" },
                 "weight": { "enum": [400, 500, 600, 700, null], "description": "Weight of the bundled DM Sans; an imported font is drawn as it is" },
@@ -414,7 +423,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             keyed(json!({}), "clear_keyframes", &[], "Remove every key of one property; its static value is used again."),
             keyed(json!({ "keys": { "type": "array", "items": { "type": "object", "properties": { "at": exact, "value": key_shape, "ease": key_ease_shape }, "required": ["at", "value"], "additionalProperties": false } } }), "set_keyframes", &["keys"],
                  "Replace every key of one property at once, each as set_keyframe takes it (ease defaults to linear); an empty list clears it. The way to write a whole move, such as a zoom of a clip or a card that slides in: one set_keyframes per property, all in one edit_apply."),
-            { "type": "object", "description": "Move one edge of a clip and leave the rest where it is: the clip gets shorter or longer at that end, and what it still plays stays at the same timeline time from the same place in its source. Give exactly one of to and delta_frames. The clip keeps its id, track, level changes and fades; a fade stays at its edge. A level change the new edge cuts into is shortened to the clip (removed if nothing is left), and fades that no longer fit are shortened, the trimmed edge's first; the result's notes list each, and undo restores them exactly. Refused with nothing changed only if the trim would leave no clip, reach before the timeline or outside the source, or overlap another clip on the track. To trim a picture and its sound together, put one trim_clip for each in the same ops batch: both happen or neither, and one undo reverses both.",
+            { "type": "object", "description": "Move one edge of a clip; what it still plays stays at the same timeline time. Give one of to and delta_frames. A level change the new edge cuts into, and fades that no longer fit, are shortened, and notes list them. Refused if the trim would leave no clip, reach before the timeline or outside the source, or overlap another clip. To trim a picture and its sound together, put one trim_clip for each in the same batch.",
               "properties": { "op": { "const": "trim_clip" }, "id": { "type": "string" },
                 "edge": { "enum": ["start", "end"], "description": "start: start and source_in move together, duration changes the other way. end: only duration changes." },
                 "to": time("Where the edge goes on the timeline"),
@@ -423,7 +432,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "properties": { "op": { "const": "remove_clip" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
             with_text(json!({ "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
                               "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." },
-                              "start": layer_start, "duration": layer_duration, "below_track": layer_below, "motion": motion_ref }),
+                              "start": layer_start, "duration": layer_duration, "below_track": layer_below, "group": group_name, "motion": motion_ref }),
                  "add_text", "Add one line of shaped text: bidirectional order, joining scripts, ligatures, kerning and accents, with font fallback.",
                  &["op", "text", "font", "size_px", "x", "y"]),
             with_text(json!({ "id": layer_id("Text layer to change. Only the fields given are changed.") }),
@@ -449,16 +458,36 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "paths": { "type": "array", "description": "Path edits to start with. Normally omitted; update_path is the way to edit.",
                     "items": { "type": "object", "properties": { "path": { "type": "string" }, "d": { "type": "string" }, "fill": { "type": "string" }, "opacity": { "type": "number" } },
                                "required": ["path"], "additionalProperties": false } },
-                "start": layer_start, "duration": layer_duration, "below_track": layer_below, "motion": motion_ref },
+                "start": layer_start, "duration": layer_duration, "below_track": layer_below, "group": group_name, "motion": motion_ref },
               "required": ["op", "svg", "x", "y"], "additionalProperties": false },
-            { "type": "object", "description": "Set when a text or vector layer is on screen, which clips it is drawn below, and the point it scales and turns about. Only the fields given change. A layer without start and duration is there for the whole timeline. Its keys and its motion's clock count from its start, so changing start moves everything it does. If its motion had a start or duration, they become the layer's; from then on leave them out of the motion.",
+            { "type": "object", "description": "Set when a text or vector layer is on screen, which clips it is drawn below, and the point it scales and turns about; hide or lock it. Only the fields given change. A layer without start and duration is there for the whole timeline. Its keys and its motion's clock count from its start, so changing start moves everything it does. If its motion had a start or duration, they become the layer's; from then on leave them out of the motion.",
               "properties": { "op": { "const": "set_layer" }, "layer": layer_id("Text or vector layer"),
                 "start": time("When it appears on the timeline"),
                 "duration": { "type": ["string", "integer", "null"], "description": "How long it stays (end exclusive), in exact seconds. null: to the end of the timeline" },
                 "below_track": { "type": ["integer", "null"], "minimum": 0, "maximum": 63, "description": "The video track to be below: with 1 the layer is over clips on track 0 and under clips on track 1 and up. A clip that fills the canvas hides what is below it, unless it has a transform or bars. null: over every clip. timeline_inspect lists the drawing order" },
+                "group": { "type": ["string", "null"], "description": "The group it is in, as in add_text. null: none" },
+                "hidden": { "type": "boolean", "description": "Leave it out of every picture and export, and keep it in the project" },
+                "locked": { "type": "boolean", "description": "Refuse every edit to it until it is unlocked. Hide and lock can always be changed; anything else goes in an op after the one that unlocks it" },
                 "anchor": { "type": ["object", "null"], "description": "Fractions of the layer's line_box in layer_inspect: { x: 0, y: 0 } is its top left corner, { x: 0.5, y: 1 } the middle of its bottom edge. null or { x: 0.5, y: 0.5 }: its middle, the default",
                     "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false } },
               "required": ["op", "layer"], "additionalProperties": false },
+            { "type": "object", "description": "Treat every layer of a group as one: hide it, lock it, or move, scale, turn and fade it with keyframes, on top of what each layer does itself and drawn afresh at every size, so words stay sharp in a push. A camera over a page is a group of the page's layers with scale and position keys. Only the fields given change.",
+              "properties": { "op": { "const": "set_group" }, "group": group_path, "hidden": { "type": "boolean" }, "locked": { "type": "boolean" },
+                "anchor": { "type": ["object", "null"], "description": "The point it scales and turns about, in canvas pixels from the middle of the canvas (x right, y down). null: the middle", "properties": { "x": { "type": "number" }, "y": { "type": "number" } } },
+                "keyframes": { "type": "array", "description": "One entry for each property to set; it replaces that property's keys, and an empty keys clears them. at is in timeline seconds. position is how far the group is moved, { x, y } in pixels, 0, 0 at rest; scale and opacity rest at 1, rotation at 0; opacity multiplies each layer's",
+                  "items": { "type": "object", "properties": { "property": { "enum": ["position", "scale", "rotation", "opacity"] }, "keys": { "type": "array", "description": "As in set_keyframes", "items": { "type": "object" } } }, "required": ["property", "keys"], "additionalProperties": false } } },
+              "required": ["op", "group"], "additionalProperties": false },
+            { "type": "object", "description": "Move every layer of a group: by dx, dy canvas pixels, and in time by seconds (by) or delta_frames. The group's own keys go along.",
+              "properties": { "op": { "const": "move_group" }, "group": group_path, "dx": { "type": "number" }, "dy": { "type": "number" }, "by": exact, "delta_frames": { "type": "integer" } },
+              "required": ["op", "group"], "additionalProperties": false },
+            { "type": "object", "description": "Move one end of a group in time, to a timeline second or by delta_frames. Layers past the new end are cut there; when it grows, those at the old end follow. Refused if a layer would be gone. A layer whose start moves takes its animation with it.",
+              "properties": { "op": { "const": "trim_group" }, "group": group_path, "edge": { "enum": ["start", "end"] }, "to": exact, "delta_frames": { "type": "integer" } },
+              "required": ["op", "group", "edge"], "additionalProperties": false },
+            { "type": "object", "description": "Rename a group, or move it into another with a longer path. to null ungroups: its layers stay, in the group around it if there is one.",
+              "properties": { "op": { "const": "rename_group" }, "group": group_path, "to": { "type": ["string", "null"] } },
+              "required": ["op", "group", "to"], "additionalProperties": false },
+            { "type": "object", "description": "Remove a group and every layer in it.",
+              "properties": { "op": { "const": "remove_group" }, "group": group_path }, "required": ["op", "group"], "additionalProperties": false },
             { "type": "object", "description": "Give a text or vector layer a motion, replace the one it has, or remove it with null. The whole motion is replaced: read it from project_status with detail=full, change it and send it back. Needs a project created with frame_rate.",
               "properties": { "op": { "const": "set_motion" }, "layer": layer_id("Text or vector layer"), "motion": motion },
               "required": ["op", "layer", "motion"], "additionalProperties": false },
@@ -483,8 +512,8 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("project_status", "Read a compact summary with revision, hash, canvas, counts, timeline settings and main undo/redo availability. Pass detail=full for the state at a revision (background, layers in paint order with their text, named ranges and path edits, timeline clips), its hash, every branch with its tip, embedded assets and linked media. A layer with kind text or vector is one; a layer with no kind is a plain title. head_revision is the tip of main.",
             json!({ "project": project, "revision": revision,
                     "detail": { "enum": ["full"], "description": "full: the whole state, every branch, asset and media. Omit for a summary." } }), &["project"]),
-        tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text element, is refused with an unsupported error that names it and where it is.",
-            json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root" }, "kind": { "enum": ["image", "font", "svg"] } }),
+        tool("asset_import", "Embed a PNG still, an OTF/TTF font or an SVG from the workspace into the project. With kind font, path can also name a bundled font: DM Sans, or Noto Sans for Greek, Cyrillic and Vietnamese, with a weight such as DM Sans 700 (400, 500, 600 or 700; 600 without one). Returns its hash, which edits use to refer to it. Not an edit: the revision does not change. An SVG must be paths only (path and g elements, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text element, is refused with an unsupported error that names it and where it is.",
+            json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root, or a bundled font's name such as DM Sans 700" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
         tool("edit_apply", &format!("Commit ops as one revision: all apply or none. Returns the revision, the ops as stored (with assigned ids) and notes when an op changed more than asked (a trim that shortened a fade) or was left out because it asked for what was so already. A repeated batch_id returns the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
             json!({ "project": project, "expected_revision": expected, "ops": ops,
@@ -494,58 +523,72 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             &["project", "expected_revision", "ops"]),
         tool("edit_undo", "Undo the newest edit that has not been undone, whole batch at once, as a new revision. History is kept. edit_redo takes an undo back. Full project_status says for each branch whether there is something to undo or redo (can_undo, can_redo) and the label of that edit.",
             json!({ "project": project, "expected_revision": expected, "branch": branch }), &["project", "expected_revision"]),
-        tool("edit_redo", "Make again the edit that the newest undo took back, whole batch at once, as a new revision with the same operations and the same resulting state. After several undos in a row, call it once for each, and they come back in the order they were made. It works only while the undos are the last thing on the branch: after a new edit there is nothing to redo, and the call fails with nothing_to_redo. A redone edit can be undone again. Each branch has its own undos and redos.",
+        tool("edit_redo", "Make again the edit that the newest undo took back, whole batch at once, as a new revision with the same operations and the same resulting state. After several undos, call it once for each. It works only while the undos are the last thing on the branch; after a new edit it fails with nothing_to_redo. Each branch has its own undos and redos.",
             json!({ "project": project, "expected_revision": expected, "branch": branch }), &["project", "expected_revision"]),
         tool("history_list", "List every revision with its parent, stored operations and state hash, and every branch with its tip.", json!({ "project": project }), &["project"]),
-        tool("render_png", "Render a revision to a PNG file inside the workspace. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then; pixels_sha256 equals that frame's hash from render_range with frame_hashes, in whatever order frames are asked for. Returns the absolute path, pixel hash and the graphics adapter that drew it (absent for a source frame shown as it is); with frame, reuse says whether the frame came from the frame cache.",
+        tool("render_png", "Render a revision to a PNG file inside the workspace. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then, the same pixels as in render_range. Returns the absolute path, pixel hash and the graphics adapter that drew it; with frame, reuse says whether it came from the frame cache.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .png. Its directory must exist." },
                     "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." },
                     "frame": { "type": "integer", "minimum": 0, "description": "Output frame to render: frame k is the instant k / frame_rate. Frames past the last clip show the layers over the still background or black." },
+                    "only": { "type": "array", "items": drawn_item, "description": "Just these, each { \"layer\": id } or { \"clip\": id }, on a transparent background and cut to what shows; region is where that lies on the canvas" },
+                    "without": { "type": "array", "items": drawn_item, "description": "Everything but these" },
                     "clean": clean }),
             &["project", "output"]),
-        tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the layer is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To center visible ink, shift x and baseline y by the difference between the desired center and the midpoint of these bounds. With frame, order lists everything drawn in it, lowest first. A text layer also returns shaping (base direction, runs, and each cluster with its characters, glyph names and advance box: a ligature is one cluster over several characters) and every named range with its advance boxes, outline bounds and measured ink. A vector layer returns every path with its id, path data, fill, stroke and measured ink. With frame, the layer is measured as its motion and keyframes have it at that output frame: ink and outline bounds are of that frame, pose gives the frames it is on screen, the seconds since it appeared, and its position, scale, rotation, opacity and anchor, and motion gives the frames it is on screen, the time on its clock, and per cluster the depth, opacity, squash, perspective and outline box, the camera scale and centre, or per stroked path the length drawn. Ink is measured at full opacity, so a cluster that has not faded in yet still counts. An empty frame with the camera target's outline box around the whole canvas means the camera is inside that letter's opening.",
-            json!({ "project": project, "layer": { "type": "string", "description": "Layer id" }, "revision": revision,
+        tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box around the ink actually rasterised (the layer drawn alone at full opacity), with outline bounds, the advance line box and whether the layer is clipped by the canvas. Ink bounds include x0 and y0 and exclude x1 and y1. To centre visible ink, shift x and y by how far the middle of these bounds is off. With frame, order lists everything drawn in it, lowest first. A text layer also returns shaping (base direction, runs, and each cluster with its characters, glyph names and advance box: a ligature is one cluster over several characters) and every named range with its advance boxes, outline bounds and measured ink. A vector layer returns every path with its id, path data, fill, stroke and measured ink. With frame, it is measured as its motion, its keyframes and its groups have it then: pose gives its position, scale, rotation, opacity and anchor, and motion every channel's value. Ink is measured at full opacity, so what has not faded in yet still counts.",
+            json!({ "project": project, "layer": { "type": "string", "description": "Layer id. Leave out for the box of everything that shows, topmost first: bounds is upright, corners follow the turn" }, "revision": revision,
                     "range": { "type": "string", "description": "Text layers: measure only this named range." },
                     "path": { "type": "string", "description": "Vector layers: measure only this path and return its full path data." },
-                    "frame": { "type": "integer", "minimum": 0, "description": "Measure the layer at this output frame of the timeline instead of at rest. Not with range or path." } }), &["project", "layer"]),
+                    "frame": { "type": "integer", "minimum": 0, "description": "Measure the layer at this output frame of the timeline instead of at rest. Not with range or path." } }), &["project"]),
         tool("project_replay", "Rebuild the project from its stored operations alone and verify every revision's state hash on every branch.", json!({ "project": project }), &["project"]),
         tool("media_import", "Link a video or audio file from the workspace and index it. The file stays where it is: the project keeps its SHA-256, where it was seen, and its exact frame times and sample count. Returns the hash clips refer to, plus size, rates and source duration; audio.sample_rate and audio.channels say what the sound is, and a file with no audio field has no sound to place. Not an edit: the revision does not change. Importing a moved file again relinks it.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root (mp4, mov, mkv, webm, wav and similar)" } }),
             &["project", "path"]),
-        tool("media_import_many", "media_import for many files in one call: several are read at once (half the processor's threads, 1 to 4), so a folder of clips imports in a fraction of the time one call each takes. Each path is imported or refused on its own; results lists every path in the order given, with media (what media_import returns) or error. Nothing is stored until every file has been read: a cancel keeps nothing, and takes effect once the files being read are done. Reports progress per file. Not an edit: the revision does not change.",
+        tool("media_import_many", "media_import for many files in one call: several are read at once, so it takes a fraction of the time. Each path is imported or refused on its own; results lists every path in the order given, with media (what media_import returns) or error. A cancel keeps nothing. Reports progress per file. Not an edit: the revision does not change.",
             json!({ "project": project, "paths": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "type": "string" }, "description": "File paths relative to the workspace root" } }),
             &["project", "paths"]),
         tool("media_verify", "Read the whole of each media file and check it is the content that was imported. Ordinary use checks a file quickly, by its size and modified time and, when the time has moved, a fingerprint of its first, middle and last megabyte; this is the full check, for when that is not enough. Returns per media ok, missing (no file at its path) or changed (other content, with the SHA-256 it has now). Reads only; a file found unchanged is recorded so later uses check it quickly. Takes about a second per few hundred MB.",
             json!({ "project": project, "media": { "type": "array", "items": { "type": "string" }, "description": "Media hashes to check. Default every media of the project." } }),
             &["project"]),
-        tool("media_peaks", "See a media file's sound as peak levels, for a waveform or to find where the sound is. The sound is mixed to mono at its own rate and cut into milliseconds; each value is the largest absolute sample of its millisecond, from 0 (silence) to 32767 (full scale), so 20*log10(v/32767) is its level in dBFS. Give start_s and end_s (seconds from the sound's first sample) for part of it, and columns for fewer values, each the largest of an even share of the range: columns 200 gives a 200-point outline of the whole file. format base64 (the default) returns peaks, 16-bit little-endian integers in standard base64, which the text form of the reply leaves out; format array returns values as a plain list of integers (at most 10000). The first call on a file decodes its whole sound, about a second per few minutes of sound, with progress and cancel; the levels are kept in the cache, so later calls on the same content read them (cached). A time t here is source time source_start + t, the source_in a clip takes. A file with no sound returns has_audio false and a note. Reads only.",
+        tool("media_peaks", "See a media file's sound as peak levels, for a waveform or to find where the sound is. Each value is the largest absolute sample of one millisecond, mixed to mono, from 0 to 32767 (full scale): 20*log10(v/32767) is its level in dBFS. Give start_s and end_s (seconds from the sound's first sample) for part of it, and columns for fewer values: columns 200 gives a 200-point outline of the whole file. The first call on a file decodes its whole sound; later ones read the levels from the cache. A time t here is source time source_start + t, the source_in a clip takes. A file with no sound returns has_audio false and a note. Reads only.",
             json!({ "project": project, "media": { "type": "string", "description": "The media's SHA-256 from media_import, or its file name when only one media has it" },
                     "start_s": { "type": "number", "minimum": 0, "description": "Start of the range in seconds from the sound's first sample. Default 0" },
                     "end_s": { "type": "number", "minimum": 0, "description": "End of the range (exclusive) in seconds. Default the end of the sound" },
                     "columns": { "type": "integer", "minimum": 1, "description": "Return this many values, each the largest level of an even share of the range. Default one per millisecond" },
                     "format": { "type": "string", "enum": ["base64", "array"], "description": "base64 (default): peaks as base64 16-bit little-endian integers. array: values as a JSON list, at most 10000" } }),
             &["project", "media"]),
-        tool("media_silences", "Find the quiet stretches of a media file's sound, such as pauses between sentences: runs of milliseconds whose peak level is at or under threshold_db (default -40 dBFS) lasting at least min_duration_s (default 0.3). Returns each stretch as start_s and end_s (end exclusive, seconds from the sound's first sample, on the millisecond grid), their count, total and longest, and a one-sentence summary. Uses the same cached levels as media_peaks, decoding the sound on first use. To cut at a pause, a source time is source_start + t; as a fraction, 12.345 s is \"12345/1000\". A file with no sound returns has_audio false. Reads only.",
+        tool("media_silences", "Find the quiet stretches of a media file's sound, such as pauses between sentences: runs of milliseconds whose peak level is at or under threshold_db (default -40 dBFS) lasting at least min_duration_s (default 0.3). Returns each stretch as start_s and end_s (end exclusive, seconds from the sound's first sample), their count, total and longest, and a one-sentence summary. To cut at a pause, a source time is source_start + t; as a fraction, 12.345 s is \"12345/1000\". A file with no sound returns has_audio false. Reads only.",
             json!({ "project": project, "media": { "type": "string", "description": "The media's SHA-256 from media_import, or its file name when only one media has it" },
                     "start_s": { "type": "number", "minimum": 0, "description": "Look only from here, in seconds from the sound's first sample. Default 0" },
                     "end_s": { "type": "number", "minimum": 0, "description": "Look only up to here (exclusive). Default the end of the sound" },
                     "threshold_db": { "type": "number", "minimum": -120, "maximum": 0, "description": "A millisecond whose peak is at or under this level in dBFS is quiet. Default -40" },
                     "min_duration_s": { "type": "number", "minimum": 0.001, "maximum": 3600, "description": "The shortest quiet stretch to report, in seconds. Default 0.3" } }),
             &["project", "media"]),
+        tool("matte_make", "Cut people out of a video, for words or a blurred background behind them: makes a matte (white where the person is) on this machine and links it to the project. Give clip, for the part of its source it plays, or media with start and end. Everyone is cut out, unless person gives a point on one of them. Then look at sheet.path: the cutout over bright green, the frames most likely to be wrong first, each marked with its source time. To correct it call again with the same arguments and points added: a point on something missing with belongs true, on something extra with belongs false; a point also mends the frames near it. For wall or writing left along the hair, put one false point on the plain wall beside it, not on the ink. A place (px, py) in a sheet cell is x = shows.x0 + px * (shows.x1 - shows.x0) / cell_width in the source, and y likewise. When it is right, set_mask with the returned mask on any clip of that source. people lists who was found, each with a point to ask for them by. The same request again returns the matte already made. At most 3600 frames. The first use is refused with the size of the models it needs; once the user agrees, repeat it with download true. Reports progress and can be cancelled.",
+            json!({ "project": project,
+                    "clip": { "type": "string", "description": "A video clip" },
+                    "media": { "type": "string", "description": "Or a media file: its SHA-256, or its file name when only one media has it" },
+                    "revision": revision,
+                    "start": time("Start in the source. Default the clip's or the file's"), "end": time("End in the source, exclusive"),
+                    "person": { "type": "object", "description": "The one person wanted: a point on their face or chest, in pixels of the source picture, at a source time in the range",
+                        "properties": { "at": exact, "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["at", "x", "y"], "additionalProperties": false },
+                    "points": { "type": "array", "description": "Corrections, in the same pixels",
+                        "items": { "type": "object", "properties": { "at": exact, "x": { "type": "number" }, "y": { "type": "number" }, "belongs": { "type": "boolean" } }, "required": ["at", "x", "y", "belongs"], "additionalProperties": false } },
+                    "download": { "type": "boolean", "description": "The user agreed to download the models. Default false" } }),
+            &["project"]),
         tool("branch_create", "Start a named version at any saved revision, so it can be edited without changing the others. Then pass the name as branch to edit_apply with expected_revision set to the branch tip. Repeating the call is harmless.",
             json!({ "project": project, "name": { "type": "string", "description": "1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'" },
                     "revision": { "type": "integer", "description": "The revision the new version starts from" } }),
             &["project", "name", "revision"]),
-        tool("timeline_inspect", "Resolve a revision's timeline without rendering. Returns where each clip lands on the output grid (first frame or sample, exclusive end), the runs of output frames with the clip and source frames each shows, the source samples each audio clip plays, what is drawn over what (order: clips and layers, lowest first; captions are over all), and warnings such as gaps or cuts that fall between frames.",
+        tool("timeline_inspect", "Resolve a revision's timeline without rendering: where each clip lands on the output grid (first frame or sample, exclusive end), what each run of output frames shows, the source samples each audio clip plays, what is drawn over what (order: clips and layers, lowest first; captions are over all), the groups of layers, what is hidden or locked, and warnings such as gaps or cuts between frames.",
             json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }), &["project"]),
-        tool("render_range", "Render a time range of a revision to a video file with sound, inside the workspace. .mkv is lossless (FFV1 and float PCM) and decodes to exactly the hashed frames and samples; .mp4 is H.264 and AAC for viewing. Composited frames already in the frame cache are reused and the rest are drawn and stored; reuse lists the reused and the rendered frame ranges. Returns the frame and sample range rendered, hashes of the frames and the mix, and what each run of frames showed.",
+        tool("render_range", "Render a time range of a revision to a video file with sound, inside the workspace. .mkv is lossless (FFV1 and float PCM) and decodes to exactly the hashed frames and samples; .mp4 is H.264 and AAC for viewing. Returns the frame and sample range rendered, hashes of the frames and the mix, what each run of frames showed, and in reuse which came from the frame cache.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .mkv or .mp4. Its directory must exist." },
                     "revision": revision, "branch": render_branch, "start": range_start, "end": range_end,
                     "overwrite": { "type": "boolean", "description": "Replace an existing file of the same type at that path. Default false." },
                     "frame_hashes": { "type": "boolean", "description": "Also return one hash per frame. Default false." },
                     "clean": clean }),
             &["project", "output"]),
-        tool("render_compare", "Render two revisions over the same range and compare them. differing_frames are frames whose pixels differ; affected_frames are frames the two timelines resolve to different sources; unexpected_frames differ without being affected and should be empty after a clean move. Audio is compared sample by sample. Frame ranges are [first, end) pairs.",
+        tool("render_compare", "Render two revisions over the same range and compare them. differing_frames have other pixels; affected_frames show other sources or layers; unexpected_frames differ without being affected and should be empty. Audio is compared sample by sample. Frame ranges are [first, end) pairs.",
             json!({ "project": project, "a": { "type": "integer", "description": "First revision" }, "b": { "type": "integer", "description": "Second revision" }, "start": range_start, "end": range_end, "clean": clean }),
             &["project", "a", "b"]),
         tool("timeline_export", "Write a revision as a cuts-only OpenTimelineIO (.otio) timeline that another editor can open: tracks, clips, gaps and links to the original media. Returns a report listing what survived exactly, what was approximated, what was baked and what was dropped. The project is not changed.",
@@ -559,17 +602,17 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                     "revision": revision,
                     "overwrite": { "type": "boolean", "description": "Replace an existing subtitle file at that path. Default false." } }),
             &["project", "output"]),
-        tool("project_export", "Copy a project and its original media into a new folder that can be moved, sent and edited elsewhere: <folder>.toma with the whole history and every branch, and media/ with the original of every media the project links, each checked against its SHA-256. The copy finds its media from its own folder. An original in use on any branch that is missing or changed refuses the export and is named; one in use on none is left out and listed in left_out. The folder appears only when complete. The project is not changed. For another editor, use timeline_export instead.",
+        tool("project_export", "Copy a project and its original media into a new folder that can be moved, sent and edited elsewhere: <folder>.toma with the whole history and every branch, and media/ with the original of every media the project links, each checked against its SHA-256. The copy finds its media from its own folder. An original in use that is missing or changed refuses the export and is named; one in use nowhere is listed in left_out. The project is not changed. For another editor, use timeline_export instead.",
             json!({ "project": project, "output": { "type": "string", "description": "The new folder, relative to the workspace root. Its parent must exist and nothing may be at that path." } }),
             &["project", "output"]),
         tool("render_verify", "Check incremental rendering against a clean render. Renders the range once as render_range does, reusing cached frames, and once from the project alone, and compares every frame. identical is true when all pixels match; mismatched_frames lists any that do not, and their cache entries are deleted. reuse says what the incremental render reused and drew. Costs two renders and writes no file. Frame ranges are [first, end) pairs.",
             json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }),
             &["project"]),
-        tool("cache_status", "The frame cache of this workspace: whether it is on, its directory, its size limit, how many frames and bytes it holds, and counts since the server started (hits, misses, stored, evicted to stay under the limit, rejected because an entry failed its check). The cache holds only frames a render can draw again.",
+        tool("cache_status", "The frame cache of this workspace: whether it is on, its directory, its size limit, how many frames and bytes it holds, and counts since the server started. It holds only what a render can draw again.",
             json!({}), &[]),
         tool("cache_clear", "Delete every cached frame, all cached decoded sound and all cached peak levels. Projects, media and rendered files are not touched; the next render draws its frames and decodes its sound again.",
             json!({}), &[]),
-        tool("render_audio", "Mix a range of a revision's sound to a 32-bit float stereo .wav inside the workspace, cut at exact samples: the first sample at or after start up to the first at or after end. Every sample is the sum of the clips there, each under its level changes, times one level for the whole mix. With master_gain_db (default 0) that level is fixed, so the same range of two revisions can be compared sample for sample, and any range equals the same samples of a longer render. With loudness_target the whole programme is measured first, whatever range is asked for, and one level brings it to that integrated loudness unless the true peak would pass peak_ceiling, in which case the level is set by the ceiling and limited_by_ceiling is true; normalization reports the measurement before and after. Nothing is compressed or limited. Returns the sample range, a hash of the samples, the clips and level changes inside the range, and how many clips were read from cached decoded sound.",
+        tool("render_audio", "Mix a range of a revision's sound to a 32-bit float stereo .wav inside the workspace, cut at exact samples: the first sample at or after start up to the first at or after end. One level multiplies the whole mix: master_gain_db (default 0), or with loudness_target the one that brings the whole programme to that integrated loudness, or as near as peak_ceiling lets it (limited_by_ceiling). Nothing is compressed or limited. Returns the sample range, a hash of the samples, and the clips and level changes inside the range.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .wav. Its directory must exist." },
                     "revision": revision, "branch": render_branch,
                     "start": time("Start of the range. The first sample at or after it. Default 0"),
@@ -592,19 +635,19 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                     "n_samples": { "type": "integer", "minimum": 1, "description": "How many samples: 1 up to one second at the timeline's rate." },
                     "tracks": tracks, "master_gain_db": master, "clean": sound_clean }),
             &["project", "revision", "start_sample", "n_samples"]),
-        tool("audio_prewarm", "For a player that uses render_pcm_window; an agent has no use for this. Decodes up to 30 seconds of a pinned revision's sound into the cache, so the windows that follow are read, not decoded. sources says how many clips were already decoded (reused) and how many were decoded now. A render_pcm_window sent while it runs makes it stop at its next chunk and answer with yielded true and the end_sample it reached: send it again from there. See docs/audio.md.",
+        tool("audio_prewarm", "For a player, not an agent. Decodes up to 30 seconds of a pinned revision's sound into the cache. A render_pcm_window sent while it runs makes it stop and answer with yielded true and the end_sample it reached: send it again from there.",
             json!({ "project": project,
                     "revision": { "type": "integer", "description": "The revision whose sound to decode, the one the player is pinned to." },
                     "start_sample": { "type": "integer", "minimum": 0, "description": "The first output sample, counted from 0 at the timeline's audio rate." },
                     "n_samples": { "type": "integer", "minimum": 1, "description": "How many samples: 1 up to 30 seconds at the timeline's rate." },
                     "tracks": tracks }),
             &["project", "revision", "start_sample", "n_samples"]),
-        tool("effect_create", "Check an effect file, compile it and store it in the project under its hash. Not an edit: clips are given it with add_effect, and those using an older version keep it until update_effect. Give the whole file as source, or the path of a .wgsl file. The file is WGSL that starts with /* tomada effect { manifest } */ and has fn effect(uv: vec2f) -> vec4f, returning the pixel at uv (0..1 from the top left) in sRGB with straight alpha. Keep the alpha of sample(uv) unless the effect is to show where the picture is empty: on a text or vector layer uv runs over the layer's box and everything round the ink is empty. The manifest is JSON: name, version, description, use_when, fails_when, derived_from (optional), kind (\"filter\"), inputs ([\"picture\"], and \"time\" or \"seed\" if used), and params, each { name, type, label, default } with type number or point (also unit, min, max), color, toggle or choice (also choices). The code reads params.name, size (in pixels), time and seed, and may call sample(uv), load(vec2i), blur(uv, radius), noise(p), random(p), luma(rgb), to_linear(rgb), to_srgb(rgb), premultiply(c) and unpremultiply(c). Loops need constant bounds; bindings are not allowed. Refused with effect_not_allowed for the text of an effect that came with the project and is not allowed here yet: ask the person. effect_read template returns a commented file to start from. An error names the line in your file.",
+        tool("effect_create", "Check an effect file, compile it and store it in the project under its hash. Not an edit: add_effect gives it to clips, and those with an older version keep that until update_effect. Give the whole file as source, or the path of a .wgsl file. The file is WGSL that starts with /* tomada effect { manifest } */ and has fn effect(uv: vec2f) -> vec4f, returning the pixel at uv (0..1 from the top left) in sRGB with straight alpha. Keep the alpha of sample(uv) unless the effect is to show where the picture is empty: on a text or vector layer uv runs over the layer's box and everything round the ink is empty. The manifest is JSON: name, version, description, use_when, fails_when, derived_from (optional), kind (\"filter\"), inputs ([\"picture\"], and \"time\" or \"seed\" if used), and params, each { name, type, label, default } with type number or point (also unit, min, max), color, toggle or choice (also choices). The code reads params.name, size (in pixels), time and seed, and has sample, load, blur, noise, random, luma, to_linear, to_srgb, premultiply and unpremultiply. Loops need constant bounds; bindings are not allowed. Start from effect_read template, a commented file that uses all of it. An error names the line in your file.",
             json!({ "project": project, "source": { "type": "string", "description": "The whole file" }, "path": { "type": "string", "description": "A .wgsl file in the workspace, instead of source" } }), &["project"]),
-        tool("effect_test", "See and measure an effect of the project before using it. Writes one PNG sheet: before and after at the defaults, across time, and each param low, at its default and high. Look at it. Returns for every picture the mean change and any blank, invalid or clipped pixels, the milliseconds one 1080p frame takes on this card, whether frames are the same in any order, and warnings to look at first.",
+        tool("effect_test", "See and measure an effect of the project before using it. Writes one PNG sheet: before and after at the defaults, across time, and each param low, at its default and high. Look at it. Returns the mean change and any blank, invalid or clipped pixels of each picture, the milliseconds a 1080p frame takes, and warnings to look at first.",
             json!({ "project": project, "effect": { "type": "string", "description": "Its name, for the version stored last, or its hash" },
                     "output": { "type": "string", "description": "Output path ending in .png" },
-                    "clip": { "type": "string", "description": "A video clip whose own picture to try it on, at five moments. Default a test picture with sky, skin, shadow, strong colours and fine lines" },
+                    "clip": { "type": "string", "description": "A video clip whose own picture to try it on, at five moments. Default a test picture" },
                     "layer": { "type": "string", "description": "Or a text or vector layer to try it on, drawn alone. Do this for an effect meant for words" },
                     "overwrite": { "type": "boolean", "description": "Default false." } }), &["project", "effect", "output"]),
         tool("effect_list", "The effects there are: built in, in the workspace's effects folder (library: put one in the project with effect_create and its path), and in the project. Each with what it is for, when it fails, its params with ranges and defaults, and for the project's the clips that use it and whether this computer draws it.",
@@ -613,14 +656,16 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             json!({ "effect": { "type": "string", "description": "A name, a hash, or template" }, "project": { "type": "string", "description": "Look in this project first" } }), &["effect"]),
         tool("effect_allow", "Let this computer draw effect files that came with a project from someone else. Until then a render that needs one is refused with effect_not_allowed. Call it only once the person using this computer has said they trust the project. Effects made here with effect_create are already allowed.",
             json!({ "project": project, "effect": { "type": "string", "description": "One effect, by name or hash. Default all the project has" } }), &["project"]),
-        tool("app_session", "What the Tomada desktop app has open, and where this server may read and write. Call it first when the user means the project they have open and gives no path. apps has one entry per running app, each with its open projects: project is the value to pass as project to every other tool, branch is the branch the app is on, revision is the tip of that branch in the file now (pass it as expected_revision), and shown_revision is what the app last said it was showing. An empty apps means no app is running or none has a project open: ask the user for the project. roots lists every folder a path may be in; relative paths start at the first. Reads only.",
+        tool("asset_read", "Read back a file embedded in the project by its hash: an SVG as text; a font or image as base64 in data, up to 16 MB, meant for an app.",
+            json!({ "project": project, "asset": { "type": "string", "description": "Its hash" } }), &["project", "asset"]),
+        tool("app_session", "What the Tomada desktop app has open, and where this server may read and write. Call it first when the user means the project they have open and gives no path. apps has one entry per running app with its open projects: project and branch are what to pass to every other tool, revision what to pass as expected_revision, and shown_revision what the app last showed. An empty apps means no app is running or none has a project open: ask the user for the project. roots lists every folder a path may be in; relative paths start at the first. files lists single files that may be read besides, by their full paths. Reads only.",
             json!({}), &[]),
-        tool("project_watch", "For an app that shows a project; an agent that edits and reads results has no use for this. From this call on the server sends notifications/tomada/revision each time the tip of the branch moves, whoever committed it, notifications/tomada/media when media is linked, and notifications/tomada/watch_ended if the file can no longer be read. Returns the tip at the moment watching began. Watching a project again moves the watch to the branch named. See docs/engine-process.md.",
+        tool("project_watch", "For an app, not an agent. From this call on the server sends notifications/tomada/revision each time the tip of the branch moves, whoever committed it, notifications/tomada/media when media is linked, and notifications/tomada/watch_ended if the file can no longer be read. Returns the tip at the moment watching began. Watching a project again moves the watch to the branch named. See docs/engine-process.md.",
             json!({ "project": project, "branch": { "type": "string", "description": "The branch to watch. Default main" } }),
             &["project"]),
         tool("project_unwatch", "Stop the notifications project_watch started for a project. was_watching is false when there was no watch.",
             json!({ "project": project }), &["project"]),
-        tool("timeline_diff", "What differs between two revisions of a project, to apply to a view without reading everything again: clips.added and clips.changed hold whole clips as they are at to_revision, clips.removed holds ids, audio_tracks.changed holds track settings as they are at to_revision and audio_tracks.removed the tracks back at their defaults, tracks has the highest track with a clip per stream, and sections names other parts that differ and should be read again with full project_status (name, canvas, background, layers, timeline: its rates, master level or target duration). state_hash is that of to_revision. The two revisions may be any distance apart, in either order, on any branches. If from_revision is not in the file the result has reset: true and nothing else. Read project_status with detail=full. Reads only.",
+        tool("timeline_diff", "What differs between two revisions: clips.added and clips.changed hold whole clips as they are at to_revision, clips.removed holds ids, audio_tracks.changed holds track settings as they are at to_revision and audio_tracks.removed the tracks back at their defaults, tracks has the highest track with a clip per stream, and sections names other parts to read again with full project_status (name, canvas, background, layers, layer_groups, video_tracks: hide and lock, timeline: its rates, master level or target duration). state_hash is that of to_revision. Any two revisions will do. If from_revision is not in the file the result has reset: true and nothing else.",
             json!({ "project": project,
                     "from_revision": { "type": "integer", "minimum": 0, "description": "The revision the caller has" },
                     "to_revision": { "type": "integer", "minimum": 0, "description": "The revision the caller wants to show" } }),
@@ -703,8 +748,8 @@ fn call_reply(id: &Value, outcome: crate::Result<Value>) -> Value {
         Ok(v) => (v, false),
         Err(e) => (json!({ "error": e }), true),
     };
-    // Samples and peak levels go once, in structuredContent; the text says what they are.
-    let bulky: Vec<(&str, Value)> = ["pcm", "peaks"].into_iter().filter_map(|k| Some((k, body.as_object_mut()?.remove(k)?))).collect();
+    // Samples, peak levels and files go once, in structuredContent; the text says what they are.
+    let bulky: Vec<(&str, Value)> = ["pcm", "peaks", "data"].into_iter().filter_map(|k| Some((k, body.as_object_mut()?.remove(k)?))).collect();
     let text = body.to_string();
     if let Some(o) = body.as_object_mut() {
         for (k, v) in bulky {
@@ -853,15 +898,15 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                 let token = msg.get("params").and_then(|p| p.get("_meta")).and_then(|m| m.get("progressToken")).cloned();
                 if let Some(token) = token.filter(|_| call) {
                     let output = output.clone();
-                    let sent: Mutex<Option<(std::time::Instant, f64)>> = Mutex::new(None);
+                    let sent: Mutex<Option<(std::time::Instant, f64, String)>> = Mutex::new(None);
                     job = job.on_progress(move |fraction, doing| {
                         let progress = (fraction * 1000.0).floor() / 10.0;
                         let mut sent = sent.lock().unwrap_or_else(|e| e.into_inner());
-                        // Never back, never the same, and not more often than every 100 ms unless done.
-                        if sent.is_some_and(|(at, last)| progress <= last || (progress < 100.0 && at.elapsed() < PROGRESS_EVERY)) {
+                        // Never back, never the same, and not more often than every 100 ms unless done or at something else.
+                        if sent.as_ref().is_some_and(|(at, last, was)| progress <= *last || (progress < 100.0 && was == doing && at.elapsed() < PROGRESS_EVERY)) {
                             return;
                         }
-                        *sent = Some((std::time::Instant::now(), progress));
+                        *sent = Some((std::time::Instant::now(), progress, doing.to_string()));
                         let _ = send_to(&output, &json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": token, "progress": progress, "total": 100, "message": doing } }));
                     });
                 }
@@ -917,19 +962,16 @@ mod tests {
     /// description first, so every tool but edit_apply stays under that, and
     /// edit_apply names every operation in its own description, which Codex
     /// keeps. The motion schema is spelled out once, in set_motion.
-    ///
-    /// The two totals are raised for now, from 100,000 and 61,000, until the
-    /// descriptions are cut down as a whole.
     #[test]
     fn the_tool_list_stays_small() {
         let listed = tools();
         let size = |v: &Value| serde_json::to_string(v).unwrap().len();
         let total = size(&json!({ "tools": listed }));
-        assert!(total <= 112_000, "tools/list is {total} bytes");
+        assert!(total <= 100_000, "tools/list is {total} bytes");
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {
-                assert!(schema <= 72_000, "edit_apply's schema is {schema} bytes");
+                assert!(schema <= 61_000, "edit_apply's schema is {schema} bytes");
                 // The operation list comes last, after what every client needs, so a client
                 // that cuts long descriptions loses only the end of a list its schema has.
                 let description = t["description"].as_str().unwrap();
@@ -965,7 +1007,7 @@ mod tests {
             .find(|o| o["properties"]["op"]["const"] == "set_motion")
             .unwrap()
             .clone();
-        let ease = &set_motion["properties"]["motion"]["properties"]["depth"]["properties"]["tracks"]["items"]["properties"]["ease"]["oneOf"];
+        let ease = &set_motion["properties"]["motion"]["properties"]["blur"]["properties"]["tracks"]["items"]["properties"]["ease"]["oneOf"];
         let keys: Vec<String> = ease.as_array().unwrap().iter().map(|e| e.get("const").and_then(Value::as_str).map(String::from).or_else(|| e["required"][0].as_str().map(String::from)).unwrap()).collect();
         assert_eq!(keys, ["linear", "in", "out", "in_out", "wobble"]);
         assert_eq!((&ease[1]["properties"]["in"]["minimum"], &ease[1]["properties"]["in"]["maximum"]), (&json!(1), &json!(8)));
@@ -989,9 +1031,12 @@ mod tests {
                     (_, "detail") => json!("full"),
                     (_, "format") => json!("array"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
+                    (_, "person") => json!({ "at": "1/2", "x": 1, "y": 2.5 }),
+                    (_, "points") => json!([{ "at": 1, "x": 1, "y": 2.5, "belongs": true }]),
                     (Some("integer"), _) => json!(1),
                     (Some("number"), _) => json!(-1.5),
                     (Some("array"), _) if schema["items"]["type"] == "string" => json!(["1"]),
+                    (Some("array"), _) if schema["items"]["type"] == "object" => json!([{ "layer": "x" }]),
                     (Some("array"), _) => json!([1]),
                     (Some("boolean"), _) => json!(true),
                     _ => json!("1"),

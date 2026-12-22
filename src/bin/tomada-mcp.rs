@@ -1,4 +1,4 @@
-//! `tomada-mcp [--live] [--root <dir>]... [--no-app] [--no-cache | --cache-dir <dir>] [--cache-max-bytes <n>]`:
+//! `tomada-mcp [--live] [--root <dir>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <dir>] [--cache-max-bytes <n>]`:
 //! MCP server on stdio. Logs go to stderr.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -58,11 +58,15 @@ unsafe impl GlobalAlloc for Counted {
 #[global_allocator]
 static ALLOCATOR: Counted = Counted;
 
-const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
+const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <directory>] [--cache-max-bytes <bytes>]
 
   --root              Everything the server reads and writes stays inside it. May be given more than once;
                       relative paths start at the first. Default: the Tomada app's project folders, or the
                       current directory when the app has recorded none.
+  --file              Let the server read this one file too, wherever it is. It is never written, and nothing
+                      else in its folder can be reached. May be given more than once.
+  --file-list         Let the server read the files this JSON file names, as it stands at each call:
+                      {\"version\": 1, \"files\": [\"<absolute file>\", ...]}. It need not exist yet.
   --live              Serve a live preview to the Tomada app instead of MCP: see docs/live-preview.md.
   --no-app            Do not look at the Tomada app's records. Without it, the folder of each project open
                       in a running app also counts as a root, and app_session lists those projects.
@@ -80,6 +84,7 @@ fn main() {
     }
     let mut args = std::env::args().skip(1);
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    let (mut files, mut list): (Vec<std::path::PathBuf>, Option<std::path::PathBuf>) = (Vec::new(), None);
     let (mut app, mut live) = (true, false);
     let (mut cache, mut config) = (true, CacheConfig::default());
     let usage = || -> ! {
@@ -92,6 +97,8 @@ fn main() {
             "--no-app" => app = false,
             "--live" => (live, cache) = (true, false),
             "--root" => roots.push(args.next().unwrap_or_else(|| usage()).into()),
+            "--file" => files.push(args.next().unwrap_or_else(|| usage()).into()),
+            "--file-list" => list = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--cache-dir" => config.dir = Some(args.next().unwrap_or_else(|| usage()).into()),
             "--cache-max-bytes" => config.max_bytes = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()),
             _ => usage(),
@@ -108,6 +115,12 @@ fn main() {
     let opened = opened.and_then(|mut w| {
         for root in &roots[1..] {
             w.add_root(root)?;
+        }
+        for file in &files {
+            w.add_file(file)?;
+        }
+        if let Some(list) = list {
+            w.follow_file_list(list);
         }
         Ok(w)
     });

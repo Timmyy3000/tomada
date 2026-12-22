@@ -19,6 +19,47 @@ use crate::contract::{AudioInfo, Code, Error, MediaInfo, Result, Time, VideoInfo
 /// Containers `media_import` accepts, by file extension.
 pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg"];
 
+/// The demuxers a source file may be read with: those of [`EXTENSIONS`], and
+/// no other. FFmpeg goes by a file's content, not its name, and some formats
+/// are lists of other files and addresses it would open in turn: ffconcat,
+/// HLS, DASH and more. A file in one of those is refused before anything it
+/// names is touched. MPEG-TS, AVI, AIFF and W64 hold their own streams like the
+/// others, and files in them go about under the names of [`EXTENSIONS`].
+const FORMATS: &str = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,wav,mp3,flac,aac,ogg,mpegts,avi,aiff,w64";
+
+/// Name `file` as the input of an FFmpeg or ffprobe command. Every source file
+/// goes through here, so that none is opened without these limits: only the
+/// containers of [`FORMATS`], and only from the disk.
+fn input(c: &mut Command, file: &Path) {
+    c.args(["-format_whitelist", FORMATS, "-protocol_whitelist", "file", "-i"]).arg(file);
+}
+
+/// An ffprobe command that reads `file`.
+fn ffprobe(args: &[&str], file: &Path) -> Command {
+    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
+    c.args(["-v", "error"]).args(args);
+    input(&mut c, file);
+    c
+}
+
+const READS: &str = "The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, and MPEG-TS, AVI, AIFF and W64 under one of those names, by what they hold and not by their name, and never playlists or other files that point to more files. Convert it to one of those and import that";
+
+/// What went wrong with `file`, in FFmpeg's words, or in ours when it is not
+/// one of the containers the engine reads.
+fn explain(what: &str, file: Option<&Path>, stderr: &[u8]) -> Error {
+    let words = String::from_utf8_lossy(stderr);
+    let name = file.and_then(Path::file_name).map(|n| format!("{:?}", n.to_string_lossy()));
+    if words.contains("not on whitelist") {
+        return err(format!("{} is not a video or sound file the engine reads. {READS}", name.as_deref().unwrap_or("this")));
+    }
+    let of = name.map(|n| format!(" {n}")).unwrap_or_default();
+    if words.contains("Invalid data found when processing input") {
+        // Damaged, or of no format at all: FFmpeg's words may say which.
+        return err(format!("{what}{of} failed: {}. {READS}", words.trim()));
+    }
+    err(format!("{what}{of} failed: {}", words.trim()))
+}
+
 /// Colour conversion to RGB8 is part of the rendering profile.
 fn to_rgb(matrix: Option<&str>) -> String {
     let read_as = matrix.map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
@@ -73,11 +114,16 @@ fn spawn(mut c: Command) -> Result<Child> {
 }
 
 /// Run to completion and return stdout, or the program's own error text.
-fn output(mut c: Command, what: &str) -> Result<Vec<u8>> {
+fn output(c: Command, what: &str) -> Result<Vec<u8>> {
+    output_of(c, what, None)
+}
+
+/// [`output`] of a command that reads `file`, which an error then names.
+fn output_of(mut c: Command, what: &str, file: Option<&Path>) -> Result<Vec<u8>> {
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = spawn(c)?.wait_with_output().map_err(|e| err(format!("{what}: {e}")))?;
     if !out.status.success() {
-        return Err(err(format!("{what} failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(explain(what, file, &out.stderr));
     }
     Ok(out.stdout)
 }
@@ -150,9 +196,8 @@ pub fn matrices(files: &[PathBuf]) -> Result<Vec<String>> {
 }
 
 fn matrix(file: &Path) -> Result<String> {
-    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_space", "-of", "json"]).arg(file);
-    let said: Value = serde_json::from_slice(&output(c, "ffprobe")?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
+    let c = ffprobe(&["-select_streams", "v:0", "-show_entries", "stream=color_space", "-of", "json"], file);
+    let said: Value = serde_json::from_slice(&output_of(c, "reading", Some(file))?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
     Ok(matrix_of(&said["streams"][0]))
 }
 
@@ -167,6 +212,12 @@ impl Index {
         let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
         let ticks = s.over(tb)?.floor();
         Ok(self.pts.partition_point(|p| *p <= ticks).max(1) as i64 - 1)
+    }
+
+    /// The first and last frame on screen from `start` to `end`, exclusive.
+    pub fn shown(&self, start: Time, end: Time) -> Result<(i64, i64)> {
+        let (first, last) = (self.frame_at(start)?, self.frame_at(end)?);
+        Ok((first, if last > first && self.time_of(last)? >= end { last - 1 } else { last }))
     }
 
     /// The source time of a frame, by its own timestamp.
@@ -203,9 +254,8 @@ const ONE_FRAME_PER_PACKET: &[&str] = &["h264", "hevc", "prores", "ffv1", "mjpeg
 /// decoding every picture.
 #[doc(hidden)]
 pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
-    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp", "-of", "csv=p=0"]).arg(file);
-    let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
+    let c = ffprobe(&["-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp", "-of", "csv=p=0"], file);
+    let listing = String::from_utf8_lossy(&output_of(c, "reading", Some(file))?).into_owned();
     let mut pts = Vec::new();
     for line in listing.lines().map(|l| l.trim().trim_end_matches(',')).filter(|l| !l.is_empty()) {
         pts.push(line.parse::<i64>().map_err(|_| err(format!("video frame {} has no timestamp", pts.len())))?);
@@ -220,9 +270,8 @@ pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
 /// same one, or none at all. A demux pass: about a second for ten minutes of 720p.
 #[doc(hidden)]
 pub fn packet_times(file: &Path) -> Result<Option<Vec<i64>>> {
-    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-    c.args(["-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,flags", "-of", "csv=p=0"]).arg(file);
-    let listing = String::from_utf8_lossy(&output(c, "ffprobe")?).into_owned();
+    let c = ffprobe(&["-select_streams", "v:0", "-show_entries", "packet=pts,flags", "-of", "csv=p=0"], file);
+    let listing = String::from_utf8_lossy(&output_of(c, "reading", Some(file))?).into_owned();
     let mut pts = Vec::new();
     for line in listing.lines().map(str::trim).filter(|l| !l.is_empty()) {
         let (time, flags) = line.split_once(',').unwrap_or((line, ""));
@@ -282,9 +331,8 @@ impl Drop for Counting {
 /// [`ONE_FRAME_PER_PACKET`]) and from decoding it otherwise; the sound is
 /// decoded to count its samples, side by side with the video.
 pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Result<(MediaInfo, Index)> {
-    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
-    c.args(["-v", "error", "-show_streams", "-of", "json"]).arg(file);
-    let streams: Value = serde_json::from_slice(&output(c, "ffprobe")?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
+    let c = ffprobe(&["-show_streams", "-of", "json"], file);
+    let streams: Value = serde_json::from_slice(&output_of(c, "reading", Some(file))?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
     let streams = streams["streams"].as_array().cloned().unwrap_or_default();
     let first = |kind: &str| streams.iter().find(|s| s["codec_type"] == kind && s["disposition"]["attached_pic"] != 1);
     let text = |s: &Value, key: &str| s[key].as_str().unwrap_or("").to_string();
@@ -369,7 +417,8 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
 
 fn audio_command(file: &Path, filter: Option<String>) -> Command {
     let mut c = ffmpeg();
-    c.arg("-i").arg(file).args(["-map", "0:a:0"]);
+    input(&mut c, file);
+    c.args(["-map", "0:a:0"]);
     if let Some(filter) = filter {
         c.args(["-af", &filter]);
     }
@@ -412,7 +461,7 @@ fn count_samples_until(file: &Path, channels: u32, stop: &std::sync::atomic::Ato
     }
     let out = child.wait_with_output().map_err(|e| err(format!("decoding audio: {e}")))?;
     if !out.status.success() {
-        return Err(err(format!("decoding audio failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+        return Err(explain("decoding audio of", Some(file), &out.stderr));
     }
     Ok(total / (4 * channels as u64))
 }
@@ -458,7 +507,7 @@ pub fn stream_audio(file: &Path, channels: u32, mut each: impl FnMut(&[f32]) -> 
     let text = errors.join().unwrap_or_default();
     fed?;
     if !status?.success() {
-        return Err(err(format!("decoding audio failed: {}", text.trim())));
+        return Err(explain("decoding audio of", Some(file), text.as_bytes()));
     }
     Ok(())
 }
@@ -475,7 +524,7 @@ pub fn decode_audio(file: &Path, channels: u32, first: i64, end: i64) -> Result<
         return Ok(out);
     }
     let want = (end - first).max(0) as usize;
-    let bytes = output(audio_command(file, Some(format!("atrim=start_sample={first}:end_sample={end}"))), "decoding audio")?;
+    let bytes = output_of(audio_command(file, Some(format!("atrim=start_sample={first}:end_sample={end}"))), "decoding audio of", Some(file))?;
     let mut out = to_stereo(&bytes, channels);
     // Past the end of the stream is silence.
     out.resize(want * 2, 0.0);
@@ -549,7 +598,8 @@ impl SoundReader {
         }
         let mut c = ffmpeg();
         // Timestamps as the file has them, so the trim below counts from the stream's own first sample.
-        c.args(["-ss", &format!("{at:.6}"), "-copyts"]).arg("-i").arg(file);
+        c.args(["-ss", &format!("{at:.6}"), "-copyts"]);
+        input(&mut c, file);
         c.args(["-map", "0:a:0", "-af", &format!("atrim=start_pts={}", offset + first), "-f", "f32le", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
@@ -708,7 +758,7 @@ fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>
         }
         None => format!("select='between(n\\,{first}\\,{last})'"),
     };
-    c.arg("-i").arg(file);
+    input(c, file);
     pick
 }
 
@@ -829,11 +879,23 @@ pub struct FrameReader {
     at: i64,
     last: i64,
     frame: Vec<u8>,
-    /// Set while the decoder was started part-way into the file: what it
-    /// takes to start again from the beginning if the seek did not arrive.
-    sought: Option<PathBuf>,
+    file: PathBuf,
+    /// Set while the decoder was started part-way into the file: it starts
+    /// again from the beginning if the seek did not arrive.
+    sought: bool,
+    /// The part of the picture it gives, when not the whole.
+    part: Option<(u32, u32, u32, u32)>,
     /// The matrix its colours are read with; see [`read_as`].
     matrix: Option<&'static str>,
+}
+
+/// Why a decoder gave no frame `index`. It writes nothing about it itself, so
+/// the file is asked again: it may be of a kind the engine does not read.
+fn stopped(file: &Path, index: i64) -> Error {
+    match output_of(ffprobe(&["-show_entries", "format=format_name"], file), "reading", Some(file)) {
+        Err(e) => e,
+        Ok(_) => err(format!("the decoder stopped before source frame {index} of {:?}", file.file_name().unwrap_or_default().to_string_lossy())),
+    }
 }
 
 impl FrameReader {
@@ -849,20 +911,29 @@ impl FrameReader {
     ///
     /// `matrix` is what the file says of its colours ([`Index::matrix`]).
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        FrameReader::start(file, width, height, first, last, seek, read_as(height, matrix))
+        FrameReader::start(file, (width, height), None, first, last, seek, read_as(height, matrix))
     }
 
-    fn start(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Result<FrameReader> {
+    /// [`FrameReader::open`] for a part of a picture of `lines`: left, top,
+    /// width and height, all even except where the picture itself ends. The
+    /// colours are those of the whole picture from four pixels inside the cut;
+    /// in a picture with an odd side they may lie up to a pixel beside them.
+    pub fn open_part(file: &Path, part: (u32, u32, u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
+        FrameReader::start(file, (part.2, part.3), Some(part), first, last, seek, read_as(lines, matrix))
+    }
+
+    fn start(file: &Path, (width, height): (u32, u32), part: Option<(u32, u32, u32, u32)>, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Result<FrameReader> {
         let mut c = ffmpeg();
         let pick = pick(&mut c, file, first, last, seek);
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (last - first + 1).max(1).to_string();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", to_rgb(matrix)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        let crop = part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(matrix)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], sought: seek.map(|_| file.to_path_buf()), matrix })
+        Ok(FrameReader { child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some(), part, matrix })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -891,9 +962,12 @@ impl FrameReader {
         while self.at < index {
             if self.stdout.read_exact(&mut self.frame).is_err() {
                 // A seek that did not arrive passes no frame at all. Count from the start instead.
-                let file = self.sought.take().filter(|_| self.at == self.first - 1).ok_or_else(|| err(format!("the decoder stopped before source frame {index}")))?;
+                if !(std::mem::take(&mut self.sought) && self.at == self.first - 1) {
+                    return Err(stopped(&self.file, index));
+                }
+                let file = self.file.clone();
                 // The buffer keeps its size; only the process is new. The old one ends with `new`.
-                let mut new = FrameReader::start(&file, 0, 0, self.first, self.last, None, self.matrix)?;
+                let mut new = FrameReader::start(&file, (0, 0), self.part, self.first, self.last, None, self.matrix)?;
                 {
                     let mut child = held(&self.child);
                     if self.ended.load(Ordering::SeqCst) {
@@ -991,6 +1065,53 @@ impl<T> Drop for Ahead<T> {
     }
 }
 
+/// Decode only the frames `wanted` of a file, in order, as packed RGB8,
+/// handing each to `each` with its place in the list until that says stop.
+/// FFmpeg decodes what lies between but neither converts nor passes it on.
+pub fn picked_frames(file: &Path, width: u32, height: u32, index: &Index, wanted: &[i64], mut each: impl FnMut(usize, &[u8]) -> bool) -> Result<()> {
+    let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Ok(()) };
+    let seek = index.seek(*first, *last);
+    // The second go is for a seek that did not arrive, as in `FrameReader`.
+    for seek in [seek.as_ref(), None] {
+        let mut c = ffmpeg();
+        c.arg("-noautorotate");
+        let is = |v: &str, of: &dyn Fn(i64) -> i64| wanted.iter().map(|f| format!("eq({v}\\,{})", of(*f))).collect::<Vec<_>>().join("+");
+        let pick = match seek {
+            Some(s) => {
+                c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
+                // Nothing until the first frame's own timestamp was seen: a seek
+                // that lands after it then gives no frame, not the wrong ones.
+                let pts = |f: i64| index.pts[f as usize];
+                format!("st(0\\,max(ld(0)\\,eq(pts\\,{})))*({})", pts(*first), is("pts", &pts))
+            }
+            None => is("n", &|f| f),
+        };
+        input(&mut c, file);
+        c.args(["-map", "0:v:0", "-vf", &format!("select='{pick}',{}", to_rgb(read_as(height, index.matrix.as_deref()))), "-fps_mode", "passthrough", "-frames:v", &wanted.len().to_string(), "-f", "rawvideo", "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn(c)?;
+        let mut stdout = child.stdout.take().unwrap();
+        let mut frame = vec![0u8; width as usize * height as usize * 3];
+        let (mut got, mut told) = (0, false);
+        while got < wanted.len() && stdout.read_exact(&mut frame).is_ok() {
+            got += 1;
+            if !each(got - 1, &frame) {
+                told = true;
+                break;
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        match got {
+            0 if seek.is_some() => continue,
+            0 => break,
+            _ if got < wanted.len() && !told => return Err(err(format!("the decoder stopped before source frame {}", wanted[got]))),
+            _ => return Ok(()),
+        }
+    }
+    Err(err(format!("the decoder stopped before source frame {first}")))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     /// Matroska with FFV1 and 32-bit float PCM. Decodes to the exact frames and samples.
@@ -1012,6 +1133,8 @@ impl Format {
 pub struct Encoder {
     child: Child,
     stdin: Option<ChildStdin>,
+    /// The time of the last grey frame, in milliseconds.
+    last: Option<i64>,
 }
 
 impl Encoder {
@@ -1032,16 +1155,55 @@ impl Encoder {
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;
         let stdin = child.stdin.take();
-        Ok(Encoder { child, stdin })
+        Ok(Encoder { child, stdin, last: None })
     }
 
-    pub fn frame(&mut self, rgb: &[u8]) -> Result<()> {
-        // A failed write means the encoder exited; `finish` reports why.
-        let _ = self.stdin.as_mut().unwrap().write_all(rgb);
-        Ok(())
+    /// Encodes packed 8-bit grey frames, losslessly and without sound, to
+    /// Matroska, each at its own time: see [`Encoder::grey_frame`].
+    pub fn grey(output: &Path, width: u32, height: u32) -> Result<Encoder> {
+        let mut c = ffmpeg();
+        c.args(["-y", "-f", "matroska", "-i", "-", "-fps_mode", "passthrough"]);
+        // Matroska counts in milliseconds. Left to itself, FFmpeg 6.1 rounds
+        // the times to a frame rate it guesses, passthrough or not.
+        c.args(["-enc_time_base", "1:1000"]);
+        c.args(["-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-c:v", "ffv1", "-level", "3", "-pix_fmt", "gray", "-f", "matroska"]);
+        c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        let mut child = spawn(c)?;
+        let stdin = child.stdin.take();
+        let mut e = Encoder { child, stdin, last: None };
+        e.frame(&grey_head(width, height))?;
+        Ok(e)
     }
 
-    pub fn finish(mut self) -> Result<()> {
+    /// One grey frame, `at` seconds from the start. The file counts in
+    /// milliseconds and no two frames may share one: of frames closer than
+    /// that, which some streams have, the later is put a millisecond on.
+    pub fn grey_frame(&mut self, at: f64, grey: &[u8]) -> Result<()> {
+        // A cluster of its own, so its time is written in full.
+        let ms = ((at * 1e3).round() as i64).max(self.last.map_or(0, |l| l + 1));
+        self.last = Some(ms);
+        let time = element(&[0xE7], &(ms as u64 * 1000).to_be_bytes());
+        let block = 4 + grey.len();
+        let mut head = vec![0x1F, 0x43, 0xB6, 0x75];
+        head.extend(size(time.len() + 1 + 8 + block));
+        head.extend(time);
+        head.push(0xA3);
+        head.extend(size(block));
+        head.extend([0x81, 0, 0, 0x80]);
+        self.frame(&head)?;
+        self.frame(grey)
+    }
+
+    /// Give the encoder more. When it has ended, as on a full disk, this says why.
+    pub fn frame(&mut self, bytes: &[u8]) -> Result<()> {
+        match self.stdin.as_mut().map(|s| s.write_all(bytes)) {
+            Some(Ok(())) => Ok(()),
+            _ => Err(self.ended().err().unwrap_or_else(|| err("encoding failed: the encoder stopped early"))),
+        }
+    }
+
+    /// Wait for the encoder to end, and say what went wrong if anything did.
+    fn ended(&mut self) -> Result<()> {
         drop(self.stdin.take());
         let mut stderr = String::new();
         if let Some(mut e) = self.child.stderr.take() {
@@ -1049,10 +1211,46 @@ impl Encoder {
         }
         let status = self.child.wait().map_err(|e| err(format!("encoding: {e}")))?;
         if !status.success() {
-            return Err(err(format!("encoding failed: {}", stderr.trim())));
+            return Err(encoding_error(&stderr));
         }
         Ok(())
     }
+
+    pub fn finish(mut self) -> Result<()> {
+        self.ended()
+    }
+}
+
+/// What FFmpeg said when it failed, as an error a caller can act on.
+fn encoding_error(said: &str) -> Error {
+    if said.contains("No space left") || said.contains("not enough space") {
+        return Error::new(Code::NoSpace, "the disk is full: the file could not be finished and was removed. Free some space and try again");
+    }
+    err(format!("encoding failed: {}", said.trim()))
+}
+
+/// The length of a Matroska element, in the eight bytes it may always take.
+fn size(n: usize) -> [u8; 8] {
+    (n as u64 | 1 << 56).to_be_bytes()
+}
+
+fn element(id: &[u8], body: &[u8]) -> Vec<u8> {
+    [id, &size(body.len()), body].concat()
+}
+
+/// The start of a Matroska stream of raw grey frames, times in microseconds.
+/// Raw video on a pipe has no times of its own; this has.
+fn grey_head(width: u32, height: u32) -> Vec<u8> {
+    let video = [element(&[0xB0], &width.to_be_bytes()), element(&[0xBA], &height.to_be_bytes()), element(&[0x2E, 0xB5, 0x24], b"Y800")].concat();
+    let track = [element(&[0xD7], &[1]), element(&[0x73, 0xC5], &[1]), element(&[0x83], &[1]), element(&[0x86], b"V_UNCOMPRESSED"), element(&[0xE0], &video)].concat();
+    let info = [element(&[0x2A, 0xD7, 0xB1], &1000u32.to_be_bytes()), element(&[0x4D, 0x80], b"tomada"), element(&[0x57, 0x41], b"tomada")].concat();
+    let doc = [element(&[0x42, 0x82], b"matroska"), element(&[0x42, 0x87], &[4]), element(&[0x42, 0x85], &[2])].concat();
+    let mut out = element(&[0x1A, 0x45, 0xDF, 0xA3], &doc);
+    // The segment goes on until the stream ends.
+    out.extend([0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+    out.extend(element(&[0x15, 0x49, 0xA9, 0x66], &info));
+    out.extend(element(&[0x16, 0x54, 0xAE, 0x6B], &element(&[0xAE], &track)));
+    out
 }
 
 impl Drop for Encoder {
@@ -1088,6 +1286,171 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    /// Every source file is opened by [`input`], with its limits. A new call
+    /// that names one itself is found here: only the encoder, whose two inputs
+    /// are the engine's own and of a format it states, may write `-i`.
+    #[test]
+    fn no_source_file_is_opened_without_limits() {
+        // Every source file of the engine, its tests aside: each test module, wherever it stands, and what is after it is
+        // looked at like the rest.
+        let without_tests = |text: &str| {
+            let (mut kept, mut lines) = (String::new(), text.lines().peekable());
+            while let Some(line) = lines.next() {
+                if line == "#[cfg(test)]" && lines.peek().is_some_and(|next| next.starts_with("mod ") && next.ends_with('{')) {
+                    // A module at the top of a file ends with the first brace at the start of a line.
+                    assert!(lines.any(|l| l == "}"), "a test module without an end");
+                    continue;
+                }
+                kept.push_str(line);
+                kept.push('\n');
+            }
+            kept
+        };
+        let spread = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn b() {}\n}\nfn c() {}\n#[cfg(test)]\nmod more {\n}\nfn d() {}\n";
+        assert_eq!(without_tests(spread), "fn a() {}\nfn c() {}\nfn d() {}\n");
+        let mut left = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut code = std::collections::BTreeMap::new();
+        while let Some(at) = left.pop() {
+            for entry in std::fs::read_dir(&at).unwrap().map(|e| e.unwrap().path()) {
+                if entry.is_dir() {
+                    left.push(entry);
+                } else if entry.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&entry).unwrap();
+                    // By its path: more than one is called mod.rs.
+                    let name = entry.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).unwrap().to_string_lossy().replace('\\', "/");
+                    code.insert(name, without_tests(&text));
+                }
+            }
+        }
+        assert!(code.len() > 20 && code["workspace.rs"].lines().count() > 3000, "{:?}", code.iter().map(|(n, t)| (n, t.lines().count())).collect::<Vec<_>>());
+        let media = code.remove("media.rs").unwrap();
+        // The one that starts the engine itself, to check an effect file apart. It is given no file.
+        let apart = code.remove("effects/apart.rs").unwrap();
+        assert!(apart.matches("Command::new").count() == 1 && apart.contains("Command::new(program)") && !apart.contains("\"-i\""));
+        // And the one that unpacks the cutout models it downloaded and checked, with the system's `tar`.
+        let models = code.remove("cutout/models.rs").unwrap();
+        assert!(models.matches("Command::new").count() == 1 && models.contains("Command::new(tar)") && !models.contains("\"-i\""));
+        // A file of tests is left out when its module is one for tests alone.
+        let tests: Vec<String> = code.keys().filter(|n| n.ends_with("/tests.rs")).cloned().collect();
+        for name in tests {
+            assert!(code[&name.replace("tests.rs", "mod.rs")].contains("#[cfg(test)]\nmod tests;"), "{name} is part of the engine");
+            code.remove(&name);
+        }
+        for (name, text) in &code {
+            for call in ["Command::new", "process::Command", "\"-i\"", "ffprobe\"", "TOMADA_FFMPEG\""] {
+                assert!(!text.contains(call), "{name} has {call}: programs are started by media.rs");
+            }
+        }
+        let encoder = media.find("impl Encoder").unwrap();
+        assert_eq!(media[..encoder].matches("\"-i\"").count(), 1, "`input` alone");
+        // Two of raw pictures and sound, and one of a matte's frames on its pipe.
+        assert_eq!(media[encoder..].matches("\"-i\"").count(), 3);
+        assert_eq!(media[encoder..].matches("\"-f\", \"matroska\", \"-i\", \"-\"").count(), 1);
+        assert_eq!(media[encoder..].matches("\"-f\", \"rawvideo\"").count() + media[encoder..].matches("\"-f\", \"f32le\"").count(), 2);
+        assert_eq!(media.matches("Command::new(").count(), 3, "ffmpeg, ffprobe and the decoder's version");
+    }
+
+    #[test]
+    fn picked_frames_and_parts_are_those_of_the_whole() {
+        let dir = std::env::temp_dir().join(format!("tomada-picked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("film.mp4");
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3", "-pix_fmt", "yuv420p", "-g", "30"]).arg(&file).status().unwrap();
+        assert!(made.success());
+        let (_, index) = probe(&file, "", "", "", 0).unwrap();
+        let mut whole = FrameReader::open(&file, 160, 90, 0, 89, None, None).unwrap();
+        let all: Vec<Vec<u8>> = (0..90).map(|i| whole.frame(i).unwrap().to_vec()).collect();
+        for wanted in [vec![0, 6, 12, 89], vec![40, 41, 71], vec![88]] {
+            let mut got = Vec::new();
+            picked_frames(&file, 160, 90, &index, &wanted, |i, rgb| { got.push((i, rgb.to_vec())); true }).unwrap();
+            assert_eq!(got.len(), wanted.len());
+            for (i, rgb) in got {
+                assert!(rgb == all[wanted[i] as usize], "{wanted:?}: the one at {i}");
+            }
+        }
+        // Odd sides: to the very last row and column. In grey, as colour is not kept so exactly there. (testsrc2 itself makes even sides only.)
+        let odd = dir.join("odd.mkv");
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=162x92:r=30:d=0.2,hue=s=0,format=yuv420p,crop=161:91:0:0:exact=1", "-pix_fmt", "yuv420p", "-c:v", "ffv1"]).arg(&odd).status().unwrap();
+        assert!(made.success());
+        let all_of = FrameReader::open(&odd, 161, 91, 0, 2, None, None).unwrap().frame(2).unwrap().to_vec();
+        let mut part = FrameReader::open_part(&odd, (20, 10, 141, 81), 91, 0, 2, None, None).unwrap();
+        let rgb = part.frame(2).unwrap();
+        for row in 0..81 {
+            assert!(rgb[row * 141 * 3..][..141 * 3] == all_of[((10 + row) * 161 + 20) * 3..][..141 * 3], "odd, row {row}");
+        }
+        // A transport stream has no list of its frames, and a seek in it may land late.
+        let stream = dir.join("film.ts");
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-i"]).arg(&file).args(["-c:v", "libx264", "-g", "45", "-bf", "3"]).arg(&stream).status().unwrap();
+        assert!(made.success());
+        let (_, late) = probe(&stream, "", "", "", 0).unwrap();
+        let mut whole = FrameReader::open(&stream, 160, 90, 0, 89, None, None).unwrap();
+        let of: Vec<Vec<u8>> = (0..90).map(|i| whole.frame(i).unwrap().to_vec()).collect();
+        // The last from before a key frame, 45, to after it: where a seek that lands on
+        // that one would give the later two for the first two.
+        for wanted in [[1, 4, 7], [7, 10, 13], [30, 33, 36], [60, 63, 66], [83, 86, 89], [40, 46, 52]] {
+            let mut n = 0;
+            picked_frames(&stream, 160, 90, &late, &wanted, |i, rgb| {
+                assert!(rgb == of[wanted[i] as usize], "{wanted:?}: the one at {i}");
+                n += 1;
+                true
+            }).unwrap_or_else(|e| panic!("{wanted:?}: {e}"));
+            assert_eq!(n, 3, "{wanted:?}");
+        }
+        let mut n = 0;
+        picked_frames(&file, 160, 90, &index, &[1, 2, 3], |_, _| { n += 1; n < 2 }).unwrap();
+        assert_eq!(n, 2, "stops when told");
+        let (x, y, w, h) = (20usize, 10usize, 60usize, 40usize);
+        let mut part = FrameReader::open_part(&file, (20, 10, 60, 40), 90, 50, 52, index.seek(50, 52).as_ref(), None).unwrap();
+        let rgb = part.frame(51).unwrap();
+        // Beside the cut, colour is mixed from fewer neighbours; four pixels in it is the same.
+        for row in 4..h - 4 {
+            let of = &all[51][((y + row) * 160 + x + 4) * 3..][..(w - 8) * 3];
+            assert!(&rgb[(row * w + 4) * 3..][..(w - 8) * 3] == of, "row {row}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grey_frames_keep_their_own_times_and_a_dead_encoder_is_noticed() {
+        let dir = std::env::temp_dir().join(format!("tomada-grey-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A phone's: some late, two 8 ms apart, one long gap.
+        // Steady at first, which some versions of FFmpeg take for the rate of all of it.
+        let mut times: Vec<f64> = (0..60).map(|i| i as f64 / 30.0).collect();
+        times.extend([0.0, 0.033, 0.070, 0.078, 0.133, 0.4, 0.433, 0.449].map(|t| 2.0 + t));
+        let file = dir.join("grey.mkv");
+        let mut e = Encoder::grey(&file, 32, 18).unwrap();
+        for (i, t) in times.iter().enumerate() {
+            e.grey_frame(*t, &[i as u8 * 3; 32 * 18]).unwrap();
+        }
+        e.finish().unwrap();
+        let (info, index) = probe(&file, "", "", "", 0).unwrap();
+        assert_eq!(info.video.unwrap().frames, times.len() as u64, "each frame once");
+        for (i, t) in times.iter().enumerate() {
+            assert!((index.time_of(i as i64).unwrap().as_f64() - t).abs() < 0.0011, "frame {i}: {:?}", index);
+        }
+        let mut read = FrameReader::open(&file, 32, 18, 0, times.len() as i64 - 1, None, None).unwrap();
+        for i in 0..times.len() as i64 {
+            assert_eq!(read.frame(i).unwrap()[0], i as u8 * 3, "brightness as given");
+        }
+        // Closer together than the file can say: still one after another.
+        let close = dir.join("close.mkv");
+        let mut e = Encoder::grey(&close, 32, 18).unwrap();
+        for at in [0.0, 0.0001, 0.0002, 0.0333, 0.0335, 0.0667] {
+            e.grey_frame(at, &[9; 32 * 18]).unwrap();
+        }
+        e.finish().unwrap();
+        let (_, index) = probe(&close, "", "", "", 0).unwrap();
+        let ms: Vec<i64> = (0..6).map(|i| (index.time_of(i).unwrap().as_f64() * 1e3).round() as i64).collect();
+        assert_eq!(ms, [0, 1, 2, 33, 34, 67]);
+        // Nowhere to write: said while frames are given, not at the end.
+        let mut e = Encoder::grey(&dir.join("none").join("grey.mkv"), 320, 180).unwrap();
+        let died = (0..2000).find_map(|i| e.grey_frame(i as f64 / 30.0, &[9; 320 * 180]).err()).expect("the encoder ended");
+        assert!(died.message.contains("encoding failed"), "{died}");
+        assert_eq!(encoding_error("av_interleaved_write_frame(): No space left on device").code, Code::NoSpace);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn audio_fields_that_cannot_be_used_are_refused_before_anything_starts() {

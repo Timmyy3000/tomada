@@ -313,7 +313,7 @@ impl Workspace {
         let mut conn = self.open(project)?;
         let source = match (source, path) {
             (Some(source), None) => source.to_string(),
-            (None, Some(path)) => read_effect(&self.root.existing(path, "wgsl")?)?,
+            (None, Some(path)) => read_effect(&self.root.readable(path, "wgsl")?)?,
             _ => return Err(Error::new(Code::InvalidRequest, "give the effect as source or as path, and not both")),
         };
         // Making is allowing, so the same text again must not stand in for the
@@ -402,7 +402,7 @@ impl Workspace {
     }
 
     fn library_files(&self) -> Vec<PathBuf> {
-        let Ok(dir) = std::fs::read_dir(self.root.path().join(LIBRARY)) else {
+        let Some(Ok(dir)) = self.root.folder(LIBRARY).map(std::fs::read_dir) else {
             return Vec::new();
         };
         let mut names: Vec<String> = dir
