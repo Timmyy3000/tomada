@@ -71,12 +71,18 @@ pub fn of(width: u32, height: u32, pixels: &[u8], look: &Look) -> Result<Picture
 fn reduced(width: u32, pixels: &[u8], channels: usize, part: PixelRect, scale: f64) -> (u32, u32, Vec<u8>) {
     let (w, h) = (part.x1 - part.x0, part.y1 - part.y0);
     let small = |side: u32| ((side as f64 * scale).round() as u32).clamp(1, side);
-    let (sw, sh) = (small(w), small(h));
+    let size = (small(w), small(h));
+    (size.0, size.1, sized(width, pixels, channels, part, size))
+}
+
+/// `part` of a picture made `size`, which is no larger than it.
+pub fn sized(width: u32, pixels: &[u8], channels: usize, part: PixelRect, (sw, sh): (u32, u32)) -> Vec<u8> {
+    let (w, h) = (part.x1 - part.x0, part.y1 - part.y0);
     let row = |y: u32| &pixels[(y as usize * width as usize + part.x0 as usize) * channels..][..w as usize * channels];
     let mut out = Vec::with_capacity(sw as usize * sh as usize * channels);
     if (sw, sh) == (w, h) {
         (part.y0..part.y1).for_each(|y| out.extend_from_slice(row(y)));
-        return (sw, sh, out);
+        return out;
     }
     let span = |i: u32, small: u32, large: u32| {
         let at = |i: u32| (i as u64 * large as u64 / small as u64) as u32;
@@ -100,7 +106,7 @@ fn reduced(width: u32, pixels: &[u8], channels: usize, part: PixelRect, scale: f
             }
         }
     }
-    (sw, sh, out)
+    out
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@ A channel is a base value plus tracks; a track adds amount * ease(progress) over
 Every frame is a pure function of the project and the frame number: render_png with frame renders one output frame, the same pixels as that frame of render_range (ask for frame_hashes to compare), in any order. layer_inspect with frame returns every channel's value and where the ink lands at that frame. \
 Point a camera at a named range over one letter and it follows that letter through edit_text. \
 Video: project_create with frame_rate, media_import each file, edit_apply with add_clip (picture and sound are separate clips; leave out the audio clip for a muted insert), \
-timeline_inspect to read the exact frame and sample boundaries, render_range to preview a range with sound. \
+render_sheet to look over many frames in one call, timeline_inspect to read the exact frame and sample boundaries, render_range to preview a range with sound. \
 To hear where a recording speaks and pauses without listening, media_silences lists its quiet stretches and media_peaks gives its levels (columns 200 for an outline); both read only. \
 Times are exact seconds, written as an integer or a fraction string such as \"3/2\"; a frame is 1/frame_rate seconds. \
 To try an alternative, branch_create from any revision and edit_apply with that branch; other versions are untouched. render_compare checks two revisions frame by frame and sample by sample. \
@@ -69,6 +69,7 @@ pub fn tools() -> Value {
     let render_branch = json!({ "type": "string", "description": "Render the tip of this branch, read once when the call starts. Not with revision. Default: main's tip." });
     let range_start = time("Start of the range, widened to a whole frame. Default 0");
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
+    let region = json!({ "type": "object", "description": "Part of the canvas to look at, in its pixels", "properties": { "x0": { "type": "integer" }, "y0": { "type": "integer" }, "x1": { "type": "integer" }, "y1": { "type": "integer" } }, "required": ["x0", "y0", "x1", "y1"] });
     let drawn_item = json!({ "type": "object" });
     let clean = json!({ "type": "boolean", "description": "Draw every frame from the project alone: the frame cache is neither read nor written. Default false." });
     let tracks = json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 63 }, "description": "Mix only the clips on these audio tracks. Default every track." });
@@ -530,13 +531,18 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("render_png", "See a revision: the picture comes back in the reply, so there is no file to read. It is halved until its longer side is at most 1000 pixels; for small print or fine edges give region, which comes at full size. picture in the reply says the scale. With output, a full-size PNG is written instead. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then, the same pixels as in render_range. Returns the pixel hash and the graphics adapter that drew it; with frame, reuse says whether it came from the frame cache.",
             json!({ "project": project, "output": { "type": "string", "description": "Only to keep a file: a path in the workspace ending in .png. Its directory must exist." },
                     "picture": { "type": "boolean", "description": "true: the picture in the reply too when output is given" },
-                    "region": { "type": "object", "description": "Part of the canvas to look at, in its pixels", "properties": { "x0": { "type": "integer" }, "y0": { "type": "integer" }, "x1": { "type": "integer" }, "y1": { "type": "integer" } }, "required": ["x0", "y0", "x1", "y1"] },
+                    "region": region,
                     "scale": { "type": "number", "description": "Size of the picture in the reply; 1 is every pixel" },
                     "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." },
                     "frame": { "type": "integer", "minimum": 0, "description": "Output frame to render: frame k is the instant k / frame_rate. Frames past the last clip show the layers over the still background or black." },
                     "only": { "type": "array", "items": drawn_item, "description": "Just these, each { \"layer\": id } or { \"clip\": id }, on a transparent background and cut to what shows; region is where that lies on the canvas" },
                     "without": { "type": "array", "items": drawn_item, "description": "Everything but these" },
                     "clean": clean }),
+            &["project"]),
+        tool("render_sheet", "See many frames in one call: small pictures on one sheet, each with its time and frame number, in the reply as in render_png. Use it to look over a cut or an animation, and render_png for one frame larger. Give frames, or start, end and every in seconds; without any, 12 frames spread over the timeline. At most 60.",
+            json!({ "project": project, "frames": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "description": "Output frames, in the order to show" },
+                    "start": time("From"), "end": time("To"), "every": time("One frame every so many"), "region": region, "revision": revision,
+                    "output": { "type": "string", "description": "Only to keep a file, as in render_png" }, "picture": { "type": "boolean" }, "overwrite": { "type": "boolean" }, "clean": clean }),
             &["project"]),
         tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box round its ink (drawn alone at full opacity, x1 and y1 exclusive), with outline bounds, line box and whether the canvas cuts it. To centre visible ink, shift x and y by how far the middle of these bounds is off. A text layer also returns its clusters and named ranges with their boxes; a vector layer its paths with id, path data, fill, stroke and ink. With frame, it is measured as its motion, keyframes and groups have it then: pose gives position, scale, rotation, opacity and anchor, motion every channel's value, and order everything drawn, lowest first.",
             json!({ "project": project, "layer": { "type": "string", "description": "Layer id. Leave out for the box of everything that shows, topmost first: bounds is upright, corners follow the turn" }, "revision": revision,
@@ -1039,6 +1045,7 @@ mod tests {
                 let value = match (kind.as_str(), key.as_str()) {
                     (_, "kind") => json!("image"),
                     (_, "detail") => json!("full"),
+                    (_, "region") => json!({ "x0": 0, "y0": 0, "x1": 1, "y1": 1 }),
                     (_, "format") => json!("array"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),
                     (_, "person") => json!({ "at": "1/2", "x": 1, "y": 2.5 }),

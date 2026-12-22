@@ -2251,6 +2251,35 @@ pub enum Request {
         #[serde(default)]
         clean: bool,
     },
+    /// Frames of a timeline as small pictures on one sheet, each with its time.
+    RenderSheet {
+        project: String,
+        /// As for `RenderPng`: absent, the reply has the picture.
+        #[serde(default)]
+        output: Option<String>,
+        #[serde(default)]
+        picture: Option<bool>,
+        #[serde(default)]
+        revision: Option<i64>,
+        /// These output frames, in this order. Or, instead:
+        #[serde(default)]
+        frames: Option<Vec<i64>>,
+        /// a range of the timeline in seconds, default all of it,
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// and one frame every so many seconds. Default 12 frames, evenly spread.
+        #[serde(default)]
+        every: Option<Time>,
+        /// Only this part of the canvas of each.
+        #[serde(default)]
+        region: Option<PixelRect>,
+        #[serde(default)]
+        overwrite: bool,
+        #[serde(default)]
+        clean: bool,
+    },
     /// One embedded asset of the project, by hash.
     AssetRead { project: String, asset: String },
     LayerInspect {
@@ -2497,6 +2526,7 @@ pub const TOOLS: &[&str] = &[
     "edit_redo",
     "history_list",
     "render_png",
+    "render_sheet",
     "layer_inspect",
     "project_replay",
     "media_import",
@@ -2880,6 +2910,47 @@ pub struct Render {
     /// past it is not in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clipped: bool,
+}
+
+/// Frames of a timeline on one sheet, from left to right and down.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FrameSheet {
+    /// The PNG, when one was written.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    pub revision: i64,
+    pub state_hash: String,
+    pub width: u32,
+    pub height: u32,
+    /// SHA-256 of the sheet's packed RGB8 pixels.
+    pub pixels_sha256: String,
+    pub columns: u32,
+    /// The size of each picture on it, and how that compares to the canvas.
+    pub cell_width: u32,
+    pub cell_height: u32,
+    pub scale: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<PixelRect>,
+    pub frames: Vec<SheetFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    pub reuse: SheetReuse,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SheetFrame {
+    pub frame: i64,
+    /// In seconds of the timeline.
+    pub time: Time,
+}
+
+/// How the frames of a sheet were obtained, counted as in [`Reuse`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SheetReuse {
+    pub mode: RenderMode,
+    pub reused: i64,
+    pub rendered: i64,
+    pub direct: i64,
 }
 
 /// A group of layers: what is in it, when it is on screen and what is set on it.

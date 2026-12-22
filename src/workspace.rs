@@ -28,6 +28,8 @@ use crate::{cutout, groups, locks, mask, order, audio, export, image, media, pea
 
 mod effects;
 mod parts;
+mod sheet;
+pub use sheet::Moments;
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -2783,20 +2785,29 @@ impl Workspace {
     /// first, and stored under it once drawn. A frame that is found is not
     /// decoded, posed or drawn.
     #[allow(clippy::too_many_arguments)]
-    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<Pass> {
+    fn frames(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<Pass> {
+        self.frames_of(conn, state, library, first, end, clean, None, sink)
+    }
+
+    /// [`Workspace::frames`], or only those of them that are in `these`, the
+    /// last one among them: the others are read past where a decoder goes
+    /// through them, and not drawn. They count as [`How::Direct`].
+    #[allow(clippy::too_many_arguments)]
+    fn frames_of(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, these: Option<&HashSet<i64>>, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<Pass> {
+        let due = |from: i64| (from..end).find(|k| these.is_none_or(|t| t.contains(k))).unwrap_or(end);
         // Frames are handed over by several paths, and some are still on the card while others are
         // ready. Whoever takes them gets each once and in its turn, or an error.
-        let next = std::cell::Cell::new(first);
+        let next = std::cell::Cell::new(due(first));
         let mut in_turn = |k: i64, rgb: &Arc<Vec<u8>>| {
             if k != next.get() {
                 return Err(Error::new(Code::Render, format!("frame {k} was ready when frame {} was due", next.get())));
             }
             sink(k, rgb)?;
-            next.set(k + 1);
+            next.set(due(k + 1));
             Ok(())
         };
         let mut told = Told::default();
-        let mut pass = self.frames_held(conn, state, library, first, end, clean, false, &mut told, &mut in_turn);
+        let mut pass = self.frames_held(conn, state, library, first, end, clean, false, these, &mut told, &mut in_turn);
         if end - first > 1 && next.get() < end && pass.as_ref().is_err_and(|e| e.code == Code::GpuMemory) {
             // Two frames at once did not fit on the card. One at a time may: go on from the first not handed over.
             eprintln!("[tomada] going on from frame {} with one frame on the card at a time", next.get());
@@ -2807,7 +2818,7 @@ impl Workspace {
                 cache.settle();
                 cache.release();
             }
-            pass = self.frames_held(conn, state, library, next.get(), end, clean, true, &mut told, &mut in_turn);
+            pass = self.frames_held(conn, state, library, next.get(), end, clean, true, these, &mut told, &mut in_turn);
             if pass.is_ok() {
                 pass = timeline::stacks(timeline::of(state)?, library, state.canvas, first, end).map(|stacks| (stacks, true));
             }
@@ -2836,7 +2847,7 @@ impl Workspace {
 
     // `land!` keeps the frame it fetched for the next also where a frame of its own follows.
     #[allow(clippy::too_many_arguments, unused_assignments)]
-    fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, one_by_one: bool, told: &mut Told, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<(Vec<Stack>, bool)> {
+    fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, one_by_one: bool, these: Option<&HashSet<i64>>, told: &mut Told, mut sink: impl FnMut(i64, &Arc<Vec<u8>>) -> Result<()>) -> Result<(Vec<Stack>, bool)> {
         // Hidden layers are not even laid out.
         let state = &*order::shown(state);
         let clock = timing::start();
@@ -2940,7 +2951,9 @@ impl Workspace {
         // compositing, but reaching it again would cost a seek.
         let preview = end - first == 1;
         let remember = preview && !clean;
-        let kept: Vec<bool> = stacks.iter().zip(&direct).map(|(stack, direct)| !direct || (preview && !stack.is_empty())).collect();
+        // One nobody asked for is passed by, as if it were in the cache.
+        let passed: Vec<bool> = (first..end).map(|k| these.is_some_and(|t| !t.contains(&k))).collect();
+        let kept: Vec<bool> = stacks.iter().zip(&direct).zip(&passed).map(|((stack, direct), passed)| !passed && (!direct || (preview && !stack.is_empty()))).collect();
         let mut keys: Vec<Option<Key>> = vec![None; stacks.len()];
         // The decoder named in the keys: the one an earlier process noted, until something decodes.
         let mut keyed_decoder = String::new();
@@ -2963,12 +2976,12 @@ impl Workspace {
         }
         // A frame expected from the cache needs no decoding. Claiming it keeps
         // it there while this render stores the frames before it.
-        let expected: Vec<bool> = keys.iter().map(|key| key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
+        let expected: Vec<bool> = keys.iter().zip(&passed).map(|(key, passed)| *passed || key.is_some_and(|key| self.cache.as_mut().is_some_and(|cache| cache.claim(&key)))).collect();
         // About to decode with keys made from a noted decoder: ask the decoder itself, and if it
         // is not the one noted, make the keys again with the one that will draw the frames.
         let decodes = stacks.iter().zip(&expected).any(|(stack, expected)| !stack.is_empty() && !expected);
         if decodes && !keyed_decoder.is_empty() && self.decoder_id()? != keyed_decoder {
-            return self.frames_held(conn, state, library, first, end, clean, one_by_one, told, sink);
+            return self.frames_held(conn, state, library, first, end, clean, one_by_one, these, told, sink);
         }
 
         let clock = timing::add("prepare: place the clips and make the keys", clock);
@@ -3016,6 +3029,10 @@ impl Workspace {
             job.check()?;
             job.progress(offset as f64 / stacks.len() as f64, "drawing frames");
             let k = first + offset as i64;
+            if passed[offset] {
+                how.push(How::Direct);
+                continue;
+            }
             let key = keys[offset];
             // The same picture as the one being drawn: it is needed now.
             if key.is_some() && flying.as_ref().is_some_and(|(_, of, _)| *of == key) {
@@ -3130,7 +3147,7 @@ impl Workspace {
                             (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
                         }
                         let frames = rising(uses.keys().copied().collect());
-                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false)?;
+                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
                         ahead.remove(&clip);
                         ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, rgb| {
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
@@ -3141,7 +3158,7 @@ impl Workspace {
                         if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
                             let of = &mattes[&clip];
                             let frames = rising(run().map(|f| matte_of(clip, f)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
-                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false)?;
+                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
                             matte_ahead.remove(&clip);
                             matte_ahead.insert(clip, Ahead::new(reader, frames, waiting, |_, rgb| Arc::new(mask::brightness(rgb, 3))));
                         }
@@ -3150,13 +3167,13 @@ impl Workspace {
                 }
                 if !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
-                    readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview)?);
+                    readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview, None)?);
                 }
                 if let Some(first) = matte_of(clip, source)? {
                     let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
                     if !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
                         let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
-                        matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview)?);
+                        matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview, None)?);
                     }
                 }
             }
@@ -3353,9 +3370,16 @@ impl Workspace {
         Ok(held)
     }
 
-    /// A decoder of `of` from frame `first` to
-    /// `last`: one the last request left just behind, or a new one.
-    fn reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
+    /// A decoder of `of` from frame `first` to `last`: one the last request
+    /// left just behind, or a new one. With `among`, a new one that gives
+    /// those frames of them alone.
+    fn reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool, among: Option<&[i64]>) -> Result<FrameReader> {
+        if let Some(wanted) = among {
+            let clock = timing::start();
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref());
+            timing::add("decode: start a decoder", clock);
+            return reader;
+        }
         if let Some(reader) = self.warm.take(of, first, last) {
             return Ok(reader);
         }
@@ -5189,7 +5213,11 @@ impl Workspace {
             Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { only: Some(only), .. } if only.is_empty() => Err(Error::new(Code::InvalidRequest, "only names nothing: give at least one layer or clip, or leave it out for the whole frame")),
             Request::RenderPng { only: Some(_), without, .. } if !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
-            Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
+            Request::RenderSheet { output: None, picture: Some(false), .. } | Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
+            Request::RenderSheet { project, output, picture, revision, frames, start, end, every, region, overwrite, clean } => {
+                let look = picture.unwrap_or(output.is_none());
+                out(self.render_sheet(&project, output.as_deref(), look, revision, &Moments { frames, start, end, every }, region, overwrite, clean)?)
+            }
             Request::RenderPng { only: Some(_), region: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "only is cut to what shows of its items already: leave region out")),
             Request::RenderPng { project, output, picture, region, scale, revision, overwrite, frame, only, without, clean } => {
                 let look = picture.unwrap_or(output.is_none() || region.is_some() || scale.is_some()).then_some(Look { region, scale });
