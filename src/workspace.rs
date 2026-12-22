@@ -2294,8 +2294,10 @@ impl Workspace {
     /// that show on it are drawn over everything. `seats` says how many
     /// pictures of `over` lie below each layer.
     fn composite(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Vec<u8>> {
+        let clock = timing::start();
         let made = scene.made(frame)?;
         let mut groups = scene.groups(&made, seats);
+        timing::add("cpu: pose the layers", clock);
         if let Some(frame) = frame {
             groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(|c| c.groups(over.len())));
         }
@@ -2549,7 +2551,9 @@ impl Workspace {
                     still = Some(self.composite(&scene, None, &[], &seats[offset], at(k))?);
                 }
                 let rgb = still.as_ref().unwrap();
+                let clock = timing::start();
                 sink(k, rgb)?;
+                timing::add("encode: hand the frame on", clock);
                 (composited, _) = (true, how.push(How::Rendered));
                 if let Some(key) = key {
                     self.cache.as_mut().expect("keys are made only with a cache").put(&key, width, height, rgb);
@@ -3407,16 +3411,21 @@ impl Workspace {
         let mut each = frame_hashes.then(Vec::new);
         self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
+            let clock = timing::start();
             all.update(rgb);
             if let Some(each) = each.as_mut() {
                 each.push(sha256_hex(rgb));
             }
+            timing::add("of handing on: hash the frame", clock);
             encoder.frame(rgb)
         })?;
         self.job.stage(0.97, 1.0);
         self.job.progress(0.0, "finishing the file");
         self.job.check()?;
+        let clock = timing::start();
         encoder.finish()?;
+        timing::add("encode: wait for the encoder to finish", clock);
+        timing::report("file", end_frame - first_frame);
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         // Cancelled while the file was finished: it is removed, not published.
