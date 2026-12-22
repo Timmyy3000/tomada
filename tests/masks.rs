@@ -671,3 +671,88 @@ fn a_mask_applies_after_effect_files_and_before_the_transform() {
     assert!(s.ws.render_verify(P, Some(s.head), None, None).unwrap().identical);
     s.ws.project_replay(P).unwrap();
 }
+
+/// A person who is all red before a room that is all blue, with a soft edge
+/// eight pixels wide from x = 156, and their matte.
+fn red_in_blue(root: &Root) {
+    let a = "clip((X-155.5)/8,0,1)";
+    let blank = format!("color=black:size={W}x{H}:rate=30:duration=2,format=rgb24");
+    root.media("person.mkv", &blank, &format!("geq=r='255*{a}':g=0:b='255*(1-{a})'"));
+    root.media("matte.mkv", &blank, &format!("geq=r='255*{a}':g='255*{a}':b='255*{a}'"));
+}
+
+fn blue(rgb: &[u8], x: usize) -> f64 {
+    rgb[(90 * W + x) * 3 + 2] as f64 / 255.0
+}
+
+#[test]
+fn a_clean_edge_has_nothing_of_the_old_background() {
+    let root = Root::new("clean");
+    red_in_blue(&root);
+    let mut s = Studio::new(&root);
+    let (person, matte) = (s.import("person.mkv"), s.import("matte.mkv"));
+    s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 2 }]));
+    // As it was: along the edge the room shows, over a black page.
+    s.mask(json!({ "matte": matte }));
+    let before = s.frame(5);
+    near(blue(&before, 160), 0.25, 0.02, "blue half way");
+    s.mask(json!({ "matte": matte, "clean_edge": 1 }));
+    let clean = s.frame(5);
+    for x in [156, 158, 160, 162] {
+        let a = (x as f64 - 155.5) / 8.0;
+        assert!(blue(&clean, x) < 0.03, "{} blue at {x}", blue(&clean, x));
+        near(at(&clean, x, 90), a, 0.03, &format!("their own red at {x}"));
+    }
+    // What shows in full, and what is hidden in full, is as it was.
+    for x in [20, 140, 175, 300] {
+        assert_eq!(at(&clean, x, 90), at(&before, x, 90), "{x}");
+        assert_eq!(blue(&clean, x), blue(&before, x), "{x}");
+    }
+    // Half of it, by a key.
+    s.edit(json!([{ "op": "set_keyframes", "clip": "w", "property": "mask", "param": "clean_edge", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }] }]));
+    let half = s.frame(15);
+    near(blue(&half, 160), 0.125, 0.03, "half as blue half way in time");
+}
+
+#[test]
+fn a_soft_background_has_nothing_of_the_person_in_it() {
+    let root = Root::new("behind");
+    red_in_blue(&root);
+    let mut s = Studio::new(&root);
+    let (person, matte) = (s.import("person.mkv"), s.import("matte.mkv"));
+    s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 2 }]));
+    let plain = s.frame(5);
+    // The person sharp and the room soft, from one clip.
+    s.mask(json!({ "matte": matte, "clean_edge": 1, "background_blur": 45 }));
+    let rgb = s.frame(5);
+    for x in [5, 100, 130, 145] {
+        assert!(at(&rgb, x, 90) < 0.02 && blue(&rgb, x) > 0.97, "{x}: {} red, {} blue", at(&rgb, x, 90), blue(&rgb, x));
+    }
+    for x in [180, 250, 315] {
+        assert!(at(&rgb, x, 90) > 0.98 && blue(&rgb, x) < 0.02, "{x}: {} red, {} blue", at(&rgb, x, 90), blue(&rgb, x));
+    }
+    // The room alone, with the gap filled as far as it goes.
+    s.mask(json!({ "matte": matte, "background_blur": 45, "background_only": true }));
+    let rgb = s.frame(5);
+    assert!((0..W).all(|x| at(&rgb, x, 90) < 0.02 && blue(&rgb, x) > 0.97));
+    // Not soft at all is the picture itself, so a focus pull has no jump.
+    s.mask(json!({ "matte": matte, "clean_edge": 1, "background_blur": 0 }));
+    assert!(s.frame(5) == plain);
+    s.edit(json!([{ "op": "set_keyframes", "clip": "w", "property": "mask", "param": "background_blur", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 30 }] }]));
+    assert!(s.frame(0) == plain);
+    let step = s.frame(1).iter().zip(&plain).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(step < 40, "the first frame of the pull is {step} of 255 off");
+    s.refused(json!({ "op": "set_mask", "clip": "w", "mask": { "matte": matte } }), "background_blur");
+    s.edit(json!([{ "op": "clear_keyframes", "clip": "w", "property": "mask", "param": "background_blur" }]));
+    for (mask, needle) in [
+        (json!({ "matte": matte, "clean_edge": 1.5 }), "clean_edge"),
+        (json!({ "matte": matte, "background_blur": 101 }), "background_blur"),
+        (json!({ "matte": matte, "background_only": true }), "background_only"),
+    ] {
+        s.refused(json!({ "op": "set_mask", "clip": "w", "mask": mask }), needle);
+    }
+    // A clip with an effect file goes the other way through the renderer.
+    s.edit(json!([{ "op": "add_effect", "clip": "w", "effect": "colour_adjust", "id": "c" }, { "op": "set_mask", "clip": "w", "mask": { "matte": matte, "clean_edge": 1, "background_blur": 45 } }]));
+    let rgb = s.frame(5);
+    assert!(at(&rgb, 140, 90) < 0.03 && blue(&rgb, 140) > 0.96 && at(&rgb, 250, 90) > 0.97);
+}

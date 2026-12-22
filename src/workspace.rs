@@ -2789,8 +2789,8 @@ impl Workspace {
                 let mask = match (&tl.clips[clip].mask, placed.mask) {
                     (Some(m), Some(values)) => {
                         let fit = mask::Fit::new(placed.width, placed.height, &values, m.matte.is_none());
-                        Some(match (scene.masks.get(&clip), shapes.get(&clip)) {
-                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert },
+                        let image = match (scene.masks.get(&clip), shapes.get(&clip)) {
+                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: mask::Edge::default() },
                             (Some(laid), _) => {
                                 let image = laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert);
                                 shapes.insert(clip, (values, fit, image.alpha.clone()));
@@ -2809,9 +2809,10 @@ impl Workspace {
                                         mask::brightness(rgb, 3)
                                     }
                                 };
-                                mask::Image { alpha: Arc::new(alpha), width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
+                                mask::Image { alpha: Arc::new(alpha), width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert, edge: mask::Edge::default() }
                             }
-                        })
+                        };
+                        Some(mask::Image { edge: mask::Edge::new(m, &values), ..image })
                     }
                     _ => None,
                 };
@@ -4287,7 +4288,7 @@ impl Workspace {
         let media = self.media_import(project, &matte)?;
         let ((x0, y0, x1, y1), (cell_width, cell_height)) = (made.sheet.part(), made.sheet.cell());
         let out = Matte {
-            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0 },
+            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0, clean_edge: 1.0 },
             media,
             start: covered.0,
             end: covered.1,
