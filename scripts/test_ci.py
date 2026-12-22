@@ -53,6 +53,15 @@ class Plan(unittest.TestCase):
         self.assertEqual([f for f in code if reads.search((ROOT / f).read_text(encoding="utf-8"))], [])
 
 
+class Actions(unittest.TestCase):
+    def test_every_action_is_pinned_to_a_commit(self):
+        """A tag or a branch of somebody else's repository can be moved to other code; a commit can't."""
+        files = [*(ROOT / ".github").rglob("*.yml"), *(ROOT / ".github").rglob("*.yaml")]
+        used = [u for f in files for u in re.findall(r"^[\s-]*uses:\s*(.+?)\s*$", f.read_text(encoding="utf-8"), re.M)]
+        self.assertGreater(len(used), 20)
+        self.assertEqual([u for u in used if not re.fullmatch(r"\./.+|[\w.-]+/[\w./-]+@[0-9a-f]{40} # \S.*", u)], [])
+
+
 class Answer(unittest.TestCase):
     def answer(self, parts, **results):
         needs = {"plan": {"result": "success"}} | {job: {"result": "success" if parts[part] else "skipped"} for job, part in ci_plan.PARTS.items()}

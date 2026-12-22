@@ -36,7 +36,7 @@ jobs:
       desktop: ${{ steps.plan.outputs.desktop }}
     steps:
       # Every commit, for the last one that passed; of the files only what is checked out.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           filter: blob:none
@@ -55,13 +55,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/nextest
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         with:
           toolchain: 1.91.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: engine-tests
           # The first of engine-tests saves it.
@@ -69,7 +69,7 @@ jobs:
       - run: cargo nextest run --locked --lib --profile ci
       - name: List them, for the count at the end
         run: cargo nextest list --locked --lib --message-format json > list-unit.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: engine-results-unit
@@ -90,14 +90,14 @@ jobs:
       matrix:
         job: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/nextest
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         with:
           toolchain: 1.91.1
       # The dependencies, which take two minutes to build.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: engine-tests
           save-if: ${{ matrix.job == 1 }}
@@ -111,7 +111,7 @@ jobs:
       # nextest doesn't run these.
       - if: matrix.job == 1
         run: cargo test --locked --doc
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: engine-results-${{ matrix.job }}
@@ -130,7 +130,7 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/desktop-packages
       - run: bunx tsc -p tsconfig.json --noEmit
       - run: bunx tsc -p agent-host --noEmit
@@ -157,27 +157,27 @@ jobs:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/desktop-packages
       - name: Restore the engine
         id: engine-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine/tomada-mcp
           key: tomada-mcp-${{ runner.os }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
       # The engine of the last release, for what it says to a project saved by this one.
       - name: Restore the last release's engine
         id: old-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine-old/tomada-mcp
           key: tomada-mcp-${{ runner.os }}-cd84e43c9bfb4eb359dd5a913c7d823e7a029009
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         if: steps.engine-cache.outputs.cache-hit != 'true' || steps.old-cache.outputs.cache-hit != 'true'
         with:
           toolchain: 1.91.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.engine-cache.outputs.cache-hit != 'true'
         with:
           shared-key: engine-release
@@ -188,7 +188,7 @@ jobs:
           cargo build --locked --release --bin tomada-mcp
           mkdir -p ~/tomada-engine
           cp target/release/tomada-mcp ~/tomada-engine/
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.old-cache.outputs.cache-hit != 'true'
         with:
           ref: cd84e43c9bfb4eb359dd5a913c7d823e7a029009
@@ -224,14 +224,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Every part passed
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/ci_plan.py answer
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.plan.outputs.engine == 'true'
         with:
           pattern: engine-results-*
