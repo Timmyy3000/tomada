@@ -398,7 +398,7 @@ describe("MediaPanel: files dropped from the OS (desktop app)", () => {
 });
 
 describe("ToolRail", () => {
-  it("toggles the selected tool; Media is a disclosure for its panel", async () => {
+  it("each tool of the library is a disclosure for its panel", async () => {
     const user = userEvent.setup();
     const media = screen.getByRole("button", { name: "Media" });
     expect(media).toHaveAttribute("aria-expanded", "true");

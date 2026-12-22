@@ -200,6 +200,7 @@ export function EditorShell() {
     // Hidden Media drops its gutter too, so the viewer sits one gap from the rail.
     "--media-gutter": leftOpen ? "var(--space-8)" : "0px",
     "--dock-width": `${fit.right}px`,
+    "--dock-gutter": dockOpen ? "var(--space-8)" : "0px",
     "--timeline-height": `${fit.timelineHeight}px`,
     "--timeline-max": `${fit.timelineMax}px`,
   } as CSSProperties;
@@ -265,6 +266,7 @@ export function EditorShell() {
             variant="primary"
             disabled={exportBlocked !== null}
             title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : copying ? "Making an editable copy. Later edits won't be included." : "Export a video or an editable copy of the project")}
+            className={styles.export}
             onClick={() => s.openExport()}
           >
             {exporting || copying ? "Exporting…" : "Export"}

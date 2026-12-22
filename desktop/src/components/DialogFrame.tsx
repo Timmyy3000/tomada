@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { IconButton } from "./Button";
 import { OverlayScroll } from "./OverlayScroll";
+import { DIALOG_OPENED } from "./Popover";
 import styles from "./DialogFrame.module.css";
 
 const STOPS =
@@ -39,11 +40,11 @@ export function DialogFrame({
 }) {
   const id = useId();
   const box = useRef<HTMLDivElement>(null);
-  // Read during the first render, before anything in the dialog takes focus. An item of a menu goes with its menu, so
+  // Read during the first render, before anything in the dialog takes focus. What is in a menu or popover goes with it, so
   // the focus goes back to what opened that: on nothing, the next key would be the timeline's.
   const [returnTo] = useState(() => {
     const at = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    return (at?.closest('[role="menu"]') && document.querySelector<HTMLElement>('[data-popover-trigger][aria-expanded="true"]')) || at;
+    return (at?.closest('[role="menu"], [role="dialog"]:not([aria-modal])') && document.querySelector<HTMLElement>('[data-popover-trigger][aria-expanded="true"]')) || at;
   });
   const close = useRef(onClose);
   close.current = onClose;
@@ -55,6 +56,7 @@ export function DialogFrame({
       const all = stops();
       (el.querySelector<HTMLElement>("[data-first]") ?? all.find((s) => !s.hasAttribute("data-close")) ?? all[0] ?? el).focus();
     }
+    el.dispatchEvent(new Event(DIALOG_OPENED, { bubbles: true }));
     // If focus ever falls to <body>, the editor's window key handlers must still not act behind the dialog.
     const onKey = (e: globalThis.KeyboardEvent) => {
       const t = e.target instanceof Element ? e.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') : null;

@@ -25,8 +25,8 @@
 .primary:active:not(:disabled) { background: var(--color-primary-pressed); }
 
 .danger { background: var(--color-error-bg); color: var(--color-error); }
-.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg)); }
-.danger:active:not(:disabled) { background: color-mix(in srgb, var(--color-error) 12%, var(--color-error-bg)); }
+.danger:hover:not(:disabled) { background: var(--color-error-bg-hover); color: var(--color-error-strong); }
+.danger:active:not(:disabled) { background: var(--color-error-bg-pressed); color: var(--color-error-strong); }
 
 .quiet, .quiet:disabled { padding: 0 var(--space-8); background: transparent; }
 .quiet:not(:disabled) { color: var(--color-text-muted); }

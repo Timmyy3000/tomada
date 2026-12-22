@@ -212,25 +212,26 @@ describe("Properties: a clip's Blur (17B)", () => {
 
   it("bypasses with the eye, resets and removes, each one edit", async () => {
     const { store, user } = await blurred();
-    await user.click(screen.getByRole("button", { name: "Turn Blur off for product.mp4" }));
+    await user.click(screen.getByRole("switch", { name: "Blur on product.mp4" }));
     await waitFor(() => expect(product(store).effects?.[0]?.bypass).toBe(true));
-    await user.click(screen.getByRole("button", { name: "Turn Blur on for product.mp4" }));
+    await user.click(screen.getByRole("switch", { name: "Blur on product.mp4" }));
     await waitFor(() => expect(product(store).effects?.[0]).not.toHaveProperty("bypass"));
     await act(() => store.getState().edit({ type: "updateEffect", clipId: "c-product", id: "fx1", patch: { radius: 40 } }, "x"));
     await user.click(screen.getByRole("button", { name: "Reset Blur on product.mp4" }));
     await waitFor(() => expect(radius(store)).toBe(12));
     await user.click(screen.getByRole("button", { name: "Remove Blur from product.mp4" }));
     await waitFor(() => expect(product(store).effects).toBeUndefined());
-    expect(screen.getByText("No effects. Add one with +, or from the wand in the tool rail.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Effects" }));
+    expect(screen.getByRole("button", { name: "Effects None" })).toBeInTheDocument();
   });
 
   it("opens Effects from +, and has no Effects section for sound clips", async () => {
     const { store, user } = await blurred();
     act(() => store.getState().setRailTool("media"));
-    await user.click(screen.getByRole("button", { name: "Add an effect" }));
+    await user.click(screen.getByRole("button", { name: "Add effect" }));
     expect(store.getState().railTool).toBe("effects");
     act(() => store.getState().selectClips(["c-music"]));
-    expect(screen.queryByRole("heading", { name: "Effects" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: /^Effects/ })).toBeNull();
   });
 
   it("treats the sound half of a video as sound: no Effects in Properties, no target here (review P1)", async () => {

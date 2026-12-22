@@ -262,13 +262,13 @@ describe("Open project in the desktop app", () => {
 });
 
 describe("Getting to files in the desktop app", () => {
-  it("Recent says where the projects really are, and Reveal in folder selects the project's file", async () => {
+  it("Recent says where the projects really are, and Show in folder selects the project's file", async () => {
     const { os, user } = await home({ "cut.toma": "ok" });
     expect(screen.getByText(ROOT)).toBeInTheDocument();
     expect(screen.queryByText("Videos › Tomada projects")).toBeNull();
     const reveal = async () => {
       await user.click(screen.getByRole("button", { name: "More for cut" }));
-      await user.click(screen.getByRole("button", { name: "Reveal in folder" }));
+      await user.click(screen.getByRole("menuitem", { name: "Show in folder" }));
     };
     await reveal();
     expect(os.revealPath.mock.calls).toEqual([[`${ROOT}\\cut.toma`]]);

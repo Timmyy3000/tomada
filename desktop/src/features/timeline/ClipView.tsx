@@ -1,0 +1,219 @@
+import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { beginItemDrag } from "../../app/dnd/itemDrag";
+import type { EditOp } from "../../domain/edits";
+import { levelsOf } from "../../domain/mix";
+import { formatCompact } from "../../domain/time";
+import type { Clip, Frames, MediaAsset, Track } from "../../domain/types";
+import { clampTrim } from "./editMath";
+import { timeToX, trimZoneWidth } from "./timelineMath";
+import { clipColor, colorVar, isAudioTrack } from "./trackStyle";
+import styles from "./Timeline.module.css";
+import { ClipThumb } from "./ClipThumb";
+import { soundLayout, Waveform } from "./Waveform";
+import { GainLine } from "./GainLine";
+import { UnplayableMark } from "../media/UnplayableMark";
+import { ClipFxBadge } from "../effects/ClipFxBadge";
+
+/** What a clip does with the pointer. Held in a ref: a clip is drawn again when it changes, not when the timeline is. */
+export interface ClipHandlers {
+  down: (e: ReactPointerEvent<HTMLElement>, clip: Clip) => void;
+  trim: (e: ReactPointerEvent<HTMLElement>, clip: Clip, edge: "start" | "end") => void;
+  select: (clip: Clip) => void;
+  /** A finished clip volume drag (10D): one edit. */
+  gain: (op: EditOp, label: string) => void;
+}
+export const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, gain: () => {} };
+export const NO_HANDLERS_REF = { current: NO_HANDLERS };
+
+/** A sound clip's side padding and least width keep its box this wide, however short its time (.clip[data-audio]). */
+export const MIN_SOUND_BOX = 16;
+/** From this width (px) a clip has room to say by name what is on it. */
+const NAMED_MARKS = 210;
+/** The least a sound clip's shown name takes, by name: measured once, not each time its clip comes into view. */
+const shortestNames = new Map<string, number>();
+
+export const ClipView = memo(function ClipView({
+  clip,
+  track: t,
+  asset,
+  start,
+  dur,
+  ppf,
+  from,
+  to,
+  fps,
+  height,
+  selected,
+  dimmed,
+  silent,
+  picking,
+  tool,
+  referable,
+  on,
+}: {
+  clip: Clip;
+  track: Track;
+  asset: MediaAsset | undefined;
+  start: Frames;
+  dur: Frames;
+  ppf: number;
+  /** The part of it in view, px from its left edge. */
+  from: number;
+  to: number;
+  fps: number;
+  height: number;
+  selected: boolean;
+  dimmed: boolean;
+  silent: boolean;
+  picking: boolean;
+  /** The volume line takes drags only with the Selection tool; with the razor the click splits. */
+  tool: "select" | "razor";
+  /** Alt-drag references the clip in the Agent. */
+  referable: boolean;
+  on: RefObject<ClipHandlers>;
+}) {
+  const audio = isAudioTrack(t);
+  const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
+  // 10D: a clip is its projected duration less a 2 px trailing gap.
+  const width = Math.max(2, timeToX(dur, ppf) - 2);
+  const edgeZone = trimZoneWidth(width);
+  // Diamonds on the body are the 10D title's; a media clip's keys show only in its track's lanes (17G, 60522).
+  const keyTimes = clip.text ? keyframeTimes(clip) : [];
+  // Whether the sound clip's name fits is measured as rendered, re-measured when its size changes (a font swap, a rename).
+  const nameRef = useRef<HTMLSpanElement>(null);
+  // The least a shown name takes: its first three characters and "…" (decision 04), measured where the browser can.
+  const [shortest, setShortest] = useState(() => shortestNames.get(name) ?? Math.min(3, name.length) * 6.5 + 8);
+  useLayoutEffect(() => {
+    const el = nameRef.current;
+    if (!el) return;
+    const measure = () => {
+      const whole = el.scrollWidth;
+      const text = el.firstChild;
+      let w = whole ? (whole / Math.max(1, name.length)) * Math.min(3, name.length) + 8 : Math.min(3, name.length) * 6.5 + 8;
+      if (text && typeof document.createRange === "function") {
+        // The first three characters, and a "…" briefly appended so it's measured in the same font (about 10 px, not one character).
+        const dots = el.appendChild(document.createTextNode("\u2026"));
+        const width = (node: Node, from: number, to: number) => {
+          const r = document.createRange();
+          r.setStart(node, from);
+          r.setEnd(node, to);
+          return typeof r.getBoundingClientRect === "function" ? r.getBoundingClientRect().width : 0;
+        };
+        const prefix = width(text, 0, Math.min(3, name.length));
+        const ellipsis = width(dots, 0, 1);
+        dots.remove();
+        if (prefix > 0 && ellipsis > 0) shortestNames.set(name, (w = prefix + ellipsis));
+      }
+      setShortest(w);
+    };
+    const known = shortestNames.get(name);
+    if (known === undefined) measure();
+    else setShortest(known);
+    // Another font changes it: `document.fonts` says when one is in.
+    document.fonts?.addEventListener?.("loadingdone", measure);
+    return () => document.fonts?.removeEventListener?.("loadingdone", measure);
+  }, [name]);
+  // The box as drawn: a sound clip's side padding keeps it at least 16 px wide, however short (sfx-pop at Fit: 2.78 px
+  // of time in a 16 px box). Its name and waveform go across the box, the waveform's time spread to match.
+  const drawW = audio ? Math.max(width, MIN_SOUND_BOX) : width;
+  // Short sound (decision 04): the name ellipsises while three characters and "…" fit; below that only the
+  // waveform shows, across the clip, and the name stays in the clip's label and title.
+  const lay = soundLayout(drawW, height, shortest);
+  const nameHidden = audio && lay.nameHidden;
+  // Track colour, or the role's automatic colour. Never changes the video.
+  const style = { left: timeToX(start, ppf), width, height, "--clip-tint": colorVar(clipColor(t)) } as CSSProperties;
+  const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
+  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
+  return (
+    <div
+      className={styles.clip}
+      style={style}
+      role="button"
+      tabIndex={0}
+      aria-pressed={selected}
+      aria-label={label}
+      title={nameHidden ? name : undefined}
+      data-clip-id={clip.id}
+      data-color={clipColor(t)}
+      data-selected={selected || undefined}
+      data-dim={dimmed || undefined}
+      data-locked={t.locked || undefined}
+      data-audio={audio || undefined}
+      data-keyframed={keyTimes.length > 0 || undefined}
+      data-referable={referable || undefined}
+      onPointerDown={(e) => {
+        if (referable && e.altKey && e.button === 0) {
+          beginItemDrag({ kind: "reference", target: { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur } }, e);
+        }
+        on.current.down(e, clip);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          on.current.select(clip);
+        }
+      }}
+    >
+      {audio ? (
+        <>
+          <Waveform asset={asset} sourceIn={clip.sourceIn} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />
+          {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
+          <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
+            {name}
+          </span>
+          {!nameHidden && <UnplayableMark asset={asset} className={styles.unplayable} />}
+          <GainLine
+            clipId={clip.id}
+            levels={levelsOf(clip, fps, 0)}
+            duration={dur / fps}
+            pps={(drawW / dur) * fps}
+            width={drawW}
+            top={lay.waveTop}
+            bottom={height - 2}
+            editable={!t.locked && !picking && tool === "select"}
+            onCommit={(op, label) => on.current.gain(op, label)}
+            // As a body click: a clip already in the selection keeps the selection as it is.
+            onSelect={() => !selected && on.current.select(clip)}
+          />
+        </>
+      ) : (
+        <>
+          {!clip.text && width > 64 && <ClipThumb asset={asset} />}
+          <span className={styles.name}>{name}</span>
+          <UnplayableMark asset={asset} className={styles.unplayable} />
+          <ClipFxBadge clip={clip} room={width > NAMED_MARKS} />
+          {keyTimes.map((at) => (
+            <span key={at} className={styles.keyframe} style={{ left: timeToX(at, ppf), top: "50%" }} aria-hidden />
+          ))}
+        </>
+      )}
+      {/* Trim zones on every unlocked clip: no visible handle, the resize cursor on hover (item 29). */}
+      {!t.locked && !picking && edgeZone > 0 && (
+        <>
+          <span className={styles.handle} style={{ width: edgeZone }} data-edge="start" onPointerDown={(e) => on.current.trim(e, clip, "start")} aria-hidden />
+          <span className={styles.handle} style={{ width: edgeZone }} data-edge="end" onPointerDown={(e) => on.current.trim(e, clip, "end")} aria-hidden />
+        </>
+      )}
+    </div>
+  );
+});
+
+/** Times (frames from the clip start) that hold a keyframe on any property. */
+function keyframeTimes(clip: Clip): Frames[] {
+  const at = new Set<Frames>();
+  for (const { keys } of clip.keyframes ?? []) for (const k of keys) if (k.at >= 0 && k.at <= clip.duration) at.add(k.at);
+  return [...at].sort((a, b) => a - b);
+}
+
+/** The source left outside the clip on the edge being trimmed. */
+export function TrimGhost({ clip, asset, edge, delta, ppf }: { clip: Clip; asset: MediaAsset; edge: "start" | "end"; delta: Frames; ppf: number }) {
+  const d = clampTrim(clip, edge, delta, asset.duration);
+  const start = edge === "start" ? clip.start + d : clip.start;
+  const sourceIn = edge === "start" ? clip.sourceIn + d : clip.sourceIn;
+  const dur = edge === "start" ? clip.duration - d : clip.duration + d;
+  // The part of the source left outside the clip on the edge being trimmed.
+  const from = edge === "start" ? Math.max(0, start - sourceIn) : start + dur;
+  const to = edge === "start" ? start : start + (asset.duration - sourceIn);
+  if (to - from <= 0) return null;
+  return <span className={styles.ghost} style={{ left: timeToX(from, ppf), width: timeToX(to - from, ppf) }} aria-hidden />;
+}

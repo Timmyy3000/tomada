@@ -167,7 +167,7 @@ describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
   it("shows the registry by category with primary and alternate keys, using UX's labels", async () => {
     const user = await openShortcuts();
     expect(within(dialog()).getByRole("tab", { name: "Editing" })).toHaveAttribute("aria-selected", "true");
-    expect(rowOf("Split all eligible tracks")).toHaveTextContent("Ctrl + Shift + KCtrl + Shift + B");
+    expect(rowOf("Split every track")).toHaveTextContent("Ctrl + Shift + KCtrl + Shift + B");
     expect(rowOf("Delete selection")).toHaveTextContent("DeleteBackspace");
     await user.click(within(dialog()).getByRole("tab", { name: "Timeline" }));
     expect(rowOf("Toggle snapping")).toHaveTextContent("S");
@@ -208,7 +208,7 @@ describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
     expect(within(dialog()).getByRole("rowheader", { name: "Play or pause" })).toBeInTheDocument();
     await user.clear(search);
     await user.type(search, "ctrl + shift + k");
-    expect(within(dialog()).getAllByRole("rowheader").map((r) => r.textContent)).toEqual(["Split all eligible tracks"]);
+    expect(within(dialog()).getAllByRole("rowheader").map((r) => r.textContent)).toEqual(["Split every track"]);
     fireEvent.keyDown(search, { key: "Escape" });
     expect(search).toHaveValue("");
     expect(dialog()).toBeInTheDocument();

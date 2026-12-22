@@ -215,6 +215,7 @@ describe("Space keeps its meaning where it is typed or chosen", () => {
 
   it("typing in Media search inserts a space and does not play", async () => {
     const { user, toggles } = await setup();
+    await user.click(screen.getByRole("button", { name: "Search media" }));
     const search = screen.getByRole("searchbox", { name: "Search media" });
     await user.click(search);
     await user.keyboard("a b");

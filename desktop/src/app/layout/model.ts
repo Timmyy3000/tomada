@@ -335,8 +335,9 @@ export function validateLayout(input: unknown, fallback: Layout = DEFAULT_LAYOUT
   }
   const t = value.timelineHeight;
   const timelineHeight = t === null || t === undefined || typeof t !== "number" || !Number.isFinite(t) ? null : readSize(t, LIMITS.timeline, 0);
-  // A layout saved before the flag existed: set by hand when its widths aren't any window's first-run widths.
-  const userSized = "userSized" in value ? value.userSized === true : !firstRunWidths(left.width, right.width);
+  // Without the flag: set by hand when its widths, as they were saved, aren't any window's first-run widths.
+  const width = (side: unknown, column: Column) => (isRecord(side) && typeof side.width === "number" ? side.width : column.width);
+  const userSized = "userSized" in value ? value.userSized === true : !firstRunWidths(width(value.left, left), width(value.right, right));
   const saved: unknown[] = Array.isArray(value.hidden) ? value.hidden : [];
   const hidden = PANELS.filter((p) => saved.includes(p));
   return normalize({ version: 1, left, right, timelineHeight, ...(userSized ? { userSized: true as const } : {}), ...(hidden.length ? { hidden } : {}) });
