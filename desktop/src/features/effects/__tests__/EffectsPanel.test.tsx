@@ -143,7 +143,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     expect(radius(store)).toBe(12);
   });
 
-  it("types a radius, kept whole and in range", async () => {
+  it("types a radius, kept whole, and refuses one out of range with the reason", async () => {
     const { store, user } = await blurred();
     const field = screen.getByRole("textbox", { name: "Blur radius in pixels" });
     await user.clear(field);
@@ -151,7 +151,9 @@ describe("Properties: a clip's Blur (17B)", () => {
     await waitFor(() => expect(radius(store)).toBe(30));
     await user.clear(field);
     await user.type(field, "500{Enter}");
-    await waitFor(() => expect(radius(store)).toBe(100));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Blur radius goes from 0 to 100.");
+    expect(field).toHaveValue("500");
+    expect(radius(store)).toBe(30);
   });
 
   it("leaves the radius as it was when its box is cleared, with no edit", async () => {

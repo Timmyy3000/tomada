@@ -621,6 +621,10 @@ describe("text and graphics on the timeline", () => {
       expect(layer(store, "line-are-3").turn).toBe(90);
       fireEvent.click(bar(/^Transform Turned 90°$/));
       expect(screen.getByLabelText("Rotation in degrees")).toHaveValue("90");
+      // Past half a turn it is the same angle the other way round, not one cut off at 180.
+      fireEvent.change(screen.getByLabelText("Rotation in degrees"), { target: { value: "270" } });
+      await act(async () => void fireEvent.blur(screen.getByLabelText("Rotation in degrees")));
+      expect(layer(store, "line-are-3").turn).toBe(-90);
       await pick("Reset transform");
       expect(layer(store, "line-are-3").turn ?? 0).toBe(0);
       expect(more("Reset transform")).toHaveAttribute("aria-disabled", "true");
