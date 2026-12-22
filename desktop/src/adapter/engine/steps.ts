@@ -50,8 +50,8 @@ export const PERSON = "tomada-desktop";
 export const batchId = {
   /** A setting of a track with nothing on it: Redo goes on after it. */
   aside: (id: string) => `aside-${id}`,
-  /** A step made again past such a setting, where the engine's own redo has ended. */
-  again: (id: string) => `again-${id}`,
+  /** The step `root` made again past such a setting, where the engine's own redo has ended; steps after it would have changed nothing. */
+  again: (root: number, id: string) => `again-${root}-${id}`,
   /** The group an edit had put out of reach, brought back. */
   back: (by: number, id: string) => `back-${by}-${id}`,
 };
@@ -78,7 +78,9 @@ export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, R
       // Not among the rows known: it was made before the opening, and another client took it back.
       undone.push(i < 0 ? { root: row.undoes ?? row.revision, at: row.undoes ?? row.revision, agent: false } : done.splice(i, 1)[0]!);
     } else if (row.kind === "redo" || id.startsWith("again-")) {
-      done.push({ ...(undone.pop() ?? made), at: row.revision });
+      const root = Number(/^again-(\d+)-/.exec(id)?.[1]);
+      const i = undone.findLastIndex((s) => s.root === root);
+      done.push({ ...((i < 0 ? undone.pop() : undone.splice(i)[0]) ?? made), at: row.revision });
     } else if (row.kind === "edit") {
       const back = /^back-(\d+)-/.exec(id);
       if (back) {

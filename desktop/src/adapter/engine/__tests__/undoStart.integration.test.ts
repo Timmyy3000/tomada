@@ -99,9 +99,10 @@ describe.skipIf(!BIN)("undo and the project's opening (TOMADA_MCP)", { timeout: 
     expect(two.s().canRedo).toBe(true);
     await mute(two.s);
     expect(two.s().canRedo).toBe(true);
-    // Started once more, after that: nothing says there is something to redo, and it still comes back.
+    // Started once more, after that: Redo is offered as soon as the history has been read, and it comes back.
     const three = await start();
     await three.s().openProject(id);
+    await vi.waitFor(() => expect(three.s().canRedo).toBe(true));
     expect(await three.s().bringBack()).toBe(true);
     expect(count("later", three.s)).toBe(MANY);
     three.c.close();
