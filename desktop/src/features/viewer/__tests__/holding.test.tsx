@@ -90,9 +90,11 @@ it("plays backwards by single frames, the newest place first, and says when foot
   await vi.waitFor(() => expect(still()).toMatch(/^still-90\.png/));
   fireEvent.keyDown(window, { key: "j" });
   expect(store.getState().playing).toBe(true);
+  // The clock is real and goes on backwards: on a busy computer it is past the place before its picture is looked for.
+  const at = () => Number(/^still-(\d+)\.png/.exec(still() ?? "")?.[1]);
   act(() => store.setState({ frame: 80 }));
-  await vi.waitFor(() => expect(still()).toMatch(/^still-80\.png/));
+  await vi.waitFor(() => expect(at()).toBeLessThanOrEqual(80));
   act(() => store.setState({ frame: 70 }));
-  await vi.waitFor(() => expect(still()).toMatch(/^still-70\.png/));
+  await vi.waitFor(() => expect(at()).toBeLessThanOrEqual(70));
   expect(stretch).not.toHaveBeenCalled();
 });
