@@ -142,16 +142,17 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
     let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
     let mut transform = c.transform.unwrap_or(Transform::NONE);
     let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius).collect();
+    // An easing that runs past its key stays inside what the property can be.
     for lane in &c.keyframes {
         let value = value_at(&lane.keys, at)?;
         match (lane.property, value) {
             (Animated::Position, KeyValue::Point { x, y }) => (transform.x, transform.y) = (x, y),
-            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v,
+            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v.clamp(MIN_SCALE, MAX_SCALE),
             (Animated::Rotation, KeyValue::Number(v)) => transform.rotation = v,
-            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v,
+            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v.clamp(0.0, 1.0),
             (Animated::Effect, KeyValue::Number(v)) => {
                 if let Some(i) = c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()) {
-                    radii[i] = v;
+                    radii[i] = v.clamp(BLUR_RADIUS.0, BLUR_RADIUS.1);
                 }
             }
             _ => return Err(Error::new(Code::Corrupt, format!("clip {:?} has a {:?} key of the wrong form", c.id, lane.property))),
@@ -184,7 +185,9 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
     Ok(match (a.value, b.value) {
         (KeyValue::Number(from), KeyValue::Number(to)) => KeyValue::Number(mix(from, to)),
         (KeyValue::Point { x: x0, y: y0 }, KeyValue::Point { x: x1, y: y1 }) => KeyValue::Point { x: mix(x0, x1), y: mix(y0, y1) },
-        _ => return Err(Error::new(Code::Corrupt, "a lane of keys mixes numbers and points")),
+        // A layer's scale: one number is the same both ways.
+        (KeyValue::Number(from), KeyValue::Point { x, y }) => KeyValue::Point { x: mix(from, x), y: mix(from, y) },
+        (KeyValue::Point { x, y }, KeyValue::Number(to)) => KeyValue::Point { x: mix(x, to), y: mix(y, to) },
     })
 }
 

@@ -98,7 +98,7 @@ pub fn blur_radius(sigma: f64) -> u32 {
 /// `e^-x` for `x >= 0` from `+ * /` alone, so the weights are the same bits
 /// on every machine: halve the argument until it is small, sum the series,
 /// square back.
-fn exp_neg(x: f64) -> f64 {
+pub(crate) fn exp_neg(x: f64) -> f64 {
     let (mut y, mut halvings) = (x, 0);
     while y > 0.5 {
         y *= 0.5;

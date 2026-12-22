@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use serde_json::{json, Value};
-use tomada::{Align, AssetKind, Code, Direction, Inspection, Op, PixelRect, Rect, TextRange, Workspace};
+use tomada::{Align, AssetKind, Code, Direction, Inspection, Op, PixelRect, Rect, TextRange, Time, Workspace};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
 const LATIN: &str = "Inter-Bold.otf";
@@ -185,6 +185,8 @@ fn text(id: &str, text: &str, font: &str, fallback: &[&str], size_px: f64, x: f6
         tracking_px: 0.0,
         ranges: Vec::new(),
         motion: None,
+        start: Time::ZERO,
+        duration: None,
     }
 }
 
@@ -638,7 +640,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     let (mut ws, latin, _, _) = studio(&root, p);
     let svg = ws.asset_import(p, "mark.svg", AssetKind::Svg).unwrap();
     assert_eq!((svg.kind, svg.width, svg.height), (AssetKind::Svg, Some(120), Some(120)));
-    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { id: Some(id.into()), index: None, svg: svg.hash.clone(), x, y, scale, opacity: 1.0, paths: Vec::new(), motion: None };
+    let add = |id: &str, x: f64, y: f64, scale: f64| Op::AddVector { id: Some(id.into()), index: None, svg: svg.hash.clone(), x, y, scale, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None };
     let placed = commit(&mut ws, p, &[add("mark", 100.0, 40.0, 2.0)]);
     let placed_hash = ws.project_status(p, None).unwrap().state_hash;
     let seen = ws.layer_inspect(p, "mark", None).unwrap();
@@ -728,7 +730,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
         (Op::UpdatePath { layer: "nope".into(), path: "dot".into(), d: None, fill: Some(None), opacity: None }, "no layer"),
         (add("mark", 0.0, 0.0, 1.0), "already exists"),
         (add("m2", 0.0, 0.0, 0.0), "scale must be greater than 0"),
-        (Op::AddVector { id: None, index: None, svg: latin.clone(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None }, "not an imported SVG"),
+        (Op::AddVector { id: None, index: None, svg: latin.clone(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, start: Time::ZERO, duration: None }, "not an imported SVG"),
         (retext("mark", "x", None), "not a text layer"),
     ] {
         let e = refuse(&mut ws, p, &[op.clone()]);

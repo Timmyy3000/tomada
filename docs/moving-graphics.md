@@ -1,0 +1,109 @@
+# Moving graphics and text
+
+A text layer or a vector layer can be on screen for part of the timeline, and it can slide, grow, turn and fade as a whole. It uses the keyframes video clips use: the same operations, the same rules, the same easings. Name a `layer` where you would name a `clip`.
+
+What happens inside a layer, such as letters that arrive one by one or a stroke that draws itself, is its [motion](motion.md). Both work together.
+
+## A card that slides in, overshoots and settles
+
+One `edit_apply` adds the card where it should end up, says when it is there, and brings it in from the left:
+
+```json
+{ "project": "promo.toma", "expected_revision": 7, "ops": [
+  { "op": "add_vector", "id": "card", "svg": "<hash>", "x": 640, "y": 300, "start": 2, "duration": 5 },
+  { "op": "set_keyframes", "layer": "card", "property": "position", "keys": [
+    { "at": 0,     "value": { "x": -700, "y": 300 }, "ease": "linear" },
+    { "at": "4/5", "value": { "x": 640,  "y": 300 }, "ease": "spring" } ] },
+  { "op": "set_keyframes", "layer": "card", "property": "opacity", "keys": [
+    { "at": 0, "value": 0, "ease": "linear" }, { "at": "1/5", "value": 1, "ease": "linear" } ] } ] }
+```
+
+- Place the layer where it should come to rest. Its position keys are in the same units as its `x` and `y`, so the last key repeats them.
+- `ease` belongs to the key the value is moving into. The first key's is stored and unused.
+- `layer_inspect` with `frame` returns `pose`: the position, scale, rotation and opacity at that frame, and where the ink lands.
+
+Other moves are the same operation with other properties. An icon that turns while it fades:
+
+```json
+{ "op": "set_keyframes", "layer": "icon", "property": "rotation", "keys": [
+  { "at": 0, "value": 0, "ease": "linear" }, { "at": 1, "value": 180, "ease": "smooth" } ] },
+{ "op": "set_keyframes", "layer": "icon", "property": "opacity", "keys": [
+  { "at": 0, "value": 1, "ease": "linear" }, { "at": 1, "value": 0, "ease": "linear" } ] }
+```
+
+A counter that ticks from 001 to 003 is three text layers in one place, one after the other: `"start": 1, "duration": "1/2"`, then `"start": "3/2"`, then `"start": 2`.
+
+## Time on screen
+
+`add_text` and `add_vector` take `start` and `duration`, in exact timeline seconds. `set_layer` changes them later, and `"duration": null` keeps the layer to the end of the timeline.
+
+- A layer without either is there for the whole timeline, as before.
+- It is on screen for output frames `ceil(start × rate) .. ceil((start + duration) × rate)`, the rule clips follow.
+- Key times, and the clock of its motion, count from the moment the layer appears. Changing `start` moves everything the layer does.
+- A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on a motion that has a `start` or `duration` is refused.
+- A layer does not make the timeline longer. The timeline ends with its last clip.
+
+## Keyframes on a layer
+
+`set_keyframe`, `move_keyframe`, `remove_keyframe`, `clear_keyframes` and `set_keyframes` work as they do [on a clip](effects-keyframes-transitions.md#keyframes). What the values mean:
+
+| `property` | value | while it has keys |
+| --- | --- | --- |
+| `position` | `{ "x", "y" }`, within ±1,000,000: where the layer's own `x` and `y` would put it | `x` and `y` are not used |
+| `scale` | 0 to 100, or `{ "x", "y" }` for each direction. 1 is the size the layer is placed at | |
+| `rotation` | degrees clockwise, within ±36,000 | |
+| `opacity` | 0 to 1 | the layer's `opacity` is not used |
+
+- For a vector layer, `scale` 1 is its own `scale`, not one pixel per viewBox unit.
+- For a fixed rotation or stretch, give the property one key.
+- A new or moved key must be from 0 to the layer's duration, when it has one. A key left outside by a later change of duration is kept.
+- `effect` is for clips. A layer's blur is a channel of its motion.
+- Outlines are drawn again at every size, so a small layer scaled up stays sharp.
+- A layer holds at most 4,096 keys. Titles (`add_title`) take no time and no keys; use `add_text`.
+
+### The anchor
+
+A layer scales and turns about its anchor, which is its middle unless `set_layer` moves it. An anchor is given in fractions of the layer's `line_box`, which `layer_inspect` reports: the viewBox of a vector layer, the line from its ascender to its descender for text.
+
+```json
+{ "op": "set_layer", "layer": "bar", "anchor": { "x": 0, "y": 0.5 } }
+```
+
+With this, `scale` keys from `{ "x": 0, "y": 1 }` to 1 grow a bar out of its left end. `{ "x": 0, "y": 0 }` is the top left corner; values outside 0 to 1 lie outside the layer. The anchor moves with the layer.
+
+## Easing
+
+| `ease` | from 0 to 1 over the progress p |
+| --- | --- |
+| `linear`, `ease_in`, `ease_out`, `smooth` | p, p², 1 − (1 − p)², 3p² − 2p³ |
+| `back` | past the value by a tenth, then back to it: 1 − (1 − p)²·(2.70158·(1 − p) − 1.70158) |
+| `spring` | past it by about a sixth a quarter of the way in, short of it, and settled for the last quarter |
+| `{ "cubic_bezier": [x1, y1, x2, y2] }` | the curve CSS calls `cubic-bezier`. x1 and x2 are 0 to 1, y1 and y2 −10 to 10 |
+
+They work on clips too. A value that runs past what its property can be stops there: opacity at 0 and 1, scale at its limits, a clip's blur radius at 0 and 100.
+
+`spring` is 1 − d·(cos 4πp + (7 / 4π)·sin 4πp), where d falls from 1 to 0 as (e^(−7p) − e^(−7)) / (1 − e^(−7)). For a softer or harder overshoot use a `cubic_bezier` with y1 or y2 past 1: `[0.34, 1.2, 0.64, 1]` is a gentle one.
+
+## The order
+
+For every frame, in this order:
+
+1. The layer's motion, where the layer rests: tracking, squash, depth and camera of a text layer, `trim` of a vector layer.
+2. Scale about the anchor.
+3. Rotation about the anchor.
+4. Position.
+5. The motion's blur, in canvas pixels. A layer scaled to half is not blurred half as much.
+
+So a vanishing point and a camera travel with the layer, a stroke is cut before it is stretched, and a stroke under an uneven scale is stretched with its shape. Opacities multiply: the one from the keys, a letter's from the motion, a path's from the SVG.
+
+## Exactness
+
+Times are exact fractions. A frame's values come from the project and the frame number alone, by `+ − × ÷`, so they are the same bits on every machine and in whatever order frames are asked for. A layer whose keys have brought it back to where it is placed draws the same pixels as one without keys. A keyed layer without a motion is one cached frame for as long as it holds still over a still picture.
+
+A project that uses any of this answers `newer_format` in an engine older than contract 0.38.0. Projects that don't are read, hashed and drawn as before.
+
+## Not yet
+
+- Keys on one part of an SVG, and a delay from part to part. A part that must move alone goes in an SVG and a layer of its own.
+- SVG shapes other than paths, round caps, dashes and gradients.
+- A layer between two video tracks: text and vector layers are over every clip.

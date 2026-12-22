@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Text and vector layers can be on screen for part of the timeline, with a `start` and `duration` of their own.
+- Keyframes move, scale, turn and fade a whole text or vector layer, with the operations clips use and an anchor to scale and turn about. See [moving graphics](docs/moving-graphics.md).
+- New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
+- Contract 0.38.0. A project that uses these answers `newer_format` in an older engine.
+
 ## 0.1.0-alpha.1 (22 December 2026)
 
 Tomada’s first public alpha is available for Windows. Edit video on the timeline yourself or ask your own Claude Code or Codex to make a cut. Each change appears in the open project, and you can undo it.

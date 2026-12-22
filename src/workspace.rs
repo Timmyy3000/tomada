@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::*;
 use crate::media::{Encoder, Format, FrameReader, SoundReader};
+use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
@@ -617,12 +618,13 @@ struct Over<'a> {
 /// what lies under the layers, the transformed pictures over that in order,
 /// and every layer that is on screen, in paint
 /// order, as its stored state. A layer with a motion also takes the frame
-/// number, which is the only other thing its pose depends on; a layer whose
-/// motion has it off screen takes no part at all.
+/// number, which is the only other thing its pose depends on; one with keys
+/// and no motion takes what the keys come to, so it is one entry while it
+/// holds still; a layer that is off screen takes no part at all.
 ///
 /// Revision numbers, clip ids, clip positions and the range being rendered
 /// are not in the key, so the same picture is one entry wherever it appears.
-fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, frame: i64) -> Key {
+fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: &Scene, frame: i64) -> Result<Key> {
     let mut h = base.clone();
     match under {
         Under::Black => field(&mut h, "black", &[]),
@@ -648,19 +650,25 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         }
     }
     for layer in &scene.layers {
-        match &layer.rig {
-            None => field(&mut h, "layer", &layer.stored),
-            Some(rig) if rig.covers(frame) => {
+        if !layer.covers(frame) {
+            continue;
+        }
+        match (&layer.rig, layer.pose(frame)?) {
+            (Some(_), _) => {
                 field(&mut h, "moving layer", &layer.stored);
                 field(&mut h, "at frame", &frame.to_le_bytes());
             }
-            Some(_) => {}
+            (None, Some(pose)) => {
+                field(&mut h, "keyed layer", &layer.stored);
+                field(&mut h, "posed", &pose.bits());
+            }
+            (None, None) => field(&mut h, "layer", &layer.stored),
         }
     }
     for cue in scene.captions.iter().filter(|c| c.covers(frame)) {
         field(&mut h, "caption", &cue.stored);
     }
-    h.finalize().into()
+    Ok(h.finalize().into())
 }
 
 fn reuse_of(mode: RenderMode, first: i64, how: &[How]) -> Reuse {
@@ -735,6 +743,10 @@ struct Drawn {
     color: [f32; 4],
     /// Present when the layer has a motion and the project a timeline.
     rig: Option<Rig>,
+    /// When the layer is on screen. `None`: at every frame.
+    span: Option<rig::Span>,
+    /// How the layer lies as a whole at a frame. Present on a timeline.
+    poser: Option<Poser>,
     /// The layer as the project stores it: its canonical JSON. With the
     /// assets it names by hash, this is all that decides how it is drawn.
     stored: Vec<u8>,
@@ -743,16 +755,6 @@ struct Drawn {
 enum Rig {
     Text(TextRig),
     Paths(PathRig),
-}
-
-impl Rig {
-    /// Whether the layer is on screen at an output frame.
-    fn covers(&self, frame: i64) -> bool {
-        match self {
-            Rig::Text(rig) => rig.span.covers(frame),
-            Rig::Paths(rig) => rig.span.covers(frame),
-        }
-    }
 }
 
 /// Shapes a motion made for one frame, painted with one colour.
@@ -770,6 +772,11 @@ struct Posed {
 }
 
 impl Posed {
+    /// The box round every outline of it.
+    fn bounds(&self) -> Option<Rect> {
+        self.made.iter().flat_map(|m| &m.shapes).filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds))
+    }
+
     fn paints(&self, color: Option<[f32; 4]>) -> Vec<Paint<'_>> {
         self.made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: color.unwrap_or(m.color), even_odd: m.even_odd }).collect()
     }
@@ -782,6 +789,16 @@ fn rgba(rgb: [u8; 3], alpha: f64) -> [f32; 4] {
 const MASK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 
 impl Drawn {
+    /// Whether the layer is on screen at an output frame.
+    fn covers(&self, frame: i64) -> bool {
+        self.span.is_none_or(|s| s.covers(frame))
+    }
+
+    /// Where the layer's keys have it at an output frame, when it has any.
+    fn pose(&self, frame: i64) -> Result<Option<Pose>> {
+        self.poser.as_ref().filter(|p| p.keyed()).map(|p| p.at(frame)).transpose()
+    }
+
     /// The layer as it appears in a frame.
     fn paints(&self) -> Vec<Paint<'_>> {
         match &self.laid {
@@ -798,40 +815,74 @@ impl Drawn {
         }
     }
 
-    /// What the layer paints at an output frame, when its motion decides
-    /// that. `None`: the layer has no motion, or no frame was asked for, and
-    /// it is painted at rest. Nothing made: it is not on screen then, and its
-    /// motion is not evaluated.
+    /// What the layer paints at an output frame, when its motion or its keys
+    /// decide that. `None`: it has neither, or no frame was asked for, and
+    /// it is painted at rest. Nothing made: it is not on screen then, and
+    /// neither is evaluated.
     fn made(&self, frame: Option<i64>) -> Result<Option<Posed>> {
-        let (Some(frame), Some(rig)) = (frame, &self.rig) else { return Ok(None) };
-        if !rig.covers(frame) {
+        let Some(frame) = frame else { return Ok(None) };
+        if !self.covers(frame) {
             return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
         }
-        let alpha = self.color[3] as f64;
-        Ok(Some(match (rig, &self.laid) {
-            (Rig::Text(rig), Laid::Text(line)) => {
+        let keyed = self.pose(frame)?;
+        if self.rig.is_none() && keyed.is_none() {
+            return Ok(None);
+        }
+        if keyed.is_some_and(|p| p.flat()) {
+            return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
+        }
+        let alpha = keyed.map_or(self.color[3], |p| p.opacity as f32) as f64;
+        // A layer its keys have back where it rests is drawn as at rest, to the bit.
+        let keyed = keyed.filter(|p| !p.at_rest());
+        let [r, g, b, _] = self.color;
+        Ok(Some(match (&self.rig, &self.laid) {
+            (None, Laid::Text(line)) => {
+                let shapes = line.glyphs.iter().map(|g| match &keyed {
+                    Some(p) => svg::shape_through(&g.outline, svg::compose(p.map(), [g.scale, 0.0, 0.0, -g.scale, g.origin.0, g.origin.1])),
+                    None => g.shape.clone(),
+                });
+                Posed { made: vec![Made { shapes: shapes.collect(), color: [r, g, b, alpha as f32], even_odd: false }], blur: 0.0 }
+            }
+            (Some(Rig::Text(rig)), Laid::Text(line)) => {
                 let pose = rig.pose(&self.id, frame)?;
-                let [r, g, b, _] = self.color;
-                let made = rig.shapes(line, &pose).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
+                let made = rig.shapes(line, &pose, keyed.map(|p| p.map())).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
                 Posed { made, blur: pose.blur.unwrap_or(0.0) }
             }
-            (Rig::Paths(rig), Laid::Vector(_, paths)) => {
-                let pose = rig.pose(&self.id, frame)?;
+            (rig, Laid::Vector(_, paths)) => {
+                let trims = match rig {
+                    Some(Rig::Paths(rig)) => Some((rig, rig.pose(&self.id, frame)?)),
+                    _ => None,
+                };
                 let mut out = Vec::new();
                 for (i, p) in paths.iter().enumerate() {
                     if let Some(fill) = p.fill {
-                        out.push(Made { shapes: vec![p.shape.clone()], color: rgba(fill, p.opacity * alpha), even_odd: p.even_odd });
+                        let shape = keyed.map_or_else(|| p.shape.clone(), |at| p.fill_at(&at));
+                        out.push(Made { shapes: vec![shape], color: rgba(fill, p.opacity * alpha), even_odd: p.even_odd });
                     }
-                    let (Some(s), Some(n)) = (&p.stroke, rig.paths.iter().position(|at| *at == i)) else { continue };
-                    let state = &pose.states[n];
-                    // A whole stroke is the stroke at rest, to the bit.
-                    let shape = if state.fraction >= 1.0 { s.shape.clone() } else { s.drawn(state.drawn_length) };
+                    let Some(s) = &p.stroke else { continue };
+                    let state = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n]));
+                    let shape = match (&keyed, state) {
+                        (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction)).unwrap_or_default(),
+                        (None, Some(state)) if state.fraction < 1.0 => s.drawn(state.drawn_length),
+                        // A whole stroke is the stroke at rest, to the bit.
+                        _ => s.shape.clone(),
+                    };
                     out.push(Made { shapes: vec![shape], color: rgba(s.color, s.opacity * alpha), even_odd: false });
                 }
-                Posed { made: out, blur: pose.blur.unwrap_or(0.0) }
+                Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }
             }
             _ => unreachable!("a rig is built for its own kind of layer"),
         }))
+    }
+
+    /// The layer's box at rest: its line box, or its viewBox on the canvas.
+    fn line_box(&self, layer: &Layer) -> Rect {
+        match (&self.laid, layer) {
+            (Laid::Title(l), _) => l.line_box,
+            (Laid::Text(l), _) => l.line_box,
+            (Laid::Vector(doc, _), Layer::Vector(v)) => svg::view_rect(doc, v.x, v.y, v.scale),
+            _ => unreachable!("a layer is laid out as its own kind"),
+        }
     }
 
     /// The layer, or the listed glyphs or paths of it, alone in opaque white:
@@ -857,7 +908,7 @@ impl Drawn {
 
 impl Scene {
     fn moving(&self) -> bool {
-        self.layers.iter().any(|l| l.rig.is_some())
+        self.layers.iter().any(|l| l.span.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
@@ -2138,28 +2189,31 @@ impl Workspace {
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
         let id = layer.id().to_string();
         let json = serde_json::to_vec(layer).expect("a layer serialises");
-        Ok(match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, stored: json },
+        let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
+        let mut drawn = match layer {
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| store::asset_bytes(conn, hash)).collect::<Result<Vec<_>>>()?;
                 let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
                 let line = shape::layout(&fonts, t)?;
-                let rig = match (&t.motion, rate) {
-                    (Some(m), Some(rate)) => Some(Rig::Text(TextRig::new(&line, t, m, canvas, rate)?)),
+                let rig = match (&t.motion, rate.zip(span)) {
+                    (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, t, m, span, canvas, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, stored: json }
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&store::asset_bytes(conn, &v.svg)?)?;
                 let paths = svg::place(&doc, v)?;
-                let rig = match (&v.motion, rate) {
-                    (Some(m), Some(rate)) => Some(Rig::Paths(PathRig::new(&paths, m, rate)?)),
+                let rig = match (&v.motion, rate.zip(span)) {
+                    (Some(m), Some((rate, span))) => Some(Rig::Paths(PathRig::new(&paths, m, span, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, stored: json }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stored: json }
             }
-        })
+        };
+        drawn.poser = rate.map(|rate| Poser::new(layer, drawn.line_box(layer), rate));
+        Ok(drawn)
     }
 
     fn scene(&mut self, conn: &Connection, state: &State) -> Result<Scene> {
@@ -2363,7 +2417,7 @@ impl Workspace {
                     (None, None) => Under::Black,
                 };
                 let over: Vec<Over> = over.iter().map(|(clip, frame, placed)| Over { media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, placed: *placed }).collect();
-                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, first + offset as i64));
+                keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, first + offset as i64)?);
             }
         }
         // A frame expected from the cache needs no decoding. Claiming it keeps
@@ -3152,6 +3206,14 @@ impl Workspace {
                 warnings.push(format!("cue {} runs past the last clip, at frame {frames}; frames after it are not drawn", cue.id));
             }
         }
+        for layer in state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.timed())) {
+            let Some(span) = pose::span(layer, tl.frame_rate)? else { continue };
+            if span.end.is_some_and(|end| end <= span.first) {
+                warnings.push(format!("layer {} is on screen for less than a frame and is never shown", layer.id()));
+            } else if span.first >= frames {
+                warnings.push(format!("layer {} appears at frame {}, and the timeline ends with its last clip, at frame {frames}: it is never shown", layer.id(), span.first));
+            }
+        }
         Ok(TimelineInspection {
             revision,
             state_hash,
@@ -3784,8 +3846,16 @@ impl Workspace {
             paths: Vec::new(),
             adapter: self.renderer()?.adapter().clone(),
             motion: None,
+            pose: None,
         };
+        let asked = frame;
         let frame = frame.unwrap_or(0);
+        // Where the layer's keys carry what its motion makes of it.
+        let through = drawn.pose(frame)?.filter(|_| asked.is_some()).map(|p| p.map());
+        let carried = |r: Rect| through.map_or(r, |m| pose::map_rect(m, r));
+        if let Some(poser) = drawn.poser.as_ref().filter(|p| asked.is_some() && (p.keyed() || found.staging().is_some_and(|s| s.timed()))) {
+            seen.pose = Some(poser.at(frame)?.inspect(frame, poser.seconds(frame)?, drawn.span));
+        }
         match (&drawn.laid, found) {
             (Laid::Title(layout), Layer::Title(t)) => {
                 seen.text = t.text.clone();
@@ -3825,7 +3895,7 @@ impl Workspace {
                 let measure_all = t.ranges.len() <= MAX_MEASURED_PARTS;
                 if let Some(Rig::Text(rig)) = drawn.rig.as_ref().filter(|_| posed) {
                     let pose = rig.pose(layer, frame)?;
-                    seen.outline_bounds = pose.frame.glyphs.iter().filter_map(|g| g.ink).filter(|_| pose.visible).fold(None, union);
+                    seen.outline_bounds = pose.frame.glyphs.iter().filter_map(|g| g.ink).filter(|_| pose.visible).map(carried).fold(None, union);
                     seen.motion = Some(MotionInspection {
                         frame,
                         local_frame: pose.local,
@@ -3841,12 +3911,15 @@ impl Workspace {
                             .glyphs
                             .iter()
                             .zip(&line.clusters)
-                            .map(|(g, c)| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity, squash: g.squash, perspective: g.perspective, outline_bounds: g.ink })
+                            .map(|(g, c)| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity, squash: g.squash, perspective: g.perspective, outline_bounds: g.ink.map(carried) })
                             .collect(),
                         paths: Vec::new(),
                         blur_px: pose.blur,
                         fingerprint: format!("{:016x}", rig::with_blur(pose.frame.fingerprint(), pose.blur)),
                     });
+                }
+                if let (None, Some(posed)) = (&drawn.rig, &made) {
+                    seen.outline_bounds = posed.bounds();
                 }
                 // Named ranges are measured on the resting line.
                 for r in t.ranges.iter().filter(|r| !posed && range.is_none_or(|wanted| wanted == r.id)) {
@@ -3870,9 +3943,11 @@ impl Workspace {
                 seen.line_box = svg::view_rect(doc, v.x, v.y, v.scale);
                 let whole = |p: &svg::Placed| [Some(&p.shape), p.stroke.as_ref().map(|s| &s.shape)].into_iter().flatten().filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds));
                 seen.outline_bounds = paths.iter().filter_map(whole).fold(None, union);
-                if let (Some(Rig::Paths(rig)), Some(made)) = (&drawn.rig, &made) {
+                if let Some(posed) = &made {
+                    seen.outline_bounds = posed.bounds();
+                }
+                if let (Some(Rig::Paths(rig)), true) = (&drawn.rig, posed) {
                     let pose = rig.pose(layer, frame)?;
-                    seen.outline_bounds = made.made.iter().flat_map(|m| &m.shapes).filter(|s| !s.is_empty()).fold(None, |u, s| union(u, s.bounds));
                     seen.motion = Some(MotionInspection {
                         frame,
                         local_frame: pose.local,

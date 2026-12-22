@@ -9,6 +9,10 @@ project that uses them answers `newer_format`.
 
 Behaviour marked *open* may still change, and the change will be noted here.
 
+Contract 0.38.0 adds the easings `back`, `spring` and `cubic_bezier`, and
+the same keyframe operations on text and vector layers: see
+[moving-graphics.md](moving-graphics.md).
+
 ## Where it lives in the state
 
 Effects and keyframes belong to a video clip. Transitions belong to the
@@ -135,6 +139,12 @@ Each easing curve gives the progress p from 0 to 1 over the segment:
 | `ease_in` | p² |
 | `ease_out` | 1 − (1 − p)² |
 | `smooth` | 3p² − 2p³ |
+| `back` | past 1 by a tenth, then back to it |
+| `spring` | swings past 1, short of it, and settles |
+| `{ "cubic_bezier": [x1, y1, x2, y2] }` | the CSS curve of that name |
+
+The last three are worked out in [moving-graphics.md](moving-graphics.md#easing).
+A value that runs past the range of its property stops at the end of the range.
 
 A new key's default is `linear`.
 
@@ -266,6 +276,6 @@ The following are not part of this version:
 - other transitions in the catalogue;
 - the other looks (Warm, Cool, …);
 - volume keyframes;
-- keyframes on text layers or captions;
+- keyframes on captions;
 - automatic audio crossfades;
 - crop, speed and grading.

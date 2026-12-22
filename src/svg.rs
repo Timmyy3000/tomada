@@ -11,6 +11,7 @@
 //! `<desc>`, `<metadata>` and an empty `<defs>` are skipped.
 
 use crate::contract::{Code, Error, Rect, Result, Vector};
+use crate::pose::Pose;
 use crate::stroke::{self, Polyline};
 use crate::text::{Cmd, Shape, Xf, FLATTEN_TOL};
 
@@ -41,7 +42,7 @@ pub fn compose(outer: Affine, inner: Affine) -> Affine {
     ]
 }
 
-fn point(m: Affine, x: f64, y: f64) -> (f64, f64) {
+pub(crate) fn point(m: Affine, x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
@@ -319,11 +320,9 @@ fn arc(out: &mut Vec<Cmd>, from: (f64, f64), to: (f64, f64), rx: f64, ry: f64, r
     }
 }
 
-/// Path commands moved into device space, with the number of line segments
-/// they flatten to. Refuses more than [`MAX_SEGMENTS`].
-fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
-    let moved: Vec<Cmd> = cmds
-        .iter()
+/// Path commands carried through `m`.
+fn moved(cmds: &[Cmd], m: Affine) -> Vec<Cmd> {
+    cmds.iter()
         .map(|c| match *c {
             Cmd::Move(x, y) => {
                 let p = point(m, x, y);
@@ -343,7 +342,13 @@ fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
             }
             Cmd::Close => Cmd::Close,
         })
-        .collect();
+        .collect()
+}
+
+/// Path commands moved into device space, with the number of line segments
+/// they flatten to. Refuses more than [`MAX_SEGMENTS`].
+fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
+    let moved = moved(cmds, m);
     // Count before flattening, with the flattener's own step rule.
     let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
     let bend = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1);
@@ -374,10 +379,19 @@ fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
 /// Path commands as one device-space shape. Open subpaths are closed, as fill
 /// does. Refuses a path that would flatten to more than [`MAX_SEGMENTS`].
 pub(crate) fn shape(cmds: &[Cmd], m: Affine) -> Result<Shape> {
-    let moved = device(cmds, m)?;
+    Ok(outline(&device(cmds, m)?))
+}
+
+fn outline(moved: &[Cmd]) -> Shape {
     let mut shape = Shape::new();
-    shape.add_outline(&moved, Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
-    Ok(shape)
+    shape.add_outline(moved, Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
+    shape
+}
+
+/// Outlines carried through any `m`, flattened there. Not limited in detail:
+/// what is drawn over time was judged when it was committed.
+pub(crate) fn shape_through(cmds: &[Cmd], m: Affine) -> Shape {
+    outline(&moved(cmds, m))
 }
 
 /// A path's stroke on the canvas: its centre line, ready to be cut to a
@@ -402,11 +416,31 @@ impl PlacedStroke {
     }
 }
 
+impl Placed {
+    /// The path's fill as the layer's keys have it at a frame.
+    pub fn fill_at(&self, pose: &Pose) -> Shape {
+        shape_through(&self.cmds, compose(pose.map(), self.matrix))
+    }
+
+    /// The first `fraction` of the path's stroke, cut and outlined at rest and
+    /// then carried along, so an uneven scale stretches the stroke with it.
+    pub fn stroke_at(&self, pose: &Pose, fraction: f64) -> Option<Shape> {
+        let s = self.stroke.as_ref()?;
+        let size = pose.size();
+        let lines = stroke::flatten(&moved(&self.cmds, compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix)));
+        let lines = if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) };
+        Some(stroke::outline_through(&lines, s.width * size, s.miter_limit, pose.map_sized()))
+    }
+}
+
 /// One path of a vector layer with the layer's edits applied, on the canvas.
 pub struct Placed {
     pub id: String,
     /// Path data in effect.
     pub d: String,
+    /// The same as commands, and what puts them on the canvas.
+    pub cmds: Vec<Cmd>,
+    pub matrix: Affine,
     pub edited: bool,
     pub shape: Shape,
     pub fill: Option<[u8; 3]>,
@@ -452,7 +486,7 @@ pub fn place(doc: &Doc, v: &Vector) -> Result<Vec<Placed>> {
             Some(s) if s.width > 0.0 => Some(place_stroke(&cmds, m, s).map_err(named)?),
             _ => None,
         };
-        out.push(Placed { id: p.id.clone(), d, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd, stroke });
+        out.push(Placed { id: p.id.clone(), d, cmds, matrix: m, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd, stroke });
     }
     Ok(out)
 }
