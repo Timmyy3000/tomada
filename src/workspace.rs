@@ -2461,6 +2461,16 @@ impl Workspace {
         self.committing(project, |conn| store::undo(conn, branch, expected_revision, author.as_deref()), |u| u.revision)
     }
 
+    /// Make everything as it was at revision `to`, as one new edit. See [`store::restore`].
+    pub fn edit_restore(&mut self, project: &str, expected_revision: i64, to: i64) -> Result<Restored> {
+        self.edit_restore_on(project, store::MAIN, expected_revision, to)
+    }
+
+    pub fn edit_restore_on(&mut self, project: &str, branch: &str, expected_revision: i64, to: i64) -> Result<Restored> {
+        let author = self.author.clone();
+        self.committing(project, |conn| store::restore(conn, branch, expected_revision, to, author.as_deref()), |r| r.revision)
+    }
+
     /// Make again the edit the newest undo took back. See [`store::redo`].
     pub fn edit_redo(&mut self, project: &str, expected_revision: i64) -> Result<Redo> {
         self.edit_redo_on(project, store::MAIN, expected_revision)
@@ -2482,6 +2492,11 @@ impl Workspace {
 
     pub fn history_list(&mut self, project: &str) -> Result<Vec<Revision>> {
         store::revisions(&self.open(project)?)
+    }
+
+    /// A page of a branch's history, newest first, without the operations. See [`store::history_page`].
+    pub fn history_page(&mut self, project: &str, branch: &str, before: Option<i64>, limit: u32) -> Result<HistoryPage> {
+        store::history_page(&self.open(project)?, branch, before, limit)
     }
 
     /// Rebuild every revision on every branch from its stored operations and verify each hash.
@@ -5124,9 +5139,11 @@ impl Workspace {
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
             }
-            Request::EditUndo { project, expected_revision, branch } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
+            Request::EditUndo { project, expected_revision, branch, to: Some(to) } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to)?),
+            Request::EditUndo { project, expected_revision, branch, to: None } => out(self.edit_undo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
             Request::EditRedo { project, expected_revision, branch } => out(self.edit_redo_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision)?),
-            Request::HistoryList { project } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
+            Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
+            Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
             Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;

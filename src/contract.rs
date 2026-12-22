@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.44.0";
+pub const CONTRACT_VERSION: &str = "0.45.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1254,6 +1254,14 @@ pub enum Op {
     RemoveGroup {
         group: String,
     },
+    /// Makes the state what it was at an earlier revision of the same line.
+    /// What `edit_undo` with `to` stores, and what undoes that; leave it to
+    /// the engine. It is the only operation of its revision, and what it leads
+    /// to must hash to what `revision` committed.
+    RestoreState {
+        revision: i64,
+        patch: Box<crate::history::Patch>,
+    },
     /// Puts back layers and what is set on groups. What the engine stores to
     /// undo an edit of a group; leave it to the engine.
     RestoreLayers {
@@ -2182,6 +2190,10 @@ pub enum Request {
         expected_revision: i64,
         #[serde(default)]
         branch: Option<String>,
+        /// Make everything as it was at this earlier revision instead, as one
+        /// new edit.
+        #[serde(default)]
+        to: Option<i64>,
     },
     EditRedo {
         project: String,
@@ -2189,7 +2201,19 @@ pub enum Request {
         #[serde(default)]
         branch: Option<String>,
     },
-    HistoryList { project: String },
+    HistoryList {
+        project: String,
+        /// How many steps, newest first, without their operations: a
+        /// [`HistoryPage`]. Absent, with `before` and `branch`: every revision.
+        #[serde(default)]
+        limit: Option<u32>,
+        /// Only steps before this revision.
+        #[serde(default)]
+        before: Option<i64>,
+        /// Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
+    },
     RenderPng {
         project: String,
         output: String,
@@ -2606,6 +2630,102 @@ pub struct Undo {
     pub revision: i64,
     pub undone_revision: i64,
     pub state_hash: String,
+    /// The label of the edit that was taken back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// What taking it back added, removed and changed.
+    pub changes: Changes,
+}
+
+/// A project made as it was at an earlier revision, by a new one.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Restored {
+    pub revision: i64,
+    pub restored_revision: i64,
+    pub state_hash: String,
+    pub changes: Changes,
+}
+
+/// How many things of one kind a step added, removed and changed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Change {
+    #[serde(default, skip_serializing_if = "none")]
+    pub added: u32,
+    #[serde(default, skip_serializing_if = "none")]
+    pub removed: u32,
+    #[serde(default, skip_serializing_if = "none")]
+    pub changed: u32,
+}
+
+fn none(n: &u32) -> bool {
+    *n == 0
+}
+
+impl Change {
+    fn is_none(&self) -> bool {
+        *self == Change::default()
+    }
+}
+
+/// How much a step did. Kinds it did nothing to are left out.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Changes {
+    #[serde(default, skip_serializing_if = "Change::is_none")]
+    pub video_clips: Change,
+    #[serde(default, skip_serializing_if = "Change::is_none")]
+    pub audio_clips: Change,
+    #[serde(default, skip_serializing_if = "Change::is_none")]
+    pub layers: Change,
+    #[serde(default, skip_serializing_if = "Change::is_none")]
+    pub cues: Change,
+    #[serde(default, skip_serializing_if = "Change::is_none")]
+    pub transitions: Change,
+    /// Other parts that differ: name, canvas, background, layer_groups,
+    /// layer_order, timeline (rates, master level, target duration),
+    /// audio_tracks, video_tracks, caption_track.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other: Vec<String>,
+}
+
+/// One step of a history as a person reads it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HistoryStep {
+    pub revision: i64,
+    pub kind: RevisionKind,
+    /// An undo: the edit it took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undoes: Option<i64>,
+    /// A redo: the undo it took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redoes: Option<i64>,
+    /// An edit that made everything as it was at this revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restores: Option<i64>,
+    /// Its label; of an undo, that of the edit it took back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// When it was made, in UTC as RFC 3339. Absent for one made before
+    /// contract 0.45.0: the file does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// An edit or redo that was taken back later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undone: bool,
+    pub changes: Changes,
+}
+
+/// A page of a branch's history, the newest step first.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HistoryPage {
+    pub branch: String,
+    pub steps: Vec<HistoryStep>,
+    /// How many steps the branch has in all.
+    pub total: i64,
+    /// Give this as `before` for the page that follows. Absent: no more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2614,6 +2734,11 @@ pub struct Redo {
     /// The edit that was made again.
     pub redone_revision: i64,
     pub state_hash: String,
+    /// The label of that edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// What making it again added, removed and changed.
+    pub changes: Changes,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

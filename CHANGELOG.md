@@ -25,7 +25,8 @@
 - Writing over an earlier frame or export no longer looks up every source file of the project each time. In a project with a thousand media files that took most of a second for each picture.
 - Fixed: circles and other curves under a scale could leave bright one-pixel lines to the right edge of the shape.
 - A push into a large page draws only what shows.
-- Contract 0.44.0. A project that uses these answers `newer_format` in an older engine.
+- History: a short list of steps in pages, each with who made it, when, and how much it added, removed and changed; `edit_undo` with `to` makes everything as it was at an earlier step, as one new edit. Undo and redo say what they took back. See [history](docs/history.md).
+- Contract 0.45.0. A project that uses these answers `newer_format` in an older engine.
 
 ## 0.1.0-alpha.1 (22 December 2026)
 

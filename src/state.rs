@@ -832,6 +832,16 @@ pub fn apply_new(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, ch
 }
 
 fn apply_whole(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
+    // The whole state at once, transitions too. The store holds it to the hash of the revision it names.
+    if let Op::RestoreState { patch, .. } = op {
+        if check.is_some() {
+            return Err(invalid("restore_state is what the engine stores; use edit_undo with to"));
+        }
+        let was = std::mem::replace(state, crate::history::patched(state, patch)?);
+        let back = crate::history::between(state, &was).ok_or_else(|| invalid("restore_state changes nothing"))?;
+        // The store names the revision before it when it keeps this.
+        return Ok((op.clone(), Op::RestoreState { revision: rev, patch: Box::new(back) }));
+    }
     let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
     let (stored, inverse) = apply_one(state, op, rev, index_in_batch, check)?;
     if let (Some(check), Some(clip)) = (check, sets_effects(op)) {
@@ -2344,6 +2354,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         }
         Op::SetMask { .. } | Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("mask::apply and staging::apply answer these first"),
         Op::SetGroup { .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. } | Op::RenameGroup { .. } | Op::RemoveGroup { .. } | Op::RestoreLayers { .. } => unreachable!("groups::apply answers these first"),
+        Op::RestoreState { .. } => unreachable!("apply_whole answers it"),
     }
 }
 
