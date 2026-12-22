@@ -126,12 +126,10 @@ export interface FramePart {
 }
 /** A frame in parts: laid over each other they are the frame. */
 export interface FrameParts {
-  /** The whole frame without the layers. */
+  /** The whole frame without the layers and without all that is drawn over them. */
   rest: string;
-  /** The layers alone, see-through around them; null when they draw nothing here. */
-  layers: FramePart | null;
-  /** What is drawn over them. */
-  over: FramePart | null;
+  /** What goes over it, lowest first, see-through around it: the layers (`moves`), and what lies between and over them. */
+  runs: (FramePart & { moves: boolean })[];
 }
 
 export interface TomadaClient {

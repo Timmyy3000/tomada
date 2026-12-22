@@ -632,7 +632,7 @@ describe("text and graphics on the timeline", () => {
     it("carries the picture with the hand until the engine has drawn it anew, and only the box where it can't", async () => {
       const it = await setup();
       const region = { x: 410, y: 110, width: 180, height: 80 };
-      const frameParts = vi.fn(async (_p: string, _ids: string[], _f: number) => ({ rest: "rest.png", layers: { url: "are.png", region }, over: null }));
+      const frameParts = vi.fn(async (_p: string, _ids: string[], _f: number) => ({ rest: "rest.png", runs: [{ url: "are.png", region, moves: true }, { url: "over.png", region, moves: false }] }));
       Object.assign(it.client, { frameParts });
       click(500, 150);
       await vi.waitFor(() => expect(shown()).toHaveAttribute("data-editable"));

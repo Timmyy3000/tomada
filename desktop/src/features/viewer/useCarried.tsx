@@ -27,8 +27,8 @@ const ready = async (url: string) => {
 
 /**
  * The picture that goes with a hand. Once something is selected its frame is fetched in parts: all without it, it alone,
- * and what is drawn over it. While the hand moves, and until the engine has drawn the frame as it then is, they are laid
- * over each other with the middle one where the hand has it. Without them (an older engine, or a hand that was quicker)
+ * and what is drawn between and over it. While the hand moves, and until the engine has drawn the frame as it then is, they are laid
+ * over each other with its own where the hand has it. Without them (an older engine, or a hand that was quicker)
  * only the box moves.
  */
 export function useCarried({ project, frame, ids, box, busy, waiting, settled, drawn }: { project: Project; frame: Frames; ids: Id[]; box: Box | null; busy: MutableRefObject<boolean>; waiting: MutableRefObject<number>; settled: number; drawn: boolean }): {
@@ -51,7 +51,7 @@ export function useCarried({ project, frame, ids, box, busy, waiting, settled, d
     const timer = setTimeout(async () => {
       const got = await client.frameParts!(project.id, key.split("|"), frame, stop.signal).catch(() => null);
       if (!got || stop.signal.aborted) return;
-      await Promise.all([got.rest, got.layers?.url, got.over?.url].flatMap((u) => (u ? [ready(u)] : [])));
+      await Promise.all([got.rest, ...got.runs.map((r) => r.url)].map(ready));
       if (!stop.signal.aborted) parts.current = { got, layers, frame, ids: key, from: box };
     }, SETTLES_MS);
     return () => {
@@ -90,8 +90,9 @@ export function useCarried({ project, frame, ids, box, busy, waiting, settled, d
     picture: (
       <div className={styles.carried} data-carried aria-hidden>
         <img src={got.rest} alt="" style={{ inset: 0, width: "100%", height: "100%" }} />
-        {got.layers && <img src={got.layers.url} alt="" style={moved(got.layers.region)} data-carried-layers />}
-        {got.over && <img src={got.over.url} alt="" style={over(got.over.region)} />}
+        {got.runs.map((r) => (
+          <img key={r.url} src={r.url} alt="" style={r.moves ? moved(r.region) : over(r.region)} data-carried-layers={r.moves || undefined} />
+        ))}
       </div>
     ),
   };

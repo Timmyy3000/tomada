@@ -1,3 +1,5 @@
+import { dissolveAt } from "../../domain/transitions";
+import { stackOf } from "./frameStack";
 import type { EditOp } from "../../domain/edits";
 import { hash as nameOf } from "../../domain/hash";
 import { PreviewStore, type PreviewFolder } from "./previewStore";
@@ -468,22 +470,28 @@ export class EngineClient implements TomadaClient {
     this.previewStore ??= folder().then((f) => new PreviewStore(f));
     const store = await this.previewStore;
     const { items } = await engine.callTool<{ items: EngineItemBox[] }>("layer_inspect", { project: o.rel, revision: o.head, frame }, signal ? { signal } : {});
-    const top = items.findIndex((i) => i.layer !== undefined && ids.includes(i.layer));
-    const mine = ids.map((layer) => ({ layer }));
+    const dissolve = dissolveAt(o.seq, frame);
+    const stack = stackOf(items, ids, dissolve ? [dissolve.from, dissolve.to] : []);
+    // Never an empty `only`: that is the whole frame.
+    if (!stack?.length) return null;
     const draw = async (part: string, args: object): Promise<FramePart | null> => {
       const file = `drag-${nameOf([o.rel, String(o.head), String(frame), ...ids])}-${part}.png`;
-      const r = await engine.callTool<{ region?: FramePart["region"] }>("render_png", { project: o.rel, revision: o.head, frame, output: `${store.folder}/${file}`, overwrite: true, ...args }, { timeoutMs: PICTURE_TIMEOUT_MS, ...(signal ? { signal } : {}) });
+      const r = await engine.callTool<{ region?: Rect }>("render_png", { project: o.rel, revision: o.head, frame, output: `${store.folder}/${file}`, overwrite: true, ...args }, { timeoutMs: PICTURE_TIMEOUT_MS, ...(signal ? { signal } : {}) });
       await store.added(file);
       const url = this.options.mediaUrl!(joinRoot(this.root, `${store.folder}/${file}`));
-      const region = r.region ?? (part === "rest" ? { x: 0, y: 0, width: o.canvas.width, height: o.canvas.height } : undefined);
-      return url && region ? { url, region } : null;
+      const { x0, y0, x1, y1 } = r.region ?? { x0: 0, y0: 0, x1: o.canvas.width, y1: o.canvas.height };
+      // No region is nothing to show, but for the rest: that is the whole frame.
+      return url && (r.region || part === "rest") ? { url, region: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 } } : null;
     };
-    const rest = await draw("rest", { without: mine });
+    // Without what lies over them too: laid back on top, something see-through would show twice.
+    const rest = await draw("rest", { without: stack.flatMap((r) => r.items) });
     if (!rest) return null;
-    const layers = top < 0 ? null : await draw("layers", { only: mine });
-    // What lies over the topmost of them; what lies between them stays below.
-    const over = top > 0 ? await draw("over", { only: items.slice(0, top).map(({ layer, clip }) => (layer !== undefined ? { layer } : { clip })) }) : null;
-    return { rest: rest.url, layers, over };
+    const runs: FrameParts["runs"] = [];
+    for (const [i, { moves, items: only }] of stack.entries()) {
+      const part = await draw(`run${i}`, { only });
+      if (part) runs.push({ ...part, moves });
+    }
+    return runs.some((r) => r.moves) ? { rest: rest.url, runs } : null;
   }
 
   async layerMiddle(projectId: Id, layer: Id): Promise<{ x: number; y: number } | null> {
