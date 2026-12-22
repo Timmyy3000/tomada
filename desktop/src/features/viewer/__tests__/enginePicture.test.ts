@@ -113,13 +113,13 @@ describe("what an edit changed", () => {
 describe("prepared stretches", () => {
   it("lie on a fixed grid, only where they're needed, and cover the viewer's own pictures", () => {
     const stretches = stretchesOf(plan({ layers: [title()] }), 290, 30);
-    expect(stretches.map((s) => [s.from, s.to])).toEqual([[120, 180]]);
+    expect(stretches.map((s) => [s.from, s.to])).toEqual([[120, 135], [135, 150]]);
     const track = { id: "V1", ref: "V1", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null } as const;
     const seq = { fps: 30, frame: { width: 1920, height: 1080 }, tracks: [track], clips: [{ id: "a", trackId: "V1", assetId: "m", start: 0, sourceIn: 0, duration: 300 }] } as unknown as Sequence;
     const media = [{ id: "m", name: "m", kind: "video", duration: 300, width: 1920, height: 1080, hasAudio: false, status: "ready", addedAt: 0 }] as const;
-    const shown = withPrepared(seq, [...media], stretches, new Map([[stretches[0]!.key, "asset://part"]]));
+    const shown = withPrepared(seq, [...media], stretches, new Map([[stretches[1]!.key, "asset://part"]]));
     expect(picturesAt(shown.seq, shown.media, 119).map((l) => l.clip.id)).toEqual(["a"]);
-    expect(picturesAt(shown.seq, shown.media, 135).map((l) => [l.asset.url, l.time])).toEqual([["asset://part", 0.5]]);
+    expect(picturesAt(shown.seq, shown.media, 141).map((l) => [l.asset.url, l.time])).toEqual([["asset://part", 0.2]]);
     expect(withPrepared(seq, [...media], stretches, new Map()).seq).toBe(seq);
   });
 });
@@ -224,6 +224,30 @@ describe("the preview engine's queue", () => {
     expect(what(jobs)).toEqual(["0-60", "120-180"]);
     q.set({ ...w, playhead: 180, still: { frame: 180, key: "f180" } });
     expect(jobs[1]!.signal.aborted).toBe(true);
+  });
+
+  it("playing, draws two at once, and only what can be ready before it is reached", async () => {
+    const { e, jobs } = engine();
+    const q = new PictureQueue(vi.fn());
+    let at = 10;
+    const w = work(e, { stretches: [0, 60, 120, 180, 240].map(S), playhead: 0, playing: { at: () => at, fps: 30 }, ahead: 600 });
+    q.set(w);
+    await settle();
+    // Guessed at a second and a half, and a quarter to load: nothing before frame 62.5.
+    expect(what(jobs)).toEqual(["120-180", "180-240"]);
+    // Drawn at once, it is taken to be quicker from then on; what is being drawn isn't drawn twice.
+    at = 100;
+    jobs[0]!.done("a");
+    await settle();
+    expect(what(jobs)).toEqual(["120-180", "180-240", "240-300"]);
+    jobs[1]!.done("b");
+    jobs[2]!.done("c");
+    await settle();
+    // What was skipped is drawn once it no longer plays.
+    expect(jobs).toHaveLength(3);
+    q.set({ ...w, playing: null });
+    await finish(jobs, 3);
+    expect(what(jobs).slice(3)).toEqual(["0-60", "60-120"]);
   });
 
   it("without room: ahead of the playhead the farthest give way, and idle drawing ends instead", async () => {

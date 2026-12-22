@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { unplayableOf, useUnplayableVersion } from "../../adapter/playability";
 import { sequenceDuration } from "../../domain/edits";
 import type { Clip, Frames, MediaAsset, Project, Sequence, Track } from "../../domain/types";
-import { useEditor } from "../../state/store";
+import { useEditor, useEditorApi } from "../../state/store";
 import { planOf } from "./picturePlan";
 import { PictureQueue, type Failure, type Stretch } from "./pictureQueue";
 
-/** How long a prepared stretch is (seconds): what one edit costs to draw again, against how often playback changes file. */
-export const STRETCH_S = 2;
+/**
+ * How long a prepared stretch is (seconds): while playing, nothing of one shows until all of it is drawn, so it is short.
+ * ponytail: each costs the engine about half a second over its frames; frames straight from the engine end that.
+ */
+export const STRETCH_S = 0.5;
 /** Prepared at once from the playhead on (seconds). A busy film draws slower than it plays: this keeps ahead for minutes. */
 const AHEAD_S = 60;
 /** No input, playback or edit for this long: the rest of the film may be prepared. */
@@ -70,6 +73,8 @@ export interface ShownPicture {
   media: MediaAsset[];
   /** The engine's frame to draw over everything, or null. */
   still: string | null;
+  /** Playing over what isn't drawn yet: the last right picture stays, never the footage without what lies over it. */
+  holding: boolean;
   /** The picture on screen is the engine's, captions and all. */
   whole: boolean;
   /** Something here isn't drawn yet: "preparing", held until an export ends, or why it couldn't be. */
@@ -85,6 +90,7 @@ export interface ShownPicture {
  */
 export function useEnginePicture(project: Project, frame: Frames, playing: boolean, on: boolean): ShownPicture {
   const client = useEditor((s) => s.client);
+  const api = useEditorApi();
   const seq = project.sequence;
   const total = sequenceDuration(seq);
   const findings = useUnplayableVersion();
@@ -114,21 +120,22 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   const exporting = useEditor((s) => s.exporting || s.projectCopy?.status === "running");
   const idle = useIdle(playing, active, playhead);
   useEffect(() => {
-    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: AHEAD_S * seq.fps, idle, exporting, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
-  }, [queue, active, playhead, stillKey, seq.fps, idle, exporting]);
+    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: AHEAD_S * seq.fps, idle, exporting, playing: playing ? { at: () => api.getState().frame, fps: seq.fps } : null, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
+  }, [queue, active, playing, api, playhead, stillKey, seq.fps, idle, exporting]);
   useEffect(() => {
     if (playing) queue.retry();
   }, [queue, playing]);
 
   const picture = useMemo(() => (active ? withPrepared(seq, project.media, active.stretches, queue.ready) : { seq, media: project.media }), [active, seq, project.media, queue, drawn]);
   const retry = useCallback(() => queue.retry(), [queue]);
-  if (!active || frame >= total) return { ...picture, still: null, whole: false, missing: null, retry };
+  if (!active || frame >= total) return { ...picture, still: null, holding: false, whole: false, missing: null, retry };
 
   const here = active.plan.engineOnly(frame, frame + 1) ? active.stretches.find((s) => s.from <= frame && frame < s.to) : undefined;
   const prepared = !!active.stretches.find((s) => s.from <= frame && frame < s.to && queue.ready.has(s.key));
   const exact = stillKey === null ? undefined : queue.stills.get(stillKey);
   // Until this frame is drawn: what the viewer draws itself when that is right, else the last engine frame.
-  const still = exact ?? (!playing && here && !prepared ? [...queue.stills.values()].at(-1) : undefined) ?? null;
+  const still = exact ?? (here && !prepared ? [...queue.stills.values()].at(-1) : undefined) ?? null;
   const failed = here && (queue.failed.get(here.key) ?? (stillKey === null ? undefined : queue.failed.get(stillKey)));
-  return { ...picture, still, whole: prepared || still !== null, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : "preparing", retry };
+  const holding = playing && !!here && !prepared;
+  return { ...picture, still, holding, whole: prepared || still !== null || holding, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : "preparing", retry };
 }

@@ -16,6 +16,8 @@ export interface PictureWork {
   /** Every stretch only the engine can draw. */
   stretches: Stretch[];
   playhead: number;
+  /** Playing: the frame it is at right now, and the timeline's rate. Only a stretch that can be ready before it is reached is worth drawing. */
+  playing?: { at: () => number; fps: number } | null;
   /** Frames after the playhead whose stretches are drawn at once. The rest wait until the user is idle. */
   ahead: number;
   idle: boolean;
@@ -31,10 +33,15 @@ export interface Failure {
 
 /** Stills kept, each in a file of its own that is written over in turn: stepping back shows one at once. */
 const STILLS = 8;
+/** What a stretch takes to draw until one has been timed, and what the viewer needs to load it (ms). */
+const FIRST_GUESS_MS = 1500;
+const LOAD_MS = 250;
+/** Stretches drawn at once while playing, each in an engine of its own: a third gains nothing on one graphics card. */
+const LANES = 2;
 export const NO_ROOM = "There isn't enough free disk space for it.";
 
 /**
- * The preview engine's work, one job at a time: the frame at a paused playhead first, then the stretches just ahead of
+ * The preview engine's work, one job at a time (two while playing): the frame at a paused playhead first, then the stretches just ahead of
  * it, and the rest of the film only while the user is idle. A new frame, or work that is no longer wanted, stops the
  * stretch being drawn (its finished frames stay in the engine's cache), but not one the playhead has only just left:
  * playing the same seconds again and again would never get them ready. A frame being drawn is let finish, and only the
@@ -47,7 +54,9 @@ export class PictureQueue {
   /** Keys that failed, with why: not tried again until the project changes or Play is pressed. */
   readonly failed = new Map<string, Failure>();
   private work: PictureWork | null = null;
-  private running: { key: string; still: boolean; stop: AbortController } | null = null;
+  private running: { key: string; still: boolean; stop: AbortController; lane: number }[] = [];
+  /** How long a stretch has taken lately (ms). */
+  private takes = FIRST_GUESS_MS;
   /** The file number each kept still is in. */
   private readonly slots = new Map<string, number>();
   /** Paused frames' files are this window's own; stretches' are shared. */
@@ -62,15 +71,14 @@ export class PictureQueue {
   set(work: PictureWork | null): void {
     if (work?.engine !== this.work?.engine) this.failed.clear();
     this.work = work;
-    const now = this.running;
-    if (now && !now.still && (this.nextStill() || !work?.stretches.some((s) => s.key === now.key && (this.wanted(s) || this.justLeft(s))))) now.stop.abort();
-    void this.run();
+    for (const now of this.running) if (!now.still && (this.nextStill() || !work?.stretches.some((s) => s.key === now.key && (this.wanted(s) || this.justLeft(s))))) now.stop.abort();
+    this.run();
   }
 
   retry(): void {
     this.failed.clear();
     this.full = null;
-    void this.run();
+    this.run();
   }
 
   /** Another project: nothing drawn for this one may stand in there. Coming back finds its stretches on disk. */
@@ -102,16 +110,28 @@ export class PictureQueue {
 
   private nextStretch(): Stretch | null {
     const w = this.work;
-    const left = w?.stretches.filter((s) => !this.ready.has(s.key) && !this.failed.has(s.key) && this.wanted(s)) ?? [];
+    const left = w?.stretches.filter((s) => !this.ready.has(s.key) && !this.failed.has(s.key) && !this.running.some((r) => r.key === s.key) && this.wanted(s)) ?? [];
+    if (w?.playing) {
+      // One the playhead is in, or reaches first, would come too late to be seen, and so would every one after it.
+      const reached = w.playing.at() + ((this.takes + LOAD_MS) / 1000) * w.playing.fps;
+      return left.find((s) => s.from >= reached) ?? null;
+    }
     return left.find((s) => s.to > w!.playhead) ?? left[0] ?? null;
   }
 
-  private async run(): Promise<void> {
-    if (this.running || !this.work) return;
-    const job = this.nextJob();
+  private run(): void {
+    for (let lane = 0; lane < LANES; lane++) void this.runIn(lane);
+  }
+
+  private async runIn(lane: number): Promise<void> {
+    if (!this.work || this.running.some((r) => r.lane === lane)) return;
+    // The second lane only draws stretches, and only once what is on disk is known.
+    if (lane > 0 && (!this.work.playing || this.work.still || this.known !== this.work.engine || this.running.some((r) => r.still))) return;
+    const job = this.nextJob(lane);
     if (!job) return;
     const stop = new AbortController();
-    this.running = { key: job.key, still: job.still, stop };
+    const me = { key: job.key, still: job.still, stop, lane };
+    this.running.push(me);
     try {
       await job.run(stop.signal);
     } catch (e) {
@@ -121,13 +141,13 @@ export class PictureQueue {
         trace("pictureFailed", null, { key: job.key, message: String(e) });
       }
     } finally {
-      this.running = null;
+      this.running = this.running.filter((r) => r !== me);
     }
     this.changed();
-    void this.run();
+    this.run();
   }
 
-  private nextJob(): { key: string; still: boolean; run: (signal: AbortSignal) => Promise<void> } | null {
+  private nextJob(lane: number): { key: string; still: boolean; run: (signal: AbortSignal) => Promise<void> } | null {
     const w = this.work!;
     const { engine } = w;
     const still = this.nextStill();
@@ -145,7 +165,7 @@ export class PictureQueue {
       return { key: "prune", still: true, run: () => engine.prune(plan) };
     }
     if (!stretch || (this.full === engine && !this.near(stretch))) return null;
-    return { key: stretch.key, still: false, run: (signal) => this.drawStretch(w, stretch, signal) };
+    return { key: stretch.key, still: false, run: (signal) => this.drawStretch(w, stretch, signal, lane) };
   }
 
   private async drawStill(engine: EnginePicture, still: { frame: number; key: string }, signal: AbortSignal): Promise<void> {
@@ -163,7 +183,7 @@ export class PictureQueue {
     this.slots.set(still.key, slot);
   }
 
-  private async drawStretch(w: PictureWork, stretch: Stretch, signal: AbortSignal): Promise<void> {
+  private async drawStretch(w: PictureWork, stretch: Stretch, signal: AbortSignal, lane: number): Promise<void> {
     const near = this.near(stretch);
     // Just ahead of the playhead, a stretch may take the place of those farthest from it. Drawn while idle, never:
     // a film too long for its share of the disk would push out its own stretches for ever.
@@ -177,7 +197,9 @@ export class PictureQueue {
       return;
     }
     if (signal.aborted) return;
-    this.ready.set(stretch.key, await w.engine.stretch(stretch.from, stretch.to, stretch.key, signal));
+    const began = performance.now();
+    this.ready.set(stretch.key, await w.engine.stretch(stretch.from, stretch.to, stretch.key, signal, lane));
+    this.takes += (performance.now() - began - this.takes) / 2;
   }
 }
 

@@ -386,6 +386,7 @@ function ViewerBody({ project }: { project: Project }) {
     primedWaiters.current.splice(0).forEach((r) => r());
   }, []);
   const lastPresented = useRef<ShownLayer | null>(null);
+  const lastRight = useRef<{ of: string; layer: ShownLayer } | null>(null);
   /*
    * The output device changed and the audio context was replaced (mixer reopen). Elements joined to the old context
    * stay silent, so every pooled element is made again (keyed by the epoch), and a play in progress stops (the
@@ -470,7 +471,14 @@ function ViewerBody({ project }: { project: Project }) {
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
   const previewCut = transitionPreview && cutOf(seq, transitionPreview.from, transitionPreview.to);
   // What to show and hear. Layers bottom first, as the engine composites them; preview decodes the top few.
-  const layers: ShownLayer[] = isSource
+  // Not drawn yet while playing: the last picture that was right stands, whichever came last: a prepared one, or the
+  // paused frame. Sound plays on.
+  if ((!playing && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
+  const layers: ShownLayer[] = engine.holding
+    ? lastRight.current
+      ? [lastRight.current.layer]
+      : []
+    : isSource
     ? sourceAsset.kind === "audio"
       ? []
       : [{ asset: sourceAsset, time: source.frame / fps }]
@@ -491,7 +499,10 @@ function ViewerBody({ project }: { project: Project }) {
   topKeyNow.current = topKey;
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
   if (!topKey) lastPresented.current = null;
-  else if (presented === topKey) lastPresented.current = picture;
+  else if (presented === topKey) {
+    lastPresented.current = picture;
+    if (playing && !isSource && !engine.holding && picture && ((onTimeline(picture) && isPrepared(picture.clip)) || layers.length === 1)) lastRight.current = { of: project.id, layer: picture };
+  }
   const prior = lastPresented.current;
   // Never one the new top carries straight on from (a razor joint): that element is the new top's, handed over.
   const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
@@ -699,7 +710,7 @@ function ViewerBody({ project }: { project: Project }) {
               seq={seq}
               frame={frame}
               fade={dissolve && onTimeline(l) && l.clip.id === dissolve.to ? dissolve.w : 1}
-              forward={forward && sounding && !!l && shownLayers.includes(l)}
+              forward={forward && sounding && !engine.holding && !!l && shownLayers.includes(l)}
               muted={silent || l !== picture || !carried}
               carriesSound={l === picture && carried}
               catchUp={scheduled || (onTimeline(l) && isPrepared(l.clip))}
@@ -708,7 +719,7 @@ function ViewerBody({ project }: { project: Project }) {
               onLoaded={loaded}
             />
           ))}
-          {engine.still && !isSource && <img className={styles.still} src={engine.still} alt="" />}
+          {engine.still && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={engine.still} alt="" />}
           {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} drawn={engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (

@@ -3,7 +3,7 @@ import { compareVersions, EXPECTED_ENGINE_CONTRACT } from "../../host/engineVers
 import { McpClient } from "../mcp";
 import { env, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
-/* Hide and lock as the engine stores them (docs/hide-and-lock.md). Runs with TOMADA_MCP set to one of contract 0.41 or later. */
+/* Hide and lock as the engine stores them (docs/hide-and-lock.md). Runs with TOMADA_MCP set to one of contract 0.44 or later. */
 const BIN = env("TOMADA_MCP");
 
 interface Fs {
@@ -13,7 +13,7 @@ interface Fs {
 }
 type Spawn = (c: string, a: string[], o: object) => { status: number | null; stderr: string };
 
-describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.41.0") < 0)("hide and lock in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
+describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.44.0") < 0)("hide and lock in the engine (TOMADA_MCP)", { timeout: 60_000 }, () => {
   const procs: NodeTransport[] = [];
   afterAll(() => procs.forEach((p) => p.kill()));
 
