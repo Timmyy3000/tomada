@@ -60,6 +60,7 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
             return Err(Error::new(Code::InvalidRequest, "frame_rate must be between 1 and 240 (for example 30 or \"30000/1001\") and audio_rate between 8000 and 192000"));
         }
     }
+    beside(path)?;
     let mut conn = Connection::open(path).map_err(db)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     tx.execute_batch(&format!(
@@ -89,7 +90,40 @@ pub fn create(path: &Path, canvas: Canvas, timeline: Option<Timeline>) -> Result
     Ok(conn)
 }
 
+/// Look at the files SQLite opens by itself with a project, before it does. A
+/// project may come from somebody else, with these beside it. None of them may
+/// be a link, and an unfinished change (`-journal`) may not name a further file,
+/// which SQLite would look for wherever that is; the engine never writes one that does.
+fn beside(path: &Path) -> Result<()> {
+    let refuse = |file: &Path, why: &str| Err(Error::new(Code::UnsafePath, format!("{} {why}, and the engine does not follow it. If the project came from somebody else, ask for the .toma file alone; if it is yours, move that file away and open the project again", file.display())));
+    for ending in ["-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(ending);
+        let file = std::path::PathBuf::from(name);
+        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+        if meta.is_symlink() {
+            return refuse(&file, "is a link");
+        }
+        if ending == "-journal" && names_another(&file).unwrap_or(false) {
+            return refuse(&file, "names another file");
+        }
+    }
+    Ok(())
+}
+
+/// Whether a rollback journal ends in the name of a super-journal: the name,
+/// its length and sum as four bytes each, and the eight a journal is known by.
+fn names_another(journal: &Path) -> std::io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(journal)?;
+    let mut end = [0u8; 16];
+    file.seek(SeekFrom::End(-16))?;
+    file.read_exact(&mut end)?;
+    Ok(end[8..] == [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7] && end[..4] != [0; 4])
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
+    beside(path)?;
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|e| Error::new(Code::NotFound, format!("cannot open project: {e}")))?;
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db)?;
@@ -1107,5 +1141,54 @@ mod move_media_tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(left.is_empty(), "{} left: {:?}", left.len(), &left[..left.len().min(12)]);
+    }
+}
+
+#[cfg(test)]
+mod beside_tests {
+    use super::*;
+
+    /// What came beside a project is looked at before SQLite opens it: a link is not
+    /// followed and a journal cannot send it looking for a further file. One that an
+    /// interrupted save left is rolled back as always.
+    #[test]
+    fn files_beside_a_project_lead_nowhere() {
+        let dir = std::env::temp_dir().join(format!("tomada-beside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("cut")).unwrap();
+        let project = dir.join("p.toma");
+        let conn = create(&project, Canvas { width: 160, height: 90 }, None).unwrap();
+
+        // Copied in the middle of a save, as a crash leaves it.
+        conn.execute_batch("PRAGMA cache_size = 1; BEGIN IMMEDIATE; UPDATE meta SET value = 'gone' WHERE key = 'canvas';").unwrap();
+        conn.execute("INSERT INTO meta VALUES ('big', ?1)", [format!("{:?}", vec![7u8; 200_000])]).unwrap();
+        let (cut, journal) = (dir.join("cut/p.toma"), dir.join("cut/p.toma-journal"));
+        std::fs::copy(dir.join("p.toma-journal"), &journal).unwrap();
+        std::fs::copy(&project, &cut).unwrap();
+        conn.execute_batch("ROLLBACK").unwrap();
+        drop(conn);
+        assert!(std::fs::metadata(&journal).unwrap().len() > 512);
+        assert_eq!(replay(&open(&cut).unwrap(), None).unwrap().1.canvas, Canvas { width: 160, height: 90 });
+        assert!(!journal.exists(), "used, and gone");
+
+        // One that names a further file is refused, and left as it is.
+        let name = br"\\server\share\x-mj";
+        let sum: u32 = name.iter().map(|b| *b as u32).sum();
+        let named = [&[0u8; 512][..], &1u32.to_be_bytes(), name, &(name.len() as u32).to_be_bytes(), &sum.to_be_bytes(), &[0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]].concat();
+        std::fs::write(&journal, &named).unwrap();
+        let e = open(&cut).err().unwrap();
+        assert!(e.code == Code::UnsafePath && e.message.contains("names another file"), "{e}");
+        assert_eq!(std::fs::read(&journal).unwrap(), named);
+        std::fs::remove_file(&journal).unwrap();
+        #[cfg(unix)]
+        for ending in ["-journal", "-wal", "-shm"] {
+            let beside = dir.join(format!("cut/p.toma{ending}"));
+            std::os::unix::fs::symlink(dir.join("elsewhere"), &beside).unwrap();
+            let e = open(&cut).err().unwrap();
+            assert!(e.code == Code::UnsafePath && e.message.contains("is a link"), "{ending}: {e}");
+            std::fs::remove_file(&beside).unwrap();
+        }
+        open(&cut).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
