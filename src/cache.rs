@@ -114,13 +114,24 @@ pub struct FrameCache {
     session: Session,
 }
 
+/// `path`, unless it or its folder is a link. The cache makes no links, and
+/// its folder may have come with a project from somebody else: one in it could
+/// lead anywhere, also to another computer.
+pub fn unlinked(path: &Path) -> std::io::Result<&Path> {
+    let link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+    if link(path) || path.parent().is_some_and(link) {
+        return Err(std::io::Error::other("a link in the cache is not followed"));
+    }
+    Ok(path)
+}
+
 impl FrameCache {
     /// Open or create a cache directory.
     pub fn open(dir: &Path, max_bytes: u64) -> std::io::Result<FrameCache> {
         fs::create_dir_all(dir)?;
         let dir = fs::canonicalize(dir)?;
         let tag = dir.join("CACHEDIR.TAG");
-        if !tag.exists() {
+        if fs::symlink_metadata(&tag).is_err() {
             fs::write(&tag, "Signature: 8a477f597d28d172789f06886806bc55\n# Frames drawn by Tomada. Safe to delete; they are drawn again when needed.\n")?;
         }
         // The directory is not read here: opening costs the same however full
@@ -147,7 +158,7 @@ impl FrameCache {
     fn scan(&self) -> Vec<(Key, PathBuf, u64, SystemTime)> {
         let mut found = Vec::new();
         let Ok(shards) = fs::read_dir(&self.dir) else { return found };
-        for shard in shards.flatten().filter(|s| s.path().is_dir()) {
+        for shard in shards.flatten().filter(|s| s.file_type().is_ok_and(|t| t.is_dir())) {
             let Ok(files) = fs::read_dir(shard.path()) else { continue };
             for file in files.flatten() {
                 let (name, Ok(meta)) = (file.file_name().to_string_lossy().into_owned(), file.metadata()) else { continue };
@@ -195,7 +206,8 @@ impl FrameCache {
         if self.known.contains_key(key) {
             return true;
         }
-        match fs::metadata(self.path(key)) {
+        let path = self.path(key);
+        match unlinked(&path).and_then(fs::metadata) {
             Ok(meta) => {
                 // Another process wrote it.
                 self.known.insert(*key, meta.len());
@@ -249,7 +261,7 @@ impl FrameCache {
         let path = self.path(key);
         let mut bytes = Vec::new();
         let clock = crate::timing::start();
-        if fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_err() {
+        if unlinked(&path).and_then(fs::File::open).and_then(|mut f| f.read_to_end(&mut bytes)).is_err() {
             self.forget(key);
             self.session.misses += 1;
             return None;
@@ -310,6 +322,7 @@ impl FrameCache {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
         let write = || -> std::io::Result<()> {
+            unlinked(&path)?;
             fs::create_dir_all(path.parent().unwrap())?;
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             file.write_all(head)?;
@@ -337,7 +350,7 @@ impl FrameCache {
     pub fn get_sound(&mut self, key: &Key, floats: usize) -> Option<Vec<f32>> {
         let path = self.file(key, SOUND_EXTENSION);
         let mut bytes = Vec::new();
-        let read = fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
+        let read = unlinked(&path).and_then(fs::File::open).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
         let sound = || -> Option<Vec<f32>> {
             let (head, data) = (bytes.get(..HEADER)?, &bytes[HEADER..]);
             if &head[..8] != SOUND_MAGIC || head[8..40] != key[..] || u64::from_le_bytes(head[40..48].try_into().unwrap()) != floats as u64 || data.len() != floats * 4 {
@@ -384,7 +397,7 @@ impl FrameCache {
     pub fn get_peaks(&mut self, key: &Key) -> Option<Vec<i16>> {
         let path = self.file(key, PEAKS_EXTENSION);
         let mut bytes = Vec::new();
-        let read = fs::File::open(&path).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
+        let read = unlinked(&path).and_then(fs::File::open).and_then(|mut f| f.read_to_end(&mut bytes)).is_ok();
         let peaks = || -> Option<Vec<i16>> {
             let (head, data) = (bytes.get(..HEADER)?, &bytes[HEADER..]);
             if &head[..8] != PEAKS_MAGIC || head[8..40] != key[..] || u64::from_le_bytes(head[40..48].try_into().unwrap()) != (data.len() / 2) as u64 || data.len() % 2 != 0 {
@@ -480,6 +493,30 @@ mod tests {
                 (state >> 24) as u8
             })
             .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_cache_is_not_followed() {
+        let (dir, far) = (dir("links"), dir("links-far"));
+        let mut cache = FrameCache::open(&dir, 1 << 20).unwrap();
+        fs::create_dir_all(&far).unwrap();
+        let (key, rgb) = ([5u8; 32], vec![9u8; 8 * 4 * 3]);
+        cache.put(&key, 8, 4, &rgb);
+        let path = cache.path(&key);
+        assert!(cache.get(&key, 8, 4).is_some());
+        // The entry itself a link to a good entry, then the folder it is in.
+        fs::rename(&path, far.join("entry")).unwrap();
+        std::os::unix::fs::symlink(far.join("entry"), &path).unwrap();
+        let mut cache = FrameCache::open(&dir, 1 << 20).unwrap();
+        assert!(!cache.has(&key) && cache.get(&key, 8, 4).is_none());
+        let shard = path.parent().unwrap();
+        fs::remove_dir_all(shard).unwrap();
+        std::os::unix::fs::symlink(&far, shard).unwrap();
+        cache.put(&key, 8, 4, &rgb);
+        assert!(!cache.has(&key) && fs::read_dir(&far).unwrap().count() == 1, "nothing is written through it");
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&far).unwrap();
     }
 
     #[test]

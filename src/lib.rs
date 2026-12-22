@@ -31,6 +31,7 @@ pub mod render;
 pub mod resample;
 pub mod session;
 pub mod shape;
+mod spelling;
 pub mod state;
 pub mod store;
 pub mod stroke;

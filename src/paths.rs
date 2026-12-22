@@ -1,13 +1,18 @@
 //! Every path a caller names is confined to the workspace's roots: the one
 //! it was opened with, any added to it, and, when it follows the desktop
 //! app, the folders of the projects that app has open.
+//!
+//! A path is judged as text before the disk is asked about it, and so is
+//! every link on the way: see [`crate::spelling`].
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::contract::{Code, Error, Result};
+use crate::spelling::{self, Base, Refused, Spelled};
 
 /// Numbers the temporary names of this process.
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -18,13 +23,44 @@ fn refuse(msg: impl Into<String>) -> Error {
     Error::new(Code::UnsafePath, msg)
 }
 
+/// A folder paths may be in: where it really is, and what it may be called.
+#[derive(Clone)]
+struct Folder {
+    real: PathBuf,
+    /// Its real path and the one it was given by, read as text. The two differ
+    /// where a link leads to it.
+    names: Vec<Spelled>,
+}
+
+impl Folder {
+    fn new(real: PathBuf, given: &Path) -> Folder {
+        // Made whole by text alone.
+        let given = std::path::absolute(given).unwrap_or_else(|_| real.clone());
+        let mut names: Vec<Spelled> = [&real, &given].iter().filter_map(|p| spelling::read(&p.to_string_lossy()).ok()).collect();
+        names.dedup();
+        Folder { real, names }
+    }
+}
+
+/// Most links followed on the way to one file.
+const MAX_LINKS: usize = 40;
+
 pub struct Root {
     /// The first root: relative paths start here.
     main: PathBuf,
-    /// Other folders a path may be in.
-    extra: Vec<PathBuf>,
+    /// Every folder a path may be in, the first root first, but for those of a followed app.
+    folders: Vec<Folder>,
     /// The per-user Tomada folder, when the app's open projects are followed.
     app: Option<PathBuf>,
+}
+
+fn holds(folders: &[Folder], real: &Path) -> bool {
+    folders.iter().any(|f| real.starts_with(&f.real))
+}
+
+/// The allowed folder a whole path is in, by text, and the names from there.
+fn placed(folders: &[Folder], path: &Spelled) -> Option<(PathBuf, Vec<String>)> {
+    folders.iter().find_map(|f| f.names.iter().find_map(|name| Some((f.real.clone(), path.inside(name)?.to_vec()))))
 }
 
 fn real_dir(dir: &Path) -> Result<PathBuf> {
@@ -37,7 +73,8 @@ fn real_dir(dir: &Path) -> Result<PathBuf> {
 
 impl Root {
     pub fn new(dir: &Path) -> Result<Root> {
-        Ok(Root { main: real_dir(dir)?, extra: Vec::new(), app: None })
+        let main = real_dir(dir)?;
+        Ok(Root { folders: vec![Folder::new(main.clone(), dir)], main, app: None })
     }
 
     pub fn path(&self) -> &Path {
@@ -56,9 +93,11 @@ impl Root {
 
     /// Allow paths inside another folder as well.
     pub fn add(&mut self, dir: &Path) -> Result<()> {
-        let dir = real_dir(dir)?;
-        if dir != self.main && !self.extra.contains(&dir) {
-            self.extra.push(dir);
+        let folder = Folder::new(real_dir(dir)?, dir);
+        // The same folder by another name adds the name.
+        match self.folders.iter_mut().find(|f| f.real == folder.real) {
+            Some(held) => held.names.extend(folder.names),
+            None => self.folders.push(folder),
         }
         Ok(())
     }
@@ -76,20 +115,83 @@ impl Root {
     /// Every folder a path may be in, now: the first root, those added, and
     /// the folders of the projects a followed app has open.
     pub fn all(&self) -> Vec<PathBuf> {
-        let mut out = vec![self.main.clone()];
-        out.extend(self.extra.iter().cloned());
-        if let Some(home) = &self.app {
-            for dir in crate::session::open_folders(home) {
-                if !out.contains(&dir) {
-                    out.push(dir);
-                }
+        let mut out = Vec::new();
+        for folder in self.now() {
+            if !out.contains(&folder.real) {
+                out.push(folder.real);
             }
         }
         out
     }
 
-    fn holds(&self, real: &Path) -> bool {
-        real.starts_with(&self.main) || self.extra.iter().any(|r| real.starts_with(r)) || self.app.as_ref().is_some_and(|home| crate::session::open_folders(home).iter().any(|r| real.starts_with(r)))
+    fn now(&self) -> Vec<Folder> {
+        let open = self.app.iter().flat_map(|home| crate::session::open_folders(home));
+        self.folders.iter().cloned().chain(open.map(|(real, given)| Folder::new(real, &given))).collect()
+    }
+
+    /// Which allowed folder a path is in by its text alone, and the names from
+    /// there. Nothing is asked of the disk.
+    fn judge(&self, folders: &[Folder], path: &str) -> Result<(PathBuf, Vec<String>)> {
+        let outside = || refuse(format!("{path:?} is outside the workspace root"));
+        let spelled = spelling::read(path).map_err(|why| self.unplain(path, why))?;
+        if spelled.base == Base::Here {
+            // It stays in the first root, or goes nowhere.
+            return if spelled.up == 0 { Ok((self.main.clone(), spelled.parts)) } else { Err(outside()) };
+        }
+        placed(folders, &spelled).ok_or_else(|| match &spelled.base {
+            Base::Share(server, _) => self.unplain(path, Refused { server: Some(server.clone()) }),
+            _ => outside(),
+        })
+    }
+
+    /// The refusal of a path that is not plainly a file in a known place.
+    fn unplain(&self, path: &str, why: Refused) -> Error {
+        match why.server {
+            Some(server) => refuse(format!(
+                "{path:?} names {server:?}, which looks like a computer on the network, and is outside the workspace root. The engine did not contact it: a project can come from somebody else. If the file is yours, copy it beside the project and import it from there, or start the engine with that folder as a --root"
+            )),
+            None => refuse(format!("{path:?} is outside the workspace root: a path is relative to it, or a whole path from a drive or the top of the disk")),
+        }
+    }
+
+    /// Whether a path is refused by its text for what it is, and not for
+    /// where: a place on the network, or a spelling the engine does not take.
+    pub fn unplaced(&self, path: &str) -> bool {
+        match spelling::read(path) {
+            Ok(spelled) => matches!(spelled.base, Base::Share(..)) && placed(&self.now(), &spelled).is_none(),
+            Err(_) => true,
+        }
+    }
+
+    /// Follow `names` down from the allowed folder `from`. A link on the way
+    /// is read, not followed: where it leads is judged as text like any path,
+    /// so none makes the system look anywhere that is not allowed.
+    fn follow_links(&self, folders: &[Folder], from: PathBuf, names: Vec<String>, path: &str) -> Result<PathBuf> {
+        let outside = || refuse(format!("{path:?} points outside the workspace root"));
+        let (mut at, mut left, mut links) = (from, VecDeque::from(names), 0);
+        while let Some(name) = left.pop_front() {
+            let next = at.join(&name);
+            if !fs::symlink_metadata(&next).is_ok_and(|m| m.is_symlink()) {
+                at = next;
+                continue;
+            }
+            links += 1;
+            let target = fs::read_link(&next).ok().filter(|_| links <= MAX_LINKS).ok_or_else(outside)?;
+            let target = spelling::read(&target.to_string_lossy()).map_err(|_| outside())?;
+            let whole = if target.base == Base::Here { spelling::read(&at.to_string_lossy()).ok().and_then(|here| target.onto(&here)) } else { Some(target) };
+            let (folder, inner) = whole.and_then(|w| placed(folders, &w)).ok_or_else(outside)?;
+            at = folder;
+            inner.into_iter().rev().for_each(|n| left.push_front(n));
+        }
+        Ok(at)
+    }
+
+    /// Whether `name` in the first root is there and stays in the roots, a
+    /// link judged by where it leads. For folders the engine opens by itself.
+    pub fn folder(&self, name: &str) -> Option<PathBuf> {
+        let folders = self.now();
+        let at = self.follow_links(&folders, self.main.clone(), vec![name.to_string()], name).ok()?;
+        fs::canonicalize(at).ok().filter(|real| real.is_dir() && holds(&folders, real))
     }
 
     /// Resolve a caller path to `<real directory inside the root>/<file name>`.
@@ -105,18 +207,16 @@ impl Root {
 
     /// [`Root::locate`] for a name of any type.
     fn locate_named(&self, path: &str) -> Result<PathBuf> {
-        let p = Path::new(path);
         if path.is_empty() || path.contains('\0') {
             return Err(refuse("path is empty or contains a NUL byte"));
         }
-        let name = match p.components().next_back() {
-            Some(Component::Normal(n)) => n,
-            _ => return Err(refuse(format!("{path:?} does not name a file"))),
-        };
-        let joined = self.main.join(p); // an absolute `p` replaces the root and is checked below
-        let parent = joined.parent().unwrap_or(&self.main);
+        let folders = self.now();
+        let (from, mut names) = self.judge(&folders, path)?;
+        let last = path.chars().next_back().is_some_and(|c| c == '/' || (cfg!(windows) && c == '\\'));
+        let name = names.pop().filter(|_| !last && !path.ends_with("/.") && !path.ends_with("/..")).ok_or_else(|| refuse(format!("{path:?} does not name a file")))?;
+        let parent = self.follow_links(&folders, from, names, path)?;
         let dir = fs::canonicalize(parent).map_err(|_| refuse(format!("the directory of {path:?} does not exist")))?;
-        if !self.holds(&dir) {
+        if !holds(&folders, &dir) {
             return Err(refuse(format!("{path:?} is outside the workspace root")));
         }
         Ok(dir.join(name))
@@ -125,8 +225,12 @@ impl Root {
     /// An existing regular file inside the root, following symlinks.
     pub fn existing(&self, path: &str, extension: &str) -> Result<PathBuf> {
         let located = self.locate(path, extension)?;
-        let real = fs::canonicalize(&located).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
-        if !self.holds(&real) {
+        let folders = self.now();
+        // The file itself may be a link: judged as those on the way were.
+        let (dir, name) = (located.parent().unwrap_or(&self.main).to_path_buf(), located.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        let led = self.follow_links(&folders, dir, vec![name], path)?;
+        let real = fs::canonicalize(&led).map_err(|_| Error::new(Code::NotFound, format!("{path:?} does not exist")))?;
+        if !holds(&folders, &real) {
             return Err(refuse(format!("{path:?} points outside the workspace root")));
         }
         if !real.is_file() {
@@ -148,6 +252,10 @@ impl Root {
     /// [`PendingFolder::commit`] renames it into place. Anything already at
     /// `path` is refused.
     pub fn begin_folder(&self, path: &str) -> Result<PendingFolder> {
+        // A bare name first, as text: Windows would read some as another place.
+        if !path.is_empty() && !path.contains(['/', '\\']) && !path.starts_with("..") && portable_name(path) != path {
+            return Err(Error::new(Code::InvalidRequest, format!("a folder named {path:?} cannot be opened on every system; {:?} can", portable_name(path))));
+        }
         let target = self.locate_named(path)?;
         let name = target.file_name().unwrap().to_string_lossy();
         if portable_name(&name) != name {
@@ -189,6 +297,10 @@ impl Root {
     pub fn begin(&self, path: &str, extension: &str, overwrite: bool, kept: &[Kept]) -> Result<Pending> {
         let target = self.locate(path, extension)?;
         let name = target.file_name().unwrap().to_string_lossy();
+        // A link is never replaced. One that leads out of the roots is not even looked through.
+        if fs::symlink_metadata(&target).is_ok_and(|m| m.is_symlink()) && self.existing(path, extension).is_err() {
+            return Err(refuse(format!("{path:?} exists and is not a regular file (symlinks and directories are never replaced)")));
+        }
         let stem = format!(".{name}.{}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed));
         let pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: kept.to_vec() };
         pending.check()?;
@@ -501,4 +613,112 @@ fn hard_links(m: &fs::Metadata) -> u64 {
 #[cfg(not(unix))]
 fn hard_links(_: &fs::Metadata) -> u64 {
     1
+}
+
+#[cfg(test)]
+mod judging {
+    use super::*;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Dir {
+            let dir = std::env::temp_dir().join(format!("tomada-paths-{}-{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(dir.join("in")).unwrap();
+            Dir(fs::canonicalize(dir).unwrap())
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Judged by text, a path outside is refused in the same words whether
+    /// anything is there or not: the disk was not asked.
+    #[test]
+    fn a_path_outside_is_refused_without_looking() {
+        let (dir, far) = (Dir::new("text"), Dir::new("text-far"));
+        fs::write(far.0.join("x.mp4"), "x").unwrap();
+        let root = Root::new(&dir.0).unwrap();
+        for path in [far.0.join("x.mp4"), far.0.join("none.mp4"), far.0.join("no/such/folder/x.mp4")] {
+            let path = path.to_string_lossy().into_owned();
+            assert!(root.judge(&root.now(), &path).is_err());
+            let e = root.existing(&path, "mp4").unwrap_err();
+            assert!(e.code == Code::UnsafePath && e.message.contains("is outside the workspace root"), "{e:?}");
+        }
+        for path in ["../x.mp4", "in/../../x.mp4"] {
+            assert_eq!(root.existing(path, "mp4").unwrap_err().code, Code::UnsafePath, "{path}");
+        }
+        // Inside, whole or not, there or not.
+        fs::write(dir.0.join("in/x.mp4"), "x").unwrap();
+        for path in ["in/x.mp4".to_string(), "in/./no/../x.mp4".to_string(), dir.0.join("in/x.mp4").to_string_lossy().into_owned()] {
+            assert_eq!(root.existing(&path, "mp4").unwrap(), dir.0.join("in/x.mp4"), "{path}");
+        }
+        assert_eq!(root.existing("in/none.mp4", "mp4").unwrap_err().code, Code::NotFound);
+        for path in ["in/", "in/.", ".", ""] {
+            assert_eq!(root.new_file(path, "mp4").unwrap_err().code, Code::UnsafePath, "{path:?}");
+        }
+    }
+
+    /// The refusal of a path on another computer says which, that it was not contacted, and what to do.
+    #[test]
+    fn a_network_path_is_refused_by_name() {
+        let root = Root { main: PathBuf::from("/films"), folders: Vec::new(), app: None };
+        for path in ["\\\\nas\\films\\x.mp4", "//nas/films/x.mp4", "\\\\?\\unc\\nas\\films\\x.mp4", "\\\\?\\GLOBALROOT\\Device\\Mup\\nas\\films\\x.mp4"] {
+            let why = match spelling::read_as(path, true) {
+                Ok(Spelled { base: Base::Share(server, _), .. }) => Refused { server: Some(server) },
+                Ok(other) => panic!("{path}: {other:?}"),
+                Err(why) => why,
+            };
+            let e = root.unplain(path, why);
+            assert!(e.code == Code::UnsafePath && e.message.contains("\"nas\"") && e.message.contains("did not contact it") && e.message.contains("--root"), "{e:?}");
+        }
+    }
+
+    /// Links are judged by where they lead, each before it is followed.
+    #[cfg(unix)]
+    #[test]
+    fn links_are_read_and_judged_before_they_are_followed() {
+        use std::os::unix::fs::symlink;
+        let (dir, far) = (Dir::new("links"), Dir::new("links-far"));
+        let at = |p: &str| dir.0.join(p);
+        fs::write(at("in/x.mp4"), "x").unwrap();
+        fs::write(far.0.join("x.mp4"), "far").unwrap();
+        // Relative, whole, up and over, and through a folder: all stay inside.
+        symlink("x.mp4", at("in/near.mp4")).unwrap();
+        symlink(at("in/x.mp4"), at("whole.mp4")).unwrap();
+        fs::create_dir(at("other")).unwrap();
+        symlink("../in/near.mp4", at("other/twice.mp4")).unwrap();
+        symlink("in", at("folder")).unwrap();
+        // Out, also for a moment, and round in a circle.
+        symlink(far.0.join("x.mp4"), at("out.mp4")).unwrap();
+        symlink(&far.0, at("door")).unwrap();
+        symlink(at("in"), far.0.join("back")).unwrap();
+        symlink("round-b.mp4", at("round-a.mp4")).unwrap();
+        symlink("round-a.mp4", at("round-b.mp4")).unwrap();
+        let mut root = Root::new(&dir.0).unwrap();
+        for path in ["in/near.mp4", "whole.mp4", "other/twice.mp4", "folder/x.mp4", "folder/near.mp4"] {
+            assert_eq!(root.existing(path, "mp4").unwrap(), at("in/x.mp4"), "{path}");
+        }
+        for path in ["out.mp4", "door/x.mp4", "door/none.mp4", "door/back/x.mp4", "round-a.mp4"] {
+            let e = root.existing(path, "mp4").unwrap_err();
+            assert!(e.code == Code::UnsafePath && e.message.contains("points outside the workspace root"), "{path}: {e:?}");
+        }
+        // With the other folder allowed as well, the links to it are good.
+        root.add(&far.0).unwrap();
+        assert_eq!(root.existing("door/x.mp4", "mp4").unwrap(), far.0.join("x.mp4"));
+        assert_eq!(root.existing("door/back/x.mp4", "mp4").unwrap(), at("in/x.mp4"));
+
+        // A root given by a link answers to both names.
+        let door = far.0.join("root");
+        symlink(&dir.0, &door).unwrap();
+        let root = Root::new(&door).unwrap();
+        for name in [door.join("in/x.mp4"), at("in/x.mp4")] {
+            assert_eq!(root.existing(&name.to_string_lossy(), "mp4").unwrap(), at("in/x.mp4"));
+        }
+        assert!(root.folder("in").is_some() && root.folder("door").is_none() && root.folder("none").is_none());
+    }
 }

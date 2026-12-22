@@ -1101,7 +1101,7 @@ impl Workspace {
             None => {
                 let dir = ws.root.path().join(cache::DEFAULT_DIR);
                 // A link that leads out of the root is not followed.
-                let inside = std::fs::symlink_metadata(&dir).is_err() || std::fs::canonicalize(&dir).is_ok_and(|real| real.starts_with(ws.root.path()));
+                let inside = std::fs::symlink_metadata(&dir).is_err() || ws.root.folder(cache::DEFAULT_DIR).is_some();
                 match inside.then(|| FrameCache::open(&dir, config.max_bytes)) {
                     Some(Ok(cache)) => Some(cache),
                     Some(Err(e)) => {
@@ -1183,7 +1183,7 @@ impl Workspace {
         self.decoder = Some((id.clone(), true));
         // Leave a note beside the cache for the next process.
         if let (Some(cache), Some(stamp)) = (self.cache.as_ref(), media::stamp()) {
-            let _ = std::fs::write(cache.dir().join(DECODER_NOTE), format!("{stamp}\n{id}"));
+            let _ = cache::unlinked(&cache.dir().join(DECODER_NOTE)).and_then(|note| std::fs::write(note, format!("{stamp}\n{id}")));
         }
         Ok(id)
     }
@@ -1198,7 +1198,7 @@ impl Workspace {
             return Ok(id.clone());
         }
         let noted = || -> Option<String> {
-            let note = std::fs::read_to_string(self.cache.as_ref()?.dir().join(DECODER_NOTE)).ok()?;
+            let note = cache::unlinked(&self.cache.as_ref()?.dir().join(DECODER_NOTE)).and_then(std::fs::read_to_string).ok()?;
             let (stamp, id) = note.rsplit_once('\n')?;
             (media::stamp()? == stamp && id.len() == 64).then(|| id.to_string())
         };
@@ -1935,7 +1935,7 @@ impl Workspace {
         let wanted = format!("media {:?} (sha256 {})", media.name, media.hash);
         let file = self
             .media_file(media)
-            .map_err(|e| if media.path.starts_with("./") { e } else { Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)) })?;
+            .map_err(|e| if media.path.starts_with("./") || self.root.unplaced(&media.path) { Error::new(e.code, format!("{wanted}: {}", e.message)) } else { Error::new(Code::NotFound, format!("{wanted} is not at {:?}; restore the file, or import it from where it is now with media_import", media.path)) })?;
         let changed = |how: String| Error::new(Code::NotFound, format!("the file at {:?} has changed since it was imported ({how}); {wanted} is needed and a different file is never used in its place", media.path));
         let io = |e: std::io::Error| Error::new(Code::Io, format!("reading {}: {e}", file.display()));
         let meta = std::fs::metadata(&file).map_err(io)?;
