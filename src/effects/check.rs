@@ -308,14 +308,21 @@ impl Author<'_> {
             cost.held = cost.held.saturating_add(bytes);
             cost.work = cost.work.saturating_add(weight(bytes));
         }
+        // Often one word away from being cheap: say where, and what to write.
+        let too_much = |what: String| {
+            match cost.copied {
+            Some(span) => self.at(&[span], &format!("{what}. Here an array held by let or const is indexed, which copies all of it each time: copy it into a var first, as in `var table = TABLE;`, and index that")),
+            None => wrong(what),
+        }
+        };
         if cost.held > MAX_HELD_BYTES {
-            return Err(wrong(format!(
+            return Err(too_much(format!(
                 "{} holds {} bytes of variables at once, in private variables and the functions that call each other; at most {MAX_HELD_BYTES} are allowed",
                 self.m.name, cost.held
             )));
         }
         if cost.work > MAX_WORK {
-            return Err(wrong(format!(
+            return Err(too_much(format!(
                 "{} can take {} operations for one pixel; at most {MAX_WORK} are allowed. Take fewer samples, fewer turns of the loops inside loops, or smaller arrays",
                 self.m.name, cost.work
             )));
@@ -336,6 +343,8 @@ struct Cost {
     work: u64,
     /// Bytes of variables held at once, those of the functions it calls included.
     held: u64,
+    /// Where an array that is in no variable is indexed, here or in what it calls.
+    copied: Option<Span>,
 }
 
 /// Expressions worked out again on every turn of a loop.
@@ -382,11 +391,14 @@ impl<'a> Turns<'a> {
         let own: Vec<u64> = self.f.local_variables.iter().map(|(_, v)| self.sizes.get(v.ty)).collect();
         // A value that is indexed gets a variable to be copied into.
         let copied: HashSet<Handle<Expression>> = self.f.expressions.iter().filter_map(|(e, _)| self.copies(e)).collect();
+        let array = |e: Handle<Expression>| self.copies(e).is_some_and(|base| self.bytes(base) > 16);
+        let here = self.f.expressions.iter().find(|(e, _)| array(*e)).map(|(e, _)| self.f.expressions.get_span(e));
         let held = own.iter().copied().chain(copied.iter().map(|e| self.bytes(*e)));
         Ok(Cost {
             // Every call sets its variables to their first values.
             work: own.iter().copied().map(weight).fold(self.block(&self.f.body)?, u64::saturating_add),
             held: held.fold(self.calls(&self.f.body), u64::saturating_add),
+            copied: here.or_else(|| self.f.body.iter().find_map(|s| self.copied_in(s))),
         })
     }
 
@@ -398,6 +410,19 @@ impl<'a> Turns<'a> {
         };
         let pointer = self.info[base].ty.inner_with(&self.module.types).pointer_space().is_some();
         (!pointer).then_some(base)
+    }
+
+    /// Where a function called from a statement indexes such an array.
+    fn copied_in(&self, s: &Statement) -> Option<Span> {
+        let of = |b: &Block| b.iter().find_map(|s| self.copied_in(s));
+        match s {
+            Statement::Call { function, .. } => self.known.get(function)?.copied,
+            Statement::Block(inner) => of(inner),
+            Statement::If { accept, reject, .. } => of(accept).or_else(|| of(reject)),
+            Statement::Switch { cases, .. } => cases.iter().find_map(|c| of(&c.body)),
+            Statement::Loop { body, continuing, .. } => of(body).or_else(|| of(continuing)),
+            _ => None,
+        }
     }
 
     /// The most bytes any function called from `block` holds.

@@ -609,7 +609,7 @@ impl Workspace {
     }
 
     /// Five moments across a clip: the source's time and the clip's own
-    /// picture on the canvas, without its transform, effects or keys.
+    /// picture on the canvas, without its transform, mask, effects or keys.
     fn moments(&mut self, conn: &Connection, state: &State, library: &Library, clip: &str) -> Result<(Vec<f64>, Vec<Arc<Rgba>>)> {
         let tl = timeline::of(state)?;
         let found = tl
@@ -621,6 +621,7 @@ impl Workspace {
             transform: None,
             effects: Vec::new(),
             keyframes: Vec::new(),
+            mask: None,
             ..found.clone()
         };
         let span = timeline::clip_timing(tl, &bare)?;

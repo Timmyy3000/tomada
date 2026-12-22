@@ -43,6 +43,13 @@ def shots(asset, media):
     yield "icon", [
         {"op": "add_vector", "id": "icon", "svg": asset("icon.svg"), "x": 760, "y": 340, "scale": 4},
         keys("icon", "rotation", (0, 0, "linear"), (2, 180, "smooth")), keys("icon", "opacity", ("1/2", 1, "linear"), (2, 0, "linear"))]
+    # A clip kept sharp inside a moving, soft-edged shape over itself blurred, with words between.
+    yield "masked", [
+        {"op": "add_effect", "clip": "under", "effect": "blur", "radius": 40},
+        {"op": "add_clip", "id": "sharp", "media": media, "stream": "video", "track": 1, "start": 0, "duration": 3},
+        {"op": "set_mask", "clip": "sharp", "mask": {"path": "M660 540A300 380 0 1 1 1260 540A300 380 0 1 1 660 540Z", "feather": 12, "grow": 8}},
+        {"op": "set_keyframes", "clip": "sharp", "property": "mask", "param": "position", "keys": [{"at": 0, "value": {"x": -200, "y": 0}}, {"at": 3, "value": {"x": 200, "y": 0}, "ease": "smooth"}]},
+        {**text("words", "BEHIND", 0), "size_px": 460, "y": 700, "below_track": 1}]
     # Large words over the picture and behind a clip on a higher track.
     yield "behind", [
         {"op": "add_clip", "id": "front", "media": media, "stream": "video", "track": 1, "start": 0, "duration": 3},
@@ -58,19 +65,19 @@ def main():
     args = ap.parse_args()
     args.root.mkdir(parents=True)
     root = args.root.resolve()
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "gradients=size=1920x1080:rate=30:duration=3:c0=0x20324a:c1=0x4a2040:speed=0.02:seed=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "under.mp4")], check=True)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "under.mp4")], check=True)
     (root / "card.svg").write_text(CARD)
     (root / "icon.svg").write_text(ICON)
     shutil.copy(FONT, root / "font.otf")
     engine = Engine(args.server.resolve(), root)
     out = {}
-    for name in ["card", "counter", "icon", "behind"]:
+    for name in ["card", "counter", "icon", "behind", "masked"]:
         p = f"{name}.toma"
         engine.call("project_create", project=p, width=1920, height=1080, frame_rate=30)
         media = engine.call("media_import", project=p, path="under.mp4")["hash"]
         asset = lambda file: engine.call("asset_import", project=p, path=file, kind="svg" if file.endswith("svg") else "font")["hash"]
         ops = dict(shots(asset, media))[name]
-        clip = {"op": "add_clip", "media": media, "stream": "video", "start": 0, "duration": 3}
+        clip = {"op": "add_clip", "id": "under", "media": media, "stream": "video", "start": 0, "duration": 3}
         engine.call("edit_apply", project=p, expected_revision=0, ops=[clip] + ops)
         engine.call("render_range", project=p, output=f"{name}.mp4")
         for frame in [10, 22, 60]:

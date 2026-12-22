@@ -102,6 +102,11 @@ impl Poser {
 }
 
 impl Pose {
+    /// Something resting at `rest` with its middle at `pivot`, moved to `to`.
+    pub fn moved(rest: (f64, f64), pivot: (f64, f64), to: (f64, f64), scale: (f64, f64), rotation: f64) -> Pose {
+        Pose { x: to.0, y: to.1, scale, rotation, opacity: 1.0, by: (to.0 - rest.0, to.1 - rest.1), pivot }
+    }
+
     /// Where a point of the resting layer goes.
     pub fn map(&self) -> Affine {
         self.map_scaled(self.scale)

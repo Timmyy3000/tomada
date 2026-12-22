@@ -632,6 +632,164 @@ fn an_effect_on_a_layer_sees_its_box_and_follows_it() {
     assert!(sheet.warnings.iter().any(|w| w.contains("paints where the layer is empty")), "{sheet:?}");
 }
 
+/// A clip is framed, then its effects, then its mask, then its transform; a
+/// layer below it, with an effect of its own, shows where the mask hides it.
+#[test]
+fn a_mask_an_effect_and_a_layer_with_an_effect_meet_in_one_frame() {
+    let root = Root::new("mask");
+    let mut ws = root.workspace();
+    let (_, below) = card(&root, &mut ws);
+    let busy = ws.media_import(P, "busy.mkv").unwrap().hash;
+    let fill = "fn effect(uv: vec2f) -> vec4f { return vec4f(params.amount, 0.0, 0.5, sample(uv).a); }\n";
+    ws.effect_create(P, Some(&file("fill", "1", "\"picture\"", AMOUNT, fill)), None).unwrap();
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[add_clip("top", &busy, 1, Time::ZERO)], None, None).unwrap();
+    // The mask shows the clip's left 64 pixels. The card spans 30 to 70 and 20 to 40.
+    let made = edit(
+        &mut ws,
+        json!([
+            { "op": "set_layer", "layer": "card", "below_track": 1 },
+            { "op": "add_effect", "layer": "card", "effect": "fill", "id": "l", "params": { "amount": 1 } },
+            { "op": "add_effect", "clip": "top", "effect": "fill", "id": "c" },
+            { "op": "set_mask", "clip": "top", "mask": { "path": "M0 0h64v72h-64z" } },
+            { "op": "set_keyframes", "clip": "top", "property": "effect", "effect": "c", "param": "amount", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }] },
+            { "op": "set_keyframes", "clip": "top", "property": "mask", "param": "position", "keys": [{ "at": 0, "value": { "x": 0, "y": 0 } }, { "at": 1, "value": { "x": 30, "y": 0 } }] }
+        ]),
+    );
+    for k in [0, 10, 20] {
+        let rgb = frame(&mut ws, made, k);
+        let (level, edge) = (k as f64 / 30.0 * 255.0, k as usize);
+        assert!(
+            near(at(&rgb, edge + 5, 50), [level, 0.0, 127.5], 1.0),
+            "frame {k}: the clip's effect, inside its mask: {:?}",
+            at(&rgb, edge + 5, 50)
+        );
+        assert!(near(at(&rgb, edge + 40, 30), [level, 0.0, 127.5], 1.0), "frame {k}: over the layer too");
+        assert!(
+            near(at(&rgb, 100, 50), at(&below, 100, 50).map(f64::from), 1.0),
+            "frame {k}: the clip below, outside the mask"
+        );
+        if edge + 64 < 68 {
+            assert!(
+                near(at(&rgb, 68, 30), [255.0, 0.0, 127.5], 1.0),
+                "frame {k}: the layer with its own effect, outside the mask"
+            );
+        }
+    }
+    assert!(ws.render_verify(P, Some(made), None, None).unwrap().identical);
+    // The sheet tries an effect on the whole picture, whatever the mask shows of it.
+    ws.effect_create(
+        P,
+        Some(&file("same", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n")),
+        None,
+    )
+    .unwrap();
+    let masked = std::fs::read(ws.effect_test(P, "same", "masked.png", Some("top"), false).unwrap().path).unwrap();
+    edit(&mut ws, json!([{ "op": "set_mask", "clip": "top", "mask": null }]));
+    assert!(masked == std::fs::read(ws.effect_test(P, "same", "whole.png", Some("top"), false).unwrap().path).unwrap());
+
+    // An update that changes nothing is left out of a batch, and takes nothing with it.
+    let head = ws.project_status(P, None).unwrap().revision;
+    let both = json!([{ "op": "update_effect", "layer": "card", "id": "l", "params": { "amount": 1 } }, { "op": "update_effect", "clip": "top", "id": "c", "bypass": false }, { "op": "set_transform", "clip": "top", "scale": 0.5 }]);
+    let done = ws.edit_apply(P, head, &ops(both), None, None).unwrap();
+    assert_eq!((done.ops.len(), done.notes.len()), (1, 2), "{:?}", done.notes);
+    let state = ws.project_status(P, None).unwrap().state;
+    assert_eq!(state.layers[0].staging().unwrap().effects.len(), 1);
+    assert_eq!(state.timeline.unwrap().clips.iter().find(|c| c.id == "top").unwrap().effects.len(), 1);
+    let e = refused(
+        &mut ws,
+        json!([{ "op": "set_keyframe", "layer": "card", "property": "mask", "param": "feather", "at": 0, "value": 3 }]),
+    );
+    assert!(e.message.contains("a layer has no mask"), "{e}");
+}
+
+/// Over a source that shows one picture for a whole second, nothing but the
+/// value that is keyed or edited tells two frames apart, so each has to be in
+/// the key a kept frame is found by.
+#[test]
+fn every_value_of_an_effect_and_a_mask_is_in_the_frame_key() {
+    let root = Root::new("keys");
+    let mut ws = root.workspace();
+    card(&root, &mut ws);
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x72:rate=1:duration=3",
+            "-c:v",
+            "ffv1",
+        ])
+        .arg(root.0.join("still.mkv"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let still = ws.media_import(P, "still.mkv").unwrap().hash;
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[Op::RemoveClip { id: "v".into() }, add_clip("s", &still, 0, Time::ZERO)], None, None)
+        .unwrap();
+    ws.effect_create(P, Some(&tint("1")), None).unwrap();
+    let rest = edit(
+        &mut ws,
+        json!([
+            { "op": "add_effect", "clip": "s", "effect": "wash", "id": "c" },
+            { "op": "add_effect", "layer": "card", "effect": "wash", "id": "l" },
+            { "op": "set_mask", "clip": "s", "mask": { "path": "M0 0h100v72h-100z" } }
+        ]),
+    );
+    let held: Vec<Vec<u8>> = (0..5).map(|k| frame(&mut ws, rest, k)).collect();
+    assert!(held.iter().all(|f| *f == held[0]), "nothing moves until something is keyed");
+    let keys = json!([{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }]);
+    for (what, key) in [
+        (
+            "an effect of a clip",
+            json!({ "op": "set_keyframes", "clip": "s", "property": "effect", "effect": "c", "param": "amount", "keys": keys }),
+        ),
+        (
+            "an effect of a layer",
+            json!({ "op": "set_keyframes", "layer": "card", "property": "effect", "effect": "l", "param": "amount", "keys": keys }),
+        ),
+        (
+            "a mask",
+            json!({ "op": "set_keyframes", "clip": "s", "property": "mask", "param": "position", "keys": [{ "at": 0, "value": { "x": 0, "y": 0 } }, { "at": 1, "value": { "x": 28, "y": 0 } }] }),
+        ),
+    ] {
+        let keyed = edit(&mut ws, json!([key]));
+        // `frame` holds each against one drawn without the cache.
+        let frames: Vec<Vec<u8>> = [2, 9, 16, 23].iter().map(|k| frame(&mut ws, keyed, *k)).collect();
+        assert!(frames.windows(2).all(|w| w[0] != w[1]), "{what}");
+        assert!(ws.render_verify(P, Some(keyed), None, Some(Time::int(1))).unwrap().identical, "{what}");
+        ws.edit_undo(P, keyed).unwrap();
+    }
+    for (what, change) in [
+        (
+            "the shape of a mask",
+            json!({ "op": "set_mask", "clip": "s", "mask": { "path": "M0 0h60v72h-60z" } }),
+        ),
+        (
+            "a mask turned inside out",
+            json!({ "op": "set_mask", "clip": "s", "mask": { "path": "M0 0h100v72h-100z", "invert": true } }),
+        ),
+        (
+            "a value of a clip's effect",
+            json!({ "op": "update_effect", "clip": "s", "id": "c", "params": { "amount": 0.9 } }),
+        ),
+        (
+            "a value of a layer's effect",
+            json!({ "op": "update_effect", "layer": "card", "id": "l", "params": { "tint": "#0000ff" } }),
+        ),
+    ] {
+        let changed = edit(&mut ws, json!([change]));
+        assert!(frame(&mut ws, changed, 0) != held[0], "{what}");
+        ws.edit_undo(P, changed).unwrap();
+    }
+}
+
 /// A film of graphics alone: nothing but the effect tells one frame from the next.
 #[test]
 fn a_layers_effect_moves_on_in_every_frame_and_in_the_cache() {

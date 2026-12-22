@@ -163,10 +163,15 @@ fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
         (Animated::Scale, KeyValue::Point { x, y }) => KeyValue::Point { x: scale(x)?, y: scale(y)? },
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
+        (Animated::Mask, _) => return Err(no_mask()),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
-        (Animated::Effect, _) => valid_key_value(property, value)?,
+        (Animated::Effect, _) => valid_key_value(property, None, value)?,
         (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
+}
+
+fn no_mask() -> Error {
+    invalid("a layer has no mask to keyframe: its keys set position, scale, rotation, opacity and its effects")
 }
 
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
@@ -243,6 +248,7 @@ impl Lane {
             (Animated::Effect, Some(e), Some(_)) if s.effects.iter().any(|o| &o.id == e) => {}
             (Animated::Effect, Some(e), Some(_)) => return Err(invalid(format!("layer {id:?} has no effect {e:?}"))),
             (Animated::Effect, ..) => return Err(invalid("an effect lane needs effect (the effect's id) and param")),
+            (Animated::Mask, ..) => return Err(no_mask()),
             (_, None, None) => {}
             _ => {
                 return Err(invalid(

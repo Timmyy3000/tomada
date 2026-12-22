@@ -228,7 +228,17 @@ fn indexing_a_value_costs_a_copy_of_it() {
         let file = with(&format!("{table}fn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv) + s;\n}}\n"));
         let e = file.err().unwrap_or_else(|| panic!("{why}: taken"));
         assert!(e.message.contains("operations for one pixel"), "{why}: {e}");
+        assert!(
+            e.message.starts_with("line 10: ") && e.message.contains("copy it into a var first"),
+            "{why}: {e}"
+        );
     }
+    // Told of also where the function that does it is only called.
+    let called = with(&format!("{table}fn pick(j: i32) -> vec4f {{\nreturn TABLE[j];\n}}\nfn effect(uv: vec2f) -> vec4f {{ var s = vec4f(0.0); for (var j = 0; j < 1000; j++) {{ s += pick(j % 256); }} return s; }}\n")).unwrap_err();
+    assert!(
+        called.message.starts_with("line 10: ") && called.message.contains("copy it into a var first"),
+        "{called}"
+    );
     // The copies are variables too: five of 16 KB are more than is allowed at once.
     let five: String = (0..5)
         .map(|i| format!("var a{i}: array<vec4f, 1024>; let h{i} = a{i}; s += h{i}[j];\n"))

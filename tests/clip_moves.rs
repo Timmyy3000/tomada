@@ -144,8 +144,12 @@ fn a_clip_changes_track_and_stays_the_same_clip() {
         (to("a", Some(t(-1, 2)), None, Some(4)), "before the start"),
         (to("nobody", None, None, Some(4)), "no such clip"),
     ] {
-        let code = ws.edit_apply(P, head, &[op.clone()], None, None).expect_err(why).code;
-        assert!(matches!(code, Code::InvalidOp | Code::NotFound), "{why}: {code:?}");
+        let e = ws.edit_apply(P, head, &[op.clone()], None, None).expect_err(why);
+        assert!(matches!(e.code, Code::InvalidOp | Code::NotFound), "{why}: {:?}", e.code);
+        // A move to where it is stops no batch: it is left out of one (tests/masks.rs).
+        if e.message.contains("changes nothing") {
+            continue;
+        }
         let batch = [Op::SetTrack { track: 9, role: Some(Role::Music), muted: None, gain_db: None, solo: None }, op];
         assert!(ws.edit_apply(P, head, &batch, None, None).is_err(), "{why}, in a batch");
     }

@@ -134,10 +134,10 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 
 - The file is stored in the project under the SHA-256 of its text, with line endings made `\n`. An effect on a clip or layer holds that hash and the value of every parameter, so a project draws the same with any later version of the file around. `effect_create` is not an edit; `add_effect` and `update_effect` are.
 - Storing a version drops older ones of the same name that no revision ever used. A project holds at most 256.
-- Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size, before the clip's transform.
+- Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
 - `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, and one older than 0.42.0 for an effect on a layer.
 
 ## Safety
 
