@@ -150,7 +150,7 @@ const PEAKS_TIMEOUT_MS = 60_000;
 /** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
 const PICTURE_TIMEOUT_MS = 120_000;
 
-type SideEngine = "peaks" | "agent" | "picture" | "picture2" | "layers";
+type SideEngine = "peaks" | "agent" | "picture" | "layers";
 
 /** The engine's own picture of a project at the revision shown (render_png, render_range). */
 export interface EnginePicture {
@@ -159,8 +159,8 @@ export interface EnginePicture {
   fps: Rational;
   /** Draw one timeline frame and give its URL. `name` is a file name without an extension; one drawn before is replaced. */
   frame(frame: number, name: string, signal: AbortSignal): Promise<string>;
-  /** Draw frames [from, to) as a video and give its URL. `key` names what they show. `lane` 1 is a second engine beside the first. */
-  stretch(from: number, to: number, key: string, signal: AbortSignal, lane?: number): Promise<string>;
+  /** Draw frames [from, to) as a video and give its URL. `key` names what they show. */
+  stretch(from: number, to: number, key: string, signal: AbortSignal): Promise<string>;
   /** The stretches among `keys` drawn before, by this run or an earlier one, with their URLs. */
   drawn(keys: readonly string[]): Promise<Map<string, string>>;
   /** Make room for one more. `plan`: every key in use; `last`: those that may go if nothing else is left, first one first. */
@@ -393,10 +393,10 @@ export class EngineClient implements TomadaClient {
       if (!at) throw new EngineError("unsupported", "The preview can't be read here.");
       return at;
     };
-    const draw = async (tool: string, file: string, args: object, call: CallOptions, lane = 0) => {
+    const draw = async (tool: string, file: string, args: object, call: CallOptions) => {
       if (this.closing) throw new EngineError("cancelled", "The client is closed.");
       const s = await store();
-      const engine = await this.sideEngine(lane ? "picture2" : "picture", "preview engine")!;
+      const engine = await this.sideEngine("picture", "preview engine")!;
       await engine.callTool(tool, { project: rel, revision, output: `${s.folder}/${file}`, overwrite: true, ...args }, call);
       await s.added(file);
       return urlOf(s, file);
@@ -419,9 +419,9 @@ export class EngineClient implements TomadaClient {
         return { fits: r.fits, removed: last.filter((k) => gone.has(file(k))) };
       },
       prune: async (plan) => (await store()).prune(prefix, files(plan)),
-      stretch: (from, to, key, signal, lane) =>
+      stretch: (from, to, key, signal) =>
         // A progress token, as the engine's cancellable calls expect.
-        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }, lane),
+        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
     };
   }
 

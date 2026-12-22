@@ -1,16 +1,18 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { EnginePicture } from "../../../adapter/engine/engineClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Viewer } from "../Viewer";
 
-it("playing over what isn't drawn yet shows the last right picture, never the footage without its words", async () => {
+/** The viewer on a project with a word over all of it, which only the engine can draw; its stretches never end. */
+async function shown(frame: EnginePicture["frame"]) {
+  const stretch = vi.fn<EnginePicture["stretch"]>(() => new Promise(() => {}));
   const engine: EnginePicture = {
     state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] }, layers: [{ id: "t", kind: "text", text: "Words" }] },
     fps: { n: 30n, d: 1n },
-    frame: async (f) => `still-${f}.png`,
-    stretch: () => new Promise(() => {}),
+    frame,
+    stretch,
     drawn: async () => new Map(),
     room: async () => ({ removed: [], fits: true }),
     prune: async () => {},
@@ -24,11 +26,36 @@ it("playing over what isn't drawn yet shows the last right picture, never the fo
       <Viewer />
     </StoreContext.Provider>,
   );
-  const still = () => container.querySelector("img[src^=still]")?.getAttribute("src");
+  return {
+    store,
+    stretch,
+    still: () => container.querySelector("img[src^=still]")?.getAttribute("src"),
+    /** The footage on screen, not what waits hidden for its cut. */
+    footage: () => [...container.querySelectorAll("video")].filter((v) => v.getAttribute("src") && v.style.opacity !== "0"),
+  };
+}
+
+it("playing over what isn't drawn yet shows the last right picture, never the footage without its words", async () => {
+  const { store, still, footage } = await shown(async (f) => `still-${f}.png`);
   await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
   act(() => store.setState({ playing: true, frame: 40 }));
   expect(still()).toMatch(/^still-0\.png/);
   // No footage plays under it, or in its place.
-  expect([...container.querySelectorAll("video")].filter((v) => v.getAttribute("src") && v.style.opacity !== "0")).toEqual([]);
+  expect(footage()).toEqual([]);
+  expect(screen.getByText("Preparing preview…")).toBeTruthy();
+});
+
+it("prepares nothing while the person is in another window, and goes on when they are back", async () => {
+  const { store, still, stretch } = await shown(async (f) => `still-${f}.png`);
+  await vi.waitFor(() => expect(stretch).toHaveBeenCalledTimes(1));
+  fireEvent.blur(window);
+  await vi.waitFor(() => expect(stretch.mock.calls[0]![3].aborted).toBe(true));
+  // A paused frame is still drawn: it is what the window shows.
+  act(() => store.getState().seek(40));
+  await vi.waitFor(() => expect(still()).toMatch(/^still-40\.png/));
+  act(() => store.setState({ playing: true }));
+  expect(screen.getByText("Preview waits until you're back in Tomada")).toBeTruthy();
+  expect(stretch).toHaveBeenCalledTimes(1);
+  fireEvent.focus(window);
   expect(screen.getByText("Preparing preview…")).toBeTruthy();
 });

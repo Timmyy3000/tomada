@@ -149,7 +149,7 @@ describe("the preview engine's queue", () => {
     };
     return { e, jobs, rooms, asked, pruned };
   }
-  const work = (e: EnginePicture, over: Partial<PictureWork> = {}): PictureWork => ({ engine: e, still: null, stretches: [], playhead: 0, ahead: 120, idle: false, exporting: false, ...over });
+  const work = (e: EnginePicture, over: Partial<PictureWork> = {}): PictureWork => ({ engine: e, still: null, stretches: [], playhead: 0, ahead: 120, idle: false, resting: false, ...over });
   /** Ends each job as it comes, until none does. */
   const finish = async (jobs: ReturnType<typeof engine>["jobs"], from = 0) => {
     for (let i = from; ; i++) {
@@ -160,7 +160,7 @@ describe("the preview engine's queue", () => {
   };
   const what = (jobs: ReturnType<typeof engine>["jobs"]) => jobs.map((j) => j.what);
 
-  it("draws the paused frame, then only what is just ahead; the rest once idle, onward from the playhead first", async () => {
+  it("draws the paused frame, then only what is just ahead, however long nothing happens", async () => {
     const { e, jobs, pruned } = engine();
     const q = new PictureQueue(vi.fn());
     const all = [0, 60, 120, 180, 240, 300].map(S);
@@ -171,9 +171,9 @@ describe("the preview engine's queue", () => {
     expect(pruned).toEqual([]);
     q.set({ ...w, idle: true });
     await finish(jobs, 4);
-    expect(what(jobs).slice(4)).toEqual(["300-360", "0-60", "60-120"]);
+    expect(jobs).toHaveLength(4);
     expect(pruned).toEqual([all.map((s) => s.key)]);
-    expect(q.ready.size).toBe(6);
+    expect(q.ready.size).toBe(3);
   });
 
   it("takes up what is on disk without drawing it", async () => {
@@ -185,27 +185,22 @@ describe("the preview engine's queue", () => {
     expect(q.ready.get("s600")).toBe("disk:s600");
   });
 
-  it("stops for an export, and a stretch drawn while idle stops when the user is back", async () => {
+  it("stops while the graphics card is wanted elsewhere, draws a paused frame even then, and goes on after", async () => {
     const { e, jobs } = engine();
     const q = new PictureQueue(vi.fn());
     const w = work(e, { stretches: [S(0), S(600)] });
     q.set(w);
     await settle();
-    q.set({ ...w, exporting: true });
+    q.set({ ...w, resting: true });
     expect(jobs[0]!.signal.aborted).toBe(true);
     await settle();
     expect(jobs).toHaveLength(1);
-    q.set({ ...w, exporting: true, idle: true, still: { frame: 3, key: "f3" } });
+    q.set({ ...w, resting: true, still: { frame: 3, key: "f3" } });
     await finish(jobs, 1);
     expect(what(jobs)).toEqual(["0-60", "frame 3"]);
-    q.set({ ...w, idle: true });
-    await settle();
-    jobs[2]!.done("near");
-    await settle();
-    await settle();
-    expect(what(jobs).slice(2)).toEqual(["0-60", "600-660"]);
     q.set(w);
-    expect(jobs[3]!.signal.aborted).toBe(true);
+    await finish(jobs, 2);
+    expect(what(jobs).slice(2)).toEqual(["0-60"]);
     expect(q.failed.size).toBe(0);
   });
 
@@ -226,7 +221,7 @@ describe("the preview engine's queue", () => {
     expect(jobs[1]!.signal.aborted).toBe(true);
   });
 
-  it("playing, draws two at once, and only what can be ready before it is reached", async () => {
+  it("playing, draws one at a time, and only what can be ready before it is reached", async () => {
     const { e, jobs } = engine();
     const q = new PictureQueue(vi.fn());
     let at = 10;
@@ -234,34 +229,32 @@ describe("the preview engine's queue", () => {
     q.set(w);
     await settle();
     // Guessed at a second and a half, and a quarter to load: nothing before frame 62.5.
-    expect(what(jobs)).toEqual(["120-180", "180-240"]);
-    // Drawn at once, it is taken to be quicker from then on; what is being drawn isn't drawn twice.
+    expect(what(jobs)).toEqual(["120-180"]);
+    // Drawn at once, it is taken to be quicker from then on.
     at = 100;
-    jobs[0]!.done("a");
-    await settle();
+    await finish(jobs);
     expect(what(jobs)).toEqual(["120-180", "180-240", "240-300"]);
-    jobs[1]!.done("b");
-    jobs[2]!.done("c");
-    await settle();
     // What was skipped is drawn once it no longer plays.
-    expect(jobs).toHaveLength(3);
     q.set({ ...w, playing: null });
     await finish(jobs, 3);
     expect(what(jobs).slice(3)).toEqual(["0-60", "60-120"]);
+
+    // Slower to draw than it looks ahead: it still draws, for the next time these seconds play.
+    const slow = engine();
+    new PictureQueue(vi.fn()).set(work(slow.e, { stretches: [0, 60, 120].map(S), playing: { at: () => 0, fps: 120 } }));
+    await settle();
+    expect(what(slow.jobs)).toEqual(["60-120"]);
   });
 
-  it("without room: ahead of the playhead the farthest give way, and idle drawing ends instead", async () => {
+  it("without room, the farthest from the playhead give way", async () => {
     const { e, jobs, rooms, asked } = engine(["s600", "s1200"]);
     const q = new PictureQueue(vi.fn());
     const w = work(e, { stretches: [S(0), S(600), S(1200), S(1800)] });
-    rooms.push({ removed: ["s1200"], fits: true }, { removed: [], fits: false });
+    rooms.push({ removed: ["s1200"], fits: true });
     q.set(w);
     await finish(jobs);
     expect(asked[0]).toEqual(["s1200", "s600"]);
     expect([...q.ready.keys()]).toEqual(["s600", "s0"]);
-    q.set({ ...w, idle: true });
-    await finish(jobs, 1);
-    expect(asked.slice(1)).toEqual([[]]);
     expect(what(jobs)).toEqual(["0-60"]);
 
     const none = engine();

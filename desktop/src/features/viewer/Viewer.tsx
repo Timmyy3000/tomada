@@ -472,12 +472,15 @@ function ViewerBody({ project }: { project: Project }) {
   const previewCut = transitionPreview && cutOf(seq, transitionPreview.from, transitionPreview.to);
   // What to show and hear. Layers bottom first, as the engine composites them; preview decodes the top few.
   // Not drawn yet while playing: the last picture that was right stands, whichever came last: a prepared one, or the
-  // paused frame. Sound plays on.
+  // paused frame. Before there is one, what is on screen stays: it never goes black. Sound plays on.
   if ((!playing && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
+  const onScreen = lastPresented.current;
   const layers: ShownLayer[] = engine.holding
     ? lastRight.current
       ? [lastRight.current.layer]
-      : []
+      : !engine.still && onScreen && onTimeline(onScreen) && seq.clips.some((c) => c.id === onScreen.clip.id)
+        ? [onScreen]
+        : []
     : isSource
     ? sourceAsset.kind === "audio"
       ? []
@@ -558,7 +561,7 @@ function ViewerBody({ project }: { project: Project }) {
   const pictureProblem = useUnplayable(pictureVideo);
   // The engine draws files this computer can't play, so nothing is wrong where its picture shows or is on its way.
   const notAllowed = !isSource && !!engine.missing && typeof engine.missing === "object" && engine.missing.code === "effect_not_allowed";
-  const drawn = notAllowed || !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting");
+  const drawn = notAllowed || !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting" || engine.missing === "away");
   const cantShow = !drawn && pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
     .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
@@ -662,7 +665,7 @@ function ViewerBody({ project }: { project: Project }) {
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
         {!isSource && engine.missing && !notAllowed && (
           <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.message}>
-            {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : "This part couldn't be drawn for the preview"}
+            {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : engine.missing === "away" ? "Preview waits until you're back in Tomada" : "This part couldn't be drawn for the preview"}
           </span>
         )}
         {!isSource && previewCut && (

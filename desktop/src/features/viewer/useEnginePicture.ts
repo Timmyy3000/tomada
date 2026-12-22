@@ -11,9 +11,12 @@ import { PictureQueue, type Failure, type Stretch } from "./pictureQueue";
  * ponytail: each costs the engine about half a second over its frames; frames straight from the engine end that.
  */
 export const STRETCH_S = 0.5;
-/** Prepared at once from the playhead on (seconds). A busy film draws slower than it plays: this keeps ahead for minutes. */
-const AHEAD_S = 60;
-/** No input, playback or edit for this long: the rest of the film may be prepared. */
+/**
+ * No more than this is prepared from the playhead on (seconds), playing and paused: the graphics card is the person's
+ * too, and every edit starts it again.
+ */
+const AHEAD_S = { playing: 10, paused: 5 };
+/** No input, playback or edit for this long: files the project no longer uses may be deleted. */
 const IDLE_MS = 10_000;
 
 /** Whether nothing has happened for IDLE_MS: no input, and none of `busy` changed. */
@@ -35,6 +38,26 @@ function useIdle(playing: boolean, ...busy: unknown[]): boolean {
     };
   }, [playing, ...busy]);
   return idle;
+}
+
+/** Whether the person is in this window. Beside another one they work in, or hidden, nothing is prepared. */
+function useInFront(): boolean {
+  const [front, setFront] = useState(() => document.visibilityState !== "hidden");
+  useEffect(() => {
+    const here = () => setFront(true);
+    const away = () => setFront(false);
+    // Shown again without a focus event of its own, it is in front only when it has the focus.
+    const seen = () => setFront(document.visibilityState !== "hidden" && document.hasFocus());
+    window.addEventListener("focus", here);
+    window.addEventListener("blur", away);
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      window.removeEventListener("focus", here);
+      window.removeEventListener("blur", away);
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, []);
+  return front;
 }
 
 const TRACK: Track = { id: "engine-picture", ref: "V0", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null };
@@ -77,8 +100,8 @@ export interface ShownPicture {
   holding: boolean;
   /** The picture on screen is the engine's, captions and all. */
   whole: boolean;
-  /** Something here isn't drawn yet: "preparing", held until an export ends, or why it couldn't be. */
-  missing: "preparing" | "exporting" | Failure | null;
+  /** Something here isn't drawn yet: "preparing", held until an export ends or Tomada is in front again, or why it couldn't be. */
+  missing: "preparing" | "exporting" | "away" | Failure | null;
   /** Try again what failed. */
   retry: () => void;
 }
@@ -119,9 +142,10 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   const playhead = playing ? Math.floor(frame / (STRETCH_S * seq.fps)) * STRETCH_S * seq.fps : frame;
   const exporting = useEditor((s) => s.exporting || s.projectCopy?.status === "running");
   const idle = useIdle(playing, active, playhead);
+  const front = useInFront();
   useEffect(() => {
-    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: AHEAD_S * seq.fps, idle, exporting, playing: playing ? { at: () => api.getState().frame, fps: seq.fps } : null, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
-  }, [queue, active, playing, api, playhead, stillKey, seq.fps, idle, exporting]);
+    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: (playing ? AHEAD_S.playing : AHEAD_S.paused) * seq.fps, idle, resting: exporting || !front, playing: playing ? { at: () => api.getState().frame, fps: seq.fps } : null, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
+  }, [queue, active, playing, api, playhead, stillKey, seq.fps, idle, exporting, front]);
   useEffect(() => {
     if (playing) queue.retry();
   }, [queue, playing]);
@@ -137,5 +161,5 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   const still = exact ?? (here && !prepared ? [...queue.stills.values()].at(-1) : undefined) ?? null;
   const failed = here && (queue.failed.get(here.key) ?? (stillKey === null ? undefined : queue.failed.get(stillKey)));
   const holding = playing && !!here && !prepared;
-  return { ...picture, still, holding, whole: prepared || still !== null || holding, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : "preparing", retry };
+  return { ...picture, still, holding, whole: prepared || still !== null || holding, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : !front && playing ? "away" : "preparing", retry };
 }
