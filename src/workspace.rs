@@ -4219,7 +4219,7 @@ impl Workspace {
         let free = (1..).map(|n| if n == 1 { name.clone() } else { format!("{name}-{n}") }).find(|n| !folder.join(format!("{n}.mkv")).exists() && !folder.join(format!("{n}.png")).exists());
         let name = free.expect("there is always another number");
         let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
-        let kept = self.kept(project, &library);
+        let kept = self.kept_of(&conn, project, &library);
 
         let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height };
         self.ask_matrices(&library, std::iter::once(&source))?;
@@ -4282,7 +4282,7 @@ impl Workspace {
             warnings.push(format!("points with belongs: false took {:.1}% of the person with them at {} s, where they have the colour of what is behind: look at that frame. To keep them whole there, add a point on them with belongs: true, or move the other point further from them", share * 100.0, index.time_of(at)?));
         }
         self.root.write_png(&sheet, &made.sheet.png(index)?, false, &kept)?;
-        pending.commit()?;
+        pending.commit(&kept)?;
         drop(conn);
         let media = self.media_import(project, &matte)?;
         let ((x0, y0, x1, y1), (cell_width, cell_height)) = (made.sheet.part(), made.sheet.cell());
