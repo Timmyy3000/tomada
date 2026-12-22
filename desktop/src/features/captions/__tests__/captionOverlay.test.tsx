@@ -82,13 +82,16 @@ describe("Viewer caption (18C, 18F)", () => {
       expect(text.style.width).toBe("500.05px");
       // Bold is wider than the face it was first measured in.
       width = 540;
-      await act(async () => loaded[0]!());
+      // Every load asked for so far: StrictMode mounts twice, and only the second mount is still listening.
+      await act(async () => loaded.forEach((done) => done()));
       expect(text.style.width).toBe("540.05px");
       // The next cue's face lands after the caption is gone: nothing is measured.
       unmount();
+      const asked = loaded.length;
       render(<CaptionOverlay seq={seq(bold)} frame={12} />).unmount();
+      expect(loaded.length).toBeGreaterThan(asked);
       const measured = vi.mocked(document.createRange).mock.calls.length;
-      await act(async () => loaded[1]!());
+      await act(async () => loaded.slice(asked).forEach((done) => done()));
       expect(document.createRange).toHaveBeenCalledTimes(measured);
     });
   });
