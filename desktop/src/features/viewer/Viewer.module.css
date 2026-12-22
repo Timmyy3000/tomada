@@ -32,7 +32,9 @@
   z-index: 40;
   border-radius: 0;
   padding: var(--space-12) var(--space-32) 22px;
+  background: var(--color-viewer-canvas);
 }
+.root[data-expanded] .frame::after { border-radius: var(--radius-popover); box-shadow: 0 0 0 var(--space-12) var(--color-viewer-canvas); }
 
 /* On the picture: what is shown instead of the film, and the way back. */
 .sourceHeader { position: absolute; z-index: 11; top: var(--space-24); left: var(--space-24); right: var(--space-24); display: flex; gap: 6px; pointer-events: none; }
@@ -95,7 +97,7 @@
   background: var(--color-viewer-black);
 }
 /* The picture's round corners, drawn over it: footage clipped to them would cost the video its own layer. */
-.frame::after { content: ""; position: absolute; inset: 0; z-index: 4; border-radius: var(--radius-small); box-shadow: 0 0 0 var(--space-12) var(--color-viewer); pointer-events: none; }
+.frame::after { content: ""; position: absolute; inset: 0; z-index: 10; border-radius: var(--radius-small); box-shadow: 0 0 0 var(--space-12) var(--color-viewer); pointer-events: none; }
 .video {
   position: absolute;
   inset: 0;

@@ -50,6 +50,8 @@
   --color-viewer-muted: #a8a8a8;
   --color-viewer-dim: #8d8d8d;
   --color-viewer-field: #242424;
+  /* Around the picture when it fills the window. */
+  --color-viewer-canvas: #0d0d0d;
   /* Where a picture would be, and there is none to show. */
   --color-viewer-empty: #101010;
   --color-viewer-focus: #a9c1ff;

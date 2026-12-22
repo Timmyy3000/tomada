@@ -20,7 +20,7 @@ export function SourceHeader({ name, frame, fps }: { name: string; frame: Frames
   return (
     <div className={styles.sourceHeader}>
       <span className={styles.sourceName} title={name}>
-        <Icon size={14} strokeWidth={1.8} aria-hidden />
+        <Icon size={14} aria-hidden />
         <span>{name}</span>
       </span>
       <button type="button" className={styles.back} title={`Back to ${formatCompact(frame, fps)} in the film`} onClick={() => api.getState().backToTimeline()}>
@@ -80,7 +80,7 @@ export function ControlBar({
         </span>
         <div className={styles.transport}>
           <IconButton label="Previous frame" title="Previous frame  ←" aria-keyshortcuts="ArrowLeft" onClick={() => api.getState().step(-1)}>
-            <SkipBack size={17} strokeWidth={1.8} />
+            <SkipBack size={17} />
           </IconButton>
           <IconButton
             label={playing ? "Pause" : "Play"}
@@ -93,23 +93,23 @@ export function ControlBar({
               api.getState().togglePlay();
             }}
           >
-            {playing ? <Pause size={20} strokeWidth={1.8} /> : <Play size={20} strokeWidth={1.8} />}
+            {playing ? <Pause size={20} /> : <Play size={20} />}
           </IconButton>
           <IconButton label="Next frame" title="Next frame  →" aria-keyshortcuts="ArrowRight" onClick={() => api.getState().step(1)}>
-            <SkipForward size={17} strokeWidth={1.8} />
+            <SkipForward size={17} />
           </IconButton>
         </div>
         <div className={styles.end}>
           <IconButton label="Mute preview" aria-pressed={muted} onClick={onMute}>
-            {muted ? <VolumeX size={17} strokeWidth={1.8} /> : <Volume2 size={17} strokeWidth={1.8} />}
+            {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </IconButton>
           {expanded ? (
             <Button title="Back to editing  Esc" aria-keyshortcuts="F Escape" onClick={() => api.getState().setExpanded(false)}>
-              <Minimize size={15} strokeWidth={1.8} aria-hidden /> Back to editing
+              <Minimize size={15} aria-hidden /> Back to editing
             </Button>
           ) : (
             <IconButton label="Expand viewer" title="Expand viewer  F" aria-keyshortcuts="F" onClick={() => api.getState().setExpanded(true)}>
-              <Maximize size={16} strokeWidth={1.8} />
+              <Maximize size={16} />
             </IconButton>
           )}
         </div>

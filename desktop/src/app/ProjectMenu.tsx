@@ -13,7 +13,7 @@ import { isEditable } from "./spaceKey";
 import { useSwitchTheme } from "./themeTransition";
 import styles from "./ProjectMenu.module.css";
 
-type Action = { label: string; keys?: string; checked?: boolean; radio?: boolean; disabled?: boolean; run: () => unknown };
+type Action = { label: string; keys?: string; checked?: boolean; radio?: boolean; danger?: boolean; disabled?: boolean; run: () => unknown };
 type Item = Action | "separator" | { heading: string } | { label: "Edit" | "View"; items: Item[] };
 type Sub = { label: "Edit" | "View"; top: number };
 
@@ -100,7 +100,8 @@ export function ProjectMenu() {
         { label: "Trim start to playhead", keys: "Q", ...timeline("trimStart") },
         { label: "Trim end to playhead", keys: "W", ...timeline("trimEnd") },
         "separator",
-        { label: "Delete, close the gap", keys: "Shift+Delete", ...timeline("rippleDelete") },
+        { label: "Delete, close the gap", keys: "Shift+Del", ...timeline("rippleDelete") },
+        { label: "Delete", keys: "Del", danger: true, ...timeline("delete") },
       ],
     },
     {
@@ -264,12 +265,12 @@ export function ProjectMenu() {
       ) : "heading" in item ? (
         <MenuHeading key={i}>{item.heading}</MenuHeading>
       ) : "items" in item ? (
-        <MenuItem key={item.label} data-sub={item.label} aria-haspopup="menu" aria-expanded={sub?.label === item.label} detail={<ChevronRight size={14} strokeWidth={1.8} aria-hidden />} onClick={(e) => openSub(e.currentTarget)}>
+        <MenuItem key={item.label} data-sub={item.label} aria-haspopup="menu" aria-expanded={sub?.label === item.label} detail={<ChevronRight size={14} aria-hidden className={styles.more} />} onClick={(e) => openSub(e.currentTarget)}>
           {item.label}
         </MenuItem>
       ) : (
         <Fragment key={item.label}>
-          <MenuItem keys={item.keys} checked={item.checked} radio={!!item.radio} disabled={item.disabled} onClick={() => run(item)}>
+          <MenuItem keys={item.keys} checked={item.checked} radio={!!item.radio} danger={!!item.danger} disabled={item.disabled} onClick={() => run(item)}>
             {item.label}
           </MenuItem>
         </Fragment>
@@ -292,7 +293,7 @@ export function ProjectMenu() {
           <span role="menubar" aria-label="Editor" className={styles.bar}>
             <button ref={trigger} type="button" role="menuitem" aria-haspopup="menu" aria-expanded={open} title={path} className={styles.trigger} onClick={() => (open ? close() : show())}>
               <span className={styles.name}>{name}</span>
-              <ChevronDown size={14} strokeWidth={1.8} aria-hidden className={styles.chevron} />
+              <ChevronDown size={14} aria-hidden className={styles.chevron} />
             </button>
           </span>
         </h1>
@@ -315,7 +316,7 @@ export function ProjectMenu() {
           </div>
         )}
         {open && beside && (
-          <div key={beside.label} ref={subRef} className={`${menuSurface} ${styles.sub}`} style={{ top: `calc(100% + ${sub!.top - 14}px)` }}>
+          <div key={beside.label} data-of={beside.label} ref={subRef} className={`${menuSurface} ${styles.sub}`} style={{ top: `calc(100% + ${sub!.top - 14}px)` }}>
             <Menu label={beside.label}>{list(beside.items)}</Menu>
           </div>
         )}

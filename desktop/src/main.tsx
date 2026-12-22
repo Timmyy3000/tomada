@@ -1,5 +1,6 @@
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { LucideProvider } from "lucide-react";
 import "@fontsource/dm-sans/400.css";
 import "@fontsource/dm-sans/500.css";
 import "@fontsource/dm-sans/600.css";
@@ -75,6 +76,9 @@ function close(client: TomadaClient) {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <Boot />
+    {/* Every icon's lines are 1.8 px, whatever its size. */}
+    <LucideProvider strokeWidth={1.8} nonScalingStroke>
+      <Boot />
+    </LucideProvider>
   </StrictMode>,
 );

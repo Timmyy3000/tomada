@@ -26,32 +26,32 @@ beforeEach(async () => {
 
 const panel = () => document.getElementById("left-panels")!;
 const railMedia = () => screen.getByRole("button", { name: "Media" });
-const collapseButton = () => screen.getByRole("button", { name: "Collapse left panel", hidden: true });
+const collapseButton = () => screen.getByRole("button", { name: /^(Hide|Open) left panel$/ });
 const search = () => screen.getByRole("searchbox", { name: "Search media", hidden: true });
 const shell = () => panel().parentElement!;
 /** Hidden Media takes no column and no gutter (the patch's .mediaHidden, here driven by CSS variables). */
 const mediaHidden = () => shell().style.getPropertyValue("--media-width") === "0px" && shell().style.getPropertyValue("--media-gutter") === "0px";
 
 describe("collapsing the Media panel", () => {
-  it("collapses from its header button and returns focus to the rail", async () => {
+  it("closes from the button in the top bar, which opens it again", async () => {
     const user = userEvent.setup();
     expect(panel()).toBeVisible();
-    expect(collapseButton()).toHaveAttribute("title", "Collapse left panel");
     await user.click(collapseButton());
     expect(panel()).not.toBeVisible();
     expect(useLayout.getState().layout.left.collapsed).toBe(true);
     expect(railMedia()).toHaveAttribute("aria-expanded", "false");
-    expect(railMedia()).toHaveFocus();
+    expect(collapseButton()).toHaveFocus();
     expect(mediaHidden()).toBe(true);
   });
 
   it("reopens from the rail's Media button and moves focus into the panel", async () => {
     const user = userEvent.setup();
     await user.click(collapseButton());
+    railMedia().focus();
     await user.keyboard("{Enter}");
     expect(panel()).toBeVisible();
     expect(railMedia()).toHaveAttribute("aria-expanded", "true");
-    expect(collapseButton()).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Media" })).toHaveFocus();
     expect(mediaHidden()).toBe(false);
   });
 

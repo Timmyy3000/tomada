@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
-import { PanelRightClose, Rows2 } from "lucide-react";
+import { PanelRightClose, SquareSplitVertical } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { TOOLS } from "../../features/media/ToolRail";
@@ -45,7 +45,7 @@ function BothButton({ panel, stack }: { panel: PanelId; stack: Stack }) {
   };
   return (
     <IconButton label={together ? "Show Agent and Properties" : "Put Properties back in a tab"} title={together ? `Show ${PANEL_LABEL[other]} too` : undefined} aria-pressed={!together} onClick={press}>
-      <Rows2 size={17} strokeWidth={1.8} />
+      <SquareSplitVertical size={17} />
     </IconButton>
   );
 }
@@ -162,7 +162,7 @@ export function StackView({
           {/* The left side closes from the rail, or its button in the top bar. */}
           {first && side === "right" && (
             <IconButton id="collapse-right" label="Collapse right panel" onClick={() => onCollapse(side)}>
-              <PanelRightClose size={17} strokeWidth={1.8} />
+              <PanelRightClose size={17} />
             </IconButton>
           )}
         </div>

@@ -25,7 +25,7 @@ export function EngineStopped() {
       className={styles.bar}
       role="alert"
       kind={error === undefined ? "warn" : "danger"}
-      icon={error === undefined ? <TriangleAlert size={18} strokeWidth={1.8} /> : <CircleAlert size={18} strokeWidth={1.8} />}
+      icon={error === undefined ? <TriangleAlert size={18} /> : <CircleAlert size={18} />}
       title={restarting ? "Restarting the engine…" : error !== undefined ? "Couldn't restart the engine" : "The engine stopped"}
       actions={
         <>
