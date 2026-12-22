@@ -199,6 +199,8 @@ pub struct Text {
     /// whole timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    #[serde(flatten)]
+    pub staging: Staging,
 }
 
 // ------------------------------------------------------------------ motion
@@ -355,6 +357,8 @@ pub struct Vector {
     /// How the layer's strokes are drawn over time. Absent: it stays as placed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    #[serde(flatten)]
+    pub staging: Staging,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -391,6 +395,8 @@ impl Layer {
         }
     }
 }
+
+pub use crate::staging::{Anchor, Staging};
 
 impl<'de> Deserialize<'de> for Layer {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Layer, D::Error> {
@@ -490,7 +496,7 @@ pub struct Clip {
     pub keyframes: Vec<Keyframes>,
 }
 
-/// A property of a video clip that keys can set.
+/// A property of a video clip, or of a text or vector layer, that keys can set.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Animated {
@@ -505,7 +511,7 @@ pub enum Animated {
 
 /// How a value changes on its way into a key, over the progress `p` from 0
 /// at the key before to 1 at this key.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum KeyEase {
     /// `p`
@@ -517,6 +523,13 @@ pub enum KeyEase {
     EaseOut,
     /// `3p² − 2p³`
     Smooth,
+    /// Runs about a tenth past the key's value, then comes back to it.
+    Back,
+    /// Swings past the key's value and back, less each time, and settles on it.
+    Spring,
+    /// The curve CSS calls `cubic-bezier(x1, y1, x2, y2)`: `x1` and `x2` from
+    /// 0 to 1, `y1` and `y2` from -10 to 10.
+    CubicBezier(f64, f64, f64, f64),
 }
 
 impl KeyEase {
@@ -526,12 +539,16 @@ impl KeyEase {
             KeyEase::EaseIn => p * p,
             KeyEase::EaseOut => 1.0 - (1.0 - p) * (1.0 - p),
             KeyEase::Smooth => p * p * (3.0 - 2.0 * p),
+            KeyEase::Back => crate::easing::back(p),
+            KeyEase::Spring => crate::easing::spring(p),
+            KeyEase::CubicBezier(x1, y1, x2, y2) => crate::easing::cubic_bezier(x1, y1, x2, y2, p),
         }
     }
 }
 
 /// A key's value: a number, a point for `position`, or whatever a parameter
-/// of an effect file takes, which can also be a colour.
+/// of an effect file takes, which can also be a colour. A layer's `scale` takes
+/// a number for both directions, or `x` and `y` apart.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum KeyValue {
@@ -692,6 +709,9 @@ pub struct LayerPlace {
     pub vanish_x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vanish_y: Option<f64>,
+    /// The values of its position keys, when it has any, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub positions: Vec<KeyValue>,
 }
 
 /// An audio clip's resampler, for [`Op::SetTimelineRates`].
@@ -1121,6 +1141,33 @@ pub enum Op {
     RemoveLayer {
         id: String,
     },
+    /// Sets when a text or vector layer is on screen, and the point it scales
+    /// and turns about. Only the fields given change. See [`Staging`].
+    ///
+    /// A layer whose motion says when it is on screen keeps that time, now as
+    /// its own: the motion's `start` and `duration` move to the layer.
+    SetLayer {
+        layer: String,
+        /// Timeline seconds at which the layer appears.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        /// How long it stays. `null`: to the end of the timeline.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        duration: Option<Option<Time>>,
+        /// `null`: the middle of the layer.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        anchor: Option<Option<Anchor>>,
+        /// `null`: over every clip.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        below_track: Option<Option<u32>>,
+    },
+    /// Puts a layer back exactly as it was, in place of the one with its id
+    /// or, when there is none, at `index`. What the engine stores to undo an
+    /// edit of a layer; leave it to the engine.
+    RestoreLayer {
+        index: usize,
+        layer: Box<Layer>,
+    },
     AddClip {
         /// Assigned by the engine when omitted.
         #[serde(default)]
@@ -1299,8 +1346,15 @@ pub enum Op {
     /// already there. Only the fields given change; a new key needs `value`
     /// and takes `linear` easing unless `ease` is given, and must be on the
     /// clip (`0 ≤ at ≤ duration`). The stored form has both.
+    ///
+    /// This and the other keyframe ops name a video `clip` or a text or
+    /// vector `layer`, one of the two. A layer's keys count from the moment it
+    /// appears; see [`Staging::keyframes`] for what its values mean.
     SetKeyframe {
-        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         property: Animated,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<String>,
@@ -1315,7 +1369,10 @@ pub enum Op {
     /// Moves a key to another time on the clip, keeping its value and
     /// easing. Refused when `to` already has a key.
     MoveKeyframe {
-        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         property: Animated,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<String>,
@@ -1325,7 +1382,10 @@ pub enum Op {
         to: Time,
     },
     RemoveKeyframe {
-        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         property: Animated,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<String>,
@@ -1335,7 +1395,10 @@ pub enum Op {
     },
     /// Removes every key of one property: its static value is used again.
     ClearKeyframes {
-        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         property: Animated,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<String>,
@@ -1345,7 +1408,10 @@ pub enum Op {
     /// Replaces every key of one property at once; empty clears it. Keys may
     /// be anywhere, also outside the clip, as status shows them.
     SetKeyframes {
-        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         property: Animated,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<String>,
@@ -1712,6 +1778,14 @@ pub enum Op {
         /// The same as a `set_motion` right after.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motion: Option<Motion>,
+        /// When the layer is on screen, the same as a `set_layer` right after.
+        #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+        start: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        /// The video track the layer is drawn below. See [`Staging::below_track`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        below_track: Option<u32>,
     },
     /// Changes only the fields that are present. A new `text` is applied as
     /// the smallest replacement between the old and new text, and named
@@ -1787,6 +1861,14 @@ pub enum Op {
         /// The same as a `set_motion` right after.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motion: Option<Motion>,
+        /// When the layer is on screen, the same as a `set_layer` right after.
+        #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+        start: Time,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        /// The video track the layer is drawn below. See [`Staging::below_track`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        below_track: Option<u32>,
     },
     /// Changes only the fields that are present.
     UpdateVector {
@@ -2562,6 +2644,29 @@ pub struct PathTrim {
     pub drawn_length: f64,
 }
 
+/// A layer as a whole at one output frame: when it is on screen and what its
+/// keyframes come to, after easing.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PoseInspection {
+    pub frame: i64,
+    /// Seconds since the layer appeared: the time its keys were read at.
+    pub seconds: Time,
+    /// The output frames the layer is on screen for: `first_frame .. end_frame`.
+    /// `end_frame` is absent when it stays to the end of the timeline.
+    pub first_frame: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_frame: Option<i64>,
+    /// False when `frame` is outside those frames. The values are still given.
+    pub visible: bool,
+    /// In the units of the layer's `x` and `y`.
+    pub position: [f64; 2],
+    pub scale: [f64; 2],
+    pub rotation: f64,
+    pub opacity: f64,
+    /// The canvas point the layer scales and turns about at this frame.
+    pub anchor: [f64; 2],
+}
+
 /// What a layer's motion evaluates to at one output frame.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct MotionInspection {
@@ -2637,6 +2742,15 @@ pub struct Inspection {
     /// still describes the resting line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<MotionInspection>,
+    /// Present when a `frame` was asked for and the layer has a time of its own
+    /// or keyframes: the layer as a whole at that frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pose: Option<PoseInspection>,
+    /// Present when a `frame` was asked for: everything drawn in it, lowest
+    /// first, captions aside. A layer that is not listed is off screen, or
+    /// below a clip that fills the canvas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<DrawnItem>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -3109,7 +3223,8 @@ pub struct TimelineInspection {
     pub state_hash: String,
     pub frame_rate: Time,
     pub audio_rate: u32,
-    /// End of the last clip, in seconds.
+    /// End of the last clip, or of the last layer with a duration of its own
+    /// when that is later, in seconds.
     pub duration: Time,
     pub frames: i64,
     pub samples: i64,
@@ -3135,7 +3250,28 @@ pub struct TimelineInspection {
     /// order, hidden track or not.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cues: Vec<CueTiming>,
+    /// What is drawn over what in the inspected range, for a project with
+    /// text or vector layers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<DrawnSpan>,
     pub warnings: Vec<String>,
+}
+
+/// Something drawn, by id. In JSON `{"clip": id}` or `{"layer": id}`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawnItem {
+    Clip(String),
+    Layer(String),
+}
+
+/// A run of output frames and everything drawn in them, lowest first.
+/// Captions, which are not listed, are over all of it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct DrawnSpan {
+    pub first_frame: i64,
+    pub end_frame: i64,
+    pub order: Vec<DrawnItem>,
 }
 
 /// Where a caption cue lands on the output frames.

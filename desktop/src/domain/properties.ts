@@ -1,4 +1,5 @@
 import { BLUR_RANGE, effectsOf } from "./effects";
+import { eased } from "./easing";
 import type { AnimatedProp, Clip, ClipSound, Ease, FrameSettings, Frames, Framing, Id, Keyframe, KeyTarget, KeyTrack, KeyValue, Point, TextStyle, Transform } from "./types";
 
 /*
@@ -89,13 +90,6 @@ export function withTrack(c: Clip, t: KeyTarget, keys: AnyKey[]): Clip {
   return tracks.length ? { ...clip, keyframes: tracks } : clip;
 }
 
-const EASE: Record<Ease, (t: number) => number> = {
-  linear: (t) => t,
-  ease_in: (t) => t * t,
-  ease_out: (t) => 1 - (1 - t) * (1 - t),
-  smooth: (t) => t * t * (3 - 2 * t),
-};
-
 const lerp = (a: KeyValue, b: KeyValue, p: number): KeyValue =>
   typeof a === "number" ? a + ((b as number) - a) * p : { x: a.x + ((b as Point).x - a.x) * p, y: a.y + ((b as Point).y - a.y) * p };
 
@@ -110,15 +104,14 @@ function keyValueAt(c: Clip, t: KeyTarget, frame: Frames): KeyValue {
   const i = keys.findIndex((k) => k.at > at);
   const a = keys[i - 1]!;
   const b = keys[i]!;
-  return lerp(a.value, b.value, eased(b, (at - a.at) / (b.at - a.at)));
+  const value = lerp(a.value, b.value, eased(b.ease, (at - a.at) / (b.at - a.at)));
+  // Back and spring run past the key; the engine stops them at the property's range.
+  return typeof value === "number" ? clampValue(t, value) : value;
 }
 
 /** A property's value at a timeline frame: keyframes hold before the first and after the last. */
 export const valueAt = (c: Clip, t: NumberTarget, frame: Frames) => keyValueAt(c, t, frame) as number;
 export const positionAt = (c: Clip, frame: Frames) => keyValueAt(c, POSITION, frame) as Point;
-
-/** Progress 0..1 along a segment ending at `b`, after its incoming easing. */
-const eased = (b: AnyKey, t: number) => EASE[b.ease](t);
 
 export const keyframeAt = (c: Clip, t: KeyTarget, frame: Frames): AnyKey | undefined => keyframesOf(c, t).find((k) => k.at === frame - c.start);
 

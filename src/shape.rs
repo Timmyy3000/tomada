@@ -34,6 +34,8 @@ pub struct Glyph {
     pub outline: Vec<Cmd>,
     /// Pixels per font unit.
     pub scale: f64,
+    /// Where the glyph's own origin sits on the canvas at rest.
+    pub origin: (f64, f64),
     /// The glyph's origin in pixels from the pen position of its cluster:
     /// to the right, and up from the baseline.
     pub dx: f64,
@@ -304,7 +306,7 @@ pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
         }
         let shaper = harfrust::ShaperFont::new(&shapers[p.font]);
         let name = shaper.glyph_name(harfrust::GlyphId::new(p.id)).map(|n| n.to_string()).unwrap_or_else(|| format!("gid{}", p.id));
-        glyphs.push(Glyph { id: p.id, name, shape, outline: outline.0, scale, dx: p.dx, up: p.up });
+        glyphs.push(Glyph { id: p.id, name, shape, outline: outline.0, scale, origin: (left + p.x, t.y - p.up), dx: p.dx, up: p.up });
     }
     for c in clusters.iter_mut() {
         c.x0 += left;

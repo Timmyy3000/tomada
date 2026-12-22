@@ -46,9 +46,11 @@ pub struct Group<'a> {
     /// A Gaussian blur of the whole group: its standard deviation in pixels.
     /// Zero or less draws the group as it is.
     pub blur: f64,
+    /// How many of the plates lie below the group. Groups come in this order.
+    pub over: usize,
 }
 
-/// A picture drawn over the background and under every group. Stretched to
+/// A picture drawn over the background, below the groups that say so. Stretched to
 /// `width` x `height` canvas pixels, it is scaled by `scale` and turned
 /// `rotation` degrees clockwise about its centre, which lands `x`, `y`
 /// pixels from the centre of the canvas, and is mixed over what is there by
@@ -106,7 +108,7 @@ pub fn blur_radius(sigma: f64) -> u32 {
 /// `e^-x` for `x >= 0` from `+ * /` alone, so the weights are the same bits
 /// on every machine: halve the argument until it is small, sum the series,
 /// square back.
-fn exp_neg(x: f64) -> f64 {
+pub(crate) fn exp_neg(x: f64) -> f64 {
     let (mut y, mut halvings) = (x, 0);
     while y > 0.5 {
         y *= 0.5;
@@ -142,6 +144,8 @@ struct Stage<'a> {
     sigma: f64,
     /// Zero: straight to the picture.
     radius: u32,
+    /// How many plates are drawn before it.
+    over: usize,
     batches: Vec<Batch>,
     /// The box round every tile, in the target's own pixels.
     ink: Option<[u32; 4]>,
@@ -506,7 +510,7 @@ impl Renderer {
 
     /// Draw one frame. Returns packed RGB8, `width * height * 3` bytes.
     /// Without a background the canvas starts black. Plates go over it in
-    /// order, then groups are painted in order; a group with a blur is composited alone, blurred and then laid
+    /// order, and each group after as many of them as it says, in order; a group with a blur is composited alone, blurred and then laid
     /// over what is already there.
     ///
     /// Whatever the card reports while the frame is drawn is the call's
@@ -603,8 +607,8 @@ impl Renderer {
         for group in groups {
             let radius = blur_radius(group.blur);
             match stages.last_mut() {
-                Some(last) if radius == 0 && last.radius == 0 => last.paints.extend(group.paints.iter()),
-                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, batches: Vec::new(), ink: None }),
+                Some(last) if radius == 0 && last.radius == 0 && last.over == group.over => last.paints.extend(group.paints.iter()),
+                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, batches: Vec::new(), ink: None }),
             }
         }
         // Blurred layers are drawn with this margin round the canvas. The
@@ -826,6 +830,8 @@ impl Renderer {
             }
         }
         effects::draw(&mut enc, &runs);
+        // The plates below every group go down with the background.
+        let mut drawn = stages.first().map_or(plate_binds.len(), |s| s.over.min(plate_binds.len()));
         {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("background"),
@@ -837,14 +843,28 @@ impl Renderer {
                 p.set_bind_group(0, bg_bind, &[]);
                 p.draw(0..3, 0..1);
             }
-            for (plate, plate_bind) in plates.iter().zip(&plate_binds) {
+            for (plate, plate_bind) in plates.iter().zip(&plate_binds[..drawn]) {
                 p.set_pipeline(if plate.steps.is_empty() { &self.plate_pipe } else { &self.alpha_pipe });
                 p.set_bind_group(0, plate_bind, &[]);
                 p.draw(0..3, 0..1);
             }
         }
+        // The plates from `from` up to `to`, over what is there.
+        let lay = |enc: &mut wgpu::CommandEncoder, from: usize, to: usize| {
+            if to <= from {
+                return;
+            }
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("plates"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
+            for (plate, plate_bind) in plates.iter().zip(&plate_binds).take(to).skip(from) {
+                p.set_pipeline(if plate.steps.is_empty() { &self.plate_pipe } else { &self.alpha_pipe });
+                p.set_bind_group(0, plate_bind, &[]);
+                p.draw(0..3, 0..1);
+            }
+        };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         for (stage, blurred) in stages.iter().zip(&blurred) {
+            lay(&mut enc, drawn, stage.over.min(plate_binds.len()));
+            drawn = drawn.max(stage.over.min(plate_binds.len()));
             // Where the stage's tiles are composited: the picture, or the layer.
             let (target, pipe, target_bind) = match (blurred, &layers) {
                 (Some(_), Some((a, _, layer_bind, _))) => (a, &self.layer_pipe, layer_bind),
@@ -895,6 +915,7 @@ impl Renderer {
                 p.draw(0..3, 0..1);
             }
         }
+        lay(&mut enc, drawn, plate_binds.len());
         // Rows in the readback buffer are padded to wgpu's 256-byte alignment.
         let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = kept_buffer("readback", padded as u64 * h as u64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
@@ -971,7 +992,7 @@ mod tests {
         let (red, veil) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.4, 1.0, 0.5]);
         let ink = |blur: f64| {
             let paints = |shape, color| vec![Paint { shapes: vec![shape], color, even_odd: false }];
-            vec![Group { paints: paints(&near, red), blur }, Group { paints: paints(&far, veil), blur: 0.0 }]
+            vec![Group { paints: paints(&near, red), blur, over: 0 }, Group { paints: paints(&far, veil), blur: 0.0, over: 1 }]
         };
         type Drawing<'a> = Box<dyn Fn(&mut Renderer) -> Vec<u8> + 'a>;
         let drawings: Vec<Drawing> = vec![

@@ -397,6 +397,76 @@ fn the_stack_keeps_its_order_and_what_is_see_through_shows_what_is_below() {
     }
 }
 
+#[test]
+fn a_layer_below_a_clip_shows_through_the_holes_its_effect_makes() {
+    let root = Root::new("below");
+    let mut ws = root.workspace();
+    let (_, busy) = project(&mut ws);
+    std::fs::write(
+        root.0.join("card.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 72"><path d="M0 0h128v72h-128z" fill="#00ff00"/></svg>"##,
+    )
+    .unwrap();
+    let svg = ws.asset_import(P, "card.svg", tomada::AssetKind::Svg).unwrap().hash;
+    let hole = file(
+        "hole",
+        "1",
+        "\"picture\"",
+        AMOUNT,
+        "fn effect(uv: vec2f) -> vec4f {\n    return vec4f(sample(uv).rgb, step(params.amount, uv.x));\n}\n",
+    );
+    ws.effect_create(P, Some(&hole), None).unwrap();
+    let head = ws.project_status(P, None).unwrap().revision;
+    let two = ws.edit_apply(P, head, &[add_clip("top", &busy, 1, Time::ZERO)], None, None).unwrap().revision;
+    let whole = frame(&mut ws, two, 10);
+    // The layer lies between the clips: the hole in the upper one shows it, not the lower clip.
+    let holed = edit(
+        &mut ws,
+        json!([
+            { "op": "add_vector", "id": "card", "svg": svg, "x": 0, "y": 0, "below_track": 1 },
+            { "op": "add_effect", "clip": "top", "effect": "hole", "id": "h", "params": { "amount": 0.5 } }
+        ]),
+    );
+    let split_at = |rgb: &[u8], at: usize| {
+        for (i, px) in rgb.chunks_exact(3).enumerate() {
+            let want = if i % W < at { &[0, 255, 0] } else { &whole[i * 3..i * 3 + 3] };
+            assert!(
+                px.iter().zip(want).all(|(a, b)| a.abs_diff(*b) <= 1),
+                "{}, {}: {px:?}, not {want:?}",
+                i % W,
+                i / W
+            );
+        }
+    };
+    split_at(&frame(&mut ws, holed, 10), W / 2);
+    assert!(ws.render_verify(P, Some(holed), None, None).unwrap().identical);
+
+    // An easing that runs past its key stays inside the param's range.
+    let bright = file(
+        "level",
+        "1",
+        "\"picture\"",
+        AMOUNT,
+        "fn effect(uv: vec2f) -> vec4f {\n    return vec4f(vec3f(params.amount * 0.5), 1.0);\n}\n",
+    );
+    ws.effect_create(P, Some(&bright), None).unwrap();
+    let sprung = edit(
+        &mut ws,
+        json!([
+            { "op": "remove_effect", "clip": "top", "id": "h" },
+            { "op": "add_effect", "clip": "top", "effect": "level", "id": "l" },
+            { "op": "set_keyframes", "clip": "top", "property": "effect", "effect": "l", "param": "amount", "keys": [
+                { "at": 0, "value": 0, "ease": "linear" }, { "at": 1, "value": 1, "ease": "spring" }] }
+        ]),
+    );
+    let levels: Vec<u8> = (0..31).map(|k| frame(&mut ws, sprung, k)[0]).collect();
+    assert_eq!(levels.iter().max(), levels.last(), "{levels:?}");
+    assert!(
+        levels[..30].iter().filter(|v| **v == levels[30]).count() > 2,
+        "it did run past its key: {levels:?}"
+    );
+}
+
 /// Reads the time and its own seed.
 fn grain() -> String {
     file("speckle", "1", "\"picture\", \"time\", \"seed\"", AMOUNT, "fn effect(uv: vec2f) -> vec4f {\n    let c = sample(uv);\n    let n = random(floor(uv * size) + vec2f(time * 977.0, seed * 1000.0));\n    return vec4f(mix(c.rgb, vec3f(n), params.amount), c.a);\n}\n")

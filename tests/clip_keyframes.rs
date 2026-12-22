@@ -49,7 +49,7 @@ fn add(id: &str, media: &str, track: u32) -> Op {
 }
 
 fn key(clip: &str, property: Animated, at: Time, value: Option<f64>, ease: Option<KeyEase>) -> Op {
-    Op::SetKeyframe { clip: clip.into(), property, effect: None, param: None, at, value: value.map(KeyValue::Number), ease }
+    Op::SetKeyframe { clip: Some(clip.into()), layer: None, property, effect: None, param: None, at, value: value.map(KeyValue::Number), ease }
 }
 
 fn lanes(ws: &mut Workspace, clip: &str) -> Vec<Keyframes> {
@@ -100,7 +100,7 @@ fn scale_keys_ease_into_each_key_and_hold_outside_them() {
     // While a property has keys, its static value is not used; it is again when they are gone.
     let static_scale = ws.edit_apply(P, first_eased.revision, &[Op::SetTransform { clip: "w".into(), x: None, y: None, scale: Some(0.9), rotation: None, opacity: None, framing: None }], None, None).unwrap();
     assert_eq!(frame(&mut ws, static_scale.revision, 16), frame(&mut ws, first_eased.revision, 16));
-    let cleared = ws.edit_apply(P, static_scale.revision, &[Op::ClearKeyframes { clip: "w".into(), property: Animated::Scale, effect: None, param: None }], None, None).unwrap();
+    let cleared = ws.edit_apply(P, static_scale.revision, &[Op::ClearKeyframes { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: None, param: None }], None, None).unwrap();
     near(width(&frame(&mut ws, cleared.revision, 16)), 0.9 * W as f64, "the static scale");
     assert!(lanes(&mut ws, "w").is_empty());
     let back = ws.edit_undo(P, cleared.revision).unwrap();
@@ -119,11 +119,11 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
     let still = frame(&mut ws, made.revision, 20);
 
     let point = |x: f64, y: f64| KeyValue::Point { x, y };
-    let radius = |at: Time, v: f64| Op::SetKeyframe { clip: "v".into(), property: Animated::Effect, effect: Some("fx".into()), param: Some(EffectParam::Radius), at, value: Some(KeyValue::Number(v)), ease: None };
+    let radius = |at: Time, v: f64| Op::SetKeyframe { clip: Some("v".into()), layer: None, property: Animated::Effect, effect: Some("fx".into()), param: Some(EffectParam::Radius), at, value: Some(KeyValue::Number(v)), ease: None };
     let keyed = ws
         .edit_apply(P, made.revision, &[
-            Op::SetKeyframe { clip: "v".into(), property: Animated::Position, effect: None, param: None, at: Time::ZERO, value: Some(point(0.0, 0.0)), ease: None },
-            Op::SetKeyframe { clip: "v".into(), property: Animated::Position, effect: None, param: None, at: Time::int(1), value: Some(point(40.0, -10.0)), ease: Some(KeyEase::Smooth) },
+            Op::SetKeyframe { clip: Some("v".into()), layer: None, property: Animated::Position, effect: None, param: None, at: Time::ZERO, value: Some(point(0.0, 0.0)), ease: None },
+            Op::SetKeyframe { clip: Some("v".into()), layer: None, property: Animated::Position, effect: None, param: None, at: Time::int(1), value: Some(point(40.0, -10.0)), ease: Some(KeyEase::Smooth) },
             key("v", Animated::Scale, Time::ZERO, Some(0.5), None),
             key("v", Animated::Rotation, Time::ZERO, Some(0.0), None),
             key("v", Animated::Rotation, Time::int(1), Some(90.0), None),
@@ -181,7 +181,7 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
     let joined = ws.edit_apply(P, split.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into() }], None, None).unwrap();
     assert_eq!(frame(&mut ws, joined.revision, 20), seen[2]);
     let split = ws.edit_undo(P, joined.revision).unwrap();
-    let moved = ws.edit_apply(P, split.revision, &[Op::MoveKeyframe { clip: "v2".into(), property: Animated::Opacity, effect: None, param: None, from: t(1, 2), to: t(1, 4) }], None, None).unwrap();
+    let moved = ws.edit_apply(P, split.revision, &[Op::MoveKeyframe { clip: Some("v2".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: t(1, 2), to: t(1, 4) }], None, None).unwrap();
     let refused = ws.edit_apply(P, moved.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into() }], None, None).unwrap_err();
     assert!(refused.message.contains("keyframes"), "{refused:?}");
 
@@ -210,12 +210,12 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
     // A value alone keeps the easing; an easing alone keeps the value.
     let r = ws.edit_apply(P, made.revision, &[key("w", Animated::Opacity, Time::int(1), Some(0.25), None)], None, None).unwrap();
     assert_eq!(keys(&mut ws)[1], k(Time::int(1), 0.25, KeyEase::EaseOut));
-    let r = ws.edit_apply(P, r.revision, &[Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: Time::int(1), to: t(3, 2) }], None, None).unwrap();
+    let r = ws.edit_apply(P, r.revision, &[Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: Time::int(1), to: t(3, 2) }], None, None).unwrap();
     assert_eq!(keys(&mut ws)[1], k(t(3, 2), 0.25, KeyEase::EaseOut), "a moved key keeps its value and easing");
-    let r = ws.edit_apply(P, r.revision, &[Op::RemoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, at: Time::ZERO }], None, None).unwrap();
+    let r = ws.edit_apply(P, r.revision, &[Op::RemoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, at: Time::ZERO }], None, None).unwrap();
     assert_eq!(keys(&mut ws).len(), 1);
     let whole = vec![k(Time::ZERO, 0.0, KeyEase::Linear), k(Time::int(2), 1.0, KeyEase::Smooth)];
-    let r = ws.edit_apply(P, r.revision, &[Op::SetKeyframes { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, keys: whole.clone() }], None, None).unwrap();
+    let r = ws.edit_apply(P, r.revision, &[Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys: whole.clone() }], None, None).unwrap();
     assert_eq!(keys(&mut ws), whole, "a whole lane replaced at once");
     for _ in 0..4 {
         let tip = ws.project_status(P, None).unwrap().revision;
@@ -225,7 +225,7 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
     let head = ws.project_status(P, None).unwrap().revision;
     assert!(head > r.revision);
 
-    let op = |property: Animated, at: Time, value: Option<KeyValue>| Op::SetKeyframe { clip: "w".into(), property, effect: None, param: None, at, value, ease: None };
+    let op = |property: Animated, at: Time, value: Option<KeyValue>| Op::SetKeyframe { clip: Some("w".into()), layer: None, property, effect: None, param: None, at, value, ease: None };
     let n = |v: f64| Some(KeyValue::Number(v));
     for (op, why) in [
         (op(Animated::Scale, Time::ZERO, None), "a new key needs a value"),
@@ -239,14 +239,14 @@ fn keyframe_ops_change_one_key_and_refuse_what_they_cannot_do() {
         (op(Animated::Position, Time::ZERO, Some(KeyValue::Point { x: 1e9, y: 0.0 })), "a position out of range"),
         (op(Animated::Opacity, Time::int(1), n(0.5)), "changes nothing"),
         (op(Animated::Effect, Time::ZERO, n(4.0)), "an effect lane needs an effect and a parameter"),
-        (Op::SetKeyframe { clip: "w".into(), property: Animated::Effect, effect: Some("none".into()), param: Some(EffectParam::Radius), at: Time::ZERO, value: n(4.0), ease: None }, "no such effect"),
-        (Op::SetKeyframe { clip: "w".into(), property: Animated::Scale, effect: Some("none".into()), param: None, at: Time::ZERO, value: n(1.0), ease: None }, "an effect named on a transform lane"),
-        (Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: Time::int(1) }, "onto another key"),
-        (Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: t(1, 2), to: Time::int(1) }, "no key to move"),
-        (Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: Time::int(3) }, "moved off the clip"),
-        (Op::RemoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, at: t(1, 2) }, "no key to remove"),
-        (Op::ClearKeyframes { clip: "w".into(), property: Animated::Scale, effect: None, param: None }, "no keys to clear"),
-        (Op::SetKeyframes { clip: "w".into(), property: Animated::Scale, effect: None, param: None, keys: vec![k(Time::ZERO, 1.0, KeyEase::Linear), k(Time::ZERO, 2.0, KeyEase::Linear)] }, "two keys at one time"),
+        (Op::SetKeyframe { clip: Some("w".into()), layer: None, property: Animated::Effect, effect: Some("none".into()), param: Some(EffectParam::Radius), at: Time::ZERO, value: n(4.0), ease: None }, "no such effect"),
+        (Op::SetKeyframe { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: Some("none".into()), param: None, at: Time::ZERO, value: n(1.0), ease: None }, "an effect named on a transform lane"),
+        (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: Time::int(1) }, "onto another key"),
+        (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: t(1, 2), to: Time::int(1) }, "no key to move"),
+        (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: Time::int(3) }, "moved off the clip"),
+        (Op::RemoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, at: t(1, 2) }, "no key to remove"),
+        (Op::ClearKeyframes { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: None, param: None }, "no keys to clear"),
+        (Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: None, param: None, keys: vec![k(Time::ZERO, 1.0, KeyEase::Linear), k(Time::ZERO, 2.0, KeyEase::Linear)] }, "two keys at one time"),
     ] {
         let refused = ws.edit_apply(P, head, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");
@@ -277,14 +277,14 @@ fn key_times_are_bounded_so_every_frame_can_be_worked_out() {
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0), Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, hash: None, radius: Some(0.0), params: None, id: Some("fx".into()), index: None, bypass: false, keyframes: vec![] }, key("w", Animated::Opacity, Time::ZERO, Some(1.0), None)], None, None).unwrap();
     let before = lanes(&mut ws, "w");
     let k = |at: Time| Keyframe { at, value: KeyValue::Number(0.5), ease: KeyEase::Linear };
-    let lane = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, keys };
+    let lane = |keys: Vec<Keyframe>| Op::SetKeyframes { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, keys };
     let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
     for (op, why) in [
         (lane(vec![k(Time::ZERO), k(far)]), "a key 9e18 s on"),
         (lane(vec![k(Time::ZERO.minus(far).unwrap()), k(Time::int(1))]), "a key 9e18 s before"),
         (lane(vec![k(Time::ZERO), k(Time::int(1_000_001))]), "just past the limit"),
         (lane(vec![k(Time::ZERO), k(t(1, 1_000_001))]), "too fine a fraction"),
-        (Op::MoveKeyframe { clip: "w".into(), property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: t(1, 1_000_001) }, "moved to too fine a fraction"),
+        (Op::MoveKeyframe { clip: Some("w".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: Time::ZERO, to: t(1, 1_000_001) }, "moved to too fine a fraction"),
         (key("w", Animated::Opacity, t(1, 1_000_001), Some(0.5), None), "a new key at too fine a fraction"),
     ] {
         let refused = ws.edit_apply(P, made.revision, &[op], None, None).expect_err(why);
@@ -316,7 +316,7 @@ fn keyed_blur_radii_count_toward_the_stacked_blur_limit() {
     let white = ws.media_import(P, "white.mkv").unwrap().hash;
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0)], None, None).unwrap();
     let blur = |id: &str| Op::AddEffect { clip: "w".into(), effect: EffectKind::Blur, hash: None, radius: Some(10.0), params: None, id: Some(id.into()), index: None, bypass: false, keyframes: vec![] };
-    let radius = |id: &str, v: f64| Op::SetKeyframe { clip: "w".into(), property: Animated::Effect, effect: Some(id.into()), param: Some(EffectParam::Radius), at: Time::int(1), value: Some(KeyValue::Number(v)), ease: None };
+    let radius = |id: &str, v: f64| Op::SetKeyframe { clip: Some("w".into()), layer: None, property: Animated::Effect, effect: Some(id.into()), param: Some(EffectParam::Radius), at: Time::int(1), value: Some(KeyValue::Number(v)), ease: None };
     // Four blurs keyed to 100 stack to 200, past 192: the batch is refused whole.
     let mut ops = Vec::new();
     for id in ["a", "b", "c", "d"] {

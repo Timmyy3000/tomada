@@ -2,6 +2,8 @@
 
 M2b lets a text layer and a vector layer move. A headline can arrive out of depth letter by letter, squash as it lands, open its tracking, and hand the frame to a camera that zooms into one of its letters. A stroked SVG path can be drawn by length. The layers stay editable: change the wording and the same motion plays over the new line.
 
+To move, scale, turn or fade a layer as a whole, use [keyframes](moving-graphics.md). They work together with a motion, which comes first.
+
 Motion is evaluated, never simulated. Each frame is worked out from the authored motion, the shaped line and the frame's time, with no state carried from one frame to the next. Seeking to a frame, playing up to it, and rendering it after a restart give the same picture.
 
 ## Try it
@@ -39,7 +41,7 @@ On Mesa llvmpipe the run takes about seven minutes; a frame with moving type cos
   } }
 ```
 
-**Span.** `start` is the timeline time at which the layer appears and the motion's clock reads zero. `duration` is how long it stays; without one it stays to the end. A layer with a motion is on screen for output frames `ceil(start × rate) .. ceil((start + duration) × rate)`, the same rule clips follow. A layer without a motion is on screen for the whole timeline, as before.
+**Span.** `start` is the timeline time at which the layer appears and the motion's clock reads zero. `duration` is how long it stays; without one it stays to the end. A layer with a motion is on screen for output frames `ceil(start × rate) .. ceil((start + duration) × rate)`, the same rule clips follow. A layer without a motion is on screen for the whole timeline, unless it has a [time of its own](moving-graphics.md#time-on-screen); a motion on such a layer takes no `start` or `duration`, and its clock starts when the layer appears.
 
 **Channels.** A channel is `base` plus its tracks. A track adds `amount × ease(p)`, where `p` runs from 0 to 1 over `start .. start + duration` on the motion's clock and holds at the ends. A zero `duration` is a step. Times are exact seconds, written like every other time (`"4/5"`); amounts are plain numbers.
 
@@ -59,7 +61,7 @@ On Mesa llvmpipe the run takes about seven minutes; a frame with moving type cos
 
 `projection` defaults to the canvas centre and a focal length of 1000 px.
 
-**Order.** Each cluster is placed on the tracked line, squashed about its baseline, projected toward the vanishing point, then scaled by the camera.
+**Order.** Each cluster is placed on the tracked line, squashed about its baseline, projected toward the vanishing point, then scaled by the camera. The layer's keyframes then scale, turn and move the whole of it, and blur comes last: see [the order](moving-graphics.md#the-order).
 
 ### The camera's target
 
@@ -97,14 +99,14 @@ The evaluator uses only additions, multiplications, divisions, integer powers an
 | | |
 | --- | --- |
 | Layers | Text and vector layers. Titles (`add_title`), clips and the background do not move. |
-| Channels | Those in the table. No rotation, position or colour channels; no keyframed paths. |
+| Channels | Those in the table. Position, scale, rotation and opacity of a whole layer are [keyframes](moving-graphics.md). No colour channels; no keyframed paths. |
 | Tracks | Up to 16 per channel. Times within ±86,400 s; values within ±1,000,000. |
 | Depth | Must stay in front of the viewer: `depth > −focal` over the whole motion, checked at commit from the tracks' bounds. |
 | Camera | Scale only, about one cluster; it stays above zero and at most 100,000. One camera per layer, and it moves that layer alone. |
 | Line | One line. Clusters are counted in visual order, left to right, also for right-to-left text. Tested with left-to-right Latin. |
 | Kerning | Stays on. A moving line keeps its font's kerning; animated tracking turns optional ligatures off, as static tracking does. |
 | Strokes | Butt caps and mitre joins only; no dashes, no round caps or joins. A stroke under a transform that skews or scales unevenly is refused. |
-| Timeline length | Still the end of the last clip. A motion does not extend it. |
+| Timeline length | A motion does not extend it. A layer with a duration of its own does: see [moving graphics](moving-graphics.md#time-on-screen). |
 | Background | No animated crop, pan or scale of a clip. |
 | Speed | A frame with a moving layer is composited once, about 0.23 s per 1920 × 1080 frame on Mesa llvmpipe, and then kept in the frame cache. See [incremental-rendering.md](incremental-rendering.md). |
 | Export | `timeline_export` drops motion along with its layer and says so. |

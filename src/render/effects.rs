@@ -82,6 +82,7 @@ pub fn apart<T: Send + 'static>(
 struct OwnGroup {
     paints: Vec<(Vec<Shape>, [f32; 4], bool)>,
     blur: f64,
+    over: usize,
 }
 
 /// A whole frame to draw, owned, so that a thread can be left behind with it.
@@ -120,6 +121,7 @@ impl Frame {
                         .map(|p| (p.shapes.iter().map(|s| (*s).clone()).collect(), p.color, p.even_odd))
                         .collect(),
                     blur: g.blur,
+                    over: g.over,
                 })
                 .collect(),
         }
@@ -156,6 +158,7 @@ impl Frame {
                     })
                     .collect(),
                 blur: g.blur,
+                over: g.over,
             })
             .collect();
         renderer.render(self.width, self.height, self.background.as_ref(), &plates, &groups)

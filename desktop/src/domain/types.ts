@@ -166,7 +166,7 @@ export interface TextStyle {
 
 export type AnimatedProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume" | "size";
 /** Incoming easing, named as the contract names it: how the value travels from the previous key to this one. */
-export type Ease = "linear" | "ease_in" | "ease_out" | "smooth";
+export type Ease = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };
 export interface Point {
   x: number;
   y: number;

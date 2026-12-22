@@ -605,7 +605,13 @@ impl Workspace {
                 even_odd: false,
             })
             .collect();
-        self.drawn(sheet.paper.width, sheet.paper.height, Some(&sheet.paper), &[], &[Group { paints, blur: 0.0 }])
+        self.drawn(
+            sheet.paper.width,
+            sheet.paper.height,
+            Some(&sheet.paper),
+            &[],
+            &[Group { paints, blur: 0.0, over: 0 }],
+        )
     }
 }
 

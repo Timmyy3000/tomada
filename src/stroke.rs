@@ -9,6 +9,7 @@
 //! Lengths use `sqrt` of a sum of squares, which IEEE 754 defines exactly, so
 //! a trim cuts the line at the same point on every machine.
 
+use crate::svg::{point, Affine};
 use crate::text::{Cmd, Shape, FLATTEN_TOL};
 
 /// A run of straight segments in canvas pixels. `closed` joins the last
@@ -214,15 +215,24 @@ fn join(out: &mut Vec<(f64, f64)>, v: (f64, f64), a: &Segment, b: &Segment, s: f
     }
 }
 
-fn ring(shape: &mut Shape, points: &[(f64, f64)]) {
+fn ring(shape: &mut Shape, points: &[(f64, f64)], through: impl Fn((f64, f64)) -> (f64, f64)) {
     for i in 0..points.len() {
-        shape.seg(points[i], points[(i + 1) % points.len()]);
+        shape.seg(through(points[i]), through(points[(i + 1) % points.len()]));
     }
 }
 
 /// The outline of the stroke of `lines`, `width` pixels wide. Fill it with
 /// the non-zero rule.
 pub fn outline(lines: &[Polyline], width: f64, miter_limit: f64) -> Shape {
+    outlined(lines, width, miter_limit, |p| p)
+}
+
+/// [`outline`] with every point of it carried through `m`.
+pub fn outline_through(lines: &[Polyline], width: f64, miter_limit: f64, m: Affine) -> Shape {
+    outlined(lines, width, miter_limit, |(x, y)| point(m, x, y))
+}
+
+fn outlined(lines: &[Polyline], width: f64, miter_limit: f64, through: impl Fn((f64, f64)) -> (f64, f64) + Copy) -> Shape {
     let h = width / 2.0;
     let mut shape = Shape::new();
     if !(h > 0.0) {
@@ -261,12 +271,12 @@ pub fn outline(lines: &[Polyline], width: f64, miter_limit: f64) -> Shape {
         let (left, mut right) = (side(1.0), side(-1.0));
         right.reverse();
         if line.closed {
-            ring(&mut shape, &left);
-            ring(&mut shape, &right);
+            ring(&mut shape, &left, through);
+            ring(&mut shape, &right, through);
         } else {
             let mut all = left;
             all.extend(right);
-            ring(&mut shape, &all);
+            ring(&mut shape, &all, through);
         }
     }
     shape

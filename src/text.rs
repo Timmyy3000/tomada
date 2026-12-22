@@ -58,6 +58,12 @@ pub struct Shape {
     pub bounds: Rect,
 }
 
+impl Default for Shape {
+    fn default() -> Shape {
+        Shape::new()
+    }
+}
+
 impl Shape {
     pub fn new() -> Shape {
         Shape { segs: Vec::new(), bounds: Rect { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY } }

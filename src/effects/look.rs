@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use super::file::{File, Input};
 use super::types::{EffectKind, EffectParams, ParamValue};
-use crate::contract::{Clip, Code, Error, Result, Time};
+use crate::contract::{Clip, Code, Error, Result, Time, BLUR_RADIUS};
 use crate::timeline::value_at;
 
 /// One step of a clip's stack at one frame, in the order they are drawn.
@@ -32,12 +32,8 @@ pub struct Look {
 
 impl Look {
     pub fn new(file: Arc<File>, params: &EffectParams, time: f64, id: &str) -> Look {
-        let values = file
-            .manifest
-            .params
-            .iter()
-            .map(|p| p.slot(params.get(p.name()).unwrap_or(&p.default())))
-            .collect();
+        let value = |p: &super::file::Param| p.slot(&p.held(params.get(p.name()).cloned().unwrap_or_else(|| p.default())));
+        let values = file.manifest.params.iter().map(value).collect();
         let time = if file.manifest.takes(Input::Time) { time as f32 } else { 0.0 };
         let seed = if file.manifest.takes(Input::Seed) { seed_of(id) } else { 0.0 };
         Look { file, values, time, seed }
@@ -94,7 +90,7 @@ pub fn steps(clip: &Clip, at: Time, files: &HashMap<String, Arc<File>>) -> Resul
         for lane in clip.keyframes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)) {
             let value: ParamValue = value_at(&lane.keys, at)?.into();
             match (&lane.param, value) {
-                (Some(_), ParamValue::Number(v)) if e.effect == EffectKind::Blur => radius = v,
+                (Some(_), ParamValue::Number(v)) if e.effect == EffectKind::Blur => radius = v.clamp(BLUR_RADIUS.0, BLUR_RADIUS.1),
                 (Some(param), value) => {
                     params.insert(param.as_str().to_string(), value);
                 }

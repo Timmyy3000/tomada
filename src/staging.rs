@@ -1,0 +1,617 @@
+//! When a text or vector layer is on screen and how it moves as a whole: its
+//! own time, the point it scales and turns about, and its keyframes. The data,
+//! its rules and the operations on it. [`crate::pose`] works out a frame.
+
+use serde::{Deserialize, Serialize};
+
+use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Layer, Op, Result, State, Time, MAX_KEYS, MAX_ROTATION, MAX_SCALE};
+use crate::easing::valid_ease;
+use crate::state::{valid_key_time, AssetCheck};
+
+/// What a text or vector layer has besides its look and its motion. Every
+/// field is left out of the stored layer while it has its default.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Staging {
+    /// Timeline seconds at which the layer appears.
+    #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
+    pub start: Time,
+    /// How long it stays. Absent: to the end of the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Time>,
+    /// The point the layer scales and turns about. Absent: its middle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
+    /// The video track the layer is drawn below: over every clip on a lower
+    /// track, and hidden like them by a clip that fills the canvas. Follows the
+    /// track when `move_track` renumbers it. Absent: over every clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub below_track: Option<u32>,
+    /// Properties that take their values from keys, one lane each, in the
+    /// order of [`Animated`]. A key's `at` counts seconds from the moment the
+    /// layer appears.
+    ///
+    /// - `position` is in the units of the layer's `x` and `y`, and stands for
+    ///   them: the layer goes where it would be with those.
+    /// - `scale` 1 is the size the layer is placed at; a number, or `x` and `y`.
+    /// - `rotation` is degrees clockwise.
+    /// - `opacity` stands for the layer's `opacity`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<Keyframes>,
+}
+
+fn zero() -> Time {
+    Time::ZERO
+}
+
+impl Default for Staging {
+    fn default() -> Staging {
+        Staging {
+            start: Time::ZERO,
+            duration: None,
+            anchor: None,
+            below_track: None,
+            keyframes: Vec::new(),
+        }
+    }
+}
+
+/// A point of a layer as fractions of its box: (0, 0) is the top left corner,
+/// (1, 1) the bottom right. The box is the line box of a text layer and the
+/// viewBox of a vector layer, as `layer_inspect` gives it in `line_box`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Anchor {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Anchor {
+    pub const MIDDLE: Anchor = Anchor { x: 0.5, y: 0.5 };
+}
+
+/// Latest start and longest duration, as for a motion.
+const MAX_SECONDS: i64 = 86_400;
+/// Farthest a layer or its position keys lie from the canvas corner.
+const MAX_COORDINATE: f64 = 1.0e6;
+/// Farthest an anchor lies outside its layer, in sizes of the layer.
+const MAX_ANCHOR: f64 = 100.0;
+
+impl Staging {
+    /// Whether the layer has a time of its own.
+    pub fn timed(&self) -> bool {
+        !self.start.is_zero() || self.duration.is_some()
+    }
+}
+
+impl Layer {
+    /// `None` for a title, which stays as it is for the whole timeline.
+    pub fn staging(&self) -> Option<&Staging> {
+        match self {
+            Layer::Title(_) => None,
+            Layer::Text(t) => Some(&t.staging),
+            Layer::Vector(v) => Some(&v.staging),
+        }
+    }
+
+    pub fn staging_mut(&mut self) -> Option<&mut Staging> {
+        match self {
+            Layer::Title(_) => None,
+            Layer::Text(t) => Some(&mut t.staging),
+            Layer::Vector(v) => Some(&mut v.staging),
+        }
+    }
+
+    fn motion_mut(&mut self) -> Option<&mut crate::contract::Motion> {
+        match self {
+            Layer::Title(_) => None,
+            Layer::Text(t) => t.motion.as_mut(),
+            Layer::Vector(v) => v.motion.as_mut(),
+        }
+    }
+
+    pub fn motion(&self) -> Option<&crate::contract::Motion> {
+        match self {
+            Layer::Title(_) => None,
+            Layer::Text(t) => t.motion.as_ref(),
+            Layer::Vector(v) => v.motion.as_ref(),
+        }
+    }
+
+    /// When the layer is on screen, in timeline seconds: its own time, or the
+    /// one its motion gives. `None`: the whole timeline.
+    pub fn time(&self) -> Option<(Time, Option<Time>)> {
+        match (self.staging(), self.motion()) {
+            (Some(s), _) if s.timed() => Some((s.start, s.duration)),
+            (_, Some(m)) => Some((m.start, m.duration)),
+            _ => None,
+        }
+    }
+}
+
+fn invalid(msg: impl Into<String>) -> Error {
+    Error::new(Code::InvalidOp, msg)
+}
+
+/// A key's value as a layer may hold it, negative zero made zero.
+fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
+    let within = |name: &str, v: f64, lo: f64, hi: f64| {
+        if v.is_finite() && (lo..=hi).contains(&v) {
+            Ok(v + 0.0)
+        } else {
+            Err(invalid(format!("a layer's {name} key must be from {lo} to {hi}, not {v}")))
+        }
+    };
+    let scale = |v: f64| within("scale", v, 0.0, MAX_SCALE);
+    let place = |v: f64| within("position", v, -MAX_COORDINATE, MAX_COORDINATE);
+    Ok(match (property, value) {
+        (Animated::Position, KeyValue::Point { x, y }) => KeyValue::Point { x: place(x)?, y: place(y)? },
+        (Animated::Position, _) => {
+            return Err(invalid(
+                "a position key is a point: { \"x\": .., \"y\": .. }, in the units of the layer's x and y",
+            ))
+        }
+        (Animated::Scale, KeyValue::Number(v)) => KeyValue::Number(scale(v)?),
+        (Animated::Scale, KeyValue::Point { x, y }) => KeyValue::Point { x: scale(x)?, y: scale(y)? },
+        (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
+        (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
+        (Animated::Effect, _) => return Err(no_effects()),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+    })
+}
+
+fn no_effects() -> Error {
+    invalid("a layer has no effects to keyframe: its keys set position, scale, rotation and opacity. To blur it over time, give it a motion with blur")
+}
+
+/// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
+pub(crate) fn check(layer: &Layer) -> Result<()> {
+    let (id, Some(s)) = (layer.id(), layer.staging()) else { return Ok(()) };
+    let limit = Time::int(MAX_SECONDS);
+    let fine = |t: Time| t.den() <= 1_000_000;
+    if s.start.is_negative() || s.start > limit || !fine(s.start) {
+        return Err(invalid(format!(
+            "a layer's start must be between 0 and {MAX_SECONDS} seconds, as a fraction whose denominator is at most 1000000"
+        )));
+    }
+    if s.duration.is_some_and(|d| !d.is_positive() || d > limit || !fine(d)) {
+        return Err(invalid(format!("a layer's duration must be greater than 0 and at most {MAX_SECONDS} seconds, as a fraction whose denominator is at most 1000000; leave it out to keep the layer to the end of the timeline")));
+    }
+    if s.timed() && layer.motion().is_some_and(|m| !m.start.is_zero() || m.duration.is_some()) {
+        return Err(invalid(format!("layer {id:?} has its own time on screen ({}), so its motion takes no start or duration: the motion's clock starts when the layer appears. Leave them out of the motion, and change the time with set_layer", span_text(s))));
+    }
+    if s.anchor.is_some_and(|a| ![a.x, a.y].iter().all(|v| v.is_finite() && v.abs() <= MAX_ANCHOR)) {
+        return Err(invalid(format!(
+            "an anchor is x and y as fractions of the layer's box, within ±{MAX_ANCHOR}: 0.5, 0.5 is its middle and 0, 0 its top left corner"
+        )));
+    }
+    if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
+        return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
+    }
+    let mut total = 0;
+    for (i, lane) in s.keyframes.iter().enumerate() {
+        if lane.effect.is_some() || lane.param.is_some() {
+            return Err(no_effects());
+        }
+        if lane.keys.is_empty() || s.keyframes[..i].iter().any(|o| o.property >= lane.property) {
+            return Err(invalid(format!(
+                "the lanes of layer {id:?} must each have keys and be in order, one per property"
+            )));
+        }
+        for (j, k) in lane.keys.iter().enumerate() {
+            if valid_value(lane.property, k.value)? != k.value {
+                return Err(invalid("a key's value has a negative zero; write it as zero"));
+            }
+            valid_ease(k.ease)?;
+            if j > 0 && lane.keys[j - 1].at >= k.at {
+                return Err(invalid(format!(
+                    "the keys of a lane of layer {id:?} must be in order of time, never two at one time"
+                )));
+            }
+        }
+        total += lane.keys.len();
+    }
+    if total > MAX_KEYS {
+        return Err(invalid(format!("a layer holds at most {MAX_KEYS} keys")));
+    }
+    Ok(())
+}
+
+fn span_text(s: &Staging) -> String {
+    match s.duration {
+        Some(d) => format!("start {}, duration {d}", s.start),
+        None => format!("start {}", s.start),
+    }
+}
+
+/// A keyframe op without the one it is for.
+struct Lane {
+    property: Animated,
+}
+
+fn lane(id: &str, property: Animated, effect: &Option<String>, param: bool) -> Result<Lane> {
+    if property == Animated::Effect {
+        return Err(no_effects());
+    }
+    if effect.is_some() || param {
+        return Err(invalid(format!("effect and param name an effect of a clip; leave them out for layer {id:?}")));
+    }
+    Ok(Lane { property })
+}
+
+impl Lane {
+    fn keys<'a>(&self, s: &'a mut Staging, id: &str) -> Result<&'a mut Vec<Keyframe>> {
+        s.keyframes
+            .iter_mut()
+            .find(|l| l.property == self.property)
+            .map(|l| &mut l.keys)
+            .ok_or_else(|| invalid(format!("{:?} of layer {id:?} has no keys", self.property).to_lowercase()))
+    }
+
+    /// Store `keys` as the whole lane, or no lane when there are none.
+    fn put(&self, s: &mut Staging, keys: Vec<Keyframe>) {
+        s.keyframes.retain(|l| l.property != self.property);
+        if !keys.is_empty() {
+            s.keyframes.push(Keyframes {
+                property: self.property,
+                effect: None,
+                param: None,
+                keys,
+            });
+            s.keyframes.sort_by_key(|l| l.property);
+        }
+    }
+
+    fn set_op(&self, id: &str, k: Keyframe) -> Op {
+        Op::SetKeyframe {
+            clip: None,
+            layer: Some(id.into()),
+            property: self.property,
+            effect: None,
+            param: None,
+            at: k.at,
+            value: Some(k.value),
+            ease: Some(k.ease),
+        }
+    }
+
+    fn set_all_op(&self, id: &str, keys: Vec<Keyframe>) -> Op {
+        Op::SetKeyframes {
+            clip: None,
+            layer: Some(id.into()),
+            property: self.property,
+            effect: None,
+            param: None,
+            keys,
+        }
+    }
+}
+
+/// The layer an op changes, changed on a copy and put back once it holds.
+fn edit<T>(state: &mut State, id: &str, check: Option<&dyn AssetCheck>, change: impl FnOnce(&mut Layer) -> Result<T>) -> Result<(Layer, T)> {
+    let i = crate::state::find(state, id)?;
+    if state.layers[i].staging().is_none() {
+        return Err(invalid(format!(
+            "layer {id:?} is a title, which stays as it is for the whole timeline. Add the line with add_text to give it a time or keyframes"
+        )));
+    }
+    if state.timeline.is_none() {
+        return Err(invalid(
+            "a layer's time and keyframes need a timeline, and this project has none. Create the project with frame_rate",
+        ));
+    }
+    let mut layer = state.layers[i].clone();
+    let made = change(&mut layer)?;
+    self::check(&layer)?;
+    if let (Some(check), Layer::Vector(v)) = (check, &layer) {
+        check.place_vector(v).map_err(|e| invalid(e.message))?;
+    }
+    Ok((std::mem::replace(&mut state.layers[i], layer), made))
+}
+
+/// Where a new or moved key may be: from the moment the layer appears for as
+/// long as it stays.
+fn on_layer(layer: &Layer, at: Time) -> Result<()> {
+    let stays = layer.time().and_then(|(_, duration)| duration);
+    if at.is_negative() || stays.is_some_and(|d| at > d) {
+        let until = stays.map_or("on".to_string(), |d| format!("to {d} s"));
+        return Err(invalid(format!(
+            "a key's time counts from the moment the layer appears, from 0 {until}; {at} s is not on layer {:?}",
+            layer.id()
+        )));
+    }
+    valid_key_time(at)
+}
+
+/// Apply `op` when it is one of a layer's: its stored form and its inverse.
+/// `None`: it is some other op.
+pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
+    let live = check.is_some();
+    Ok(Some(match op {
+        Op::SetLayer {
+            layer: id,
+            start,
+            duration,
+            anchor,
+            below_track,
+        } => {
+            if start.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() {
+                return Err(invalid("set_layer needs start, duration, anchor or below_track"));
+            }
+            let i = crate::state::find(state, id)?;
+            let (old, _) = edit(state, id, check, |layer| {
+                if start.is_some() || duration.is_some() {
+                    let (from, stays) = layer.time().unwrap_or((Time::ZERO, None));
+                    let now = (start.unwrap_or(from), duration.unwrap_or(stays));
+                    if let Some(m) = layer.motion_mut() {
+                        (m.start, m.duration) = (Time::ZERO, None);
+                    }
+                    let s = layer.staging_mut().expect("not a title");
+                    (s.start, s.duration) = now;
+                }
+                if let Some(anchor) = anchor {
+                    layer.staging_mut().expect("not a title").anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| *a != Anchor::MIDDLE);
+                }
+                if let Some(track) = below_track {
+                    layer.staging_mut().expect("not a title").below_track = *track;
+                }
+                Ok(())
+            })?;
+            if old == state.layers[i] {
+                return Err(invalid("set_layer changes nothing"));
+            }
+            (
+                op.clone(),
+                Op::RestoreLayer {
+                    index: i,
+                    layer: Box::new(old),
+                },
+            )
+        }
+        Op::RestoreLayer { index, layer } => {
+            if live {
+                return Err(invalid(
+                    "restore_layer is what the engine stores to undo an edit; use set_layer, set_keyframes, or add_text and add_vector",
+                ));
+            }
+            self::check(layer)?;
+            let undo = match state.layers.iter().position(|l| l.id() == layer.id()) {
+                Some(i) => Op::RestoreLayer {
+                    index: i,
+                    layer: Box::new(std::mem::replace(&mut state.layers[i], (**layer).clone())),
+                },
+                None if *index <= state.layers.len() => {
+                    state.layers.insert(*index, (**layer).clone());
+                    Op::RemoveLayer { id: layer.id().to_string() }
+                }
+                None => return Err(invalid(format!("index {index} is past the top of {} layers", state.layers.len()))),
+            };
+            (op.clone(), undo)
+        }
+        Op::SetKeyframe {
+            layer: Some(id),
+            clip: None,
+            property,
+            effect,
+            param,
+            at,
+            value,
+            ease,
+        } => {
+            let lane = lane(id, *property, effect, param.is_some())?;
+            let value = value.map(|v| valid_value(*property, v)).transpose()?;
+            let (_, (new, was)) = edit(state, id, check, |layer| {
+                let mut keys = lane.keys(layer.staging_mut().expect("not a title"), id).map(|k| k.clone()).unwrap_or_default();
+                let was = keys.iter().find(|k| k.at == *at).copied();
+                let new = match was {
+                    Some(_) if value.is_none() && ease.is_none() => return Err(invalid("set_keyframe on a key that exists needs value or ease")),
+                    Some(k) => Keyframe {
+                        at: *at,
+                        value: value.unwrap_or(k.value),
+                        ease: ease.unwrap_or(k.ease),
+                    },
+                    None => {
+                        let value = value.ok_or_else(|| invalid(format!("there is no key at {at} s; a new key needs a value")))?;
+                        if live {
+                            on_layer(layer, *at)?;
+                        }
+                        Keyframe {
+                            at: *at,
+                            value,
+                            ease: ease.unwrap_or_default(),
+                        }
+                    }
+                };
+                if was == Some(new) {
+                    return Err(invalid("set_keyframe changes nothing"));
+                }
+                keys.retain(|k| k.at != *at);
+                keys.push(new);
+                keys.sort_by(|a, b| a.at.cmp(&b.at));
+                lane.put(layer.staging_mut().expect("not a title"), keys);
+                Ok((new, was))
+            })?;
+            let inverse = match was {
+                Some(k) => lane.set_op(id, k),
+                None => Op::RemoveKeyframe {
+                    clip: None,
+                    layer: Some(id.clone()),
+                    property: *property,
+                    effect: None,
+                    param: None,
+                    at: *at,
+                },
+            };
+            (lane.set_op(id, new), inverse)
+        }
+        Op::MoveKeyframe {
+            layer: Some(id),
+            clip: None,
+            property,
+            effect,
+            param,
+            from,
+            to,
+        } => {
+            let lane = lane(id, *property, effect, param.is_some())?;
+            if from == to {
+                return Err(invalid("move_keyframe changes nothing"));
+            }
+            edit(state, id, check, |layer| {
+                if live {
+                    on_layer(layer, *to)?;
+                }
+                let keys = lane.keys(layer.staging_mut().expect("not a title"), id)?;
+                if keys.iter().any(|k| k.at == *to) {
+                    return Err(invalid(format!("there is a key at {to} s already; remove it first")));
+                }
+                keys.iter_mut()
+                    .find(|k| k.at == *from)
+                    .ok_or_else(|| invalid(format!("there is no key at {from} s")))?
+                    .at = *to;
+                keys.sort_by(|a, b| a.at.cmp(&b.at));
+                Ok(())
+            })?;
+            let back = Op::MoveKeyframe {
+                clip: None,
+                layer: Some(id.clone()),
+                property: *property,
+                effect: None,
+                param: None,
+                from: *to,
+                to: *from,
+            };
+            (op.clone(), back)
+        }
+        Op::RemoveKeyframe {
+            layer: Some(id),
+            clip: None,
+            property,
+            effect,
+            param,
+            at,
+        } => {
+            let lane = lane(id, *property, effect, param.is_some())?;
+            let (_, gone) = edit(state, id, check, |layer| {
+                let s = layer.staging_mut().expect("not a title");
+                let mut keys = lane.keys(s, id)?.clone();
+                let i = keys
+                    .iter()
+                    .position(|k| k.at == *at)
+                    .ok_or_else(|| invalid(format!("there is no key at {at} s")))?;
+                let gone = keys.remove(i);
+                lane.put(s, keys);
+                Ok(gone)
+            })?;
+            (op.clone(), lane.set_op(id, gone))
+        }
+        Op::ClearKeyframes {
+            layer: Some(id),
+            clip: None,
+            property,
+            effect,
+            param,
+        } => {
+            let lane = lane(id, *property, effect, param.is_some())?;
+            let (_, gone) = edit(state, id, check, |layer| {
+                let s = layer.staging_mut().expect("not a title");
+                let gone = std::mem::take(lane.keys(s, id)?);
+                lane.put(s, Vec::new());
+                Ok(gone)
+            })?;
+            (op.clone(), lane.set_all_op(id, gone))
+        }
+        Op::SetKeyframes {
+            layer: Some(id),
+            clip: None,
+            property,
+            effect,
+            param,
+            keys,
+        } => {
+            let lane = lane(id, *property, effect, param.is_some())?;
+            if live {
+                keys.iter().try_for_each(|k| valid_key_time(k.at))?;
+            }
+            let mut new = keys
+                .iter()
+                .map(|k| {
+                    Ok(Keyframe {
+                        value: valid_value(*property, k.value)?,
+                        ..*k
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            new.sort_by(|a, b| a.at.cmp(&b.at));
+            if new.windows(2).any(|w| w[0].at == w[1].at) {
+                return Err(invalid("two keys at one time"));
+            }
+            let (_, was) = edit(state, id, check, |layer| {
+                let s = layer.staging_mut().expect("not a title");
+                let was = lane.keys(s, id).map(std::mem::take).unwrap_or_default();
+                if was == new {
+                    return Err(invalid("set_keyframes changes nothing"));
+                }
+                lane.put(s, new.clone());
+                Ok(was)
+            })?;
+            (lane.set_all_op(id, new), lane.set_all_op(id, was))
+        }
+        Op::SetKeyframe { clip, layer, .. }
+        | Op::MoveKeyframe { clip, layer, .. }
+        | Op::RemoveKeyframe { clip, layer, .. }
+        | Op::ClearKeyframes { clip, layer, .. }
+        | Op::SetKeyframes { clip, layer, .. } => {
+            return match (clip, layer) {
+                (Some(_), None) => Ok(None),
+                (Some(_), Some(_)) => Err(invalid("a keyframe op is for a clip or a layer, not both")),
+                _ => Err(invalid("a keyframe op needs clip (a video clip) or layer (a text or vector layer)")),
+            }
+        }
+        _ => return Ok(None),
+    }))
+}
+
+/// The values of a layer's position keys, in order.
+pub(crate) fn positions(layer: &Layer) -> Vec<KeyValue> {
+    lane_of_positions(layer).map(|l| l.keys.iter().map(|k| k.value).collect()).unwrap_or_default()
+}
+
+fn lane_of_positions(layer: &Layer) -> Option<&Keyframes> {
+    layer.staging()?.keyframes.iter().find(|l| l.property == Animated::Position)
+}
+
+/// Move every position key with the layer, for a canvas that grows round it.
+pub(crate) fn shift_positions(layer: &mut Layer, dx: f64, dy: f64) {
+    for k in position_keys(layer) {
+        if let KeyValue::Point { x, y } = &mut k.value {
+            (*x, *y) = (*x + dx, *y + dy);
+        }
+    }
+}
+
+/// Put back what [`positions`] gave.
+pub(crate) fn put_positions(layer: &mut Layer, values: &[KeyValue]) {
+    for (k, value) in position_keys(layer).zip(values) {
+        k.value = *value;
+    }
+}
+
+fn position_keys(layer: &mut Layer) -> impl Iterator<Item = &mut Keyframe> {
+    layer
+        .staging_mut()
+        .into_iter()
+        .flat_map(|s| &mut s.keyframes)
+        .filter(|l| l.property == Animated::Position)
+        .flat_map(|l| &mut l.keys)
+}
+
+/// The largest scale a layer's keys ask for, to judge its outlines by.
+pub(crate) fn largest_scale(s: &Staging) -> f64 {
+    let keys = s.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys);
+    keys.map(|k| match k.value {
+        KeyValue::Number(v) => v,
+        KeyValue::Point { x, y } => x.max(y),
+        KeyValue::Color(_) => 1.0,
+    })
+    .fold(1.0, f64::max)
+}

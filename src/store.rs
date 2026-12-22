@@ -663,7 +663,13 @@ impl AssetCheck for Check<'_> {
         Ok(svg::parse(&asset_bytes(self.0, hash)?)?.paths.into_iter().map(|p| p.id).collect())
     }
     fn place_vector(&self, v: &Vector) -> Result<()> {
-        let placed = svg::place(&svg::parse(&asset_bytes(self.0, &v.svg)?)?, v)?;
+        let doc = svg::parse(&asset_bytes(self.0, &v.svg)?)?;
+        let placed = svg::place(&doc, v)?;
+        // Keys may draw it larger than it rests: judge it at that size too.
+        let largest = crate::staging::largest_scale(&v.staging);
+        if largest > 1.0 {
+            svg::place(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
+        }
         if v.motion.as_ref().is_some_and(|m| m.trim.is_some()) && !placed.iter().any(|p| p.stroke.is_some()) {
             return Err(Error::new(Code::InvalidOp, format!("motion.trim draws strokes over time, and the SVG of layer {:?} has no stroked path. Give a path a stroke and stroke-width in the SVG", v.id)));
         }

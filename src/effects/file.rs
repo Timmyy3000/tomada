@@ -165,6 +165,20 @@ impl Param {
         }
     }
 
+    /// `value` kept inside what the parameter takes: an easing can run past
+    /// its key.
+    pub fn held(&self, value: ParamValue) -> ParamValue {
+        match (self, value) {
+            (Param::Number { min, max, .. }, ParamValue::Number(v)) => ParamValue::Number(v.clamp(*min, *max)),
+            (Param::Point { min, max, .. }, ParamValue::Point { x, y }) => ParamValue::Point {
+                x: x.clamp(*min, *max),
+                y: y.clamp(*min, *max),
+            },
+            (Param::Color { .. }, ParamValue::Color(Rgb(c))) => ParamValue::Color(Rgb(c.map(|v| v.clamp(0.0, 255.0)))),
+            (_, value) => value,
+        }
+    }
+
     /// The value as the shader is given it.
     pub fn slot(&self, value: &ParamValue) -> [f32; 4] {
         match (self, value) {
