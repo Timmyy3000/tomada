@@ -21,7 +21,7 @@ export interface Unplayable {
 export const CONVERT_FIX = "Convert it to MP4 (H.264 video, AAC sound) and import that.";
 
 const NAMES: Record<string, string> = {
-  h264: "H.264", hevc: "HEVC (H.265)", av1: "AV1", vp9: "VP9", vp8: "VP8", mpeg4: "MPEG-4 Part 2", mpeg2video: "MPEG-2", prores: "ProRes",
+  h264: "H.264", hevc: "HEVC (H.265)", av1: "AV1", vp9: "VP9", vp8: "VP8", mpeg4: "MPEG-4 Part 2", mpeg2video: "MPEG-2", prores: "ProRes", ffv1: "FFV1", dnxhd: "DNxHD", cfhd: "CineForm",
   aac: "AAC", ac3: "AC-3 (Dolby Digital)", eac3: "E-AC-3 (Dolby Digital Plus)", ac4: "AC-4", dts: "DTS", truehd: "Dolby TrueHD",
   opus: "Opus", vorbis: "Vorbis", flac: "FLAC", mp3: "MP3", mp2: "MP2", pcm: "PCM", alac: "ALAC",
 };
@@ -37,6 +37,9 @@ const VIDEO_TYPES: Record<string, string | null> = {
   mpeg4: 'video/mp4; codecs="mp4v.20.9"',
   mpeg2video: null,
   prores: null,
+  ffv1: null,
+  dnxhd: null,
+  cfhd: null,
 };
 const AUDIO_TYPES: Record<string, string | null> = {
   aac: 'audio/mp4; codecs="mp4a.40.2"',
@@ -246,12 +249,16 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(bump);
 };
 
-export function useUnplayable(asset: MediaAsset | undefined): Unplayable | null {
+/** Changes with every finding, for what is worked out from several files. */
+export const useUnplayableVersion = () =>
   useSyncExternalStore(
     subscribe,
     () => version,
     () => version,
   );
+
+export function useUnplayable(asset: MediaAsset | undefined): Unplayable | null {
+  useUnplayableVersion();
   return unplayableOf(asset);
 }
 

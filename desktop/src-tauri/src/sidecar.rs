@@ -4,6 +4,7 @@
 //! and streams the child's stdout lines back over a channel. A script in the webview can't pick the program, its
 //! arguments or its environment, and can only point it at a folder the app was already granted.
 
+use crate::outside::Listed;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -54,7 +55,7 @@ impl Sidecars {
 /// `\\?\C:\x` → `C:\x`, `\\?\UNC\s\x` → `\\s\x`: canonical Windows paths, in the form the sidecars take.
 pub fn plain(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy().into_owned();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+    if let Some((_, rest)) = s.split_at_checked(8).filter(|(head, _)| head.eq_ignore_ascii_case(r"\\?\UNC\")) {
         return PathBuf::from(format!(r"\\{rest}"));
     }
     match s.strip_prefix(r"\\?\") {
@@ -64,7 +65,7 @@ pub fn plain(p: PathBuf) -> PathBuf {
 }
 
 /// Folders no sidecar may work in: the system's own.
-fn os_folders() -> Vec<PathBuf> {
+pub fn os_folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"]
         .iter()
         .filter_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from))
@@ -75,7 +76,7 @@ fn os_folders() -> Vec<PathBuf> {
     out.into_iter().filter_map(|p| p.canonicalize().ok().map(plain)).collect()
 }
 
-fn home_folder() -> Option<PathBuf> {
+pub fn home_folder() -> Option<PathBuf> {
     let k = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(k).filter(|v| !v.is_empty()).and_then(|h| PathBuf::from(h).canonicalize().ok()).map(plain)
 }
@@ -165,9 +166,11 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
     let (home, os) = (home_folder(), os_folders());
     let scope = app.fs_scope();
     let in_scope = |p: &Path| scope.is_allowed(p);
+    let mut engine_root = None;
     let command = match kind.as_str() {
         "engine" => {
             work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
+            engine_root = Some(PathBuf::from(&path));
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
             let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"]);
             with_bundled_ffmpeg(engine)?
@@ -190,6 +193,9 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
         *next += 1;
         *next
     };
+    if let Some(root) = engine_root {
+        app.state::<Listed>().started(id, root);
+    }
     state.children.lock().unwrap().insert(id, child);
     tauri::async_runtime::spawn(async move {
         let (mut out, mut err) = (Vec::<u8>::new(), Vec::<u8>::new());
@@ -198,6 +204,8 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                 CommandEvent::Stdout(bytes) => {
                     out.extend_from_slice(&bytes);
                     for line in take_lines(&mut out) {
+                        // Before the webview hears it, so what it then asks about is known.
+                        app.state::<Listed>().received(id, &line);
                         let _ = on_event.send(SidecarEvent::Line { line });
                     }
                 }
@@ -212,6 +220,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                     for line in take_lines(&mut out) {
                         let _ = on_event.send(SidecarEvent::Line { line });
                     }
+                    app.state::<Listed>().ended(id);
                     app.state::<Sidecars>().children.lock().unwrap().remove(&id);
                     let _ = on_event.send(SidecarEvent::Exit { code: p.code, stderr: String::from_utf8_lossy(&err).into_owned() });
                     break;
@@ -225,12 +234,13 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
 
 /// Write one line to a sidecar's stdin.
 #[tauri::command]
-pub fn sidecar_write(state: State<'_, Sidecars>, id: u32, line: String) -> Result<(), String> {
+pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, id: u32, line: String) -> Result<(), String> {
     if line.contains('\n') {
         return Err("a line can't contain a newline".into());
     }
     let mut children = state.children.lock().unwrap();
     let child = children.get_mut(&id).ok_or("that process has stopped")?;
+    listed.sent(id, &line);
     child.write(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
 }
 

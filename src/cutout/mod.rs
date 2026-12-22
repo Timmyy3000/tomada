@@ -25,7 +25,7 @@ pub use sheet::Sheet;
 
 /// Goes into the key a finished matte is found by. Change it when the same
 /// request gives a different matte.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Most frames one matte covers: two minutes at 30 frames a second.
 pub const MAX_FRAMES: i64 = 3600;
 /// Side of the square picture the person model sees.
@@ -89,6 +89,107 @@ impl Touch {
     fn covers(&self, i: usize) -> bool {
         let (dx, dy) = ((i % G) as f32 + 0.5 - self.point().0, (i / G) as f32 + 0.5 - self.point().1);
         dx * dx + dy * dy < 7.0 * 7.0
+    }
+}
+
+/// Something that does not belong, by a point on it and its colour there.
+#[derive(Clone)]
+struct Unlike {
+    touch: Touch,
+    colour: [f32; 3],
+}
+
+impl Unlike {
+    /// The middle colour of a little of the picture round the point, so a
+    /// stroke of a pen beside it does not count.
+    fn new(touch: Touch, rgb: &[u8], width: usize) -> Unlike {
+        let height = rgb.len() / 3 / width;
+        let r = (width / 180).max(3);
+        let (x, y) = (
+            ((touch.x * width as f32) as usize).min(width - 1),
+            ((touch.y * height as f32) as usize).min(height - 1),
+        );
+        let colour = [0, 1, 2].map(|c| {
+            let mut near: Vec<u8> = (y.saturating_sub(r)..(y + r + 1).min(height))
+                .flat_map(|y| (x.saturating_sub(r)..(x + r + 1).min(width)).map(move |x| rgb[(y * width + x) * 3 + c]))
+                .collect();
+            near.sort_unstable();
+            near[near.len() / 2] as f32
+        });
+        Unlike { touch, colour }
+    }
+
+    fn off(&self, c: [f32; 3]) -> f32 {
+        (0..3).map(|i| (c[i] - self.colour[i]).abs()).fold(0.0, f32::max)
+    }
+
+    /// Take what looks like it out of a matte, near the point and near the
+    /// edge, and with it anything as thin as handwriting. What looks
+    /// different, such as hair in front of it, stays. `deep` is how far
+    /// inside the person each cell is, 0 to 1: nothing is taken there.
+    fn erase(&self, alpha: &mut [f32], rgb: &[u8], width: usize, deep: &[f32]) {
+        let height = alpha.len() / width;
+        let reach = width as f32 / 16.0;
+        let (cx, cy) = (self.touch.x * width as f32, self.touch.y * height as f32);
+        let side = |c: f32, size: usize| ((c - reach).max(0.0) as usize, ((c + reach).ceil() as usize + 1).min(size));
+        let ((x0, x1), (y0, y1)) = (side(cx, width), side(cy, height));
+        let (w, h) = (x1 - x0, y1 - y0);
+        let differs: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let p = &rgb[((y0 + i / w) * width + x0 + i % w) * 3..][..3];
+                ramp(self.off([p[0] as f32, p[1] as f32, p[2] as f32]), 25.0, 70.0)
+            })
+            .collect();
+        // Thin things go: only what holds a small square anywhere is kept.
+        let r = (width / 360).max(1);
+        let least = |v: &[f32], sign: f32| -> Vec<f32> {
+            let pass = |v: &[f32], step: usize, along: &dyn Fn(usize) -> (usize, usize)| -> Vec<f32> {
+                (0..w * h)
+                    .map(|i| {
+                        let (at, size) = along(i);
+                        (at.saturating_sub(r)..(at + r + 1).min(size))
+                            .map(|q| v[i + q * step - at * step] * sign)
+                            .fold(f32::MAX, f32::min)
+                            * sign
+                    })
+                    .collect()
+            };
+            pass(&pass(v, 1, &|i| (i % w, w)), w, &|i| (i / w, h))
+        };
+        let stays = least(&least(&differs, 1.0), -1.0);
+        let stays: Vec<f32> = stays.iter().zip(&differs).map(|(s, d)| s.min(*d)).collect();
+        // Only what is joined to the outside or to the point, through more of
+        // the same: a forehead as bright as the wall has hair in between.
+        let mut joined = vec![false; w * h];
+        let mut next: Vec<usize> = (0..w * h)
+            .filter(|i| {
+                let (x, y) = (x0 + i % w, y0 + i / w);
+                stays[*i] < 0.5 && (alpha[y * width + x] < 0.3 || (x as f32 - cx).abs().max((y as f32 - cy).abs()) <= r as f32)
+            })
+            .collect();
+        next.iter().for_each(|i| joined[*i] = true);
+        while let Some(i) = next.pop() {
+            for (step, ok) in [(1, i % w + 1 < w), (w, i / w + 1 < h)] {
+                let on = ok.then(|| i + step);
+                let back = (if step == 1 { i % w > 0 } else { i / w > 0 }).then(|| i - step);
+                for q in on.into_iter().chain(back) {
+                    if !joined[q] && stays[q] < 0.5 {
+                        joined[q] = true;
+                        next.push(q);
+                    }
+                }
+            }
+        }
+        // And the soft border of it.
+        let joined = box_mean(&joined.iter().map(|j| *j as u8 as f32).collect::<Vec<_>>(), w, h, 1);
+        let cell = |v: usize, size: usize| v as f32 * G as f32 / size as f32;
+        let deep = resize(deep, (G, G), (cell(x0, width), cell(y0, height), cell(x1, width), cell(y1, height)), (w, h));
+        for i in 0..w * h {
+            let (x, y) = (x0 + i % w, y0 + i / w);
+            let far = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt() / reach;
+            let here = ramp(far, 1.0, 0.8) * (1.0 - deep[i]) * (joined[i] * 4.0).min(1.0);
+            alpha[y * width + x] *= 1.0 - here * (1.0 - stays[i]);
+        }
     }
 }
 
@@ -175,6 +276,8 @@ struct Key {
     see: Vec<f32>,
     low: Vec<f32>,
     small: Vec<[f32; 3]>,
+    /// The colours at the points on it that do not belong.
+    unlike: Vec<Unlike>,
 }
 
 /// Follows people from key frame to key frame.
@@ -309,7 +412,12 @@ impl Tracker<'_> {
             }
             let ask = ask_for(p, was, &mine, lately);
             let fit = |c: &Candidate| {
-                c.score + old.map_or(0.0, |o| 2.0 * overlap(&c.mask, o)) + mine.iter().filter(|t| (c.mask[t.cell()] > 0.0) == t.belongs).count() as f32 * 4.0
+                // A point corrects a person; it does not make a scrap of them.
+                let scrap = self.one && old.is_some_and(|o| (c.mask.iter().filter(|v| **v > 0.0).count() as f32) < 0.3 * area(o) as f32);
+                let held = if scrap { -100.0 } else { 0.0 };
+                held + c.score
+                    + old.map_or(0.0, |o| 2.0 * overlap(&c.mask, o))
+                    + mine.iter().filter(|t| (c.mask[t.cell()] > 0.0) == t.belongs).count() as f32 * 4.0
             };
             let answers = self.models.pick(&ask)?;
             now[p] = answers.iter().max_by(|a, b| fit(a).total_cmp(&fit(b))).map(|c| c.mask.clone());
@@ -328,14 +436,16 @@ impl Tracker<'_> {
             }
         }
         held.retain(|h| !dropped.contains(&h.0));
-        // A point the model would not follow is followed here.
+        // A point the model would not follow is followed here: against
+        // something, for what looks like it.
+        let alike = |t: &Touch, i: usize| key.unlike.iter().any(|u| u.touch.x == t.x && u.touch.y == t.y && u.off(key.small[i]) < 45.0);
         for (p, t, _) in fresh.iter().filter(|f| !dropped.contains(&f.0)) {
             let Some(m) = now[*p].as_mut().filter(|m| (m[t.cell()] > 0.0) != t.belongs) else {
                 continue;
             };
             m.iter_mut()
                 .enumerate()
-                .filter(|(i, _)| t.covers(*i))
+                .filter(|(i, _)| t.covers(*i) && (t.belongs || alike(t, *i)))
                 .for_each(|(_, v)| *v = if t.belongs { 4.0 } else { -4.0 });
         }
 
@@ -390,8 +500,18 @@ fn ask_for(p: usize, was: &[Option<Mask>], mine: &[Touch], lately: &[f32]) -> Pr
         // Six well apart: with fewer the model is unsure of faces and
         // hands. None on what only this model took for the person, or
         // a cushion once taken along would be asked for ever after.
-        let extra = taken_along(m, |i| lately[i] >= 0.3, mine);
+        let mut extra = taken_along(m, |i| lately[i] >= 0.3, mine);
         let no = deep(|i| m[i] > 0 && extra[i], 1);
+        // Nor on what someone said does not belong: near the point, and the
+        // whole of a piece that stands apart.
+        for t in mine.iter().filter(|t| !t.belongs) {
+            for piece in pieces(|i| m[i] > 0) {
+                if piece.len() * 2 < area(m) && piece.iter().any(|i| t.covers(*i)) {
+                    piece.iter().for_each(|i| extra[*i] = true);
+                }
+            }
+            (0..CELLS).filter(|i| t.covers(*i)).for_each(|i| extra[i] = true);
+        }
         ask.yes.extend(deep(|i| m[i] > 0 && !extra[i], 6 - no.len()));
         ask.no.extend(no);
         let on = |i: usize| m[i] > 0 || mine.iter().any(|t| t.belongs && t.covers(i));
@@ -492,6 +612,12 @@ fn read_keys(o: &Order, keys: &[i64], order: &[usize], send: impl Fn(Result<Key>
             see: planes(&rgb, o.width, all, SEE, SEE),
             low: planes(&rgb, o.width, all, LOW.0, LOW.1),
             small: small(&rgb, o.width),
+            unlike: o
+                .touches
+                .iter()
+                .filter(|t| !t.belongs && t.frame == keys[at])
+                .map(|t| Unlike::new(*t, &rgb, o.width))
+                .collect(),
         }
     };
     let mut rest = order;
@@ -584,6 +710,8 @@ struct Known {
     either: Vec<f32>,
     /// Not the background seen there before.
     moved: Vec<f32>,
+    /// Just the background seen there before.
+    bare: Vec<bool>,
     /// Whose it is, if somebody's.
     share: Vec<f32>,
     /// Where the edge model is listened to.
@@ -605,6 +733,7 @@ struct Plan<'a> {
     /// The part of the picture the edge model sees, and at what size.
     part: Rect,
     net: (usize, usize),
+    unlike: Vec<Unlike>,
 }
 
 /// One frame's matte, and how doubtful it is.
@@ -647,6 +776,7 @@ impl Plan<'_> {
             whole[i] = loose[i];
         }
         let loose = blur(&erode(&whole, 1), 0.8);
+        let bare = d.iter().map(|d| *d < 6.0).collect();
         let mid = between(&ma, &mb);
 
         // Whose it is, where the edge model sees somebody: the nearest person's.
@@ -687,6 +817,7 @@ impl Plan<'_> {
             mid,
             either,
             moved,
+            bare,
             share,
             allow,
             loose,
@@ -695,7 +826,7 @@ impl Plan<'_> {
     }
 
     fn draw(&self, f: Frame, known: Known, net: &[f32], last: &mut Option<Last>) -> (Drawn, Vec<u8>) {
-        let Frame { at, rgb, small, guide, .. } = f;
+        let Frame { rgb, small, guide, .. } = f;
         let o = self.order;
         let (w, h) = (o.width, o.height);
         let Known {
@@ -703,6 +834,7 @@ impl Plan<'_> {
             mid,
             either,
             moved,
+            bare,
             share,
             mut allow,
             loose,
@@ -735,6 +867,18 @@ impl Plan<'_> {
             }
         }
 
+        let wanted = |piece: &[usize]| o.touches.iter().any(|t| t.belongs && piece.iter().any(|i| t.covers(*i)));
+        // What was there on both key frames may have been away in between.
+        for piece in pieces(|i| both[i] > 0.05).iter().filter(|p| !wanted(p)) {
+            piece.iter().filter(|i| bare[**i] && seen[**i] < 0.3).for_each(|i| both[*i] = 0.0);
+        }
+        // And what moved past where it was on either is still theirs, when
+        // the edge model sees it joined to them.
+        for piece in pieces(|i| seen[i] > 0.4 && (moved[i] > 0.5 || allow[i] > 0.5)) {
+            if piece.iter().any(|i| either[*i] > 0.0) {
+                piece.iter().for_each(|i| allow[*i] = allow[*i].max(share[*i]));
+            }
+        }
         // Solid: well inside on both key frames. A solid piece the edge
         // model sees nobody in, and that does not move, is furniture,
         // unless someone said it belongs.
@@ -742,7 +886,7 @@ impl Plan<'_> {
         for piece in pieces(|i| both[i] > 0.05) {
             let mean = |v: &[f32]| piece.iter().map(|i| v[*i]).sum::<f32>() / piece.len() as f32;
             if mean(&seen) < 0.3 && mean(&moved) < 0.3 {
-                if o.touches.iter().any(|t| t.belongs && piece.iter().any(|i| t.covers(*i))) {
+                if wanted(&piece) {
                     piece.iter().for_each(|i| asked[*i] = both[*i]);
                 }
                 piece.iter().for_each(|i| both[*i] = 0.0);
@@ -777,14 +921,6 @@ impl Plan<'_> {
                 }
             }
         }
-        // "This does not belong", for half a second each way.
-        let still_near = |t: &Touch| (t.frame - at).abs() <= o.step * 3;
-        for t in o.touches.iter().filter(|t| !t.belongs && still_near(t)) {
-            for i in (0..CELLS).filter(|i| t.covers(*i) && either[*i] < 0.5) {
-                (allow[i], fill[i]) = (0.0, 0.0);
-            }
-        }
-
         // Steady: where the picture has not changed, neither does the edge.
         let steady: Option<Vec<f32>> = last.as_ref().map(|l| {
             let d: Vec<f32> = small
@@ -826,10 +962,28 @@ impl Plan<'_> {
             }
         });
 
+        // What someone said does not belong, for as long as it is there: its
+        // place looks as it did, or the person is in front of it.
+        let cells: Vec<f32> = (0..CELLS).map(|i| fill[i].max(seen[i] * allow[i])).collect();
+        let mut deep = None;
+        for u in &self.unlike {
+            let i = u.touch.cell();
+            if u.off(small[i]) < 45.0 || mid[i] > 0.5 {
+                u.erase(
+                    &mut alpha,
+                    &rgb,
+                    w,
+                    deep.get_or_insert_with(|| {
+                        // The picture's border is an edge here: a thing may come in from it.
+                        let inside = |i: usize| i % G > 0 && i % G < G - 1 && i / G > 0 && i / G < G - 1;
+                        blur(&erode(&(0..CELLS).map(|i| if inside(i) { cells[i] } else { 0.0 }).collect::<Vec<_>>(), 9), 1.5)
+                    }),
+                );
+            }
+        }
         crate::timing::add("cutout: draw, full size", clock);
         // How sure: where the two models disagree away from the edge, where
         // it is half there, and where it changed though the picture did not.
-        let cells: Vec<f32> = (0..CELLS).map(|i| fill[i].max(seen[i] * allow[i])).collect();
         let (inner, outer) = (erode(&mid, 3), dilate(&mid, 3));
         let size = mid.iter().sum::<f32>().max(CELLS as f32 / 200.0);
         let sum = |f: &dyn Fn(usize) -> f32| (0..CELLS).map(f).sum::<f32>() / size;
@@ -1020,6 +1174,7 @@ pub fn make(
 
     let mut smalls: Vec<Small> = vec![Vec::new(); keys.len()];
     let mut guess = None;
+    let mut unlike: Vec<Unlike> = Vec::new();
     let mut track = Tracker {
         models,
         one: order.person.is_some(),
@@ -1061,6 +1216,18 @@ pub fn make(
                 if smalls[*at].is_empty() {
                     smalls[*at] = key.small.iter().map(|c| [c[0] as u8, c[1] as u8, c[2] as u8, 0]).collect();
                 }
+                // Once for each, though a key frame may be visited again.
+                unlike.extend(
+                    key.unlike
+                        .iter()
+                        .filter(|k| {
+                            !unlike
+                                .iter()
+                                .any(|u| u.touch.frame == k.touch.frame && u.touch.x == k.touch.x && u.touch.y == k.touch.y)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                );
                 let first = pass.from.is_none() && nth == 0;
                 let touches: Vec<Touch> = order.touches.iter().filter(|t| !first && t.frame == keys[*at]).copied().collect();
                 let begin = order.person.filter(|_| first);
@@ -1199,6 +1366,7 @@ pub fn make(
         rest,
         part,
         net,
+        unlike,
     };
     let clock = crate::timing::add("cutout: plan", clock);
 

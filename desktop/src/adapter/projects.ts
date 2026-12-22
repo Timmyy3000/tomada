@@ -1,0 +1,282 @@
+import type { Id, Project, RecentProject } from "../domain/types";
+import type { NewProject, TomadaClient } from "./client";
+import type { DesktopEngineClient } from "./desktop";
+import type { Host } from "./host/host";
+import { joinNative } from "./host/paths";
+
+/*
+ * Projects in any folder. The workspace has the client it always had, and its projects keep their ids (paths from the
+ * workspace). A project anywhere else goes by its full path, and is opened by a client of its own, whose engine can
+ * reach that project's folder and nothing else. One in a folder inside the workspace can be either: its media is found
+ * from the folder its engine was started in, so it always gets the kind it was made with (`rooted`). Which files the app may open is the native side's to say
+ * (src-tauri/src/projects.rs): here is only the routing.
+ */
+
+export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "projectRooted" | "rootProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder">;
+
+/** Folder clients kept once nothing shows them, for their chats, unfinished work and a quick way back. */
+const KEPT = 3;
+
+interface Folder {
+  client: DesktopEngineClient;
+  /** Calls not answered yet: an export or an agent's turn goes on after its project is left. */
+  busy: number;
+  used: number;
+}
+
+/** A project outside the workspace: the full path of a .toma file. */
+export const isElsewhere = (id: unknown): id is Id => typeof id === "string" && /\.toma$/i.test(id) && /^(?:[A-Za-z]:[\\/]|[\\/])/.test(id);
+const split = (path: string): [folder: string, name: string] => {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return [path.slice(0, at), path.slice(at + 1)];
+};
+/** One key for a path however it is written; Windows ignores case, and only its paths start with a drive or \\. */
+const keyOf = (path: string) => {
+  const p = path.replace(/\\/g, "/").replace(/\/+$/, "");
+  return /^(?:[A-Za-z]:|\/\/)/.test(p) ? p.toLowerCase() : p;
+};
+
+class Projects {
+  private readonly folders = new Map<string, Promise<Folder>>();
+  private readonly live = new Map<string, Folder>();
+  private readonly exits = new Set<() => void>();
+  /** Length and rate of projects opened in this run, for their cards. */
+  private readonly seen = new Map<string, Pick<RecentProject, "duration" | "fps">>();
+  /** Engines that stopped by themselves and are not started again yet. */
+  private readonly dead = new Set<DesktopEngineClient>();
+  private shown: Id | null = null;
+  private uses = 0;
+
+  constructor(
+    readonly base: DesktopEngineClient,
+    private readonly workspace: string,
+    private readonly open: (folder: string) => Promise<DesktopEngineClient>,
+    private readonly host: ProjectsHost,
+    /** Where new projects go; null is the workspace. */
+    private newFolder: string | null,
+  ) {
+    base.onEngineExit(() => void this.dead.add(base));
+  }
+
+  get defaultFolder(): string {
+    return this.newFolder ?? this.workspace;
+  }
+
+  /** The client that has `id`, and what it calls it. */
+  at(id: Id): { folder: Folder; id: Id } | null {
+    const [folder, name] = split(id);
+    const f = this.live.get(keyOf(folder));
+    return f ? { folder: f, id: name } : null;
+  }
+
+  private folder(path: string): Promise<Folder> {
+    const key = keyOf(path);
+    const known = this.folders.get(key);
+    if (known) return known;
+    const started = this.open(path).then((client) => {
+      const f: Folder = { client, busy: 0, used: ++this.uses };
+      this.live.set(key, f);
+      client.onEngineExit(() => {
+        // Only the project on screen has something to say; any other starts again when it is next opened.
+        if (this.shown && isElsewhere(this.shown) && this.at(this.shown)?.folder === f) {
+          this.dead.add(client);
+          for (const cb of this.exits) cb();
+        } else this.drop(key);
+      });
+      return f;
+    });
+    this.folders.set(key, started);
+    started.catch(() => this.folders.delete(key));
+    return started;
+  }
+
+  private drop(key: string): void {
+    const f = this.live.get(key);
+    this.live.delete(key);
+    this.folders.delete(key);
+    if (f) this.dead.delete(f.client);
+    f?.client.close();
+  }
+
+  private tidy(): void {
+    const shown = this.shown && isElsewhere(this.shown) ? this.at(this.shown)?.folder : undefined;
+    const idle = [...this.live].filter(([, f]) => !f.busy && f !== shown).sort(([, a], [, b]) => b.used - a.used);
+    for (const [key] of idle.slice(KEPT)) this.drop(key);
+  }
+
+  projectAt(path: string): Id | null {
+    return this.base.projectAt(path) ?? (isElsewhere(path) ? path : null);
+  }
+
+  /** Whether the project at `path` is opened by an engine of its own folder. */
+  private async rooted(path: string): Promise<boolean> {
+    const rel = this.base.projectAt(path);
+    if (rel === null) return true;
+    if (!/[\\/]/.test(rel)) return false;
+    const noted = await this.host.projectRooted(path).catch(() => null);
+    if (noted !== null) return noted;
+    // From before that was noted: where its media is says it. Without any the workspace's opens it, as it always did,
+    // and nothing is noted until there is some.
+    const own = await this.base.rootedInOwnFolder(rel).catch(() => null);
+    if (own !== null) await this.host.rootProject(path, own).catch(() => {});
+    return own ?? false;
+  }
+
+  async openProject(id: Id): Promise<Project> {
+    // Shown already: a refresh after an edit, not the user choosing it again.
+    const open = id === this.shown && isElsewhere(id) ? this.at(id) : null;
+    if (open) return this.openIn(open.folder, id);
+    if (id === this.shown) return this.base.openProject(id);
+    const path = isElsewhere(id) ? id : joinNative(this.workspace, id);
+    const inside = this.base.projectAt(path);
+    if (!(await this.rooted(path))) return this.base.openProject(inside ?? id);
+    // Inside the workspace the app has access already, whoever chose it; choosing puts it in Recent.
+    const chosen = this.host.openChosenProject(path);
+    const real = inside === null ? await chosen : await chosen.catch(() => path);
+    return this.openIn(await this.folder(split(real)[0]), real);
+  }
+
+  private async openIn(f: Folder, path: string): Promise<Project> {
+    f.used = ++this.uses;
+    return this.named(await f.client.openProject(split(path)[1]), path);
+  }
+
+  async createProject(input: NewProject): Promise<Project> {
+    if (keyOf(input.folder) === keyOf(this.workspace)) return this.base.createProject(input);
+    // Its drive can have been plugged in since the app started: that opens it again.
+    await this.host.newProjectsFolder();
+    const f = await this.folder(input.folder);
+    f.used = ++this.uses;
+    const project = await f.client.createProject({ ...input, folder: "" });
+    const path = await this.host.openChosenProject(joinNative(input.folder, project.id));
+    // Its media will be found from here, wherever new projects go later.
+    if (this.base.projectAt(path) !== null) await this.host.rootProject(path, true);
+    return this.named(project, path);
+  }
+
+  private named(project: Project, path: string): Project {
+    this.seen.set(keyOf(path), { duration: project.sequence.clips.reduce((n, c) => Math.max(n, c.start + c.duration), project.sequence.graphicsEnd ?? 0), fps: project.sequence.fps });
+    return { ...project, id: path };
+  }
+
+  async listRecents(): Promise<RecentProject[]> {
+    const [here, chosen] = await Promise.all([this.base.listRecents(), this.host.recentProjects().catch(() => [])]);
+    // The workspace's own list has what is at its top, and what this run opened. A project further down that it lacks was
+    // chosen, or made in the folder for new ones.
+    const listed = new Set(here.map((r) => keyOf(r.path)));
+    const elsewhere = chosen
+      .filter((c) => {
+        const id = this.base.projectAt(c.path);
+        return id === null || (/[\\/]/.test(id) && !listed.has(keyOf(c.path)));
+      })
+      .map((c): RecentProject => {
+        const [folder, name] = split(c.path);
+        return { id: c.path, name: name.replace(/\.toma$/i, ""), folder, path: c.path, modifiedAt: c.opened, openedAt: c.opened, duration: 0, fps: 0, ...this.seen.get(keyOf(c.path)), missing: !c.present };
+      });
+    return [...here, ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
+  }
+  // One in a folder inside the workspace can be in both lists.
+  async removeRecent(id: Id): Promise<void> {
+    if (!isElsewhere(id)) await this.base.removeRecent(id);
+    if (isElsewhere(id) || /[\\/]/.test(id)) await this.host.forgetProject(isElsewhere(id) ? id : joinNative(this.workspace, id));
+  }
+  async restoreRecent(recent: RecentProject): Promise<void> {
+    if (!isElsewhere(recent.id)) await this.base.restoreRecent(recent);
+    if (isElsewhere(recent.id) || /[\\/]/.test(recent.id)) await this.host.restoreProject(isElsewhere(recent.id) ? recent.id : joinNative(this.workspace, recent.id));
+  }
+
+  /** Each folder's client reports what it shows: the one that shows something last, so that is what stands. */
+  showing(id: Id | null): void {
+    this.shown = id;
+    const at = id !== null && isElsewhere(id) ? this.at(id) : null;
+    for (const f of this.live.values()) if (f !== at?.folder) f.client.showing(null);
+    if (at) {
+      this.base.showing(null);
+      at.folder.client.showing(at.id);
+    } else this.base.showing(id);
+    // One whose engine stopped while it was shown starts afresh when it is next opened.
+    for (const [key, f] of [...this.live]) if (f !== at?.folder && this.dead.has(f.client)) this.drop(key);
+    this.tidy();
+  }
+
+  /** By path, not by project: it needs no engine. */
+  revealPath(path: string): Promise<void> {
+    return this.base.revealPath(path);
+  }
+
+  // A chat's id names no project: its own client knows it, and the others do nothing with it.
+  approveAgent(chatId: Id, approvalId: string, allow: boolean): void {
+    for (const c of this.all()) c.approveAgent(chatId, approvalId, allow);
+  }
+  stopAgent(chatId: Id): void {
+    for (const c of this.all()) c.stopAgent(chatId);
+  }
+
+  onEngineExit(cb: () => void): () => void {
+    this.exits.add(cb);
+    const stop = this.base.onEngineExit(cb);
+    return () => {
+      this.exits.delete(cb);
+      stop();
+    };
+  }
+  get restartEngine(): (() => Promise<void>) | undefined {
+    if (!this.base.restartEngine) return undefined;
+    // Those that stopped, whichever project is shown.
+    return async () => {
+      for (const client of [...this.dead]) {
+        await client.restartEngine?.();
+        this.dead.delete(client);
+      }
+    };
+  }
+
+  async pickNewProjectsFolder(): Promise<void> {
+    this.newFolder = (await this.host.pickNewProjectsFolder()) ?? this.newFolder;
+  }
+  async resetNewProjectsFolder(): Promise<void> {
+    await this.host.resetNewProjectsFolder();
+    this.newFolder = null;
+  }
+  get newProjectsElsewhere(): boolean {
+    return this.newFolder !== null;
+  }
+
+  private all(): DesktopEngineClient[] {
+    return [this.base, ...[...this.live.values()].map((f) => f.client)];
+  }
+  close(): void {
+    for (const c of this.all()) c.close();
+  }
+}
+
+/**
+ * One client over all of them. What Projects doesn't answer itself goes to the client of the project named first in the
+ * call, or to the workspace's.
+ */
+export function withProjectsAnywhere(base: DesktopEngineClient, workspace: string, open: (folder: string) => Promise<DesktopEngineClient>, host: ProjectsHost, newFolder: string | null): TomadaClient {
+  const projects = new Projects(base, workspace, open, host, newFolder);
+  return new Proxy(projects, {
+    has: (target, prop) => prop in target || prop in base,
+    get(target, prop) {
+      if (prop in target) {
+        const own: unknown = Reflect.get(target, prop, target);
+        return typeof own === "function" ? own.bind(target) : own;
+      }
+      const value: unknown = Reflect.get(base, prop, base);
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        const at = isElsewhere(args[0]) ? target.at(args[0]) : null;
+        if (!at) return value.apply(base, args) as unknown;
+        const { client } = at.folder;
+        const result = (Reflect.get(client, prop, client) as (...a: unknown[]) => unknown).apply(client, [at.id, ...args.slice(1)]);
+        if (result instanceof Promise) {
+          at.folder.busy++;
+          const done = () => void at.folder.busy--;
+          result.then(done, done);
+        }
+        return result;
+      };
+    },
+  }) as unknown as TomadaClient;
+}

@@ -19,6 +19,8 @@ struct Blocks {
     hole: bool,
     /// The person model takes this door for part of whoever is asked about.
     door: bool,
+    /// The edge model takes the door for a person too.
+    fooled: bool,
     asked: usize,
 }
 
@@ -67,13 +69,15 @@ impl Models for Blocks {
             Candidate { score: 0.9, mask: bit },
             Candidate {
                 score: 0.4,
-                mask: mask(&|i| is(i, who) || (door && is(i, DOOR))),
+                mask: mask(&|i| is(i, who) || (door && who != RED && is(i, DOOR))),
             },
         ])
     }
     fn edges(&mut self, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
         let n = w * h;
-        let mut out: Vec<f32> = (0..n).map(|i| (like(&p, n, i, RED) || like(&p, n, i, BLUE)) as u8 as f32).collect();
+        let mut out: Vec<f32> = (0..n)
+            .map(|i| (like(&p, n, i, RED) || like(&p, n, i, BLUE) || self.fooled && like(&p, n, i, DOOR)) as u8 as f32)
+            .collect();
         if self.hole {
             let red: Vec<usize> = (0..n).filter(|i| like(&p, n, *i, RED)).collect();
             let (x, y) = red.iter().fold((0, 0), |(x, y), i| (x + i % w, y + i / w));
@@ -297,6 +301,59 @@ fn a_point_adds_or_removes_on_both_sides_of_its_frame() {
             shown(a, places(f).1)
         );
     }
+}
+
+#[test]
+fn one_point_takes_background_away_for_the_whole_range() {
+    let clip = Clip::new("background");
+    let file = clip.dir.join("two.mkv");
+    let door = |a: &[u8]| (78..102).flat_map(|y| (302..318).map(move |x| a[y * W + x] as u32)).sum::<u32>() as f32 / (24.0 * 16.0 * 255.0);
+    let fooled = || Blocks {
+        door: true,
+        fooled: true,
+        ..Default::default()
+    };
+    let o = Order {
+        person: Some(touch(0, 200.0, 120.0, true)),
+        ..clip.order(&file)
+    };
+    let (_, with) = run(&o, &mut fooled());
+    assert!(door(&with[50]) > 0.9, "both models take the door along: {}", door(&with[50]));
+    let o = Order {
+        touches: vec![touch(30, 310.0, 90.0, false)],
+        ..o
+    };
+    let (_, out) = run(&o, &mut fooled());
+    for (f, a) in out.iter().enumerate() {
+        assert!(
+            door(a) < 0.05 && shown(a, places(f).1) > 0.95,
+            "frame {f}: {} of the door, {} of the person",
+            door(a),
+            shown(a, places(f).1)
+        );
+    }
+}
+
+#[test]
+fn a_point_on_a_wall_takes_writing_with_it_and_leaves_hair() {
+    // A bright wall with a thin dark stroke on it, over a dark head, all of it taken for the person.
+    let (w, h) = (720, 400);
+    let wall = |x: usize, y: usize| y < 200 && !(160..163).contains(&y) && x > 0;
+    let rgb: Vec<u8> = (0..w * h)
+        .flat_map(|i| if wall(i % w, i / w) { [220, 210, 190] } else { [90, 70, 50] })
+        .collect();
+    let at = Touch {
+        frame: 0,
+        x: 0.5,
+        y: 180.0 / 400.0,
+        belongs: false,
+    };
+    let mut alpha = vec![1f32; w * h];
+    Unlike::new(at, &rgb, w).erase(&mut alpha, &rgb, w, &vec![0.0; CELLS]);
+    let at = |x: usize, y: usize| alpha[y * w + x];
+    assert!(at(360, 180) < 0.02 && at(360, 161) < 0.02 && at(380, 195) < 0.02, "wall and writing go");
+    assert!(at(360, 201) > 0.98 && at(360, 212) > 0.98, "the head stays to its edge");
+    assert!(at(500, 180) > 0.98, "far from the point nothing changes");
 }
 
 #[test]

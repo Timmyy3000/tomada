@@ -32,6 +32,11 @@ export const RANGE: Record<AnimatedProp, { min: number; max: number }> = {
   volume: { min: -60, max: 24 },
   size: { min: 4, max: 800 },
 };
+/**
+ * Where the engine stops an eased value (src/timeline.rs): back and spring run past their keys. Wider than the sliders
+ * above, which a project made elsewhere isn't held to. A turn is limited at its keys only.
+ */
+const DRAWN: Record<NumberTarget["property"], { min: number; max: number }> = { ...RANGE, scale: { min: 1, max: 10_000 }, rotation: { min: -Infinity, max: Infinity }, effect: BLUR_RANGE };
 export const DUCK_RANGE = { min: -60, max: -1 };
 
 export const isText = (c: Clip) => c.text !== undefined;
@@ -105,8 +110,7 @@ function keyValueAt(c: Clip, t: KeyTarget, frame: Frames): KeyValue {
   const a = keys[i - 1]!;
   const b = keys[i]!;
   const value = lerp(a.value, b.value, eased(b.ease, (at - a.at) / (b.at - a.at)));
-  // Back and spring run past the key; the engine stops them at the property's range.
-  return typeof value === "number" ? clampValue(t, value) : value;
+  return typeof value === "number" ? within(DRAWN[t.property as NumberTarget["property"]], value) : value;
 }
 
 /** A property's value at a timeline frame: keyframes hold before the first and after the last. */

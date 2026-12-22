@@ -160,6 +160,20 @@ describe("live refresh (project_watch)", () => {
     expect(await client.changedElsewhere("p.toma")).toBe(true);
   });
 
+  it("stopped and started at once, stays watched: the first one's unwatch isn't sent after the second's watch", async () => {
+    const e = engine();
+    const client = new EngineClient(e.t, "/ws");
+    await client.openProject("p.toma");
+    e.calls.length = 0;
+    client.watchChanges("p.toma", vi.fn(), vi.fn())();
+    const changed = vi.fn();
+    client.watchChanges("p.toma", changed, vi.fn());
+    await settle();
+    expect(e.calls.at(-1)).toBe("project_watch");
+    e.revision(3);
+    expect(changed).toHaveBeenCalled();
+  });
+
   it("falls back to polling when the engine ends the watch, and unwatches on stop", async () => {
     const { client, calls, t, ended, stop } = await watched();
     stop();

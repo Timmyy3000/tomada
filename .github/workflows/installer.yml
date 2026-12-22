@@ -150,7 +150,12 @@ jobs:
           workspaces: desktop/src-tauri -> target
       - name: The desktop host's tests
         working-directory: desktop/src-tauri
-        run: cargo test --locked
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { throw "the desktop host's tests failed" }
+          # Tomada Dev's side of it (src/dev_app.rs), which no release build compiles.
+          cargo test --locked --features dev-app
+          if ($LASTEXITCODE) { throw "Tomada Dev's tests failed" }
       # Release config: NSIS only, ffmpeg and ffprobe beside the app, the WebView2 bootstrapper inside.
       - name: Build the installer
         run: |

@@ -8,13 +8,17 @@
       "binaries/ffmpeg",
       "binaries/ffprobe"
     ],
+    "fileAssociations": [
+      { "ext": ["toma"], "name": "Tomada.Project", "description": "Tomada project", "role": "Editor" }
+    ],
     "resources": {
+      "icons/project.ico": "project.ico",
       "binaries/ffmpeg-LICENSE.txt": "licenses/ffmpeg-LICENSE.txt",
       "binaries/ffmpeg-README.txt": "licenses/ffmpeg-README.txt"
     },
     "windows": {
       "webviewInstallMode": { "type": "embedBootstrapper" },
-      "nsis": { "installMode": "currentUser" }
+      "nsis": { "installMode": "currentUser", "installerHooks": "windows/hooks.nsh" }
     }
   }
 }

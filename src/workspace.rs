@@ -20,8 +20,11 @@ use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
+use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
 use crate::{cutout, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+
+mod effects;
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -555,6 +558,8 @@ pub struct Workspace {
     /// The cutout models, loaded, for [`MODELS_KEPT`] after their last use:
     /// a cutout is often corrected and made again.
     cutout_models: Arc<Mutex<Option<(Instant, cutout::models::Real)>>>,
+    /// Effect files: those read, and which may be drawn.
+    effects: effects::Held,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -609,8 +614,8 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
     h.update(bytes);
 }
 
-/// A decoded picture, how it lies on the canvas, and its mask.
-type Picture = (image::Rgba, Placed, Option<mask::Image>);
+/// A decoded picture, how it lies on the canvas, what effect files do to it, and its mask.
+type Picture = (image::Rgba, Placed, Vec<Step>, Option<mask::Image>);
 
 /// One picture drawn over [`Under`] with a transform: a decoded frame of a
 /// media file and where it goes.
@@ -622,6 +627,8 @@ struct Over<'a> {
     width: u32,
     height: u32,
     placed: Placed,
+    /// What its stack does to it, when an effect file is part of it.
+    steps: Vec<Step>,
 }
 
 /// The key of one composited frame: `base` (see [`Workspace::key_base`]),
@@ -665,6 +672,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             if let Some(frame) = matte {
                 field(&mut h, "over matte frame", &frame.to_le_bytes());
             }
+        }
+        for step in &o.steps {
+            field(&mut h, if matches!(step, Step::Blur(_)) { "over effect blur" } else { "over effect file" }, &step.identity());
         }
     }
     for (layer, seat) in scene.layers.iter().zip(seats) {
@@ -1170,7 +1180,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2198,13 +2208,11 @@ impl Workspace {
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
-        let out = renderer.render(width, height, background, plates, groups);
-        if out.is_err() {
-            let failed = self.renderer.take();
-            // wgpu may panic while it waits for a device that is gone.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(failed)));
+        if plates.iter().any(|p| !p.steps.is_empty()) {
+            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), plates);
         }
-        out
+        let out = renderer.render(width, height, background, plates, groups);
+        out.map_err(|e| self.let_go(e, &[]))
     }
 
     /// Make the GPU fail after `frames` more drawn frames, once. For tests.
@@ -2298,7 +2306,7 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, mask)| Plate { image, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask)| Plate { image, steps, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.drawn(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
@@ -2392,6 +2400,7 @@ impl Workspace {
                 files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
             }
         }
+        let effect_files = self.effect_files(conn, tl, &stacks)?;
         // The matte each masked clip reads, a file like any other.
         let mut mattes: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
         for clip in files.keys().copied().collect::<Vec<_>>() {
@@ -2419,6 +2428,14 @@ impl Workspace {
             }
         }
         let place = |clip: usize, offset: usize| places[&(clip, if timeline::varies(tl, clip) { first + offset as i64 } else { 0 })];
+        // What effect files do to a clip's picture at one frame.
+        let steps = |clip: usize, offset: usize| -> Result<Vec<Step>> {
+            if !place(clip, offset).looks {
+                return Ok(Vec::new());
+            }
+            let c = &tl.clips[clip];
+            look::steps(c, Time::int(first + offset as i64).over(tl.frame_rate)?.minus(c.start)?, &effect_files)
+        };
         // The lowest picture of a frame, when it is the canvas exactly, is
         // what lies under the rest. Every other picture of a frame is drawn
         // over that by its framed size and its transform.
@@ -2470,7 +2487,7 @@ impl Workspace {
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, placed: *placed })).collect::<Result<Vec<Over>>>()?;
+                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].1, height: files[clip].2, placed: *placed, steps: steps(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
                 keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
@@ -2612,7 +2629,7 @@ impl Workspace {
                     }
                     _ => None,
                 };
-                pictures.push((image, placed, mask));
+                pictures.push((image, placed, steps(clip, offset)?, mask));
             }
             let rgb = self.composite(&scene, under.as_ref(), &pictures, &seats[offset], at(k))?;
             let clock = timing::start();
@@ -3303,9 +3320,18 @@ impl Workspace {
             let Some(video) = m.matte.as_ref().and_then(|hash| library.get(hash)?.info.video.as_ref()) else { continue };
             // On the source's clock; a matte holds its first and last frame past its ends.
             let (from, until) = (video.start.plus(m.matte_start)?, video.end.plus(m.matte_start)?);
-            let frame = Time::int(1).over(tl.frame_rate)?;
-            if from > c.source_in.plus(frame)? || until.plus(frame)? < c.source_in.plus(c.duration)? {
-                warnings.push(format!("the matte of clip {} covers source times {from} .. {until} s and the clip plays {} .. {} s: outside the matte its first or last frame is held", c.id, c.source_in, c.source_in.plus(c.duration)?));
+            let Some(source) = library.get(&c.media) else { continue };
+            // The source frames the clip plays, with a dissolve's past its own ends.
+            let (start, end) = timeline::plays(tl, c)?;
+            let (a, b) = (source.index.frame_at(start)?, source.index.frame_at(end)?);
+            let b = if b > a && source.index.time_of(b)? >= end { b - 1 } else { b };
+            // A frame is covered when the matte reaches its middle: the files may round times differently.
+            let half = match source.info.video.as_ref() {
+                Some(v) if v.frame_rate.is_positive() => Time::int(1).over(v.frame_rate.times(Time::int(2))?)?,
+                _ => Time::ZERO,
+            };
+            if from > source.index.time_of(a)?.plus(half)? || until < source.index.time_of(b)?.plus(half)? {
+                warnings.push(format!("the matte of clip {0} covers source times {from} .. {until} s and the clip plays {start} .. {end} s, its transitions included: outside the matte its first or last frame is held, and the cutout falls out of step. For a matte of all of it call matte_make with clip {0} and the same person and points, and set_mask with the mask it gives", c.id));
             }
         }
         for layer in state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.timed())) {
@@ -3544,15 +3570,16 @@ impl Workspace {
         let differing: Vec<bool> = pixels_a.iter().zip(&pixels_b).map(|(x, y)| x != y).collect();
         // What a frame draws from: the media, source frame, transform, effects and keys of each of its
         // pictures, not the clip ids. Keys count by their source times, which a move or trim keeps.
-        let on_source = |c: &Clip| -> Vec<(Animated, Option<String>, Vec<(Option<Time>, KeyValue, KeyEase)>)> {
-            c.keyframes.iter().map(|l| (l.property, l.effect.clone(), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
+        type Lane = ((Animated, Option<String>, Option<EffectParam>), Vec<(Option<Time>, KeyValue, KeyEase)>);
+        let on_source = |c: &Clip| -> Vec<Lane> {
+            c.keyframes.iter().map(|l| ((l.property, l.effect.clone(), l.param), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
         };
-        // A keyed clip's values are read at the frame's exact time, finer than its source frame: that counts too.
+        // A keyed clip's values, and an effect file's time, are read at the frame's exact time, finer than its source frame: that counts too.
         let source = |tl: &Timeline, s: &Stack, k: i64| {
             s.iter()
                 .map(|(clip, frame)| {
                     let c = &tl.clips[*clip];
-                    let exact = (!c.keyframes.is_empty()).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    let exact = (!c.keyframes.is_empty() || look::has_looks(c)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
                     (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, dissolve, c.mask.clone())
@@ -3833,11 +3860,12 @@ impl Workspace {
         let (info, clip) = match (&order.clip, &order.media) {
             (Some(id), None) => {
                 let (_, state, _) = store::replay(&conn, order.revision)?;
-                let clip = timeline::of(&state)?.clips.iter().find(|c| c.id == *id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?.clone();
+                let tl = timeline::of(&state)?;
+                let clip = tl.clips.iter().find(|c| c.id == *id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?;
                 if clip.stream != Stream::Video {
                     return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
                 }
-                (Self::media_named(&library, &clip.media)?, Some((clip.source_in, clip.source_in.plus(clip.duration)?)))
+                (Self::media_named(&library, &clip.media)?, Some(timeline::plays(tl, clip)?))
             }
             (None, Some(media)) => (Self::media_named(&library, media)?, None),
             _ => return Err(invalid("give clip or media: what to cut out of".into())),
@@ -3855,18 +3883,19 @@ impl Workspace {
         if last - first + 1 > cutout::MAX_FRAMES {
             return Err(invalid(format!("one matte covers at most {} frames and this range has {}; make one for each part, each clip taking the matte of its own part", cutout::MAX_FRAMES, last - first + 1)));
         }
+        // Whole frames: every time in the reply, from the first frame's own on, can be passed back.
+        let covered = (index.time_of(first)?, if last as usize + 1 < index.pts.len() { index.time_of(last + 1)? } else { video.end });
         let touch = |at: Time, x: f64, y: f64, belongs: bool| -> Result<cutout::Touch> {
             if !(0.0..=video.width as f64).contains(&x) || !(0.0..=video.height as f64).contains(&y) {
                 return Err(invalid(format!("the point ({x}, {y}) is outside the source picture, which is {} by {} pixels", video.width, video.height)));
             }
-            if at < start || at >= end {
-                return Err(invalid(format!("a point is at {at} s and the range is {start} to {end} s of source time")));
+            if at < covered.0 || at >= covered.1 {
+                return Err(invalid(format!("a point is at {at} s and the range is {} to {} s of source time", covered.0, covered.1)));
             }
             Ok(cutout::Touch { frame: index.frame_at(at)?.clamp(first, last), x: (x / video.width as f64) as f32, y: (y / video.height as f64) as f32, belongs })
         };
         let person = order.person.as_ref().map(|p| touch(p.at, p.x, p.y, true)).transpose()?;
         let touches = order.points.iter().map(|p| touch(p.at, p.x, p.y, p.belongs)).collect::<Result<Vec<_>>>()?;
-        let covered = (index.time_of(first)?, if last as usize + 1 < index.pts.len() { index.time_of(last + 1)? } else { video.end });
 
         // Where it goes: named by everything that decides it.
         let mut h = Sha256::new();
@@ -4348,6 +4377,11 @@ impl Workspace {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)
             }
             Request::AudioPrewarm { project, revision, start_sample, n_samples, tracks } => out(self.audio_prewarm(&project, revision, start_sample, n_samples, tracks.as_deref())?),
+            Request::EffectCreate { project, source, path } => out(self.effect_create(&project, source.as_deref(), path.as_deref())?),
+            Request::EffectTest { project, effect, output, clip, overwrite } => out(self.effect_test(&project, &effect, &output, clip.as_deref(), overwrite)?),
+            Request::EffectList { project } => out(self.effect_list(project.as_deref())?),
+            Request::EffectRead { effect, project } => out(self.effect_read(&effect, project.as_deref())?),
+            Request::EffectAllow { project, effect } => out(self.effect_allow(&project, effect.as_deref())?),
             Request::AudioMeasure { project, revision, start, end, tracks, master_gain_db, clean } => {
                 out(self.audio_measure(&project, &MixOptions { revision, start, end, tracks, master_gain_db, clean, ..MixOptions::default() })?)
             }

@@ -4,14 +4,18 @@
 //! it over stdio (see `src/adapter/host` and `sidecar.rs`). Files,
 //! dialogs and media playback also go through official plugins. The custom
 //! commands report what the app shows to the session record (`session.rs`),
-//! which agents' engines read; `allow_media` lets the viewer play one media file
-//! outside the workspace; `pick_project` and `show_workspace` ask for a project file and open the workspace folder,
-//! granting nothing; `reveal.rs` shows a file of the workspace in Explorer or plays an exported video; and the sidecar
+//! which agents' engines read; `outside.rs` lets the viewer play media outside a
+//! project's folder once the user allows it; `scraps.rs` deletes the app's own leftovers; `projects.rs` holds the projects chosen elsewhere; `show_workspace` opens the workspace folder; `reveal.rs` shows a file of the workspace in Explorer or plays an exported video; and the sidecar
 //! commands start, feed and stop the
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
+#[cfg(feature = "dev-app")]
+mod dev_app;
+mod outside;
+mod projects;
 mod reveal;
+mod scraps;
 mod session;
 mod sidecar;
 
@@ -45,8 +49,7 @@ fn has_media_extension(p: &Path) -> bool {
 /// Whether `path` is an existing regular media file, by extension, both as named and where it really is (a link
 /// named clip.mp4 that points at a key file is refused). Returns its canonical form.
 /// ponytail: a hard link keeps its own name, so one named clip.mp4 still passes; sniff the content if that matters.
-fn media_file(path: &str) -> Result<std::path::PathBuf, String> {
-    let p = Path::new(path);
+fn media_file(p: &Path) -> Result<std::path::PathBuf, String> {
     if !p.is_absolute() {
         return Err("not an absolute path".into());
     }
@@ -63,40 +66,48 @@ fn media_file(path: &str) -> Result<std::path::PathBuf, String> {
     Ok(canonical)
 }
 
-/// Let the viewer read one media file a project uses outside the workspace: that file only, never its folder.
-/// ponytail: the webview names the file, so any media file on disk can be opened; check it against the open
-/// project's media list here if the webview ever loads content that isn't the app's own.
-#[tauri::command]
-fn allow_media(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let file = media_file(&path)?;
-    let scope = app.asset_protocol_scope();
-    scope.allow_file(&file).map_err(|e| e.to_string())?;
-    // The webview asks with the path as the project names it; allow that spelling too when it differs.
-    if Path::new(&path) != file {
-        scope.allow_file(&path).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 /// The one workspace folder, Documents/Tomada. capabilities/default.json, tauri.conf.json's asset scope and
 /// `src/adapter/host/host.ts` name it too; workspaceFolder.test.ts checks that they agree.
+#[cfg(not(feature = "dev-app"))]
 fn workspace(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada"))
 }
 
-/// Open project: the native picker, starting in the workspace. Only the path comes back. The dialog plugin's own
-/// `open` command would also add the picked file to the fs scope for good, and a project outside the workspace is
-/// refused, so it must get nothing.
-#[tauri::command]
-async fn pick_project(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let mut dialog = app.dialog().file().set_parent(&window).set_title("Open project").add_filter("Tomada project", &["toma"]);
-    if let Ok(dir) = workspace(&app) {
-        dialog = dialog.set_directory(dir);
+#[cfg(feature = "dev-app")]
+fn workspace(_: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    dev_app::workspace()
+}
+
+/// Free bytes for this user on the disk that holds `path`, a folder the app was given.
+/// ponytail: Windows only; elsewhere null, and the preview folder is held to its fixed size alone.
+#[tauri::command(async)]
+fn free_space_at(app: tauri::AppHandle, path: std::path::PathBuf) -> Result<Option<u64>, String> {
+    use tauri_plugin_fs::FsExt;
+    if !app.fs_scope().is_allowed(&path) {
+        return Err("outside the folders Tomada was given".into());
     }
-    let Some(picked) = dialog.blocking_pick_file() else { return Ok(None) };
-    let path = picked.into_path().map_err(|e| e.to_string())?;
-    Ok(Some(path.to_str().ok_or("the file's name isn't valid text")?.to_owned()))
+    let dir = path;
+    #[cfg(windows)]
+    return free_space(&dir).map(Some);
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+fn free_space(dir: &Path) -> Result<u64, String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
+    }
+    let name: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // SAFETY: `name` is nul-terminated and outlives the call; the two results not wanted may be null.
+    let ok = unsafe { GetDiskFreeSpaceExW(name.as_ptr(), &mut available, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(available) }
 }
 
 /// Shows the workspace folder in the file manager. It takes no path: the webview can't have another folder opened.
@@ -145,14 +156,28 @@ fn set_big_icon(window: &tauri::WebviewWindow) {
 }
 
 pub fn run() {
+    let context = tauri::generate_context!();
+    // Before anything reads the environment or opens a window.
+    #[cfg(feature = "dev-app")]
+    dev_app::separate(&context.config().identifier);
     tauri::Builder::default()
+        // First, so a second start hands over its project and ends before anything else is set up.
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
-        // No grant outlives the app: picked files are copied in at once, and `allow_media` runs again when a project
+        // No grant outlives the app: picked files are copied in at once, and `outside_media` runs again when a project
         // opens. (Builds before 0.1.0-alpha.1 saved theirs in .persisted-scope, an older workspace among them.)
         // Captures the sidecars' environment now, at startup.
         .manage(sidecar::Sidecars::new())
+        .manage(outside::Listed::default())
+        .manage(outside::Looks::default())
         .setup(|app| {
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
@@ -166,11 +191,18 @@ pub fn run() {
                 });
             }
             app.manage(session);
+            app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
+            #[cfg(feature = "dev-app")]
+            projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
+            projects::opened_from_system(app.handle(), &std::env::args().collect::<Vec<_>>(), std::env::current_dir().ok().as_deref());
             // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
             // capability's static default (Documents/Tomada, keep in sync) goes in it too.
             {
                 use tauri_plugin_fs::FsExt;
                 if let Ok(dir) = workspace(app.handle()) {
+                    // Tomada Dev's configuration grants no folder of its own, for playback either.
+                    #[cfg(feature = "dev-app")]
+                    let _ = app.asset_protocol_scope().allow_directory(&dir, true);
                     let _ = app.fs_scope().allow_directory(dir, true);
                 }
             }
@@ -181,6 +213,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Heard here, not from the webview: dropping a project is what lets the app open it.
+            if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                projects::dropped(window.app_handle(), paths);
+            }
             // Back from sleep or another app: a fresh record at once, not at the next beat.
             if let WindowEvent::Focused(true) = event {
                 if let Some(s) = window.state::<Option<Arc<Session>>>().as_ref() {
@@ -191,16 +227,31 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             session_projects,
             session_roots,
-            allow_media,
-            pick_project,
+            outside::outside_media,
+            outside::answer_outside_media,
+            scraps::remove_scrap,
             show_workspace,
+            free_space_at,
+            projects::pick_project,
+            projects::open_chosen_project,
+            projects::recent_projects,
+            projects::forget_project,
+            projects::restore_project,
+            projects::take_opened_project,
+            projects::project_rooted,
+            projects::root_project,
+            projects::new_projects_folder,
+            projects::pick_new_projects_folder,
+            projects::reset_new_projects_folder,
+            #[cfg(feature = "dev-app")]
+            dev_app::dev_projects,
             reveal::reveal_path,
             reveal::play_video,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running Tomada")
         .run(|app, event| {
             if let RunEvent::Exit = event {
@@ -216,17 +267,24 @@ pub fn run() {
 mod tests {
     use super::media_file;
 
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_disks_free_space() {
+        assert!(super::free_space(&std::env::temp_dir()).unwrap() > 0);
+        assert!(super::free_space(std::path::Path::new(r"C:\no such folder here")).is_err());
+    }
+
     #[test]
     fn allows_only_existing_media_files() {
         let dir = std::env::temp_dir().join(format!("tomada-allow-media-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("folder.mp4")).unwrap();
         std::fs::write(dir.join("clip.MP4"), b"x").unwrap();
         std::fs::write(dir.join("notes.txt"), b"x").unwrap();
-        assert!(media_file(dir.join("clip.MP4").to_str().unwrap()).is_ok());
-        assert!(media_file(dir.join("notes.txt").to_str().unwrap()).is_err());
-        assert!(media_file(dir.join("missing.mp4").to_str().unwrap()).is_err());
-        assert!(media_file(dir.join("folder.mp4").to_str().unwrap()).is_err());
-        assert!(media_file("clip.mp4").is_err());
+        assert!(media_file(&dir.join("clip.MP4")).is_ok());
+        assert!(media_file(&dir.join("notes.txt")).is_err());
+        assert!(media_file(&dir.join("missing.mp4")).is_err());
+        assert!(media_file(&dir.join("folder.mp4")).is_err());
+        assert!(media_file(std::path::Path::new("clip.mp4")).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -243,9 +301,9 @@ mod tests {
         std::fs::write(dir.join("clip.mp4"), b"x").unwrap();
         // Windows needs Developer Mode or admin rights for a symlink; without them there is nothing to check.
         if link(dir.join("notes.txt"), dir.join("bad.mp4")).is_ok() {
-            assert!(media_file(dir.join("bad.mp4").to_str().unwrap()).is_err());
+            assert!(media_file(&dir.join("bad.mp4")).is_err());
             link(dir.join("clip.mp4"), dir.join("good.mp4")).unwrap();
-            assert!(media_file(dir.join("good.mp4").to_str().unwrap()).is_ok());
+            assert!(media_file(&dir.join("good.mp4")).is_ok());
         } else {
             assert!(cfg!(windows), "symlinks always work on unix");
         }

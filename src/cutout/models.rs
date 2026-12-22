@@ -6,8 +6,9 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use ort::session::{Session, SessionOutputs};
 use ort::value::Tensor;
@@ -169,6 +170,9 @@ pub fn ready(download: bool, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> boo
     Ok(dir)
 }
 
+/// How long a server may send nothing before a download gives up.
+const STALLED: Duration = Duration::from_secs(30);
+
 /// Download `todo` into a staging folder, each checked by size and SHA-256.
 /// They are put in place only when every one passed.
 fn fetch(dir: &Path, todo: &[&Source], runtime: Option<&Runtime>, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<()> {
@@ -188,7 +192,7 @@ fn fetch(dir: &Path, todo: &[&Source], runtime: Option<&Runtime>, progress: &dyn
             let to = staging.join(s.path);
             let parent = to.parent().expect("a file has a folder");
             std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
-            download(s, &to, &|got| progress((done + got) as f64 / need as f64), cancelled)?;
+            download(s, &to, &|got| progress((done + got) as f64 / need as f64), cancelled, STALLED)?;
             done += s.bytes;
         }
         for s in todo {
@@ -211,22 +215,61 @@ fn fetch(dir: &Path, todo: &[&Source], runtime: Option<&Runtime>, progress: &dyn
     result
 }
 
-fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool) -> Result<()> {
+fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, patience: Duration) -> Result<()> {
     let failed = |e: String| Error::new(Code::Io, format!("downloading {}: {e}", s.url));
-    let mut body = ureq::get(s.url).call().map_err(|e| failed(e.to_string()))?.into_body().into_reader();
+    // The network is waited for on another thread, so a cancel is heard and a
+    // stall noticed whatever the server does. That thread ends by its own
+    // timeouts, and keeps nothing.
+    let (send, pieces) = sync_channel::<std::result::Result<Vec<u8>, String>>(8);
+    let url = s.url;
+    std::thread::spawn(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_resolve(Some(patience))
+            .timeout_connect(Some(patience))
+            .timeout_recv_response(Some(patience))
+            .timeout_per_read(Some(patience))
+            .build()
+            .into();
+        let mut body = match agent.get(url).call() {
+            Ok(r) => r.into_body().into_reader(),
+            Err(e) => return drop(send.send(Err(e.to_string()))),
+        };
+        loop {
+            let mut piece = vec![0u8; 1 << 18];
+            let read = body.read(&mut piece).map_err(|e| e.to_string());
+            let over = !matches!(read, Ok(1..));
+            let piece = read.map(|n| {
+                piece.truncate(n);
+                piece
+            });
+            if send.send(piece).is_err() || over {
+                return;
+            }
+        }
+    });
     let mut file = std::fs::File::create(to).map_err(|e| io("writing", to, e))?;
-    let (mut hash, mut got, mut buf) = (Sha256::new(), 0u64, vec![0u8; 1 << 18]);
+    let (mut hash, mut got, mut heard) = (Sha256::new(), 0u64, Instant::now());
     loop {
         if cancelled() {
             return Err(Error::new(Code::Cancelled, "cancelled: the download was stopped and nothing was kept"));
         }
-        let n = body.read(&mut buf).map_err(|e| failed(e.to_string()))?;
-        got += n as u64;
-        if n == 0 || got > s.bytes {
+        let piece = match pieces.recv_timeout(Duration::from_millis(100)) {
+            Ok(piece) => piece.map_err(failed)?,
+            Err(RecvTimeoutError::Timeout) if heard.elapsed() < patience => continue,
+            Err(_) => {
+                return Err(failed(format!(
+                    "the server stopped sending for {} seconds. Nothing was kept; try again, or check the connection",
+                    patience.as_secs()
+                )))
+            }
+        };
+        heard = Instant::now();
+        got += piece.len() as u64;
+        if piece.is_empty() || got > s.bytes {
             break;
         }
-        hash.update(&buf[..n]);
-        file.write_all(&buf[..n]).map_err(|e| io("writing", to, e))?;
+        hash.update(&piece);
+        file.write_all(&piece).map_err(|e| io("writing", to, e))?;
         progress(got);
     }
     file.sync_all().map_err(|e| io("writing", to, e))?;
@@ -602,5 +645,42 @@ mod tests {
         assert_eq!(get(&[&second], true).unwrap_err().code, Code::Cancelled);
         assert_eq!(left(), 0);
         fresh();
+    }
+
+    /// A server that sends half of what it said and then nothing.
+    #[test]
+    fn a_stalled_download_can_be_cancelled_and_gives_up_by_itself() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = leak(format!("http://{}/a", listener.local_addr().unwrap()));
+        std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 1024]);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: 1000\r\n\r\nhalf");
+                open.push(stream);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("tomada-cutout-stall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Source {
+            path: "a",
+            url,
+            sha256: "",
+            bytes: 1000,
+        };
+        let start = Instant::now();
+        let cancelled = || start.elapsed().as_millis() > 300;
+        assert_eq!(
+            download(&s, &dir.join("a"), &|_| {}, &cancelled, Duration::from_secs(60)).unwrap_err().code,
+            Code::Cancelled
+        );
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        let e = download(&s, &dir.join("a"), &|_| {}, &|| false, Duration::from_secs(1)).unwrap_err();
+        assert!(
+            e.code == Code::Io && (e.message.contains("stopped sending") || e.message.contains("timeout")),
+            "{e}"
+        );
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

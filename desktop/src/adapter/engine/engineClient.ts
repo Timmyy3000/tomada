@@ -1,13 +1,15 @@
 import type { EditOp } from "../../domain/edits";
+import { hash as nameOf } from "../../domain/hash";
+import { PreviewStore, type PreviewFolder } from "./previewStore";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
-import { parseTime, toNumber, type Rational } from "./time";
+import { parseTime, toNumber, type Rational, framesToTime } from "./time";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
@@ -55,6 +57,16 @@ export function lackingOriginals(message: string): LackingOriginal[] {
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
 export const NEW_PROJECT = { width: 1920, height: 1080, frameRate: 30 } as const;
 
+/**
+ * What the host says about one media file outside the root: not answered yet, not allowed, never to be allowed (it is no
+ * file on a disk or a share), or allowed and there, not there, or still being looked for.
+ */
+export interface OutsideMedia {
+  state: "ask" | "refused" | "blocked" | "looking" | "ready" | "missing";
+  /** Looking at it contacts another computer. */
+  network: boolean;
+}
+
 export interface EngineClientOptions {
   /** Milliseconds; injectable for tests. */
   now?: () => number;
@@ -62,8 +74,13 @@ export interface EngineClientOptions {
   newId?: () => string;
   /** Host check that a linked media file is still on disk (absolute path). Without it, media isn't checked. */
   mediaPresent?: (absolutePath: string) => Promise<boolean>;
-  /** Open one media file outside the workspace to the viewer. Resolves false when the host can't. */
-  allowMedia?: (absolutePath: string) => Promise<boolean>;
+  /**
+   * What the user has said about media `project` (absolute) lists outside the root, one answer per path; the host opens
+   * the allowed ones to the viewer. Nothing else may look at such a path before that: a look can contact a server.
+   */
+  outsideMedia?: (project: string, paths: string[]) => Promise<OutsideMedia[]>;
+  /** Remember the user's answer for those paths. Resolves to why it holds only for this run, or null. */
+  answerOutsideMedia?: (project: string, paths: string[], allow: boolean) => Promise<string | null>;
   /** Host mapping from an absolute media path to a URL the webview can play. */
   mediaUrl?: (absolutePath: string) => string | undefined;
   timeoutMs?: number;
@@ -77,6 +94,8 @@ export interface EngineClientOptions {
   cancelGraceMs?: number;
   /** Delete what a stopped export engine left beside `output` (relative to the root): its .<name>.<pid>-<n>.tmp files. */
   removeExportScraps?: (output: string) => Promise<void>;
+  /** The folder for preview pictures, made and relative to the root, and what is in it. With exportEngine: enginePicture. */
+  previewFolder?: () => Promise<PreviewFolder>;
 }
 
 interface Open {
@@ -89,9 +108,15 @@ interface Open {
   storedSolo: Set<Id>;
   /** main's undo and redo state, as the engine reports it. */
   history: History;
+  /** Media outside the root that the user hasn't allowed (hashes). */
+  unlooked: Set<string>;
+  /** Those the host has looked at on the user's word. */
+  opened: Set<string>;
   /** The engine's timeline and canvas at `head`, which a timeline_diff is applied to. */
   timeline: EngineTimeline;
   canvas: { width: number; height: number };
+  /** The rest of the engine's state at `head` (layers, background, whatever else it reports), for enginePicture. */
+  state: Record<string, unknown>;
   /** The display name (0.24 set_project_name), when one is set. */
   name?: string | undefined;
   /** This client's track moves, by the revision that committed each: their undo and redo move held settings exactly. */
@@ -100,6 +125,28 @@ interface Open {
 
 /** A first media_peaks decodes the whole file (later calls are cached): as long as the UI gave its own decode. */
 const PEAKS_TIMEOUT_MS = 60_000;
+
+/** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
+const PICTURE_TIMEOUT_MS = 120_000;
+
+type SideEngine = "peaks" | "agent" | "picture";
+
+/** The engine's own picture of a project at the revision shown (render_png, render_range). */
+export interface EnginePicture {
+  /** project_status's state, unknown parts included. */
+  state: Record<string, unknown>;
+  fps: Rational;
+  /** Draw one timeline frame and give its URL. `name` is a file name without an extension; one drawn before is replaced. */
+  frame(frame: number, name: string, signal: AbortSignal): Promise<string>;
+  /** Draw frames [from, to) as a video and give its URL. `key` names what they show. */
+  stretch(from: number, to: number, key: string, signal: AbortSignal): Promise<string>;
+  /** The stretches among `keys` drawn before, by this run or an earlier one, with their URLs. */
+  drawn(keys: readonly string[]): Promise<Map<string, string>>;
+  /** Make room for one more. `plan`: every key in use; `last`: those that may go if nothing else is left, first one first. */
+  room(plan: readonly string[], last: readonly string[]): Promise<{ removed: string[]; fits: boolean }>;
+  /** Delete this project's stretches that aren't in `plan`. */
+  prune(plan: readonly string[]): Promise<void>;
+}
 
 /** How soon a watched project whose catch-up read failed is tried again. */
 const WATCH_RETRY_MS = 1000;
@@ -231,9 +278,9 @@ export class EngineClient implements TomadaClient {
   protected reportShown(_shown: { path: string; revision: number } | null): void {}
 
   /** Engines of their own beside this client's (with the export spawner), started on first use and again after one stops. */
-  private readonly sideEngines = new Map<"peaks" | "agent", Promise<McpClient>>();
+  private readonly sideEngines = new Map<SideEngine, Promise<McpClient>>();
 
-  private sideEngine(kind: "peaks" | "agent", label: string): Promise<McpClient> | null {
+  private sideEngine(kind: SideEngine, label: string): Promise<McpClient> | null {
     const spawn = this.options.exportEngine;
     if (!spawn) return null;
     const running = this.sideEngines.get(kind);
@@ -292,10 +339,88 @@ export class EngineClient implements TomadaClient {
   previewAudio(projectId: Id, tracks?: Id[]): { engine: PreviewAudio; pin: PreviewPin } | null {
     const spawn = this.options.exportEngine;
     const o = this.open.get(projectId);
-    if (!spawn || !o) return null;
+    if (!spawn || !o || this.held(o)) return null;
     this.preview ??= new PreviewAudio(spawn, ENGINE_CONTRACT);
     const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
+  }
+
+  private previewStore: Promise<PreviewStore> | null = null;
+
+  /** The engine's own picture of the project as shown, drawn in an engine of its own so edits never wait for it. */
+  enginePicture(projectId: Id): EnginePicture | null {
+    const o = this.open.get(projectId);
+    const folder = this.options.previewFolder;
+    const url = this.options.mediaUrl;
+    if (!o || !folder || !url || !this.options.exportEngine) return null;
+    const { rel, head: revision, fps } = o;
+    if (this.held(o)) {
+      const refuse = () => Promise.reject(EngineError.own("media", "Parts of the picture are missing until you allow this project's files from outside its folder. Choose Allow in Media."));
+      return { state: { ...o.state, canvas: o.canvas, timeline: o.timeline }, fps, frame: refuse, stretch: refuse, drawn: async () => new Map(), room: async () => ({ fits: true, removed: [] }), prune: async () => {} };
+    }
+    const store = () => {
+      this.previewStore ??= folder().then((f) => new PreviewStore(f));
+      this.previewStore.catch(() => (this.previewStore = null));
+      return this.previewStore;
+    };
+    const urlOf = (s: PreviewStore, file: string) => {
+      const at = url(joinRoot(this.root, `${s.folder}/${file}`));
+      if (!at) throw new EngineError("unsupported", "The preview can't be read here.");
+      return at;
+    };
+    const draw = async (tool: string, file: string, args: object, call: CallOptions) => {
+      if (this.closing) throw new EngineError("cancelled", "The client is closed.");
+      const s = await store();
+      const engine = await this.sideEngine("picture", "preview engine")!;
+      await engine.callTool(tool, { project: rel, revision, output: `${s.folder}/${file}`, overwrite: true, ...args }, call);
+      await s.added(file);
+      return urlOf(s, file);
+    };
+    // Its own prefix, so what this project no longer uses can go without touching another's.
+    const prefix = `part-${nameOf([rel])}-`;
+    const file = (key: string) => `${prefix}${key}.mp4`;
+    const files = (keys: readonly string[]) => new Set(keys.map(file));
+    return {
+      state: { ...o.state, canvas: o.canvas, timeline: o.timeline },
+      fps,
+      frame: (frame, name, signal) => draw("render_png", `${name}.png`, { frame }, { signal, timeoutMs: PICTURE_TIMEOUT_MS }),
+      drawn: async (keys) => {
+        const s = await store();
+        return new Map(keys.filter((k) => s.has(file(k))).map((k) => [k, urlOf(s, file(k))]));
+      },
+      room: async (plan, last) => {
+        const r = await (await store()).room(prefix, files(plan), last.map(file));
+        const gone = new Set(r.removed);
+        return { fits: r.fits, removed: last.filter((k) => gone.has(file(k))) };
+      },
+      prune: async (plan) => (await store()).prune(prefix, files(plan)),
+      stretch: (from, to, key, signal) =>
+        // A progress token, as the engine's cancellable calls expect.
+        draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
+    };
+  }
+
+  async allowEffects(projectId: Id): Promise<void> {
+    const p = await this.require(projectId);
+    const r = await this.mcp.callTool<{ notes?: string[] }>("effect_allow", { project: p.rel });
+    // Allowed only until that engine stops, and the pictures are drawn by another.
+    if (r.notes?.length) throw EngineError.own("io", `Tomada couldn't save that these effects are allowed, so it can't draw them yet. ${r.notes.join(" ")}`);
+  }
+
+  /**
+   * Whether a clip uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
+   * the file's folder before it refuses one outside its root.
+   */
+  private held(p: Open): boolean {
+    return p.timeline.clips.some((c) => p.unlooked.has(c.media) || !p.media.has(c.media));
+  }
+
+  /** The user's answer about media outside the project's folder; every asset again, as it is after it. */
+  async answerOutsideMedia(projectId: Id, assetIds: Id[], allow: boolean): Promise<{ media: MediaAsset[]; note: string | null }> {
+    const p = await this.require(projectId);
+    const paths = assetIds.map((id) => p.media.get(id)).filter((m) => m !== undefined).map((m) => mediaPath(this.root, m.path));
+    const note = (await this.options.answerOutsideMedia?.(joinRoot(this.root, p.rel), paths, allow)) ?? null;
+    return { media: await this.assets(p), note };
   }
 
   unsupported(cap: Capability): string | null {
@@ -509,7 +634,7 @@ export class EngineClient implements TomadaClient {
   /** The sequence and history after a change, with every asset again when the frame rate moved (asset durations are frames). */
   private async result(p: Open, fpsBefore: number): Promise<EditResult> {
     const r: EditResult = { sequence: structuredClone(p.seq), ...p.history };
-    if (p.seq.fps !== fpsBefore) r.media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p)));
+    if (p.seq.fps !== fpsBefore) r.media = await this.assets(p);
     return r;
   }
 
@@ -615,7 +740,7 @@ export class EngineClient implements TomadaClient {
     }: { name?: string; output?: string; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
   ): Promise<ExportResult> {
     const p = await this.require(projectId);
-    if (p.seq.clips.length === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
+    if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
     const revision = p.head;
     // A missing original is named before anything starts, as Media names it.
     for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
@@ -665,6 +790,7 @@ export class EngineClient implements TomadaClient {
    */
   async exportProject(projectId: Id, folderName: string, { signal, onProgress }: { signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<ProjectCopyResult> {
     const p = await this.require(projectId);
+    if (p.unlooked.size) throw EngineError.own("media", "The copy needs every file this project uses. Allow the ones outside its folder in Media first.");
     const output = `${EXPORTS_DIR}/${folderName}`;
     const args = { project: p.rel, output };
     // As slow as a USB stick's 5 MB/s; a timeout only guards against a stuck engine.
@@ -777,6 +903,7 @@ export class EngineClient implements TomadaClient {
     this.followMoves(p, timeline, moves);
     p.timeline = timeline;
     p.canvas = status.state.canvas;
+    p.state = { ...status.state };
     p.name = status.state.name;
     // A rate change (0.24 set_timeline_rates) moves no time; the frames every clip is shown on follow the new rate.
     p.fps = parseTime(timeline.frame_rate);
@@ -798,7 +925,8 @@ export class EngineClient implements TomadaClient {
   private rebuild(p: Open) {
     p.clips = new Map(p.timeline.clips.map((c) => [c.id, c]));
     p.storedSolo = storedSolos(p.timeline);
-    p.seq = withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo);
+    const end = graphicsEnd(p.state.layers, p.fps);
+    p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo), ...(end ? { graphicsEnd: end } : {}) };
   }
 
   /* ------------------------------------------------------ live refresh */
@@ -833,7 +961,8 @@ export class EngineClient implements TomadaClient {
     return () => {
       if (!mine()) return;
       this.watches.delete(projectId);
-      void started.then((ok) => (ok ? this.mcp.callTool("project_unwatch", { project: p!.rel }) : null)).catch(() => {});
+      // The engine keeps one watch per project: one started again meanwhile must not be ended by this late unwatch.
+      void started.then((ok) => (ok && !this.watches.has(projectId) ? this.mcp.callTool("project_unwatch", { project: p!.rel }) : null)).catch(() => {});
     };
   }
 
@@ -923,8 +1052,11 @@ export class EngineClient implements TomadaClient {
       media: new Map(),
       storedSolo: new Set(),
       history: { canUndo: false, canRedo: false },
+      unlooked: this.open.get(rel)?.unlooked ?? new Set(),
+      opened: this.open.get(rel)?.opened ?? new Set(),
       timeline,
       canvas: status.state.canvas,
+      state: {},
       // A reload keeps what this client knows of its own track moves, for their undo and redo.
       trackMoves: this.open.get(rel)?.trackMoves ?? new Map(),
     };
@@ -937,7 +1069,7 @@ export class EngineClient implements TomadaClient {
 
   private async projectOf(p: Open): Promise<Project> {
     const rel = p.rel;
-    const media = await Promise.all([...p.media.values()].map((m) => this.asset(m, p)));
+    const media = await this.assets(p);
     return {
       id: rel,
       name: p.name ?? basename(rel).replace(/\.toma$/i, ""),
@@ -961,18 +1093,54 @@ export class EngineClient implements TomadaClient {
     return { rate: r.bins_per_second, peak, ...(r.source_start ? { start: toNumber(parseTime(r.source_start)) } : {}) };
   }
 
-  private async asset(m: EngineMedia, p: Open): Promise<MediaAsset> {
+  /** The project's media as it is now, for files that were still being looked for. */
+  async lookAgain(projectId: Id): Promise<MediaAsset[]> {
+    return this.assets(await this.require(projectId));
+  }
+
+  /**
+   * Whether the media of the project `rel`, below the root's top, is found from its own folder, as an engine started
+   * there leaves it, or from the root. Null when that can't be told: it has none, or as much is in both.
+   */
+  async rootedInOwnFolder(rel: string): Promise<boolean | null> {
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: rel, detail: "full" });
+    const { mediaPresent } = this.options;
+    if (!mediaPresent) return null;
+    // Only paths that say nothing of where they start from: the others are the same file for either.
+    const inside = status.media.map((m) => m.path).filter((path) => !isAbsolute(path) && !outsideWorkspace(this.root, path));
+    const own = joinRoot(this.root, dirname(rel));
+    const count = async (from: string) => (await Promise.all(inside.map((path) => mediaPresent(joinRoot(from, path))))).filter(Boolean).length;
+    const [there, here] = [await count(this.root), await count(own)];
+    return here === there ? null : here > there;
+  }
+
+  /** Every asset of `p`. The host is asked once about all the media outside the root. */
+  private async assets(p: Open): Promise<MediaAsset[]> {
+    const all = [...p.media.values()];
+    const outside = all.filter((m) => outsideWorkspace(this.root, m.path));
+    const paths = outside.map((m) => mediaPath(this.root, m.path));
+    // Held before the host is asked, not once it has answered: the timeline can be drawn at any moment.
+    p.unlooked = new Set(outside.map((m) => m.hash).filter((h) => !p.opened.has(h)));
+    const said = outside.length ? await this.options.outsideMedia?.(joinRoot(this.root, p.rel), paths).catch(() => undefined) : undefined;
+    const answers = new Map(outside.map((m, i) => [m.hash, said?.[i] ?? { state: "refused" as const, network: false }]));
+    p.opened = new Set([...answers].filter(([, a]) => a.state === "ready" || a.state === "missing").map(([hash]) => hash));
+    p.unlooked = new Set(outside.map((m) => m.hash).filter((h) => !p.opened.has(h)));
+    return Promise.all(all.map((m) => this.asset(m, p, answers.get(m.hash))));
+  }
+
+  private async asset(m: EngineMedia, p: Open, answer?: OutsideMedia): Promise<MediaAsset> {
     const fps = p.fps;
     let addedAt = this.addedAt.get(m.hash);
     if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
     const abs = mediaPath(this.root, m.path);
-    const present = this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
-    const previewable = present !== false && !!this.options.allowMedia && outsideWorkspace(this.root, m.path) && (await this.options.allowMedia(abs));
+    const outside = outsideWorkspace(this.root, m.path);
+    const present = outside ? answer?.state !== "missing" : this.options.mediaPresent ? await this.options.mediaPresent(abs) : undefined;
     const asset = toMediaAsset(m, fps, {
       root: this.root,
       addedAt,
       ...(present === undefined ? {} : { present }),
-      ...(previewable ? { previewable } : {}),
+      // Without a host to ask, there is nobody to allow it either.
+      ...(outside && answer && this.options.outsideMedia ? { answer } : {}),
       ...(this.options.mediaUrl ? { mediaUrl: this.options.mediaUrl } : {}),
     });
     // The waveform reads its levels from the engine, at the file's full rate, instead of decoding the file in the UI.

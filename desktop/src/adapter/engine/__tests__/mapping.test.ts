@@ -3,7 +3,7 @@ import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
 import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
-import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
+import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim, outsideWorkspace } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
 import type { EngineClip, EngineMedia, EngineTimeline } from "../wire";
@@ -446,11 +446,14 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     expect(mediaPath("/home/me/Tomada", "/srv/footage/d.mp4")).toBe("/srv/footage/d.mp4");
   });
 
-  it("plays and names a missing file from its real place", () => {
+  it("plays a file from its real place once it is allowed, and names a missing one there", () => {
     const m: EngineMedia = { hash: "h".repeat(64), name: "b.mp4", path: "\\\\?\\D:\\Footage\\b.mp4", bytes: 1, video: { width: 1920, height: 1080, frame_rate: "30", frames: 30, start: "0", end: "1", codec: "h264" } };
     const urls: string[] = [];
-    const a = toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: false, mediaUrl: (abs) => (urls.push(abs), `asset://${abs}`) });
-    expect(urls).toEqual(["D:\\Footage\\b.mp4"]);
+    const mediaUrl = (abs: string) => (urls.push(abs), `asset://${abs}`);
+    const at = (state: "ask" | "refused" | "ready" | "missing") => toMediaAsset(m, parseTime("30"), { root, addedAt: 0, present: state !== "missing", answer: { state, network: false }, mediaUrl });
+    const a = at("missing");
+    expect([at("ask").url, at("refused").url, a.url, urls.length]).toEqual([undefined, undefined, undefined, 0]);
+    expect(at("ready").url).toBe("asset://D:\\Footage\\b.mp4");
     expect(a.statusDetail).toBe("Not found at D:\\Footage\\b.mp4. Put it back, or choose Locate… to show where it is now.");
   });
 
@@ -464,6 +467,22 @@ describe("media outside the first root (contract 0.15: MediaInfo.path is absolut
     // A whole path is outside only when it isn't under the root (another server's extra root can be this one).
     expect(toMediaAsset({ ...m, path: "\\\\?\\C:\\Users\\me\\Tomada\\media\\b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
     expect(toMediaAsset({ ...m, path: "c:/users/me/tomada/media/b.mp4" }, parseTime("30"), { root, addedAt: 0, present: true }).status).toBe("ready");
+  });
+});
+
+describe("what is inside the project's folder", () => {
+  it("is a plain relative path that stays there, or a plain path under it; any other spelling is asked about", () => {
+    const root = "C:\\Users\\me\\Tomada";
+    for (const p of ["media/a.mp4", "media\\a.mp4", "./media/a.mp4", "media/x/../a.mp4", "take 1. (2).mp4", "C:\\Users\\me\\Tomada\\a.mp4", "c:/users/ME/tomada/a.mp4", "\\\\?\\C:\\Users\\me\\Tomada\\a.mp4"]) expect([p, outsideWorkspace(root, p)]).toEqual([p, false]);
+    for (const p of [
+      "\\\\server\\share\\a.mp4", "//server/share/a.mp4", "\\\\?\\UNC\\server\\share\\a.mp4", "\\\\?\\unc\\server\\share\\a.mp4", "//?/UNC/server/share/a.mp4", "\\/server/share/a.mp4",
+      "\\\\?\\GLOBALROOT\\Device\\Mup\\server\\share\\a.mp4", "\\\\.\\pipe\\a.mp4", "\\??\\UNC\\server\\share\\a.mp4", "\\\\?\\Volume{1}\\a.mp4",
+      "../a.mp4", "media/../../a.mp4", "media/.. /.. /a.mp4", "D:\\a.mp4", "C:a.mp4", "D:a.mp4", "\\a.mp4", "/a.mp4", "a.mp4:b.mp4", "C:\\Users\\me\\Tomada\\..\\x\\a.mp4", "C:\\Users\\me\\Tomada 2\\a.mp4",
+    ]) expect([p, outsideWorkspace(root, p)]).toEqual([p, true]);
+    expect(outsideWorkspace("/home/me/Tomada", "/home/me/Tomada/a.mp4")).toBe(false);
+    expect(outsideWorkspace("/home/me/Tomada", "//home/me/Tomada/a.mp4")).toBe(true);
+    expect(mediaPath(root, "../x.mp4")).toBe("C:\\Users\\me\\x.mp4");
+    expect(mediaPath(root, "\\\\?\\GLOBALROOT\\Device\\a.mp4")).toBe("\\\\?\\GLOBALROOT\\Device\\a.mp4");
   });
 });
 

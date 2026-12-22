@@ -22,10 +22,15 @@ impl Root {
         Root(dir.canonicalize().unwrap())
     }
 
-    /// A red block that moves right and a blue one, on grey, for two seconds.
+    /// Two seconds on grey at 29.97 frames a second: a red block that goes
+    /// 8 pixels further each frame, to and fro, and a blue one that stays.
     /// `times` changes the frames' timestamps.
     fn film(&self, file: &str, times: &str) {
-        let graph = format!("color=0x606060:s={W}x{H}:r=30:d=2[w];color=0xC82828:s=60x120:r=30:d=2[r];color=0x2828C8:s=60x120:r=30:d=2[b];[w][b]overlay=200:60[a];[a][r]overlay='20+t*40':60,format=rgb24{times}");
+        let r = "r=30000/1001:d=2.002";
+        let graph = format!(
+            "color=0x606060:s={W}x{H}:{r}[w];color=0xC82828:s=60x110:{r}[r];color=0x2828C8:s=60x50:{r}[b];\
+             [w][b]overlay=130:4[a];[a][r]overlay='10+abs(mod(n*8,480)-240)':70,format=rgb24{times}"
+        );
         let ok = Command::new("ffmpeg")
             .args([
                 "-hide_banner",
@@ -57,7 +62,8 @@ impl Root {
             },
         )
         .unwrap();
-        ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+        ws.project_create_timeline(P, W as u32, H as u32, Time::new(30000, 1001).unwrap(), None)
+            .unwrap();
         ws
     }
 }
@@ -94,7 +100,9 @@ impl Models for Colours {
     }
     fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
         let of = |x: usize, y: usize| person(&self.now, SEE * SEE, (y * SEE + x) * (SEE / grid::G));
-        let who = ask.yes.iter().find_map(|p| of(p.0 as usize, p.1 as usize));
+        let at = |p: &(f32, f32)| of(p.0 as usize, p.1 as usize);
+        // A quick block has left its old points; then it is the one that is not the other.
+        let who = ask.yes.iter().find_map(at).or_else(|| ask.no.iter().find_map(at).map(|other| !other));
         let mask = (0..grid::CELLS)
             .map(|i| if who.is_some() && of(i % grid::G, i / grid::G) == who { 8.0 } else { -8.0 })
             .collect();
@@ -105,12 +113,34 @@ impl Models for Colours {
     }
 }
 
-fn on_blue() -> Option<MattePoint> {
+/// On the red block, on the frame shown at `at`.
+fn on_red(at: Time) -> Option<MattePoint> {
+    let n = (at.as_f64() * 30000.0 / 1001.0 + 1e-6).floor();
     Some(MattePoint {
-        at: Time::new(1, 2).unwrap(),
-        x: 230.0,
+        at,
+        x: 40.0 + ((n * 8.0) % 480.0 - 240.0).abs(),
         y: 120.0,
     })
+}
+
+fn ops(ops: serde_json::Value) -> Vec<Op> {
+    serde_json::from_value(ops).unwrap()
+}
+
+/// On a row through the red block: how many pixels are red, and how many
+/// show the wall. One frame out of step takes 8 off the red.
+fn row(rgb: &[u8]) -> (usize, usize) {
+    let at = |x: usize| &rgb[(120 * W + x) * 3..][..3];
+    let red = |p: &[u8]| p[0] > 150 && p[1] < 90;
+    (
+        (0..W).filter(|x| red(at(*x))).count(),
+        (0..W).filter(|x| !red(at(*x)) && at(*x).iter().any(|v| *v > 40)).count(),
+    )
+}
+
+fn in_step(rgb: &[u8], what: &str) {
+    let (red, wall) = row(rgb);
+    assert!((57..=61).contains(&red) && wall <= 10, "{what}: {red} of 60 red pixels, and {wall} of the wall");
 }
 
 #[test]
@@ -119,35 +149,85 @@ fn a_clip_is_cut_out_masked_and_made_only_once() {
     root.film("film.mkv", "");
     let mut ws = root.workspace();
     let film = ws.media_import(P, "film.mkv").unwrap().hash;
-    let ops: Vec<Op> = serde_json::from_value(
-        json!([{ "op": "add_clip", "id": "a", "media": film, "stream": "video", "track": 0, "start": 0, "source_in": "1/2", "duration": 1 }]),
-    )
-    .unwrap();
-    let head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
+    // From between two frames of the source.
+    let clip = json!([{ "op": "add_clip", "id": "a", "media": film, "stream": "video", "track": 0, "start": 0, "source_in": "1/2", "duration": 1 }]);
+    let head = ws.edit_apply(P, 0, &ops(clip), None, None).unwrap().revision;
     let order = MatteOrder {
         clip: Some("a".into()),
-        person: on_blue(),
+        person: on_red(Time::new(1, 2).unwrap()),
         ..Default::default()
     };
     let made = ws.matte_make_with(P, &order, &mut Colours::default()).unwrap();
-    assert_eq!((made.frames, made.start, made.reused), (30, Time::new(1, 2).unwrap(), false));
+    assert!(
+        !made.reused && made.start < Time::new(1, 2).unwrap() && made.end >= Time::new(3, 2).unwrap(),
+        "{} .. {}",
+        made.start,
+        made.end
+    );
     assert_eq!(made.people.iter().filter(|p| p.chosen).count(), 1);
     assert!(root.0.join(&made.media.path).is_file() && root.0.join(&made.sheet.path).is_file());
     assert_eq!(made.sheet.frames.len(), 12);
 
-    // The mask goes in as it came, and shows blue alone, whole, in step.
-    let mask = serde_json::to_value(&made.mask).unwrap();
-    let ops: Vec<Op> = serde_json::from_value(json!([{ "op": "set_mask", "clip": "a", "mask": mask }])).unwrap();
-    let head = ws.edit_apply(P, head, &ops, None, None).unwrap().revision;
-    for frame in [0, 13, 29] {
+    // The mask goes in as it came, and shows red alone, whole, in step on every frame.
+    let head = ws
+        .edit_apply(P, head, &ops(json!([{ "op": "set_mask", "clip": "a", "mask": made.mask }])), None, None)
+        .unwrap()
+        .revision;
+    for frame in 0..30 {
         let (_, rgb) = ws.render_frame_pixels(P, Some(head), frame).unwrap();
-        let at = |x: usize, y: usize| &rgb[(y * W + x) * 3..][..3];
-        for (x, y) in [(204, 70), (230, 120), (256, 176)] {
-            assert!(at(x, y)[2] > 180 && at(x, y)[0] < 60, "frame {frame} at {x},{y}: {:?}", at(x, y));
-        }
-        for (x, y) in [(70, 120), (190, 120), (290, 30)] {
-            assert!(at(x, y).iter().all(|v| *v < 12), "frame {frame} at {x},{y}: {:?}", at(x, y));
-        }
+        in_step(&rgb, &format!("frame {frame}"));
+        assert!(rgb[(25 * W + 160) * 3 + 2] < 12, "frame {frame}: blue is not there");
+    }
+    // And one frame out of step would have been seen.
+    let late = made.mask.matte_start.plus(Time::new(1001, 30000).unwrap()).unwrap();
+    let shifted = json!([{ "op": "set_mask", "clip": "a", "mask": { "matte": made.mask.matte, "matte_start": late } }]);
+    let off = ws.edit_apply(P, head, &ops(shifted), None, None).unwrap().revision;
+    for frame in [3, 15, 27] {
+        let (_, rgb) = ws.render_frame_pixels(P, Some(off), frame).unwrap();
+        assert!(row(&rgb).0 <= 53, "frame {frame}: {} red pixels a frame out of step", row(&rgb).0);
+    }
+    let warnings = ws.timeline_inspect(P, Some(head), None, None).unwrap().warnings;
+    assert!(!warnings.iter().any(|w| w.contains("matte")), "{warnings:?}");
+
+    // Every time it gave can be given back: the first is before the clip's own start.
+    let back = MatteOrder {
+        start: Some(made.start),
+        end: Some(made.end),
+        person: Some(MattePoint {
+            at: made.start,
+            ..on_red(made.start).unwrap()
+        }),
+        points: made
+            .people
+            .iter()
+            .filter(|p| p.chosen)
+            .map(|p| MatteTouch {
+                at: p.at,
+                x: p.x,
+                y: p.y,
+                belongs: true,
+            })
+            .collect(),
+        ..order.clone()
+    };
+    let same = ws.matte_make_with(P, &back, &mut Colours::default()).unwrap();
+    assert_eq!((same.start, same.end, same.frames), (made.start, made.end, made.frames));
+    for at in made.people.iter().map(|p| p.at).chain(made.sheet.frames.iter().map(|f| f.at)) {
+        let point = MatteTouch {
+            at,
+            x: 5.0,
+            y: 5.0,
+            belongs: false,
+        };
+        ws.matte_make_with(
+            P,
+            &MatteOrder {
+                points: vec![point],
+                ..order.clone()
+            },
+            &mut Colours::default(),
+        )
+        .unwrap();
     }
 
     // The same again is not made again; anything else is.
@@ -196,6 +276,53 @@ fn a_clip_is_cut_out_masked_and_made_only_once() {
 }
 
 #[test]
+fn a_dissolve_plays_on_with_the_matte_past_the_clips_edge() {
+    let root = Root::new("dissolve");
+    root.film("film.mkv", "");
+    let mut ws = root.workspace();
+    let film = ws.media_import(P, "film.mkv").unwrap().hash;
+    // The film twice, each time with more of it on both sides, over nothing.
+    let a = json!([
+        { "op": "add_clip", "id": "a", "media": film, "stream": "video", "track": 0, "start": 0, "source_in": "1/4", "duration": 1 },
+        { "op": "add_clip", "id": "b", "media": film, "stream": "video", "track": 0, "start": 1, "source_in": "3/4", "duration": 1 }]);
+    let cut = ws.edit_apply(P, 0, &ops(a), None, None).unwrap().revision;
+    let order = |id: &str, at: Time| MatteOrder {
+        clip: Some(id.into()),
+        person: on_red(at),
+        ..Default::default()
+    };
+    let short = ws.matte_make_with(P, &order("a", Time::new(1, 2).unwrap()), &mut Colours::default()).unwrap();
+
+    // Added after the matte: the clip now plays past it, and that is said.
+    let t = json!([
+        { "op": "set_mask", "clip": "a", "mask": short.mask },
+        { "op": "add_transition", "id": "t", "transition": "dissolve", "from": "a", "to": "b", "before": "3/10", "after": "3/10" }]);
+    let head = ws.edit_apply(P, cut, &ops(t), None, None).unwrap().revision;
+    let warnings = ws.timeline_inspect(P, Some(head), None, None).unwrap().warnings;
+    assert!(
+        warnings.iter().any(|w| w.contains("matte of clip a") && w.contains("matte_make")),
+        "{warnings:?}"
+    );
+
+    // Made again, for both clips, each matte has the frames the dissolve plays.
+    let (one, two) = (order("a", Time::new(1, 2).unwrap()), order("b", Time::int(1)));
+    let one = ws.matte_make_with(P, &one, &mut Colours::default()).unwrap();
+    let two = ws.matte_make_with(P, &two, &mut Colours::default()).unwrap();
+    assert!(!one.reused && one.end >= Time::new(31, 20).unwrap(), "to {}", one.end);
+    assert!(two.start <= Time::new(9, 20).unwrap(), "from {}", two.start);
+    let masks = json!([{ "op": "set_mask", "clip": "a", "mask": one.mask }, { "op": "set_mask", "clip": "b", "mask": two.mask }]);
+    let head = ws.edit_apply(P, head, &ops(masks), None, None).unwrap().revision;
+    let warnings = ws.timeline_inspect(P, Some(head), None, None).unwrap().warnings;
+    assert!(!warnings.iter().any(|w| w.contains("matte")), "{warnings:?}");
+    for frame in 18..42 {
+        let (_, rgb) = ws.render_frame_pixels(P, Some(head), frame).unwrap();
+        // The two blocks fade over each other; neither brings any wall, which is grey, along.
+        let wall = (0..W).map(|x| &rgb[(120 * W + x) * 3..][..3]).filter(|p| p[1] > 48).count();
+        assert!(wall <= 6, "frame {frame}: {wall} pixels of wall");
+    }
+}
+
+#[test]
 fn uneven_frame_times_keep_the_matte_in_step() {
     let root = Root::new("uneven");
     // Every third frame comes late.
@@ -205,25 +332,16 @@ fn uneven_frame_times_keep_the_matte_in_step() {
     assert!(film.warnings.iter().any(|w| w.contains("irregular")), "{:?}", film.warnings);
     let order = MatteOrder {
         media: Some("film.mkv".into()),
-        person: Some(MattePoint {
-            at: Time::ZERO,
-            x: 50.0,
-            y: 120.0,
-        }),
+        person: on_red(Time::ZERO),
         ..Default::default()
     };
     let made = ws.matte_make_with(P, &order, &mut Colours::default()).unwrap();
-    let clip = json!([{ "op": "add_clip", "id": "a", "media": film.hash, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": "3/2" },
+    let clip = json!([{ "op": "add_clip", "id": "a", "media": film.hash, "stream": "video", "track": 0, "start": 0, "source_in": "1/10", "duration": "3/2" },
         { "op": "set_mask", "clip": "a", "mask": made.mask }]);
-    let head = ws
-        .edit_apply(P, 0, &serde_json::from_value::<Vec<Op>>(clip).unwrap(), None, None)
-        .unwrap()
-        .revision;
-    for frame in 0..45 {
+    let head = ws.edit_apply(P, 0, &ops(clip), None, None).unwrap().revision;
+    for frame in 0..44 {
         let (_, rgb) = ws.render_frame_pixels(P, Some(head), frame).unwrap();
-        // The red block, 60 wide, moves over a pixel a frame: out of step, a side of it is missing.
-        let lit = (0..W).filter(|x| rgb[(120 * W + x) * 3] > 150).count();
-        assert!((58..=62).contains(&lit), "frame {frame}: {lit} of 60 pixels");
+        in_step(&rgb, &format!("frame {frame}"));
     }
 }
 
@@ -273,7 +391,7 @@ fn what_cannot_be_made_is_refused_and_a_cancel_leaves_nothing() {
     refused(
         MatteOrder {
             person: Some(MattePoint {
-                at: Time::int(1),
+                at: Time::new(11, 10).unwrap(),
                 x: 1.0,
                 y: 1.0,
             }),

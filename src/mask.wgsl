@@ -32,7 +32,17 @@ fn between(t: texture_2d<f32>, at: vec2<f32>) -> f32 {
 // a: source pixels per grid pixel; 1 to load what is not covered instead.
 @fragment
 fn fs_load(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let v = between(one, pos.xy * m.a.xy);
+    // A mask larger than the grid is averaged over each grid pixel, so what is
+    // thinner than one still counts: a sample for every source pixel across it.
+    let n = vec2<i32>(clamp(ceil(m.a.xy), vec2<f32>(1.0), vec2<f32>(16.0)));
+    var v = 0.0;
+    for (var y = 0; y < n.y; y = y + 1) {
+        for (var x = 0; x < n.x; x = x + 1) {
+            let part = (vec2<f32>(vec2<i32>(x, y)) + vec2<f32>(0.5)) / vec2<f32>(n);
+            v = v + between(one, (floor(pos.xy) + part) * m.a.xy);
+        }
+    }
+    v = v / f32(n.x * n.y);
     return vec4<f32>(select(v, 1.0 - v, m.a.z > 0.5));
 }
 
@@ -96,14 +106,20 @@ struct Plate {
 };
 @group(0) @binding(0) var<uniform> plate: Plate;
 
-@fragment
-fn fs_masked(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let d = pos.xy - plate.centres.xy;
+// The picture where a pixel of the canvas falls in it: its four nearest
+// texels mixed, and how much of the pixel is inside its edge and shown.
+struct Seen {
+    color: vec4<f32>,
+    cover: f32,
+};
+
+fn seen(pos: vec2<f32>) -> Seen {
+    let d = pos - plate.centres.xy;
     let q = vec2<f32>(plate.back.x * d.x + plate.back.y * d.y, plate.back.z * d.x + plate.back.w * d.y) + plate.centres.zw;
     let inside = min(min(q.x, plate.sizes.z - q.x), min(q.y, plate.sizes.w - q.y)) * plate.look.x;
     let cover = clamp(inside + 0.5, 0.0, 1.0);
     if (cover <= 0.0) {
-        discard;
+        return Seen(vec4<f32>(0.0), 0.0);
     }
     let shown = between(two, q * plate.grid.xy + vec2<f32>(plate.grid.z, plate.grid.z));
     let mask = clamp(select(shown, 1.0 - shown, plate.grid.w > 0.5), 0.0, 1.0);
@@ -116,5 +132,18 @@ fn fs_masked(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let b = textureLoad(one, vec2<i32>(vec2<f32>(j.x, i.y)), 0);
     let c = textureLoad(one, vec2<i32>(vec2<f32>(i.x, j.y)), 0);
     let e = textureLoad(one, vec2<i32>(j), 0);
-    return vec4<f32>(mix(mix(a, b, f.x), mix(c, e, f.x), f.y).rgb, cover * plate.look.y * mask);
+    return Seen(mix(mix(a, b, f.x), mix(c, e, f.x), f.y), cover * plate.look.y * mask);
+}
+
+@fragment
+fn fs_masked(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let s = seen(pos.xy);
+    return vec4<f32>(s.color.rgb, s.cover);
+}
+
+// For what effect files leave: it has an alpha of its own, premultiplied.
+@fragment
+fn fs_masked_alpha(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let s = seen(pos.xy);
+    return s.color * s.cover;
 }

@@ -3,10 +3,13 @@ import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
+import { ENGINE_BUILD } from "./host/engineVersion";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
+import type { TomadaClient } from "./client";
+import { withProjectsAnywhere } from "./projects";
 
 const launchWorkspace = (): string | null => (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_WORKSPACE?.trim() || null;
 
@@ -34,7 +37,7 @@ export class DesktopEngineClient extends EngineClient {
   constructor(
     transport: LineTransport,
     private readonly workspace: string,
-    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "allowMedia"> = host,
+    private readonly os: Pick<Host, "pickMedia" | "pickProject" | "showWorkspace" | "revealPath" | "playVideo" | "ensureInWorkspace" | "prepareExport" | "resolveInWorkspace" | "fileUrl" | "listProjects" | "reportProjects" | "removeExportScraps" | "fileExists" | "outsideMedia" | "answerOutsideMedia"> & Partial<Pick<Host, "previewFolder">> = host,
     /** Starts another engine on this workspace for an export, so edits go on while it renders. */
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
@@ -44,8 +47,10 @@ export class DesktopEngineClient extends EngineClient {
       mediaUrl: (abs) => os.fileUrl(abs),
       // A moved or deleted original shows missing in Media, and Export names it before starting anything.
       mediaPresent: (abs) => os.fileExists(abs),
-      // Outside the workspace: preview gets that one file (export still can't read it, and says so).
-      allowMedia: (abs) => os.allowMedia(abs),
+      // Outside the workspace: preview gets the files the user allowed (export still can't read them, and says so).
+      outsideMedia: (project, paths) => os.outsideMedia(project, paths),
+      answerOutsideMedia: (project, paths, allow) => os.answerOutsideMedia(project, paths, allow),
+      ...(os.previewFolder ? { previewFolder: () => os.previewFolder!(workspace, ENGINE_BUILD) } : {}),
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
@@ -112,7 +117,7 @@ export class DesktopEngineClient extends EngineClient {
         (rel): RecentProject => ({
           id: rel,
           name: baseName(rel).replace(/\.toma$/i, ""),
-          folder: this.workspace,
+          folder: this.os.resolveInWorkspace(this.workspace, rel).replace(/[\\/][^\\/]+$/, ""),
           path: this.os.resolveInWorkspace(this.workspace, rel),
           modifiedAt: 0,
           openedAt: 0,
@@ -266,4 +271,20 @@ export async function startDesktopEngine(
     throw e;
   }
   return client;
+}
+
+/** The app's client: the workspace, and projects the user chose anywhere else (projects.ts). */
+export async function startDesktop(os: Host = host, spawn: (root: string) => Promise<LineTransport> = spawnEngine): Promise<TomadaClient> {
+  const base = await startDesktopEngine(os, spawn);
+  const elsewhere = async (folder: string) => {
+    const client = new DesktopEngineClient(await spawn(folder), folder, os, () => spawn(folder));
+    try {
+      await client.connect();
+    } catch (e) {
+      client.close();
+      throw e;
+    }
+    return client;
+  };
+  return withProjectsAnywhere(base, base.defaultFolder, elsewhere, os, await os.newProjectsFolder());
 }

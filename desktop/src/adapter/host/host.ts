@@ -1,7 +1,11 @@
 import { convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { copyFile, exists, mkdir, open as openFile, readDir, remove, stat, type FileHandle } from "@tauri-apps/plugin-fs";
+import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
+import { devApp } from "../../devApp";
+import type { OutsideMedia } from "../engine/engineClient";
+import type { PreviewFile, PreviewFolder } from "../engine/previewStore";
 import { isRenderScrap } from "../engine/paths";
 import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix, toEngineRelative, uniqueName } from "./paths";
 
@@ -30,6 +34,7 @@ export function isTauri(): boolean {
 
 /** `Documents/Tomada` for this user. Statically in fs and asset scope, so it works without a dialog. */
 export async function defaultWorkspace(): Promise<string> {
+  if (devApp) return devApp.workspace;
   return joinNative(await documentDir(), DEFAULT_WORKSPACE_NAME);
 }
 
@@ -74,11 +79,39 @@ export async function pickMedia(): Promise<string[]> {
   return Array.isArray(picked) ? picked : [picked];
 }
 
-/**
- * Ask for a project file: its path, or null when cancelled. Unlike the media dialog this gives the app no access to
- * what is picked (src-tauri pick_project): a project outside the workspace can't be opened, so it gets none.
- */
-export const pickProject = (): Promise<string | null> => invoke("pick_project");
+/** A native refusal is a plain sentence, thrown as text: an Error, as everything here expects. */
+const ask = <T>(command: string, args?: Record<string, unknown>): Promise<T> => invoke<T>(command, args).catch((e: unknown) => Promise.reject(e instanceof Error ? e : new Error(String(e))));
+
+/** Ask for a project file: its path, or null when cancelled. Picking one lets the app open it (src-tauri/src/projects.rs). */
+export const pickProject = (): Promise<string | null> => ask("pick_project");
+
+/** Give the app access to a project the user chose, now or earlier, and its real path. Any other is refused. */
+export const openChosenProject = (path: string): Promise<string> => ask("open_chosen_project", { path });
+
+/** The projects chosen outside the workspace, newest first; `present` when the file is there now. */
+export const recentProjects = (): Promise<{ path: string; opened: number; present: boolean }[]> => ask("recent_projects");
+export const forgetProject = (path: string): Promise<void> => ask("forget_project", { path });
+/** Undo of forgetProject, in the same run. */
+export const restoreProject = (path: string): Promise<void> => ask("restore_project", { path });
+
+/** Whether a project's media is found from its own folder, or from the workspace's; null when that was never noted. Noted once, it stays. */
+export const projectRooted = (path: string): Promise<boolean | null> => ask("project_rooted", { path });
+export const rootProject = (path: string, own: boolean): Promise<void> => ask("root_project", { path, own });
+
+/** The folder new projects go to, when the user chose one. */
+export const newProjectsFolder = (): Promise<string | null> => ask<string | null>("new_projects_folder").catch(() => null);
+export const pickNewProjectsFolder = (): Promise<string | null> => ask("pick_new_projects_folder");
+export const resetNewProjectsFolder = (): Promise<void> => ask("reset_new_projects_folder");
+
+/** Calls `open` with each project Windows hands to the app (a double-click, or "Open with") until `signal` aborts. */
+export async function onProjectFromSystem(open: (path: string) => void, signal: AbortSignal): Promise<void> {
+  // Taking one is final, so a listener that is over must leave it for the next.
+  const take = () => void (signal.aborted || ask<string | null>("take_opened_project").then((path) => path && open(path), () => {}));
+  const stop = await listen("tomada://open-project", take);
+  if (signal.aborted) return stop();
+  signal.addEventListener("abort", stop);
+  take(); // the one the app was started with
+}
 
 /** Select a file or folder of the workspace in Explorer; anything outside it is refused (src-tauri/src/reveal.rs). */
 export const revealPath = (path: string): Promise<void> => invoke("reveal_path", { path });
@@ -91,6 +124,8 @@ export const showWorkspace = (): Promise<void> => invoke("show_workspace");
 
 /** `*.toma` files at the top of the workspace, as engine-relative paths, sorted. */
 export async function listProjects(root: string): Promise<string[]> {
+  // Tomada Dev lists its workspace's projects at any depth (src-tauri/src/dev_app.rs).
+  if (devApp) return invoke("dev_projects");
   const entries = await readDir(stripVerbatimPrefix(root));
   return entries
     .filter((e) => e.isFile && /\.toma$/i.test(e.name))
@@ -156,7 +191,40 @@ export async function removeExportScraps(root: string, rel: string): Promise<voi
   const slash = path.lastIndexOf("/");
   const folder = joinNative(stripVerbatimPrefix(root), slash < 0 ? "" : path.slice(0, slash));
   const name = path.slice(slash + 1);
-  for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await remove(joinNative(folder, e.name));
+  for (const e of await readDir(folder)) if (e.isFile && isRenderScrap(e.name, name)) await removeScrap(joinNative(folder, e.name));
+}
+
+const PREVIEW_DIR = ".tomada-preview";
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The folder in the workspace for preview pictures drawn by `engine`, made if needed: the engine writes only inside
+ * the root. Stretches are named by what they show, so what an earlier run drew is used again, for a week. Another
+ * engine may draw differently: its folder goes.
+ */
+export async function previewFolder(root: string, engine: string): Promise<PreviewFolder> {
+  const all = joinNative(stripVerbatimPrefix(root), PREVIEW_DIR);
+  const name = safeFileName(engine);
+  const mine = joinNative(all, name);
+  await mkdir(mine, { recursive: true });
+  for (const e of await readDir(all).catch(() => [])) if (e.isDirectory && e.name !== name) await removeScrap(joinNative(all, e.name)).catch(() => {});
+  const files: PreviewFile[] = [];
+  for (const e of await readDir(mine)) {
+    const path = joinNative(mine, e.name);
+    const info = await stat(path).catch(() => null);
+    const made = info?.mtime?.getTime() ?? 0;
+    // Paused frames are one run's own: another window may still show today's.
+    const kept = e.name.startsWith("part-") ? 7 * DAY_MS : DAY_MS;
+    if (Date.now() - made > kept) await removeScrap(path).catch(() => {});
+    else files.push({ name: e.name, bytes: info?.size ?? 0, at: made });
+  }
+  return {
+    folder: toEngineRelative(`${PREVIEW_DIR}/${name}`),
+    files,
+    remove: (file) => removeScrap(joinNative(mine, file)),
+    bytes: async (file) => (await stat(joinNative(mine, file))).size,
+    free: () => invoke<number | null>("free_space_at", { path: mine }),
+  };
 }
 
 /** Whether a media file is still on disk. A path the host may not look at counts as present: never a false "missing". */
@@ -169,19 +237,14 @@ export async function fileExists(absPath: string): Promise<boolean> {
 }
 
 /**
- * Open one media file outside the workspace to the viewer (src-tauri allow_media: that file only, media
- * extensions only). False outside the app or when the host refuses; the asset then shows "Outside workspace".
+ * What the user said about media `project` lists outside its folder, one answer per path. The native side opens the
+ * allowed files to the viewer, looks at no others, and knows what the project lists by itself (src-tauri/src/outside.rs).
  */
-export async function allowMedia(absPath: string): Promise<boolean> {
-  if (!isTauri()) return false;
-  try {
-    await invoke("allow_media", { path: stripVerbatimPrefix(absPath) });
-    return true;
-  } catch (e) {
-    console.warn(`Tomada: can't preview ${absPath} (${String(e)}).`);
-    return false;
-  }
-}
+export const outsideMedia = (project: string, paths: string[]): Promise<OutsideMedia[]> => ask("outside_media", { project, paths });
+export const answerOutsideMedia = (project: string, paths: string[], allow: boolean): Promise<string | null> => ask("answer_outside_media", { project, paths, allow });
+
+/** Delete one of the app's own files: a preview picture or its folder, or a render's leftover. Any other is refused (src-tauri/src/scraps.rs). */
+const removeScrap = (path: string): Promise<void> => ask("remove_scrap", { path });
 
 const CHUNK = 4 * 1024 * 1024;
 
@@ -250,14 +313,13 @@ export function rememberWorkspace(root: string): void {
  * The session record agents' engines read (src-tauri/src/session.rs): the workspace folder(s), and the project
  * shown with its revision. Rust owns the files and the heartbeat; a failure only costs agents the hint, so it's logged.
  */
-async function reportSession(command: "session_roots" | "session_projects", args: Record<string, unknown>): Promise<void> {
-  if (!isTauri()) return;
-  try {
-    await invoke(command, args);
-  } catch (e) {
-    console.warn(`Tomada: couldn't update the session record (${String(e)}).`);
-  }
+function reportSession(command: "session_roots" | "session_projects", args: Record<string, unknown>): Promise<void> {
+  if (!isTauri()) return Promise.resolve();
+  // One at a time: two sent together can arrive the other way round, and the record would keep the older one.
+  reports = reports.then(() => invoke<void>(command, args)).catch((e: unknown) => console.warn(`Tomada: couldn't update the session record (${String(e)}).`));
+  return reports;
 }
+let reports: Promise<void> = Promise.resolve();
 const reportRoots = (roots: string[]) => reportSession("session_roots", { roots });
 const reportProjects = (projects: { path: string; branch: string; revision: number }[]) => reportSession("session_projects", { projects });
 
@@ -269,6 +331,15 @@ export interface Host {
   pickWorkspace(): Promise<string | null>;
   pickMedia(): Promise<string[]>;
   pickProject(): Promise<string | null>;
+  openChosenProject(path: string): Promise<string>;
+  recentProjects(): Promise<{ path: string; opened: number; present: boolean }[]>;
+  forgetProject(path: string): Promise<void>;
+  restoreProject(path: string): Promise<void>;
+  projectRooted(path: string): Promise<boolean | null>;
+  rootProject(path: string, own: boolean): Promise<void>;
+  newProjectsFolder(): Promise<string | null>;
+  pickNewProjectsFolder(): Promise<string | null>;
+  resetNewProjectsFolder(): Promise<void>;
   showWorkspace(): Promise<void>;
   revealPath(path: string): Promise<void>;
   playVideo(path: string): Promise<void>;
@@ -276,8 +347,10 @@ export interface Host {
   ensureInWorkspace(root: string, absPath: string): Promise<string>;
   prepareExport(root: string, dir: string, fileName: string): Promise<string>;
   removeExportScraps(root: string, rel: string): Promise<void>;
+  previewFolder(root: string, engine: string): Promise<PreviewFolder>;
   fileExists(absPath: string): Promise<boolean>;
-  allowMedia(absPath: string): Promise<boolean>;
+  outsideMedia(project: string, paths: string[]): Promise<OutsideMedia[]>;
+  answerOutsideMedia(project: string, paths: string[], allow: boolean): Promise<string | null>;
   resolveInWorkspace(root: string, rel: string): string;
   fileUrl(absPath: string): string;
   lastWorkspace(): string | null;
@@ -293,6 +366,15 @@ export const host: Host = {
   pickWorkspace,
   pickMedia,
   pickProject,
+  openChosenProject,
+  recentProjects,
+  forgetProject,
+  restoreProject,
+  projectRooted,
+  rootProject,
+  newProjectsFolder,
+  pickNewProjectsFolder,
+  resetNewProjectsFolder,
   showWorkspace,
   revealPath,
   playVideo,
@@ -300,8 +382,10 @@ export const host: Host = {
   ensureInWorkspace,
   prepareExport,
   removeExportScraps,
+  previewFolder,
   fileExists,
-  allowMedia,
+  outsideMedia,
+  answerOutsideMedia,
   resolveInWorkspace,
   fileUrl,
   lastWorkspace,

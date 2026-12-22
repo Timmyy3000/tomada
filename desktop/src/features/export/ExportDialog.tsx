@@ -369,7 +369,7 @@ export function ExportDialog({ project }: { project: Project }) {
         <Estimate bytes={videoBytes(settings, seconds)} />
         <div className={styles.actions}>
           <Button onClick={close}>Cancel</Button>
-          <Button variant="primary" disabled={!!exportBlocked || !!nameProblem || seq.clips.length === 0} title={exportBlocked ?? (seq.clips.length ? undefined : "There's nothing on the timeline to export yet.")} onClick={() => void exportVideo()}>
+          <Button variant="primary" disabled={!!exportBlocked || !!nameProblem || seconds === 0} title={exportBlocked ?? (seconds ? undefined : "There's nothing on the timeline to export yet.")} onClick={() => void exportVideo()}>
             Export video
           </Button>
         </div>

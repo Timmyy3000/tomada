@@ -16,7 +16,7 @@ import styles from "./MediaPanel.module.css";
 import { posterUrl, usePoster } from "./posters";
 import { barHeight, levelAt, usePeaks } from "./peaks";
 import { envelopePath } from "../timeline/Waveform";
-import { UnplayableMark } from "./UnplayableMark";
+import { UnplayableMark, useEngineDraws } from "./UnplayableMark";
 import { OverlayScroll } from "../../components/OverlayScroll";
 
 type TypeFilter = "all" | MediaKind;
@@ -560,7 +560,7 @@ function MediaRow({
   /** Below the grid's width (UX): one line, the extension always shown, and no used check (said in the name instead). */
   compact: boolean;
   /** What can be done about a file Tomada can't use here (store.mediaFix). */
-  fix: "copy" | "locate" | null;
+  fix: "allow" | "copy" | "locate" | null;
   onFix: () => void;
   asset: MediaAsset;
   fps: number;
@@ -575,7 +575,7 @@ function MediaRow({
   const problem = asset.status === "missing" || asset.status === "failed" || asset.status === "noPreview";
   const detail = problem ? (asset.statusDetail ?? (asset.status === "missing" ? "File is missing." : "Couldn't be read.")) : undefined;
   // The same short status in list and grid (UX); the whole of it, path and all, on hover, focus and to a screen reader.
-  const short = asset.status === "missing" ? "File not found" : asset.status === "noPreview" ? "Outside workspace" : undefined;
+  const short = asset.status === "missing" ? "File not found" : asset.asks ? "Not allowed" : asset.status === "noPreview" ? "Outside workspace" : undefined;
   const detailId = `media-detail-${asset.id}`;
   const item = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState(false);
@@ -586,7 +586,7 @@ function MediaRow({
   const meta = problem
     ? (short ?? detail!)
     : asset.status === "analyzing"
-      ? "Analyzing…"
+      ? asset.looking ? "Still looking…" : "Analyzing…"
       : formatRuler(asset.duration, fps);
   return (
     <div
@@ -664,9 +664,9 @@ function MediaRow({
             onPointerDown={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
-            title={fix === "copy" ? "Copy the file into the workspace folder, so it plays and exports" : "Choose where the file is now"}
+            title={fix === "allow" ? "Let this project use this file" : fix === "copy" ? "Copy the file into the workspace folder, so it plays and exports" : "Choose where the file is now"}
           >
-            {fix === "copy" ? "Copy into workspace" : "Locate…"}
+            {fix === "allow" ? "Allow" : fix === "copy" ? "Copy into workspace" : "Locate…"}
           </button>
         )}
       </span>
@@ -796,6 +796,7 @@ function textMeasure(): CanvasRenderingContext2D | null {
 
 function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; duration: string; grid: boolean; fps: number; used: boolean }) {
   const poster = usePoster(asset);
+  const engineDraws = useEngineDraws();
   const [broken, setBroken] = useState<string | null>(null);
   // On a tile the duration sits on the picture; in a row it's the line under the name.
   const badge = grid && asset.status === "ready" && <span className={styles.durationBadge}>{formatRuler(asset.duration, fps)}</span>;
@@ -810,9 +811,11 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
   }
   // A file Tomada can't reach here shows the No preview fallback, whatever poster it had (UX).
   const unreachable = asset.status === "missing" || asset.status === "noPreview";
+  // The engine draws it on the timeline: it has no thumbnail, and nothing is wrong with it.
+  const drawn = engineDraws && asset.status === "ready";
   const state = unreachable || (poster.state === "ready" && broken === poster.url) ? "failed" : poster.state;
   return (
-    <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" ? "No preview" : undefined}>
+    <span className={cls.filter(Boolean).join(" ")} data-state={state} aria-hidden title={state === "failed" && !drawn ? "No preview" : undefined}>
       {poster.state === "ready" && state === "ready" && <img src={poster.url} alt="" draggable={false} onError={() => setBroken(poster.url)} />}
       {state === "loading" && (
         <>
@@ -820,7 +823,8 @@ function Thumb({ asset, duration, grid, fps, used }: { asset: MediaAsset; durati
           {!grid && <span className={styles.thumbDuration}>{duration}</span>}
         </>
       )}
-      {state === "failed" && (
+      {state === "failed" && drawn && <Film size={14} />}
+      {state === "failed" && !drawn && (
         <>
           <ImageOff size={12} />
           <span className={styles.thumbLabel}>No preview</span>

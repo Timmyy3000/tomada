@@ -19,8 +19,8 @@ export type BridgeCancel = { type: "mcp.cancel"; callId: string };
 /** The app's answer: the engine's MCP result as it is, or why it couldn't run. */
 export type BridgeResult = { cmd: "mcp.result"; callId: string; result?: unknown; error?: string };
 
-/** Engine tools for an app's own session, not for an agent. */
-const HIDDEN = new Set(["project_watch", "project_unwatch"]);
+/** Engine tools for an app's own session, not for an agent. Whether a stranger's effects may run is the person's to say. */
+const HIDDEN = new Set(["project_watch", "project_unwatch", "effect_allow"]);
 const PROTOCOL = "2025-06-18";
 const MAX_BODY = 16 * 1024 * 1024;
 

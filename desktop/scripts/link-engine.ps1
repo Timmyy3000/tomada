@@ -57,6 +57,9 @@ $binaries = Join-Path $srcTauri 'binaries'
 New-Item -ItemType Directory -Force -Path $binaries | Out-Null
 $dest = Join-Path $binaries "tomada-mcp-$TargetTriple$ext"
 Copy-Item -LiteralPath $Engine -Destination $dest -Force
+# The copy keeps the engine's own date. Going back to an older engine would then look unchanged to cargo, which
+# would leave the newer one beside the app.
+(Get-Item -LiteralPath $dest).LastWriteTime = Get-Date
 $pin = Get-Content -Raw -LiteralPath (Join-Path $desktop 'engine-pin.json') | ConvertFrom-Json
 Write-Host "linked $Engine"
 Write-Host "    -> $dest"

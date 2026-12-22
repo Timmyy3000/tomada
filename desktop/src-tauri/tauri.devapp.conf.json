@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tomada Dev",
+  "identifier": "dev.tomada.desktop.dev",
+  "build": {
+    "devUrl": "http://127.0.0.1:5183",
+    "beforeDevCommand": "bun run dev --port 5183"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Tomada Dev",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1100,
+        "minHeight": 700,
+        "resizable": true,
+        "dragDropEnabled": true,
+        "center": true,
+        "decorations": false
+      }
+    ],
+    "security": {
+      "capabilities": [
+        {
+          "identifier": "dev-app",
+          "description": "Tomada Dev's main window: what capabilities/default.json allows, without its Documents/Tomada folder. src/dev_app.rs grants the Dev workspace when the app starts.",
+          "windows": [
+            "main"
+          ],
+          "permissions": [
+            "core:default",
+            "core:window:allow-minimize",
+            "core:window:allow-toggle-maximize",
+            "core:window:allow-close",
+            "core:window:allow-start-dragging",
+            "core:window:allow-internal-toggle-maximize",
+            "core:window:allow-is-maximized",
+            "core:event:allow-listen",
+            "core:event:allow-unlisten",
+            "dialog:allow-open",
+            "fs:allow-exists",
+            "fs:allow-stat",
+            "fs:allow-read-dir",
+            "fs:allow-mkdir",
+            "fs:allow-copy-file",
+            "fs:allow-open",
+            "fs:allow-read"
+          ]
+        }
+      ],
+      "assetProtocol": {
+        "scope": []
+      }
+    }
+  },
+  "bundle": {
+    "icon": [
+      "icons/dev/icon.ico"
+    ]
+  }
+}

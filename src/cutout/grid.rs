@@ -5,7 +5,7 @@
 pub const G: usize = 256;
 pub const CELLS: usize = G * G;
 
-/// 0 below `a`, 1 above `b`, straight between.
+/// 0 up to `a`, 1 from `b` on, straight between; `b` may be the smaller.
 pub fn ramp(x: f32, a: f32, b: f32) -> f32 {
     ((x - a) / (b - a)).clamp(0.0, 1.0)
 }

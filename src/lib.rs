@@ -22,6 +22,7 @@ pub mod captions;
 pub mod contract;
 pub mod cutout;
 mod easing;
+pub mod effects;
 pub mod export;
 pub mod image;
 pub mod mask;

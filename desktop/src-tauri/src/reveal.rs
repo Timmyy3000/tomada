@@ -33,16 +33,28 @@ fn video(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
+/// `check` against the workspace, else against the file's own folder when that is part of a project the user chose.
+fn given(app: &tauri::AppHandle, path: &str, check: impl Fn(&Path) -> Result<PathBuf, String>) -> Result<PathBuf, String> {
+    use tauri::Manager;
+    check(&crate::workspace(app)?).or_else(|refused| {
+        let real = Path::new(path).canonicalize().map_err(|e| e.to_string())?;
+        if !app.state::<crate::projects::Projects>().holds(&real) {
+            return Err(refused);
+        }
+        check(real.parent().ok_or(refused)?)
+    })
+}
+
 /// Selects a file or folder of the workspace in the file manager. It is never opened or run.
 #[tauri::command(async)]
 pub fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    os::select(&inside(&crate::workspace(&app)?, &path)?)
+    os::select(&given(&app, &path, |root| inside(root, &path))?)
 }
 
 /// Plays an MP4 of the workspace in the user's default player.
 #[tauri::command(async)]
 pub fn play_video(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    os::open(&video(&crate::workspace(&app)?, &path)?)
+    os::open(&given(&app, &path, |root| video(root, &path))?)
 }
 
 #[cfg(windows)]

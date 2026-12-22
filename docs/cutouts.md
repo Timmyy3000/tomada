@@ -8,7 +8,7 @@
 
 | Field | Meaning |
 | --- | --- |
-| `clip` | A video clip: the part of its source it plays. |
+| `clip` | A video clip: the part of its source it plays, with what its transitions play past its ends. |
 | `media`, `start`, `end` | Or a media file, by SHA-256 or file name, and a range of it in source seconds. |
 | `person` | The one person wanted: a point on their face or chest. Without it, everyone. |
 | `points` | Corrections. See below. |
@@ -23,6 +23,8 @@ The reply has:
 - `people`, everyone found, each with a point to ask for them by, and whether they are in the matte.
 - `device`, the graphics card used, or `processor`.
 - `warnings`, such as a stretch where the person was not found.
+
+Add transitions before making the matte. When one added later plays more of the source than the matte has, `timeline_inspect` warns: make the matte again with the same `clip` and set the new mask.
 
 One matte covers at most 3600 frames, two minutes at 30 frames a second. For longer, make one for each clip.
 
@@ -40,7 +42,15 @@ To correct it, call again with the same arguments and `points` added:
   { "at": "30", "x": 610, "y": 380, "belongs": false } ]
 ```
 
-`belongs: true` is on something that is missing, `false` on something extra. A point also mends the frames before and after it. Cutting out everyone, `false` on a person leaves that person out.
+`belongs: true` is on something that is missing, and also mends the frames before and after it. `belongs: false` is on something extra. Cutting out everyone, `false` on a person leaves that person out.
+
+**A piece of the room along the edge**, such as wall or writing that shows above someone's hair, takes one point:
+
+1. Find a frame where it shows, on the contact sheet or with `render_png` over the background the film uses.
+2. Put `belongs: false` on the plain part of it, right beside the edge of the person and in the middle of what is extra. For writing on a wall that is the wall, not the ink. Not on the hair.
+3. Call `matte_make` again, and `set_mask` with the new mask.
+
+What has the colour at the point goes, within a sixteenth of the picture's width of it, and so does anything as thin as handwriting there. It goes for as long as the place looks the same, which with a camera that stands still is the whole range. Hair and skin in front of it stay. A longer stretch of edge takes a point for each part.
 
 The files are in `mattes`, beside the project. The same media, range, person and points give the matte that is already there, with `reused: true`.
 
@@ -64,7 +74,7 @@ Five times a second SAM finds each person as a mask of their own and follows the
 
 - A hand that moves fast away from the body can break up for a few frames, most of all over a background of a similar colour, and leave a gap in the sleeve it passes. The contact sheet puts such frames first.
 - Faint scraps of furniture can stay beside a person who sits on it. Put a point with `belongs: false` on them.
-- Thin dark lines right behind hair, such as writing on a wall, can be taken for hair.
+- Thin dark lines right behind hair, such as writing on a wall, can be taken for hair. One point removes them: see above.
 - Things people hold or sit on are not people: add them with a point.
 - A person who leaves the picture and comes back needs a point with `belongs: true` when they are back.
 - Frames closer together than 1/250 s share one frame of the matte.

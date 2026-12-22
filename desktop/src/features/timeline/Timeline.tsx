@@ -1066,7 +1066,7 @@ function TimelineBody({ project }: { project: Project }) {
   };
   const reorderTrack = reorder ? tracks.find((t) => t.id === reorder.id) : undefined;
   // Empty timeline (decisions 05 and 07): no rows and no playhead, one bed to import or drop into.
-  const empty = seq.clips.length === 0 && !preview;
+  const empty = duration === 0 && !preview;
   // A picture row directly above a sound row holding its linked sound shows a link between their role icons (10D).
   const linkUp = new Map<Id, Id>();
   tracks.forEach((t, i) => {

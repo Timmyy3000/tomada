@@ -84,35 +84,40 @@ fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
 }
 
-/// Whether a parameter is one of a mask's.
-pub fn is_param(p: EffectParam) -> bool {
-    p != EffectParam::Radius
+/// The parameters of a mask that keys can set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Param {
+    Position,
+    Scale,
+    Rotation,
+    Feather,
+    Grow,
 }
 
-fn name(p: EffectParam) -> &'static str {
-    match p {
-        EffectParam::Radius => "radius",
-        EffectParam::Position => "position",
-        EffectParam::Scale => "scale",
-        EffectParam::Rotation => "rotation",
-        EffectParam::Feather => "feather",
-        EffectParam::Grow => "grow",
-    }
+fn param_of(p: EffectParam) -> Option<Param> {
+    Some(match p.as_str() {
+        "position" => Param::Position,
+        "scale" => Param::Scale,
+        "rotation" => Param::Rotation,
+        "feather" => Param::Feather,
+        "grow" => Param::Grow,
+        _ => return None,
+    })
 }
 
 /// A lane of a clip's mask, as a request names it.
 pub fn check_lane(c: &Clip, effect: &Option<String>, param: Option<EffectParam>) -> Result<EffectParam> {
-    let Some(param) = param.filter(|p| is_param(*p) && effect.is_none()) else {
+    let Some(param) = param.filter(|p| param_of(*p).is_some() && effect.is_none()) else {
         return Err(invalid("a mask lane needs param: position, scale, rotation, feather or grow, and no effect"));
     };
     let Some(mask) = &c.mask else {
         return Err(invalid(format!("clip {:?} has no mask to keyframe; give it one with set_mask", c.id)));
     };
-    if mask.matte.is_some() && !matches!(param, EffectParam::Feather | EffectParam::Grow) {
+    if mask.matte.is_some() && !matches!(param_of(param), Some(Param::Feather | Param::Grow)) {
         return Err(invalid(format!(
             "the matte of clip {:?} is locked to its picture; its keys set feather and grow, not {}",
             c.id,
-            name(param)
+            param.as_str()
         )));
     }
     Ok(param)
@@ -120,29 +125,32 @@ pub fn check_lane(c: &Clip, effect: &Option<String>, param: Option<EffectParam>)
 
 /// A mask key's value as it may be stored, negative zero made zero.
 pub fn valid_value(param: EffectParam, value: KeyValue) -> Result<KeyValue> {
+    let Some(kind) = param_of(param) else {
+        return Err(invalid(format!("a mask has no {}", param.as_str())));
+    };
     let within = |v: f64, lo: f64, hi: f64| {
         if v.is_finite() && (lo..=hi).contains(&v) {
             Ok(v + 0.0)
         } else {
-            Err(invalid(format!("a mask {} key must be from {lo} to {hi}, not {v}", name(param))))
+            Err(invalid(format!("a mask {} key must be from {lo} to {hi}, not {v}", param.as_str())))
         }
     };
-    let (lo, hi) = match param {
-        EffectParam::Position => (-MAX_OFFSET, MAX_OFFSET),
-        EffectParam::Scale => (0.0, MAX_SCALE),
-        EffectParam::Rotation => (-MAX_ROTATION, MAX_ROTATION),
-        EffectParam::Grow => (-MAX_EDGE, MAX_EDGE),
-        EffectParam::Feather | EffectParam::Radius => (0.0, MAX_EDGE),
+    let (lo, hi) = match kind {
+        Param::Position => (-MAX_OFFSET, MAX_OFFSET),
+        Param::Scale => (0.0, MAX_SCALE),
+        Param::Rotation => (-MAX_ROTATION, MAX_ROTATION),
+        Param::Grow => (-MAX_EDGE, MAX_EDGE),
+        Param::Feather => (0.0, MAX_EDGE),
     };
-    match (param, value) {
-        (EffectParam::Position, KeyValue::Number(_)) => Err(invalid(
+    match (kind, value) {
+        (Param::Position, KeyValue::Number(_) | KeyValue::Color(_)) => Err(invalid(
             "a mask position key is a point: { \"x\": .., \"y\": .. }, in the units of the mask's x and y",
         )),
-        (EffectParam::Position | EffectParam::Scale, KeyValue::Point { x, y }) => Ok(KeyValue::Point {
+        (Param::Position | Param::Scale, KeyValue::Point { x, y }) => Ok(KeyValue::Point {
             x: within(x, lo, hi)?,
             y: within(y, lo, hi)?,
         }),
-        (_, KeyValue::Point { .. }) => Err(invalid(format!("a mask {} key is a number", name(param)))),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => Err(invalid(format!("a mask {} key is a number", param.as_str()))),
         (_, KeyValue::Number(v)) => Ok(KeyValue::Number(within(v, lo, hi)?)),
     }
 }
@@ -192,6 +200,13 @@ fn check(c: &Clip) -> Result<()> {
 /// What a mask needs of the project's assets and media.
 fn check_assets(c: &Clip, check: &dyn AssetCheck) -> Result<()> {
     let Some(m) = &c.mask else { return Ok(()) };
+    // Farther than any source reaches, or finer than its clock, no frame could be found by it.
+    crate::state::valid_key_time(m.matte_start).map_err(|_| {
+        invalid(format!(
+            "matte_start must be within 1000000 s either way, as a fraction whose denominator is at most 1000000; {} s is not",
+            m.matte_start
+        ))
+    })?;
     if let Some(hash) = &m.svg {
         if check.kind(hash)? != Some(AssetKind::Svg) {
             return Err(invalid(format!(
@@ -319,13 +334,13 @@ pub fn values(c: &Clip, at: Time) -> Result<Option<Values>> {
     };
     for lane in c.keyframes.iter().filter(|l| l.property == Animated::Mask) {
         let size = |s: f64| s.clamp(0.0, MAX_SCALE);
-        match (lane.param, value_at(&lane.keys, at)?) {
-            (Some(EffectParam::Position), KeyValue::Point { x, y }) => (v.x, v.y) = (x, y),
-            (Some(EffectParam::Scale), KeyValue::Number(s)) => v.scale = (size(s), size(s)),
-            (Some(EffectParam::Scale), KeyValue::Point { x, y }) => v.scale = (size(x), size(y)),
-            (Some(EffectParam::Rotation), KeyValue::Number(d)) => v.rotation = d,
-            (Some(EffectParam::Feather), KeyValue::Number(f)) => v.feather = f.clamp(0.0, MAX_EDGE),
-            (Some(EffectParam::Grow), KeyValue::Number(g)) => v.grow = g.clamp(-MAX_EDGE, MAX_EDGE),
+        match (lane.param.and_then(param_of), value_at(&lane.keys, at)?) {
+            (Some(Param::Position), KeyValue::Point { x, y }) => (v.x, v.y) = (x, y),
+            (Some(Param::Scale), KeyValue::Number(s)) => v.scale = (size(s), size(s)),
+            (Some(Param::Scale), KeyValue::Point { x, y }) => v.scale = (size(x), size(y)),
+            (Some(Param::Rotation), KeyValue::Number(d)) => v.rotation = d,
+            (Some(Param::Feather), KeyValue::Number(f)) => v.feather = f.clamp(0.0, MAX_EDGE),
+            (Some(Param::Grow), KeyValue::Number(g)) => v.grow = g.clamp(-MAX_EDGE, MAX_EDGE),
             _ => return Err(Error::new(Code::Corrupt, format!("the mask of clip {:?} has a key of the wrong form", c.id))),
         }
     }
@@ -351,6 +366,7 @@ pub fn matte_frame(c: &Clip, library: &Library, frame: i64) -> Result<Option<(St
 }
 
 /// A mask as the graphics card takes it: opacity, one byte a pixel.
+#[derive(Clone)]
 pub struct Image {
     pub alpha: Arc<Vec<u8>>,
     pub width: u32,

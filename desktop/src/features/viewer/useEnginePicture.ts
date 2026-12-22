@@ -1,0 +1,134 @@
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { unplayableOf, useUnplayableVersion } from "../../adapter/playability";
+import { sequenceDuration } from "../../domain/edits";
+import type { Clip, Frames, MediaAsset, Project, Sequence, Track } from "../../domain/types";
+import { useEditor } from "../../state/store";
+import { planOf } from "./picturePlan";
+import { PictureQueue, type Failure, type Stretch } from "./pictureQueue";
+
+/** How long a prepared stretch is (seconds): what one edit costs to draw again, against how often playback changes file. */
+export const STRETCH_S = 2;
+/** Prepared at once from the playhead on (seconds). A busy film draws slower than it plays: this keeps ahead for minutes. */
+const AHEAD_S = 60;
+/** No input, playback or edit for this long: the rest of the film may be prepared. */
+const IDLE_MS = 10_000;
+
+/** Whether nothing has happened for IDLE_MS: no input, and none of `busy` changed. */
+function useIdle(playing: boolean, ...busy: unknown[]): boolean {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const active = () => {
+      setIdle(false);
+      clearTimeout(timer);
+      if (!playing) timer = setTimeout(() => setIdle(true), IDLE_MS);
+    };
+    active();
+    const events = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
+    events.forEach((e) => window.addEventListener(e, active, { capture: true, passive: true }));
+    return () => {
+      clearTimeout(timer);
+      events.forEach((e) => window.removeEventListener(e, active, { capture: true }));
+    };
+  }, [playing, ...busy]);
+  return idle;
+}
+
+const TRACK: Track = { id: "engine-picture", ref: "V0", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null };
+
+/** Whether a clip is a prepared stretch, not one of the project's. */
+export const isPrepared = (c: Clip) => c.trackId === TRACK.id;
+
+/** The stretches that need the engine, on a fixed grid so an edit moves none of the others. */
+export function stretchesOf(plan: ReturnType<typeof planOf>, total: Frames, fps: number): Stretch[] {
+  const size = Math.max(1, Math.round(STRETCH_S * fps));
+  const out: Stretch[] = [];
+  for (let from = 0; from < total; from += size) {
+    const to = Math.min(from + size, total);
+    if (plan.engineOnly(from, to)) out.push({ from, to, key: plan.key(from, to) });
+  }
+  return out;
+}
+
+/**
+ * The project with each prepared stretch as a clip on a track over all others. It covers the frame, so the viewer
+ * plays it as it plays any clip: loaded ahead of its cut, held over a late one. Pictures only: the sound is still
+ * mixed from the project's own clips.
+ */
+export function withPrepared(seq: Sequence, media: MediaAsset[], stretches: Stretch[], ready: ReadonlyMap<string, string>): { seq: Sequence; media: MediaAsset[] } {
+  const done = stretches.filter((s) => ready.has(s.key));
+  if (!done.length) return { seq, media };
+  const id = (s: Stretch) => `${TRACK.id}:${s.key}`;
+  const clips = done.map((s): Clip => ({ id: id(s), trackId: TRACK.id, assetId: id(s), start: s.from, sourceIn: 0, duration: s.to - s.from }));
+  const assets = done.map((s): MediaAsset => ({ id: id(s), name: "Preview", kind: "video", duration: s.to - s.from, width: seq.frame.width, height: seq.frame.height, hasAudio: false, url: ready.get(s.key)!, status: "ready", addedAt: 0 }));
+  return { seq: { ...seq, tracks: [TRACK, ...seq.tracks], clips: [...seq.clips, ...clips] }, media: [...media, ...assets] };
+}
+
+export interface ShownPicture {
+  /** The project's picture side, prepared stretches included. */
+  seq: Sequence;
+  media: MediaAsset[];
+  /** The engine's frame to draw over everything, or null. */
+  still: string | null;
+  /** The picture on screen is the engine's, captions and all. */
+  whole: boolean;
+  /** Something here isn't drawn yet: "preparing", held until an export ends, or why it couldn't be. */
+  missing: "preparing" | "exporting" | Failure | null;
+  /** Try again what failed. */
+  retry: () => void;
+}
+
+/**
+ * The engine's picture where the viewer needs it: its own frame at a paused playhead, and prepared stretches to play
+ * where something shows that the viewer can't draw (picturePlan.ts).
+ * `on`: false while the viewer shows something the engine doesn't have (a source file, a change being tried).
+ */
+export function useEnginePicture(project: Project, frame: Frames, playing: boolean, on: boolean): ShownPicture {
+  const client = useEditor((s) => s.client);
+  const seq = project.sequence;
+  const total = sequenceDuration(seq);
+  const findings = useUnplayableVersion();
+  // Every edit, the app's or an agent's, gives a new project object.
+  const source = useMemo(() => {
+    const engine = client.enginePicture?.(project.id) ?? null;
+    if (!engine) return null;
+    const unplayable = new Set(project.media.filter((m) => (unplayableOf(m)?.part ?? "sound") !== "sound").map((m) => m.id));
+    const plan = planOf(engine.state, engine.fps, (media) => !unplayable.has(media));
+    return { engine, plan, stretches: stretchesOf(plan, total, seq.fps) };
+  }, [client, project, total, seq.fps, findings]);
+
+  const [drawn, redraw] = useReducer((n: number) => n + 1, 0);
+  const queueRef = useRef<PictureQueue | null>(null);
+  const queue = (queueRef.current ??= new PictureQueue(redraw));
+  const shownProject = useRef(project.id);
+  if (shownProject.current !== project.id) {
+    shownProject.current = project.id;
+    queue.clear();
+  }
+  useEffect(() => () => queue.set(null), [queue]);
+
+  const active = on && source && total > 0 ? source : null;
+  const stillKey = active && !playing && frame < total ? active.plan.key(frame, frame + 1) : null;
+  // While playing the order only changes from one stretch to the next.
+  const playhead = playing ? Math.floor(frame / (STRETCH_S * seq.fps)) * STRETCH_S * seq.fps : frame;
+  const exporting = useEditor((s) => s.exporting || s.projectCopy?.status === "running");
+  const idle = useIdle(playing, active, playhead);
+  useEffect(() => {
+    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: AHEAD_S * seq.fps, idle, exporting, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
+  }, [queue, active, playhead, stillKey, seq.fps, idle, exporting]);
+  useEffect(() => {
+    if (playing) queue.retry();
+  }, [queue, playing]);
+
+  const picture = useMemo(() => (active ? withPrepared(seq, project.media, active.stretches, queue.ready) : { seq, media: project.media }), [active, seq, project.media, queue, drawn]);
+  const retry = useCallback(() => queue.retry(), [queue]);
+  if (!active || frame >= total) return { ...picture, still: null, whole: false, missing: null, retry };
+
+  const here = active.plan.engineOnly(frame, frame + 1) ? active.stretches.find((s) => s.from <= frame && frame < s.to) : undefined;
+  const prepared = !!active.stretches.find((s) => s.from <= frame && frame < s.to && queue.ready.has(s.key));
+  const exact = stillKey === null ? undefined : queue.stills.get(stillKey);
+  // Until this frame is drawn: what the viewer draws itself when that is right, else the last engine frame.
+  const still = exact ?? (!playing && here && !prepared ? [...queue.stills.values()].at(-1) : undefined) ?? null;
+  const failed = here && (queue.failed.get(here.key) ?? (stillKey === null ? undefined : queue.failed.get(stillKey)));
+  return { ...picture, still, whole: prepared || still !== null, missing: !here || prepared || exact ? null : failed ? failed : exporting && playing ? "exporting" : "preparing", retry };
+}

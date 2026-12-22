@@ -61,7 +61,7 @@ describe("Tomada's MCP endpoint in the agent host", () => {
   it("passes tool lists and calls to the app as they are, marked with the chat, minus the app's own watch tools", async () => {
     const { calls, session } = await setup((c) =>
       c.method === "tools/list"
-        ? { result: { tools: [{ name: "edit_apply" }, { name: "project_watch" }, { name: "project_unwatch" }, { name: "project_status" }] } }
+        ? { result: { tools: [{ name: "edit_apply" }, { name: "project_watch" }, { name: "project_unwatch" }, { name: "effect_allow" }, { name: "project_status" }] } }
         : { result: { content: [{ type: "text", text: '{"revision":4}' }], structuredContent: { revision: 4 }, isError: false } },
     );
     const { rpc } = session("c1");
@@ -74,6 +74,7 @@ describe("Tomada's MCP endpoint in the agent host", () => {
     ]);
     expect((await session("c2").rpc("tools/call", { name: "project_status", arguments: {} })).result).toBeDefined();
     expect(calls().at(-1)?.chatId).toBe("c2");
+    expect((await rpc("tools/call", { name: "effect_allow", arguments: { project: "cut.toma" } })).error?.code).toBe(-32602);
     expect((await rpc("tools/call", { name: "project_watch", arguments: { project: "cut.toma" } })).error?.code).toBe(-32602);
     expect(calls()).toHaveLength(3);
   });
