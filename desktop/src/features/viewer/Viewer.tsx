@@ -614,7 +614,7 @@ function ViewerBody({ project }: { project: Project }) {
 
   const add = () => addFromSource(api.getState());
 
-  const empty = !isSource && seq.clips.length === 0;
+  const empty = !isSource && total === 0;
   const range = isSource ? sourceRange(source.markIn, source.markOut, sourceAsset.duration) : null;
 
   return (

@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { ENGINE_CONTRACT, EngineClient } from "../engineClient";
+import { sequenceDuration } from "../../../domain/edits";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
 
 const state = { canvas: { width: 1920, height: 1080 }, layers: [{ id: "t", kind: "text" }], something_new: { a: 1 }, timeline: { frame_rate: "30000/1001", audio_rate: 48000, clips: [] } };
@@ -35,4 +36,18 @@ it("hands on the whole state, and draws the shown revision in an engine of its o
   ]);
   expect(edits!.map((c) => c.name)).toEqual(["project_status"]);
   expect(spawn).toHaveBeenCalledTimes(1);
+});
+
+it("ends the timeline where the engine does: with the last clip or the last layer that has a duration of its own", async () => {
+  const length = async (layers: object[]) => {
+    const t = new FakeTransport();
+    t.responder = (m) =>
+      m.method === "initialize"
+        ? initResult(m.id!, ENGINE_CONTRACT)
+        : toolResult(m.id!, { contract: ENGINE_CONTRACT, revision: 1, head_revision: 1, state_hash: "h", media: [], branches: [], state: { canvas: { width: 1920, height: 1080 }, layers, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] } } });
+    return sequenceDuration((await new EngineClient(t, "/ws").openProject("film.toma")).sequence);
+  };
+  expect(await length([{ id: "a", start: "1/2", duration: "3" }, { id: "b", duration: "1" }])).toBe(105);
+  expect(await length([{ id: "a", start: "1/60", duration: "1" }])).toBe(31);
+  expect(await length([{ id: "a", start: "9" }, { id: "b", motion: { start: "0", duration: "9" } }, { id: "c" }])).toBe(0);
 });

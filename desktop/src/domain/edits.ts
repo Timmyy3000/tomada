@@ -123,8 +123,9 @@ export function removeTrackBlocked(seq: Sequence, trackId: Id): string | null {
   return null;
 }
 
+/** Where the timeline ends, as the engine has it: with its last clip or its last timed layer. A film can be graphics alone. */
 export function sequenceDuration(seq: Sequence): Frames {
-  return seq.clips.reduce((max, c) => Math.max(max, clipEnd(c)), 0);
+  return seq.clips.reduce((max, c) => Math.max(max, clipEnd(c)), seq.graphicsEnd ?? 0);
 }
 
 /** Expand a set of clip ids to include clips linked to them. */
