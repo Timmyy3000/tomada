@@ -193,9 +193,10 @@ describe("Panel dividers", () => {
     expect(start()).toBe(was - 30);
     await user.click(rail.getByRole("button", { name: "Audio mixer" }));
     expect(store.getState().mixerOpen).toBe(true);
-    // The right panel button closes the column whatever it shows.
+    // It is in the timeline: the right panels stay, and closing them leaves it open.
+    expect(screen.getByRole("slider", { name: "Master level" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Hide right panel" }));
-    expect(store.getState().mixerOpen).toBe(false);
+    expect(store.getState().mixerOpen).toBe(true);
     expect(layout().right.collapsed).toBe(true);
     await user.click(rail.getByRole("button", { name: "Settings" }));
     expect(store.getState().settings).toBe("general");

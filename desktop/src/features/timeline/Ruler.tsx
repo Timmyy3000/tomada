@@ -47,8 +47,8 @@ export function Playhead({
 }
 
 /** A ruler label, moved aside when the playhead is on it: it renders only when its own place changes. */
-function TickLabel({ x, ppf, end, children }: { x: number; ppf: number; end: number; children: ReactNode }) {
-  const left = useEditor((s) => tickLabelLeft(x, timeToX(s.frame, ppf), end));
+function TickLabel({ x, ppf, end, alone, children }: { x: number; ppf: number; end: number; /** No playhead is shown. */ alone: boolean; children: ReactNode }) {
+  const left = useEditor((s) => tickLabelLeft(x, alone ? -Infinity : timeToX(s.frame, ppf), end));
   return (
     <span className={styles.tickLabel} style={{ left }}>
       {children}
@@ -119,7 +119,7 @@ export function RulerBand({
           const x = timeToX(sec * fps, ppf);
           return (
             <span key={`M${sec}`} className={styles.major} style={{ left: x }}>
-              <TickLabel x={x} ppf={ppf} end={width}>
+              <TickLabel x={x} ppf={ppf} end={width} alone={empty}>
                 {steps.major < 1 ? clock(Math.round(sec * fps), fps) : formatRuler(Math.round(sec * fps), fps)}
               </TickLabel>
             </span>

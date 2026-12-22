@@ -4,7 +4,7 @@
 
 /* In a track's head: after its kind icon, to 16 px from the lanes. */
 .inHead { position: absolute; inset: 0 16px 0 39px; }
-.fold.fold { left: 14px; width: auto; justify-content: flex-start; gap: 8px; color: var(--color-text-dim); font-size: var(--type-ui-size); white-space: nowrap; }
+.fold.fold { left: 16px; width: auto; justify-content: flex-start; gap: 8px; color: var(--color-text-dim); font-size: var(--type-ui-size); white-space: nowrap; }
 .picture { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-video); }
 /* Where it was too loud, on the ruler and down the lanes. */
 .loudAt { position: absolute; z-index: 1; top: 28px; bottom: 54px; background: var(--color-error); opacity: 0.2; pointer-events: none; }

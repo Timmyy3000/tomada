@@ -71,10 +71,6 @@ export function ToolRail() {
     });
     if (id === "media" && byKeyboard) (document.getElementById("tab-media") ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
   };
-  const toggleMixer = () => {
-    api.getState().setMixerOpen(!mixerOpen);
-    if (!mixerOpen) useLayout.getState().setCollapsed("right", false);
-  };
   const button = (label: string, Icon: LucideIcon, title: string, props: Partial<ComponentProps<typeof IconButton>>) => (
     <IconButton label={label} title={title} className={styles.tool} {...props}>
       <Icon size={18} strokeWidth={1.7} aria-hidden />
@@ -103,7 +99,7 @@ export function ToolRail() {
       {button("Trim start to playhead", ArrowLeftToLine, "Trim start to playhead  Q", { "aria-keyshortcuts": "Q", onClick: () => void timelineCommands.trimStart?.() })}
       {button("Trim end to playhead", ArrowRightToLine, "Trim end to playhead  W", { "aria-keyshortcuts": "W", onClick: () => void timelineCommands.trimEnd?.() })}
       <span className={styles.space} />
-      {button("Audio mixer", SlidersVertical, mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer", { "aria-pressed": mixerOpen, onClick: toggleMixer })}
+      {button("Audio mixer", SlidersVertical, mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer", { "aria-pressed": mixerOpen, onClick: () => api.getState().setMixerOpen(!mixerOpen) })}
       {button("Settings", Settings, "Settings  Ctrl+,", { "aria-keyshortcuts": "Control+,", onClick: () => api.getState().openSettings() })}
     </div>
   );

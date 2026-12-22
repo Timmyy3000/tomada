@@ -13,7 +13,7 @@
   color: var(--clip-ink);
   font-size: var(--type-small-size);
   line-height: var(--type-small-leading);
-  font-weight: var(--weight-medium);
+  font-weight: 500;
   cursor: default;
   --focus-ring-offset: 1px;
 }
