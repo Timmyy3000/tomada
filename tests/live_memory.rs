@@ -91,7 +91,8 @@ fn a_decoder_takes_no_more_than_is_reckoned() {
 }
 
 /// Plays a film of so many clips at once with one more after them, and counts all along.
-fn plays(root: &Root, file: &Path, clips: u32, limit: u64) {
+/// The megabytes it takes beyond its limit.
+fn plays(root: &Root, file: &Path, clips: u32, limit: u64) -> u64 {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     let project = format!("{clips}-{P}");
     ws.project_create_timeline(&project, 320, 180, Time::int(30), Some(48000)).unwrap();
@@ -142,18 +143,21 @@ fn plays(root: &Root, file: &Path, clips: u32, limit: u64) {
         "memory of a live preview, {clips} clips of {name}, limit {} MB: {} MB in all, {} MB of it {} decoders with {threads} threads (reckoned {} MB), {} MB frames, ring and copies; {} decoders started",
         mb(limit), mb(all), mb(most.load(Ordering::SeqCst)), count.load(Ordering::SeqCst), mb(reckoned), mb(beside), ws.frame_decoders_started() - first
     );
-    assert!(all <= limit, "{} MB of {} MB", mb(all), mb(limit));
+    mb(all.saturating_sub(limit))
 }
 
 #[test]
 fn a_live_preview_stays_within_its_memory() {
     let root = Root::new("all");
     let hd = root.footage("1920x1080", 5);
-    for clips in [1, 4, 8] {
-        plays(&root, &hd, clips, budget::MOST);
-    }
+    let mut over: Vec<u64> = [1, 4, 8].map(|clips| plays(&root, &hd, clips, budget::MOST)).into();
     let uhd = root.footage("3840x2160", 3);
-    plays(&root, &uhd, 1, budget::MOST);
+    over.push(plays(&root, &uhd, 1, budget::MOST));
     // Eight on a computer with 8 GB: not all of them have a decoder of their own.
-    plays(&root, &hd, 8, budget::limit(Some(8 << 30)));
+    let small = root.0.join("small");
+    std::fs::create_dir(&small).unwrap();
+    std::fs::rename(&hd, small.join("1920x1080.mp4")).unwrap();
+    let small = Root(small);
+    over.push(plays(&small, &small.0.join("1920x1080.mp4"), 8, budget::limit(Some(8 << 30))));
+    assert_eq!(over, [0; 5], "MB over the limit");
 }

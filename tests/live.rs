@@ -508,7 +508,7 @@ fn a_leap_there_is_no_room_for_starts_nothing() {
 #[test]
 fn a_new_place_far_ahead_is_not_read_up_to() {
     let (_root, mut ws, film) = two_playing("click", 10.0);
-    ws.live_frame(&film, 100, (W, H)).unwrap();
+    ws.live_frame(&film, 40, (W, H)).unwrap();
     assert_eq!(ws.frame_decoders_started(), 2, "late: read on");
     ws.live_playing(false);
     ws.live_playing(true);

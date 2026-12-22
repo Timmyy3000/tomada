@@ -950,8 +950,9 @@ impl Run {
         let crop = self.part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix)), "-fps_mode", "passthrough", "-frames:v", &count]);
         if let Some(threads) = self.threads {
-            // Finished pictures that wait for the pipe: large ones, of which it would keep eight.
-            c.args(["-thread_queue_size", &budget::queue(threads).to_string()]);
+            // Finished pictures are the largest there are. FFmpeg would keep eight of them waiting for the
+            // pipe, and pass them on with a thread for every core, each with a picture or two of its own.
+            c.args(["-threads", "1", "-thread_queue_size", &budget::queue(threads).to_string()]);
         }
         c.args(["-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
