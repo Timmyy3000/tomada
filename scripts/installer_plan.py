@@ -2,6 +2,7 @@
 """Decides whether the Installer workflow has to build, or whether a tag can take the installer that was built before.
 
     python3 scripts/installer_plan.py --dir out          # writes `build` and `version` to $GITHUB_OUTPUT
+    python3 scripts/installer_plan.py --say out          # says in the run's summary which file it is
     python3 scripts/installer_plan.py --tests            # waits for the commit's tests, and fails unless they passed
 
 A tag takes the installer of its own commit when this workflow already built and tested it there on a release branch:
@@ -70,8 +71,10 @@ def ready(repo, commit, api):
     for run in sorted(good, key=lambda r: r["id"], reverse=True):
         found = api(f"repos/{repo}/actions/runs/{run['id']}/artifacts?per_page=100")["artifacts"]
         found = [a for a in found if a["name"] == ARTIFACT]
-        if len(found) == 1 and not found[0]["expired"] and found[0]["workflow_run"]["head_sha"] == commit and re.fullmatch(r"sha256:[0-9a-f]{64}", found[0].get("digest") or ""):
-            return run, found[0]
+        # A run that was started again can have one from each try.
+        newest = max(found, key=lambda a: a["id"], default=None)
+        if newest and not newest["expired"] and newest["workflow_run"]["head_sha"] == commit and re.fullmatch(r"sha256:[0-9a-f]{64}", newest.get("digest") or ""):
+            return run, newest
         why = f"run {run['id']} has no installer to take"
     return None, why
 
@@ -123,21 +126,29 @@ def unpack(archive, digest, tag, folder):
 
 
 def take(repo, commit, tag, folder):
-    """Put the installer that was built before into `folder`. False when there is none to take."""
+    """Put the installer that was built before into `folder`, and return its run's address. None when there is none."""
     try:
         run, artifact = ready(repo, commit, ask)
         if not run:
-            print(f"{artifact}: it is built now")
-            return False
+            print(f"::warning title=The installer is built again::{artifact}. This is not the file that was tried")
+            return None
         archive = pathlib.Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "installer.zip"
         with open(archive, "wb") as out:
             subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"], check=True, stdout=out)
         unpack(archive, artifact["digest"], tag, folder)
     except (SystemExit, KeyError, ValueError, OSError, subprocess.CalledProcessError, zipfile.BadZipFile) as e:
-        print(f"::warning::the installer built before can't be used ({e}): it is built again")
-        return False
+        print(f"::warning title=The installer is built again::the one built before can't be used ({e}). This is not the file that was tried")
+        return None
     print(f"The installer of {commit}, built and tested on {run['head_branch']}: {run['html_url']}")
-    return True
+    return run["html_url"]
+
+
+def say(folder, taken):
+    """One line for the run's summary: which file this is."""
+    digest, name = (folder / draft_release.SUMS).read_text(encoding="ascii").split()
+    if taken:
+        return f"**{name}** is taken from {taken}: the file that was built and tested there.\n\nSHA-256 `{digest}`\n"
+    return f"**{name}** was built here. It is not the file you tried from another run.\n\nSHA-256 `{digest}`\n"
 
 
 def changed():
@@ -156,15 +167,24 @@ def main():
     todo = parser.add_mutually_exclusive_group(required=True)
     todo.add_argument("--dir", type=pathlib.Path, help="where a ready installer goes; must not exist")
     todo.add_argument("--tests", action="store_true")
+    todo.add_argument("--say", type=pathlib.Path, help="the folder with the installer; $TAKEN: the run it is from, if any")
     args = parser.parse_args()
+    if args.say:
+        text = say(args.say, os.environ.get("TAKEN"))
+        print(text)
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+            out.write(text)
+        return
     if args.tests:
         return wait_for_tests(os.environ["GITHUB_REPOSITORY"], head(), ask)
     ref = os.environ["GITHUB_REF"]
     app = version(ref)
+    taken = None
     build = must_build(os.environ["GITHUB_EVENT_NAME"], ref, changed)
     if ref.startswith("refs/tags/"):
-        build = not take(os.environ["GITHUB_REPOSITORY"], head(), f"v{app}", args.dir)
-    lines = f"build={str(build).lower()}\nversion={app}\n"
+        taken = take(os.environ["GITHUB_REPOSITORY"], head(), f"v{app}", args.dir)
+        build = not taken
+    lines = f"build={str(build).lower()}\nversion={app}\ntaken={taken or ''}\n"
     print(lines, end="")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         out.write(lines)

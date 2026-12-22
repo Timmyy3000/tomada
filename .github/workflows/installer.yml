@@ -37,6 +37,7 @@ jobs:
     outputs:
       build: ${{ steps.plan.outputs.build }}
       version: ${{ steps.plan.outputs.version }}
+      taken: ${{ steps.plan.outputs.taken }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -276,10 +277,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/installer_plan.py --tests
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || needs.plan.outputs.build == 'true'
         with:
           name: tomada-windows-installer
           path: out
+      - name: Which file this is
+        if: startsWith(github.ref, 'refs/tags/v') || needs.plan.outputs.build == 'true'
+        env:
+          TAKEN: ${{ needs.plan.outputs.taken }}
+        run: python3 scripts/installer_plan.py --say out
       - name: Dry run
         if: startsWith(github.ref, 'refs/tags/v')
         env:

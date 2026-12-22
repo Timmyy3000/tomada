@@ -58,6 +58,16 @@ class Take(unittest.TestCase):
         self.assertEqual((self.dir / EXE).read_bytes(), b"installer")
         self.assertIn("https://example.com/7", self.out)
 
+    def test_the_newest_of_two_tries_is_taken(self):
+        entry = lambda id: {"id": id, "name": "tomada-windows-installer", "expired": False, "digest": "sha256:" + "0" * 64, "workflow_run": {"head_sha": COMMIT}}
+        api = lambda path: {"artifacts": [entry(9), entry(11), entry(10)]} if "/artifacts?" in path else {"workflow_runs": [RUN]}
+        self.assertEqual(installer_plan.ready(REPO, COMMIT, api)[1]["id"], 11)
+
+    def test_says_which_file_it_is(self):
+        self.take()
+        self.assertRegex(installer_plan.say(self.dir, "https://example.com/7"), f"{EXE}.* is taken from https://example.com/7(.|\n)*SHA-256 `[0-9a-f]{{64}}`")
+        self.assertIn("built here. It is not the file you tried", installer_plan.say(self.dir, ""))
+
     def test_nothing_else_supplies_it(self):
         for change in (
             {"head_sha": "b" * 40}, {"event": "pull_request"}, {"event": "workflow_dispatch"}, {"conclusion": "failure"}, {"conclusion": None},
@@ -68,6 +78,7 @@ class Take(unittest.TestCase):
             self.assertEqual(len(self.asked), 1, "it must not even look at that run's artifacts")
             self.assertFalse(self.dir.exists())
         self.assertFalse(self.take(runs=[]))
+        self.assertIn("::warning", self.out)
 
     def test_builds_when_the_artifact_is_not_what_it_should_be(self):
         for change in ({"expired": True}, {"name": "other"}, {"digest": "sha256:" + "0" * 64}, {"digest": None}, {"workflow_run": {"head_sha": "b" * 40}}):
