@@ -3957,7 +3957,7 @@ impl Workspace {
         // Five key frames a second.
         let seconds = covered.1.minus(covered.0)?.as_f64().max(0.001);
         let step = (((last - first + 1) as f64 / seconds / 5.0).round() as i64).max(1);
-        let wanted = cutout::Order { file: &file, index, width: video.width as usize, height: video.height as usize, first, last, step, person, touches };
+        let wanted = cutout::Order { video: &info.hash, file: &file, index, width: video.width as usize, height: video.height as usize, first, last, step, person, touches };
         let mut warnings = Vec::new();
         let make = |models: &mut dyn cutout::Models, progress: &dyn Fn(f64, &str)| -> Result<(cutout::Made, crate::paths::Pending)> {
             let pending = self.root.begin(&matte, "mkv", false, &kept)?;

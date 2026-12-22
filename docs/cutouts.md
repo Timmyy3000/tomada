@@ -64,7 +64,7 @@ The first call is refused with the size of the download, about 140 MB, and what 
 | [MODNet](https://github.com/ZHKKKe/MODNet), Ke et al. | the soft edge | Apache-2.0, code and weights |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), Microsoft | running them | MIT; on Windows it comes with DirectML, under Microsoft's licence |
 
-On Windows they run on the graphics card with the most memory of its own, if that is 3 GB or more, and take under 2 GB of it. Otherwise, on Linux and macOS for now, and when the card fails, they run on the processor, which is many times slower. They stay loaded for a minute, so a correction starts at once. Frames pass through one at a time. The engine takes about 1 GB of memory while it works, and up to 400 MB more for a two-minute range.
+On Windows they run on the graphics card with the most memory of its own, if that is 3 GB or more, and take under 2 GB of it. Otherwise, on Linux and macOS for now, and when the card fails, they run on the processor, which is many times slower. They stay loaded for a minute, and so does what they made of the frames: a correction made in that time takes about half as long. Frames pass through one at a time. The engine takes up to about 1.5 GB of memory while it works and for that minute, and up to 400 MB more for a two-minute range.
 
 ## How it works
 
@@ -72,7 +72,7 @@ Five times a second SAM finds each person as a mask of their own and follows the
 
 ## Known limits
 
-- A hand that moves fast away from the body can break up for a few frames, most of all over a background of a similar colour, and leave a gap in the sleeve it passes. The contact sheet puts such frames first.
+- A hand that moves fast away from the body can break up for a few frames, most of all over a background of a similar colour (looking more often does not mend it), and leave a gap in the sleeve it passes. The contact sheet puts such frames first.
 - Faint scraps of furniture can stay beside a person who sits on it. Put a point with `belongs: false` on them.
 - Thin dark lines right behind hair, such as writing on a wall, can be taken for hair. One point removes them: see above.
 - Things people hold or sit on are not people: add them with a point.

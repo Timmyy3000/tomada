@@ -14,7 +14,7 @@ const BLUE: [f32; 3] = [40.0, 40.0, 200.0];
 #[derive(Default)]
 struct Blocks {
     picture: Vec<f32>,
-    coming: std::collections::VecDeque<Vec<f32>>,
+    coming: std::collections::VecDeque<(Vec<f32>, Vec<f32>)>,
     /// The edge model misses this much of the middle of a red person.
     hole: bool,
     /// The person model takes this door for part of whoever is asked about.
@@ -34,19 +34,19 @@ impl Models for Blocks {
     fn device(&self) -> String {
         "stand-in".into()
     }
-    fn ahead(&mut self, picture: Vec<f32>) -> Result<()> {
+    fn ahead(&mut self, _: i64, picture: Vec<f32>, low: Vec<f32>) -> Result<()> {
         let part = SEE / G;
-        self.coming.push_back(
-            (0..3)
-                .flat_map(|c| (0..CELLS).map(move |i| (c, i)))
-                .map(|(c, i)| picture[c * SEE * SEE + (i / G * part + 2) * SEE + i % G * part + 2])
-                .collect(),
-        );
+        let picture = (0..3)
+            .flat_map(|c| (0..CELLS).map(move |i| (c, i)))
+            .map(|(c, i)| picture[c * SEE * SEE + (i / G * part + 2) * SEE + i % G * part + 2])
+            .collect();
+        self.coming.push_back((picture, low));
         Ok(())
     }
-    fn see(&mut self) -> Result<()> {
-        self.picture = self.coming.pop_front().expect("a picture was given first");
-        Ok(())
+    fn see(&mut self) -> Result<Vec<f32>> {
+        let (picture, low) = self.coming.pop_front().expect("a picture was given first");
+        self.picture = picture;
+        self.outline(low, LOW.0, LOW.1)
     }
     fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
         self.asked += 1;
@@ -73,7 +73,13 @@ impl Models for Blocks {
             },
         ])
     }
-    fn edges(&mut self, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+    fn edges(&mut self, _: i64, _: Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        self.outline(p, w, h)
+    }
+}
+
+impl Blocks {
+    fn outline(&mut self, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
         let n = w * h;
         let mut out: Vec<f32> = (0..n)
             .map(|i| (like(&p, n, i, RED) || like(&p, n, i, BLUE) || self.fooled && like(&p, n, i, DOOR)) as u8 as f32)
@@ -120,6 +126,7 @@ impl Clip {
 
     fn order<'a>(&'a self, file: &'a Path) -> Order<'a> {
         Order {
+            video: "film",
             file,
             index: &self.index,
             width: W,
@@ -349,7 +356,7 @@ fn a_point_on_a_wall_takes_writing_with_it_and_leaves_hair() {
         belongs: false,
     };
     let mut alpha = vec![1f32; w * h];
-    Unlike::new(at, &rgb, w).erase(&mut alpha, &rgb, w, &vec![0.0; CELLS]);
+    Unlike::new(at, &rgb, w).erase(&mut alpha, &rgb, (0, 0, w, h), (w, h), &vec![0.0; CELLS]);
     let at = |x: usize, y: usize| alpha[y * w + x];
     assert!(at(360, 180) < 0.02 && at(360, 161) < 0.02 && at(380, 195) < 0.02, "wall and writing go");
     assert!(at(360, 201) > 0.98 && at(360, 212) > 0.98, "the head stays to its edge");
@@ -393,18 +400,18 @@ fn an_edge_that_shimmers_is_steadied_where_the_picture_is_still() {
         fn device(&self) -> String {
             self.0.device()
         }
-        fn ahead(&mut self, p: Vec<f32>) -> Result<()> {
-            self.0.ahead(p)
+        fn ahead(&mut self, at: i64, p: Vec<f32>, low: Vec<f32>) -> Result<()> {
+            self.0.ahead(at, p, low)
         }
-        fn see(&mut self) -> Result<()> {
+        fn see(&mut self) -> Result<Vec<f32>> {
             self.0.see()
         }
         fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
             self.0.pick(ask)
         }
-        fn edges(&mut self, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        fn edges(&mut self, at: i64, part: Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
             self.1 += 1;
-            let mut out = self.0.edges(p, w, h)?;
+            let mut out = self.0.edges(at, part, p, w, h)?;
             if self.1 % 2 == 0 {
                 let was = out.clone();
                 (0..w * h).filter(|i| was[(i + 4).min(w * h - 1)] > 0.5).for_each(|i| out[i] = 1.0);
@@ -452,11 +459,11 @@ fn nobody_a_cancel_and_a_failed_write_are_errors() {
         fn device(&self) -> String {
             String::new()
         }
-        fn ahead(&mut self, _: Vec<f32>) -> Result<()> {
+        fn ahead(&mut self, _: i64, _: Vec<f32>, _: Vec<f32>) -> Result<()> {
             Ok(())
         }
-        fn see(&mut self) -> Result<()> {
-            Ok(())
+        fn see(&mut self) -> Result<Vec<f32>> {
+            Ok(vec![0.0; LOW.0 * LOW.1])
         }
         fn pick(&mut self, _: &Prompt) -> Result<Vec<Candidate>> {
             Ok(vec![Candidate {
@@ -464,7 +471,7 @@ fn nobody_a_cancel_and_a_failed_write_are_errors() {
                 mask: vec![-6.0; CELLS],
             }])
         }
-        fn edges(&mut self, _: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        fn edges(&mut self, _: i64, _: Rect, _: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
             Ok(vec![0.0; w * h])
         }
     }
@@ -515,7 +522,7 @@ fn an_edge_seen_small_is_drawn_along_the_full_size_picture() {
         .flat_map(|i| if inside(i % w, i / w) { [40, 35, 30] } else { [200, 205, 210] })
         .collect();
     let part = (0, 0, w, h);
-    let p = planes(&rgb, w, part, nw, nh);
+    let p = grid::planes(&rgb, w, part, nw, nh);
     let n = nw * nh;
     let guide: Vec<f32> = (0..n).map(|i| luma(p[i], p[n + i], p[2 * n + i])).collect();
     let answer = box_mean(&guide.iter().map(|g| 1.0 - (g - 0.14) / 0.66).collect::<Vec<_>>(), nw, nh, 1);
@@ -533,4 +540,63 @@ fn an_edge_seen_small_is_drawn_along_the_full_size_picture() {
         wrong(&refined),
         wrong(&plain)
     );
+}
+
+#[test]
+fn a_part_of_a_picture_gives_the_cells_of_the_whole() {
+    let (w, h) = (640, 360);
+    let rgb: Vec<u8> = (0..w * h)
+        .flat_map(|i| [(i % w / 3) as u8, (i / w * 7 % 256) as u8, ((i % w) * (i / w) % 251) as u8])
+        .collect();
+    let whole = Grid::new((0, 0, w, h), w, h).small(&rgb);
+    let part = (100, 40, 420, 360);
+    let cut: Vec<u8> = (part.1..part.3)
+        .flat_map(|y| rgb[(y * w + part.0) * 3..(y * w + part.2) * 3].to_vec())
+        .collect();
+    let some = Grid::new(part, w, h).small(&cut);
+    let (mut same, mut unread) = (0, 0);
+    for i in 0..CELLS {
+        if some[i] == UNREAD {
+            unread += 1;
+            continue;
+        }
+        // The blur reaches three cells: right beside the cut it has less to go on.
+        let (x, y) = (i % G, i / G);
+        if (45..163).contains(&x) && y > 33 {
+            same += 1;
+            assert!(
+                (0..3).all(|c| (some[i][c] - whole[i][c]).abs() < 0.05),
+                "cell {x},{y}: {:?} {:?}",
+                some[i],
+                whole[i]
+            );
+        }
+    }
+    assert!(same > 20_000 && unread > CELLS / 3, "{same} {unread}");
+}
+
+#[test]
+fn a_part_looked_at_before_does_only_with_the_same_detail() {
+    let on = (20, 50, 130, 256);
+    let fresh = part_of(on, 720, 404, &[]);
+    assert!(does_for(&fresh, &fresh, on, 720, 404));
+    // One drawn for two people holds this one, but shows them smaller.
+    let both = part_of((20, 50, 230, 256), 720, 404, &[]);
+    assert!(!does_for(&both, &fresh, on, 720, 404), "{both:?} {fresh:?}");
+    // One for the other person does not hold this one at all.
+    let other = part_of((130, 50, 240, 256), 720, 404, &[]);
+    assert!(!does_for(&other, &fresh, on, 720, 404));
+    // A size that is ready is taken when it costs no detail, and not otherwise.
+    let detail = |p: &(Rect, (usize, usize))| p.1 .0 as f32 / (p.0 .2 - p.0 .0) as f32;
+    let used = part_of(on, 720, 404, &[(608, 512)]);
+    assert!(detail(&used) > 0.93 * detail(&fresh));
+    assert_ne!(part_of(on, 720, 404, &[(256, 256)]).1, (256, 256));
+    // Always even, inside the picture, and round the person.
+    for on in [(0, 0, 256, 256), (3, 7, 9, 11), (251, 250, 256, 256), (100, 20, 141, 201)] {
+        let ((x0, y0, x1, y1), _) = part_of(on, 719, 405, &[(608, 512)]);
+        assert!(
+            [x0, y0, x1, y1].iter().all(|v| v % 2 == 0) && x1 <= 719 && y1 <= 405 && x0 < x1 && y0 < y1,
+            "{on:?}"
+        );
+    }
 }

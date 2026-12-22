@@ -20,12 +20,12 @@ use std::sync::mpsc::sync_channel;
 
 use crate::contract::{Code, Error, MatteDoubt, MattePerson, Result};
 use crate::media::{FrameReader, Index};
-use grid::{blur, bounds, box_mean, deep, dilate, erode, in_bands, pieces, planes, ramp, resize, Held, Rect, Resized, CELLS, G};
+use grid::{blur, bounds, box_mean, deep, dilate, erode, in_bands, pieces, ramp, resize, Held, Rect, Resized, Shrink, CELLS, G};
 pub use sheet::Sheet;
 
 /// Goes into the key a finished matte is found by. Change it when the same
 /// request gives a different matte.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Most frames one matte covers: two minutes at 30 frames a second.
 pub const MAX_FRAMES: i64 = 3600;
 /// Side of the square picture the person model sees.
@@ -57,14 +57,28 @@ pub struct Candidate {
 pub trait Models {
     /// Where they run, for the reply.
     fn device(&self) -> String;
-    /// A picture of [`SEE`] by [`SEE`] that will be asked about: start looking at it.
-    fn ahead(&mut self, picture: Vec<f32>) -> Result<()>;
-    /// Go on to the next of the pictures given to [`Models::ahead`], in order.
-    fn see(&mut self) -> Result<()>;
+    /// What is about to be looked at: a video, by its content, from one frame
+    /// to another. What was found out about the same frames may be used again.
+    fn begin(&mut self, _video: &str, _first: i64, _last: i64) {}
+    /// Source frame `at` will be asked about: start looking at it, given at
+    /// [`SEE`] by [`SEE`] and at the size [`LOW`].
+    fn ahead(&mut self, at: i64, picture: Vec<f32>, low: Vec<f32>) -> Result<()>;
+    /// Go on to the next of the frames given to [`Models::ahead`], in order:
+    /// how much of each pixel of its small picture is a person.
+    fn see(&mut self) -> Result<Vec<f32>>;
     /// Masks in the picture gone on to last: a part, a larger part, the whole, in any order.
     fn pick(&mut self, prompt: &Prompt) -> Result<Vec<Candidate>>;
-    /// How much of each pixel is a person, 0 to 1.
-    fn edges(&mut self, picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>>;
+    /// How much of each pixel is a person, 0 to 1, in part of source frame
+    /// `at`, given at the size `w` by `h`.
+    fn edges(&mut self, at: i64, part: Rect, picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>>;
+    /// The part and size edges were last drawn at in this video, if they are kept.
+    fn drawn(&self) -> Option<(Rect, (usize, usize))> {
+        None
+    }
+    /// Sizes it is ready to draw edges at, the best first.
+    fn sizes(&self) -> Vec<(usize, usize)> {
+        Vec::new()
+    }
     /// Pictures of this size will be asked about: get ready.
     fn edges_soon(&mut self, _w: usize, _h: usize) {}
 }
@@ -127,16 +141,21 @@ impl Unlike {
     /// edge, and with it anything as thin as handwriting. What looks
     /// different, such as hair in front of it, stays. `deep` is how far
     /// inside the person each cell is, 0 to 1: nothing is taken there.
-    fn erase(&self, alpha: &mut [f32], rgb: &[u8], width: usize, deep: &[f32]) {
-        let height = alpha.len() / width;
+    fn erase(&self, alpha: &mut [f32], rgb: &[u8], part: Rect, (width, height): (usize, usize), deep: &[f32]) {
+        // `alpha` and `rgb` are of the part; places are in the whole picture.
+        let (left, top, across) = (part.0, part.1, part.2 - part.0);
         let reach = width as f32 / 16.0;
         let (cx, cy) = (self.touch.x * width as f32, self.touch.y * height as f32);
-        let side = |c: f32, size: usize| ((c - reach).max(0.0) as usize, ((c + reach).ceil() as usize + 1).min(size));
-        let ((x0, x1), (y0, y1)) = (side(cx, width), side(cy, height));
+        let side = |c: f32, lo: usize, hi: usize| (((c - reach).max(0.0) as usize).clamp(lo, hi), ((c + reach).ceil() as usize + 1).clamp(lo, hi));
+        let ((x0, x1), (y0, y1)) = (side(cx, part.0, part.2), side(cy, part.1, part.3));
+        if x0 == x1 || y0 == y1 {
+            return;
+        }
+        let place = |x: usize, y: usize| (y - top) * across + x - left;
         let (w, h) = (x1 - x0, y1 - y0);
         let differs: Vec<f32> = (0..w * h)
             .map(|i| {
-                let p = &rgb[((y0 + i / w) * width + x0 + i % w) * 3..][..3];
+                let p = &rgb[place(x0 + i % w, y0 + i / w) * 3..][..3];
                 ramp(self.off([p[0] as f32, p[1] as f32, p[2] as f32]), 25.0, 70.0)
             })
             .collect();
@@ -164,7 +183,7 @@ impl Unlike {
         let mut next: Vec<usize> = (0..w * h)
             .filter(|i| {
                 let (x, y) = (x0 + i % w, y0 + i / w);
-                stays[*i] < 0.5 && (alpha[y * width + x] < 0.3 || (x as f32 - cx).abs().max((y as f32 - cy).abs()) <= r as f32)
+                stays[*i] < 0.5 && (alpha[place(x, y)] < 0.3 || (x as f32 - cx).abs().max((y as f32 - cy).abs()) <= r as f32)
             })
             .collect();
         next.iter().for_each(|i| joined[*i] = true);
@@ -188,13 +207,15 @@ impl Unlike {
             let (x, y) = (x0 + i % w, y0 + i / w);
             let far = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt() / reach;
             let here = ramp(far, 1.0, 0.8) * (1.0 - deep[i]) * (joined[i] * 4.0).min(1.0);
-            alpha[y * width + x] *= 1.0 - here * (1.0 - stays[i]);
+            alpha[place(x, y)] *= 1.0 - here * (1.0 - stays[i]);
         }
     }
 }
 
 /// What to make a matte of.
 pub struct Order<'a> {
+    /// The video's content, to know it by.
+    pub video: &'a str,
     pub file: &'a Path,
     pub index: &'a Index,
     pub width: usize,
@@ -263,11 +284,36 @@ const NOBODY: u8 = 1;
 /// in front of it is that someone.
 const FURNITURE: u8 = 2;
 
-fn small(rgb: &[u8], width: usize) -> Vec<[f32; 3]> {
-    let height = rgb.len() / 3 / width;
-    let p = planes(rgb, width, (0, 0, width, height), G, G);
-    let p: Vec<Vec<f32>> = p.chunks_exact(CELLS).map(|c| blur(c, 1.0)).collect();
-    (0..CELLS).map(|i| [p[0][i], p[1][i], p[2][i]]).collect()
+/// Colours no cell has, where a frame was not read.
+const UNREAD: [f32; 3] = [1e6; 3];
+
+/// A frame, or the part of it that was read, on the grid.
+struct Grid {
+    shrink: Shrink,
+    /// The cells that lie wholly inside what was read.
+    read: Vec<bool>,
+}
+
+impl Grid {
+    fn new(part: Rect, width: usize, height: usize) -> Grid {
+        let (x0, y0, x1, y1) = part;
+        let at = |v: usize, from: usize| v as f32 - from as f32;
+        let shrink = Shrink::new((x1 - x0, y1 - y0), (at(0, x0), at(0, y0), at(width, x0), at(height, y0)), (G, G));
+        // A cell is mixed from up to one more cell each way.
+        let inside = |i: usize, size: usize, from: usize, upto: usize| {
+            let cell = (size as f32 / G as f32).max(1.0);
+            let middle = (i as f32 + 0.5) * size as f32 / G as f32;
+            (from == 0 || middle - cell >= from as f32) && (upto == size || middle + cell <= upto as f32)
+        };
+        let read = (0..CELLS).map(|i| inside(i % G, width, x0, x1) && inside(i / G, height, y0, y1)).collect();
+        Grid { shrink, read }
+    }
+
+    fn small(&self, rgb: &[u8]) -> Vec<[f32; 3]> {
+        let p = self.shrink.run(rgb);
+        let p: Vec<Vec<f32>> = p.chunks_exact(CELLS).map(|c| blur(c, 1.0)).collect();
+        (0..CELLS).map(|i| if self.read[i] { [p[0][i], p[1][i], p[2][i]] } else { UNREAD }).collect()
+    }
 }
 
 /// A key frame ready for the models.
@@ -360,14 +406,13 @@ impl Tracker<'_> {
     /// Everyone at key frame `key`, from where they were on the one before.
     fn step(&mut self, key: Key, was: &[Option<Mask>], touches: &[Touch], held: &mut Kept, lately: &mut [f32], begin: Option<Touch>) -> Result<()> {
         let clock = crate::timing::start();
-        self.models.see()?;
+        let low = self.models.see()?;
         let clock = crate::timing::add("cutout: see", clock);
         let mut now: Vec<Option<Vec<f32>>> = vec![None; self.chosen.len()];
         let (w, h) = LOW;
-        let fg = resize(&self.models.edges(key.low, w, h)?, LOW, (0.0, 0.0, w as f32, h as f32), (G, G));
+        let fg = resize(&low, LOW, (0.0, 0.0, w as f32, h as f32), (G, G));
         lately.iter_mut().zip(&fg).for_each(|(l, f)| *l = (*l * 0.9).max(*f));
         self.seen[key.at] = fg.iter().map(|f| (f * 255.0) as u8).collect();
-        let clock = crate::timing::add("cutout: look", clock);
         if let Some(p) = begin {
             self.chosen.push(true);
             now.push(Some(self.pick_new(p.point(), Some(&fg), &[])?));
@@ -555,7 +600,7 @@ fn settle(now: &[Option<Vec<f32>>]) -> Vec<Option<Mask>> {
 }
 
 /// Size of the small picture people are first looked for in.
-const LOW: (usize, usize) = (512, 288);
+pub const LOW: (usize, usize) = (512, 288);
 
 /// Key frames to visit in order, from the masks of another.
 struct Pass {
@@ -599,66 +644,59 @@ fn passes(count: usize, anchor: usize, corrected: &[usize]) -> Vec<Pass> {
 /// Read and prepare the key frames of `order`, in that order, a few at a
 /// time: a file is only read forward, so a way back is read in short runs.
 fn read_keys(o: &Order, keys: &[i64], order: &[usize], send: impl Fn(Result<Key>) -> bool) {
-    const RUN: usize = 8;
-    let read = |at: &[usize]| -> Result<Vec<(usize, Vec<u8>)>> {
-        let (first, last) = (keys[at[0]], keys[at[at.len() - 1]]);
-        let mut reader = FrameReader::open(o.file, o.width as u32, o.height as u32, first, last, o.index.seek(first, last).as_ref())?;
-        at.iter().map(|k| Ok((*k, reader.frame(keys[*k])?.to_vec()))).collect()
+    /// Key frames held at once on a way back, and asked of one decoder.
+    const BACK: usize = 8;
+    const RUN: usize = 64;
+    let (w, h) = (o.width, o.height);
+    let whole = (0.0, 0.0, w as f32, h as f32);
+    let (see, low) = (Shrink::new((w, h), whole, (SEE, SEE)), Shrink::new((w, h), whole, LOW));
+    let grid = Grid::new((0, 0, w, h), w, h);
+    let ready = |at: usize, rgb: &[u8]| Key {
+        at,
+        see: see.run(rgb),
+        low: low.run(rgb),
+        small: grid.small(rgb),
+        unlike: o
+            .touches
+            .iter()
+            .filter(|t| !t.belongs && t.frame == keys[at])
+            .map(|t| Unlike::new(*t, rgb, w))
+            .collect(),
     };
-    let ready = |(at, rgb): (usize, Vec<u8>)| {
-        let all = (0, 0, o.width, o.height);
-        Key {
-            at,
-            see: planes(&rgb, o.width, all, SEE, SEE),
-            low: planes(&rgb, o.width, all, LOW.0, LOW.1),
-            small: small(&rgb, o.width),
-            unlike: o
-                .touches
-                .iter()
-                .filter(|t| !t.belongs && t.frame == keys[at])
-                .map(|t| Unlike::new(*t, &rgb, o.width))
-                .collect(),
-        }
+    let pick = |at: &[usize], each: &mut dyn FnMut(usize, &[u8]) -> bool| {
+        let wanted: Vec<i64> = at.iter().map(|k| keys[*k]).collect();
+        crate::media::picked_frames(o.file, w as u32, h as u32, o.index, &wanted, |i, rgb| each(at[i], rgb))
     };
     let mut rest = order;
     while !rest.is_empty() {
-        let run = 1 + rest.windows(2).take_while(|w| w[1] == w[0] + 1).count();
-        if run > 1 || rest.len() == 1 {
-            // Forward: one reader for the whole run.
-            let (first, last) = (keys[rest[0]], keys[rest[run - 1]]);
-            let mut reader = match FrameReader::open(o.file, o.width as u32, o.height as u32, first, last, o.index.seek(first, last).as_ref()) {
-                Ok(r) => r,
-                Err(e) => {
-                    send(Err(e));
-                    return;
-                }
-            };
-            for k in &rest[..run] {
-                let key = reader.frame(keys[*k]).map(|f| ready((*k, f.to_vec())));
-                if key.is_err() | !send(key) {
-                    return;
-                }
-            }
-            rest = &rest[run..];
-            continue;
-        }
-        let back = (1 + rest.windows(2).take_while(|w| w[1] + 1 == w[0]).count()).min(RUN);
-        let mut at = rest[..back].to_vec();
-        at.sort_unstable();
-        match read(&at) {
-            Ok(frames) => {
-                for f in frames.into_iter().rev() {
-                    if !send(Ok(ready(f))) {
-                        return;
-                    }
-                }
-            }
+        let forward = (1 + rest.windows(2).take_while(|w| w[1] == w[0] + 1).count()).min(RUN);
+        let mut going = true;
+        let run = if forward > 1 || rest.len() == 1 {
+            let read = pick(&rest[..forward], &mut |at, rgb| {
+                going = send(Ok(ready(at, rgb)));
+                going
+            });
+            read.map(|_| forward)
+        } else {
+            let back = (1 + rest.windows(2).take_while(|w| w[1] + 1 == w[0]).count()).min(BACK);
+            let mut at = rest[..back].to_vec();
+            at.sort_unstable();
+            let mut held = Vec::new();
+            let read = pick(&at, &mut |at, rgb| {
+                held.push((at, rgb.to_vec()));
+                true
+            });
+            going = read.is_err() || held.into_iter().rev().all(|(at, rgb)| send(Ok(ready(at, &rgb))));
+            read.map(|_| back)
+        };
+        match run {
+            Ok(run) if going => rest = &rest[run..],
+            Ok(_) => return,
             Err(e) => {
                 send(Err(e));
                 return;
             }
         }
-        rest = &rest[back..];
     }
 }
 
@@ -825,8 +863,8 @@ impl Plan<'_> {
         }
     }
 
-    fn draw(&self, f: Frame, known: Known, net: &[f32], last: &mut Option<Last>) -> (Drawn, Vec<u8>) {
-        let Frame { rgb, small, guide, .. } = f;
+    /// What both models say of a frame, brought together on the grid.
+    fn together(&self, known: Known, net: &[f32]) -> Together {
         let o = self.order;
         let (w, h) = (o.width, o.height);
         let Known {
@@ -921,6 +959,38 @@ impl Plan<'_> {
                 }
             }
         }
+        let cells: Vec<f32> = (0..CELLS).map(|i| fill[i].max(seen[i] * allow[i])).collect();
+        // How sure: where the two models disagree away from the edge, and
+        // where it is half there.
+        let (inner, outer) = (erode(&mid, 3), dilate(&mid, 3));
+        let size = mid.iter().sum::<f32>().max(CELLS as f32 / 200.0);
+        let (mut split, mut half) = (0.0, 0.0);
+        for i in 0..CELLS {
+            if inner[i] > 0.9 {
+                split += 1.0 - seen[i].min(1.0);
+            } else if outer[i] < 0.1 {
+                split += cells[i];
+            }
+            if inner[i] > 0.9 || outer[i] < 0.1 {
+                half += 4.0 * cells[i] * (1.0 - cells[i]);
+            }
+        }
+        let doubts = [split / size, half / size, 0.25 * change];
+        Together {
+            fill,
+            allow,
+            cells,
+            mid,
+            size,
+            doubts,
+        }
+    }
+
+    /// The matte of a frame at the picture's own size, in the part.
+    fn draw(&self, f: &Frame, t: &Together, refined: &Refined, last: &mut Option<Last>) -> Drawn {
+        let Together { fill, allow, cells, mid, .. } = t;
+        let small = &f.small;
+        let rgb = &f.rgb[..];
         // Steady: where the picture has not changed, neither does the edge.
         let steady: Option<Vec<f32>> = last.as_ref().map(|l| {
             let d: Vec<f32> = small
@@ -931,27 +1001,30 @@ impl Plan<'_> {
             blur(&d, 1.0).into_iter().map(|d| (1.0 - d / 12.0).clamp(0.0, 1.0) * 0.75).collect()
         });
 
-        let clock = crate::timing::start();
-        // At the picture's own size, a few rows on each thread.
-        let grid = (0.0, 0.0, G as f32, G as f32);
-        let on_grid = |v| Resized::new(v, (G, G), grid, (w, h));
-        let (allow_up, fill_up) = (on_grid(&allow), on_grid(&fill));
+        // A few rows on each thread.
+        let (x0, y0, x1, y1) = self.part;
+        let (w, h) = (x1 - x0, y1 - y0);
+        let cell = |v: usize, size: usize| v as f32 * G as f32 / size as f32;
+        let here = (
+            cell(x0, self.order.width),
+            cell(y0, self.order.height),
+            cell(x1, self.order.width),
+            cell(y1, self.order.height),
+        );
+        let on_grid = |v| Resized::new(v, (G, G), here, (w, h));
+        let (allow_up, fill_up) = (on_grid(allow), on_grid(fill));
         let steady_up = last.as_ref().zip(steady.as_ref()).map(|(l, s)| (&l.alpha, on_grid(s)));
-        let refined = Refined::new(net, &guide, self.net, self.part);
         let sharp = refined.rows();
-        let clock = crate::timing::add("cutout: draw, filter", clock);
         let mut alpha = vec![0f32; w * h];
         in_bands(&mut alpha, w, |top, rows| {
-            let (mut held, mut line, mut edge) = ([Held::new(), Held::new(), Held::new()], vec![0f32; w], vec![0f32; x1 - x0]);
+            let (mut held, mut line, mut edge) = ([Held::new(), Held::new(), Held::new()], vec![0f32; w], vec![0f32; w]);
             let mut held_edge = RefinedHeld::default();
             for (y, out) in rows.chunks_exact_mut(w).enumerate().map(|(i, r)| (top + i, r)) {
                 fill_up.row(y, out, &mut held[0]);
-                if (y0..y1).contains(&y) {
-                    allow_up.row(y, &mut line, &mut held[1]);
-                    sharp.row(y - y0, &rgb[(y * w + x0) * 3..][..(x1 - x0) * 3], &mut edge, &mut held_edge);
-                    for ((o, k), v) in out[x0..x1].iter_mut().zip(&line[x0..x1]).zip(&edge) {
-                        *o = o.max(v * k);
-                    }
+                allow_up.row(y, &mut line, &mut held[1]);
+                sharp.row(y, &rgb[y * w * 3..][..w * 3], &mut edge, &mut held_edge);
+                for ((o, k), v) in out.iter_mut().zip(&line).zip(&edge) {
+                    *o = o.max(v * k);
                 }
                 if let Some((was, steady)) = &steady_up {
                     steady.row(y, &mut line, &mut held[2]);
@@ -964,15 +1037,15 @@ impl Plan<'_> {
 
         // What someone said does not belong, for as long as it is there: its
         // place looks as it did, or the person is in front of it.
-        let cells: Vec<f32> = (0..CELLS).map(|i| fill[i].max(seen[i] * allow[i])).collect();
         let mut deep = None;
         for u in &self.unlike {
             let i = u.touch.cell();
             if u.off(small[i]) < 45.0 || mid[i] > 0.5 {
                 u.erase(
                     &mut alpha,
-                    &rgb,
-                    w,
+                    rgb,
+                    self.part,
+                    (self.order.width, self.order.height),
                     deep.get_or_insert_with(|| {
                         // The picture's border is an edge here: a thing may come in from it.
                         let inside = |i: usize| i % G > 0 && i % G < G - 1 && i / G > 0 && i / G < G - 1;
@@ -981,42 +1054,15 @@ impl Plan<'_> {
                 );
             }
         }
-        crate::timing::add("cutout: draw, full size", clock);
-        // How sure: where the two models disagree away from the edge, where
-        // it is half there, and where it changed though the picture did not.
-        let (inner, outer) = (erode(&mid, 3), dilate(&mid, 3));
-        let size = mid.iter().sum::<f32>().max(CELLS as f32 / 200.0);
-        let sum = |f: &dyn Fn(usize) -> f32| (0..CELLS).map(f).sum::<f32>() / size;
+        // And where it changed though the picture did not.
+        let moves = last.as_ref().zip(steady.as_ref()).map_or(0.0, |(l, s)| {
+            2.0 / t.size * (0..CELLS).filter(|i| s[*i] > 0.6).map(|i| (cells[i] - l.cells[i]).abs()).sum::<f32>()
+        });
         let parts = [
-            (
-                sum(&|i| {
-                    if inner[i] > 0.9 {
-                        1.0 - seen[i].min(1.0)
-                    } else if outer[i] < 0.1 {
-                        cells[i]
-                    } else {
-                        0.0
-                    }
-                }),
-                "the two models disagree about part of the person",
-            ),
-            (
-                sum(&|i| {
-                    if inner[i] > 0.9 || outer[i] < 0.1 {
-                        4.0 * cells[i] * (1.0 - cells[i])
-                    } else {
-                        0.0
-                    }
-                }),
-                "a part away from the edge is half transparent",
-            ),
-            (
-                last.as_ref()
-                    .zip(steady.as_ref())
-                    .map_or(0.0, |(l, s)| 2.0 * sum(&|i| if s[i] > 0.6 { (cells[i] - l.cells[i]).abs() } else { 0.0 })),
-                "the edge moves while the picture does not",
-            ),
-            (0.25 * change, "the outline changes quickly"),
+            (t.doubts[0], "the two models disagree about part of the person"),
+            (t.doubts[1], "a part away from the edge is half transparent"),
+            (moves, "the edge moves while the picture does not"),
+            (t.doubts[2], "the outline changes quickly"),
         ];
         let why = parts.iter().max_by(|a, b| a.0.total_cmp(&b.0)).expect("four parts").1;
         let drawn = Drawn {
@@ -1024,9 +1070,25 @@ impl Plan<'_> {
             doubt: parts.iter().map(|p| p.0).sum(),
             why,
         };
-        *last = Some(Last { alpha, small, cells });
-        (drawn, rgb)
+        *last = Some(Last {
+            alpha,
+            small: small.clone(),
+            cells: cells.clone(),
+        });
+        drawn
     }
+}
+
+/// What the two models say of a frame, on the grid.
+struct Together {
+    /// Solid whatever the edge model says, and where it is listened to.
+    fill: Vec<f32>,
+    allow: Vec<f32>,
+    cells: Vec<f32>,
+    mid: Vec<f32>,
+    /// Cells the person takes.
+    size: f32,
+    doubts: [f32; 3],
 }
 
 /// The edge model's answer at the picture's own size. Where that is larger
@@ -1055,15 +1117,21 @@ impl Refined {
         let to = (part.2 - part.0, part.3 - part.1);
         let along = (to.0 as f32 > nw as f32 * 1.15).then(|| {
             let mean = |v: &[f32]| box_mean(v, nw, nh, REACH);
-            let of = |f: &dyn Fn(usize) -> f32| mean(&(0..nw * nh).map(f).collect::<Vec<_>>());
-            let ((i, ii), (p, ip, edge)) = std::thread::scope(|s| {
-                let bright = s.spawn(|| (mean(guide), of(&|k| guide[k] * guide[k])));
-                let answer = (mean(net), of(&|k| guide[k] * net[k]), of(&|k| (net[k] * (1.0 - net[k]) * 8.0).min(1.0)));
-                (bright.join().expect("adding up does not fail"), answer)
-            });
-            let slope: Vec<f32> = (0..nw * nh).map(|k| (ip[k] - i[k] * p[k]) / (ii[k] - i[k] * i[k] + DETAIL)).collect();
-            let base: Vec<f32> = (0..nw * nh).map(|k| p[k] - slope[k] * i[k]).collect();
-            [mean(&slope), mean(&base), edge]
+            let both = |f: fn(f32, f32) -> f32| mean(&net.iter().zip(guide).map(|(n, g)| f(*n, *g)).collect::<Vec<_>>());
+            std::thread::scope(|s| {
+                let i = s.spawn(|| mean(guide));
+                let ii = s.spawn(|| both(|_, g| g * g));
+                let p = s.spawn(|| mean(net));
+                let edge = s.spawn(|| both(|n, _| (n * (1.0 - n) * 8.0).min(1.0)));
+                let ip = both(|n, g| n * g);
+                let done = |t: std::thread::ScopedJoinHandle<Vec<f32>>| t.join().expect("adding up does not fail");
+                let (i, ii, p) = (done(i), done(ii), done(p));
+                let slope: Vec<f32> = (0..nw * nh).map(|k| (ip[k] - i[k] * p[k]) / (ii[k] - i[k] * i[k] + DETAIL)).collect();
+                let base: Vec<f32> = (0..nw * nh).map(|k| p[k] - slope[k] * i[k]).collect();
+                let slope = s.spawn(move || mean(&slope));
+                let base = mean(&base);
+                [done(slope), base, done(edge)]
+            })
         });
         Refined {
             answer: net.to_vec(),
@@ -1114,7 +1182,26 @@ fn luma(r: f32, g: f32, b: f32) -> f32 {
 /// The part of the picture to look at for edges: round `on`, with room, and
 /// the size to look at it: sides of whole 32s, and few enough pixels to be
 /// quick. With fewer still, the rims of glasses go first. `ready` is used when it is about right; the part grows to its shape.
-fn part_of(on: Rect, width: usize, height: usize, ready: Option<(usize, usize)>) -> (Rect, (usize, usize)) {
+///
+/// Sides are even: colour is stored for two pixels at a time.
+fn part_of(on: Rect, width: usize, height: usize, ready: &[(usize, usize)]) -> (Rect, (usize, usize)) {
+    let ((x0, y0, x1, y1), net) = part_near(on, width, height, ready);
+    let even = |lo: usize, hi: usize, size: usize| (lo & !1, ((hi + 1) & !1).min(size & !1).max((lo & !1) + 2));
+    let ((x0, x1), (y0, y1)) = (even(x0, x1, width), even(y0, y1, height));
+    ((x0, y0, x1, y1), net)
+}
+
+/// Whether a part looked at before does in place of a `fresh` one: it holds
+/// where the person is, and shows it with about as much detail.
+fn does_for(kept: &(Rect, (usize, usize)), fresh: &(Rect, (usize, usize)), on: Rect, width: usize, height: usize) -> bool {
+    let (p, scale) = (kept.0, |v: usize, size: usize| v * size / G);
+    let holds =
+        p.0 <= scale(on.0, width) && p.1 <= scale(on.1, height) && p.2 >= scale(on.2, width).min(width & !1) && p.3 >= scale(on.3, height).min(height & !1);
+    let detail = |(p, net): &(Rect, (usize, usize))| net.0 as f32 / (p.2 - p.0) as f32;
+    holds && detail(kept) > 0.94 * detail(fresh)
+}
+
+fn part_near(on: Rect, width: usize, height: usize, ready: &[(usize, usize)]) -> (Rect, (usize, usize)) {
     let side = |lo: usize, hi: usize, size: usize| {
         let scale = size as f32 / G as f32;
         let (lo, hi) = (lo as f32 * scale - 0.08 * size as f32, hi as f32 * scale + 0.08 * size as f32);
@@ -1122,7 +1209,9 @@ fn part_of(on: Rect, width: usize, height: usize, ready: Option<(usize, usize)>)
     };
     let ((x0, x1), (y0, y1)) = (side(on.0, on.2, width), side(on.1, on.3, height));
     let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
-    if let Some((nw, nh)) = ready {
+    const PIXELS: f32 = 320_000.0;
+    let scale = (512.0 / w.min(h)).min((PIXELS / (w * h)).sqrt());
+    for (nw, nh) in ready.iter().copied() {
         let shape = nw as f32 / nh as f32;
         let grow = |lo: usize, hi: usize, want: f32, size: usize| {
             let want = (want as usize).clamp(hi - lo, size);
@@ -1135,13 +1224,11 @@ fn part_of(on: Rect, width: usize, height: usize, ready: Option<(usize, usize)>)
             ((x0, x1), grow(y0, y1, w / shape, height))
         };
         let (gw, gh) = ((x1 - x0) as f32, (y1 - y0) as f32);
-        // Close to its true shape, and not much more picture than needed.
-        if (0.85..1.18).contains(&(gw / gh / shape)) && gw * gh < 1.4 * w * h {
+        // Close to its true shape, and as much detail as it would get.
+        if (0.85..1.18).contains(&(gw / gh / shape)) && nw as f32 / gw > 0.94 * scale {
             return ((x0, y0, x1, y1), (nw, nh));
         }
     }
-    const PIXELS: f32 = 320_000.0;
-    let scale = (512.0 / w.min(h)).min((PIXELS / (w * h)).sqrt());
     let whole = |v: f32| ((v * scale / 32.0).round() as usize).max(2) * 32;
     ((x0, y0, x1, y1), (whole(w), whole(h)))
 }
@@ -1174,6 +1261,7 @@ pub fn make(
 
     let mut smalls: Vec<Small> = vec![Vec::new(); keys.len()];
     let mut guess = None;
+    models.begin(order.video, order.first, order.last);
     let mut unlike: Vec<Unlike> = Vec::new();
     let mut track = Tracker {
         models,
@@ -1183,7 +1271,8 @@ pub fn make(
         seen: vec![Vec::new(); keys.len()],
     };
     std::thread::scope(|scope| -> Result<()> {
-        let (send, receive) = sync_channel(2);
+        // Several, so that they are ready while the models are still being loaded.
+        let (send, receive) = sync_channel(4);
         let (keys, visits) = (&keys, &visits);
         scope.spawn(move || read_keys(order, keys, visits, |k| !cancelled() && send.send(k).is_ok()));
         let mut done = 0;
@@ -1208,7 +1297,7 @@ pub fn make(
                 let clock = crate::timing::start();
                 while coming.len() < 2 && done + coming.len() < visits.len() {
                     let mut key = receive.recv().map_err(|_| stop())??;
-                    track.models.ahead(std::mem::take(&mut key.see))?;
+                    track.models.ahead(keys[key.at], std::mem::take(&mut key.see), std::mem::take(&mut key.low))?;
                     coming.push_back(key);
                 }
                 let key = coming.pop_front().expect("a key frame for every visit");
@@ -1237,7 +1326,7 @@ pub fn make(
                     // Where they stand now is a good guess at the size edges will be drawn at.
                     let chosen = &track.chosen;
                     if let Some(on) = bounds(|i| was.iter().zip(chosen).any(|(m, c)| *c && m.as_ref().is_some_and(|m| m[i] > 0))) {
-                        let size = part_of(on, order.width, order.height, None).1;
+                        let size = part_of(on, order.width, order.height, &track.models.sizes()).1;
                         track.models.edges_soon(size.0, size.1);
                         guess = Some(size);
                     }
@@ -1357,7 +1446,11 @@ pub fn make(
             _ => lost.push((from, to)),
         }
     }
-    let (part, net) = part_of(on, order.width, order.height, guess);
+    // A correction seldom needs another part than the first look did, and
+    // the edges drawn then are good for the same part only.
+    let ready: Vec<(usize, usize)> = guess.into_iter().chain(models.sizes()).collect();
+    let fresh = part_of(on, order.width, order.height, &ready);
+    let (part, net) = models.drawn().filter(|k| does_for(k, &fresh, on, order.width, order.height)).unwrap_or(fresh);
     let plan = Plan {
         order,
         keys,
@@ -1371,71 +1464,93 @@ pub fn make(
     let clock = crate::timing::add("cutout: plan", clock);
 
     let count = order.last - order.first + 1;
-    let mut sheet = Sheet::new(part, order.width, count);
+    let mut sheet = Sheet::new(part, count);
+    let (w, h) = (part.2 - part.0, part.3 - part.1);
     let result = std::thread::scope(|scope| -> Result<()> {
-        let (send, receive) = sync_channel::<Result<Frame>>(3);
         let plan = &plan;
+        // Each step on a thread of its own, a few frames apart: read, look
+        // at what is known, ask the edge model (here), bring together, draw,
+        // write. The slowest sets the pace.
+        let (send, read) = sync_channel::<Result<(i64, Vec<u8>)>>(3);
         scope.spawn(move || {
-            let mut reader = match FrameReader::open(
-                order.file,
-                order.width as u32,
-                order.height as u32,
-                order.first,
-                order.last,
-                order.index.seek(order.first, order.last).as_ref(),
-            ) {
+            let cut = (part.0 as u32, part.1 as u32, w as u32, h as u32);
+            let seek = order.index.seek(order.first, order.last);
+            let mut reader = match FrameReader::open_part(order.file, cut, true, order.first, order.last, seek.as_ref()) {
                 Ok(r) => r,
                 Err(e) => return drop(send.send(Err(e))),
             };
             for at in order.first..=order.last {
                 let clock = crate::timing::start();
-                let frame = reader.frame(at).map(|rgb| {
-                    let n = plan.net.0 * plan.net.1;
-                    let (small, net) = std::thread::scope(|s| {
-                        let small = s.spawn(|| small(rgb, order.width));
-                        let net = planes(rgb, order.width, plan.part, plan.net.0, plan.net.1);
-                        (small.join().expect("resizing does not fail"), net)
-                    });
-                    Frame {
-                        at,
-                        guide: net[..n].iter().zip(&net[n..]).zip(&net[2 * n..]).map(|((r, g), b)| luma(*r, *g, *b)).collect(),
-                        net,
-                        small,
-                        rgb: rgb.to_vec(),
-                    }
-                });
+                let frame = reader.frame(at).map(|rgb| (at, rgb.to_vec()));
                 crate::timing::add("cutout: read", clock);
                 if frame.is_err() | send.send(frame).is_err() {
                     return;
                 }
             }
         });
-        let (pass_on, receive_known) = sync_channel::<Result<(Frame, Known)>>(3);
+        let (send, looked) = sync_channel::<Result<(Frame, Known)>>(3);
         scope.spawn(move || {
-            for frame in receive {
+            let shrink = Shrink::new((w, h), (0.0, 0.0, w as f32, h as f32), plan.net);
+            let grid = Grid::new(part, order.width, order.height);
+            let n = plan.net.0 * plan.net.1;
+            for frame in read {
                 let clock = crate::timing::start();
-                let frame = frame.map(|f| {
-                    let known = plan.known(f.at, &f.small);
-                    (f, known)
+                let frame = frame.map(|(at, rgb)| {
+                    let ((small, known), (net, guide)) = std::thread::scope(|s| {
+                        let grid = s.spawn(|| {
+                            let small = grid.small(&rgb);
+                            let known = plan.known(at, &small);
+                            (small, known)
+                        });
+                        let net = shrink.run(&rgb);
+                        let guide = net[..n].iter().zip(&net[n..]).zip(&net[2 * n..]).map(|((r, g), b)| luma(*r, *g, *b)).collect();
+                        (grid.join().expect("resizing does not fail"), (net, guide))
+                    });
+                    (Frame { at, rgb, small, net, guide }, known)
                 });
                 crate::timing::add("cutout: know", clock);
-                if frame.is_err() | pass_on.send(frame).is_err() {
+                if frame.is_err() | send.send(frame).is_err() {
                     return;
                 }
             }
         });
-        let receive = receive_known;
-        let (hand, take) = sync_channel::<(Frame, Known, Vec<f32>)>(3);
-        let sheet = &mut sheet;
-        let drawing = scope.spawn(move || -> Result<()> {
-            let mut last = None;
-            for (frame, known, net) in take {
+        let (hand, answered) = sync_channel::<(Frame, Known, Vec<f32>)>(3);
+        let (send, together) = sync_channel::<(Frame, Together, Refined)>(3);
+        scope.spawn(move || {
+            for (frame, known, net) in answered {
                 let clock = crate::timing::start();
-                let at = frame.at;
-                let (drawn, rgb) = plan.draw(frame, known, &net, &mut last);
-                let clock = crate::timing::add("cutout: draw", clock);
-                write(at, &drawn.alpha)?;
-                sheet.offer(at, at - order.first, drawn.doubt, drawn.why, &rgb, &drawn.alpha);
+                let (together, refined) = std::thread::scope(|s| {
+                    let refined = s.spawn(|| Refined::new(&net, &frame.guide, plan.net, plan.part));
+                    (plan.together(known, &net), refined.join().expect("a filter does not fail"))
+                });
+                crate::timing::add("cutout: together", clock);
+                if send.send((frame, together, refined)).is_err() {
+                    return;
+                }
+            }
+        });
+        let (send, drawn) = sync_channel::<(Frame, Drawn)>(3);
+        scope.spawn(move || {
+            let mut last = None;
+            for (frame, t, refined) in together {
+                let clock = crate::timing::start();
+                let drawn = plan.draw(&frame, &t, &refined, &mut last);
+                crate::timing::add("cutout: draw", clock);
+                if send.send((frame, drawn)).is_err() {
+                    return;
+                }
+            }
+        });
+        let sheet = &mut sheet;
+        let writing = scope.spawn(move || -> Result<()> {
+            let mut whole = vec![0u8; order.width * order.height];
+            for (frame, drawn) in drawn {
+                let clock = crate::timing::start();
+                for (y, row) in drawn.alpha.chunks_exact(w).enumerate() {
+                    whole[(part.1 + y) * order.width + part.0..][..w].copy_from_slice(row);
+                }
+                write(frame.at, &whole)?;
+                sheet.offer(frame.at, frame.at - order.first, drawn.doubt, drawn.why, &frame.rgb, &drawn.alpha);
                 crate::timing::add("cutout: write", clock);
             }
             Ok(())
@@ -1445,21 +1560,21 @@ pub fn make(
                 if cancelled() {
                     return Err(stop());
                 }
-                let (mut frame, known) = receive.recv().map_err(|_| Error::new(Code::Media, "reading the video stopped"))??;
+                let (mut frame, known) = looked.recv().map_err(|_| Error::new(Code::Media, "reading the video stopped"))??;
                 let clock = crate::timing::start();
-                let edges = models.edges(std::mem::take(&mut frame.net), net.0, net.1)?;
+                let edges = models.edges(frame.at, part, std::mem::take(&mut frame.net), net.0, net.1)?;
                 crate::timing::add("cutout: edges", clock);
                 if hand.send((frame, known, edges)).is_err() {
-                    break; // the drawing failed, and says why below
+                    break; // a later step failed, and says why below
                 }
                 progress(0.45 + 0.54 * (done + 1) as f64 / count as f64, "drawing the matte");
             }
             Ok(())
         };
         let ran = run();
-        drop((hand, receive));
-        let drew = drawing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "drawing the matte failed")));
-        ran.and(drew)
+        drop((hand, looked));
+        let wrote = writing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "drawing the matte failed")));
+        ran.and(wrote)
     });
     result?;
     crate::timing::add("cutout: matte", clock);

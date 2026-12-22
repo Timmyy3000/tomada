@@ -36,41 +36,59 @@ fn weights(from: f32, to: f32, size: usize, out: usize) -> Vec<(usize, Vec<f32>)
 /// A rectangle of a picture, in pixels: left, top, right, bottom.
 pub type Rect = (usize, usize, usize, usize);
 
+/// Resizes packed RGB8 pictures, all of one size, to planes. How is worked
+/// out once.
+pub struct Shrink {
+    width: usize,
+    across: Vec<(usize, Vec<f32>)>,
+    down: Vec<(usize, Vec<f32>)>,
+}
+
+impl Shrink {
+    /// From `part` of a picture `size` large, in its pixels, to `to`. The
+    /// part may reach outside the picture, whose edge then goes on.
+    pub fn new(size: (usize, usize), part: (f32, f32, f32, f32), to: (usize, usize)) -> Shrink {
+        Shrink {
+            width: size.0,
+            across: weights(part.0, part.2, size.0, to.0),
+            down: weights(part.1, part.3, size.1, to.1),
+        }
+    }
+
+    /// Three planes one after another, 0 to 255.
+    pub fn run(&self, rgb: &[u8]) -> Vec<f32> {
+        let (w, h, line) = (self.across.len(), self.down.len(), self.width * 3);
+        let mut mixed = vec![0f32; w * h * 3];
+        in_bands(&mut mixed, w * 3, |top, rows| {
+            // The rows of the picture are added up whole, which is quick, and then taken across.
+            let mut sum = vec![0f32; line];
+            for (out, (first, ws)) in rows.chunks_exact_mut(w * 3).zip(&self.down[top..]) {
+                sum.fill(0.0);
+                for (j, k) in ws.iter().enumerate() {
+                    sum.iter_mut().zip(&rgb[(first + j) * line..][..line]).for_each(|(s, v)| *s += *v as f32 * k);
+                }
+                for (o, (first, ws)) in out.chunks_exact_mut(3).zip(&self.across) {
+                    for (p, k) in sum[first * 3..].chunks_exact(3).zip(ws) {
+                        o[0] += p[0] * k;
+                        o[1] += p[1] * k;
+                        o[2] += p[2] * k;
+                    }
+                }
+            }
+        });
+        let mut out = vec![0f32; w * h * 3];
+        for (c, plane) in out.chunks_exact_mut(w * h).enumerate() {
+            plane.iter_mut().zip(mixed[c..].iter().step_by(3)).for_each(|(o, v)| *o = *v);
+        }
+        out
+    }
+}
+
 /// Part of a packed RGB8 picture `width` wide, resized to `w` by `h`, as
 /// three planes one after another, 0 to 255.
 pub fn planes(rgb: &[u8], width: usize, part: Rect, w: usize, h: usize) -> Vec<f32> {
-    let (x0, y0, x1, y1) = part;
-    let height = rgb.len() / 3 / width;
-    let (across, down) = (weights(x0 as f32, x1 as f32, width, w), weights(y0 as f32, y1 as f32, height, h));
-    // Rows first, each once, and only those that are read.
-    let (top, bottom) = (down[0].0, down[h - 1].0 + down[h - 1].1.len());
-    let mut rows = vec![0f32; (bottom - top) * w * 3];
-    for (y, out) in rows.chunks_exact_mut(w * 3).enumerate() {
-        let line = &rgb[(top + y) * width * 3..(top + y + 1) * width * 3];
-        for (x, (first, ws)) in across.iter().enumerate() {
-            let mut sum = [0f32; 3];
-            for (p, k) in line[first * 3..].chunks_exact(3).zip(ws) {
-                for c in 0..3 {
-                    sum[c] += p[c] as f32 * k;
-                }
-            }
-            for c in 0..3 {
-                out[c * w + x] = sum[c];
-            }
-        }
-    }
-    let mut out = vec![0f32; w * h * 3];
-    for (y, (first, ws)) in down.iter().enumerate() {
-        for (j, k) in ws.iter().enumerate() {
-            let line = &rows[(first - top + j) * w * 3..][..w * 3];
-            for c in 0..3 {
-                for (o, v) in out[(c * h + y) * w..][..w].iter_mut().zip(&line[c * w..][..w]) {
-                    *o += v * k;
-                }
-            }
-        }
-    }
-    out
+    let part = (part.0 as f32, part.1 as f32, part.2 as f32, part.3 as f32);
+    Shrink::new((width, rgb.len() / 3 / width), part, (w, h)).run(rgb)
 }
 
 /// One plane `sw` by `sh`, read from `part` of it (in its own cells, which
@@ -127,7 +145,7 @@ impl<'a> Resized<'a> {
 pub fn in_bands<T: Send>(rows: &mut [T], w: usize, band: impl Fn(usize, &mut [T]) + Sync) {
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 8);
     let each = (rows.len() / w).div_ceil(threads).max(1);
-    if threads == 1 || rows.len() < 500_000 {
+    if threads == 1 || rows.len() < 200_000 {
         return band(0, rows);
     }
     std::thread::scope(|scope| {

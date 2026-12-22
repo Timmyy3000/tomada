@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use serde_json::json;
-use tomada::cutout::{grid, Candidate, Models, Prompt, SEE};
+use tomada::cutout::{grid, Candidate, Models, Prompt, LOW, SEE};
 use tomada::{CacheConfig, Code, Job, MatteOrder, MattePoint, MatteTouch, Op, Result, Time, Workspace};
 
 const P: &str = "cut.toma";
@@ -77,7 +77,7 @@ impl Drop for Root {
 /// Red and blue are people, exactly.
 #[derive(Default)]
 struct Colours {
-    coming: Vec<Vec<f32>>,
+    coming: Vec<(Vec<f32>, Vec<f32>)>,
     now: Vec<f32>,
 }
 
@@ -90,13 +90,14 @@ impl Models for Colours {
     fn device(&self) -> String {
         "stand-in".into()
     }
-    fn ahead(&mut self, picture: Vec<f32>) -> Result<()> {
-        self.coming.push(picture);
+    fn ahead(&mut self, _: i64, picture: Vec<f32>, low: Vec<f32>) -> Result<()> {
+        self.coming.push((picture, low));
         Ok(())
     }
-    fn see(&mut self) -> Result<()> {
-        self.now = self.coming.remove(0);
-        Ok(())
+    fn see(&mut self) -> Result<Vec<f32>> {
+        let (picture, low) = self.coming.remove(0);
+        self.now = picture;
+        self.edges(0, (0, 0, 0, 0), low, LOW.0, LOW.1)
     }
     fn pick(&mut self, ask: &Prompt) -> Result<Vec<Candidate>> {
         let of = |x: usize, y: usize| person(&self.now, SEE * SEE, (y * SEE + x) * (SEE / grid::G));
@@ -108,7 +109,7 @@ impl Models for Colours {
             .collect();
         Ok(vec![Candidate { score: 0.9, mask }])
     }
-    fn edges(&mut self, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+    fn edges(&mut self, _: i64, _: grid::Rect, p: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
         Ok((0..w * h).map(|i| person(&p, w * h, i).is_some() as u8 as f32).collect())
     }
 }
@@ -236,16 +237,16 @@ fn a_clip_is_cut_out_masked_and_made_only_once() {
         fn device(&self) -> String {
             unreachable!()
         }
-        fn ahead(&mut self, _: Vec<f32>) -> Result<()> {
+        fn ahead(&mut self, _: i64, _: Vec<f32>, _: Vec<f32>) -> Result<()> {
             panic!("the matte was made again")
         }
-        fn see(&mut self) -> Result<()> {
+        fn see(&mut self) -> Result<Vec<f32>> {
             unreachable!()
         }
         fn pick(&mut self, _: &Prompt) -> Result<Vec<Candidate>> {
             unreachable!()
         }
-        fn edges(&mut self, _: Vec<f32>, _: usize, _: usize) -> Result<Vec<f32>> {
+        fn edges(&mut self, _: i64, _: grid::Rect, _: Vec<f32>, _: usize, _: usize) -> Result<Vec<f32>> {
             unreachable!()
         }
     }

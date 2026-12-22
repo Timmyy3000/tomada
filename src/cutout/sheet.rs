@@ -23,38 +23,36 @@ struct Cell {
 /// sheet covers all of it, and shows the worst of all of it.
 pub struct Sheet {
     part: Rect,
-    width: usize,
     count: i64,
     size: (usize, usize),
     cells: Vec<Option<Cell>>,
 }
 
 impl Sheet {
-    pub fn new(part: Rect, width: usize, count: i64) -> Sheet {
+    pub fn new(part: Rect, count: i64) -> Sheet {
         let (w, h) = (part.2 - part.0, part.3 - part.1);
         let scale = SIDE as f32 / w.max(h) as f32;
         let size = (((w as f32 * scale) as usize).max(8), ((h as f32 * scale) as usize).max(8));
         Sheet {
             part,
-            width,
             count,
             size,
             cells: (0..CELLS.min(count as usize)).map(|_| None).collect(),
         }
     }
 
+    /// `rgb` and `alpha` are of the part.
+    #[allow(clippy::too_many_arguments)]
     pub fn offer(&mut self, frame: i64, nth: i64, doubt: f32, why: &'static str, rgb: &[u8], alpha: &[u8]) {
         let slot = (nth * self.cells.len() as i64 / self.count) as usize;
         if self.cells[slot].as_ref().is_some_and(|c| c.doubt >= doubt) {
             return;
         }
         let (w, h) = self.size;
-        let p = planes(rgb, self.width, self.part, w, h);
-        let (x0, y0, x1, y1) = self.part;
-        let cut: Vec<f32> = (y0..y1)
-            .flat_map(|y| alpha[y * self.width + x0..y * self.width + x1].iter().map(|a| *a as f32 / 255.0))
-            .collect();
-        let a = resize(&cut, (x1 - x0, y1 - y0), (0.0, 0.0, (x1 - x0) as f32, (y1 - y0) as f32), (w, h));
+        let (across, down) = (self.part.2 - self.part.0, self.part.3 - self.part.1);
+        let p = planes(rgb, across, (0, 0, across, down), w, h);
+        let cut: Vec<f32> = alpha.iter().map(|a| *a as f32 / 255.0).collect();
+        let a = resize(&cut, (across, down), (0.0, 0.0, across as f32, down as f32), (w, h));
         let rgb = (0..w * h)
             .flat_map(|i| [0, 1, 2].map(|c| (p[c * w * h + i] * a[i] + BEHIND[c] * (1.0 - a[i])) as u8))
             .collect();

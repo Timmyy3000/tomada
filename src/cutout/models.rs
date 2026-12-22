@@ -4,19 +4,21 @@
 //! SAM 2.1 tiny tells one person from another; MODNet draws the soft edge.
 //! Both are Apache-2.0, code and weights.
 
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
 use ort::value::Tensor;
 use sha2::{Digest, Sha256};
 
 use super::grid::G;
-use super::{Candidate, Models, Prompt, SEE};
+use super::{Candidate, Models, Prompt, Rect, SEE};
 use crate::contract::{Code, Error, Result};
 
 /// One file to download: where it is kept in the models folder, where it
@@ -432,76 +434,121 @@ impl Slot {
     }
 }
 
+/// A thread that answers one kind of picture after another.
+type Asked<A> = (Sender<Vec<f32>>, Receiver<Result<A>>);
+
+/// What SAM makes of a picture.
+type Seen = Vec<Tensor<f32>>;
+
+/// Key frames SAM's answers are kept for, at 11 MB each, and frames of edges
+/// at a third of a megabyte: a cutout is often corrected at once, and asks
+/// about the same frames again.
+const SEEN_KEPT: usize = 40;
+const EDGES_KEPT: usize = 900;
+
 /// The models. Loading them takes about as long as a second of video, so
 /// they are loaded side by side, and as early as can be.
 pub struct Real {
     dir: PathBuf,
     card: Option<(i32, String)>,
-    /// Pictures go to a thread of its own, and what it made of them comes back.
-    seer: Option<(Sender<Vec<f32>>, Receiver<Result<Vec<Tensor<f32>>>>)>,
-    picker: Option<Slot>,
+    seer: Asked<Seen>,
+    /// The edge model for small pictures, beside the seer.
+    glance: Asked<Vec<f32>>,
+    picker: Slot,
     /// The picker for a question of any other shape: about someone new, or
     /// with many points. On the processor, where the shape costs nothing.
-    unboxed: Option<Slot>,
-    /// What the seer made of the picture last seen.
-    seen: Vec<Tensor<f32>>,
+    unboxed: Slot,
+    /// Frames to go on to, and whether each has to be waited for.
+    coming: VecDeque<(i64, bool)>,
+    now: i64,
     /// One per picture size: a graphics card runs a fixed size much faster.
     edges: Vec<((usize, usize), Slot)>,
+    video: String,
+    seen: HashMap<i64, (Seen, Vec<f32>)>,
+    drawn: Option<(Rect, (usize, usize))>,
+    /// To 255, as they are used.
+    outlines: HashMap<i64, Vec<u8>>,
 }
 
 impl Real {
     /// Models from `dir`, on the graphics card if `card` allows and one will do.
     pub fn open(dir: &Path, on_card: bool) -> Result<Real> {
         load(dir)?;
-        let mut real = Real {
-            dir: dir.to_path_buf(),
-            card: card().filter(|_| on_card),
-            seer: None,
-            picker: None,
-            unboxed: None,
-            seen: Vec::new(),
-            edges: Vec::new(),
-        };
-        real.seer = Some(looking(real.load(SEER, vec![("batch_size", 1)], true)));
-        real.picker = Some(real.load(
+        let card = card().filter(|_| on_card);
+        let load = |file, sizes, on_card| load_model(dir, card.as_ref().filter(|_| on_card).map(|c| c.0), file, sizes);
+        // The largest first: it takes longest.
+        let seer = answering(load(SEER, vec![("batch_size", 1)], true), look);
+        let (w, h) = super::LOW;
+        let glance = answering(load(EDGES, vec![("batch_size", 1), ("height", h), ("width", w)], true), move |s, p| {
+            outline(s, p, w, h)
+        });
+        let picker = load(
             PICKER,
             vec![("batch_size", 1), ("num_points_per_image", POINTS), ("num_boxes_per_image", 1)],
             true,
-        ));
-        real.unboxed = Some(real.load(PICKER, vec![("batch_size", 1)], false));
-        real.edges_soon(super::LOW.0, super::LOW.1);
+        );
+        let unboxed = load(PICKER, vec![("batch_size", 1)], false);
+        let usual = load(EDGES, vec![("batch_size", 1), ("height", USUAL.1), ("width", USUAL.0)], true);
+        let real = Real {
+            dir: dir.to_path_buf(),
+            card,
+            seer,
+            glance,
+            picker,
+            unboxed,
+            coming: VecDeque::new(),
+            now: 0,
+            edges: vec![(USUAL, usual)],
+            video: String::new(),
+            seen: HashMap::new(),
+            drawn: None,
+            outlines: HashMap::new(),
+        };
         Ok(real)
     }
 
     pub fn on_card(&self) -> bool {
         self.card.is_some()
     }
+}
 
-    /// Start loading a model, for inputs of these sizes.
-    fn load(&self, file: &'static str, sizes: Vec<(&'static str, usize)>, on_card: bool) -> Slot {
-        let (path, card) = (self.dir.join(file), self.card.as_ref().filter(|_| on_card).map(|c| c.0));
-        let make = move || -> ort::Result<Session> {
-            let mut b = Session::builder()?;
-            for (name, size) in sizes {
-                b = b.with_dimension_override(name, size as i64)?;
-            }
-            if let Some(id) = card {
-                // One thread: a pool per model would spin beside the card, taking time from reading and drawing.
-                b = b
-                    .with_intra_threads(1)?
-                    .with_memory_pattern(false)?
-                    .with_parallel_execution(false)?
-                    .with_execution_providers([ort::ep::DirectML::default().with_device_id(id).build().error_on_failure()])?;
-            }
-            b.commit_from_file(path)
-        };
-        Slot::Coming(std::thread::spawn(move || {
-            let clock = crate::timing::start();
-            let made = make().map_err(|e| failed(&format!("loading {file}"), e));
-            crate::timing::add(file, clock);
-            made
-        }))
-    }
+/// Held while a model runs on a graphics card, by it alone, and shared while
+/// models are put on it. DirectML fails, and at times takes the process with
+/// it, when one runs beside another that runs or loads, even as sessions of
+/// their own. Loading side by side is safe.
+static CARD: RwLock<()> = RwLock::new(());
+
+fn on_the_card() -> std::sync::RwLockWriteGuard<'static, ()> {
+    CARD.write().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Start loading a model, for inputs of these sizes.
+fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'static str, usize)>) -> Slot {
+    let path = dir.join(file);
+    let make = move || -> ort::Result<Session> {
+        let mut b = Session::builder()?;
+        for (name, size) in sizes {
+            b = b.with_dimension_override(name, size as i64)?;
+        }
+        if let Some(id) = card {
+            // Not the last level, which is for the processor: it takes longer to load and runs no faster on a card.
+            // One thread: a pool per model would spin beside the card, taking time from reading and drawing.
+            b = b
+                .with_optimization_level(GraphOptimizationLevel::Level2)?
+                .with_intra_threads(1)?
+                .with_memory_pattern(false)?
+                .with_parallel_execution(false)?
+                .with_execution_providers([ort::ep::DirectML::default().with_device_id(id).build().error_on_failure()])?;
+        }
+        let _beside = card.map(|_| CARD.read().unwrap_or_else(|e| e.into_inner()));
+        b.commit_from_file(path)
+    };
+    Slot::Coming(std::thread::spawn(move || {
+        let clock = crate::timing::start();
+        let made = make().map_err(|e| failed(&format!("loading {file}"), e));
+        crate::timing::add(file, clock);
+        made
+    }))
 }
 
 fn gone() -> Error {
@@ -517,18 +564,27 @@ fn floats<'a>(out: &'a SessionOutputs, name: &str) -> Result<(Vec<usize>, &'a [f
     Ok((shape.iter().map(|d| *d as usize).collect(), data))
 }
 
-/// A thread that looks at pictures as they come, one ahead of the questions
+/// A thread that looks at pictures as they come, ahead of the questions
 /// about them, so the card is not left waiting: it slows down when it is.
-fn looking(mut seer: Slot) -> (Sender<Vec<f32>>, Receiver<Result<Vec<Tensor<f32>>>>) {
+fn answering<A: Send + 'static>(mut model: Slot, ask: impl Fn(&mut Slot, Vec<f32>) -> Result<A> + Send + 'static) -> Asked<A> {
     let ((send, pictures), (give, receive)) = (channel::<Vec<f32>>(), channel());
     std::thread::spawn(move || {
         for picture in pictures {
-            if give.send(look(&mut seer, picture)).is_err() {
+            if give.send(ask(&mut model, picture)).is_err() {
                 break;
             }
         }
     });
     (send, receive)
+}
+
+fn outline(edges: &mut Slot, mut picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+    picture.iter_mut().for_each(|v| *v = *v / 127.5 - 1.0);
+    let (model, input) = (edges.get()?, tensor(vec![1, 3, h, w], picture)?);
+    let alone = on_the_card();
+    let out = model.run(ort::inputs!["input" => input]).map_err(|e| failed("drawing edges", e))?;
+    drop(alone);
+    Ok(floats(&out, "output")?.1.to_vec())
 }
 
 fn look(seer: &mut Slot, mut picture: Vec<f32>) -> Result<Vec<Tensor<f32>>> {
@@ -537,10 +593,10 @@ fn look(seer: &mut Slot, mut picture: Vec<f32>) -> Result<Vec<Tensor<f32>>> {
             .iter_mut()
             .for_each(|v| *v = (*v / 255.0 - mean) / std);
     }
-    let out = seer
-        .get()?
-        .run(ort::inputs!["pixel_values" => tensor(vec![1, 3, SEE, SEE], picture)?])
-        .map_err(|e| failed("finding people", e))?;
+    let (model, input) = (seer.get()?, tensor(vec![1, 3, SEE, SEE], picture)?);
+    let alone = on_the_card();
+    let out = model.run(ort::inputs!["pixel_values" => input]).map_err(|e| failed("finding people", e))?;
+    drop(alone);
     ["image_embeddings.0", "image_embeddings.1", "image_embeddings.2"]
         .iter()
         .map(|name| {
@@ -549,6 +605,10 @@ fn look(seer: &mut Slot, mut picture: Vec<f32>) -> Result<Vec<Tensor<f32>>> {
         })
         .collect()
 }
+
+/// The size edges are most often drawn at, for someone who sits or stands in
+/// view: loaded with the rest, because loading holds up what runs.
+const USUAL: (usize, usize) = (608, 512);
 
 /// Points in the usual question: six on a person, two on another. A fixed
 /// number is much faster on a graphics card.
@@ -559,13 +619,41 @@ impl Models for Real {
         self.card.as_ref().map_or("processor".into(), |c| c.1.clone())
     }
 
-    fn ahead(&mut self, picture: Vec<f32>) -> Result<()> {
-        self.seer.as_ref().ok_or_else(gone)?.0.send(picture).map_err(|_| gone())
+    fn begin(&mut self, video: &str, first: i64, last: i64) {
+        if self.video != video {
+            self.seen.clear();
+            self.outlines.clear();
+            self.drawn = None;
+            self.video = video.to_string();
+        }
+        self.seen.retain(|at, _| (first..=last).contains(at));
+        self.outlines.retain(|at, _| (first..=last).contains(at));
     }
 
-    fn see(&mut self) -> Result<()> {
-        self.seen = self.seer.as_ref().ok_or_else(gone)?.1.recv().map_err(|_| gone())??;
+    fn ahead(&mut self, at: i64, picture: Vec<f32>, low: Vec<f32>) -> Result<()> {
+        // Asked about before, or a moment ago: then it is there by its turn.
+        let known = self.seen.contains_key(&at);
+        if !known {
+            self.seer.0.send(picture).map_err(|_| gone())?;
+            self.glance.0.send(low).map_err(|_| gone())?;
+        }
+        self.coming.push_back((at, !known));
         Ok(())
+    }
+
+    fn see(&mut self) -> Result<Vec<f32>> {
+        let (at, wait) = self.coming.pop_front().ok_or_else(gone)?;
+        if wait {
+            // The frame before is let go of unless there is room to keep it.
+            if self.seen.len() > SEEN_KEPT && !self.coming.iter().any(|c| c.0 == self.now) {
+                self.seen.remove(&self.now);
+            }
+            let low = self.glance.1.recv().map_err(|_| gone())??;
+            let seen = self.seer.1.recv().map_err(|_| gone())??;
+            self.seen.insert(at, (seen, low));
+        }
+        self.now = at;
+        Ok(self.seen.get(&at).ok_or_else(gone)?.1.clone())
     }
 
     fn pick(&mut self, prompt: &Prompt) -> Result<Vec<Candidate>> {
@@ -591,12 +679,13 @@ impl Models for Real {
             tensor(vec![1, 1, 4], boxes)?
         };
         let picker = if usual { &mut self.picker } else { &mut self.unboxed };
+        let seen = &self.seen.get(&self.now).ok_or_else(gone)?.0;
+        let picker = picker.get()?;
+        let alone = usual.then(on_the_card);
         let out = picker
-            .as_mut()
-            .ok_or_else(gone)?
-            .get()?
-            .run(ort::inputs!["input_points" => points, "input_labels" => labels, "input_boxes" => boxes, "image_embeddings.0" => &self.seen[0], "image_embeddings.1" => &self.seen[1], "image_embeddings.2" => &self.seen[2]])
+            .run(ort::inputs!["input_points" => points, "input_labels" => labels, "input_boxes" => boxes, "image_embeddings.0" => &seen[0], "image_embeddings.1" => &seen[1], "image_embeddings.2" => &seen[2]])
             .map_err(|e| failed("telling people apart", e))?;
+        drop(alone);
         let (_, scores) = floats(&out, "iou_scores")?;
         let (shape, masks) = floats(&out, "pred_masks")?;
         if shape[3..] != [G, G] {
@@ -612,23 +701,43 @@ impl Models for Real {
             .collect())
     }
 
-    fn edges(&mut self, mut picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
-        self.edges_soon(w, h);
-        let session = self.edges.iter_mut().find(|e| e.0 == (w, h)).ok_or_else(gone)?.1.get()?;
-        picture.iter_mut().for_each(|v| *v = *v / 127.5 - 1.0);
-        let out = session
-            .run(ort::inputs!["input" => tensor(vec![1, 3, h, w], picture)?])
-            .map_err(|e| failed("drawing edges", e))?;
-        Ok(floats(&out, "output")?.1.to_vec())
+    fn edges(&mut self, at: i64, part: Rect, picture: Vec<f32>, w: usize, h: usize) -> Result<Vec<f32>> {
+        if self.drawn != Some((part, (w, h))) {
+            self.outlines.clear();
+            self.drawn = Some((part, (w, h)));
+        }
+        if !self.outlines.contains_key(&at) {
+            self.edges_soon(w, h);
+            let model = &mut self.edges.iter_mut().find(|e| e.0 == (w, h)).ok_or_else(gone)?.1;
+            let made: Vec<u8> = outline(model, picture, w, h)?.iter().map(|v| (v * 255.0 + 0.5) as u8).collect();
+            if self.outlines.len() >= EDGES_KEPT {
+                return Ok(made.iter().map(|v| *v as f32 / 255.0).collect());
+            }
+            self.outlines.insert(at, made);
+        }
+        Ok(self.outlines[&at].iter().map(|v| *v as f32 / 255.0).collect())
+    }
+
+    fn sizes(&self) -> Vec<(usize, usize)> {
+        self.edges.iter().rev().map(|e| e.0).collect()
+    }
+
+    fn drawn(&self) -> Option<(Rect, (usize, usize))> {
+        self.drawn.filter(|_| !self.outlines.is_empty())
     }
 
     fn edges_soon(&mut self, w: usize, h: usize) {
         if !self.edges.iter().any(|e| e.0 == (w, h)) {
-            let slot = self.load(EDGES, vec![("batch_size", 1), ("height", h), ("width", w)], true);
-            // Kept for a next cutout of the same shape, and one before it.
+            // A few are kept for the next cutouts.
             if self.edges.len() > 2 {
-                self.edges.remove(1);
+                self.edges.remove(0);
             }
+            let slot = load_model(
+                &self.dir,
+                self.card.as_ref().map(|c| c.0),
+                EDGES,
+                vec![("batch_size", 1), ("height", h), ("width", w)],
+            );
             self.edges.push(((w, h), slot));
         }
     }

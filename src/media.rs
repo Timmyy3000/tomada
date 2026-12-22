@@ -649,6 +649,8 @@ pub struct FrameReader {
     /// Set while the decoder was started part-way into the file: what it
     /// takes to start again from the beginning if the seek did not arrive.
     sought: Option<PathBuf>,
+    /// The part of the picture it gives, when not the whole.
+    part: Option<(u32, u32, u32, u32)>,
 }
 
 impl FrameReader {
@@ -662,6 +664,14 @@ impl FrameReader {
     /// If a seek lands somewhere that never shows that timestamp, nothing is
     /// passed and the reader starts again from the beginning of the file.
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>) -> Result<FrameReader> {
+        FrameReader::open_part(file, (0, 0, width, height), false, first, last, seek)
+    }
+
+    /// [`FrameReader::open`] for a part of the picture: left, top, width and
+    /// height, all even. The colours are those of the whole picture from four
+    /// pixels inside the cut.
+    pub fn open_part(file: &Path, part: (u32, u32, u32, u32), cut: bool, first: i64, last: i64, seek: Option<&Seek>) -> Result<FrameReader> {
+        let (x, y, width, height) = part;
         let mut c = ffmpeg();
         c.arg("-noautorotate");
         let pick = match seek {
@@ -676,11 +686,11 @@ impl FrameReader {
         // The count matters: without it FFmpeg holds the last selected frame
         // until another arrives, which is the end of the file.
         let count = (last - first + 1).max(1).to_string();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{TO_RGB}"), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        c.args(["-map", "0:v:0", "-vf", &if cut { format!("{pick},crop={width}:{height}:{x}:{y}:exact=1,{TO_RGB}") } else { format!("{pick},{TO_RGB}") }, "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], sought: seek.map(|_| file.to_path_buf()) })
+        Ok(FrameReader { child, stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], sought: seek.map(|_| file.to_path_buf()), part: cut.then_some(part) })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -707,7 +717,10 @@ impl FrameReader {
                 let file = self.sought.take().filter(|_| self.at == self.first - 1).ok_or_else(|| err(format!("the decoder stopped before source frame {index}")))?;
                 // The buffer keeps its size; only the process is new.
                 let frame = std::mem::take(&mut self.frame);
-                *self = FrameReader::open(&file, 0, 0, self.first, self.last, None)?;
+                *self = match self.part {
+                    Some(part) => FrameReader::open_part(&file, part, true, self.first, self.last, None)?,
+                    None => FrameReader::open(&file, 0, 0, self.first, self.last, None)?,
+                };
                 self.frame = frame;
                 continue;
             }
@@ -722,6 +735,50 @@ impl Drop for FrameReader {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// Decode only the frames `wanted` of a file, in order, as packed RGB8,
+/// handing each to `each` with its place in the list until that says stop.
+/// FFmpeg decodes what lies between but neither converts nor passes it on.
+pub fn picked_frames(file: &Path, width: u32, height: u32, index: &Index, wanted: &[i64], mut each: impl FnMut(usize, &[u8]) -> bool) -> Result<()> {
+    let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Ok(()) };
+    let seek = index.seek(*first, *last);
+    // The second go is for a seek that did not arrive, as in `FrameReader`.
+    for seek in [seek.as_ref(), None] {
+        let mut c = ffmpeg();
+        c.arg("-noautorotate");
+        let is = |v: &str, of: &dyn Fn(i64) -> i64| wanted.iter().map(|f| format!("eq({v}\\,{})", of(*f))).collect::<Vec<_>>().join("+");
+        let pick = match seek {
+            Some(s) => {
+                c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
+                is("pts", &|f| index.pts[f as usize])
+            }
+            None => is("n", &|f| f),
+        };
+        c.arg("-i").arg(file);
+        c.args(["-map", "0:v:0", "-vf", &format!("select='{pick}',{TO_RGB}"), "-fps_mode", "passthrough", "-frames:v", &wanted.len().to_string(), "-f", "rawvideo", "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = spawn(c)?;
+        let mut stdout = child.stdout.take().unwrap();
+        let mut frame = vec![0u8; width as usize * height as usize * 3];
+        let (mut got, mut told) = (0, false);
+        while got < wanted.len() && stdout.read_exact(&mut frame).is_ok() {
+            got += 1;
+            if !each(got - 1, &frame) {
+                told = true;
+                break;
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        match got {
+            0 if seek.is_some() => continue,
+            0 => break,
+            _ if got < wanted.len() && !told => return Err(err(format!("the decoder stopped before source frame {}", wanted[got]))),
+            _ => return Ok(()),
+        }
+    }
+    Err(err(format!("the decoder stopped before source frame {first}")))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -884,6 +941,38 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
+
+    #[test]
+    fn picked_frames_and_parts_are_those_of_the_whole() {
+        let dir = std::env::temp_dir().join(format!("tomada-picked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("film.mp4");
+        let made = Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3", "-pix_fmt", "yuv420p", "-g", "30"]).arg(&file).status().unwrap();
+        assert!(made.success());
+        let (_, index) = probe(&file, "", "", "", 0).unwrap();
+        let mut whole = FrameReader::open(&file, 160, 90, 0, 89, None).unwrap();
+        let all: Vec<Vec<u8>> = (0..90).map(|i| whole.frame(i).unwrap().to_vec()).collect();
+        for wanted in [vec![0, 6, 12, 89], vec![40, 41, 71], vec![88]] {
+            let mut got = Vec::new();
+            picked_frames(&file, 160, 90, &index, &wanted, |i, rgb| { got.push((i, rgb.to_vec())); true }).unwrap();
+            assert_eq!(got.len(), wanted.len());
+            for (i, rgb) in got {
+                assert!(rgb == all[wanted[i] as usize], "{wanted:?}: the one at {i}");
+            }
+        }
+        let mut n = 0;
+        picked_frames(&file, 160, 90, &index, &[1, 2, 3], |_, _| { n += 1; n < 2 }).unwrap();
+        assert_eq!(n, 2, "stops when told");
+        let (x, y, w, h) = (20usize, 10usize, 60usize, 40usize);
+        let mut part = FrameReader::open_part(&file, (20, 10, 60, 40), true, 50, 52, index.seek(50, 52).as_ref()).unwrap();
+        let rgb = part.frame(51).unwrap();
+        // Beside the cut, colour is mixed from fewer neighbours; four pixels in it is the same.
+        for row in 4..h - 4 {
+            let of = &all[51][((y + row) * 160 + x + 4) * 3..][..(w - 8) * 3];
+            assert!(&rgb[(row * w + 4) * 3..][..(w - 8) * 3] == of, "row {row}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn grey_frames_keep_their_own_times_and_a_dead_encoder_is_noticed() {
