@@ -7,7 +7,6 @@ import { Section } from "../../components/Section";
 import type { Clip, Frames, Project } from "../../domain/types";
 import { usePoster } from "../media/posters";
 import styles from "./parts.module.css";
-import old from "./PropertiesPanel.module.css";
 
 /** 0:57.30, to a hundredth: every frame says another time. */
 export function clock(f: Frames, fps: number): string {
@@ -175,33 +174,4 @@ export function Why({ children, onUnlock }: { children: string | null | undefine
       {onUnlock && <Button onClick={onUnlock}>Unlock</Button>}
     </p>
   );
-}
-
-export function Row({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className={old.row}>
-      <dt>{label}</dt>
-      <dd className="selectable">{children}</dd>
-    </div>
-  );
-}
-
-/** A time with − and + for one frame. */
-export function Stepper({ label, value, disabled, onStep }: { label: string; value: string; disabled: boolean; onStep: (delta: number) => void }) {
-  return (
-    <span className={old.stepper}>
-      <IconButton className={old.step} label={`${label} −1 frame`} disabled={disabled} onClick={() => onStep(-1)}>
-        <Minus size={14} />
-      </IconButton>
-      <span className={old.tc}>{value}</span>
-      <IconButton className={old.step} label={`${label} +1 frame`} disabled={disabled} onClick={() => onStep(1)}>
-        <Plus size={14} />
-      </IconButton>
-    </span>
-  );
-}
-
-export function PairThumb({ project, clip }: { project: Project; clip: Clip }) {
-  const poster = usePoster(project.media.find((m) => m.id === clip.assetId));
-  return <span className={old.pairThumb}>{poster.state === "ready" && <img src={poster.url} alt="" />}</span>;
 }

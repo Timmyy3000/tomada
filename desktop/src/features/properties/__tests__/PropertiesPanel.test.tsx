@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -24,9 +24,21 @@ vi.setConfig({ testTimeout: 20_000 });
 const open = (user: ReturnType<typeof userEvent.setup>, section: string) => user.click(screen.getByRole("button", { name: new RegExp(`^${section}`) }));
 
 describe("Properties panel", () => {
-  it("prompts when nothing is selected", async () => {
-    await setup();
-    expect(screen.getByText("Select a clip to see its properties.")).toBeInTheDocument();
+  it("shows what is under the playhead when nothing is selected, to select it, and the film's settings", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().seek(400));
+    expect(screen.getByRole("heading", { name: "Under the playhead" })).toBeInTheDocument();
+    expect(screen.getByText("0:13.33, nothing selected")).toBeInTheDocument();
+    // The interview's sound goes with its picture.
+    expect(within(screen.getByRole("list", { name: "Under the playhead" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["product.mp4Video", "interview-b.mp4Video", "warm-loop.m4aMusic"]);
+    expect(screen.getByText("1920 × 1080")).toBeInTheDocument();
+    expect(screen.getByText("30 fps")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Project settings" }));
+    expect(screen.getByRole("dialog", { name: "Project settings" })).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^interview-b/ }));
+    expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a"]);
   });
 
   it("extends the end by one frame through the store", async () => {
@@ -65,16 +77,20 @@ describe("Properties panel", () => {
   });
 
   it("summarises several clips and shows asset usage", async () => {
-    const { store } = await setup();
+    const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-street", "c-beach"]));
     expect(screen.getByRole("heading", { name: "2 clips selected" })).toBeInTheDocument();
-    expect(screen.getAllByText("00:00:32:00")).toHaveLength(2); // To and total span (0:00 to 0:32)
+    expect(within(screen.getByRole("list", { name: "Selected" })).getAllByRole("button")).toHaveLength(2);
+    await open(user, "Time");
+    expect(screen.getByText("0:32.00")).toBeInTheDocument();
+    expect(screen.getByText("32.00 s")).toBeInTheDocument();
 
     act(() => {
       store.getState().selectClips([]);
       store.getState().selectAsset("m-interview");
     });
-    expect(screen.getByText("Used once on the timeline")).toBeInTheDocument();
+    const uses = within(screen.getByRole("list", { name: "On the timeline" })).getAllByRole("button");
+    expect(uses.map((b) => b.textContent)).toEqual(["0:06.00V1"]);
     expect(screen.getByText("1280 × 720")).toBeInTheDocument();
   });
 
