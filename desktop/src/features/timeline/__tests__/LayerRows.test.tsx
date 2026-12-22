@@ -437,10 +437,13 @@ describe("text and graphics on the timeline", () => {
     for (const field of ["Position X in pixels", "Position Y in pixels", "Size in pixels", "Scale in percent"]) expect(screen.getByLabelText(field)).toBeDisabled();
     expect(screen.getByLabelText("Words")).toBeEnabled();
     expect(screen.getByLabelText("Colour")).toBeEnabled();
-    // On the timeline.
-    await pull(() => fireEvent.pointerDown(bar(/^page, 5 layers/), { button: 0, clientX: 500 }));
+    // On the timeline: the line in the page. The page itself, whose keys they are, moves as one.
+    await pull(() => fireEvent.pointerDown(bar(/^line, 5 layers/), { button: 0, clientX: 500 }));
     expect(JSON.stringify(store.getState().toast)).toContain(why);
     expect(layers()).toBe(before);
+    const edit = vi.spyOn(store.getState().client, "applyEdit");
+    await pull(() => fireEvent.pointerDown(bar(/^page, 5 layers/), { button: 0, clientX: 500 }));
+    expect(edit.mock.calls.at(-1)![1]).toMatchObject({ type: "layers", group: "page", act: { do: "shift" } });
   });
 
   describe("a group the project has", () => {

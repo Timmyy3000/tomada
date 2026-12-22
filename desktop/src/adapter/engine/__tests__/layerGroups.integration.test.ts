@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
+import type { LayerAct } from "../../../domain/layerEdits";
 import { groupsOf, ownState } from "../../../domain/layers";
 import { EngineClient } from "../engineClient";
 import { plainError } from "../errors";
@@ -78,6 +79,21 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.44.0") < 0)
     expect(now("locked")).toEqual([1, 2, 1, 0]);
     await flag({ locked: false }, ["page"]);
     expect(now("locked")).toEqual([0, 0, 0, 0]);
+    // Moved in time and in the frame, ended sooner, and gone: each one edit of the group, its keys and anchor with it.
+    const whole = async (act: LayerAct) => (seq = (await client.applyEdit(id, { type: "layers", ids: [], group: "page", act })).sequence);
+    const scale = () => seq.layerGroups!.find((g) => g.path === "page")!.keyframes!.find((k) => k.property === "scale")!.keys.map((k) => k.at);
+    await whole({ do: "shift", by: 15 });
+    expect([seq.layers!.map((l) => [l.start, l.end]), scale()]).toEqual([[[15, 135], [15, 135], [15, 135], [0, 120]], [45, 105]]);
+    await whole({ do: "move", dx: 30, dy: -10 });
+    expect([seq.layers!.map((l) => l.x), seq.layerGroups!.find((g) => g.path === "page")!.anchor]).toEqual([[50, 230, 430, 600], { x: -370, y: -210 }]);
+    await whole({ do: "trim", edge: "end", by: -20 });
+    expect(seq.layers!.map((l) => l.end)).toEqual([115, 115, 115, 120]);
+    seq = (await client.applyEdit(id, { type: "removeLayers", ids: [], group: "page" })).sequence;
+    expect([seq.layers!.map((l) => l.id), seq.layerGroups]).toEqual([["alone"], undefined]);
+    seq = (await client.undo(id))!.sequence;
+    expect([seq.layers!.length, scale()]).toEqual([4, [45, 105]]);
+    for (let i = 0; i < 3; i++) seq = (await client.undo(id))!.sequence;
+    expect([seq.layers!.map((l) => l.start), scale()]).toEqual([[0, 0, 0, 0], [30, 90]]);
     // One edit, one undo.
     seq = (await client.undo(id))!.sequence;
     expect(now("locked")).toEqual([1, 2, 1, 0]);

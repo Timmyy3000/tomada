@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit } from "../edits";
+import type { LayerAct } from "../layerEdits";
 import type { Sequence } from "../types";
 import { barsFor, follow, groupsOf, ownState, pathTo, rowsOf, withGroups, type Layer, type LayerBar, type LayerGroup } from "../layers";
 
@@ -175,7 +176,7 @@ describe("groups the project has", () => {
     expect(groupsOf([text("t", "Hi", 0, 9, { group: "solo" })], 30)[0]).toMatchObject({ label: "solo", group: "solo", items: [{ label: "Hi" }] });
   });
 
-  const seq = (layers: Layer[], layerGroups: LayerGroup[] = []) => ({ layers: withGroups(layers, layerGroups), layerGroups }) as unknown as Sequence;
+  const seq = (layers: Layer[], layerGroups: LayerGroup[] = []) => ({ fps: 30, layers: withGroups(layers, layerGroups), layerGroups }) as unknown as Sequence;
   const state = (s: Sequence) => s.layers!.filter((l) => l.group).map((l) => [!!l.hidden, ownState(l, "hidden")]);
   const media = () => 0;
   const hide = (s: Sequence, groups: string[], ids: string[], hidden: boolean) => applyEdit(s, { type: "layerState", ids, groups, patch: { hidden } }, media as never);
@@ -190,6 +191,24 @@ describe("groups the project has", () => {
     // Inside a hidden group a layer is hidden with it, whatever is done to the layer.
     expect(state(hide(s, [], ["card-back"], false))).toEqual([[true, false], [true, false], [true, false]]);
     expect(state(hide(s, ["page"], [], false))).toEqual([[false, false], [false, false], [false, false]]);
+  });
+
+  it("move and end as one, with their own keys and what they turn about", () => {
+    const keyed: LayerGroup[] = [{ path: "page", anchor: { x: 5, y: 5 }, keyframes: [{ property: "scale", keys: [{ at: 20, value: 100, ease: "linear" }, { at: 40, value: 200, ease: "linear" }] }] }];
+    const act = (what: LayerAct, group = "page", s = seq(page, keyed)) => applyEdit(s, { type: "layers", ids: s.layers!.filter((l) => l.group?.startsWith(group)).map((l) => l.id), group, act: what }, media as never);
+    const later = act({ do: "shift", by: 10 });
+    expect(later.layers!.map((l) => l.start)).toEqual([20, 20, 40, 40, 25, 95]);
+    expect(later.layerGroups![0]!.keyframes![0]!.keys.map((k) => k.at)).toEqual([30, 50]);
+    // Never before the film.
+    expect(act({ do: "shift", by: -50 }).layers![0]!.start).toBe(0);
+    const aside = act({ do: "move", dx: 7, dy: -2 });
+    expect([aside.layers![2]!.x, aside.layers![2]!.y, aside.layerGroups![0]!.anchor]).toEqual([7, 8, { x: 12, y: 3 }]);
+    expect(act({ do: "trim", edge: "end", by: -15 }).layers!.map((l) => l.end)).toEqual([75, 60, 75, 75, 60, 99]);
+    // The card is carried by the page around it: it can't go by itself, nor can the page grow by hand yet.
+    expect(() => act({ do: "shift", by: 10 }, "page/card")).toThrow("It moves with its group");
+    expect(() => act({ do: "grow", by: 2, about: { x: 0, y: 0 } })).toThrow("It moves with its group");
+    const gone = applyEdit(seq(page, keyed), { type: "removeLayers", ids: [], group: "page" }, media as never);
+    expect([gone.layers!.map((l) => l.id), gone.layerGroups]).toEqual([["line-we-1", "line-are-2", "page-note"], []]);
   });
 
   it("say which group holds a layer, the outermost first", () => {

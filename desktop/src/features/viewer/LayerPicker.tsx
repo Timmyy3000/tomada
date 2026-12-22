@@ -228,7 +228,9 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
     };
   }, [whole, editable, bar, client, project.id, boxes]);
   const carried = useCarried({ project, frame, ids: shown, box: whole && editable ? box : null, busy: holding, waiting, settled, drawn });
-  const turns = editable && whole && !keyedReason(bar, "rotation") && (!bar.items || !!mids);
+  // A group that moves by keys of its own is moved as one; made bigger or turned it would not be as the hand has it.
+  const shapes = editable && !carriedReason(bar, "grow");
+  const turns = shapes && whole && !keyedReason(bar, "rotation") && (!bar.items || !!mids);
 
   // With the pointer over the picture a click is likely: measure ahead, so it is answered from what is known.
   const [over, setOver] = useState(false);
@@ -385,12 +387,13 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
     if (at) setTyping({ ids: now!.layers.map((l) => l.id), words: words!, box: at });
   };
   const save = (ids: Id[], act: LayerAct, done: string, what: string) => {
-    ahead.current = layersAfter({ layers: ahead.current ?? seq.layers!, fps: seq.fps }, ids, act);
+    const group = bar?.group;
+    ahead.current = layersAfter({ layers: ahead.current ?? seq.layers!, fps: seq.fps }, ids, act, group);
     waiting.current++;
     void api
       .getState()
       // In the project it was dragged in: by now another may be open.
-      .edit({ type: "layers", ids, act }, done, what, project.id)
+      .edit({ type: "layers", ids, group, act }, done, what, project.id)
       .finally(() => {
         if (--waiting.current) return;
         ahead.current = null;
@@ -416,7 +419,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       {(held ?? box) && !typing && (
         <div className={styles.picked} style={{ ...place((held ?? box)!), ...(turning ? { rotate: `${turning}deg` } : {}) }} data-layer-box data-editable={editable || undefined} aria-hidden>
           {turns && <span className={styles.turn} data-turn />}
-          {editable && whole && !turning && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
+          {shapes && whole && !turning && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
         </div>
       )}
       {typing && (

@@ -497,8 +497,11 @@ function TimelineBody({ project }: { project: Project }) {
     }
     const layers = (s.project.sequence.layers ?? []).filter((l) => s.selectedLayerIds.includes(l.id) && !l.locked);
     if (layers.length) {
-      const name = barsFor(groupsOf(s.project.sequence.layers!, s.project.sequence.fps), s.selectedLayerIds)?.at(-1)?.label ?? `${layers.length} layers`;
-      await s.edit({ type: "removeLayers", ids: layers.map((l) => l.id) }, `Deleted ${name}`, `Delete ${name}`);
+      const bar = barsFor(groupsOf(s.project.sequence.layers!, s.project.sequence.fps), s.selectedLayerIds)?.at(-1);
+      const name = bar?.label ?? `${layers.length} layers`;
+      // A group with a locked layer in it can't go as one: what isn't locked does.
+      const group = layers.length === bar?.layers.length ? bar.group : undefined;
+      await s.edit({ type: "removeLayers", ids: layers.map((l) => l.id), group }, `Deleted ${name}`, `Delete ${name}`);
       return;
     }
     if (s.selectedClipIds.length === 0) return;
@@ -515,7 +518,7 @@ function TimelineBody({ project }: { project: Project }) {
       const bar = s.selectedLayerIds.length ? barsFor(groupsOf(s.project?.sequence.layers ?? [], s.project?.sequence.fps ?? 30), s.selectedLayerIds)?.at(-1) : undefined;
       if (bar && !bar.layers.some((l) => l.locked)) {
         const by = shiftBy(bar, dir);
-        if (by) await s.edit({ type: "layers", ids: s.selectedLayerIds, act: { do: "shift", by } }, moveLabel([bar.label], by, s.project!.sequence.fps), `Move ${bar.label}`);
+        if (by) await s.edit({ type: "layers", ids: s.selectedLayerIds, group: bar.group, act: { do: "shift", by } }, moveLabel([bar.label], by, s.project!.sequence.fps), `Move ${bar.label}`);
         return;
       }
       if (!s.project || s.selectedClipIds.length === 0) return;

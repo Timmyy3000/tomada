@@ -5,7 +5,7 @@ import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
 import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
-import { changesIn } from "../../domain/layerEdits";
+import { changesIn, groupChange } from "../../domain/layerEdits";
 import { layerOps, type RawLayer } from "./layerOps";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
@@ -929,10 +929,19 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       return [{ op: "set_caption_track", ...op.patch }];
 
     case "layers": {
+      const change = op.group === undefined ? null : groupChange(ctx.seq, op.group, op.act);
+      if (change === "nothing") return [];
+      if (change) {
+        const group = op.group!;
+        if ("by" in change) return [{ op: "move_group", group, delta_frames: change.by }];
+        if ("edge" in change) return [{ op: "trim_group", group, edge: change.edge, to: framesToTime(change.to, ctx.fps) }];
+        return [{ op: "move_group", group, dx: change.dx, dy: change.dy }];
+      }
       const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
-      return changesIn(ctx.seq, op.ids, op.act).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
+      return changesIn(ctx.seq, op.ids, op.act, op.group).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
     }
     case "removeLayers":
+      if (op.group !== undefined) return [{ op: "remove_group", group: op.group }];
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
 
     case "layerState": {

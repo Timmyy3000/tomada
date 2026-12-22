@@ -156,9 +156,9 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");
   const ids = bar.layers.map((l) => l.id);
-  const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, act: what }, done, undo, project);
+  const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, group: bar.group, act: what }, done, undo, project);
   // Where nothing was typed, the status says why.
-  const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, act: what }, done, undo);
+  const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, group: bar.group, act: what }, done, undo);
   const trim = (edge: "start" | "end", by: number) => {
     const longer = (edge === "start") === by < 0;
     if (trimBy(bar, edge, by)) now({ do: "trim", edge, by }, `${longer ? "Extended" : "Shortened"} ${name} by 1 frame at the ${edge}`, `Trim ${name}`);
@@ -326,7 +326,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         </section>
       )}
       <div className={styles.actions}>
-        <Button compact disabled={!!blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids: bar.layers.map((l) => l.id) }, `Deleted ${name}`, `Delete ${name}`)}>
+        <Button compact disabled={!!blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids: bar.layers.map((l) => l.id), group: bar.group }, `Deleted ${name}`, `Delete ${name}`)}>
           <Trash2 size={16} aria-hidden />
           Delete {bar.items ? "group" : last.kind === "text" ? "text" : "graphic"}
         </Button>

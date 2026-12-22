@@ -269,6 +269,9 @@ export type EngineOp =
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean }
   | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean }
+  | { op: "move_group"; group: string; dx?: number; dy?: number; delta_frames?: number }
+  | { op: "trim_group"; group: string; edge: "start" | "end"; to: Time }
+  | { op: "remove_group"; group: string }
   | { op: "remove_layer"; id: string }
   | { op: "set_motion"; layer: string; motion: object | null }
   | { op: "set_keyframes"; layer: string; property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }

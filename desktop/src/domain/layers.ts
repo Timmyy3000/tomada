@@ -49,8 +49,8 @@ export interface Layer {
   locked?: boolean;
   /** The outermost group it is hidden or locked with, and whether it would be by itself too. */
   held?: Partial<Record<LayerFlag, { by: string; own: boolean }>>;
-  /** A group of the engine's around it is animated: it "moves" it, so what is seen is not where its own numbers say, or only "fades" it. */
-  carried?: "moves" | "fades";
+  /** The groups around it that are animated, by path: one "moves" it, so what is seen is not where its own numbers say, or only "fades" it. */
+  carried?: Record<string, "moves" | "fades">;
 }
 
 export type LayerFlag = "hidden" | "locked";
@@ -86,8 +86,8 @@ export function withGroups(layers: readonly Layer[], groups: readonly LayerGroup
       if (own || by) out[flag] = true;
       if (by) out.held = { ...out.held, [flag]: { by, own } };
     }
-    const lanes = groups.filter((g) => within(l.group, g.path)).flatMap((g) => g.keyframes ?? []);
-    if (lanes.length) out.carried = lanes.some((k) => k.property !== "opacity") ? "moves" : "fades";
+    const moving = groups.filter((g) => g.keyframes?.length && within(l.group, g.path));
+    if (moving.length) out.carried = Object.fromEntries(moving.map((g) => [g.path, g.keyframes!.some((k) => k.property !== "opacity") ? "moves" : "fades"]));
     return out;
   });
 }
@@ -362,17 +362,20 @@ export function rowsOf(groups: readonly LayerBar[], open: readonly string[], ins
   });
 }
 
+/** What a group of the project holds, as its bar; null when it holds nothing. */
+export const barOfGroup = (groups: readonly LayerBar[], path: string): LayerBar | null => all(groups).find((b) => b.group === path) ?? null;
+
 /** The bars that hold a layer, from its group on the timeline down to its own. */
 export function pathTo(groups: readonly LayerBar[], id: Id): LayerBar[] {
   const at = groups.find((g) => g.layers.some((l) => l.id === id));
   return at ? [at, ...pathTo(at.items ?? [], id)] : [];
 }
 
-/** The bar of exactly these layers, after the bars it is in; null when they are no bar. */
+/** The bar of exactly these layers, after the bars it is in; the innermost, as a group can hold one word alone. Null when they are no bar. */
 export function barsFor(groups: readonly LayerBar[], ids: readonly Id[]): LayerBar[] | null {
   if (!ids.length) return null;
   const path = pathTo(groups, ids[0]!);
-  const at = path.findIndex((b) => b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
+  const at = path.findLastIndex((b) => b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
   return at < 0 ? null : path.slice(0, at + 1);
 }
 
