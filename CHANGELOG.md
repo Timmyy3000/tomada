@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.0 (22 December 2026)
+
+Text and graphics now have their own rows on the timeline. Ask your agent to make a title, then pick out a single word and edit it by hand.
+
+- Click a word, shape or clip in the picture to select it on the timeline, or the other way round. Open groups to see individual words.
+- Move, resize, turn, fade, trim or delete text and graphics. Retype a word or change its colour. Tomada saves what you've typed before it closes.
+- Make rows taller or shorter. Hide and lock settings stay with the project and apply to agent edits and exports.
+- Ask your agent to animate text and graphics, move words behind a clip or make a film entirely from graphics.
+- Ask for effects on clips and text that change over time, or adjust exposure, white balance, contrast and saturation through your agent.
+- Ask your agent to show a shot through a moving shape or cut a person out of a video. Cutouts run on your PC. Check fine edges such as hair.
+- Your agent can group items to edit them together. The groups shown on the timeline can differ from the agent's.
+- The preview shows text, graphics, effects, masks and cutouts. It keeps the last picture on screen while the next one is being prepared.
+- Open a project from any folder, including by double-clicking a `.toma` file. Exports go beside it. Cancelling **Open project** leaves your current project open.
+- Tomada asks before using files outside the project folder or someone else's effects. It lists network files separately with the computer each would contact.
+- HD `.mp4` exports no longer show skin too red in players. Curved shapes no longer leave thin bright lines.
+- Demanding scenes export in about half the time on our test PC.
+- The Media list handles thousands of files. Tomada draws single frames faster when many clips are on screen.
+
+Films with lots of graphics or effects still don't play smoothly the first time. **Keep a copy of your project before using the new features.** Once you use them, 0.1.2 can't open it again.
+
+Read the [release notes](docs/releases/v0.2.0.md) for how to update and the known limits.
+
 ## 0.1.2 (22 December 2026)
 
 Undo no longer takes away work from before you opened the project, and what you undo can be brought back after a new edit.
