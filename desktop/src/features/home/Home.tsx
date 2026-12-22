@@ -13,6 +13,7 @@ import { draftOf, newSettings } from "./projectSettings";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
 import { kindOf } from "../../adapter/probe";
 import { listenFileDrops } from "../../adapter/host/fileDrop";
+import { isElsewhere } from "../../adapter/projects";
 import styles from "./Home.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 
@@ -188,7 +189,12 @@ export function Home() {
   const chooseProject = useCallback(() => {
     const { client } = api.getState();
     const native = async () => {
-      const path = await client.pickProjectPath!();
+      let path: string | null;
+      try {
+        path = await client.pickProjectPath!();
+      } catch (e) {
+        return setNotice(e instanceof Error ? e.message : String(e)); // picked, and why it can't be opened
+      }
       if (path) openPath(path);
     };
     void pick(client.pickProjectPath ? native : null, projectInput.current);
@@ -417,7 +423,7 @@ export function Home() {
                       <RecentCard
                         key={r.id}
                         recent={r}
-                        showFolder={sharedNames.has(r.name.toLowerCase())}
+                        showFolder={sharedNames.has(r.name.toLowerCase()) || isElsewhere(r.id)}
                         onOpen={() => void api.getState().openProject(r.id)}
                         onRemove={() => void remove(r)}
                         onReveal={
@@ -600,7 +606,7 @@ function RecentCard({
         <span className={styles.cardMeta}>
           {recent.missing ? (
             <>
-              Not at {recent.folder} any more. <span className={styles.locate}>Locate…</span>
+              Not at {recent.folder} right now. <span className={styles.locate}>Locate…</span>
             </>
           ) : (
             meta

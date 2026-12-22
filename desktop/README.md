@@ -78,6 +78,12 @@ The viewer plays footage itself and can't draw everything the engine can: text a
 
 A track hidden with its eye button is hidden only in the app, which the engine doesn't know, so the viewer draws by itself while a picture track is hidden. The pictures are in `.tomada-preview\` in the workspace, kept for a week for the engine build that drew them, so a film opened again plays at once; you can delete the folder while the app is closed.
 
+### Projects anywhere
+
+A project opens where it is: chosen in Open project, dropped on Home, or opened from Windows. `src-tauri/src/projects.rs` remembers what was chosen and checks it again at every open; choosing happens on the native side, so the webview can't give itself access. The app gets the project's own folder and nothing beside it. A drive's root, the home folder and system folders are refused.
+
+`src/adapter/projects.ts` routes the calls: projects in the workspace keep the workspace's engine, and each other folder gets an engine of its own, rooted there. Imported media, exports and caches go in the project's folder. Media linked from outside that folder previews but can't be exported yet.
+
 ### Known VPS limitation
 
 The VPS can run `bun run dev` and `fixtures:media`, but not the native host. It has no system Rust, no `cc`, no `pkg-config` and no WebKitGTK, and we don't install system packages there. Even with a borrowed toolchain and linker, `cargo check` stops at `glib-sys` because `pkg-config` is missing. Build and run the native window on a dev machine (the Windows laptop or a Mac).
@@ -143,6 +149,8 @@ powershell -ExecutionPolicy Bypass -File desktop\scripts\tomada-dev.ps1 update -
 | `update -App <commit>` | Run another commit of the desktop app. Can go with `-Engine`. |
 | `back` | Return to the engine and app from before the last update. Run it again to go forward. |
 | `start`, `stop`, `status` | Open it, close it, or say what it runs. |
+
+`update` also adds it to the "Open with" list of `.toma` files, for this user only and never as what a double-click opens; `unregister` takes it off.
 
 `update`, `back` and `stop` refuse while a project is open in it, unless given `-Force`.
 

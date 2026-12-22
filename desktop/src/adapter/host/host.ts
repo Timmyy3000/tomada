@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, remove, stat, type FileHandle } from "@tauri-apps/plugin-fs";
@@ -77,11 +78,33 @@ export async function pickMedia(): Promise<string[]> {
   return Array.isArray(picked) ? picked : [picked];
 }
 
-/**
- * Ask for a project file: its path, or null when cancelled. Unlike the media dialog this gives the app no access to
- * what is picked (src-tauri pick_project): a project outside the workspace can't be opened, so it gets none.
- */
-export const pickProject = (): Promise<string | null> => invoke("pick_project");
+/** A native refusal is a plain sentence, thrown as text: an Error, as everything here expects. */
+const ask = <T>(command: string, args?: Record<string, unknown>): Promise<T> => invoke<T>(command, args).catch((e: unknown) => Promise.reject(e instanceof Error ? e : new Error(String(e))));
+
+/** Ask for a project file: its path, or null when cancelled. Picking one lets the app open it (src-tauri/src/projects.rs). */
+export const pickProject = (): Promise<string | null> => ask("pick_project");
+
+/** Give the app access to a project the user chose, now or earlier, and its real path. Any other is refused. */
+export const openChosenProject = (path: string): Promise<string> => ask("open_chosen_project", { path });
+
+/** The projects chosen outside the workspace, newest first; `present` when the file is there now. */
+export const recentProjects = (): Promise<{ path: string; opened: number; present: boolean }[]> => ask("recent_projects");
+export const forgetProject = (path: string): Promise<void> => ask("forget_project", { path });
+/** Undo of forgetProject, in the same run. */
+export const restoreProject = (path: string): Promise<void> => ask("restore_project", { path });
+
+/** The folder new projects go to, when the user chose one. */
+export const newProjectsFolder = (): Promise<string | null> => ask<string | null>("new_projects_folder").catch(() => null);
+export const pickNewProjectsFolder = (): Promise<string | null> => ask("pick_new_projects_folder");
+export const resetNewProjectsFolder = (): Promise<void> => ask("reset_new_projects_folder");
+
+/** Calls `open` with each project Windows hands to the app: a double-click, or "Open with". Returns how to stop. */
+export async function onProjectFromSystem(open: (path: string) => void): Promise<() => void> {
+  const take = () => void ask<string | null>("take_opened_project").then((path) => path && open(path), () => {});
+  const stop = await listen("tomada://open-project", take);
+  take(); // the one the app was started with
+  return stop;
+}
 
 /** Select a file or folder of the workspace in Explorer; anything outside it is refused (src-tauri/src/reveal.rs). */
 export const revealPath = (path: string): Promise<void> => invoke("reveal_path", { path });
@@ -193,7 +216,7 @@ export async function previewFolder(root: string, engine: string): Promise<Previ
     files,
     remove: (file) => remove(joinNative(mine, file)),
     bytes: async (file) => (await stat(joinNative(mine, file))).size,
-    free: () => invoke<number | null>("workspace_free_space"),
+    free: () => invoke<number | null>("free_space_at", { path: mine }),
   };
 }
 
@@ -307,6 +330,13 @@ export interface Host {
   pickWorkspace(): Promise<string | null>;
   pickMedia(): Promise<string[]>;
   pickProject(): Promise<string | null>;
+  openChosenProject(path: string): Promise<string>;
+  recentProjects(): Promise<{ path: string; opened: number; present: boolean }[]>;
+  forgetProject(path: string): Promise<void>;
+  restoreProject(path: string): Promise<void>;
+  newProjectsFolder(): Promise<string | null>;
+  pickNewProjectsFolder(): Promise<string | null>;
+  resetNewProjectsFolder(): Promise<void>;
   showWorkspace(): Promise<void>;
   revealPath(path: string): Promise<void>;
   playVideo(path: string): Promise<void>;
@@ -332,6 +362,13 @@ export const host: Host = {
   pickWorkspace,
   pickMedia,
   pickProject,
+  openChosenProject,
+  recentProjects,
+  forgetProject,
+  restoreProject,
+  newProjectsFolder,
+  pickNewProjectsFolder,
+  resetNewProjectsFolder,
   showWorkspace,
   revealPath,
   playVideo,

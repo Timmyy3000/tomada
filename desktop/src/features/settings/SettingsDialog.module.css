@@ -228,3 +228,6 @@
 .providerButton { width: 100%; }
 .only { margin: var(--space-8) 0 0 var(--space-4); font-size: 13px; line-height: 19px; color: var(--color-text-muted); }
 .install { padding-right: var(--space-24); display: flex; align-items: center; min-height: 40px; color: var(--color-text-muted); }
+/* The folder new projects go to: a long path wraps rather than widening the dialog. */
+.folder { margin: 0; overflow-wrap: anywhere; color: var(--color-text-muted); }
+.folderButtons { display: flex; gap: var(--space-8); }

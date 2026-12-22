@@ -139,6 +139,12 @@ export interface TomadaClient {
    */
   showing?(projectId: Id | null): void;
 
+  /** Desktop app: ask for the folder new projects go to (defaultFolder), or go back to the workspace. */
+  pickNewProjectsFolder?(): Promise<void>;
+  resetNewProjectsFolder?(): Promise<void>;
+  /** Whether that folder is one the user chose. */
+  readonly newProjectsElsewhere?: boolean;
+
   /**
    * Engine mode, desktop app: scheduled preview audio (decisions 0046, 0047). The preview engine and the pin of the
    * project as this client shows it, hearing `tracks` (app track ids; undefined for all, [] for none). Null when this

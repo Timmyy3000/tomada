@@ -5,14 +5,14 @@
 //! dialogs and media playback also go through official plugins. The custom
 //! commands report what the app shows to the session record (`session.rs`),
 //! which agents' engines read; `allow_media` lets the viewer play one media file
-//! outside the workspace; `pick_project` and `show_workspace` ask for a project file and open the workspace folder,
-//! granting nothing; `reveal.rs` shows a file of the workspace in Explorer or plays an exported video; and the sidecar
+//! outside the workspace; `projects.rs` holds the projects chosen elsewhere; `show_workspace` opens the workspace folder; `reveal.rs` shows a file of the workspace in Explorer or plays an exported video; and the sidecar
 //! commands start, feed and stop the
 //! engine and agent host (`sidecar.rs`): the webview has no shell permissions.
 //! Permissions live in `capabilities/`.
 
 #[cfg(feature = "dev-app")]
 mod dev_app;
+mod projects;
 mod reveal;
 mod session;
 mod sidecar;
@@ -92,26 +92,15 @@ fn workspace(_: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     dev_app::workspace()
 }
 
-/// Open project: the native picker, starting in the workspace. Only the path comes back. The dialog plugin's own
-/// `open` command would also add the picked file to the fs scope for good, and a project outside the workspace is
-/// refused, so it must get nothing.
-#[tauri::command]
-async fn pick_project(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
-    use tauri_plugin_dialog::DialogExt;
-    let mut dialog = app.dialog().file().set_parent(&window).set_title("Open project").add_filter("Tomada project", &["toma"]);
-    if let Ok(dir) = workspace(&app) {
-        dialog = dialog.set_directory(dir);
-    }
-    let Some(picked) = dialog.blocking_pick_file() else { return Ok(None) };
-    let path = picked.into_path().map_err(|e| e.to_string())?;
-    Ok(Some(path.to_str().ok_or("the file's name isn't valid text")?.to_owned()))
-}
-
-/// Free bytes for this user on the disk that holds the workspace. It takes no path, like `show_workspace`.
+/// Free bytes for this user on the disk that holds `path`, a folder the app was given.
 /// ponytail: Windows only; elsewhere null, and the preview folder is held to its fixed size alone.
 #[tauri::command(async)]
-fn workspace_free_space(app: tauri::AppHandle) -> Result<Option<u64>, String> {
-    let dir = workspace(&app)?;
+fn free_space_at(app: tauri::AppHandle, path: std::path::PathBuf) -> Result<Option<u64>, String> {
+    use tauri_plugin_fs::FsExt;
+    if !app.fs_scope().is_allowed(&path) {
+        return Err("outside the folders Tomada was given".into());
+    }
+    let dir = path;
     #[cfg(windows)]
     return free_space(&dir).map(Some);
     #[cfg(not(windows))]
@@ -186,6 +175,14 @@ pub fn run() {
     #[cfg(feature = "dev-app")]
     dev_app::separate(&context.config().identifier);
     tauri::Builder::default()
+        // First, so a second start hands over its project and ends before anything else is set up.
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
@@ -206,6 +203,10 @@ pub fn run() {
                 });
             }
             app.manage(session);
+            app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
+            #[cfg(feature = "dev-app")]
+            projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
+            projects::opened_from_system(app.handle(), &std::env::args().collect::<Vec<_>>(), std::env::current_dir().ok().as_deref());
             // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
             // capability's static default (Documents/Tomada, keep in sync) goes in it too.
             {
@@ -224,6 +225,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            // Heard here, not from the webview: dropping a project is what lets the app open it.
+            if let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                projects::dropped(window.app_handle(), paths);
+            }
             // Back from sleep or another app: a fresh record at once, not at the next beat.
             if let WindowEvent::Focused(true) = event {
                 if let Some(s) = window.state::<Option<Arc<Session>>>().as_ref() {
@@ -235,9 +240,17 @@ pub fn run() {
             session_projects,
             session_roots,
             allow_media,
-            pick_project,
             show_workspace,
-            workspace_free_space,
+            free_space_at,
+            projects::pick_project,
+            projects::open_chosen_project,
+            projects::recent_projects,
+            projects::forget_project,
+            projects::restore_project,
+            projects::take_opened_project,
+            projects::new_projects_folder,
+            projects::pick_new_projects_folder,
+            projects::reset_new_projects_folder,
             #[cfg(feature = "dev-app")]
             dev_app::dev_projects,
             reveal::reveal_path,

@@ -16,6 +16,8 @@
     stop     Close it.
              update, back and stop refuse while a project is open in it, unless given -Force.
     status   Say what runs.
+    unregister  Take Tomada Dev off the "Open with" list of .toma files. update puts it there, for this user only, and
+                never makes it what a double-click opens.
 
   The first update sets it up and needs -Root and -Workspace. It also makes the desktop shortcut. After that, run the
   copy in <Root>\app\desktop\scripts, which finds its own folder.
@@ -32,7 +34,7 @@
 [CmdletBinding()]
 param(
   # `run` is what the shortcut calls: it stays for as long as the app is open.
-  [Parameter(Position = 0)][ValidateSet('start', 'update', 'back', 'stop', 'status', 'run')][string]$Command = 'status',
+  [Parameter(Position = 0)][ValidateSet('start', 'update', 'back', 'stop', 'status', 'unregister', 'run')][string]$Command = 'status',
   [string]$Engine = '',
   [string]$App = '',
   [string]$Root = '',
@@ -40,6 +42,8 @@ param(
   [switch]$SkipSmoke,
   # Let update, back and stop close the app while a project is open in it.
   [switch]$Force,
+  # With run: the project to open. "Open with" passes it.
+  [string]$Project = '',
   # How many compilers may run at once.
   [int]$Jobs = 6
 )
@@ -195,6 +199,29 @@ function Same-Pair($A, $B) {
   if (-not $A -or $A.app -ne $B.app) { return $false }
   return $A.engine.folder -eq $B.engine.folder -or ($A.engine.commit -eq $B.engine.commit -and -not $A.engine.changed -and -not $B.engine.changed)
 }
+# "Open with" for .toma files. Listed, with no file type of its own, so Windows never takes it as the default.
+$OpenWith = 'HKCU:\Software\Classes\Applications\TomadaDev.exe'
+$OpenWithList = 'HKCU:\Software\Classes\.toma\OpenWithList\TomadaDev.exe'
+function Register-OpenWith {
+  $values = @{
+    $OpenWith = @{ FriendlyAppName = 'Tomada Dev' }
+    "$OpenWith\DefaultIcon" = @{ '(default)' = (Join-Path $Desktop 'src-tauri\icons\dev\icon.ico') }
+    "$OpenWith\SupportedTypes" = @{ '.toma' = '' }
+    "$OpenWith\shell\open\command" = @{ '(default)' = "`"$(Join-Path $env:SystemRoot 'System32\conhost.exe')`" --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Desktop 'scripts\tomada-dev.ps1')`" run -Project `"%1`"" }
+    $OpenWithList = @{}
+  }
+  foreach ($key in $values.Keys) {
+    if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+    foreach ($name in $values[$key].Keys) { Set-ItemProperty -Path $key -Name $name -Value $values[$key][$name] }
+  }
+}
+function Unregister-OpenWith {
+  foreach ($key in $OpenWith, $OpenWithList) { if (Test-Path $key) { Remove-Item -Path $key -Recurse } }
+  # The two above it only when nobody else put anything there.
+  foreach ($key in 'HKCU:\Software\Classes\.toma\OpenWithList', 'HKCU:\Software\Classes\.toma') {
+    if ((Test-Path $key) -and -not (Get-ChildItem $key) -and -not (Get-Item $key).ValueCount) { Remove-Item -Path $key }
+  }
+}
 # From $State's current pair to $Next. If $Next doesn't start, the current pair is put back.
 function Switch-To($Next) {
   Assert-CleanApp $Next.app
@@ -205,6 +232,7 @@ function Switch-To($Next) {
   Stop-App
   Write-Json $StateFile @{ workspace = $State.workspace; current = $Next; previous = $before }
   New-Shortcut
+  Register-OpenWith
   try { Enter-Pair $Next } catch {
     $why = $_
     Stop-App
@@ -229,6 +257,7 @@ switch ($Command) {
     Write-Host "Workspace: $($State.workspace)"
   }
   'start' { Start-App }
+  'unregister' { Unregister-OpenWith; Write-Host 'Tomada Dev is off the "Open with" list. The next update puts it back.' }
   'stop' { Assert-NotInUse; Stop-App }
   'back' {
     if (-not $State.previous) { throw 'There is nothing to go back to: Tomada Dev was updated only once.' }
@@ -289,6 +318,8 @@ switch ($Command) {
     $first = try { $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $true }
     if (-not $first) {
       $app = Get-Program 'tomada-desktop'
+      # A second start hands its project to the first, brings it to the front and ends.
+      if ($app -and $Project) { & $app.Path $Project | Out-Null; exit 0 }
       if ($app) { $null = (New-Object -ComObject WScript.Shell).AppActivate($app.Id) }
       exit 0
     }
@@ -298,6 +329,7 @@ switch ($Command) {
       Set-Environment 'app'
       $pair = $State.current
       $env:VITE_TOMADA_DEV_WORKSPACE = $State.workspace
+      if ($Project) { $env:TOMADA_DEV_OPEN = $Project }
       $env:VITE_TOMADA_DEV_CONTRACT = $pair.engine.contract
       $env:VITE_TOMADA_DEV_ENGINE = Engine-Commit $pair
       # Names what the engine drew. An app commit that leaves the engine's file as it was keeps the prepared previews.

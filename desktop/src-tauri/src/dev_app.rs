@@ -26,6 +26,11 @@ pub fn workspace() -> Result<PathBuf, String> {
     dir.ok_or_else(|| "Tomada Dev has no workspace: start it with scripts/tomada-dev.ps1".into())
 }
 
+/// A project Windows asked for while Dev was closed, in the shape of a program's arguments: `tauri dev` passes none on.
+pub fn project_to_open() -> Vec<String> {
+    std::iter::once(String::new()).chain(std::env::var("TOMADA_DEV_OPEN").ok()).collect()
+}
+
 /// Every project in the workspace, at any depth, as sorted paths from it with forward slashes.
 #[tauri::command(async)]
 pub fn dev_projects() -> Result<Vec<String>, String> {

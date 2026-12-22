@@ -64,7 +64,7 @@ pub fn plain(p: PathBuf) -> PathBuf {
 }
 
 /// Folders no sidecar may work in: the system's own.
-fn os_folders() -> Vec<PathBuf> {
+pub fn os_folders() -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"]
         .iter()
         .filter_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from))
@@ -75,7 +75,7 @@ fn os_folders() -> Vec<PathBuf> {
     out.into_iter().filter_map(|p| p.canonicalize().ok().map(plain)).collect()
 }
 
-fn home_folder() -> Option<PathBuf> {
+pub fn home_folder() -> Option<PathBuf> {
     let k = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(k).filter(|v| !v.is_empty()).and_then(|h| PathBuf::from(h).canonicalize().ok()).map(plain)
 }

@@ -8,6 +8,8 @@ import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
+import type { TomadaClient } from "./client";
+import { withProjectsAnywhere } from "./projects";
 
 const launchWorkspace = (): string | null => (import.meta.env as Record<string, string | undefined>).VITE_TOMADA_WORKSPACE?.trim() || null;
 
@@ -268,4 +270,20 @@ export async function startDesktopEngine(
     throw e;
   }
   return client;
+}
+
+/** The app's client: the workspace, and projects the user chose anywhere else (projects.ts). */
+export async function startDesktop(os: Host = host, spawn: (root: string) => Promise<LineTransport> = spawnEngine): Promise<TomadaClient> {
+  const base = await startDesktopEngine(os, spawn);
+  const elsewhere = async (folder: string) => {
+    const client = new DesktopEngineClient(await spawn(folder), folder, os, () => spawn(folder));
+    try {
+      await client.connect();
+    } catch (e) {
+      client.close();
+      throw e;
+    }
+    return client;
+  };
+  return withProjectsAnywhere(base, base.defaultFolder, elsewhere, os, await os.newProjectsFolder());
 }
