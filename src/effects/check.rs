@@ -42,7 +42,7 @@ fn added(m: &Manifest) -> String {
     let mut out = String::from("\n");
     let _ = writeln!(
         out,
-        "struct tomada_Given {{ size: vec4f, clock: vec4f, there: vec4f, back: vec4f, at: vec4f, values: array<vec4f, {}> }};",
+        "struct tomada_Given {{ size: vec4f, clock: vec4f, there: vec4f, back: vec4f, at: vec4f, corner: vec4f, values: array<vec4f, {}> }};",
         m.params.len().max(1)
     );
     out.push_str("@group(0) @binding(0) var<uniform> tomada_given: tomada_Given;\n@group(0) @binding(1) var tomada_picture: texture_2d<f32>;\n");
@@ -84,7 +84,7 @@ fn added(m: &Manifest) -> String {
 /// spent its budget, and `tomada_raw`, whose values are as the function
 /// returned them, for testing.
 fn entries(m: &Manifest) -> String {
-    let mut out = String::from("fn tomada_uv(at: vec2f) -> vec2f {\n    let m = tomada_given.back;\n    let p = at - tomada_given.at.xy;\n    return vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) / size;\n}\nfn tomada_ready() {\n    size = tomada_given.size.xy;\n    tomada_turns = u32(tomada_given.at.z);\n");
+    let mut out = String::from("fn tomada_uv(at: vec2f) -> vec2f {\n    let m = tomada_given.back;\n    let p = round(at - vec2f(0.5, 0.5) + tomada_given.corner.xy) + vec2f(0.5, 0.5) - tomada_given.at.xy;\n    return vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) / size;\n}\nfn tomada_ready() {\n    size = tomada_given.size.xy;\n    tomada_turns = u32(tomada_given.at.z);\n");
     if m.takes(Input::Time) {
         out.push_str("    time = tomada_given.clock.x;\n");
     }

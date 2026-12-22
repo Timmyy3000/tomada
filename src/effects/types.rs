@@ -290,6 +290,10 @@ pub struct EffectCell {
     /// frame leaves out.
     #[serde(default, skip_serializing_if = "no_pixels")]
     pub cut_pixels: u64,
+    /// Pixels that change when the picture is missing farther away than the
+    /// file's `reach`, as it can be in a frame.
+    #[serde(default, skip_serializing_if = "no_pixels")]
+    pub misread_pixels: u64,
 }
 
 fn no_pixels(n: &u64) -> bool {

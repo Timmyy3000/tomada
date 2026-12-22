@@ -154,6 +154,10 @@ pub fn gaussian(sigma: f64, radius: u32) -> [f32; BLUR_WEIGHTS] {
 
 type LayerKey = [u8; 32];
 
+/// Bytes of finished layers held for the next frame: seven that fill a 1080p
+/// canvas, or one at 4K. Past it a layer that stands still is drawn again.
+const KEEP_BYTES: u64 = 128 << 20;
+
 /// A layer drawn alone, as it is laid on the canvas.
 struct Finished {
     key: LayerKey,
@@ -402,6 +406,10 @@ pub struct Renderer {
     /// The layers the last frame drew alone, for the next that has one as it
     /// was. See [`Renderer::forget`].
     finished: Vec<Finished>,
+    /// The layers drawn alone in the last frame, kept or not.
+    seen: Vec<LayerKey>,
+    /// The most bytes kept in `finished`.
+    keep_bytes: u64,
     faults: Faults,
     injected: Option<GpuFault>,
     device: wgpu::Device,
@@ -631,7 +639,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), finished: Vec::new(), faults, injected: None, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -661,12 +669,14 @@ impl Renderer {
     /// Give back the textures and buffers kept for the next frame.
     pub fn release(&mut self) {
         self.finished.clear();
+        self.seen.clear();
         self.pool = Pool::default();
     }
 
     /// Draw every layer of the next frame anew, whatever the last one left. A
     /// clean render starts so, and depends on nothing drawn before it.
     pub fn forget(&mut self) {
+        self.seen.clear();
         let kept = self.finished.drain(..).map(|f| f.texture);
         self.pool.textures.extend(kept);
     }
@@ -728,6 +738,18 @@ impl Renderer {
             used.borrow_mut().textures.push((key, texture.clone()));
             texture
         };
+        // Passes of effects and of layers are drawn in the order they are made
+        // here, so one can draw into what an earlier one is done with. All of
+        // these are in `used` as well.
+        let idle: RefCell<Vec<(TextureKey, wgpu::Texture)>> = RefCell::default();
+        let scratch = |label: &str, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+            let at = idle.borrow().iter().position(|(k, _)| *k == (w, h, format, usage));
+            match at {
+                Some(at) => idle.borrow_mut().swap_remove(at).1,
+                None => tex(label, w, h, format, usage),
+            }
+        };
+        let done = |texture: wgpu::Texture| idle.borrow_mut().push(((texture.width(), texture.height(), texture.format(), texture.usage()), texture));
         let kept_buffer = |label: &str, size: u64, usage| {
             let key = (size, usage);
             asked.take(&asked.buffers, || format!("buffer '{label}', {:.1} MB", size as f64 / 1e6), size);
@@ -789,6 +811,21 @@ impl Renderer {
             })
             .collect();
         spare.borrow_mut().textures.extend(left.into_iter().map(|f| f.texture));
+        // Which of the others are kept for the next frame: first those that were
+        // there in the last one too and had no room, as they seem to stand still.
+        let mut room = self.keep_bytes.saturating_sub(finished.iter().map(|f| f.plan.bytes()).sum());
+        let mut keep = vec![false; stages.len()];
+        for stood in [true, false] {
+            for (i, layer) in layers.iter().enumerate() {
+                if let (Some((key, None)), Some(plan)) = (layer, &plans[i]) {
+                    if !keep[i] && self.seen.contains(key) == stood && plan.bytes() <= room {
+                        room -= plan.bytes();
+                        keep[i] = true;
+                    }
+                }
+            }
+        }
+        self.seen = layers.iter().flatten().map(|(key, _)| *key).collect();
         // The coverage atlas is as large as the largest target, so any tile, clipped to its target, fits.
         let (mut lw, mut lh) = (w, h);
         for (plan, layer) in plans.iter().zip(&layers) {
@@ -857,7 +894,7 @@ impl Renderer {
                 let sigma = plate.blur * (fw as f64 / plate.width.max(1.0)).min(fh as f64 / plate.height.max(1.0)).min(1.0);
                 let radius = blur_radius(sigma);
                 let (src, (sw, sh)) = if !plate.steps.is_empty() {
-                    let made = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &tex, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
+                    let made = self.steps(plate, &src.create_view(&Default::default()), (fw, fh), (w, h), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
                     (made, (fw as f64, fh as f64))
                 } else if radius == 0 {
                     (src.create_view(&Default::default()), (img.width as f64, img.height as f64))
@@ -1000,7 +1037,8 @@ impl Renderer {
             .iter()
             .zip(&plans)
             .zip(&layers)
-            .map(|((stage, plan), layer)| {
+            .enumerate()
+            .map(|(i, ((stage, plan), layer))| {
                 let (plan, (key, again)) = (plan.as_ref()?, layer.as_ref()?);
                 let window = plan.window;
                 let (tw, th) = ((window.x1 - window.x0) as u32, (window.y1 - window.y0) as u32);
@@ -1015,11 +1053,11 @@ impl Renderer {
                 }
                 self.asked.layers.set(self.asked.layers.get() + 1);
                 // Two textures, drawn into in turn.
-                let one = tex("layer", tw, th, F::Rgba16Float, LAYER);
+                let one = scratch("layer", tw, th, F::Rgba16Float, LAYER);
                 let view = one.create_view(&Default::default());
                 let uniform = buffer("layer", bytemuck::cast_slice(&[lw as f32, lh as f32, tw as f32, th as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
                 let ink = bind("layer", &self.tex_layout, &uniform, Some(&acc_view));
-                let make = effects::Make { tex: &tex, buffer: &buffer, bind: &bind, files: &files };
+                let make = effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files };
                 let mut turn = effects::Turn::new((tw, th), one);
                 let mut blur = Vec::new();
                 if stage.radius > 0 {
@@ -1028,16 +1066,20 @@ impl Renderer {
                 let mut steps = Vec::new();
                 if let Some(looks) = stage.looks {
                     let areas: Vec<[u32; 4]> = plan.steps.iter().map(|a| a.within(&window)).collect();
-                    let place = looks.place.moved(-window.x0 as f64, -window.y0 as f64);
+                    let place = looks.place.from(window.x0, window.y0);
                     self.chain(&looks.steps, &areas, &place, looks.place.scale(), &mut turn, &make, &mut steps);
                 }
                 let last = turn.last();
                 let laid = lay(&last.create_view(&Default::default()));
-                // Out of the pool, so that no other layer draws over it.
+                turn.rest().into_iter().for_each(&done);
+                // Out of the pool, so that no other layer draws over it, or free once it is laid down.
                 let at = used.borrow().textures.iter().position(|(_, t)| *t == last);
-                if let Some(at) = at {
-                    let texture = used.borrow_mut().textures.swap_remove(at);
-                    finished.push(Finished { key: *key, plan: plan.clone(), texture });
+                match at.filter(|_| keep[i]) {
+                    Some(at) => {
+                        let texture = used.borrow_mut().textures.swap_remove(at);
+                        finished.push(Finished { key: *key, plan: plan.clone(), texture });
+                    }
+                    None => done(last),
                 }
                 Some(Alone { making: Some(Making { layer: view, ink, blur, steps }), laid })
             })
@@ -1334,6 +1376,45 @@ mod tests {
             renderer.pool.textures.iter().filter(|t| floats(t)).count() + renderer.finished.len()
         };
         assert_eq!((textures(1), textures(2), textures(6)), (4, 4, 4));
+    }
+
+    /// Many layers with effects take the room of a few: two textures that all
+    /// draw into, and what is kept, which has a limit. The ones that stand still
+    /// are what is kept.
+    #[test]
+    fn many_layers_share_what_they_draw_into() {
+        let shapes: Vec<Shape> = (0..8).map(|i| square(2.0 + i as f64, 40.0)).collect();
+        let drawn = |renderer: &mut Renderer, moved: f32| {
+            let groups: Vec<Group> = shapes
+                .iter()
+                .enumerate()
+                .map(|(i, shape)| {
+                    let place = crate::effects::look::Place { open: true, ..crate::effects::look::Place::whole(64, 48) };
+                    let blur = if i == 0 { 2.0 } else { 0.0 };
+                    let looks = Some(Looks { steps: vec![Step::Blur(1.0 + i as f64 / 8.0), Step::Blur(1.0)], place, fade: 0.9 });
+                    // The first one moves on in every frame.
+                    let color = [if i == 0 { moved } else { 0.5 }, i as f32 / 8.0, 0.3, 0.6];
+                    Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false }], blur, over: 0, looks }
+                })
+                .collect();
+            let before = renderer.asked.layers.get();
+            let rgb = renderer.render(64, 48, None, &[], &groups).unwrap();
+            (rgb, renderer.asked.layers.get() - before)
+        };
+        let float = |t: &(TextureKey, wgpu::Texture)| if t.0 .2 == wgpu::TextureFormat::Rgba16Float { t.0 .0 as u64 * t.0 .1 as u64 * 8 } else { 0 };
+        let one = 64 * 64 * 8;
+        let mut small = Renderer::new().unwrap();
+        small.keep_bytes = one * 3;
+        let mut made = Vec::new();
+        for frame in 0..5 {
+            let (rgb, layers) = drawn(&mut small, frame as f32 / 8.0);
+            made.push(layers);
+            assert!(rgb == drawn(&mut Renderer::new().unwrap(), frame as f32 / 8.0).0, "frame {frame}");
+            let held: u64 = small.pool.textures.iter().map(float).sum::<u64>() + small.finished.iter().map(|f| float(&f.texture)).sum::<u64>();
+            assert!(held <= one * 5, "frame {frame}: {held} bytes, {} of them kept", small.finished.len());
+        }
+        // Room for three of the seven that stand still, once it is seen which they are.
+        assert_eq!(made, [8, 6, 5, 5, 5]);
     }
 
     /// A long export asks the card for one frame's textures and buffers, once.

@@ -187,17 +187,17 @@ impl Workspace {
         }
         match store::effects::find(conn, asked)? {
             // Tomada's own is today's, whatever version the project took before.
-            Some(row) if row.hash == asked || !builtin::own(&row.hash) => self.checked_file(&row),
+            Some(row) if row.hash == asked || !builtin::own(&row.hash) => self.checked_file(conn, &row),
             _ => builtin::find(asked).ok_or_else(|| Error::new(Code::NotFound, format!("the project has no effect {asked:?}; effect_list shows those it has"))),
         }
     }
 
-    fn checked_file(&mut self, row: &store::effects::Row) -> Result<Arc<File>> {
+    fn checked_file(&mut self, conn: &Connection, row: &store::effects::Row) -> Result<Arc<File>> {
         if let Some(file) = self.effects.files.get(&row.hash) {
             return Ok(file.clone());
         }
         // Checked again, whoever stored it: a project can come from anywhere.
-        let file = Arc::new(File::parse_stored(&row.source)?);
+        let file = Arc::new(File::parse_stored(&row.source).map_err(|e| store::effects::unread(conn, e))?);
         self.effects.files.insert(row.hash.clone(), file.clone());
         Ok(file)
     }
@@ -399,7 +399,7 @@ impl Workspace {
             }
             // The project's copy of a built-in one is not another effect.
             for row in store::effects::all(&conn)?.into_iter().filter(|r| builtin::find(&r.hash).is_none()) {
-                let found = match self.checked_file(&row) {
+                let found = match self.checked_file(&conn, &row) {
                     Ok(file) => info(&file, Origin::Project),
                     Err(e) => EffectInfo {
                         hash: Some(row.hash.clone()),
@@ -450,7 +450,7 @@ impl Workspace {
         if let Some(project) = project {
             let conn = self.open(project)?;
             if let Some(row) = store::effects::find(&conn, effect)?.filter(|r| r.hash == effect || !builtin::own(&r.hash)) {
-                let file = self.checked_file(&row)?;
+                let file = self.checked_file(&conn, &row)?;
                 let allowed = Some(self.effect_allowed(&row.hash));
                 return Ok(with_source(
                     &file,
@@ -516,7 +516,10 @@ impl Workspace {
         let conn = self.open(project)?;
         let files = match effect {
             Some(effect) => vec![self.effect_file(&conn, effect)?],
-            None => store::effects::all(&conn)?.iter().map(|row| self.checked_file(row)).collect::<Result<_>>()?,
+            None => store::effects::all(&conn)?
+                .iter()
+                .map(|row| self.checked_file(&conn, row))
+                .collect::<Result<_>>()?,
         };
         let (mut allowed, mut notes) = (Vec::new(), Vec::new());
         for file in files {
@@ -606,8 +609,14 @@ impl Workspace {
             job.progress(0.9 * i as f64 / shots.len() as f64, "drawing the effect");
             let ((picture, place), look) = (on(shot), look(shot));
             let within = strip::within(picture, &look, &place);
-            let raw = self.look_raw(picture, look, place)?;
-            seen.push(strip::look_at(shot, picture, &raw, within));
+            let cropped = strip::cropped(picture, &look, &place);
+            let raw = self.look_raw(picture, look.clone(), place)?;
+            let mut drawn = strip::look_at(shot, picture, &raw, within);
+            if let Some((cut, middle)) = cropped {
+                let other = self.look_raw(&Arc::new(cut), look, place)?;
+                drawn.cell.misread_pixels = strip::misread(&raw, &other, middle, picture.width);
+            }
+            seen.push(drawn);
         }
         // A few again, last first: what was drawn before must not show.
         let mut order_independent = true;

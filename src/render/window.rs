@@ -44,7 +44,8 @@ impl Area {
 
 /// How far a step whose file does not say is taken to read from.
 const UNSAID: i64 = 64;
-/// The most room there is round the canvas.
+/// The most room there is round the canvas: ink farther out than this, or what
+/// is made of it there, is not drawn. It limits nothing on the canvas.
 const MOST: i64 = 1024;
 /// Windows are whole numbers of these large, so one that grows by a pixel as
 /// its layer moves still fits the texture of the frame before.
@@ -76,6 +77,13 @@ pub(super) struct Plan {
     pub laid: Area,
 }
 
+impl Plan {
+    /// Of a texture the size of the window, with four halves of a float.
+    pub fn bytes(&self) -> u64 {
+        ((self.window.x1 - self.window.x0) * (self.window.y1 - self.window.y0)) as u64 * 8
+    }
+}
+
 /// `ink` is the box round what the layer paints, `radius` the reach of its
 /// own blur, and `reaches` that of its steps, `None` for one that can draw
 /// anywhere. `None`: nothing of it can show.
@@ -83,7 +91,8 @@ pub(super) fn plan(canvas: Area, ink: Option<Area>, radius: i64, reaches: &[Opti
     let ink = ink.filter(|i| !i.is_empty());
     let known = reaches.iter().all(Option::is_some);
     // From here on what a step reaches at the most, and how far the ink has come.
-    let total = reaches.iter().map(|r| r.unwrap_or(UNSAID)).fold(radius, |sum, r| (sum + r).min(MOST));
+    let sum = |of: &[Option<i64>]| of.iter().map(|r| r.unwrap_or(UNSAID)).sum::<i64>();
+    let total = radius + sum(reaches);
     let shown = match (ink, known) {
         (Some(ink), true) => canvas.both(ink.grown(total)),
         (None, true) => return None,
@@ -92,7 +101,7 @@ pub(super) fn plan(canvas: Area, ink: Option<Area>, radius: i64, reaches: &[Opti
     if shown.is_empty() {
         return None;
     }
-    let mut window = shown.grown(total);
+    let mut window = shown.grown(total).both(canvas.grown(total.min(MOST)));
     if let (Some(ink), true) = (ink, known) {
         window = window.both(ink.grown(total));
     }
@@ -104,8 +113,7 @@ pub(super) fn plan(canvas: Area, ink: Option<Area>, radius: i64, reaches: &[Opti
     let steps = (0..reaches.len())
         .map(|k| {
             come = come.zip(reaches[k]).map(|(c, r)| c.grown(r));
-            let after = reaches[k + 1..].iter().map(|r| r.unwrap_or(UNSAID)).fold(0, |sum, r| (sum + r).min(MOST));
-            let needed = shown.grown(after).both(window);
+            let needed = shown.grown(sum(&reaches[k + 1..])).both(window);
             come.map_or(needed, |c| needed.both(c))
         })
         .collect();
@@ -148,6 +156,15 @@ mod tests {
             assert!(p.window.both(CANVAS.grown(76)) == CANVAS.grown(76));
         }
         assert!(plan(CANVAS, None, 9, &[Some(5)]).is_none());
+    }
+
+    /// However far an effect says it reaches, it is not cut there on the canvas.
+    #[test]
+    fn a_long_reach_is_followed_to_its_end() {
+        let canvas = Area::new(0, 0, 6000, 6000);
+        let p = plan(canvas, Some(Area::new(100, 100, 200, 200)), 0, &[Some(1500), Some(10)]).unwrap();
+        assert_eq!((p.laid, p.window.x0, p.window.y0), (Area::new(0, 0, 1710, 1710), -1024, -1024));
+        assert!(p.window.x1 >= 1710 && p.steps[0].x1 == 1700 && p.steps[1].x1 == 1710);
     }
 
     #[test]

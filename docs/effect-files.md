@@ -105,7 +105,7 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 
 - **The picture is the layer's own box**: the line box of text, the viewBox of a vector. `uv` runs over it and `size` is its size at rest. It moves, scales and turns with the layer's keyframes, and lengths in `size` pixels with it, so a shadow turns with its word. The ink itself is drawn at full sharpness first.
 - **It is empty round the ink.** Keep the alpha of `sample(uv)`, or the whole frame is painted. `effect_test` with `layer` shows this and warns of it.
-- **An effect can draw outside the ink and the box**, as a glow and a shadow do, anywhere on the canvas unless its [reach](#reach) says less. Ink up to 64 pixels off the canvas can still be read, or as far as its reach.
+- **An effect can draw outside the ink and the box**, as a glow and a shadow do, anywhere on the canvas unless its [reach](#reach) says less, also while the layer has no ink yet. Ink up to 64 pixels off the canvas can still be read, or as far as its reach.
 - The layer's motion, its blur included, comes before its effects. Its opacity comes after them, so a layer fades with its glow; letters that fade one by one by motion do so before.
 - `time` counts from the moment the layer appears.
 - A `blur` spreads past the ink, where on a clip it keeps to the picture.
@@ -122,9 +122,10 @@ Without `reach`, an effect on a layer is worked out for every pixel of the canva
 "reach": ["spread", 10]     // these added up: a blur of spread, moved by 10
 ```
 
-- It is a distance in `size` pixels, 0 to 1024 for each number, and grows with the layer's scale. It says both how far from the ink the effect draws and how far from a pixel it reads. For a shadow, add its offset to the radius of its `blur`.
-- **What lies farther out is cut off.** Frames draw the effect in the box round the ink, that much larger. `effect_test` cuts at the same place: it counts what was lost as `cut_pixels`, says `cut off` under the picture and warns. For this it also draws a file with `reach` on two marks with nothing round them, at its defaults and with each parameter that `reach` names at its highest; `layer` tries it on a real layer.
-- Leave it out for an effect that paints where there is no ink, such as a plate behind words: it follows the ink, and the plate would grow with the letters.
+- It is a distance in `size` pixels, 0 to 1024 for each number, and grows with the layer's scale. It is followed however long that gets. It says both how far from the ink the effect draws and how far from a pixel it reads. For a shadow, add its offset to the radius of its `blur`.
+- **What lies farther out is cut off.** Frames draw the effect in the box round the ink, that much larger. `effect_test` cuts at the same place: it counts what was lost as `cut_pixels`, says `cut off` under the picture and warns. For this it also draws a file with `reach` on two marks with nothing round them, at its defaults and with each number and point at both ends; `layer` tries it on a real layer.
+- **What lies farther away than `reach` can be missing**, near an edge of the canvas. `effect_test` draws the middle of the picture a second time with the rest gone, counts the pixels that change as `misread_pixels`, says `reads too far` and warns.
+- Leave it out for an effect that paints where there is no ink, such as a plate behind words. Without `reach` the effect is drawn for as long as the layer is on screen, also before its first letter has appeared. With it, it is drawn round the ink there is, and the plate would grow with the letters.
 - On a clip there is ink everywhere. There `reach` only saves work where a clip is larger than the canvas, or partly outside it.
 
 ## Built in
@@ -142,7 +143,7 @@ Without `reach`, an effect on a layer is worked out for every pixel of the canva
 
 | In the reply | |
 | --- | --- |
-| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels`, `clipped_pixels` and, only when there are some, `endless_pixels` and `cut_pixels`, those drawn past the file's `reach`. |
+| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels`, `clipped_pixels` and, only when there are some, `endless_pixels`, `cut_pixels`, those drawn past the file's `reach`, and `misread_pixels`, those that need what lies past it. |
 | `ms_per_1080p_frame` | The time the card takes to draw it once at 1920 × 1080, without upload and readback. |
 | `order_independent` | Pictures drawn again in the opposite order were the same, bit for bit. |
 | `warnings` | What to look at first: values that are not numbers, a blank picture, a parameter that changes nothing. Empty when nothing stood out. |
@@ -151,7 +152,7 @@ Without `reach`, an effect on a layer is worked out for every pixel of the canva
 
 - The time goes with the pixels an effect is drawn on and the samples it takes for each. On layers, `reach` decides the first.
 - A layer that stands still is drawn once. While its shapes, its effects and their values stay as they are, the finished layer is laid over each new frame of video, faded or not. A clean render does the same, starting from nothing. An effect that lists `time` is different in every frame, and so is a layer that moves.
-- Effects in a stack share two textures, so a longer stack takes more time and no more memory.
+- Effects in a stack share two textures, and so do the layers of a frame, so more of them take more time and hardly more memory. Finished layers are kept up to 128 MB, which is seven that fill a 1080p canvas or one at 4K; past that, one that stands still is drawn again.
 
 ## In a project
 
@@ -160,7 +161,7 @@ Without `reach`, an effect on a layer is worked out for every pixel of the canva
 - Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
 - `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, and one older than 0.42.0 for an effect on a layer.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.45.0 for a file with `reach`.
 
 ## Safety
 

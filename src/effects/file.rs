@@ -245,15 +245,6 @@ impl Reach {
             Reach::Sum(_) => Err(wrong("a list in reach is 1 to 8 numbers and names of params")),
         }
     }
-
-    /// The parameters it follows.
-    pub fn follows(&self, name: &str) -> bool {
-        match self {
-            Reach::Pixels(_) => false,
-            Reach::Param(p) => p == name,
-            Reach::Sum(all) => all.iter().any(|r| r.follows(name)),
-        }
-    }
 }
 
 impl Manifest {

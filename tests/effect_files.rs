@@ -924,12 +924,95 @@ fn a_reach_saves_work_and_changes_no_pixel() {
         assert_eq!(seen.warnings.iter().any(|w| w.contains("its reach")), says, "{:?}", seen.warnings);
         if layer.is_none() && reach != ANYWHERE {
             let labels: Vec<&str> = seen.cells.iter().filter(|c| c.row == "on a mark").map(|c| c.label.as_str()).collect();
-            assert_eq!(labels, if reach == SAID { vec!["defaults", "spread 20"] } else { vec!["defaults"] });
+            assert_eq!(labels, ["defaults", "spread 0", "spread 20"]);
         }
     }
     for (reach, says) in [("-1", "0 to 1024"), ("\"size\"", "\"size\""), ("[]", "1 to 8"), ("[[1]]", "1 to 8")] {
         let e = ws.effect_create(P, Some(&halo("bad", &format!("\"reach\": {reach}, "))), None).unwrap_err();
         assert!(e.code == Code::InvalidEffect && e.message.contains(says), "{e}");
+    }
+}
+
+/// A reach that is told truly is followed however long it is: here past the
+/// room there is round the canvas, on a layer drawn much larger.
+#[test]
+fn a_long_reach_on_a_large_layer_has_no_edge() {
+    let root = Root::new("long-reach");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, 1600, 40, Time::int(30), None).unwrap();
+    std::fs::write(
+        root.0.join("dot.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><path d="M0 0h4v4h-4z" fill="#ffffff"/></svg>"##,
+    )
+    .unwrap();
+    let svg = ws.asset_import(P, "dot.svg", tomada::AssetKind::Svg).unwrap().hash;
+    // A bar that runs 300 of its own pixels to the right of the ink.
+    let code = "fn effect(uv: vec2f) -> vec4f {\n    let p = uv * size;\n    if (p.x > 0.0 && p.x < 300.0 && p.y > 0.0 && p.y < 4.0) { return vec4f(1.0); }\n    return vec4f(0.0);\n}\n";
+    let source = file("bar", "1", "\"picture\"", "", code).replacen("\"params\"", "\"reach\": 300, \"params\"", 1);
+    ws.effect_create(P, Some(&source), None).unwrap();
+    let r = edit(
+        &mut ws,
+        json!([
+            { "op": "add_vector", "id": "dot", "svg": svg, "x": 20, "y": 16, "start": 0, "duration": 1 },
+            { "op": "set_keyframes", "layer": "dot", "property": "scale", "keys": [{ "at": 0, "value": 4 }] },
+            { "op": "add_effect", "layer": "dot", "effect": "bar", "id": "b" }
+        ]),
+    );
+    let rgb = frame(&mut ws, r, 5);
+    let lit: Vec<usize> = (0..1600).filter(|x| rgb[(18 * 1600 + x) * 3] > 128).collect();
+    assert!(lit.len() == 1200 && lit[1199] == lit[0] + 1199, "{} from {:?}", lit.len(), lit.first());
+}
+
+/// What a frame leaves out must not have been needed: an effect that looks
+/// farther than it says is told so, also where all it draws is in reach.
+#[test]
+fn an_effect_that_reads_past_its_reach_is_told() {
+    let root = Root::new("misread");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    let far = r#"{ "name": "far", "type": "number", "label": "Far", "unit": "px", "min": 0, "max": 40, "default": 0 }"#;
+    let code = "fn effect(uv: vec2f) -> vec4f {\n    let c = sample(uv);\n    return vec4f(sample(uv + vec2f(params.far, 0.0) / size).a * c.rgb, c.a);\n}\n";
+    for (reach, says) in [("4", vec!["far 40"]), ("\"far\"", vec![])] {
+        let source = file("looks", "1", "\"picture\"", far, code).replacen("\"params\"", &format!("\"reach\": {reach}, \"params\""), 1);
+        let hash = ws.effect_create(P, Some(&source), None).unwrap().hash;
+        let seen = ws.effect_test_on(P, &hash, "misread.png", None, None, true).unwrap();
+        let told: Vec<&str> = seen
+            .cells
+            .iter()
+            .filter(|c| c.row == "on a mark" && c.misread_pixels > 0)
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(told, says, "{reach}: {:?}", seen.cells);
+        assert!(seen.cells.iter().all(|c| c.cut_pixels == 0));
+        assert_eq!(
+            seen.warnings.iter().any(|w| w.contains("farther away than its reach")),
+            !says.is_empty(),
+            "{:?}",
+            seen.warnings
+        );
+    }
+}
+
+/// A stored file this engine cannot read is no fault of the file when a newer
+/// engine has written to the project.
+#[test]
+fn an_effect_of_a_newer_engine_is_said_to_be_that() {
+    let root = Root::new("newer");
+    let mut ws = root.workspace();
+    project(&mut ws);
+    ws.effect_create(P, Some(&tint("1")), None).unwrap();
+    drop(ws);
+    let later = tint("2").replacen("\"params\"", "\"swirl\": 3, \"params\"", 1);
+    let db = rusqlite::Connection::open(root.0.join(P)).unwrap();
+    let hash = tomada::state::sha256_hex(later.as_bytes());
+    db.execute("UPDATE effects SET source = ?1, hash = ?2", [&later, &hash]).unwrap();
+    for (by, code) in [("0.45.0", Code::InvalidEffect), ("9.0.0", Code::NewerFormat)] {
+        db.execute("UPDATE meta SET value = ?1 WHERE key = 'written_by'", [by]).unwrap();
+        let mut ws = root.workspace();
+        let e = ws.effect_read("wash", Some(P)).unwrap_err();
+        assert!(e.code == code && e.message.contains("swirl"), "{by}: {e}");
+        let e = refused(&mut ws, json!([{ "op": "add_effect", "clip": "v", "effect": "wash", "id": "w" }]));
+        assert!(e.code == code && e.message.contains("swirl"), "{by}: {e}");
     }
 }
 

@@ -97,10 +97,13 @@ pub fn mark(width: u32, height: u32) -> Rgba {
 pub const ON_A_MARK: &str = "on a mark";
 
 /// What to draw on [`mark`] for a file that says how far it reaches: its
-/// defaults, and each parameter the reach follows at its highest.
+/// defaults, and both ends of every number and point, as any of them can move
+/// what it draws.
 pub fn reaching(file: &File, time: f64) -> Vec<Shot> {
     let defaults: EffectParams = file.manifest.params.iter().map(|p| (p.name().to_string(), p.default())).collect();
-    let Some(reach) = &file.manifest.reach else { return Vec::new() };
+    if file.manifest.reach.is_none() {
+        return Vec::new();
+    }
     let shot = |label: String, params| Shot {
         row: ON_A_MARK.into(),
         label,
@@ -109,10 +112,13 @@ pub fn reaching(file: &File, time: f64) -> Vec<Shot> {
         time,
     };
     let mut out = vec![shot("defaults".into(), defaults.clone())];
-    for p in file.manifest.params.iter().filter(|p| reach.follows(p.name())) {
-        let (_, high) = tried(p).pop().expect("a number or a point has ends");
-        let label = format!("{} {}", p.name(), shown(&high));
-        out.push(shot(label, defaults.clone().into_iter().chain([(p.name().to_string(), high)]).collect()));
+    for p in &file.manifest.params {
+        if let Param::Number { .. } | Param::Point { .. } = p {
+            for (_, value) in tried(p).into_iter().filter(|(at, _)| *at != "default") {
+                let label = format!("{} {}", p.name(), shown(&value));
+                out.push(shot(label, defaults.clone().into_iter().chain([(p.name().to_string(), value)]).collect()));
+            }
+        }
     }
     out
 }
@@ -122,6 +128,54 @@ pub fn reaching(file: &File, time: f64) -> Vec<Shot> {
 /// `None`: all.
 pub fn within(before: &Rgba, look: &Look, place: &Place) -> Option<[i64; 4]> {
     let reach = look.reach_in(place).filter(|_| place.open)?;
+    Some(ink(before).map_or([0; 4], |[x0, y0, x1, y1]| [x0 - reach, y0 - reach, x1 + reach, y1 + reach]))
+}
+
+fn holds([x0, y0, x1, y1]: [i64; 4], i: usize, width: u32) -> bool {
+    let (x, y) = ((i as u32 % width) as i64, (i as u32 / width) as i64);
+    x >= x0 && y >= y0 && x < x1 && y < y1
+}
+
+/// A frame gives an effect only as much of a layer or clip as it says it
+/// reads: near an edge of the canvas the rest is not there. This is the
+/// picture cut like that round the middle of its ink, and that middle, which
+/// must look the same from either. `None` where nothing would be missing.
+pub fn cropped(before: &Rgba, look: &Look, place: &Place) -> Option<(Rgba, [i64; 4])> {
+    let reach = look.reach_in(place)?;
+    let [x0, y0, x1, y1] = ink(before)?;
+    let (w, h) = ((x1 - x0) / 4, (y1 - y0) / 4);
+    let middle = [x0 + w, y0 + h, x1 - w, y1 - h];
+    let given = [middle[0] - reach, middle[1] - reach, middle[2] + reach, middle[3] + reach];
+    if given[0] <= x0 && given[1] <= y0 && given[2] >= x1 && given[3] >= y1 {
+        return None;
+    }
+    let mut data = before.data.to_vec();
+    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+        if !holds(given, i, before.width) {
+            px.fill(0);
+        }
+    }
+    let cut = Rgba {
+        width: before.width,
+        height: before.height,
+        data: Arc::new(data),
+    };
+    Some((cut, middle))
+}
+
+/// Pixels of `middle` that differ between the two results.
+pub fn misread(whole: &Raw, cut: &Raw, middle: [i64; 4], width: u32) -> u64 {
+    let drawn = |p: &[f32; 4]| {
+        let p = p.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
+        [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
+    };
+    let differs = |(a, b): (&[f32; 4], &[f32; 4])| drawn(a).iter().zip(drawn(b)).any(|(a, b)| (a - b).abs() > 0.002);
+    let pixels = whole.pixels.iter().zip(&cut.pixels).enumerate();
+    pixels.filter(|(i, pair)| holds(middle, *i, width) && differs(*pair)).count() as u64
+}
+
+/// The box round what is not see-through.
+fn ink(before: &Rgba) -> Option<[i64; 4]> {
     let mut ink = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
     for (i, px) in before.data.chunks_exact(4).enumerate() {
         if px[3] > 0 {
@@ -129,8 +183,7 @@ pub fn within(before: &Rgba, look: &Look, place: &Place) -> Option<[i64; 4]> {
             ink = [ink[0].min(x), ink[1].min(y), ink[2].max(x + 1), ink[3].max(y + 1)];
         }
     }
-    let [x0, y0, x1, y1] = ink;
-    Some(if x1 < x0 { [0; 4] } else { [x0 - reach, y0 - reach, x1 + reach, y1 + reach] })
+    (ink[2] > ink[0]).then_some(ink)
 }
 
 /// One thing to draw: a set of values at one time.
@@ -250,8 +303,7 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw, within: Option<[i64; 4]>) 
         }
         // What drawing makes of it: no number is 0, and the rest is cut off.
         let mut px = px.map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 });
-        let (x, y) = ((i as u32 % before.width) as i64, (i as u32 / before.width) as i64);
-        if within.is_some_and(|[x0, y0, x1, y1]| x < x0 || y < y0 || x >= x1 || y >= y1) {
+        if within.is_some_and(|within| !holds(within, i, before.width)) {
             // Less than half a level of 255 is not seen.
             cut += (px[3] > 0.002) as u64;
             px = [0.0; 4];
@@ -280,6 +332,7 @@ pub fn look_at(shot: &Shot, before: &Rgba, raw: &Raw, within: Option<[i64; 4]>) 
             endless_pixels: endless,
             clipped_pixels: clipped,
             cut_pixels: cut,
+            misread_pixels: 0,
         },
         small,
         filled: filled as f64 / empty.max(1) as f64,
@@ -347,9 +400,13 @@ pub fn sheet(file: &File, before: &Rgba, seen: &[Seen]) -> Sheet {
         if s.cell.row != held {
             held = s.cell.row.clone();
             rows.push((heading(file, &held), Vec::new()));
+        } else if rows.last().is_some_and(|r| r.1.len() >= COLUMNS) {
+            rows.push((format!("{}, continued", heading(file, &held)), Vec::new()));
         }
         let bad = if s.cell.cut_pixels > 0 {
             " (cut off)"
+        } else if s.cell.misread_pixels > 0 {
+            " (reads too far)"
         } else if s.cell.invalid_pixels > 0 {
             " (invalid pixels)"
         } else if s.cell.blank {
@@ -444,6 +501,13 @@ pub fn warnings(file: &File, seen: &[Seen], order_independent: bool, ms: f64, so
         out.push(format!(
             "it draws farther from the ink than its reach, and is cut off there, at {}: make reach larger, or fade to nothing before it",
             cut.join(", ")
+        ));
+    }
+    let misread = named(&|c| c.misread_pixels > 0);
+    if !misread.is_empty() {
+        out.push(format!(
+            "it reads the picture farther away than its reach, at {}: in a frame that part can be missing near an edge of the canvas, and what it draws there would change. Make reach larger",
+            misread.join(", ")
         ));
     }
     let blank = named(&|c| c.blank);

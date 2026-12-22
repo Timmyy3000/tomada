@@ -68,9 +68,15 @@ impl Look {
         let back = [d / det, -b / det, -c / det, a / det];
         let mut out: Vec<f32> = [place.size.0, place.size.1, width as f64, height as f64].map(|v| v as f32).to_vec();
         out.extend([self.time, self.seed, place.open as u8 as f32, 0.0]);
-        out.extend([a, b, c, d].iter().chain(&back).chain(&[e, f, self.file.turns as f64, 0.0]).map(|v| *v as f32));
+        out.extend(
+            [a, b, c, d]
+                .iter()
+                .chain(&back)
+                .chain(&[e, f, self.file.turns as f64, 0.0, place.corner.0, place.corner.1, 0.0, 0.0])
+                .map(|v| *v as f32),
+        );
         out.extend(self.values.iter().flatten());
-        out.resize(out.len().max(24), 0.0);
+        out.resize(out.len().max(28), 0.0);
         out
     }
 }
@@ -82,6 +88,10 @@ pub struct Place {
     pub size: (f64, f64),
     /// From the picture's own pixels to the texture's.
     pub there: Affine,
+    /// Where the texture's own corner is, in whole pixels: a layer's texture
+    /// is a part of the canvas. What is worked out for a pixel of the picture
+    /// does not depend on it.
+    pub corner: (f64, f64),
     /// Nothing lies outside the texture. Otherwise its edge goes on.
     pub open: bool,
 }
@@ -92,6 +102,7 @@ impl Place {
         Place {
             size: (width as f64, height as f64),
             there: IDENTITY,
+            corner: (0.0, 0.0),
             open: false,
         }
     }
@@ -102,15 +113,17 @@ impl Place {
         Place {
             size,
             there: compose(map, [1.0, 0.0, 0.0, 1.0, bounds.x0, bounds.y0]),
+            corner: (0.0, 0.0),
             open: true,
         }
     }
 
-    /// The same in a texture whose corner is elsewhere.
-    pub fn moved(mut self, x: f64, y: f64) -> Place {
-        self.there[4] += x;
-        self.there[5] += y;
-        self
+    /// The same in a texture whose corner is there.
+    pub fn from(self, x: i64, y: i64) -> Place {
+        Place {
+            corner: (x as f64, y as f64),
+            ..self
+        }
     }
 
     /// How much larger than at rest a length is drawn: the same in every

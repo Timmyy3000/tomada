@@ -211,6 +211,11 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// The textures that held only what the last was made from.
+    pub fn rest(self) -> Option<wgpu::Texture> {
+        self.other
+    }
+
     pub fn new(size: (u32, u32), first: wgpu::Texture) -> Turn {
         Turn {
             size,
@@ -237,7 +242,12 @@ impl Turn {
             )
         });
         // What a plate starts from has a format of its own, and is not drawn on.
-        self.other = Some(std::mem::replace(&mut self.held, next.clone())).filter(|t| t.format() == next.format());
+        let before = std::mem::replace(&mut self.held, next.clone());
+        if before.format() == next.format() {
+            self.other = Some(before);
+        } else {
+            (make.done)(before);
+        }
         next
     }
 }
@@ -286,6 +296,8 @@ pub(super) struct Make<'a> {
     pub tex: MakeTexture<'a>,
     pub buffer: MakeBuffer<'a>,
     pub bind: MakeBind<'a>,
+    /// Give a texture back for a later pass of the frame to draw into.
+    pub done: &'a dyn Fn(wgpu::Texture),
     /// The frame's effect files, each once.
     pub files: &'a [Arc<File>],
 }
@@ -539,7 +551,9 @@ impl Renderer {
         });
         let mut turn = Turn::new((width, height), framed);
         self.chain(plate.steps, &areas, &place, held_at, &mut turn, make, runs);
-        turn.last().create_view(&Default::default())
+        let last = turn.last();
+        turn.rest().into_iter().for_each(make.done);
+        last.create_view(&Default::default())
     }
 
     /// The passes that draw `steps` one after another over what `turn` holds,

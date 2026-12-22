@@ -13,7 +13,9 @@
 - New easings for every keyframe, on clips too: `back`, `spring` and `cubic_bezier`.
 - Colours: an exported `.mp4` now says how its colours were made, and HD uses BT.709. Before, players showed HD exports with skin too red and yellow too orange. HD video that does not name its matrix is read as BT.709, as players read it, so a paused frame, playback and the export agree. Frames kept by an older engine are drawn again.
 - Writing over an earlier frame or export no longer looks up every source file of the project each time. In a project with a thousand media files that took most of a second for each picture.
-- Contract 0.42.0. A project that uses these answers `newer_format` in an older engine.
+- Effects on text and graphics are drawn only where they show, and one that stands still is drawn once and laid over each new frame. An effect file can say how far from the ink it draws with `reach`; `effect_test` warns when that is too little. One without it is drawn from the moment its layer is on screen, also before the first letter appears, so a plate behind words no longer pops in with them.
+- A render names an effect whose loop had to be stopped, in `warnings`.
+- Contract 0.45.0. A project that uses these answers `newer_format` in an older engine.
 
 ## 0.1.0-alpha.1 (22 December 2026)
 

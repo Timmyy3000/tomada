@@ -484,3 +484,81 @@ fn a_budget_ends_a_loop_the_checks_never_saw() {
     let pixels = renderer.look_raw(&picture, &look, &Place::whole(32, 18)).unwrap();
     assert!(pixels.pixels.iter().all(|p| (p[0] - 1.0).abs() < 0.001));
 }
+
+/// Noise that belongs to a layer stays on it while the ink grows, as a counter
+/// does, and with it the part of the canvas that is drawn.
+#[test]
+fn a_pixel_of_a_layer_is_the_same_in_any_window() {
+    use crate::contract::Rect;
+    use crate::effects::look::{Look, Place, Step};
+    use crate::render::{Group, Looks, Paint, Renderer};
+    use crate::text::Shape;
+    let code = format!(
+        "{}fn effect(uv: vec2f) -> vec4f {{\n    let c = sample(uv);\n    return vec4f(random(uv * size), random(uv * size * 3.1), blur(uv, 3.0).a, 1.0) * c.a;\n}}\n",
+        HEAD.replacen("\"params\"", "\"reach\": 5, \"params\"", 1)
+    );
+    let file = std::sync::Arc::new(File::parse(&code).unwrap());
+    let shape = |x0: f64, y0: f64, x1: f64, y1: f64| Shape {
+        segs: vec![[x1, y0, x1, y1], [x0, y1, x0, y0]],
+        bounds: Rect { x0, y0, x1, y1 },
+    };
+    let ink = shape(700.0, 300.0, 760.0, 340.0);
+    let others = [
+        shape(790.0, 300.0, 800.0, 340.0),
+        shape(613.0, 291.0, 620.0, 340.0),
+        shape(3.0, 11.0, 9.0, 340.0),
+    ];
+    let mut renderer = Renderer::new().unwrap();
+    for map in [[1.0, 0.0, 0.0, 1.0, 613.37, 271.913], [1.31, 0.42, -0.42, 1.31, 655.123, 201.77]] {
+        let mut draw = |more: Option<&Shape>| {
+            let look = Look::new(file.clone(), &EffectParams::new(), 0.0, "x");
+            let place = Place::layer(
+                Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 180.0,
+                    y1: 60.0,
+                },
+                map,
+            );
+            let looks = Some(Looks {
+                steps: vec![Step::Look(look)],
+                place,
+                fade: 1.0,
+            });
+            let paints = [Some(&ink), more]
+                .into_iter()
+                .flatten()
+                .map(|s| Paint {
+                    shapes: vec![s],
+                    color: [1.0; 4],
+                    even_odd: false,
+                })
+                .collect();
+            let rgb = renderer
+                .render(
+                    1000,
+                    400,
+                    None,
+                    &[],
+                    &[Group {
+                        paints,
+                        blur: 0.0,
+                        over: 0,
+                        looks,
+                    }],
+                )
+                .unwrap();
+            (300..340)
+                .flat_map(|y| rgb[(y * 1000 + 700) * 3..(y * 1000 + 757) * 3].to_vec())
+                .collect::<Vec<u8>>()
+        };
+        let alone = draw(None);
+        assert!(alone.chunks_exact(3).collect::<std::collections::HashSet<_>>().len() > 1000, "noise");
+        for (i, other) in others.iter().enumerate() {
+            let with = draw(Some(other));
+            let changed = alone.iter().zip(&with).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "with {i}, {map:?}");
+        }
+    }
+}
