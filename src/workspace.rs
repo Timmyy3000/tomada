@@ -2374,10 +2374,13 @@ impl Workspace {
 
     #[allow(clippy::too_many_arguments)]
     fn frames_held(&mut self, conn: &Connection, state: &State, library: &Library, first: i64, end: i64, clean: bool, mut sink: impl FnMut(i64, &[u8]) -> Result<()>) -> Result<Pass> {
+        let clock = timing::start();
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
+        let clock = timing::add("prepare: find the clips of each frame", clock);
         let mut scene = self.scene(conn, state)?;
         scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
+        let clock = timing::add("prepare: lay out every layer", clock);
         let Canvas { width, height } = scene.canvas;
         let plain = scene.layers.is_empty();
         // With a motion or captions in the scene every frame is its own picture.
@@ -2397,6 +2400,7 @@ impl Workspace {
                 files.insert(*clip, (self.locate(&library[&tl.clips[*clip].media].info)?, w, h));
             }
         }
+        let clock = timing::add("prepare: check the media files", clock);
         let effect_files = self.effect_files(conn, tl, &stacks)?;
         // The matte each masked clip reads, a file like any other.
         let mut mattes: HashMap<usize, (PathBuf, u32, u32)> = HashMap::new();
@@ -2498,6 +2502,7 @@ impl Workspace {
             return self.frames_held(conn, state, library, first, end, clean, sink);
         }
 
+        timing::add("prepare: place the clips and make the keys", clock);
         let mut how = Vec::with_capacity(stacks.len());
         let mut composited = false;
         // The frame before, by key: a run of frames showing the same thing is drawn once.
@@ -2641,6 +2646,7 @@ impl Workspace {
             }
         }
         timing::report("frames", end - first);
+        let clock = timing::start();
         // Keep the decoders that have frames left, for a request that follows on. A few at most.
         for (clip, reader) in readers {
             if reader.unfinished() {
@@ -2652,6 +2658,7 @@ impl Workspace {
                 self.warm.keep(mattes[&clip].clone(), reader);
             }
         }
+        timing::add("decode: stop the decoders", clock);
         Ok(Pass { stacks, composited, how, keys })
     }
 
@@ -2661,9 +2668,12 @@ impl Workspace {
         if let Some(reader) = self.warm.take(file, first, last) {
             return Ok(reader);
         }
+        let clock = timing::start();
         // One frame on its own is a preview: the frames after it are likely next.
         let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
-        FrameReader::open(&file.0, file.1, file.2, first, last, index.seek(first, last).as_ref())
+        let reader = FrameReader::open(&file.0, file.1, file.2, first, last, index.seek(first, last).as_ref());
+        timing::add("decode: start a decoder", clock);
+        reader
     }
 
     /// The key of one piece of a media file's decoded sound: this build, the
@@ -3856,9 +3866,12 @@ impl Workspace {
     }
 
     fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, clean: bool) -> Result<Render> {
+        let clock = timing::start();
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let clock = timing::add("prepare: open the project and read its history", clock);
         let library = self.library(&conn)?;
+        timing::add("prepare: list the media", clock);
         // Layers at rest are one still and are always drawn.
         let (rgb, reuse, drawn, key) = match frame {
             Some(frame) => {
