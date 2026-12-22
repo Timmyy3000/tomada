@@ -7,7 +7,7 @@
   display: grid;
   grid-template-columns:
     var(--rail-width) var(--space-8) var(--media-width) var(--media-gutter, var(--space-8))
-    minmax(320px, 1fr) var(--space-8) var(--dock-width);
+    minmax(320px, 1fr) var(--dock-gutter, var(--space-8)) var(--dock-width);
   grid-template-rows: var(--toolbar-height) minmax(0, 1fr) var(--space-8) auto;
   grid-template-areas:
     "top  top top      top      top      top    top"

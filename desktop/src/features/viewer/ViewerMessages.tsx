@@ -47,7 +47,7 @@ export function StageLabels({
 }) {
   return (
     <>
-      <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>
+      {(previewLabel || previewCut) && <span className={`${styles.tag} ${styles.floatTag}`}>{motionLabel && previewLabel === motionLabel ? motionLabel : `Preview · ${previewLabel || "Dissolve"}`}</span>}
       {missing && !notAllowed && (
         <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof missing === "string" ? undefined : missing.message}>
           {missing === "preparing" ? "Preparing preview…" : missing === "exporting" ? "Preview waits for the export" : missing === "away" ? "Preview waits until you're back in Tomada" : "This part couldn't be drawn for the preview"}
@@ -60,7 +60,6 @@ export function StageLabels({
       )}
       {previewCut && (
         <Button
-          compact
           className={styles.playPreview}
           onClick={() => {
             // A second ahead of the dissolve, so it is seen coming in; it stops where the dissolve ends.
@@ -73,7 +72,6 @@ export function StageLabels({
       )}
       {motionClip && motion && (
         <Button
-          compact
           className={styles.playPreview}
           onClick={() => onPlay(motionClip.start + motion.keys[0]!.at, motionClip.start + motion.keys.at(-1)!.at)}
         >
@@ -120,6 +118,7 @@ export function FrameMessages({
   dropped: number;
 }) {
   const api = useEditorApi();
+  const engineHasIt = !!source && !!api.getState().client.enginePicture;
   return (
     <>
       {source?.kind === "audio" && (
@@ -137,13 +136,14 @@ export function FrameMessages({
       )}
       {cantShow && (
         <div className={styles.placeholder} role="status" data-unplayable={cantShow.problem.part}>
-          <MonitorX size={28} aria-hidden />
-          <strong className={styles.cantTitle}>Can't preview this file here</strong>
-          <span>
-            {cantShow.asset.name}: {cantShow.problem.reason}
-          </span>
+          <MonitorX size={26} strokeWidth={1.5} aria-hidden />
           {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
-          <span>{source && api.getState().client.enginePicture ? "It still plays on the timeline and in exports." : cantShow.problem.fix}</span>
+          <strong className={styles.cantTitle}>
+            This PC can't play {cantShow.asset.name}
+            {engineHasIt && " on its own"}
+          </strong>
+          <span>{cantShow.problem.reason}</span>
+          <span>{engineHasIt ? "It still plays on the timeline and in exports." : cantShow.problem.fix}</span>
         </div>
       )}
       {!cantShow && !whole && hiddenLayers > 0 && (
@@ -192,7 +192,7 @@ function AllowEffects({ projectId, onAllowed }: { projectId: string; onAllowed: 
     <div className={styles.placeholder} role="status" data-effects-blocked>
       <strong className={styles.cantTitle}>This project uses effects made on another computer</strong>
       <span>Effects are small programs that draw on the picture. They can't open files or use the internet. Allow them if you trust where this project came from.</span>
-      <Button compact disabled={busy} onClick={() => void allow()}>
+      <Button variant="primary" disabled={busy} onClick={() => void allow()}>
         Allow effects
       </Button>
       {failed && <span role="alert">{failed}</span>}

@@ -1,8 +1,7 @@
 import { LIMITS, type Layout } from "./types";
 
-/** With no height set, the timeline's share of a window up to 900 px high; a higher one gives the picture nine tenths of the rest. */
-const TIMELINE_SHARE = 406 / 900;
-export const timelineFor = (height: number) => Math.max(260, Math.round(TIMELINE_SHARE * Math.min(height, 900) + 0.1 * Math.max(0, height - 900)));
+/** With no height set: 406 px of a 900 px window, 300 of the smallest, 700; above 900 the picture gets nine tenths of what is more. */
+export const timelineFor = (height: number) => Math.max(260, Math.round(406 + (height - 900) * (height < 900 ? 0.53 : 0.1)));
 
 /** Fixed shell geometry, mirrored from tokens.css and EditorShell.module.css. */
 export const SHELL = {

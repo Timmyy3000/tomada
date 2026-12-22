@@ -19,12 +19,14 @@ describe("fitLayout", () => {
     expect(900 - 48 - 8 - f.timelineHeight - 8).toBe(430);
   });
 
-  it("first-run widths grow with the window up to 1920, where most of the room goes to the picture", () => {
-    expect(defaultLayout(1000)).toMatchObject({ left: { width: 264 }, right: { width: 428 } });
+  it("first-run widths follow the window: the left one gives way first, then the right one", () => {
+    expect(defaultLayout(1100)).toMatchObject({ left: { width: 208 }, right: { width: 328 } });
+    expect(defaultLayout(1340)).toMatchObject({ left: { width: 208 }, right: { width: 384 } });
+    expect(defaultLayout(1400)).toMatchObject({ left: { width: 224 }, right: { width: 428 } });
     expect(defaultLayout(1920)).toMatchObject({ left: { width: 384 }, right: { width: 460 } });
     expect(defaultLayout(3000)).toMatchObject({ left: { width: 384 }, right: { width: 460 } });
     const f = (height: number, layout = DEFAULT_LAYOUT) => fitLayout({ width: 1920, height, layout, leftVisible: true, rightVisible: true }).timelineHeight;
-    expect([f(1080), f(700), f(540)]).toEqual([424, 316, 260]);
+    expect([f(1080), f(700), f(540)]).toEqual([424, 300, 260]);
     // A height the user set is kept.
     expect(f(1081, { ...DEFAULT_LAYOUT, timelineHeight: 300 })).toBe(300);
   });
