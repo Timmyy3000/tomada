@@ -556,6 +556,9 @@ pub struct Workspace {
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
     /// Effect files: those read, and which may be drawn.
     effects: effects::Held,
+    /// The layers of the last scene laid out, by all that decides how: the
+    /// next one, most often the same project after an edit, needs few new.
+    laid: HashMap<Vec<u8>, Arc<Drawn>>,
     /// Source frames of previews, kept to draw them again after an edit.
     sources: Frames,
     /// What files say of their colours, for media whose index does not hold it.
@@ -716,7 +719,7 @@ const MAX_LISTED_PATH_DATA: usize = 1024;
 /// and the still background.
 struct Scene {
     canvas: Canvas,
-    layers: Vec<Drawn>,
+    layers: Vec<Arc<Drawn>>,
     /// The cues of the caption track a range of frames shows, laid out.
     captions: Vec<CueDrawn>,
     background: Option<image::Rgba>,
@@ -1180,7 +1183,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default(), laid: HashMap::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2229,10 +2232,9 @@ impl Workspace {
 
     /// Lay one layer out in device space: shape its text, or place its
     /// paths. With a frame rate, a layer that has a motion also gets its rig.
-    fn lay(conn: &Connection, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
+    fn lay(conn: &Connection, layer: &Layer, json: Vec<u8>, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
         let id = layer.id().to_string();
-        let json = serde_json::to_vec(layer).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
             Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&store::asset_bytes(conn, &t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stored: json },
@@ -2266,7 +2268,21 @@ impl Workspace {
             None => None,
         };
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
-        let layers = state.layers.iter().map(|l| Self::lay(conn, l, state.canvas, rate)).collect::<Result<Vec<_>>>()?;
+        // A layer as it is stored, on this canvas at this rate, is laid out as it was the last time:
+        // the assets it names are named by their content.
+        let place = serde_json::to_vec(&(state.canvas, rate)).expect("a canvas serialises");
+        let mut before = std::mem::take(&mut self.laid);
+        let mut layers = Vec::with_capacity(state.layers.len());
+        for layer in &state.layers {
+            let json = serde_json::to_vec(layer).expect("a layer serialises");
+            let key = [&place[..], &json].concat();
+            let drawn = match before.remove(&key) {
+                Some(drawn) => drawn,
+                None => Arc::new(Self::lay(conn, layer, json, state.canvas, rate)?),
+            };
+            layers.push(drawn.clone());
+            self.laid.insert(key, drawn);
+        }
         Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), masks: HashMap::new() })
     }
 
@@ -4078,7 +4094,7 @@ impl Workspace {
             Some(k) if k >= 0 => Some(timeline::of(&state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out"))?.frame_rate),
             Some(_) => return Err(Error::new(Code::InvalidRequest, "frame must be 0 or greater")),
         };
-        let drawn = Self::lay(&conn, found, canvas, rate)?;
+        let drawn = Self::lay(&conn, found, serde_json::to_vec(found).expect("a layer serialises"), canvas, rate)?;
         // The layer alone, opaque: as its motion has it at the frame, or at rest.
         let made = drawn.made(frame)?;
         let (ink_bounds, ink_pixels) = match &made {
