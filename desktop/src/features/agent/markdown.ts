@@ -24,7 +24,12 @@ const SIGNS = /[*_~[\]<>&`\\]/g;
 /** Characters that turn the direction of the text around them, and can make a name or an address read as another. */
 export const readable = (text: string) => text.replace(/[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, "");
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/** Characters that take no room, and can part a name so that it no longer looks like one. Not for running text: some join letters and emoji. */
+const INVISIBLE = /[\u00AD\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200D\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E0FFF}]/gu;
+export const visible = (text: string) => readable(text).replace(INVISIBLE, "");
+
+// Not ".": it stops at U+2028, and the signs before it would be tried in every length.
+const FENCE = /^ {0,3}(`{3,}|~{3,})([^]*)$/;
 const ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:\s|$)/;
 
 /** Cut where an empty line ends a block, so that only the last one is read again while the answer grows. */
@@ -38,7 +43,8 @@ export function pieces(text: string): Piece[] {
     block = [];
     gap = false;
     if (!t) return;
-    const signs = t.match(SIGNS)?.length ?? 0;
+    // A table has many bars, and they cost less than the others.
+    const signs = (t.match(SIGNS)?.length ?? 0) + Math.ceil((t.match(/\|/g)?.length ?? 0) / 4);
     const rows = t.match(/\n/g)?.length ?? 0;
     const plain = t.length > MOST.length || signs > MOST.signs || rows > MOST.lines || work + signs + rows > MOST.work || DEEP.test(t);
     if (!plain) work += signs + rows;
@@ -101,18 +107,20 @@ export function address(url: string): Address | null {
   if (!URL.canParse(url)) return null;
   const u = new URL(url);
   if (u.protocol === "http:" || u.protocol === "https:") return { href: u.href, owner: u.host };
-  return u.protocol === "mailto:" && u.pathname ? { href: u.href, owner: u.pathname } : null;
+  // Only whom it goes to: what follows can add others, or words, that nobody sees.
+  return u.protocol === "mailto:" && u.pathname ? { href: u.pathname, owner: u.pathname } : null;
 }
 
 /** Whether a link's words name a place that isn't where it leads: "bank.com" on a link to somewhere else. */
 export function misleads(label: string, owner: string): boolean {
   const own = owner.toLowerCase().replace(/^www\./, "");
-  return label
-    .toLowerCase()
+  const said = visible(label).normalize("NFKC").replace(/\u3002/g, ".").trim().toLowerCase();
+  if (/^https?:\/\//.test(said) && (!URL.canParse(said) || new URL(said).host.replace(/^www\./, "") !== own)) return true;
+  return said
     .replace(/https?:\/\//g, " ")
     .split(/[^\p{L}\p{N}.:@-]+/u)
     .map((w) => w.replace(/^www\.|[.:]+$/g, ""))
-    .some((w) => /\.\p{L}[\p{L}\p{N}-]+(?::\d+)?$/u.test(w) && w !== own);
+    .some((w) => (/\.\p{L}[\p{L}\p{N}-]+(?::\d+)?$/u.test(w) || /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/.test(w)) && w !== own);
 }
 
 /** Text with the web addresses in it told apart: every second part is one. */
@@ -135,9 +143,16 @@ export function withAddresses(text: string): string[] {
   return parts;
 }
 
+const ESCAPED = /\\([!-/:-@[-`{-~])/g;
+/** A backslash before a sign hides itself, but not in a Windows path: C:\Users\me\_raw. `source` is what was typed for `value`. */
+export function withPaths(value: string, source: string): string {
+  if (!/[A-Za-z]:\\/.test(source) || source.replace(ESCAPED, "$1") !== value) return value;
+  return source.replace(/([A-Za-z]:\\\S*)|\\([!-/:-@[-`{-~])/g, (_, path?: string, sign?: string) => path ?? sign ?? "");
+}
+
 /** While an answer is being written, a bold start that has no end yet shows as bold, not as its signs. */
 export function closeOpen(text: string): string {
-  if ((text.match(/^\s*(?:`{3}|~{3})/gm)?.length ?? 0) % 2 === 1) return text; // inside code
+  if ((text.match(/^[ \t]*(?:`{3}|~{3})/gm)?.length ?? 0) % 2 === 1) return text; // inside code
   const line = text.slice(text.lastIndexOf("\n") + 1);
   const words = line.split("`");
   if (words.length % 2 === 0) return text; // inside code in a line

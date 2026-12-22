@@ -13,7 +13,6 @@ import { HomeMark } from "./HomeMark";
 import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
-import { MixerPanel } from "../features/mixer/MixerPanel";
 import { ShortcutsHost } from "../features/shortcuts/ShortcutsSheet";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
@@ -70,7 +69,6 @@ export function EditorShell() {
   // Why Export is unavailable (demo mode), from the client.
   const exportBlocked = useEditor((s) => s.unsupported("export"));
   const mode = useEditor((s) => s.client.mode);
-  const mixerOpen = useEditor((s) => s.mixerOpen);
   const layout = useLayout((s) => s.layout);
   const { resize, setCollapsed } = useLayout.getState();
   const win = useWindowSize();
@@ -188,8 +186,7 @@ export function EditorShell() {
   const s = api.getState();
   // A column shows when it is open and has a stack to show.
   const leftOpen = shownStacks(layout.left).length > 0;
-  // The Audio mixer takes the right column over while it is open, whatever the column holds.
-  const dockOpen = mixerOpen || shownStacks(layout.right).length > 0;
+  const dockOpen = shownStacks(layout.right).length > 0;
   // Dividers say what they resize: the one panel a single stack shows, or the column's panels.
   const dividerLabel = (side: Side) => {
     const shown = shownStacks(layout[side]);
@@ -259,10 +256,7 @@ export function EditorShell() {
                 aria-expanded={isOpen}
                 aria-controls={COLUMN_ID[side]}
                 className={styles.panelButton}
-                onClick={() => {
-                  if (side === "right") s.setMixerOpen(false);
-                  setCollapsed(side, isOpen);
-                }}
+                onClick={() => setCollapsed(side, isOpen)}
               >
                 <Icon size={17} />
               </IconButton>
@@ -349,18 +343,7 @@ export function EditorShell() {
         {/* The dock stays mounted while collapsed, so the agent panel never remounts. */}
         {/* Panels live in stable hosts (PanelHosts), so collapsing or docking never remounts them. */}
         <aside id={COLUMN_ID.right} className={styles.dock} aria-label="Right panels" hidden={!dockOpen}>
-          {mixerOpen && (
-            <MixerPanel
-              onCollapse={() => {
-                s.setMixerOpen(false);
-                collapseAndRefocus("right");
-              }}
-            />
-          )}
-          {/* Kept mounted under the mixer: the Agent thread and drafts stay as they are. */}
-          <div className={styles.dockPanels} hidden={mixerOpen}>
-            <DockColumn side="right" onCollapse={collapseAndRefocus} />
-          </div>
+          <DockColumn side="right" onCollapse={collapseAndRefocus} />
         </aside>
         <DockDragLayer />
         <DragGhost />

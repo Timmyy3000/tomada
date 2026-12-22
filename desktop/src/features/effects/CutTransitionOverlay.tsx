@@ -1,5 +1,6 @@
 import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Plus } from "lucide-react";
+import { PointerReadout } from "../../components/PointerReadout";
 import { formatCompact, framesText } from "../../domain/time";
 import { cutsOn, transitionProblem, transitionsOf, type Cut } from "../../domain/transitions";
 import type { Id, Sequence, Transition } from "../../domain/types";
@@ -47,7 +48,7 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
                   useLayout.getState().focusPanel("media");
                 }}
               >
-                <Plus size={14} strokeWidth={2.5} />
+                <Plus size={15} />
               </button>
             )}
           </div>
@@ -62,7 +63,7 @@ type Edge = "before" | "after";
 function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence; cut: Cut; transition: Transition; ppf: number; selected: boolean; locked: boolean }) {
   const api = useEditorApi();
   // The sides while an edge is dragged; saved once, when it ends.
-  const [draft, setDraft] = useState<Pick<Transition, "before" | "after"> | null>(null);
+  const [draft, setDraft] = useState<(Pick<Transition, "before" | "after"> & { edge: Edge; x: number; y: number }) | null>(null);
   const drag = useRef<{ edge: Edge; x: number; pointer: number } | null>(null);
   const shown = draft ?? t;
   const frames = shown.before + shown.after;
@@ -98,7 +99,7 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
     const d = drag.current;
     if (!d || d.pointer !== e.pointerId) return;
     const sides = moved(d.edge, Math.round((e.clientX - d.x) / ppf));
-    setDraft(sides);
+    setDraft({ ...sides, edge: d.edge, x: e.clientX, y: e.clientY });
     api.getState().setTransitionPreview({ ...t, ...sides });
   };
   const onUp = (e: PointerEvent<HTMLSpanElement>) => {
@@ -142,13 +143,14 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
     />
   );
 
+  const long = (n: number) => `${Number((n / seq.fps).toFixed(2))} s`;
   return (
     <div
       className={styles.bar}
       style={{ left: (cut.at - shown.before) * ppf, width: Math.max(width, 24) }}
       data-selected={selected || undefined}
       data-dragging={draft ? "" : undefined}
-      title={blocked ?? undefined}
+      title={blocked ?? `Dissolve, ${framesText(frames)}`}
     >
       {handle("before")}
       <button
@@ -158,9 +160,14 @@ function Bar({ seq, cut, transition: t, ppf, selected, locked }: { seq: Sequence
         aria-label={`Dissolve at ${when}, ${framesText(frames)}`}
         onClick={() => api.getState().selectTransition(t.id)}
       >
-        {width >= 120 ? `Dissolve · ${frames}f` : `${frames}f`}
+        {width >= 72 ? "Dissolve" : `${frames}f`}
       </button>
       {handle("after")}
+      {draft && (
+        <PointerReadout x={draft.x} y={draft.y} detail={`${long(frames)} long`}>
+          {draft.edge === "before" ? `Starts ${long(draft.before)} before the cut` : `Ends ${long(draft.after)} after the cut`}
+        </PointerReadout>
+      )}
     </div>
   );
 }
