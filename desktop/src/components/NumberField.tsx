@@ -45,9 +45,12 @@ export function NumberField({
     const to = said(v);
     return to === shown ? null : { value: to };
   }, onCommit);
+  const text = draft.text ?? minus(value);
+  // X and Y have no unit, but keep its place, unless the number needs the room.
+  const column = axis && !unit && text.length <= 5;
   return (
     <>
-      <label className={`${styles.field} ${styles.number}`}>
+      <label className={`${styles.field} ${styles.number} ${column ? styles.column : ""}`}>
         {axis && (
           <span className={styles.unit} aria-hidden>
             {axis}
@@ -58,7 +61,7 @@ export function NumberField({
           inputMode="numeric"
           aria-label={label}
           aria-invalid={draft.why ? true : undefined}
-          value={draft.text ?? minus(value)}
+          value={text}
           disabled={disabled}
           onChange={(e) => draft.type(e.currentTarget.value)}
           onKeyDown={(e) => {
