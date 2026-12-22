@@ -6,7 +6,7 @@
   display: grid;
   place-items: center;
   padding: var(--space-16);
-  background: rgb(0 0 0 / 0.45);
+  background: var(--color-scrim);
 }
 .box {
   display: grid;
@@ -17,7 +17,7 @@
   border-radius: var(--radius-dialog);
   background: var(--color-raised);
   color: var(--color-text);
-  box-shadow: 0 20px 48px rgb(0 0 0 / 0.2), 0 0 0 1px var(--color-rule);
+  box-shadow: var(--shadow-dialog), 0 0 0 1px var(--color-control-border);
 }
 
 .nav {
@@ -108,12 +108,12 @@
 
 /* A sketch of the editor in each appearance: left panel, viewer, dock, timeline with two clips. */
 .look {
-  --sk-bg: #fafaf8;
-  --sk-panel: #ffffff;
-  --sk-dock: #ffffff;
-  --sk-tl: #ffffff;
-  --sk-viewer: #151619;
-  --sk-line: #d8d9d6;
+  --sk-bg: var(--look-light-canvas);
+  --sk-panel: var(--look-light-panel);
+  --sk-dock: var(--look-light-panel);
+  --sk-tl: var(--look-light-panel);
+  --sk-viewer: var(--color-viewer);
+  --sk-line: var(--look-light-line);
   display: grid;
   grid-template-columns: 1fr 3fr 1.6fr;
   grid-template-rows: 3fr 1fr;
@@ -122,15 +122,15 @@
   padding: 10px;
   background: var(--sk-bg);
 }
-.look[data-look="dark"] { --sk-bg: #1c1d21; --sk-panel: #34363d; --sk-dock: #34363d; --sk-tl: #34363d; --sk-line: #5a5d66; }
-.look[data-look="system"] { --sk-bg: #1c1d21; --sk-panel: #ffffff; --sk-dock: #34363d; --sk-tl: #ffffff; --sk-line: #5a5d66; }
+.look[data-look="dark"] { --sk-bg: var(--look-dark-canvas); --sk-panel: var(--look-dark-panel); --sk-dock: var(--look-dark-panel); --sk-tl: var(--look-dark-panel); --sk-line: var(--look-dark-line); }
+.look[data-look="system"] { --sk-bg: var(--look-dark-canvas); --sk-panel: var(--look-light-panel); --sk-dock: var(--look-dark-panel); --sk-tl: var(--look-light-panel); --sk-line: var(--look-dark-line); }
 .look > span { border-radius: 4px; }
 .lookSide { background: var(--sk-panel); grid-row: 1; }
 .lookViewer { background: var(--sk-viewer); }
 .lookDock { grid-row: 1 / 3; grid-column: 3; background: var(--sk-dock); background-image: linear-gradient(var(--sk-line), var(--sk-line)), linear-gradient(var(--sk-line), var(--sk-line)), linear-gradient(var(--sk-line), var(--sk-line)); background-size: 70% 2px, 40% 2px, 55% 2px; background-position: 8px 10px, 8px 20px, 8px 30px; background-repeat: no-repeat; }
 .lookTimeline { grid-column: 1 / 3; display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 0 8px; background: var(--sk-tl); }
-.lookTimeline > span { height: 3px; border-radius: 2px; background: #7487d9; width: 45%; }
-.lookTimeline > span + span { background: #5fa873; width: 55%; margin-left: 15%; }
+.lookTimeline > span { height: 3px; border-radius: 2px; background: var(--track-blue); width: 45%; }
+.lookTimeline > span + span { background: var(--track-green); width: 55%; margin-left: 15%; }
 
 .swatch { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 6px; aspect-ratio: 116 / 54; padding: 8px; }
 .swatch > span { border-radius: 4px; }

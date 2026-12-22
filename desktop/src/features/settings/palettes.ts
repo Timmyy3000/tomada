@@ -1,17 +1,19 @@
 /** Colour themes (24A). The tokens live in styles/palettes.css; these are the swatch colours, per appearance. */
-export type Palette = "default" | "ocean" | "forest" | "plum" | "ember";
+export type Palette = "default" | "slate" | "ocean" | "forest" | "plum" | "ember";
 
 export const PALETTES: { id: Palette; label: string }[] = [
-  { id: "default", label: "Default" },
+  { id: "default", label: "Neutral" },
+  { id: "slate", label: "Slate" },
   { id: "ocean", label: "Ocean" },
   { id: "forest", label: "Forest" },
   { id: "plum", label: "Plum" },
   { id: "ember", label: "Ember" },
 ];
 
-/** [panel, hover, accent] for each palette and appearance; mirrors palettes.css (and tokens.css for Default). */
+/** [panel, hover, accent] for each palette and appearance; mirrors palettes.css (and tokens.css for Neutral, saved as "default"). */
 export const SWATCHES: Record<Palette, Record<"light" | "dark", [string, string, string]>> = {
-  default: { light: ["#f4f4f1", "#edeeeb", "#324de4"], dark: ["#1c1d21", "#2c2e34", "#a5baff"] },
+  default: { light: ["#f8f8f7", "#e0e0de", "#2c50cf"], dark: ["#171717", "#2c2c2c", "#a9c1ff"] },
+  slate: { light: ["#f4f4f1", "#edeeeb", "#324de4"], dark: ["#1c1d21", "#2c2e34", "#a5baff"] },
   ocean: { light: ["#f6fbfd", "#e0edf3", "#005c82"], dark: ["#182631", "#274354", "#69c7f2"] },
   forest: { light: ["#f6fbf8", "#e1eee6", "#146042"], dark: ["#1b2925", "#30483f", "#8ddbb2"] },
   plum: { light: ["#fbf8fd", "#eee5f3", "#733c88"], dark: ["#2b2231", "#4a3651", "#d7a5f0"] },

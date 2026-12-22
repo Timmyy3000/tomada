@@ -1,0 +1,70 @@
+import { FieldWhy, isTheirs, useDraft, type Began } from "./useDraft";
+import styles from "./Field.module.css";
+
+/** With a true minus sign, as numbers are shown. */
+export const minus = (n: number) => String(n).replace("-", "\u2212");
+/** What a number field says of a value: to one decimal, or with those that matter for a small one. */
+export const said = (v: number) => (Math.abs(v) >= 1 ? Math.round(v * 10) / 10 : Number(v.toPrecision(2)));
+
+/** A number typed and saved on Enter or leaving the field (useDraft.tsx); left blank, the old value is back. */
+export function NumberField({
+  label,
+  axis,
+  value,
+  unit,
+  disabled,
+  least = -Infinity,
+  most = Infinity,
+  onCommit,
+}: {
+  label: string;
+  /** The letter in front: "X". */
+  axis?: string;
+  value: number;
+  /** Empty where it goes without saying. */
+  unit: string;
+  disabled: boolean;
+  least?: number;
+  most?: number;
+  /** Says why it couldn't be saved, or null. */
+  onCommit: (v: number, began: Began<number>) => Promise<string | null>;
+}) {
+  const draft = useDraft<number, number>(value, (text, shown) => {
+    if (!text.trim()) return null;
+    const v = Number(text.trim().replace("\u2212", "-").replace(",", ".").replace(/\s*(px|%|°)$/, ""));
+    if (!Number.isFinite(v)) return { why: "Type a number." };
+    const to = said(Math.min(most, Math.max(least, v)));
+    return to === shown ? null : { value: to };
+  }, onCommit);
+  return (
+    <>
+      <label className={`${styles.field} ${styles.number}`}>
+        {axis && (
+          <span className={styles.unit} aria-hidden>
+            {axis}
+          </span>
+        )}
+        <input
+          type="text"
+          inputMode="numeric"
+          aria-label={label}
+          aria-invalid={draft.why ? true : undefined}
+          value={draft.text ?? minus(value)}
+          disabled={disabled}
+          onChange={(e) => draft.type(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && isTheirs(e)) e.currentTarget.blur();
+            if (e.key === "Escape" && isTheirs(e)) draft.drop();
+          }}
+          onBlur={draft.commit}
+        />
+        {unit && (
+          <span className={styles.unit} aria-hidden>
+            {unit}
+          </span>
+        )}
+      </label>
+      <FieldWhy why={draft.why} />
+    </>
+  );
+}

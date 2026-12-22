@@ -6,8 +6,8 @@
 .panel { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-8); height: 100%; min-height: 0; padding: var(--space-16); overflow-y: auto; text-align: center; color: var(--color-text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); }
 .panel > strong { color: var(--color-text); font-size: var(--type-ui-size); }
 /* On the viewer's dark surface, in either theme. */
-.panel[data-dark] { color: rgb(255 255 255 / 0.72); }
-.panel[data-dark] > strong { color: #fff; }
+.panel[data-dark] { color: var(--color-viewer-muted); }
+.panel[data-dark] > strong { color: var(--color-viewer-label); }
 .details { margin-top: var(--space-8); max-width: 100%; color: var(--color-text-muted); font-size: 12px; line-height: 16px; }
 .panel[data-dark] .details { color: inherit; }
 .details p { margin: var(--space-4) 0 0; overflow-wrap: anywhere; }

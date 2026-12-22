@@ -7,7 +7,8 @@ import type { AgentModel, ReferenceTarget } from "../../domain/types";
 import { agentWorking } from "../../domain/agent";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
-import { focusMenu, onMenuKeyDown, RoleIcon, TargetIcon } from "./shared";
+import { focusMenu, onMenuKeyDown } from "../../components/Menu";
+import { RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 

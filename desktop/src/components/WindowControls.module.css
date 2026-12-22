@@ -21,8 +21,8 @@
 .button:active { background: var(--color-pressed); }
 
 /* The Windows close colours, identical in light and dark. */
-.close:hover { background: #c42b1c; color: #fff; }
-.close:active { background: rgb(196 43 28 / 0.9); color: rgb(255 255 255 / 0.7); }
+.close:hover { background: var(--color-window-close); color: var(--color-viewer-white); }
+.close:active { background: color-mix(in srgb, var(--color-window-close) 90%, transparent); color: color-mix(in srgb, var(--color-viewer-white) 70%, transparent); }
 
 /* Inset ring: an outset one would be clipped by the window edge. */
 .button { --focus-ring-offset: calc(var(--stroke-focus) * -2); }

@@ -6,7 +6,7 @@
   height: 100%;
   padding: var(--space-8);
   border-radius: var(--radius-panel);
-  background: var(--color-raised);
+  background: var(--color-panel);
   overflow: hidden;
 }
 .dropping { outline: 2px solid var(--color-accent); outline-offset: -2px; }
@@ -196,7 +196,7 @@
   border-radius: var(--radius-control);
   background: var(--color-raised);
   color: var(--color-text);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25), 0 0 0 1px var(--color-rule);
+  box-shadow: var(--shadow-popover), 0 0 0 1px var(--color-control-border);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-leading);
   overflow-wrap: anywhere;
@@ -241,8 +241,8 @@
   bottom: var(--space-4);
   padding: 1px var(--space-4);
   border-radius: var(--radius-tag);
-  background: rgb(0 0 0 / 0.72);
-  color: #fff;
+  background: var(--color-picture-tag);
+  color: var(--color-viewer-white);
   font-size: var(--type-meta-size);
   line-height: var(--type-meta-leading);
   font-variant-numeric: tabular-nums;
@@ -257,8 +257,8 @@
   width: 20px;
   height: 20px;
   border-radius: var(--radius-tag);
-  background: rgb(0 0 0 / 0.72);
-  color: #fff;
+  background: var(--color-picture-tag);
+  color: var(--color-viewer-white);
 }
 
 .dragCard {
@@ -272,7 +272,7 @@
   border-radius: var(--radius-control);
   background: var(--color-raised);
   color: var(--color-text);
-  box-shadow: 0 6px 16px rgb(0 0 0 / 0.16);
+  box-shadow: var(--shadow-lift);
   font-family: var(--font-sans);
 }
 .dragCard img { width: 56px; height: 32px; object-fit: cover; border-radius: var(--radius-tag); }

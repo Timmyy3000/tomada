@@ -6,7 +6,7 @@
   display: grid;
   place-items: center;
   padding: var(--space-16);
-  background: rgb(0 0 0 / 0.45);
+  background: var(--color-scrim);
 }
 .box {
   display: flex;
@@ -16,7 +16,7 @@
   border-radius: var(--radius-dialog);
   background: var(--color-raised);
   color: var(--color-text);
-  box-shadow: 0 20px 48px rgb(0 0 0 / 0.2), 0 0 0 1px rgb(0 0 0 / 0.08);
+  box-shadow: var(--shadow-dialog), 0 0 0 1px var(--color-control-border);
 }
 .header {
   display: flex;

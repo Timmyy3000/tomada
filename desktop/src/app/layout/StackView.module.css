@@ -4,7 +4,7 @@
   min-height: 0;
   min-width: 0;
   border-radius: var(--radius-panel);
-  background: var(--color-raised);
+  background: var(--color-panel);
 }
 
 .header {
@@ -65,33 +65,6 @@
 /* Media's own panel chrome sits inside the stack; drop its duplicate card. */
 .body > [data-panel-host="media"] > * { border-radius: 0; }
 
-.menu { width: 220px; display: flex; flex-direction: column; }
-.menuRow {
-  display: flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  color: var(--color-text);
-  font-size: var(--type-meta-size);
-  text-align: left;
-  white-space: nowrap;
-}
-.menuRow:hover { background: var(--color-hover); }
-.menuRow[aria-disabled="true"] {
-  height: auto;
-  min-height: 32px;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  padding: var(--space-4) var(--space-8);
-  color: var(--color-text-muted);
-  cursor: default;
-}
-.menuRow[aria-disabled="true"]:hover { background: transparent; }
-
 @media (prefers-reduced-motion: no-preference) {
-  .tab, .menuRow { transition: color var(--motion-quick), background-color var(--motion-quick); }
+  .tab { transition: color var(--motion-quick), background-color var(--motion-quick); }
 }

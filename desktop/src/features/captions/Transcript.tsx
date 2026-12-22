@@ -6,7 +6,7 @@ import { cuesOf } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { Cue } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { focusMenu, onMenuKeyDown } from "../agent/shared";
+import { focusMenu, onMenuKeyDown } from "../../components/Menu";
 import styles from "./TextPanel.module.css";
 
 /**

@@ -76,6 +76,8 @@ describe("Settings (24)", () => {
   it("Appearance and Colour theme apply at once and are kept apart across launches (24A)", async () => {
     const user = mount();
     openWithKeys();
+    await user.click(within(dialog()).getByRole("radio", { name: "Light" }));
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
     await user.click(within(dialog()).getByRole("radio", { name: "Dark" }));
     expect(store.getState().theme).toBe("dark");
     expect(document.documentElement).toHaveAttribute("data-theme", "dark");
@@ -90,7 +92,7 @@ describe("Settings (24)", () => {
     expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
     const again = createEditorStore(new FixtureClient());
     expect([again.getState().theme, again.getState().palette]).toEqual(["system", "ocean"]);
-    await user.click(within(dialog()).getByRole("radio", { name: "Default" }));
+    await user.click(within(dialog()).getByRole("radio", { name: "Neutral" }));
     expect(document.documentElement).not.toHaveAttribute("data-palette");
   });
 
@@ -120,12 +122,28 @@ describe("Settings (24)", () => {
     }
   });
 
-  it("swatches mirror palettes.css", () => {
-    const css = readFileSync("src/styles/palettes.css", "utf8");
+  it("a new install starts dark and Neutral; what was chosen before stays, Follow system too", () => {
+    const now = () => {
+      const s = createEditorStore(new FixtureClient()).getState();
+      return [s.theme, s.palette];
+    };
+    localStorage.clear();
+    expect(now()).toEqual(["dark", "default"]);
+    localStorage.setItem(THEME_KEY, "system");
+    localStorage.setItem(PALETTE_KEY, "default"); // 0.2.0's Default
+    expect(now()).toEqual(["system", "default"]);
+    localStorage.setItem(THEME_KEY, "light");
+    localStorage.setItem(PALETTE_KEY, "slate");
+    expect(now()).toEqual(["light", "slate"]);
+  });
+
+  it("swatches mirror tokens.css and palettes.css", () => {
     for (const [name, modes] of Object.entries(SWATCHES)) {
-      if (name === "default") continue;
-      const light = css.slice(css.indexOf(`:root[data-palette="${name}"] {`));
-      const dark = css.slice(css.indexOf(`:root[data-palette="${name}"][data-theme="dark"] {`));
+      const css = readFileSync(`src/styles/${name === "default" ? "tokens" : "palettes"}.css`, "utf8");
+      // Slate is what every other palette stands on.
+      const of = name === "default" ? "" : name === "slate" ? "[data-palette]" : `[data-palette="${name}"]`;
+      const light = css.slice(css.indexOf(name === "default" ? ':root[data-theme="light"] {' : `:root${of} {`));
+      const dark = css.slice(css.indexOf(`:root${of}[data-theme="dark"] {`));
       for (const [block, [panel, hover, accent]] of [
         [light, modes.light],
         [dark, modes.dark],

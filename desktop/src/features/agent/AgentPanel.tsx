@@ -7,7 +7,7 @@ import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { AgentTurn } from "./AgentTurn";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
-import { focusMenu, onMenuKeyDown } from "./shared";
+import { focusMenu, onMenuKeyDown } from "../../components/Menu";
 import styles from "./AgentPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 

@@ -5,7 +5,7 @@ import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Clip, Frames, Id, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorState } from "../../state/store";
-import { FieldWhy, isTheirs, useDraft, type Began } from "../properties/useDraft";
+import { FieldWhy, isTheirs, useDraft, type Began } from "../../components/useDraft";
 import { track } from "../timeline/track";
 import { LayerBoxes, type Box } from "./layerBoxes";
 import { useCarried } from "./useCarried";
