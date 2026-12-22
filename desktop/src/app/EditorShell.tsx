@@ -212,10 +212,10 @@ export function EditorShell() {
           <HomeMark onClick={() => s.goHome()} />
           <ProjectMenu />
           <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  Ctrl+Z`} aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
-            <Undo2 size={17} strokeWidth={1.8} />
+            <Undo2 size={17} />
           </IconButton>
           <IconButton label="Redo" title="Redo  Ctrl+Shift+Z" aria-keyshortcuts="Control+Shift+Z Control+Y" disabled={!canRedo} onClick={() => void api.getState().redo()}>
-            <Redo2 size={17} strokeWidth={1.8} />
+            <Redo2 size={17} />
           </IconButton>
           <span className={styles.save} data-kind={saveState.kind} role="status">
             {saveState.kind === "saved" && (
@@ -258,7 +258,7 @@ export function EditorShell() {
                   setCollapsed(side, isOpen);
                 }}
               >
-                <Icon size={17} strokeWidth={1.8} />
+                <Icon size={17} />
               </IconButton>
             );
           })}

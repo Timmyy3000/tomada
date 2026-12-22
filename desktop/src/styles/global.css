@@ -94,11 +94,6 @@ button:disabled {
   }
 }
 
-/* Icons are drawn a little finer than they come; one that asks for its own line keeps it. */
-.lucide[stroke-width="2"] {
-  stroke-width: 1.8;
-}
-
 .tabular {
   font-variant-numeric: tabular-nums;
 }
