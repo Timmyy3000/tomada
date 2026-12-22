@@ -143,14 +143,14 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
     // A decoder waits for the frame after a preview, and is let go when none is asked for,
     // so the engine does not sit on an open source file. How long the previews above took
     // decides which of their decoders still wait, so start from none.
-    let let_go = |ws: &Workspace| {
-        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let let_go = |ws: &Workspace, within: u64| {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(within);
         while ws.kept_decoders() > 0 {
-            assert!(std::time::Instant::now() < limit, "an idle decoder is let go after about a second");
+            assert!(std::time::Instant::now() < limit, "an idle decoder is still kept after {within} s");
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     };
-    let_go(&ws);
+    let_go(&ws, 20);
     // A machine that stalls for a second right after a preview finds its decoder gone already: try again.
     let mut at_100 = String::new();
     let waits = (0..5).any(|_| {
@@ -160,7 +160,8 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
         kept == 1
     });
     assert!(waits, "a decoder waits after a preview");
-    let_go(&ws);
+    // It goes after about a second; the rest is room for a slow machine.
+    let_go(&ws, 5);
     assert_eq!(ws.render_frame_png(P, "kept.png", None, 100, true).unwrap().pixels_sha256, at_100);
     assert_eq!(ws.render_frame_png(P, "kept.png", None, 101, true).unwrap().pixels_sha256, kept[1]);
 }
