@@ -2,6 +2,8 @@ import type { Frames } from "../../domain/types";
 
 /** The track heads. The lanes begin here and end 10 px before the panel's edge. */
 export const TRACK_AREA_LEFT = 76;
+/** With the mixer in them, as far as the lanes keep some room. */
+export const mixerHeads = (panelWidth: number) => Math.min(332, Math.max(150, panelWidth - 240));
 /** The ruler's band under the 42 px toolbar: 24 px of it, and 4 to the first row. */
 export const RULER_HEIGHT = 28;
 export const TRACK_AREA_RIGHT_INSET = 10;
@@ -22,12 +24,12 @@ export interface TimelineScale {
   fitFrames: Frames;
 }
 
-export function timelineScale(panelWidth: number, duration: Frames, zoom: number, fps: number): TimelineScale {
+export function timelineScale(panelWidth: number, duration: Frames, zoom: number, fps: number, heads = TRACK_AREA_LEFT): TimelineScale {
   // Whole pixels, rounded down: a fractional panel width (125% scaling, a docked
   // split) must never make the content a fraction wider than the scroller, or the
   // scroller overflows by under a pixel and its scrollbars toggle during playback.
   const width = Math.floor(panelWidth || DEFAULT_PANEL_WIDTH);
-  const usable = Math.max(120, width - TRACK_AREA_LEFT - TRACK_AREA_RIGHT_INSET);
+  const usable = Math.max(120, width - heads - TRACK_AREA_RIGHT_INSET);
   // Fit ends the time area at the end of the cut, however short (item 31); at
   // least 1 s so a one-frame cut isn't absurdly zoomed. An empty timeline shows 60 s, and the whole of its last label.
   const fitFrames = duration > 0 ? Math.max(duration, Math.round(fps)) : Math.round((fps * 60 * usable) / (usable - LABEL));
