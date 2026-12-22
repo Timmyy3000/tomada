@@ -62,6 +62,12 @@ fn every_accepted_format_still_imports() {
         ("a.flac", sound(&[])),
         ("a.aac", sound(&["-c:a", "aac"])),
         ("a.ogg", sound(&["-c:a", "libopus"])),
+        // Files renamed on their way: a reader goes by what they hold.
+        ("ts.mp4", both(&[&h264[..], &["-f", "mpegts"]].concat())),
+        ("avi.mp4", both(&["-c:v", "mpeg4", "-c:a", "libmp3lame", "-shortest", "-f", "avi"])),
+        ("avi.mov", both(&["-c:v", "mjpeg", "-c:a", "pcm_s16le", "-shortest", "-f", "avi"])),
+        ("aiff.wav", sound(&["-f", "aiff"])),
+        ("w64.wav", sound(&["-f", "w64"])),
     ];
     assert!(tomada::media::EXTENSIONS.iter().all(|e| files.iter().any(|(name, _)| name.ends_with(e))), "one of each");
     for (name, args) in &files {
@@ -81,6 +87,31 @@ fn every_accepted_format_still_imports() {
             assert!(rgb.iter().any(|v| *v > 100), "{name} is drawn");
         }
     }
+}
+
+/// An AVI can carry a subtitle file as a stream, which FFmpeg opens with a reader of its own: once a
+/// way to have it follow a playlist. A picture beside it still comes, and nothing the playlist names.
+#[test]
+fn a_playlist_inside_an_avi_is_not_followed() {
+    let root = Dir::new("avi");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let list = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:0\n#EXTINF:1.0,\nhttp://{}/x.ts\n#EXT-X-ENDLIST\n", listener.local_addr().unwrap());
+    let chunk = |id: &[u8; 4], body: &[u8]| [&id[..], &(body.len() as u32).to_le_bytes(), body, &[0u8][..body.len() % 2]].concat();
+    let words = |of: &[u32]| of.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    // The stream's first packet: GAB2, a zero, kind 2, a name's length and none, kind 4, the file.
+    let gab2 = [b"GAB2\0", &2u16.to_le_bytes()[..], &words(&[0]), &4u16.to_le_bytes()[..], &words(&[list.len() as u32]), list.as_bytes()].concat();
+    let header = words(&[33_333, 0, 0, 0x10, 1, 0, 1, 0, 64, 36, 0, 0, 0, 0]);
+    let stream = [b"txts\0\0\0\0", &words(&[0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0])[..]].concat();
+    let strl = chunk(b"LIST", &[b"strl", &chunk(b"strh", &stream)[..], &chunk(b"strf", &[])].concat());
+    let hdrl = chunk(b"LIST", &[b"hdrl", &chunk(b"avih", &header)[..], &strl].concat());
+    let movi = chunk(b"LIST", &[b"movi", &chunk(b"00tx", &gab2)[..]].concat());
+    std::fs::write(root.0.join("a.mp4"), chunk(b"RIFF", &[b"AVI ", &hdrl[..], &movi].concat())).unwrap();
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline("p.toma", 64, 36, Time::int(30), None).unwrap();
+    assert_eq!(ws.media_import("p.toma", "a.mp4").unwrap_err().code, Code::Media, "it has neither picture nor sound");
+    listener.set_nonblocking(true).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(listener.accept().is_err(), "no address was asked");
 }
 
 /// Playlists named as videos: of a file beside them, of one by its full path, and of an address.
@@ -135,7 +166,11 @@ fn a_file_that_points_to_others_is_refused_and_not_followed() {
         let file = root.0.join(format!("{list}.mp4"));
         assert!(tomada::media::frame_times(&file).is_err() && tomada::media::packet_times(&file).is_err(), "{list}");
         let mut reader = tomada::media::FrameReader::open(&file, 64, 36, 0, 3, None).unwrap();
-        assert!(reader.frame(0).is_err(), "{list}: no picture of another file");
+        let named = |e: tomada::Error| assert!(e.message.contains(&format!("{list}.mp4")) && e.message.contains("The engine reads MP4, MOV"), "{list}: {}", e.message);
+        named(reader.frame(0).err().unwrap_or_else(|| panic!("{list}: no picture of another file")));
+        // Its sound, for a mix and for its peaks.
+        named(tomada::media::decode_audio(&file, 2, 0, 100).unwrap_err());
+        named(tomada::media::stream_audio(&file, 2, |_| Ok(())).unwrap_err());
     }
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(calls.load(Ordering::SeqCst), 0, "no address was asked");
