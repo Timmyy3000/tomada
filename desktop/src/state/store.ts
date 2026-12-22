@@ -1,3 +1,4 @@
+import { ROW_SCALE } from "../features/timeline/timelineMath";
 import { HandChanges, type LayerPatch } from "../domain/layerEdits";
 import { tookBack } from "./tookBack";
 import { createContext, useContext } from "react";
@@ -54,6 +55,11 @@ const save = (key: string, value: string) => {
   } catch {
     // Storage refused: the choice still applies for this session.
   }
+};
+const ROW_KEY = "tomada.rows.";
+const savedRows = (project: Id) => {
+  const scale = Number(saved(ROW_KEY + project));
+  return scale >= ROW_SCALE.min && scale <= ROW_SCALE.max ? scale : 1;
 };
 /** The in-app agent's providers (decision 0041). Each is used only once connected in Settings (24B), kept across launches. */
 export type AgentProviderId = "claude" | "codex";
@@ -232,6 +238,8 @@ export interface EditorState {
 
   /* Timeline view */
   zoom: number; // 1 = fit whole cut
+  /** How tall the timeline's rows are, times their usual height. Kept for each project on this computer. */
+  rowScale: number;
   snapping: boolean;
   /** The timeline pointer tool (0045): V selects and moves, C (razor) splits where a clip is clicked. */
   tool: "select" | "razor";
@@ -429,6 +437,7 @@ export interface EditorActions {
   setExpanded(expanded: boolean): void;
 
   setZoom(zoom: number): void;
+  setRowScale(scale: number): void;
   toggleSnapping(): void;
   setTool(tool: EditorState["tool"]): void;
 
@@ -963,6 +972,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         source: null,
         expanded: false,
         zoom: 1,
+        rowScale: savedRows(project.id),
         ...room,
         homeError: null,
         picking: null,
@@ -1021,6 +1031,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       source: null,
       expanded: false,
       zoom: 1,
+      rowScale: 1,
       snapping: true,
       tool: "select",
       railTool: "media",
@@ -1585,6 +1596,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       backToTimeline: () => set({ playTarget: "timeline", playing: false }),
       setExpanded: (expanded) => set({ expanded }),
 
+      setRowScale: (scale) => {
+        const rowScale = Math.min(Math.max(scale, ROW_SCALE.min), ROW_SCALE.max);
+        set({ rowScale });
+        const id = get().project?.id;
+        if (id) save(ROW_KEY + id, String(rowScale));
+      },
       setZoom: (zoom) => set({ zoom: Math.min(Math.max(zoom, 1), 64) }),
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),

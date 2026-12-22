@@ -13,7 +13,7 @@ import { inView, type Viewport } from "./viewport";
 import styles from "./Timeline.module.css";
 import css from "./LayerRows.module.css";
 
-/** A title row's height (10D). */
+/** A title row's usual height (10D). */
 export const LAYER_ROW = 30;
 
 /** Narrower than this a bar shows no name, and then no arrow and no count (px). */
@@ -52,7 +52,7 @@ type Grip = "move" | "start" | "end";
 const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers.length && bar.layers.every((l) => ids.includes(l.id));
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
-export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, headerWidth, fps, view }: { rows: LayerRow[]; top: number; gap: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport }) {
+export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, width, headerWidth, fps, view }: { rows: LayerRow[]; top: number; height: number; gap: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport }) {
   const api = useEditorApi();
   const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
@@ -106,7 +106,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
   // Drawn wherever it is: a bar that goes takes the keyboard's place on the page with it.
   const at = document.activeElement;
   const focused = at instanceof HTMLElement && root.current?.contains(at) ? at.dataset.layerBar : undefined;
-  const step = LAYER_ROW + gap;
+  const step = height + gap;
   return (
     <div ref={root} className={css.rows}>
       {/* Behind an open group's contents, as wide as the group. */}
@@ -122,12 +122,12 @@ export const LayerRows = memo(function LayerRows({ rows, top, gap, ppf, width, h
       })}
       {rows.map((row, i) => {
         const y = top + i * step;
-        if ((y > view.y1 || y + LAYER_ROW < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
+        if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
         const kind = row.inside ? (row.bars.some((b) => b.layers.some((l) => l.kind === "text")) ? "text" : "shape") : row.bars.some((b) => b.items) ? "group" : row.bars.every((b) => b.layers[0]!.kind === "vector") ? "shape" : "text";
         const Icon = kind === "group" ? Layers : kind === "shape" ? Shapes : Type;
         return (
-          <div key={row.key} className={styles.row} style={{ top: y, height: LAYER_ROW }} data-layer-row={row.inside ? "inside" : "own"}>
-            <div className={styles.header} style={{ height: LAYER_ROW, width: headerWidth }}>
+          <div key={row.key} className={styles.row} style={{ top: y, height }} data-layer-row={row.inside ? "inside" : "own"}>
+            <div className={styles.header} style={{ height, width: headerWidth }}>
               {row.inside && <span className={css.stem} data-last={row.last || undefined} aria-hidden />}
               <span className={css.icon} data-inside={row.depth > 1 ? "deep" : row.depth ? "" : undefined} aria-hidden>
                 <Icon size={row.inside ? 14 : 17} />

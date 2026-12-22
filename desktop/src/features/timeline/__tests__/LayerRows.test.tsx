@@ -203,6 +203,22 @@ describe("text and graphics on the timeline", () => {
     expect(store.getState().selectedLayerIds).toEqual([]);
   });
 
+  it("makes every row taller with Alt+scroll, and keeps that for the project", async () => {
+    const { store } = await setup();
+    const tall = () => [...document.querySelectorAll<HTMLElement>("[data-layer-row], [data-track-id]")].map((r) => parseFloat(r.style.height)).filter(Boolean);
+    const usual = tall();
+    fireEvent.wheel(screen.getByTestId("timeline-scroller"), { deltaY: -400, altKey: true });
+    expect(store.getState().rowScale).toBeCloseTo(1.82, 1);
+    expect(store.getState().zoom).toBe(8);
+    expect(tall().every((h, i) => h > usual[i]!)).toBe(true);
+    // Another project has its own; back in this one it is as it was left.
+    const now = store.getState().rowScale;
+    act(() => store.setState({ rowScale: 1 }));
+    await act(async () => store.getState().openProject("p-walkthrough"));
+    expect(store.getState().rowScale).toBe(now);
+    act(() => store.getState().setRowScale(1));
+  });
+
   it("shows on the timeline what was clicked in the viewer, footage too, with a box round it there", async () => {
     const { store } = await setup();
     const scroller = screen.getByTestId("timeline-scroller");

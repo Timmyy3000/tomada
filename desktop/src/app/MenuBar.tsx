@@ -175,10 +175,13 @@ export function MenuBar() {
     window.addEventListener("keydown", down, true);
     window.addEventListener("keyup", up, true);
     window.addEventListener("pointerdown", disarm, true);
+    // Alt+scroll changes the timeline's rows: let go after it, it isn't on its own.
+    window.addEventListener("wheel", disarm, { capture: true, passive: true });
     return () => {
       window.removeEventListener("keydown", down, true);
       window.removeEventListener("keyup", up, true);
       window.removeEventListener("pointerdown", disarm, true);
+      window.removeEventListener("wheel", disarm, true);
     };
   }, []);
 

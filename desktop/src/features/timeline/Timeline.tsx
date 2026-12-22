@@ -31,6 +31,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  Rows3,
   ZoomIn,
   ZoomOut,
   Film,
@@ -89,6 +90,9 @@ import {
   xToTime,
   zoomToSlider,
   scrollTo,
+  fitRows,
+  ROW_SCALE,
+  tallRow,
 } from "./timelineMath";
 import { CORNER_INSET, OverlayScroll } from "../../components/OverlayScroll";
 import { RoleIcon, TrackMenu } from "./TrackMenu";
@@ -118,14 +122,16 @@ const GHOST_ABOVE_RULE = 36;
  */
 const MIXER_BUTTON = 80;
 const TOOLS = 121;
-export const TOOLBAR_FULL = 560 + MIXER_BUTTON + TOOLS;
+/** The row height slider and its icon. */
+const ROWS = 74;
+export const TOOLBAR_FULL = 560 + MIXER_BUTTON + TOOLS + ROWS;
 export const TOOLBAR_NO_SLIDER = 480 + MIXER_BUTTON + TOOLS;
 /** Space under the last row (10D bottom inset). */
 const CONTENT_BOTTOM = 12;
 /** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
 const PLAYHEAD_TOP = 10;
 /** Row heights from 10D: title 30, picture 44, sound 36. */
-const rowHeight = (t: Track) => (isAudioTrack(t) ? 36 : t.role === "title" ? 30 : 44);
+const usualHeight = (t: Track) => (isAudioTrack(t) ? 36 : t.role === "title" ? 30 : 44);
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
@@ -320,6 +326,9 @@ function TimelineBody({ project }: { project: Project }) {
   const fps = seq.fps;
   const duration = sequenceDuration(seq);
   const layerRows = useLayerRows(seq);
+  const rowScale = useEditor((s) => s.rowScale);
+  const rowHeight = (t: Track) => tallRow(usualHeight(t), rowScale);
+  const layerRow = tallRow(LAYER_ROW, rowScale);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
   // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Q, W, Delete, Fit and the zoom
   // buttons move into More. The tools, Snap and the time always stay.
@@ -391,14 +400,21 @@ function TimelineBody({ project }: { project: Project }) {
     });
   }, [api, playing, zoom, ppf, scale.usable]);
 
-  // Ctrl/Cmd + wheel zooms (needs a non-passive listener).
+  // Ctrl/Cmd + wheel zooms, Alt + wheel makes the rows taller and shorter (needs a non-passive listener).
+  const rowPointer = useRef(0);
+  const fitNow = useRef(() => {});
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      const s = api.getState();
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        rowPointer.current = e.clientY - el.getBoundingClientRect().top - RULER_HEIGHT;
+        return s.setRowScale(s.rowScale * Math.exp(-e.deltaY * 0.0015));
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      const s = api.getState();
       const before = s.zoom;
       s.setZoom(s.zoom * Math.exp(-e.deltaY * 0.0015));
       // Only a wheel that changed the zoom anchors at the pointer. At a limit nothing re-lays out to clear the
@@ -1028,7 +1044,7 @@ function TimelineBody({ project }: { project: Project }) {
   let y = RULER_HEIGHT + (ccLane ? CC_LANE + ROW_GAP : 0);
   // Text and graphics: over every clip above the tracks, or under a video track just below its row, as they are drawn.
   const layersTop = y;
-  y += layerRows.over.length * (LAYER_ROW + ROW_GAP);
+  y += layerRows.over.length * (layerRow + ROW_GAP);
   const layersBelow: { track: number; top: number }[] = [];
   const rowTop = new Map<Id, number>();
   // A row and its open keyframe lanes: what the next row starts below.
@@ -1039,7 +1055,7 @@ function TimelineBody({ project }: { project: Project }) {
     while (waiting.length && waiting[0]! >= track) {
       const at = waiting.shift()!;
       layersBelow.push({ track: at, top: y });
-      y += layerRows.below.get(at)!.length * (LAYER_ROW + ROW_GAP);
+      y += layerRows.below.get(at)!.length * (layerRow + ROW_GAP);
     }
   };
   for (const t of tracks) {
@@ -1065,7 +1081,7 @@ function TimelineBody({ project }: { project: Project }) {
     for (const { rows, top } of [{ rows: layerRows.over, top: layersTop }, ...layersBelow.map((b) => ({ rows: layerRows.below.get(b.track)!, top: b.top }))]) {
       rows.forEach((row, i) => {
         const bar = row.bars.find((b) => ids.length > 0 && b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
-        if (bar) found = { top: top + i * (LAYER_ROW + ROW_GAP), height: LAYER_ROW, start: bar.start, end: bar.end };
+        if (bar) found = { top: top + i * (layerRow + ROW_GAP), height: layerRow, start: bar.start, end: bar.end };
       });
     }
     // Its picture, before the sound linked to it.
@@ -1126,6 +1142,23 @@ function TimelineBody({ project }: { project: Project }) {
   }, [tracks, seq.clips]);
   const linkKey = (id: Id) => (linkUp.has(id) ? id : ([...linkUp].find(([, upper]) => upper === id)?.[0] ?? null));
   const contentHeight = lastRowBottom + CONTENT_BOTTOM;
+  // The row under the pointer stays under it as the rows change height.
+  const wasTall = useRef({ rowScale, contentHeight });
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    const was = wasTall.current;
+    wasTall.current = { rowScale, contentHeight };
+    if (!el || was.rowScale === rowScale) return;
+    el.scrollTop = (el.scrollTop + rowPointer.current) * ((contentHeight - RULER_HEIGHT) / (was.contentHeight - RULER_HEIGHT)) - rowPointer.current;
+    rowPointer.current = 0;
+  }, [rowScale, contentHeight]);
+  /** All rows in view at once, as tall as that allows. */
+  const fitRowsToView = () => {
+    const usual = [...tracks.map(usualHeight), ...[layerRows.over, ...layerRows.below.values()].flatMap((rows) => rows.map(() => LAYER_ROW))];
+    const now = [...tracks.map(rowHeight), ...usual.slice(tracks.length).map(() => layerRow)].reduce((a, b) => a + b, 0);
+    api.getState().setRowScale(fitRows(usual, (scrollerRef.current?.clientHeight ?? 0) - (contentHeight - now)));
+  };
+  fitNow.current = fitRowsToView;
   const steps = rulerSteps(ppf * fps);
   const majorTicks: number[] = [];
   const minorTicks: number[] = [];
@@ -1268,6 +1301,7 @@ function TimelineBody({ project }: { project: Project }) {
               {!noSlider && (
                 <ZoomSlider />
               )}
+              {!noSlider && <RowSlider onFit={() => fitNow.current()} />}
               {!compactTools && (
                 <IconButton label="Zoom in" title="Zoom in  =" aria-keyshortcuts="=" disabled={closest} onClick={() => api.getState().setZoom(api.getState().zoom * 2)}>
                   <ZoomIn size={16} />
@@ -1484,8 +1518,8 @@ function TimelineBody({ project }: { project: Project }) {
             />
           )}
           {ccLane && <CaptionLane seq={seq} top={RULER_HEIGHT} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} />}
-          {!empty && <LayerRows rows={layerRows.over} top={layersTop} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />}
-          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />)}
+          {!empty && <LayerRows rows={layerRows.over} top={layersTop} height={layerRow} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />}
+          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} height={layerRow} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />)}
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;
@@ -1861,6 +1895,29 @@ const Keep = memo(
   },
   (a, b) => a.deps.length === b.deps.length && a.deps.every((d, i) => Object.is(d, b.deps[i])),
 );
+
+function RowSlider({ onFit }: { onFit: () => void }) {
+  const api = useEditorApi();
+  const scale = useEditor((s) => s.rowScale);
+  return (
+    <span className={styles.rowZoom}>
+      <Rows3 size={14} aria-hidden />
+      <input
+        className={styles.zoom}
+        type="range"
+        min={Math.log2(ROW_SCALE.min)}
+        max={Math.log2(ROW_SCALE.max)}
+        step={0.05}
+        value={Math.log2(scale)}
+        aria-label="Row height"
+        title="Row height · Alt+scroll · double-click to fit"
+        aria-valuetext={`${Math.round(scale * 100)} percent`}
+        onChange={(e) => api.getState().setRowScale(2 ** Number(e.target.value))}
+        onDoubleClick={onFit}
+      />
+    </span>
+  );
+}
 
 function ZoomSlider() {
   const api = useEditorApi();

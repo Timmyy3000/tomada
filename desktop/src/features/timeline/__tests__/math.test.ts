@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { demoProject } from "../../../adapter/fixtures";
 import { applyEdit } from "../../../domain/edits";
 import type { Clip, Sequence } from "../../../domain/types";
-import { scrollTo } from "../timelineMath";
+import { fitRows, scrollTo, tallRow } from "../timelineMath";
 import {
   describeShift,
   insertOps,
@@ -482,4 +482,16 @@ it("scrolls no further than it takes to show a row, and not at all when it shows
   expect(scrollTo(100, 200, 0, 30, 6)).toBe(0);
   // Taller than the view: from its top.
   expect(scrollTo(0, 20, 400, 430, 6)).toBe(394);
+});
+
+it("makes rows as tall as fits, never too slim for their buttons", () => {
+  const usual = [44, 36, 30, 30];
+  const tall = (scale: number) => usual.reduce((sum, h) => sum + tallRow(h, scale), 0);
+  const scale = fitRows(usual, 300);
+  expect(tall(scale)).toBeLessThanOrEqual(300);
+  expect(tall(scale)).toBeGreaterThan(290);
+  expect(fitRows(usual, 10)).toBe(0.5);
+  expect(tallRow(30, 0.5)).toBe(24);
+  expect(fitRows(usual, 10_000)).toBe(4);
+  expect(fitRows([], 300)).toBe(1);
 });

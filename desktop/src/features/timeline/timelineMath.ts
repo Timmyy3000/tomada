@@ -109,6 +109,25 @@ export function trimZoneWidth(clipWidth: number): number {
   return clipWidth < 12 ? 0 : Math.min(6, Math.floor(clipWidth / 3));
 }
 
+/** How tall the rows can be made, times their usual height: slim ones still hold their buttons, tall ones a picture strip. */
+export const ROW_SCALE = { min: 0.5, max: 4 };
+const LEAST_ROW = 24;
+/** A row's height at a scale. */
+export const tallRow = (usual: number, scale: number) => Math.max(LEAST_ROW, Math.round(usual * scale));
+/** The scale at which rows of these usual heights fill `room` px, as near as whole px allow without going over. */
+export function fitRows(usual: readonly number[], room: number): number {
+  const tall = (scale: number) => usual.reduce((sum, h) => sum + tallRow(h, scale), 0);
+  let [low, high] = [ROW_SCALE.min, ROW_SCALE.max];
+  if (!usual.length || tall(low) >= room) return usual.length ? low : 1;
+  if (tall(high) <= room) return high;
+  while (high - low > 0.005) {
+    const mid = (low + high) / 2;
+    if (tall(mid) <= room) low = mid;
+    else high = mid;
+  }
+  return low;
+}
+
 /** Where to scroll so that [from, to) shows, with `pad` around it: no further than it takes, and not at all when it does. */
 export function scrollTo(at: number, size: number, from: number, to: number, pad: number): number {
   if (from - pad < at) return Math.max(0, from - pad);
