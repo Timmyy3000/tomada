@@ -555,6 +555,8 @@ pub struct Workspace {
     peaks_memo: Option<(Key, Arc<Vec<i16>>)>,
     /// Effect files: those read, and which may be drawn.
     effects: effects::Held,
+    /// What files say of their colours, for media whose index does not hold it.
+    matrices: HashMap<String, String>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -1175,7 +1177,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2575,13 +2577,13 @@ impl Workspace {
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
                 if !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
-                    readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media].index, source, last, preview)?);
+                    readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview)?);
                 }
                 if let Some(first) = matte_of(clip, source)? {
                     if !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
                         let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
                         let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
-                        matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash].index, first, last, preview)?);
+                        matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview)?);
                     }
                 }
             }
@@ -2662,16 +2664,36 @@ impl Workspace {
         Ok(Pass { stacks, composited, how, keys })
     }
 
+    /// What a file says its colours were made with, where that decides how it
+    /// is read: from its index, or asked of the file once and then kept.
+    fn matrix(&mut self, file: &Path, height: u32, media: &timeline::Media) -> Result<Option<String>> {
+        if height < media::HD || media.index.matrix.is_some() {
+            return Ok(media.index.matrix.clone());
+        }
+        if let Some(said) = self.matrices.get(&media.info.hash) {
+            return Ok(Some(said.clone()));
+        }
+        let said = media::matrix(file)?;
+        // A project that cannot be written to is asked about again by the next process.
+        if let Some(Ok(conn)) = self.stamps.0.as_ref().map(|p| store::open(p)) {
+            let _ = store::set_media_matrix(&conn, &media.info.hash, &said);
+        }
+        self.matrices.insert(media.info.hash.clone(), said.clone());
+        Ok(Some(said))
+    }
+
     /// A decoder of `file` (with its picture size) from frame `first` to
     /// `last`: one the last request left just behind, or a new one.
-    fn reader(&mut self, file: &(PathBuf, u32, u32), index: &media::Index, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
+    fn reader(&mut self, file: &(PathBuf, u32, u32), media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
         if let Some(reader) = self.warm.take(file, first, last) {
             return Ok(reader);
         }
         let clock = timing::start();
         // One frame on its own is a preview: the frames after it are likely next.
+        let index = &media.index;
+        let matrix = self.matrix(&file.0, file.2, media)?;
         let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
-        let reader = FrameReader::open(&file.0, file.1, file.2, first, last, index.seek(first, last).as_ref());
+        let reader = FrameReader::open(&file.0, file.1, file.2, first, last, index.seek(first, last).as_ref(), matrix.as_deref());
         timing::add("decode: start a decoder", clock);
         reader
     }
