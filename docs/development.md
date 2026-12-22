@@ -65,7 +65,7 @@ The **CI** workflow (`.github/workflows/ci.yml`) tests every push to `main`, `re
 
 - **Engine:** four jobs share the files of `tests/`, by the times in `scripts/ci_test_times.json`; each builds the engine and its own files. The unit tests in `src/` that need neither ffmpeg nor a graphics driver run first, right after the build, and answer within two minutes; the others follow in a job of their own. A file that isn't in the times runs all the same; when the jobs drift far apart, download the `engine-results-*` artifacts of a run and write the file again with `python3 scripts/ci_shards.py times --junit $(find . -name junit.xml)`.
 - **App:** the types, the tests without an engine and the build in one job; the tests against this tree's engine and the last release's in another.
-- **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. `main` and `release/**` always run everything, and so does a run started by hand or started again.
+- **What is left out:** `scripts/ci_plan.py` compares the commit with an earlier one where CI passed. If only words differ (`docs/`, and the `.md` files no program reads), nothing else runs. If only `desktop/` differs, `feat/**` and `ci/**` leave out the engine's own tests. `main`, `feat/redesign` and `release/**` always run everything, and so does a run started by hand or started again.
 
 Only a test marked `retry` gets a second try by itself, and the run then warns about it. **Re-run failed jobs** on the run's page runs only the job it was in.
 
