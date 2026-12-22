@@ -94,8 +94,8 @@ export function useListWindow(count: number, columns: number, key: string, shape
           const [a, b] = kept.current!.range;
           const [x, y] = latest.current.wanted();
           if (el.clientHeight) note(el);
-          // `x` and `y` are MARGIN rows out from what is in view, or the list's ends.
-          const covers = (a === 0 || a < x + MARGIN) && (b === latest.current.rows || b > y - MARGIN);
+          const [first, last] = el.clientHeight ? latest.current.inView(el.scrollTop, el.clientHeight) : [x, y - 1];
+          const covers = (a === 0 || a < first) && (b === latest.current.rows || b > last + 1);
           if (covers && b - a <= y - x + 2 * MARGIN) return;
           kept.current!.range = [x, y];
           change();
