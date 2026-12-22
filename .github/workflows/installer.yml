@@ -144,6 +144,8 @@ jobs:
           if ($LASTEXITCODE) { throw "the engine didn't build" }
           New-Item -ItemType Directory -Force -Path ~/tomada-engine | Out-Null
           Copy-Item "target/$env:TRIPLE/release/tomada-mcp.exe" ~/tomada-engine/
+          # The key of the app's cache below names every toolchain there is: it must be the same without this build.
+          rustup toolchain uninstall 1.91.1
       - name: Put the engine where the bundle expects it
         run: |
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
