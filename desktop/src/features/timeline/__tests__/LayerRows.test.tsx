@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { layersOf } from "../../../adapter/engine/mapping";
+import { layerGroupsOf, layersOf } from "../../../adapter/engine/mapping";
+import type { EngineLayerGroup } from "../../../adapter/engine/wire";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { Project } from "../../../domain/types";
 import { createEditorStore, StoreContext, useEditor } from "../../../state/store";
@@ -22,13 +23,14 @@ const RAW = [
 ];
 const BOXES: Record<string, Box> = { "line-are-3": { x0: 400, y0: 100, x1: 600, y1: 200 }, "line-we-2": { x0: 100, y0: 100, x1: 300, y1: 200 }, "shade-1": { x0: 0, y0: 0, x1: 1920, y1: 500 }, "under-1": { x0: 700, y0: 700, x1: 900, y1: 800 } };
 
-async function setup(blocked: string | null = null, raw: object[] = RAW) {
+async function setup(blocked: string | null = null, raw: object[] = RAW, groups: EngineLayerGroup[] = []) {
   const client = new FixtureClient();
   if (blocked) client.unsupported = (cap) => (cap === "layerState" ? blocked : null);
   const layerBox = vi.fn(async (_p: string, id: string, _frame: number) => BOXES[id] ?? null);
   Object.assign(client, { layerBox });
   const kept = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
-  kept.sequence.layers = layersOf(raw, FPS, 960);
+  kept.sequence.layerGroups = layerGroupsOf(groups, FPS);
+  kept.sequence.layers = layersOf(raw, FPS, 960, kept.sequence.layerGroups);
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   store.setState({ frame: 60, zoom: 8 });
@@ -415,6 +417,40 @@ describe("text and graphics on the timeline", () => {
     expect(screen.getByText("Shade is locked.")).toBeInTheDocument();
     expect(screen.getByLabelText("Position X in pixels")).toBeDisabled();
     expect(screen.getByRole("button", { name: "Delete graphic" })).toBeDisabled();
+  });
+
+  describe("a group the project has", () => {
+    const PAGE = RAW.map((l) => (l.id.startsWith("line-") ? { ...l, group: l.id === "line-are-3" ? "page/end" : "page" } : l));
+    const KEYS = [{ group: "page", keyframes: [{ property: "scale" as const, keys: [{ at: "1", value: 1 }, { at: "3", value: 2 }] }, { property: "position" as const, keys: [{ at: "1", value: { x: 0, y: 0 } }] }] }];
+
+    it("is one row that opens in place, and says what its own keys move", async () => {
+      const { store } = await setup(null, PAGE, KEYS);
+      act(() => store.setState({ zoom: 20 }));
+      const page = bar(/^page, 3 layers/);
+      expect(page.getAttribute("aria-label")).toContain("animated: Position, Scale");
+      expect(within(page).getByText("Position, Scale")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^We, / })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Open page" }));
+      expect(bar(/^We, 2 layers/)).toBeTruthy();
+      expect(bar(/^end, text/)).toBeTruthy();
+    });
+
+    it("is hidden and locked as one, and a word in it says whose it is", async () => {
+      const { store } = await setup(null, PAGE);
+      const edit = vi.spyOn(store.getState().client, "applyEdit");
+      await userEvent.click(screen.getByRole("button", { name: "Hide page" }));
+      expect(edit.mock.calls.at(-1)![1]).toEqual({ type: "layerState", ids: [], groups: ["page"], patch: { hidden: true } });
+      await vi.waitFor(() => expect(screen.getByRole("button", { name: "Show page" })).toBeTruthy());
+      await userEvent.click(screen.getByRole("button", { name: "Open page" }));
+      const word = screen.getByRole("button", { name: "Show We" });
+      expect(word.title).toBe("Hidden with page. Show page to show it.");
+      expect(word.getAttribute("aria-disabled")).toBe("true");
+      const n = edit.mock.calls.length;
+      await userEvent.click(word);
+      expect(edit.mock.calls.length).toBe(n);
+      await userEvent.click(screen.getByRole("button", { name: "Show page" }));
+      await vi.waitFor(() => expect(screen.getByRole("button", { name: "Hide We" })).toBeTruthy());
+    });
   });
 
   describe("by hand on the timeline", () => {

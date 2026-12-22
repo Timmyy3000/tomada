@@ -185,7 +185,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           </button>
         )}
         <div className={styles.actions}>
-          <LayerSwitches name={bar.label} layers={bar.layers} group={parent} />
+          <LayerSwitches name={bar.label} bars={[bar]} group={parent} />
         </div>
       </header>
       {one && last.kind === "text" && (
