@@ -400,7 +400,13 @@ impl Workspace {
         }
         for path in self.library_files() {
             let shown = Some(self.root.short(&path));
-            let source = read_effect(&path)?;
+            let named = path.file_stem().is_some_and(|s| s == effect);
+            let source = match read_effect(&path) {
+                Ok(source) => source,
+                Err(e) if named => return Err(e),
+                // Another file's trouble; effect_list tells of it.
+                Err(_) => continue,
+            };
             match File::parse(&source) {
                 Ok(file) if file.manifest.name == effect || file.hash == effect => {
                     return Ok(with_source(
@@ -412,7 +418,7 @@ impl Workspace {
                     ))
                 }
                 // A file that does not work yet is still there to be read, by its file name.
-                Err(e) if path.file_stem().is_some_and(|s| s == effect) => {
+                Err(e) if named => {
                     return Ok(EffectSource {
                         info: EffectInfo {
                             path: shown,

@@ -35,6 +35,8 @@ pub const MAX_STEPS: u64 = 1024;
 /// and every branch at its dearest. At 1080p this is about 2 × 10¹¹
 /// operations a frame, a fraction of a second on a small graphics card.
 pub const MAX_WORK: u64 = 100_000;
+/// Bytes of variables one pixel may hold at once.
+pub const MAX_HELD_BYTES: u64 = 64 * 1024;
 /// Largest value of one type, such as an array.
 pub const MAX_VARIABLE_BYTES: u32 = 16 * 1024;
 

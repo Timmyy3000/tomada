@@ -145,6 +145,51 @@ fn the_work_of_one_pixel_is_counted_and_capped() {
     assert!(e.message.contains("operations for one pixel"), "{e}");
 }
 
+/// What is moved counts by its size, in every way of moving it.
+#[test]
+fn large_values_are_weighed() {
+    let arrays = "struct Many { all: array<vec4f, 1024> }\nfn fresh() -> Many { var m: Many; return m; }\nfn first(m: Many) -> f32 { return m.all[0].x; }\nfn idle() { var m: array<vec4f, 1024>; m[0] = vec4f(1.0); }\n";
+    for (code, why) in [
+        (
+            "var a: array<vec4f, 1024>; var b: array<vec4f, 1024>; for (var i = 0; i < 1000; i++) { b = a; a = b; }",
+            "copied to and fro",
+        ),
+        ("var m: Many; for (var i = 0; i < 200; i++) { m = fresh(); }", "returned"),
+        ("var m: Many; var x = 0.0; for (var i = 0; i < 200; i++) { x += first(m); }", "handed over"),
+        ("for (var i = 0; i < 200; i++) { idle(); }", "set to zero at each call"),
+        ("var m: Many; for (var i = 0; i < 200; i++) { m = Many(); }", "set to zero in place"),
+    ] {
+        let e = with(&format!("{arrays}fn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv);\n}}\n")).expect_err(why);
+        assert!(e.message.contains("operations for one pixel"), "{why}: {e}");
+    }
+    // One pixel of a large array costs what one pixel does.
+    let small = body("var a: array<vec4f, 1024>; for (var i = 0; i < 1000; i++) { a[i] = vec4f(1.0); }")
+        .unwrap()
+        .work;
+    assert!(small < 20_000, "{small}");
+}
+
+#[test]
+fn the_variables_held_at_once_are_capped() {
+    // Five arrays of 16 KB: in one function, in private variables, and down a chain of calls.
+    let five = "var a: array<vec4f, 1024>; var b: array<vec4f, 1024>; var c: array<vec4f, 1024>; var d: array<vec4f, 1024>; var e: array<vec4f, 1024>; a[0] = b[0] + c[0] + d[0] + e[0];";
+    let own = body(five).unwrap_err();
+    assert!(own.message.contains("of variables at once"), "{own}");
+    let effect = "fn effect(uv: vec2f) -> vec4f { return sample(uv) + last(); }\n";
+    let private: String = (0..5).map(|i| format!("var<private> p{i}: array<vec4f, 1024>;\n")).collect();
+    let e = with(&format!("{private}fn last() -> vec4f {{ return p0[0]; }}\n{effect}")).unwrap_err();
+    assert!(e.message.contains("of variables at once"), "{e}");
+    let chain = |n: usize| {
+        let first = "fn f0() -> vec4f { var a: array<vec4f, 1024>; return a[0]; }\n".to_string();
+        let more: String = (1..n)
+            .map(|i| format!("fn f{i}() -> vec4f {{ var a: array<vec4f, 1024>; return a[0] + f{}(); }}\n", i - 1))
+            .collect();
+        with(&format!("{first}{more}fn last() -> vec4f {{ return f{}(); }}\n{effect}", n - 1))
+    };
+    chain(3).unwrap();
+    assert!(chain(5).unwrap_err().message.contains("of variables at once"));
+}
+
 #[test]
 fn an_effect_has_nothing_of_its_own_to_bind() {
     let effect = "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n";

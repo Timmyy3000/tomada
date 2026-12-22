@@ -830,6 +830,14 @@ fn an_agent_makes_a_look_over_mcp() {
     );
     let png = s.call("render_png", json!({ "project": P, "output": "f.png", "frame": 10 })).unwrap();
     assert_eq!(png["reuse"]["rendered"], json!(1));
+    // One bad file in the library hides none of the others, and is told of when it is the one asked for.
+    std::fs::write(root.0.join("effects/a_binary.wgsl"), [0xffu8, 0xfe, 0x00, 0x80]).unwrap();
+    std::fs::write(root.0.join("effects/b_huge.wgsl"), "/".repeat(200_000)).unwrap();
+    assert_eq!(s.call("effect_read", json!({ "effect": "dusk" })).unwrap()["source"], json!(mine));
+    assert_eq!(s.call("effect_read", json!({ "effect": "half_done" })).unwrap()["source"], json!("fn effect"));
+    assert_eq!(s.call("effect_read", json!({ "effect": "nowhere" })).unwrap_err().0, "not_found");
+    assert_eq!(s.call("effect_read", json!({ "effect": "b_huge" })).unwrap_err().0, "invalid_effect");
+    assert_eq!(s.call("effect_read", json!({ "effect": "a_binary" })).unwrap_err().0, "io");
     // Read back from the project, it is the file, to copy into another one.
     assert_eq!(s.call("effect_read", json!({ "effect": "dusk", "project": P })).unwrap()["source"], json!(mine));
     // The copy for someone else carries the effect.

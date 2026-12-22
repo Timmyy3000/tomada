@@ -5,12 +5,13 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
+use wgpu::naga::valid::{FunctionInfo, ModuleInfo};
 use wgpu::naga::{
     self, AddressSpace, BinaryOperator, Block, Expression, Function, Handle, Literal, LocalVariable, Module, ScalarKind, Span, Statement, TypeInner, VectorSize,
 };
 
 use super::file::{at_line, wrong, Input, Manifest, Param};
-use super::{MAX_STEPS, MAX_VARIABLE_BYTES, MAX_WORK};
+use super::{MAX_HELD_BYTES, MAX_STEPS, MAX_VARIABLE_BYTES, MAX_WORK};
 use crate::contract::{Error, Result};
 
 const PRELUDE: &str = include_str!("prelude.wgsl");
@@ -111,7 +112,7 @@ pub fn check(source: &str, m: &Manifest, bounded: bool) -> Result<Checked> {
     let author = Author { source, module_text: &wgsl, m };
     let module = naga::front::wgsl::parse_str(&wgsl).map_err(|e| author.unread(&e))?;
     let mut validator = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty());
-    validator.validate(&module).map_err(|e| {
+    let info = validator.validate(&module).map_err(|e| {
         // Each error wraps the next, from the function in; the innermost says what is wrong.
         let mut cause: &dyn std::error::Error = e.as_inner();
         while let Some(next) = cause.source() {
@@ -122,7 +123,7 @@ pub fn check(source: &str, m: &Manifest, bounded: bool) -> Result<Checked> {
         spans.sort_by_key(|s| s.to_range().map_or(usize::MAX, |r| r.len()));
         author.at(&spans, &in_wgsl(cause.to_string()))
     })?;
-    let work = if bounded { author.work(&module)? } else { 0 };
+    let work = if bounded { author.work(&module, &info)? } else { 0 };
     Ok(Checked { wgsl, work })
 }
 
@@ -247,36 +248,51 @@ impl Author<'_> {
         }
     }
 
-    /// The most work one pixel can take, from how often each loop can turn.
-    fn work(&self, module: &Module) -> Result<u64> {
+    /// The most work one pixel can take, from how often each loop can turn
+    /// and how large what it moves is.
+    fn work(&self, module: &Module, info: &ModuleInfo) -> Result<u64> {
         let mut known = HashMap::new();
         // A function comes after every function it calls.
         for (handle, f) in module.functions.iter() {
-            let work = Turns {
-                author: self,
-                module,
-                f,
-                known: &known,
-            }
-            .block(&f.body)?;
-            known.insert(handle, work);
+            let cost = Turns::new(self, module, f, &info[handle], &known).cost()?;
+            known.insert(handle, cost);
         }
-        let draw = module.entry_points.iter().find(|e| e.name == "tomada_draw").expect("Tomada wrote it");
-        let work = Turns {
-            author: self,
-            module,
-            f: &draw.function,
-            known: &known,
+        let draw = module.entry_points.iter().position(|e| e.name == "tomada_draw").expect("Tomada wrote it");
+        let mut cost = Turns::new(self, module, &module.entry_points[draw].function, info.get_entry_point(draw), &known).cost()?;
+        // Private variables are there for every pixel, and start out set.
+        for (_, var) in module.global_variables.iter().filter(|(_, v)| v.space == AddressSpace::Private) {
+            let bytes = module.types[var.ty].inner.size(module.to_ctx());
+            cost.held += bytes as u64;
+            cost.work = cost.work.saturating_add(weight(bytes));
         }
-        .block(&draw.function.body)?;
-        if work > MAX_WORK {
+        if cost.held > MAX_HELD_BYTES {
             return Err(wrong(format!(
-                "{} can take {work} operations for one pixel; at most {MAX_WORK} are allowed. Take fewer samples, or fewer turns of the loops inside loops",
-                self.m.name
+                "{} holds {} bytes of variables at once, in private variables and the functions that call each other; at most {MAX_HELD_BYTES} are allowed",
+                self.m.name, cost.held
             )));
         }
-        Ok(work)
+        if cost.work > MAX_WORK {
+            return Err(wrong(format!(
+                "{} can take {} operations for one pixel; at most {MAX_WORK} are allowed. Take fewer samples, fewer turns of the loops inside loops, or smaller arrays",
+                self.m.name, cost.work
+            )));
+        }
+        Ok(cost.work)
     }
+}
+
+/// What a value of this size costs to make, read, write or hand over: one
+/// operation for each 16 bytes, which is one vec4f.
+fn weight(bytes: u32) -> u64 {
+    (bytes as u64).div_ceil(16).max(1)
+}
+
+/// What one call of a function takes.
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    work: u64,
+    /// Bytes of variables held at once, those of the functions it calls included.
+    held: u64,
 }
 
 /// A constant a loop counts with.
@@ -292,15 +308,62 @@ struct Turns<'a> {
     author: &'a Author<'a>,
     module: &'a Module,
     f: &'a Function,
-    known: &'a HashMap<Handle<Function>, u64>,
+    info: &'a FunctionInfo,
+    known: &'a HashMap<Handle<Function>, Cost>,
 }
 
-impl Turns<'_> {
+impl<'a> Turns<'a> {
+    fn new(author: &'a Author<'a>, module: &'a Module, f: &'a Function, info: &'a FunctionInfo, known: &'a HashMap<Handle<Function>, Cost>) -> Turns<'a> {
+        Turns {
+            author,
+            module,
+            f,
+            info,
+            known,
+        }
+    }
+
+    fn cost(&self) -> Result<Cost> {
+        let sizes = self
+            .f
+            .local_variables
+            .iter()
+            .map(|(_, v)| self.module.types[v.ty].inner.size(self.module.to_ctx()));
+        let own: Vec<u32> = sizes.collect();
+        let deepest = self.calls(&self.f.body);
+        Ok(Cost {
+            // Every call sets its variables to their first values.
+            work: own.iter().copied().map(weight).fold(self.block(&self.f.body)?, u64::saturating_add),
+            held: own.iter().copied().map(u64::from).sum::<u64>() + deepest,
+        })
+    }
+
+    /// The most bytes any function called from `block` holds.
+    fn calls(&self, block: &Block) -> u64 {
+        let of = |s: &Statement| match s {
+            Statement::Call { function, .. } => self.known.get(function).map_or(0, |c| c.held),
+            Statement::Block(inner) => self.calls(inner),
+            Statement::If { accept, reject, .. } => self.calls(accept).max(self.calls(reject)),
+            Statement::Switch { cases, .. } => cases.iter().map(|c| self.calls(&c.body)).max().unwrap_or(0),
+            Statement::Loop { body, continuing, .. } => self.calls(body).max(self.calls(continuing)),
+            _ => 0,
+        };
+        block.iter().map(of).max().unwrap_or(0)
+    }
+
+    /// The weight of an expression's value.
+    fn size(&self, e: Handle<Expression>) -> u64 {
+        weight(self.info[e].ty.inner_with(&self.module.types).size(self.module.to_ctx()))
+    }
+
     fn block(&self, block: &Block) -> Result<u64> {
         let mut sum = 0u64;
         for (i, (statement, span)) in block.span_iter().enumerate() {
             sum = sum.saturating_add(match statement {
-                Statement::Emit(range) => range.clone().map(|e| if matches!(self.f.expressions[e], Expression::ImageLoad { .. }) { 4 } else { 1 }).sum(),
+                Statement::Emit(range) => range
+                    .clone()
+                    .map(|e| self.size(e) + if matches!(self.f.expressions[e], Expression::ImageLoad { .. }) { 3 } else { 0 })
+                    .fold(0, u64::saturating_add),
                 Statement::Block(inner) => self.block(inner)?,
                 Statement::If { accept, reject, .. } => self.block(accept)?.max(self.block(reject)?).saturating_add(1),
                 // A case can fall into the next, so they are added up.
@@ -315,7 +378,11 @@ impl Turns<'_> {
                     };
                     self.block(body)?.saturating_add(self.block(continuing)?).saturating_add(1).saturating_mul(turns)
                 }
-                Statement::Call { function, .. } => self.known.get(function).copied().unwrap_or(0).saturating_add(1),
+                Statement::Call { function, arguments, result } => {
+                    let handed = arguments.iter().chain(result).map(|e| self.size(*e)).fold(1, u64::saturating_add);
+                    self.known.get(function).map_or(0, |c| c.work).saturating_add(handed)
+                }
+                Statement::Store { value, .. } | Statement::Return { value: Some(value) } => self.size(*value),
                 _ => 1,
             });
         }
