@@ -1,7 +1,7 @@
 # Installing Tomada on Windows (alpha)
 
 Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
-Windows 11, 64-bit: about 124 MB to download and 390 MB installed. Windows 10 should work but hasn't been tested.
+Windows 11, 64-bit: about 157 MB to download and 390 MB installed. Windows 10 should work but hasn't been tested.
 
 `SHA256SUMS.txt` beside it holds the installer's SHA-256. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
@@ -81,7 +81,7 @@ records and models stay either way.
 
 GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main` and
 `release/**`, on other branches when what goes into it changes, and by hand. The installer is the
-`tomada-windows-installer` artifact of that run. A feature branch's is larger, because it is compressed faster.
+`tomada-windows-installer` artifact of that run.
 
 To release a version, set it in `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and
 `desktop/package.json`, write `docs/releases/v<version>.md`, push a `release/**` branch, and when its Installer run is
