@@ -498,19 +498,28 @@ impl Job {
     }
 
     /// Do `work`, and when it fails in a way `again` says another go may
-    /// mend, do it once more, told of the failure. That it starts again is
-    /// reported at once as `why`, and the progress goes on from where it was.
-    fn restarting<T>(&mut self, why: &str, mut work: impl FnMut(&dyn Fn(f64, &str), Option<Error>) -> Result<T>, again: impl Fn(&Error) -> bool) -> Result<T> {
-        let reached = std::cell::Cell::new(0.0f64);
-        let failed = match work(&|f, doing| { reached.set(reached.get().max(f)); self.progress(f, doing) }, None) {
-            Err(e) if again(&e) && !self.is_cancelled() => e,
-            done => return done,
-        };
-        let (lo, hi) = self.range;
-        self.stage(lo + (hi - lo) * reached.get(), hi);
-        // A little further, or a client that only takes progress that grows would not hear it.
-        self.progress(0.01, why);
-        work(&|f, doing| self.progress(0.01 + 0.99 * f, doing), Some(failed))
+    /// mend, do it again, told of the failure: once for each of `whys`. That
+    /// it starts again is reported at once, as the next of them, and the
+    /// progress goes on from where it was.
+    fn restarting<T>(&mut self, whys: &[&str], mut work: impl FnMut(&dyn Fn(f64, &str), Option<Error>) -> Result<T>, again: impl Fn(&Error) -> bool) -> Result<T> {
+        let (mut from, mut failed) = (0.0, None);
+        for why in whys.iter().map(Some).chain([None]) {
+            let reached = std::cell::Cell::new(0.0f64);
+            let progress = |f: f64, doing: &str| {
+                reached.set(reached.get().max(f));
+                self.progress(from + (1.0 - from) * f, doing);
+            };
+            let (e, why) = match (work(&progress, failed.take()), why) {
+                (Err(e), Some(why)) if again(&e) && !self.is_cancelled() => (e, why),
+                (done, _) => return done,
+            };
+            // A little further, or a client that only takes progress that grows would not hear it.
+            from += (1.0 - from) * reached.get();
+            from += (1.0 - from) * 0.01;
+            self.progress(from, why);
+            failed = Some(e);
+        }
+        unreachable!("the last go returns")
     }
 
     /// The stage from `lo` to `hi` of the whole call.
@@ -3976,29 +3985,31 @@ impl Workspace {
                 let dir = cutout::models::ready(order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
                 stages.stage(if order.download { 0.2 } else { 0.0 }, 0.99);
                 let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take();
-                let mut models = held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?;
-                let (device, on_card) = (cutout::Models::device(&models), models.on_card());
-                let mut first = Some(&mut models);
-                let mut second = None;
+                let mut models = Some(held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?);
+                let on_card = models.as_ref().is_some_and(|m| m.on_card());
+                let mut tries = 0;
                 let made = stages.restarting(
-                    "the graphics card failed: starting again on the processor, which is much slower",
-                    |progress, failed| match (failed, first.take()) {
-                        (None, Some(models)) => make(models, progress),
-                        (Some(e), _) if on_card && e.code == Code::Render => {
-                            warnings.push(format!("the graphics card could not run the models, so the processor did, which is much slower: {}", e.message));
-                            make(second.insert(cutout::models::Real::open(&dir, false)?), progress)
+                    &["the graphics card failed: starting again", "the graphics card failed again: starting on the processor, which is much slower"],
+                    |progress, failed| {
+                        if let Some(e) = failed {
+                            // Once more on the card, all of it anew: most of its failures pass.
+                            tries += 1;
+                            models = None;
+                            if tries > 1 {
+                                warnings.push(format!("the graphics card could not run the models, so the processor did, which is much slower: {}", e.message));
+                            }
+                            models = Some(cutout::models::Real::open(&dir, tries < 2)?);
                         }
-                        (failed, _) => Err(failed.unwrap_or_else(|| Error::new(Code::Render, "the models did not start"))),
+                        make(models.as_mut().expect("opened above"), progress)
                     },
                     |e| on_card && e.code == Code::Render,
                 )?;
-                match second {
-                    Some(models) => (made, cutout::Models::device(&models)),
-                    None => {
-                        self.keep_models(models);
-                        (made, device)
-                    }
+                let models = models.expect("opened above");
+                let device = cutout::Models::device(&models);
+                if models.on_card() || !on_card {
+                    self.keep_models(models);
                 }
+                (made, device)
             }
         };
         job.check()?;
@@ -4440,25 +4451,30 @@ mod restart_tests {
         let mut stages = job.clone();
         stages.stage(0.2, 1.0);
         let card = |e: &Error| e.code == Code::Render;
-        let done = stages.restarting("starting again", |progress, failed| match failed {
-            None => {
+        let mut goes = 0;
+        let done = stages.restarting(&["starting again", "on the processor"], |progress, failed| {
+            goes += 1;
+            assert_eq!(failed.is_some(), goes > 1);
+            progress(0.1, "finding people");
+            if goes < 3 {
                 progress(0.5, "drawing");
-                Err(Error::new(Code::Render, "the card is gone"))
+                return Err(Error::new(Code::Render, "the card is gone"));
             }
-            Some(e) => {
-                progress(0.1, "finding people");
-                progress(1.0, "drawing");
-                Ok(e.message)
-            }
+            progress(1.0, "drawing");
+            Ok(failed.unwrap().message)
         }, card);
         assert_eq!(done.unwrap(), "the card is gone");
         let heard = std::mem::take(&mut *heard.lock().unwrap());
-        assert_eq!(heard[1].1, "starting again", "{heard:?}");
+        assert_eq!((heard[2].1.as_str(), heard[5].1.as_str()), ("starting again", "on the processor"), "{heard:?}");
         // By more than the tenth of a percent a client is told of.
         assert!(heard.windows(2).all(|w| w[1].0 > w[0].0 + 0.001) && heard.last().unwrap().0 > 0.999, "{heard:?}");
+        // And it ends: with the last failure, when none of the goes went well.
+        let mut goes = 0;
+        let e = stages.restarting(&["again"], |_, _| -> Result<()> { goes += 1; Err(Error::new(Code::Render, "")) }, card).unwrap_err();
+        assert_eq!((e.code, goes), (Code::Render, 2));
         // Another kind of failure, and a cancel, are not tried again.
         let mut tries = 0;
-        let mut fail = |code: Code| job.clone().restarting("", |_, _| -> Result<()> { tries += 1; Err(Error::new(code.clone(), "")) }, card).unwrap_err().code;
+        let mut fail = |code: Code| job.clone().restarting(&["again"], |_, _| -> Result<()> { tries += 1; Err(Error::new(code.clone(), "")) }, card).unwrap_err().code;
         assert_eq!(fail(Code::Media), Code::Media);
         job.cancel();
         assert_eq!(fail(Code::Render), Code::Render);
