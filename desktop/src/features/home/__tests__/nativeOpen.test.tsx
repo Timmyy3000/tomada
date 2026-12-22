@@ -71,7 +71,7 @@ function fakeEngine(projects: Record<string, "ok" | "corrupt" | "newer_format">)
   return { t, created, media };
 }
 
-async function home(projects: Record<string, "ok" | "corrupt" | "newer_format"> = {}, intent: "open" | null = null) {
+async function home(projects: Record<string, "ok" | "corrupt" | "newer_format"> = {}, intent: "open" | { path: string } | null = null) {
   const engine = fakeEngine(projects);
   const os = {
     pickMedia: vi.fn(async (): Promise<string[]> => []),
@@ -155,10 +155,25 @@ describe("Open project in the desktop app", () => {
     expect(input).not.toHaveBeenCalled();
   });
 
-  it("File → Open project… in the editor asks natively once Home shows", async () => {
-    const { s, os, input } = await home({ "cut.toma": "ok" }, "open");
-    await waitFor(() => expect(os.pickProject).toHaveBeenCalledTimes(1));
-    expect(s().homeIntent).toBeNull();
+  it("File → Open project… asks over the project, which stays as it is when that is cancelled", async () => {
+    const { s, os } = await home({ "cut.toma": "ok", "other.toma": "ok" });
+    await act(() => s().openProject("cut.toma"));
+    act(() => s().seek(3));
+    const before = s();
+    os.pickProject.mockResolvedValueOnce(null as never);
+    await act(() => s().chooseProject());
+    expect(os.pickProject).toHaveBeenCalledTimes(1);
+    expect(s()).toBe(before);
+    // Nor when the file can't be: that is said.
+    os.pickProject.mockRejectedValueOnce(new Error("That isn't a file on this computer."));
+    await act(() => s().chooseProject());
+    expect([s().screen, s().project!.id, s().toast?.text]).toEqual(["editor", "cut.toma", "That isn't a file on this computer."]);
+  });
+
+  it("opens the project chosen in the editor through Home", async () => {
+    const { s, input } = await home({ "cut.toma": "ok" }, { path: `${ROOT}\\cut.toma` });
+    await waitFor(() => expect(s().screen).toBe("editor"));
+    expect([s().project!.id, s().homeIntent]).toEqual(["cut.toma", null]);
     expect(input).not.toHaveBeenCalled();
   });
 

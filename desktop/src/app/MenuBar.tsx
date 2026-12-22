@@ -75,7 +75,7 @@ export function MenuBar() {
       label: "File",
       items: [
         { label: "New project…", keys: "Ctrl+N", run: askNewProject },
-        { label: "Open project…", keys: "Ctrl+O", run: () => s.goHome("open") },
+        { label: "Open project…", keys: "Ctrl+O", run: () => void s.chooseProject() },
         "separator",
         { label: "Project settings…", run: askSettings },
         { label: "Export…", disabled: exportBlocked !== null, run: () => s.openExport() },
@@ -189,7 +189,7 @@ export function MenuBar() {
       if (k !== "n" && k !== "o") return;
       e.preventDefault();
       if (k === "n") askNewProject();
-      else api.getState().goHome("open");
+      else void api.getState().chooseProject();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

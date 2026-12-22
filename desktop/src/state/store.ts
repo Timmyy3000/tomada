@@ -171,7 +171,8 @@ export interface EditorState {
   /** The keyboard shortcuts sheet is open (? key, Help menu). */
   shortcuts: boolean;
   /** What Home does once it shows: "open" asks for a project file (File → Open project… in the editor). */
-  homeIntent: "open" | null;
+  /** What Home does once it shows: ask for a project, or open the one chosen. */
+  homeIntent: "open" | { path: string } | null;
   /** The app's own engine: running, stopped on its own (the app says so at once), or starting again. */
   engine: { state: "up" } | { state: "down"; error?: string } | { state: "restarting" };
   /** Counts engine restarts, so what holds the old engine (the live-refresh watch) is set up again. */
@@ -288,7 +289,9 @@ export interface EditorActions {
   openShortcuts(): void;
   closeShortcuts(): void;
   loadHome(): Promise<void>;
-  goHome(intent?: "open"): void;
+  goHome(intent?: "open" | { path: string }): void;
+  /** File > Open project: asks for the file, and leaves the project shown only once one is chosen. */
+  chooseProject(): Promise<void>;
   openProject(id: Id): Promise<void>;
   /** The open project again from the start, as when it is opened. On Home, with the reason, if it can't be. */
   reopen(): Promise<void>;
@@ -534,6 +537,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const hand = new HandChanges();
     const solid = new Map<Id, number>();
     let waiting = 0;
+    let choosing = false;
     /** Stops the export running now, when the client can cancel one. */
     let exportAbort: AbortController | null = null;
     let captionAbort: AbortController | null = null;
@@ -1038,6 +1042,20 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       goHome: (intent) => {
         set({ screen: "home", playing: false, toast: carried(null), homeIntent: intent ?? null });
         void get().loadHome();
+      },
+      chooseProject: async () => {
+        // The browser's own dialog (the demo) belongs to Home's file input.
+        if (!client.pickProjectPath) return get().goHome("open");
+        if (choosing || get().busy) return;
+        choosing = true;
+        try {
+          const path = await client.pickProjectPath();
+          if (path) get().goHome({ path });
+        } catch (e) {
+          get().notify(plainError(e).text);
+        } finally {
+          choosing = false;
+        }
       },
       // Home's entries run one at a time: a second one while busy would leave a project behind and clear busy early.
       openProject: async (id) => {
