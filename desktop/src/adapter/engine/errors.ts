@@ -89,6 +89,12 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   // Hide and lock (0.41).
   { re: /^(Video|Audio) track (\d+) is locked; unlock it/i, say: ([stream, n]) => `${trackName(stream!, n!)} is locked. Unlock it first.` },
   { re: /^Layer "[^"]*" is locked; unlock it/i, say: () => "That text or graphic is locked. Unlock it first." },
+  {
+    // Any refusal of a file by what it holds: "…. The engine reads MP4, … and OGG files, and … under one of those names,
+    // by what they hold and not by their name, …". The kinds are the engine's to word (src/media.rs READS).
+    re: /\bThe engine reads (.+?), by what /i,
+    say: ([kinds]) => `Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`,
+  },
   // Export (render_range).
   {
     re: /^"(?:.*\/)?([^"/]+)" already exists; pass overwrite/i,

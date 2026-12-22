@@ -119,6 +119,8 @@ Anything running as the user can write these records, so they can widen what a s
 ## Paths
 
 - A path argument is relative to the first workspace root. An absolute path is accepted only when it lies inside one of the roots; anything else is refused with `unsafe_path`. Media has to be inside the workspace before `media_import`; the engine links it there and never copies it.
+- A path is judged as text before the disk is asked about it, whether a caller gives it or a project holds it: asking about `\\server\share\x.mp4` makes Windows contact that server, and a project can come from somebody else. Two kinds pass: a relative path that stays in the first root, and a whole path (`C:\...`, or `/...` elsewhere) inside a root, by its real path or the one it was given by. Links on the way are read and judged the same way before they are followed.
+- A path on a network share passes only when a root is on that share. Any other spelling is refused, naming the server when there is one: `\\.\` and `\\?\` paths other than the `\\?\C:\...` and `\\?\UNC\...` the engine writes itself, paths from the top of the current drive (`\x.mp4`), and drive paths without a slash (`D:x.mp4`).
 - Paths in results are absolute and resolved. On Windows they take the long form that starts with `\\?\`.
 - File types are checked by extension: `.toma` for a project, `.png` for a frame, `.wav` for sound, `.mkv` (lossless) or `.mp4` (for viewing) for a range. An output replaces an existing file only with `"overwrite": true`, and never the project or a source file it links.
 
