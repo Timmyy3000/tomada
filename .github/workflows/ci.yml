@@ -1,6 +1,6 @@
 name: CI
 
-# One job builds the engine's test programs and several run them; the app is tested beside them. "CI passed" at the end
+# Several jobs share the engine's tests; the app is tested beside them. "CI passed" at the end
 # is the one answer. What it runs, and how to run the same here: docs/development.md.
 on:
   push:
@@ -64,7 +64,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: engine-tests
-          # engine-build saves it.
+          # The first of engine-tests saves it.
           save-if: false
       - run: cargo nextest run --locked --lib --profile ci
       - name: List them, for the count at the end
@@ -78,13 +78,20 @@ jobs:
             target/nextest/ci/junit.xml
           overwrite: true
 
-  engine-build:
+  # The tests in tests/. Each job builds the engine and its own share of the files, and runs them: passing the programs
+  # on from one job that builds them all took longer, because the others had to wait for it.
+  engine-tests:
     needs: plan
     if: needs.plan.outputs.engine == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/nextest
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -93,54 +100,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: engine-tests
-      # All that `cargo test` builds, the unit tests aside.
-      - run: cargo nextest archive --locked --bins --examples --test '*' --archive-file tests.tar.zst
-      - name: Share the tests out
+          save-if: ${{ matrix.job == 1 }}
+      # What `cargo test` builds beside the test files goes to the first job.
+      - name: This job's share
         run: |
-          cargo nextest list --archive-file tests.tar.zst --message-format json > list-integration.json
-          python3 scripts/ci_shards.py split --list list-integration.json --shards 6 --out shards
-      - uses: actions/upload-artifact@v4
-        with:
-          name: engine-tests
-          path: |
-            tests.tar.zst
-            shards/
-          compression-level: 0
-          retention-days: 3
-          overwrite: true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: engine-results-list
-          path: list-integration.json
-          overwrite: true
+          echo "SHARE=$(python3 scripts/ci_shards.py share --job ${{ matrix.job }} --jobs ${{ strategy.job-total }}) ${{ matrix.job == 1 && '--bins --examples' || '' }}" >> "$GITHUB_ENV"
+      - run: cargo nextest run --locked $SHARE --profile ci
+      - name: List them, for the count at the end
+        run: cargo nextest list --locked $SHARE --message-format json > list-${{ matrix.job }}.json
       # nextest doesn't run these.
-      - run: cargo test --locked --doc
-
-  engine-tests:
-    needs: engine-build
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/media-tools
-      - uses: ./.github/actions/nextest
-      - uses: actions/download-artifact@v4
-        with:
-          name: engine-tests
-          path: ${{ runner.temp }}/engine
-      # Unpacked where they were built: the tests know the engine's program by its full path.
-      - run: |
-          cargo-nextest nextest run --profile ci --archive-file "$RUNNER_TEMP/engine/tests.tar.zst" \
-            --extract-to . --extract-overwrite --workspace-remap . -E "$(cat "$RUNNER_TEMP/engine/shards/shard-${{ matrix.shard }}.txt")"
+      - if: matrix.job == 1
+        run: cargo test --locked --doc
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: engine-results-${{ matrix.shard }}
-          path: target/nextest/ci/junit.xml
+          name: engine-results-${{ matrix.job }}
+          path: |
+            list-${{ matrix.job }}.json
+            target/nextest/ci/junit.xml
           overwrite: true
 
   # The app without the engine.
@@ -242,7 +219,7 @@ jobs:
   # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
   passed:
     name: CI passed
-    needs: [plan, engine-unit, engine-build, engine-tests, desktop, desktop-engine]
+    needs: [plan, engine-unit, engine-tests, desktop, desktop-engine]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
