@@ -674,7 +674,7 @@ impl FrameReader {
     }
 
     /// [`FrameReader::open`] for a part of the picture: left, top, width and
-    /// height, all even. The colours are those of the whole picture from four
+    /// height, all even except where the picture itself ends. The colours are those of the whole picture from four
     /// pixels inside the cut.
     pub fn open_part(file: &Path, part: (u32, u32, u32, u32), cut: bool, first: i64, last: i64, seek: Option<&Seek>) -> Result<FrameReader> {
         let (x, y, width, height) = part;
@@ -977,6 +977,16 @@ mod probe_tests {
             for (i, rgb) in got {
                 assert!(rgb == all[wanted[i] as usize], "{wanted:?}: the one at {i}");
             }
+        }
+        // Odd sides: to the very last row and column.
+        let odd = dir.join("odd.mkv");
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=161x91:r=30:d=0.2", "-pix_fmt", "yuv420p", "-c:v", "ffv1"]).arg(&odd).status().unwrap();
+        assert!(made.success());
+        let all_of = FrameReader::open(&odd, 161, 91, 0, 2, None).unwrap().frame(2).unwrap().to_vec();
+        let mut part = FrameReader::open_part(&odd, (20, 10, 141, 81), true, 0, 2, None).unwrap();
+        let rgb = part.frame(2).unwrap();
+        for row in 4..81 {
+            assert!(rgb[(row * 141 + 4) * 3..][..137 * 3] == all_of[((10 + row) * 161 + 24) * 3..][..137 * 3], "odd, row {row}");
         }
         // A transport stream has no list of its frames, and a seek in it may land late.
         let stream = dir.join("film.ts");

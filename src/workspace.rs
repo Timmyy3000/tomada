@@ -3956,14 +3956,8 @@ impl Workspace {
                 return Ok(made);
             }
         }
-        // What a crash left behind. A matte being written now is written to all the time.
-        for left in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let name = left.file_name().to_string_lossy().into_owned();
-            let old = left.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 3600));
-            if name.starts_with('.') && name.ends_with(".tmp") && old {
-                let _ = std::fs::remove_file(left.path());
-            }
-        }
+        // Held until the matte is in place. What a crash left behind goes.
+        let _making = crate::paths::making(&folder)?;
         // A matte is never written over: one whose sheet was deleted may still mask a clip.
         let free = (1..).map(|n| if n == 1 { name.clone() } else { format!("{name}-{n}") }).find(|n| !folder.join(format!("{n}.mkv")).exists() && !folder.join(format!("{n}.png")).exists());
         let name = free.expect("there is always another number");

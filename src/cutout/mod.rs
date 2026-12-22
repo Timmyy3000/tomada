@@ -12,6 +12,7 @@
 //! some 65 KB per person and 260 KB for each key frame.
 
 pub mod grid;
+pub mod kept;
 pub mod models;
 mod sheet;
 
@@ -687,10 +688,10 @@ fn passes(count: usize, anchor: usize, corrected: &[usize]) -> Vec<Pass> {
 /// Read and prepare the key frames of `order`, in that order, a few at a
 /// time: a file is only read forward, so a way back is read in short runs.
 fn read_keys(o: &Order, keys: &[i64], order: &[usize], send: impl Fn(Result<Key>) -> bool) {
-    /// Key frames held at once on a way back, and asked of one decoder.
-    const BACK: usize = 8;
+    /// Key frames asked of one decoder.
     const RUN: usize = 64;
     let (w, h) = (o.width, o.height);
+    let most_back = depth(w * h * 3, 200_000_000, 8).max(1);
     let whole = (0.0, 0.0, w as f32, h as f32);
     let (see, low) = (Shrink::new((w, h), whole, (SEE, SEE)), Shrink::new((w, h), whole, LOW));
     let grid = Grid::new((0, 0, w, h), w, h);
@@ -721,7 +722,7 @@ fn read_keys(o: &Order, keys: &[i64], order: &[usize], send: impl Fn(Result<Key>
             });
             read.map(|_| forward)
         } else {
-            let back = (1 + rest.windows(2).take_while(|w| w[1] + 1 == w[0]).count()).min(BACK);
+            let back = (1 + rest.windows(2).take_while(|w| w[1] + 1 == w[0]).count()).min(most_back);
             let mut at = rest[..back].to_vec();
             at.sort_unstable();
             let mut held = Vec::new();
@@ -1263,14 +1264,22 @@ fn luma(r: f32, g: f32, b: f32) -> f32 {
     (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
 }
 
+/// How many things of `bytes` each may wait in `room` bytes: at most `most`,
+/// and none when one alone is too large.
+fn depth(bytes: usize, room: usize, most: usize) -> usize {
+    (room / bytes.max(1)).min(most)
+}
+
 /// The part of the picture to look at for edges: round `on`, with room, and
 /// the size to look at it: sides of whole 32s, and few enough pixels to be
 /// quick. With fewer still, the rims of glasses go first. `ready` is used when it is about right; the part grows to its shape.
 ///
-/// Sides are even: colour is stored for two pixels at a time.
+/// Its corners are even, or the picture's own edge: colour is stored for two
+/// pixels at a time.
 fn part_of(on: Rect, width: usize, height: usize, ready: &[(usize, usize)]) -> (Rect, (usize, usize)) {
     let ((x0, y0, x1, y1), net) = part_near(on, width, height, ready);
-    let even = |lo: usize, hi: usize, size: usize| (lo & !1, ((hi + 1) & !1).min(size & !1).max((lo & !1) + 2));
+    // Where the picture itself has an odd side, its last row or column is alone.
+    let even = |lo: usize, hi: usize, size: usize| (lo & !1, ((hi + 1) & !1).min(size).max((lo & !1) + 1));
     let ((x0, x1), (y0, y1)) = (even(x0, x1, width), even(y0, y1, height));
     ((x0, y0, x1, y1), net)
 }
@@ -1561,12 +1570,14 @@ pub fn make(
     let count = order.last - order.first + 1;
     let mut sheet = Sheet::new(part, count);
     let (w, h) = (part.2 - part.0, part.3 - part.1);
+    // Frames waiting between two steps. A frame carries its picture along.
+    let waiting = depth(w * h * 3, 60_000_000, 3);
     let result = std::thread::scope(|scope| -> Result<Option<(i64, f32)>> {
         let plan = &plan;
         // Each step on a thread of its own, a few frames apart: read, look
         // at what is known, ask the edge model (here), bring together, draw,
         // write. The slowest sets the pace.
-        let (send, read) = sync_channel::<Result<(i64, Vec<u8>)>>(3);
+        let (send, read) = sync_channel::<Result<(i64, Vec<u8>)>>(waiting);
         scope.spawn(move || {
             let cut = (part.0 as u32, part.1 as u32, w as u32, h as u32);
             let seek = order.index.seek(order.first, order.last);
@@ -1583,7 +1594,7 @@ pub fn make(
                 }
             }
         });
-        let (send, looked) = sync_channel::<Result<(Frame, Known)>>(3);
+        let (send, looked) = sync_channel::<Result<(Frame, Known)>>(waiting);
         scope.spawn(move || {
             let shrink = Shrink::new((w, h), (0.0, 0.0, w as f32, h as f32), plan.net);
             let grid = Grid::new(part, order.width, order.height);
@@ -1609,8 +1620,8 @@ pub fn make(
                 }
             }
         });
-        let (hand, answered) = sync_channel::<(Frame, Known, Vec<f32>)>(3);
-        let (send, together) = sync_channel::<(Frame, Together, Refined)>(3);
+        let (hand, answered) = sync_channel::<(Frame, Known, Vec<f32>)>(waiting);
+        let (send, together) = sync_channel::<(Frame, Together, Refined)>(waiting);
         scope.spawn(move || {
             for (frame, known, net) in answered {
                 let clock = crate::timing::start();
@@ -1624,7 +1635,7 @@ pub fn make(
                 }
             }
         });
-        let (send, drawn) = sync_channel::<(Frame, Drawn)>(3);
+        let (send, drawn) = sync_channel::<(Frame, Drawn)>(waiting);
         scope.spawn(move || {
             let mut last = None;
             for (frame, t, refined) in together {
@@ -1672,7 +1683,7 @@ pub fn make(
         };
         let ran = run();
         drop((hand, looked));
-        let wrote = writing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "drawing the matte failed")));
+        let wrote = writing.join().unwrap_or_else(|_| Err(Error::new(Code::Io, "drawing the matte failed")));
         ran.and(wrote)
     });
     let taken = result?;
