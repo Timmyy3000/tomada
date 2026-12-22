@@ -2,6 +2,7 @@
 
 use crate::contract::{Code, Error, Result};
 
+#[derive(Clone)]
 pub struct Rgba {
     pub width: u32,
     pub height: u32,

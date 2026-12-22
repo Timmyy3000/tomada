@@ -78,6 +78,29 @@ fn fs_plate(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(top, bot, f.y).rgb, cover * plate.look.y);
 }
 
+// The same for a picture with alpha, premultiplied: what effect files leave.
+// The pipeline blends it as premultiplied source-over.
+@fragment
+fn fs_plate_alpha(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = pos.xy - plate.centres.xy;
+    let q = vec2<f32>(plate.back.x * d.x + plate.back.y * d.y, plate.back.z * d.x + plate.back.w * d.y) + plate.centres.zw;
+    let inside = min(min(q.x, plate.sizes.z - q.x), min(q.y, plate.sizes.w - q.y)) * plate.look.x;
+    let cover = clamp(inside + 0.5, 0.0, 1.0);
+    if (cover <= 0.0) {
+        discard;
+    }
+    let hi = plate.sizes.xy - vec2<f32>(1.0, 1.0);
+    let s = clamp(q * (plate.sizes.xy / plate.sizes.zw) - vec2<f32>(0.5, 0.5), vec2<f32>(0.0, 0.0), hi);
+    let i0 = floor(s);
+    let f = s - i0;
+    let i1 = min(i0 + vec2<f32>(1.0, 1.0), hi);
+    let a = textureLoad(plate_tex, vec2<i32>(i32(i0.x), i32(i0.y)), 0);
+    let b = textureLoad(plate_tex, vec2<i32>(i32(i1.x), i32(i0.y)), 0);
+    let c = textureLoad(plate_tex, vec2<i32>(i32(i0.x), i32(i1.y)), 0);
+    let e = textureLoad(plate_tex, vec2<i32>(i32(i1.x), i32(i1.y)), 0);
+    return mix(mix(a, b, f.x), mix(c, e, f.x), f.y) * (cover * plate.look.y);
+}
+
 // ---------- coverage accumulation: exact signed area per edge ----------
 //
 // Each instance is one line segment of a flattened outline. Its quad spans from

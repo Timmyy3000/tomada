@@ -1,0 +1,236 @@
+use super::file::{Input, Param};
+use super::*;
+use crate::contract::Code;
+
+const HEAD: &str = r#"/* tomada effect
+{
+  "name": "mine", "version": "1", "description": "d", "use_when": "u", "fails_when": "f",
+  "kind": "filter", "inputs": ["picture"],
+  "params": [{ "name": "amount", "type": "number", "label": "Amount", "unit": "fraction", "min": 0, "max": 1, "default": 0.5 }]
+}
+*/
+"#;
+
+fn with(code: &str) -> crate::contract::Result<File> {
+    File::parse(&format!("{HEAD}{code}"))
+}
+
+fn body(code: &str) -> crate::contract::Result<File> {
+    with(&format!("fn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv);\n}}\n"))
+}
+
+#[test]
+fn the_template_is_a_file_that_passes() {
+    let file = File::parse_own(TEMPLATE).unwrap();
+    assert_eq!(file.manifest.params.len(), 5, "one of each kind");
+    assert!(file.manifest.takes(Input::Time) && !file.manifest.takes(Input::Seed));
+    assert!(file.work > 500 && file.work < MAX_WORK / 10, "{}", file.work);
+    // Its name is kept, so a copy has to be given its own.
+    let copied = File::parse(TEMPLATE).unwrap_err();
+    assert!(copied.code == Code::InvalidEffect && copied.message.contains("derived_from"), "{copied}");
+    File::parse(&TEMPLATE.replace("\"name\": \"template\"", "\"name\": \"dusk\"")).unwrap();
+}
+
+#[test]
+fn line_endings_do_not_change_the_hash() {
+    let unix = body("").unwrap();
+    let windows = File::parse(&format!("\u{feff}{}", unix.source.replace('\n', "\r\n"))).unwrap();
+    assert_eq!((unix.hash.as_str(), unix.source.as_str()), (windows.hash.as_str(), windows.source.as_str()));
+    assert_eq!(unix.hash, crate::state::sha256_hex(unix.source.as_bytes()));
+}
+
+/// Every error names the author's own line, whatever Tomada adds below.
+#[test]
+fn an_error_names_the_line_in_the_file() {
+    let code = 8; // the first line after HEAD, counted from 1
+    let at = |file: crate::contract::Result<File>, line: usize, says: &str| {
+        let e = file.expect_err(says);
+        assert_eq!(e.code, Code::InvalidEffect, "{e}");
+        assert!(e.message.starts_with(&format!("line {line}: ")), "line {line}, {says}: {e}");
+        assert!(e.message.contains(says), "{says}: {e}");
+    };
+    at(
+        with("fn effect(uv: vec2f) -> vec4f {\n  let a = 1.0;\n  return tint(uv);\n}\n"),
+        code + 2,
+        "tint",
+    );
+    at(
+        with("fn effect(uv: vec2f) -> vec4f {\n  return sample(uv) + vec3f(1.0);\n}\n"),
+        code + 1,
+        "(of type vec4f) and",
+    );
+    at(
+        with("fn effect(uv: vec2f) -> vec4f {\n  let t = time;\n  return sample(uv);\n}\n"),
+        code + 1,
+        "put \"time\" in the manifest's inputs",
+    );
+    at(
+        with("fn effect(uv: vec2f) -> vec4f {\n  let s = seed;\n  return sample(uv);\n}\n"),
+        code + 1,
+        "put \"seed\"",
+    );
+    // A brace left open is the author's, not Tomada's.
+    at(with("fn effect(uv: vec2f) -> vec4f {\n  return sample(uv);\n"), code + 1, "missing }");
+    at(
+        with("fn luma(c: vec3f) -> f32 { return c.r; }\nfn effect(uv: vec2f) -> vec4f { return sample(uv); }\n"),
+        code,
+        "Tomada has a helper",
+    );
+    at(with("fn effect(uv: vec2f) -> vec3f {\n  return sample(uv).rgb;\n}\n"), code, "returns vec4f");
+    // The manifest's lines count too.
+    at(File::parse(&HEAD.replace("\"max\": 1,", "\"max\": 1 oops,")), 5, "the manifest");
+    at(File::parse(&HEAD.replace("\"kind\": \"filter\"", "\"kind\": \"swirl\"")), 4, "swirl");
+    at(
+        File::parse("fn effect(uv: vec2f) -> vec4f { return vec4f(1.0); }"),
+        1,
+        "starts with its manifest",
+    );
+    let missing = with("fn other(uv: vec2f) -> vec4f { return sample(uv); }\n").unwrap_err();
+    assert!(missing.message.contains("no function \"effect\""), "{missing}");
+}
+
+#[test]
+fn a_loop_needs_an_end_that_can_be_counted() {
+    for (code, why) in [
+        ("var s = 0.0; for (var i = 0; i < 64; i++) { s += f32(i); }", "up"),
+        ("for (var i = 64; i > 0; i--) { }", "down"),
+        (
+            "for (var i = 0u; i <= 10u; i += 2u) { if (f32(i) > params.amount) { break; } }",
+            "unsigned, with a way out",
+        ),
+        ("const N = 16; for (var i = 0; i < N * 2; i = i + 1) { }", "a constant of the author's"),
+        ("for (var a = 0.0; a < 6.28; a += 0.1) { }", "a fraction"),
+        ("for (var x = -4; x <= 4; x++) { for (var y = -4; y <= 4; y++) { } }", "one inside another"),
+        ("for (var i = 0; 8 > i; i++) { continue; }", "turned round, going on"),
+        ("for (var i = 0; i < 64 && params.amount > 0.1; i++) { }", "with a second condition"),
+    ] {
+        body(code).unwrap_or_else(|e| panic!("{why}: {e}"));
+    }
+    for (code, why) in [
+        ("loop { }", "none"),
+        ("while (params.amount >= 0.0) { }", "a param"),
+        ("var i = 0; while (i < 10) { }", "never counted"),
+        ("var i = 0; loop { i++; if (i > 10) { break; } }", "counted in its body"),
+        ("for (var i = 0; i < i32(params.amount * 10.0); i++) { }", "an end from a param"),
+        ("for (var i = i32(params.amount); i < 10; i++) { }", "a start from a param"),
+        ("for (var i = 0; i < 10; i++) { i = 0; }", "set back"),
+        ("for (var i = 0; i < 10; i++) { let p = &i; *p = 0; }", "set back through a pointer"),
+        ("for (var i = 0; i < 10; i++) { back(&i); }", "set back by a function"),
+        ("for (var i = 0; i < 10; i--) { }", "the wrong way"),
+        ("for (var i = 0; i < 10; i += 0) { }", "no step"),
+        ("for (var i = 0; i != 11; i += 2) { }", "past its end"),
+        ("for (var i = 10u; i >= 0u; i--) { }", "never below 0"),
+        ("for (var i = 2147483000; i <= 2147483647; i++) { }", "wrapping round"),
+        ("for (var a = 100000000.0; a < 100000010.0; a += 0.1) { }", "a step lost to rounding"),
+        ("for (var i = 0; i < 100000; i++) { }", "too many turns"),
+        ("for (;;) { }", "nothing"),
+    ] {
+        let file = with(&format!(
+            "fn back(p: ptr<function, i32>) {{ *p = 0; }}\nfn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv);\n}}\n"
+        ));
+        let e = file.err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.starts_with("line 10: this loop has no fixed end"), "{why}: {e}");
+    }
+}
+
+#[test]
+fn the_work_of_one_pixel_is_counted_and_capped() {
+    let plain = body("").unwrap().work;
+    let some = body("var c = vec4f(0.0); for (var i = 0; i < 100; i++) { c += sample(uv); }").unwrap().work;
+    assert!(some > plain + 100 * 20, "a hundred samples: {some}, none: {plain}");
+    let e = body("var c = vec4f(0.0); for (var i = 0; i < 200; i++) { for (var j = 0; j < 200; j++) { c += sample(uv); } }").unwrap_err();
+    assert!(e.message.contains("operations for one pixel"), "{e}");
+    // Also through functions that call functions.
+    let e = with("fn a(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 90; i++) { c += sample(uv); } return c; }\nfn b(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 90; i++) { c += a(uv); } return c; }\nfn effect(uv: vec2f) -> vec4f { return b(uv); }\n").unwrap_err();
+    assert!(e.message.contains("operations for one pixel"), "{e}");
+}
+
+#[test]
+fn an_effect_has_nothing_of_its_own_to_bind() {
+    let effect = "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n";
+    for (code, says) in [
+        ("@group(0) @binding(5) var<storage, read_write> out: array<f32>;\n", "declares no bindings"),
+        ("@group(1) @binding(0) var other: texture_2d<f32>;\n", "declares no bindings"),
+        ("var<workgroup> shared_one: f32;\n", "declares no bindings"),
+        ("@fragment fn main() -> @location(0) vec4f { return vec4f(1.0); }\n", "no entry points"),
+        ("override speed: f32 = 1.0;\n", "no overrides"),
+        ("var<private> big: array<vec4f, 100000>;\n", "more than"),
+        ("fn peek() -> f32 { return tomada_given.size.x; }\n", "Tomada's own"),
+    ] {
+        let e = with(&format!("{code}{effect}")).expect_err(says);
+        assert!(e.message.starts_with("line 8: ") && e.message.contains(says), "{says}: {e}");
+    }
+}
+
+#[test]
+fn a_manifest_says_what_is_wrong_with_it() {
+    let effect = "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n";
+    let changed = |from: &str, to: &str| {
+        assert!(HEAD.contains(from), "{from}");
+        File::parse(&format!("{}{effect}", HEAD.replace(from, to)))
+    };
+    for (from, to, code, says) in [
+        ("\"mine\"", "\"Mine\"", Code::InvalidEffect, "a-z"),
+        ("\"mine\"", "\"glow\"", Code::InvalidEffect, "Tomada's own"),
+        ("\"version\": \"1\"", "\"version\": \"\"", Code::InvalidEffect, "version"),
+        ("\"use_when\": \"u\"", "\"use_when\": \" \"", Code::InvalidEffect, "use_when"),
+        ("\"fails_when\": \"f\",", "", Code::InvalidEffect, "fails_when"),
+        ("\"filter\"", "\"transition\"", Code::Unsupported, "transition"),
+        ("\"filter\"", "\"generator\"", Code::Unsupported, "generator"),
+        ("[\"picture\"]", "[\"picture\", \"backdrop\"]", Code::Unsupported, "backdrop"),
+        ("[\"picture\"]", "[\"time\"]", Code::InvalidEffect, "reads a picture"),
+        (
+            "[\"picture\"],",
+            "[\"picture\"], \"passes\": [{ \"function\": \"effect\" }, { \"function\": \"effect\" }],",
+            Code::Unsupported,
+            "more than one pass",
+        ),
+        (
+            "[\"picture\"],",
+            "[\"picture\"], \"passes\": [{ \"function\": \"effect\", \"size\": \"half\" }],",
+            Code::Unsupported,
+            "smaller than full",
+        ),
+        ("\"name\": \"amount\"", "\"name\": \"loop\"", Code::InvalidEffect, "WGSL keeps that word"),
+        ("\"default\": 0.5", "\"default\": 2", Code::InvalidEffect, "from 0 to 1"),
+        ("\"min\": 0", "\"min\": 3", Code::InvalidEffect, "min must be below max"),
+        ("\"unit\": \"fraction\",", "", Code::InvalidEffect, "unit"),
+        ("\"label\": \"Amount\",", "\"label\": \"Amount\", \"speed\": 1,", Code::InvalidEffect, "speed"),
+    ] {
+        let e = changed(from, to).expect_err(to);
+        assert!(e.code == code && e.message.contains(says), "{to}: {e}");
+    }
+    let file = changed(
+        "\"type\": \"number\", \"label\": \"Amount\", \"unit\": \"fraction\", \"min\": 0, \"max\": 1, \"default\": 0.5",
+        "\"type\": \"colour\", \"label\": \"Tint\", \"default\": \"#FF8000\"",
+    )
+    .unwrap();
+    assert!(matches!(&file.manifest.params[0], Param::Color { default, .. } if default.to_string() == "#ff8000"));
+    assert!(
+        changed("\"version\"", &format!("\"derived_from\": \"{}\", \"version\"", "x".repeat(MAX_SOURCE_BYTES)))
+            .unwrap_err()
+            .message
+            .contains("bytes")
+    );
+}
+
+/// A project from before effect files keeps its state, its hashes and its
+/// stored operations: a blur is written exactly as it always was.
+#[test]
+fn a_blur_is_stored_as_it_was() {
+    use crate::contract::{Effect, Keyframes, Op};
+    let state = r#"{"id":"fx1","effect":"blur","radius":12.0}"#;
+    let bypassed = r#"{"id":"fx2","effect":"blur","radius":0.0,"bypass":true}"#;
+    for text in [state, bypassed] {
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<Effect>(text).unwrap()).unwrap(), text);
+    }
+    let lane = r#"{"property":"effect","effect":"fx1","param":"radius","keys":[{"at":"6/5","value":12.0,"ease":"linear"}]}"#;
+    assert_eq!(serde_json::to_string(&serde_json::from_str::<Keyframes>(lane).unwrap()).unwrap(), lane);
+    for op in [
+        r#"{"op":"add_effect","clip":"a","effect":"blur","radius":12.0,"id":"fx1","index":0}"#,
+        r#"{"op":"update_effect","clip":"a","id":"fx1","radius":8.0,"bypass":false,"index":1}"#,
+        r#"{"op":"set_keyframe","clip":"a","property":"effect","effect":"fx1","param":"radius","at":"1","value":3.0,"ease":"smooth"}"#,
+    ] {
+        assert_eq!(serde_json::to_string(&serde_json::from_str::<Op>(op).unwrap()).unwrap(), op);
+    }
+}

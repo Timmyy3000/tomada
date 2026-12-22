@@ -117,20 +117,24 @@ pub struct Placed {
     pub transform: Transform,
     /// The standard deviation of the blur of the picture at its framed size,
     /// in canvas pixels: every blur of the clip's stack that is not
-    /// bypassed, as one. Zero for none.
+    /// bypassed, as one. Zero for none, and when `looks`.
     pub blur: f64,
+    /// An effect file draws on the picture: its whole stack, blurs included,
+    /// is drawn in order. See [`crate::effects::look`].
+    pub looks: bool,
 }
 
 impl Placed {
     /// True when the picture is the canvas exactly, opaque: what a clip
     /// with no framing and no transform is.
     pub fn plain(&self, canvas: Canvas) -> bool {
-        self.transform == Transform::NONE && self.blur == 0.0 && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
+        self.transform == Transform::NONE && self.blur == 0.0 && !self.looks && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
     }
 
-    /// True when nothing below the picture can show.
+    /// True when nothing below the picture can show. An effect file can
+    /// make any part of it see-through.
     pub fn covers(&self, canvas: Canvas) -> bool {
-        self.transform == Transform::NONE && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
+        self.transform == Transform::NONE && !self.looks && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
     }
 }
 
@@ -141,7 +145,7 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
     let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
     let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
     let mut transform = c.transform.unwrap_or(Transform::NONE);
-    let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius).collect();
+    let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius.unwrap_or(0.0)).collect();
     for lane in &c.keyframes {
         let value = value_at(&lane.keys, at)?;
         match (lane.property, value) {
@@ -149,8 +153,8 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
             (Animated::Scale, KeyValue::Number(v)) => transform.scale = v,
             (Animated::Rotation, KeyValue::Number(v)) => transform.rotation = v,
             (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v,
-            (Animated::Effect, KeyValue::Number(v)) => {
-                if let Some(i) = c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()) {
+            (Animated::Effect, value) => {
+                if let (Some(i), KeyValue::Number(v)) = (c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()), value) {
                     radii[i] = v;
                 }
             }
@@ -158,8 +162,9 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
         }
     }
     // Gaussians in a row are one Gaussian: their variances add.
+    let looks = crate::effects::look::has_looks(c);
     let variance: f64 = c.effects.iter().zip(&radii).filter(|(e, _)| !e.bypass && e.effect == EffectKind::Blur).map(|(_, r)| (r / 3.0).powi(2)).sum();
-    Ok(Placed { width, height, transform, blur: variance.sqrt() })
+    Ok(Placed { width, height, transform, blur: if looks { 0.0 } else { variance.sqrt() }, looks })
 }
 
 /// The value of a lane `at` seconds into its clip: held before the first
@@ -184,7 +189,8 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
     Ok(match (a.value, b.value) {
         (KeyValue::Number(from), KeyValue::Number(to)) => KeyValue::Number(mix(from, to)),
         (KeyValue::Point { x: x0, y: y0 }, KeyValue::Point { x: x1, y: y1 }) => KeyValue::Point { x: mix(x0, x1), y: mix(y0, y1) },
-        _ => return Err(Error::new(Code::Corrupt, "a lane of keys mixes numbers and points")),
+        (KeyValue::Color(Rgb(from)), KeyValue::Color(Rgb(to))) => KeyValue::Color(Rgb([0, 1, 2].map(|i| mix(from[i], to[i])))),
+        _ => return Err(Error::new(Code::Corrupt, "a lane of keys mixes numbers, points and colours")),
     })
 }
 

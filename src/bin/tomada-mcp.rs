@@ -68,10 +68,27 @@ fn main() {
         None => eprintln!("[tomada] frame cache: off"),
     }
     let served = tomada::mcp::serve(&mut workspace, std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+    if workspace.gpu_abandoned() {
+        // The card is still busy with an effect that took too long, and the
+        // driver would wait for it on the way out. Every file is closed or
+        // was renamed into place, so nothing is lost by not waiting.
+        abandon();
+    }
     // Dropped first: it waits for a GPU still starting, which must not be torn down mid-start.
     drop(workspace);
     if let Err(e) = served {
         eprintln!("[tomada] {e}");
         std::process::exit(1);
     }
+}
+
+/// End the process at once, without the driver's own clean-up. Windows ends
+/// the other threads first by itself.
+fn abandon() -> ! {
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(0)
+    }
+    #[cfg(not(unix))]
+    std::process::exit(0)
 }

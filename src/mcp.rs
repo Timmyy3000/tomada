@@ -31,6 +31,7 @@ Captions: add_cue puts a cue of text on timeline time, burned over everything in
 Rendering is incremental: a composited frame is kept under a key made of everything that decides its pixels, and render_png, render_range and render_compare reuse it from any revision, branch or range in which that picture appears again. Each result's reuse says which frames were reused, which were rendered and which needed no compositing. \
 After an edit, only the frames it changes are drawn again. Pass clean: true to draw every frame from the project alone, or call render_verify to check an incremental render against a clean one frame by frame. cache_status shows the cache and its size limit; cache_clear empties it. \
 Picture: on a timeline the video clip on the highest track is on top and fills the canvas; set_transform scales, turns, moves or fades a clip, and then the clips on the tracks below show round and through it. \
+Effects: add_effect puts one on a video clip: blur, or an effect file by name, which is one drawing function in WGSL with a manifest of its parameters. To make a new look, effect_read template for a commented example, write your own, effect_create to check and store it, effect_test to see it on a sheet and measure it, then add_effect with params; set_keyframe moves any number, colour or point of it. effect_list shows what there is; effect_read gives any effect's source to learn from. \
 Sound: every audio clip is a whole-sample copy of its source and all heard tracks are summed: a track that is muted is left out of every mix, render and export; render_audio, audio_measure and render_range list it in silent_tracks when it has a clip in the range, and render_compare does not report it. set_clip_gain sets the level of a whole clip and stays with it through trims, moves and cuts; set_gain changes the level of part of one clip, such as a single word, by exact timeline seconds; it touches only that clip's samples inside the interval, which timeline_inspect lists under gains. set_fade fades a clip in and out; set_track gives a track a role, mutes it or sets its level (to hear some tracks alone, pass tracks to the render; solo is not stored); set_master_gain sets the level of the whole mix, stored in the project, and timeline_inspect lists every track with whether it is heard; set_duck makes a track such as music go down under every clip placed on tracks with the roles it names, such as voiceover, and timeline_inspect lists each duck with its samples. \
 render_audio writes a range of the mix as a .wav at a fixed master_gain_db (a level for that render, on top of the project's own master level), for previewing an edit and for comparing two revisions sample by sample; render only the edited interval for a quick preview. render_audio and audio_measure keep decoded sound in the cache by the content of its file, so a mix after an edit does not decode again; the mix itself is always computed. render_range and render_compare decode their sound on every call. \
 Loudness is a separate step for the finished programme: audio_measure reports integrated loudness and true peak, and render_audio with loudness_target sets one level for the whole programme and reports what it measured before and after.";
@@ -162,6 +163,12 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         "additionalProperties": false });
     let motion_ref = json!({ "type": ["object", "null"], "description": "A motion, exactly as set_motion takes it (see set_motion for every channel). Often clearer to add the layer first and give it set_motion." });
     let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in Unicode code points. Must not fall inside an accented letter or other grapheme." });
+    // Said in full once, in add_effect and set_keyframe; the ops after them carry the shape.
+    let effect_params = json!({ "type": "object", "description": "Effect files only: values by param name: a number, \"#rrggbb\", { x, y }, true or false, or a choice. One left out has its default", "additionalProperties": true });
+    let lane_property = json!({ "enum": ["position", "scale", "rotation", "opacity", "effect"], "description": "With effect and param as in set_keyframe" });
+    let lane_name = json!({ "type": "string" });
+    let key_time = json!({ "type": ["integer", "string"], "description": "Seconds on the clip" });
+    let key_value = json!({ "oneOf": [ { "type": "number" }, { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false }, { "type": "string" } ] });
     let ops = json!({
         "type": "array",
         "minItems": 1,
@@ -280,17 +287,20 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "opacity": { "type": "number", "minimum": 0, "maximum": 1, "description": "0 is not drawn, 1 hides what the clip covers" },
                 "framing": { "enum": ["fit", "fill", "stretch"], "description": "How the source is sized to the canvas. Default stretch." } },
               "required": ["op", "clip"], "additionalProperties": false },
-            { "type": "object", "description": "Add an effect to a video clip's stack. Effects apply in order to the picture at the size its framing gives, before the transform, so a scaled clip shows its blur scaled with it. blur is a Gaussian with sigma radius/3 that repeats the picture's edge pixels past its edge; two blurs in a stack draw as one.",
+            { "type": "object", "description": "Add an effect to a video clip's stack: blur with a radius, or an effect file of the project with params (see effect_list). Effects apply in order to the picture at the size its framing gives, before the transform, so a scaled clip shows its effects scaled with it. blur is a Gaussian with sigma radius/3 that repeats the picture's edge pixels past its edge; neighbouring blurs draw as one.",
               "properties": { "op": { "const": "add_effect" }, "clip": { "type": "string", "description": "A video clip" },
-                "effect": { "enum": ["blur"] },
-                "radius": { "type": "number", "minimum": 0, "maximum": 100, "description": "Canvas pixels at the clip's framed size (transform scale 1). 0 changes nothing" },
+                "effect": { "type": "string", "description": "blur, or an effect file by name (the version stored last) or hash. The clip keeps that exact version" },
+                "radius": { "type": "number", "minimum": 0, "maximum": 100, "description": "blur only, required: canvas pixels at the clip's framed size (transform scale 1). 0 changes nothing" },
+                "params": effect_params,
                 "id": { "type": "string", "description": "New in the clip. Assigned when omitted" },
                 "index": { "type": "integer", "minimum": 0, "description": "Place in the stack; default the end, which applies last" },
                 "bypass": { "type": "boolean", "description": "Keep it and skip it when drawing. Default false" } },
-              "required": ["op", "clip", "effect", "radius"], "additionalProperties": false },
-            { "type": "object", "description": "Change an effect of a clip: its radius, its bypass or its place in the stack. Only the fields given change.",
+              "required": ["op", "clip", "effect"], "additionalProperties": false },
+            { "type": "object", "description": "Change an effect of a clip: its radius or params, its version, its bypass or its place in the stack. Only the fields and params given change.",
               "properties": { "op": { "const": "update_effect" }, "clip": { "type": "string" }, "id": { "type": "string", "description": "The effect" },
+                "effect": { "type": "string", "description": "Take another version of the same effect file: its name for the one stored last, or a hash. Values and keys are kept" },
                 "radius": { "type": "number", "minimum": 0, "maximum": 100 },
+                "params": { "type": "object" },
                 "bypass": { "type": "boolean" },
                 "index": { "type": "integer", "minimum": 0, "description": "Its new place in the stack" } },
               "required": ["op", "clip", "id"], "additionalProperties": false },
@@ -358,37 +368,29 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
               "properties": { "op": { "const": "set_keyframe" }, "clip": { "type": "string", "description": "A video clip" },
                 "property": { "enum": ["position", "scale", "rotation", "opacity", "effect"], "description": "position is { x, y } canvas pixels from the canvas centre; scale 1 is the framed size; rotation degrees clockwise; opacity 0 to 1; effect is a parameter of one of the clip's effects, named by effect and param" },
                 "effect": { "type": "string", "description": "property effect only: the effect's id" },
-                "param": { "enum": ["radius"], "description": "property effect only" },
+                "param": { "type": "string", "description": "property effect only: radius of a blur, or a number, color or point param of an effect file" },
                 "at": { "type": ["integer", "string"], "description": "Seconds on the clip from its first frame, exact: an integer or a fraction such as \"59/15\"" },
-                "value": { "oneOf": [ { "type": "number" }, { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false } ], "description": "A number, or { x, y } for position. The same range as the property's static value" },
+                "value": { "oneOf": [ { "type": "number" }, { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false }, { "type": "string" } ], "description": "A number, { x, y } for position and point params, or \"#rrggbb\" for color params. The same range as the property's static value" },
                 "ease": { "enum": ["linear", "ease_in", "ease_out", "smooth"], "description": "How the value moves into this key from the one before: p, p², 1-(1-p)², 3p²-2p³. Default linear for a new key" } },
               "required": ["op", "clip", "property", "at"], "additionalProperties": false },
             { "type": "object", "description": "Move a key to another time on the clip, keeping its value and easing.",
               "properties": { "op": { "const": "move_keyframe" }, "clip": { "type": "string" },
-                "property": { "enum": ["position", "scale", "rotation", "opacity", "effect"], "description": "position is { x, y } canvas pixels from the canvas centre; scale 1 is the framed size; rotation degrees clockwise; opacity 0 to 1; effect is a parameter of one of the clip's effects, named by effect and param" },
-                "effect": { "type": "string", "description": "property effect only: the effect's id" },
-                "param": { "enum": ["radius"], "description": "property effect only" },
-                "from": { "type": ["integer", "string"], "description": "Seconds on the clip from its first frame, exact: an integer or a fraction such as \"59/15\"" }, "to": { "type": ["integer", "string"], "description": "Seconds on the clip from its first frame, exact: an integer or a fraction such as \"59/15\"" } },
+                "property": lane_property, "effect": lane_name, "param": lane_name,
+                "from": key_time, "to": key_time },
               "required": ["op", "clip", "property", "from", "to"], "additionalProperties": false },
             { "type": "object", "description": "Remove one key.",
               "properties": { "op": { "const": "remove_keyframe" }, "clip": { "type": "string" },
-                "property": { "enum": ["position", "scale", "rotation", "opacity", "effect"], "description": "position is { x, y } canvas pixels from the canvas centre; scale 1 is the framed size; rotation degrees clockwise; opacity 0 to 1; effect is a parameter of one of the clip's effects, named by effect and param" },
-                "effect": { "type": "string", "description": "property effect only: the effect's id" },
-                "param": { "enum": ["radius"], "description": "property effect only" },
-                "at": { "type": ["integer", "string"], "description": "Seconds on the clip from its first frame, exact: an integer or a fraction such as \"59/15\"" } },
+                "property": lane_property, "effect": lane_name, "param": lane_name,
+                "at": key_time },
               "required": ["op", "clip", "property", "at"], "additionalProperties": false },
             { "type": "object", "description": "Remove every key of one property; its static value is used again.",
               "properties": { "op": { "const": "clear_keyframes" }, "clip": { "type": "string" },
-                "property": { "enum": ["position", "scale", "rotation", "opacity", "effect"], "description": "position is { x, y } canvas pixels from the canvas centre; scale 1 is the framed size; rotation degrees clockwise; opacity 0 to 1; effect is a parameter of one of the clip's effects, named by effect and param" },
-                "effect": { "type": "string", "description": "property effect only: the effect's id" },
-                "param": { "enum": ["radius"], "description": "property effect only" } },
+                "property": lane_property, "effect": lane_name, "param": lane_name },
               "required": ["op", "clip", "property"], "additionalProperties": false },
             { "type": "object", "description": "Replace every key of one property at once; an empty list clears it. For a motion preset such as a zoom in, send this or set_keyframe ops in one edit_apply.",
               "properties": { "op": { "const": "set_keyframes" }, "clip": { "type": "string" },
-                "property": { "enum": ["position", "scale", "rotation", "opacity", "effect"], "description": "position is { x, y } canvas pixels from the canvas centre; scale 1 is the framed size; rotation degrees clockwise; opacity 0 to 1; effect is a parameter of one of the clip's effects, named by effect and param" },
-                "effect": { "type": "string", "description": "property effect only: the effect's id" },
-                "param": { "enum": ["radius"], "description": "property effect only" },
-                "keys": { "type": "array", "items": { "type": "object", "properties": { "at": { "type": ["integer", "string"], "description": "Seconds on the clip from its first frame, exact: an integer or a fraction such as \"59/15\"" }, "value": { "oneOf": [ { "type": "number" }, { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false } ], "description": "A number, or { x, y } for position. The same range as the property's static value" }, "ease": { "enum": ["linear", "ease_in", "ease_out", "smooth"], "description": "How the value moves into this key from the one before: p, p², 1-(1-p)², 3p²-2p³. Default linear for a new key" } }, "required": ["at", "value", "ease"], "additionalProperties": false } } },
+                "property": lane_property, "effect": lane_name, "param": lane_name,
+                "keys": { "type": "array", "items": { "type": "object", "properties": { "at": key_time, "value": key_value, "ease": { "enum": ["linear", "ease_in", "ease_out", "smooth"] } }, "required": ["at", "value", "ease"], "additionalProperties": false } } },
               "required": ["op", "clip", "property", "keys"], "additionalProperties": false },
             { "type": "object", "description": "Move one edge of a clip and leave the rest where it is: the clip gets shorter or longer at that end, and what it still plays stays at the same timeline time from the same place in its source. Give exactly one of to and delta_frames. The clip keeps its id, track, level changes and fades; a fade stays at its edge. A level change the new edge cuts into is shortened to the clip (removed if nothing is left), and fades that no longer fit are shortened, the trimmed edge's first; the result's notes list each, and undo restores them exactly. Refused with nothing changed only if the trim would leave no clip, reach before the timeline or outside the source, or overlap another clip on the track. To trim a picture and its sound together, put one trim_clip for each in the same ops batch: both happen or neither, and one undo reverses both.",
               "properties": { "op": { "const": "trim_clip" }, "id": { "type": "string" },
@@ -567,6 +569,19 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                     "n_samples": { "type": "integer", "minimum": 1, "description": "How many samples: 1 up to 30 seconds at the timeline's rate." },
                     "tracks": tracks }),
             &["project", "revision", "start_sample", "n_samples"]),
+        tool("effect_create", "Check an effect file, compile it and store it in the project under its hash. Not an edit: clips are given it with add_effect, and those using an older version keep it until update_effect. Give the whole file as source, or the path of a .wgsl file. The file is WGSL that starts with /* tomada effect { manifest } */ and has fn effect(uv: vec2f) -> vec4f, returning the pixel at uv (0..1 from the top left) in sRGB with straight alpha. The manifest is JSON: name, version, description, use_when, fails_when, derived_from (optional), kind (\"filter\"), inputs ([\"picture\"], and \"time\" or \"seed\" if used), and params, each { name, type, label, default } with type number or point (also unit, min, max), color, toggle or choice (also choices). The code reads params.name, size (in pixels), time and seed, and may call sample(uv), load(vec2i), blur(uv, radius), noise(p), random(p), luma(rgb), to_linear(rgb), to_srgb(rgb), premultiply(c) and unpremultiply(c). Loops need constant bounds; bindings are not allowed. effect_read template returns a commented file to start from. An error names the line in your file.",
+            json!({ "project": project, "source": { "type": "string", "description": "The whole file" }, "path": { "type": "string", "description": "A .wgsl file in the workspace, instead of source" } }), &["project"]),
+        tool("effect_test", "See and measure an effect of the project before using it. Writes one PNG sheet: before and after at the defaults, across time, and each param low, at its default and high. Look at it. Returns for every picture the mean change and any blank, invalid or clipped pixels, the milliseconds one 1080p frame takes on this card, whether frames are the same in any order, and warnings to look at first.",
+            json!({ "project": project, "effect": { "type": "string", "description": "Its name, for the version stored last, or its hash" },
+                    "output": { "type": "string", "description": "Output path ending in .png" },
+                    "clip": { "type": "string", "description": "A video clip whose own picture to try it on, at five moments. Default a test picture with sky, skin, shadow, strong colours and fine lines" },
+                    "overwrite": { "type": "boolean", "description": "Default false." } }), &["project", "effect", "output"]),
+        tool("effect_list", "The effects there are: built in, in the workspace's effects folder (library: put one in the project with effect_create and its path), and in the project. Each with what it is for, when it fails, its params with ranges and defaults, and for the project's the clips that use it and whether this computer draws it.",
+            json!({ "project": { "type": "string", "description": "Also list the effects in this project" } }), &[]),
+        tool("effect_read", "One effect with its source, to learn from or to copy, change, rename and store with effect_create. template is a commented example that uses every kind of param.",
+            json!({ "effect": { "type": "string", "description": "A name, a hash, or template" }, "project": { "type": "string", "description": "Look in this project first" } }), &["effect"]),
+        tool("effect_allow", "Let this computer draw effect files that came with a project from someone else. Until then a render that needs one is refused with effect_not_allowed. Call it only once the person using this computer has said they trust the project. Effects made here with effect_create are already allowed.",
+            json!({ "project": project, "effect": { "type": "string", "description": "One effect, by name or hash. Default all the project has" } }), &["project"]),
         tool("app_session", "What the Tomada desktop app has open, and where this server may read and write. Call it first when the user means the project they have open and gives no path. apps has one entry per running app, each with its open projects: project is the value to pass as project to every other tool, branch is the branch the app is on, revision is the tip of that branch in the file now (pass it as expected_revision), and shown_revision is what the app last said it was showing. An empty apps means no app is running or none has a project open: ask the user for the project. roots lists every folder a path may be in; relative paths start at the first. Reads only.",
             json!({}), &[]),
         tool("project_watch", "For an app that shows a project: be told when it changes. After this call the server sends a notification each time the tip of the branch moves, whoever committed it, this server included: method notifications/tomada/revision with params {project, branch, revision, state_hash, previous_revision, can_undo, can_redo, undo_label, redo_label, author, own}. own is true for a commit made through this server, and author is the committing client's name when recorded. Commits that land within about 50 ms of each other arrive as one notification; when previous_revision is not the last revision you applied, ask timeline_diff from the one you did apply. A media_import sends notifications/tomada/media {project, added, removed} instead, because an import makes no revision. If the file can no longer be read the watch ends with notifications/tomada/watch_ended {project, reason}. Returns the tip at the moment watching began. Watching a project again moves the watch to the branch named. An agent that edits and reads results has no use for this.",
@@ -859,7 +874,7 @@ mod tests {
         let listed = tools();
         let size = |v: &Value| serde_json::to_string(v).unwrap().len();
         let total = size(&json!({ "tools": listed }));
-        assert!(total <= 100_000, "tools/list is {total} bytes");
+        assert!(total <= 103_000, "tools/list is {total} bytes");
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {

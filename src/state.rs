@@ -3,7 +3,9 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
+use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, EffectKind, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
+use crate::effects::file::Manifest;
+use crate::effects::stored::{self, Asked};
 use crate::motion::rig;
 use crate::{shape, svg};
 
@@ -22,6 +24,9 @@ pub trait AssetCheck {
     /// Place a vector layer's paths on the canvas. An error names a path
     /// that cannot be drawn at this size, or a trim with no stroke to draw.
     fn place_vector(&self, vector: &Vector) -> Result<()>;
+    /// An effect file of the project with its hash, by hash, or by name for
+    /// the version stored last.
+    fn effect(&self, name: &str) -> Result<Option<(String, Manifest)>>;
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -536,14 +541,6 @@ fn valid_transform(clip: &Clip) -> Result<()> {
     within("opacity", t.opacity, 0.0, 1.0)
 }
 
-fn valid_radius(radius: f64) -> Result<f64> {
-    if radius.is_finite() && (BLUR_RADIUS.0..=BLUR_RADIUS.1).contains(&radius) {
-        Ok(radius + 0.0)
-    } else {
-        Err(invalid(format!("a blur radius must be from {} to {} pixels, not {radius}", BLUR_RADIUS.0, BLUR_RADIUS.1)))
-    }
-}
-
 /// A lane as a request names it, checked against the clip: an effect lane
 /// names an effect of the clip and its parameter, a transform lane neither.
 fn lane_of(c: &Clip, property: Animated, effect: &Option<String>, param: &Option<EffectParam>) -> Result<(Animated, Option<String>, Option<EffectParam>)> {
@@ -574,18 +571,26 @@ fn valid_key_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
     Ok(match (property, value) {
         (Animated::Position, KeyValue::Point { x, y }) => KeyValue::Point { x: within("position x", x, -MAX_OFFSET, MAX_OFFSET)?, y: within("position y", y, -MAX_OFFSET, MAX_OFFSET)? },
         (Animated::Position, _) => return Err(invalid("a position key is a point: { \"x\": .., \"y\": .. }")),
-        (_, KeyValue::Point { .. }) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
+        // The effect says what range its parameter takes: see `stored::well_formed` and `stored::checked`.
+        (Animated::Effect, KeyValue::Number(v)) => KeyValue::Number(within("effect", v, f64::MIN, f64::MAX)?),
+        (Animated::Effect, KeyValue::Point { x, y }) => KeyValue::Point { x: within("effect x", x, f64::MIN, f64::MAX)?, y: within("effect y", y, f64::MIN, f64::MAX)? },
+        (Animated::Effect, KeyValue::Color(c)) => KeyValue::Color(c),
+        (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
         (Animated::Scale, KeyValue::Number(v)) => KeyValue::Number(within("scale", v, MIN_SCALE, MAX_SCALE)?),
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
-        (Animated::Effect, KeyValue::Number(v)) => KeyValue::Number(within("radius", v, BLUR_RADIUS.0, BLUR_RADIUS.1)?),
     })
 }
 
 /// Lanes in one order: by property, and effect lanes as their effects are stacked.
 fn sort_lanes(c: &mut Clip) {
     let effects: Vec<String> = c.effects.iter().map(|e| e.id.clone()).collect();
-    c.keyframes.sort_by_key(|l| (l.property, l.effect.as_ref().and_then(|id| effects.iter().position(|e| e == id))));
+    // Two lanes of one effect go by their parameters' names.
+    c.keyframes.sort_by(|a, b| {
+        let place = |l: &Keyframes| (l.property, l.effect.as_ref().and_then(|id| effects.iter().position(|e| e == id)));
+        let param = |l: &Keyframes| l.param.map(|p| p.as_str().to_string());
+        place(a).cmp(&place(b)).then_with(|| param(a).cmp(&param(b)))
+    });
 }
 
 /// A clip's keys as they may be stored.
@@ -659,18 +664,18 @@ fn valid_effects(clip: &Clip) -> Result<()> {
         if clip.effects[..i].iter().any(|o| o.id == e.id) {
             return Err(invalid(format!("clip {:?} already has an effect with id {:?}", clip.id, e.id)));
         }
-        valid_radius(e.radius)?;
+        stored::well_formed(clip, e)?;
     }
     // Counted with the bypassed ones, so turning one on never goes past it,
     // and at the largest value each takes, static or keyed.
     let widest = |e: &Effect| {
         let keyed = clip.keyframes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)).flat_map(|l| &l.keys).filter_map(|k| match k.value {
             KeyValue::Number(v) => Some(v),
-            KeyValue::Point { .. } => None,
+            _ => None,
         });
-        keyed.fold(e.radius, f64::max)
+        keyed.fold(e.radius.unwrap_or(0.0), f64::max)
     };
-    let stacked = clip.effects.iter().map(|e| widest(e).powi(2)).sum::<f64>().sqrt();
+    let stacked = clip.effects.iter().filter(|e| e.effect == EffectKind::Blur).map(|e| widest(e).powi(2)).sum::<f64>().sqrt();
     if stacked > MAX_STACKED_BLUR {
         return Err(invalid(format!("the blurs of clip {:?} add up to a radius of {stacked:.1} (the square root of the sum of their squares, bypassed ones included); at most {MAX_STACKED_BLUR} is drawn", clip.id)));
     }
@@ -805,6 +810,11 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
 pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     let before = state.timeline.as_ref().map(|t| t.transitions.clone()).unwrap_or_default();
     let (stored, inverse) = apply_one(state, op, rev, index_in_batch, check)?;
+    if let (Some(check), Some(clip)) = (check, sets_effects(op)) {
+        // Every value is one its effect file takes. Replay trusts what was stored.
+        let tl = timeline(state)?;
+        stored::checked(&tl.clips[find_clip(tl, clip)?], check)?;
+    }
     if before.is_empty() || matches!(op, Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } | Op::RestoreTransitions { .. }) {
         return Ok((stored, inverse));
     }
@@ -816,6 +826,21 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         return Ok((stored, inverse));
     }
     Ok((stored, Op::RestoreTransitions { transitions: before, then: Box::new(inverse) }))
+}
+
+/// The op that puts effect `e` at `index` of a clip's stack, whole.
+fn add_effect_op(clip: &str, e: Effect, index: u32, keyframes: Vec<Keyframes>) -> Op {
+    let params = (e.effect != EffectKind::Blur).then_some(e.params);
+    Op::AddEffect { clip: clip.into(), effect: e.effect, hash: e.hash, radius: e.radius, params, id: Some(e.id), index: Some(index), bypass: e.bypass, keyframes }
+}
+
+/// The clip whose effects or their keys an op sets, if it does.
+fn sets_effects(op: &Op) -> Option<&str> {
+    match op {
+        Op::AddEffect { clip, .. } | Op::UpdateEffect { clip, .. } | Op::SetKeyframe { clip, .. } | Op::SetKeyframes { clip, .. } => Some(clip),
+        Op::RestoreClip { clip } => Some(&clip.id),
+        _ => None,
+    }
 }
 
 /// The notes a commit gives for what an edit did to the transitions.
@@ -2055,7 +2080,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let whole = |t: Transform, f: Framing| Op::SetTransform { clip: clip.clone(), x: Some(t.x), y: Some(t.y), scale: Some(t.scale), rotation: Some(t.rotation), opacity: Some(t.opacity), framing: Some(f) };
             Ok((whole(after, reframed), whole(before, framed)))
         }
-        Op::AddEffect { clip, effect, radius, id, index, bypass, keyframes } => {
+        Op::AddEffect { clip, effect, hash, radius, params, id, index, bypass, keyframes } => {
             let tl = timeline(state)?;
             let at = find_clip(tl, clip)?;
             let c = &mut tl.clips[at];
@@ -2067,7 +2092,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if index as usize > c.effects.len() {
                 return Err(invalid(format!("index {index} is past the end of clip {clip:?}'s {} effects", c.effects.len())));
             }
-            let new = Effect { id: id.clone(), effect: *effect, radius: valid_radius(*radius)?, bypass: *bypass };
+            let asked = Asked { effect: Some(*effect), hash: hash.as_ref(), radius: *radius, params: params.as_ref(), bypass: Some(*bypass) };
+            let new = stored::added(id.clone(), &asked, check)?;
             c.effects.insert(index as usize, new.clone());
             if !keyframes.is_empty() {
                 if check.is_some() {
@@ -2081,15 +2107,15 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             valid_effects(c)?;
             valid_keyframes(c)?;
-            let stored = Op::AddEffect { clip: clip.clone(), effect: new.effect, radius: new.radius, id: Some(id.clone()), index: Some(index), bypass: new.bypass, keyframes: keyframes.clone() };
+            let stored = add_effect_op(clip, new, index, keyframes.clone());
             Ok((stored, Op::RemoveEffect { clip: clip.clone(), id }))
         }
-        Op::UpdateEffect { clip, id, radius, bypass, index } => {
+        Op::UpdateEffect { clip, id, effect, hash, params, radius, bypass, index } => {
             let tl = timeline(state)?;
             let at = find_clip(tl, clip)?;
             let c = &mut tl.clips[at];
-            if radius.is_none() && bypass.is_none() && index.is_none() {
-                return Err(invalid("update_effect needs at least one of radius, bypass and index"));
+            if effect.is_none() && hash.is_none() && params.is_none() && radius.is_none() && bypass.is_none() && index.is_none() {
+                return Err(invalid("update_effect needs at least one of effect, params, radius, bypass and index"));
             }
             let was = c.effects.iter().position(|e| &e.id == id).ok_or_else(|| invalid(format!("clip {clip:?} has no effect {id:?}")))?;
             let before = c.effects.remove(was);
@@ -2097,14 +2123,17 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if to as usize > c.effects.len() {
                 return Err(invalid(format!("index {to} is past the end of clip {clip:?}'s {} effects", c.effects.len() + 1)));
             }
-            let after = Effect { radius: match radius { Some(r) => valid_radius(*r)?, None => before.radius }, bypass: bypass.unwrap_or(before.bypass), ..before.clone() };
+            let after = stored::updated(&before, &Asked { effect: *effect, hash: hash.as_ref(), radius: *radius, params: params.as_ref(), bypass: *bypass }, check)?;
             if after == before && to as usize == was {
                 return Err(invalid("update_effect changes nothing"));
             }
             c.effects.insert(to as usize, after.clone());
             valid_effects(c)?;
             sort_lanes(c);
-            let whole = |e: &Effect, i: usize| Op::UpdateEffect { clip: clip.clone(), id: id.clone(), radius: Some(e.radius), bypass: Some(e.bypass), index: Some(i as u32) };
+            let whole = |e: &Effect, i: usize| {
+                let file = e.effect != EffectKind::Blur;
+                Op::UpdateEffect { clip: clip.clone(), id: id.clone(), effect: file.then_some(e.effect), hash: e.hash.clone(), params: file.then(|| e.params.clone()), radius: e.radius, bypass: Some(e.bypass), index: Some(i as u32) }
+            };
             Ok((whole(&after, to as usize), whole(&before, was)))
         }
         Op::RemoveEffect { clip, id } => {
@@ -2115,7 +2144,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let e = c.effects.remove(was);
             let (lanes, kept): (Vec<Keyframes>, Vec<Keyframes>) = std::mem::take(&mut c.keyframes).into_iter().partition(|l| l.effect.as_ref() == Some(&e.id));
             c.keyframes = kept;
-            let inverse = Op::AddEffect { clip: clip.clone(), effect: e.effect, radius: e.radius, id: Some(e.id), index: Some(was as u32), bypass: e.bypass, keyframes: lanes };
+            let inverse = add_effect_op(clip, e, was as u32, lanes);
             Ok((op.clone(), inverse))
         }
         Op::SetKeyframe { clip, property, effect, param, at, value, ease } => {
@@ -2332,6 +2361,9 @@ mod tests {
     /// Every asset is a font with every glyph.
     struct Fonts;
     impl AssetCheck for Fonts {
+        fn effect(&self, _: &str) -> Result<Option<(String, Manifest)>> {
+            Ok(None)
+        }
         fn kind(&self, _: &str) -> Result<Option<AssetKind>> {
             Ok(Some(AssetKind::Font))
         }
