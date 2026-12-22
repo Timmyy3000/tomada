@@ -59,3 +59,14 @@ it("prepares nothing while the person is in another window, and goes on when the
   fireEvent.focus(window);
   expect(screen.getByText("Preparing preview…")).toBeTruthy();
 });
+
+it("draws only the frame under the playhead while it is dragged, and goes on ahead once it stands", async () => {
+  const frame = vi.fn(async (f: number) => `still-${f}.png`);
+  const { store, still, stretch } = await shown(frame);
+  for (const f of [10, 20, 30]) {
+    act(() => store.getState().seek(f));
+    await vi.waitFor(() => expect(still()).toMatch(new RegExp(`^still-${f}\\.png`)));
+  }
+  expect(stretch).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(stretch).toHaveBeenCalledTimes(1), { timeout: 2000 });
+});

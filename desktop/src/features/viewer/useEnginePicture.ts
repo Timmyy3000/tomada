@@ -16,6 +16,11 @@ export const STRETCH_S = 0.5;
  * too, and every edit starts it again.
  */
 const AHEAD_S = { playing: 10, paused: 5 };
+/**
+ * A paused playhead that moved, or an edit, less than this ago (ms): only its own frame is drawn. The engine answers one
+ * call at a time, so a stretch begun between two moves of a scrub would keep the next frame waiting.
+ */
+const STANDS_MS = 500;
 /** No input, playback or edit for this long: files the project no longer uses may be deleted. */
 const IDLE_MS = 10_000;
 
@@ -38,6 +43,17 @@ function useIdle(playing: boolean, ...busy: unknown[]): boolean {
     };
   }, [playing, ...busy]);
   return idle;
+}
+
+/** Whether none of `deps` has changed for `ms`. */
+function useSettled(ms: number, ...deps: unknown[]): boolean {
+  const now = useMemo(() => ({}), deps); // eslint-disable-line react-hooks/exhaustive-deps
+  const [since, setSince] = useState<object | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setSince(now), ms);
+    return () => clearTimeout(timer);
+  }, [now, ms]);
+  return since === now;
 }
 
 /** Whether the person is in this window. Beside another one they work in, or hidden, nothing is prepared. */
@@ -143,9 +159,10 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   const exporting = useEditor((s) => s.exporting || s.projectCopy?.status === "running");
   const idle = useIdle(playing, active, playhead);
   const front = useInFront();
+  const stands = useSettled(STANDS_MS, active, playing, playhead);
   useEffect(() => {
-    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: (playing ? AHEAD_S.playing : AHEAD_S.paused) * seq.fps, idle, resting: exporting || !front, playing: playing ? { at: () => api.getState().frame, fps: seq.fps } : null, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
-  }, [queue, active, playing, api, playhead, stillKey, seq.fps, idle, exporting, front]);
+    queue.set(active && { engine: active.engine, stretches: active.stretches, playhead, ahead: (playing ? AHEAD_S.playing : AHEAD_S.paused) * seq.fps, idle, resting: exporting || !front || (!playing && !stands), playing: playing ? { at: () => api.getState().frame, fps: seq.fps } : null, still: stillKey === null ? null : { frame: playhead, key: stillKey } });
+  }, [queue, active, playing, api, playhead, stillKey, seq.fps, idle, exporting, front, stands]);
   useEffect(() => {
     if (playing) queue.retry();
   }, [queue, playing]);
