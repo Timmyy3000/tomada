@@ -214,8 +214,14 @@ def gpu(query):
 
 
 def load():
+    """Over three seconds: the processor's mean load and the card's highest."""
     import psutil
-    return {"cpu_percent": psutil.cpu_percent(interval=2), "gpu_percent": (gpu("utilization.gpu") or [None])[0]}
+    psutil.cpu_percent()
+    card = []
+    for _ in range(6):
+        time.sleep(0.4)
+        card.append((gpu("utilization.gpu") or [0])[0])
+    return {"cpu_percent": psutil.cpu_percent(), "gpu_percent": max(card)}
 
 
 @contextlib.contextmanager
@@ -231,6 +237,9 @@ def lock(file):
 
 class Memory:
     """The most this process's children hold together, and the most graphics memory in use beyond what was at the start."""
+    def __init__(self, every=0.1):
+        self.every = every
+
     def __enter__(self):
         self.stop, self.ram, self.base, self.vram = False, 0, (gpu("memory.used") or [0])[0], 0
         self.thread = threading.Thread(target=self.watch)
@@ -247,7 +256,7 @@ class Memory:
                     total += p.memory_info().private if os.name == "nt" else p.memory_info().rss
             self.ram = max(self.ram, total)
             self.vram = max(self.vram, (gpu("memory.used") or [0])[0] - self.base)
-            time.sleep(0.1)
+            time.sleep(self.every)
 
     def __exit__(self, *_):
         self.stop = True
@@ -304,7 +313,8 @@ def main():
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--limit", type=float, default=300, help="seconds one command may take")
     ap.add_argument("--lock", type=pathlib.Path)
-    ap.add_argument("--busy", type=float, default=20, help="refuse to time above this processor load, in percent")
+    ap.add_argument("--busy", type=float, default=20, help="refuse to time above this load of the processor or the card, in percent")
+    ap.add_argument("--memory", action="store_true", help="sample memory once a second during the first cold render, for tools too slow to render again for it")
     ap.add_argument("--concurrency", default="8", help="Remotion's")
     ap.add_argument("--workers", default="auto", help="HyperFrames'")
     ap.add_argument("--gl", default="angle", help="Remotion's")
@@ -329,10 +339,16 @@ def main():
             try:
                 if args.what == "time":
                     before = load()
-                    if before["cpu_percent"] > args.busy:
+                    if max(before.values()) > args.busy:
                         sys.exit(f"busy: {before}")
                     with lock(args.lock):
-                        for kind, seconds in getattr(race, tool)(scene, args.runs):
+                        runs = getattr(race, tool)(scene, args.runs)
+                        if args.memory:
+                            with Memory(1) as m:
+                                kind, seconds = next(runs)
+                            record(scene=scene, tool=tool, kind=kind, seconds=round(seconds, 4), load=before)
+                            record(scene=scene, tool=tool, kind="memory", ram_mb=round(m.ram / 1e6), vram_mb=round(m.vram))
+                        for kind, seconds in runs:
                             record(scene=scene, tool=tool, kind=kind, seconds=round(seconds, 4), load=before)
                 elif args.what == "memory":
                     with lock(args.lock), Memory() as m:
