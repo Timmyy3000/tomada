@@ -124,10 +124,12 @@ class Projects {
     const beside = await this.folder(folder)
       .then((f) => f.client.mediaFound(name))
       .catch(() => null);
-    const more = (a: Set<string>, b: Set<string>) => a.size > b.size && [...b].every((h) => a.has(h));
-    const own = !!beside && more(beside.found, here.found);
+    // What one side is sure of against all the other may have: a file that couldn't be looked at decides nothing.
+    type Finds = { found: Set<string>; maybe: Set<string> };
+    const more = (a: Finds, b: Finds) => a.found.size > b.found.size + b.maybe.size && [...b.found, ...b.maybe].every((h) => a.found.has(h));
+    const own = !!beside && more(beside, here);
     // A guess would stay for good: noted only when it is none.
-    if (own || (beside && more(here.found, beside.found))) await this.host.rootProject(path, own).catch(() => {});
+    if (own || (beside && more(here, beside))) await this.host.rootProject(path, own).catch(() => {});
     if (!own && !running) this.drop(keyOf(folder));
     return own;
   }

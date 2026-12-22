@@ -536,6 +536,15 @@ describe("DesktopEngineClient.exportVideo", () => {
     await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", own: true, message: expect.stringMatching(/^a\.mp4 is missing, so it can't be exported\. Put it back at .*a\.mp4/) });
     expect(os.fileOnDisk).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
     expect(exportEngine).not.toHaveBeenCalled();
+    // Another file under its name isn't missing: that is what is said.
+    vi.mocked(os.fileOnDisk).mockResolvedValue(2);
+    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ own: true, message: expect.stringMatching(/^a\.mp4 can't be exported: another file has taken its place at .*a\.mp4\. Put the original back/) });
+    // What the host can't tell about counts for neither side when a project's folder is worked out.
+    const finds = async (said: number | boolean) => (vi.mocked(os.fileOnDisk).mockResolvedValue(said), client.mediaFound("Cut.toma"));
+    const it_ = "m".repeat(64);
+    expect(await finds(1)).toEqual({ found: new Set([it_]), maybe: new Set(), all: true });
+    expect(await finds(true)).toEqual({ found: new Set(), maybe: new Set([it_]), all: true });
+    expect(await finds(2)).toEqual({ found: new Set(), maybe: new Set(), all: false });
   });
 
   it("makes exports/ and picks a free name before rendering, so an earlier export is never replaced", async () => {

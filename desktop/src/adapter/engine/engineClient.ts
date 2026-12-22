@@ -765,7 +765,9 @@ export class EngineClient implements TomadaClient {
       if (outsideWorkspace(this.root, m.path)) throw EngineError.own("media", `${m.name} can't be exported. ${exportOutsideRoot(stripVerbatim(this.root))}`);
       if (!this.options.mediaPresent) continue;
       const abs = mediaPath(this.root, m.path);
-      if ((await this.onDisk(m)) !== "there") throw EngineError.own("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);
+      const disk = await this.onDisk(m);
+      if (disk === "other") throw EngineError.own("media", `${m.name} can't be exported: another file has taken its place at ${abs}. Put the original back, or import the new one.`);
+      if (disk === "missing") throw EngineError.own("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);
     }
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();
@@ -1118,19 +1120,21 @@ export class EngineClient implements TomadaClient {
    * The media of the project `rel` that is found from this client's root, by hash, and whether that is all of it. Media
    * outside the root is left out: it is the same file for every root. This only reads; the project isn't opened.
    */
-  async mediaFound(rel: string): Promise<{ found: Set<string>; all: boolean }> {
+  async mediaFound(rel: string): Promise<{ found: Set<string>; maybe: Set<string>; all: boolean }> {
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: rel, detail: "full" });
     const inside = status.media.filter((m) => !outsideWorkspace(this.root, m.path));
-    const there = await Promise.all(inside.map(async (m) => (await this.onDisk(m)) === "there"));
-    const found = new Set(inside.filter((_, i) => there[i]).map((m) => m.hash));
-    return { found, all: found.size === inside.length };
+    const there = await Promise.all(inside.map(async (m) => this.onDisk(m)));
+    const those = (is: string | undefined) => inside.filter((_, i) => there[i] === is).map((m) => m.hash);
+    const [found, maybe] = [new Set(those("there")), new Set([...those("unsure"), ...those(undefined)])];
+    return { found, maybe, all: found.size + maybe.size === inside.length };
   }
 
-  /** Whether media inside the root is where the project has it. Another file under its name isn't it: its size differs. */
-  private async onDisk(m: EngineMedia): Promise<"there" | "other" | "missing" | undefined> {
+  /** Whether media inside the root is where the project has it. Another file under its name isn't it: its size differs. "unsure": the host couldn't look. */
+  private async onDisk(m: EngineMedia): Promise<"there" | "other" | "missing" | "unsure" | undefined> {
     const said = await this.options.mediaPresent?.(mediaPath(this.root, m.path));
     if (said === undefined) return undefined;
-    return said === false ? "missing" : typeof said === "number" && said !== m.bytes ? "other" : "there";
+    if (typeof said === "boolean") return said ? "unsure" : "missing";
+    return said === m.bytes ? "there" : "other";
   }
 
   /** Every asset of `p`. The host is asked once about all the media outside the root. */
@@ -1150,7 +1154,7 @@ export class EngineClient implements TomadaClient {
     if (addedAt === undefined) this.addedAt.set(m.hash, (addedAt = this.now()));
     const outside = outsideWorkspace(this.root, m.path);
     const disk = outside ? (answer?.state === "missing" ? "missing" : "there") : await this.onDisk(m);
-    const present = disk === undefined ? undefined : disk === "there";
+    const present = disk === undefined ? undefined : disk === "there" || disk === "unsure";
     const asset = toMediaAsset(m, fps, {
       root: this.root,
       addedAt,

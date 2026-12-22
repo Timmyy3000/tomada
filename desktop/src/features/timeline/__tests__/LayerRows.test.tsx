@@ -204,6 +204,16 @@ describe("text and graphics on the timeline", () => {
     click(800, 750);
     await act(async () => {});
     expect(store.getState().selectedLayerIds).toEqual([]);
+    // Words that stick out from behind a smaller picture are picked where they do, and only there.
+    const whole = store.getState().project!;
+    const w = whole.sequence.frame.width;
+    act(() => store.setState({ project: { ...whole, sequence: { ...whole.sequence, clips: whole.sequence.clips.map((c) => ({ ...c, transform: { ...c.transform, x: (800 * w) / 1920 - w, y: 0 } as never })) } } }));
+    click(750, 750);
+    await act(async () => {});
+    expect(store.getState().selectedLayerIds).toEqual([]);
+    click(850, 750);
+    await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["under-1"]));
+    act(() => (store.setState({ project: whole }), store.getState().selectLayers([])));
     const p = store.getState().project!;
     act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, clips: p.sequence.clips.map((c) => ({ ...c, seeThrough: true as const })) } } }));
     click(800, 750);

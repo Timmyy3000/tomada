@@ -35,14 +35,14 @@ function fake(folder: string) {
 }
 
 /** `roots`: what the native side has noted, which outlasts the app. */
-function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null, roots = new Map<string, boolean>(), media: { here: string[]; beside: string[]; all: string[] } = { here: [], beside: [], all: [] }) {
-  const finds = (which: string[]) => vi.fn(async () => ({ found: new Set(which), all: which.length === media.all.length }));
+function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null, roots = new Map<string, boolean>(), media: { here: string[]; beside: string[]; all: string[]; unsure?: { here?: string[]; beside?: string[] } } = { here: [], beside: [], all: [] }) {
+  const finds = (which: string[], maybe: string[] = []) => vi.fn(async () => ({ found: new Set(which), maybe: new Set(maybe), all: which.length + maybe.length === media.all.length }));
   const base = fake(WORK);
-  Object.assign(base.client, { mediaFound: finds(media.here) });
+  Object.assign(base.client, { mediaFound: finds(media.here, media.unsure?.here) });
   const opened = new Map<string, ReturnType<typeof fake>>();
   const open = vi.fn(async (folder: string) => {
     const f = fake(folder);
-    Object.assign(f.client, { mediaFound: finds(media.beside) });
+    Object.assign(f.client, { mediaFound: finds(media.beside, media.unsure?.beside) });
     opened.set(folder, f);
     return f.client;
   });
@@ -183,11 +183,35 @@ describe("projects anywhere", () => {
     ];
     for (const [here, beside, opens, noted] of cases) {
       const roots = new Map<string, boolean>();
-      const { client, open } = setup(chosen, CLIENTS, roots, { here, beside, all });
+      const { client, open, opened } = setup(chosen, CLIENTS, roots, { here, beside, all });
       const why = `${here} / ${beside}`;
       expect([why, (await client.openProject("Clients/one.toma")).id]).toEqual([why, opens === "folder" ? ONE : "Clients/one.toma"]);
       expect([why, roots.get(ONE)]).toEqual([why, noted]);
       if (here.length === all.length) expect(open).not.toHaveBeenCalled();
+      // The folder that lost has no engine left running.
+      else expect([why, opened.get(CLIENTS)!.calls.some((c) => c[0] === "close")]).toEqual([why, opens === "workspace"]);
+    }
+  });
+
+  it("keeps the engine of a folder that was running already, though another project there opens from the workspace", async () => {
+    const { client, opened } = setup(chosen, CLIENTS, new Map([[ONE, true]]), { here: ["a"], beside: ["a"], all: ["a", "b"] });
+    await client.openProject(ONE);
+    expect((await client.openProject("Clients/two.toma")).id).toBe("Clients/two.toma");
+    expect(opened.get(CLIENTS)!.calls.some((c) => c[0] === "close")).toBe(false);
+  });
+
+  it("notes a folder only by files it is sure of", async () => {
+    const all = ["a", "b"];
+    for (const media of [
+      // Its folder has more for certain, but the workspace may have it too; and the other way round.
+      { here: ["a"], beside: all, all, unsure: { here: ["b"] } },
+      { here: [], beside: ["a"], all, unsure: { here: ["b"] } },
+      { here: ["a"], beside: [], all, unsure: { beside: ["a", "b"] } },
+    ]) {
+      const roots = new Map<string, boolean>();
+      const { client } = setup(chosen, CLIENTS, roots, media);
+      expect((await client.openProject("Clients/one.toma")).id).toBe("Clients/one.toma");
+      expect([media, roots.size]).toEqual([media, 0]);
     }
   });
 

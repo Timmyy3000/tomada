@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import { useHeaderSlots } from "../../../app/layout/headerSlots";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { MediaPanel } from "../MediaPanel";
 
@@ -100,4 +101,100 @@ it("doesn't go round in circles where drawing a row more moves the list by less 
     expect(first(list)).toBe(drawn);
   }
   expect(reads).toBeLessThan(100);
+});
+
+describe("a long list that changes under the person", () => {
+  /** As a browser lays it out: rows of uneven height, by view and width, below the room kept for those not drawn. */
+  const layout = (width: () => number) => {
+    const columnsOf = (list: Element) => (list.getAttribute("data-view") === "grid" ? Number(/repeat\((\d+)/.exec((list as HTMLElement).style.gridTemplateColumns)?.[1] ?? 1) : 1);
+    const height = (list: Element, r: number) => (columnsOf(list) === 1 ? (r % 5 ? 44 : 62) : Math.round(width() / columnsOf(list)) + (r % 4 ? 20 : 60));
+    const indexOf = (el: Element) => Number(el.getAttribute("aria-posinset")) - 1;
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(width);
+    vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+      if (!this.dataset.assetId) return 0;
+      const list = this.parentElement!;
+      const c = columnsOf(list);
+      const first = list.querySelector("[data-asset-id]")!;
+      let y = parseFloat((first.previousElementSibling as HTMLElement | null)?.style.height || "0");
+      for (let r = Math.floor(indexOf(first) / c); r < Math.floor(indexOf(this) / c); r++) y += height(list, r);
+      return y;
+    });
+    const list = () => screen.getByRole("listbox");
+    const items = () => screen.getAllByRole("option");
+    return {
+      list,
+      /** The first file in view, and whether the files drawn fill the view. */
+      seen: () => {
+        const [at, c] = [list().scrollTop, columnsOf(list())];
+        const bottom = (el: HTMLElement) => el.offsetTop + height(list(), Math.floor(indexOf(el) / c));
+        const all = items();
+        return { first: indexOf(all.find((el) => bottom(el) > at) ?? all.at(-1)!), full: all[0]!.offsetTop <= at && (indexOf(all.at(-1)!) === 999 || bottom(all.at(-1)!) >= at + 500), drawn: all.length };
+      },
+    };
+  };
+  const resizes: (() => void)[] = [];
+  const start = async (view: "grid" | "list") => {
+    let width = 340;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly cb: () => void) {}
+      observe() { resizes.push(this.cb); }
+      unobserve() {}
+      disconnect() { resizes.splice(0, resizes.length, ...resizes.filter((f) => f !== this.cb)); }
+    });
+    const page = layout(() => width);
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const p = store.getState().project!;
+    store.setState({ project: { ...p, media: Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: i })) } });
+    // Where Media's Import and view buttons go when it is docked.
+    useHeaderSlots.setState({ slots: { media: document.body.appendChild(document.createElement("div")) } });
+    render(
+      <StoreContext.Provider value={store}>
+        <MediaPanel docked />
+      </StoreContext.Provider>,
+    );
+    const toggle = (to: string) => fireEvent.click(screen.getByRole("button", { name: `Show as ${to}` }));
+    if (page.list().getAttribute("data-view") !== view) toggle(view);
+    const scroll = (y: number) => ((page.list().scrollTop = y), fireEvent.scroll(page.list()));
+    return { ...page, store, toggle, scroll, resize: (w: number) => act(() => ((width = w), [...resizes].forEach((f) => f()))) };
+  };
+  afterEach(() => (useHeaderSlots.getState().slots.media?.remove(), useHeaderSlots.setState({ slots: {} }), vi.unstubAllGlobals(), localStorage.clear(), resizes.splice(0)));
+
+  for (const view of ["grid", "list"] as const)
+    it(`follows the ${view} after a visit to Effects, and an edit after it draws no more than it needs`, async () => {
+      const { store, seen, scroll } = await start(view);
+      scroll(9000);
+      const was = seen();
+      expect(was).toMatchObject({ full: true });
+      expect(was.first).toBeGreaterThan(50);
+      for (const tool of ["effects", "text"] as const) {
+        act(() => store.setState({ railTool: tool }));
+        expect(screen.queryByRole("listbox")).toBeNull();
+        act(() => store.setState({ railTool: "media" }));
+        expect(seen()).toEqual({ ...was, drawn: expect.any(Number) });
+      }
+      for (const y of [14000, 300, 21000]) {
+        scroll(y);
+        act(() => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence } } })));
+        expect([y, seen().full, seen().drawn < 90]).toEqual([y, true, true]);
+      }
+    });
+
+  it("keeps the file at the top where it is through another view and another width", async () => {
+    const { seen, scroll, toggle, resize } = await start("grid");
+    scroll(30000);
+    const { first } = seen();
+    expect(first).toBeGreaterThan(200);
+    // Its row starts with it, or a file or two before.
+    const near = () => expect([seen().full, first - seen().first >= 0 && first - seen().first < 4]).toEqual([true, true]);
+    toggle("list");
+    near();
+    toggle("grid");
+    near();
+    for (const w of [345, 420, 560, 300, 341]) {
+      resize(w);
+      near();
+    }
+  });
 });
