@@ -4,7 +4,7 @@
   "identifier": "dev.tomada.desktop.dev",
   "build": {
     "devUrl": "http://127.0.0.1:5183",
-    "beforeDevCommand": "bun run dev --port 5183"
+    "beforeDevCommand": "bun run vite preview --outDir dist-devapp --port 5183 --strictPort --host 127.0.0.1"
   },
   "app": {
     "windows": [

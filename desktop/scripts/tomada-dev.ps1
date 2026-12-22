@@ -23,7 +23,8 @@
   copy in <Root>\app\desktop\scripts, which finds its own folder.
   Programs in <Root>\tools are used before the installed ones: put bun.exe there if the installed Bun is too old.
 
-  The app runs with `tauri dev` from <Root>\app: an interface change made there shows at once.
+  The app runs with `tauri dev` from <Root>\app, but optimised like a release, so it is as fast as one: each start
+  builds the interface (a few seconds), and a change made there shows after a restart.
 
 .EXAMPLE
   desktop\scripts\tomada-dev.ps1 update -Root E:\tomada-dev -Workspace E:\films
@@ -109,6 +110,8 @@ function Set-Environment([string]$Target) {
   $env:CARGO_TARGET_DIR = Join-Path $Root "target\$Target"
   $env:CARGO_BUILD_JOBS = "$Jobs"
   $env:TOMADA_HOME = Join-Path $env:APPDATA 'Tomada Dev'
+  # The app's native side reads a megabyte of project from the engine at a time: unoptimised, that alone takes a second.
+  if ($Target -eq 'app') { $env:CARGO_PROFILE_DEV_OPT_LEVEL = '2' }
 }
 
 # --- the running app ----------------------------------------------------------
@@ -338,7 +341,10 @@ switch ($Command) {
       # What Help shows is what runs: the linked engine is always the current pair's.
       $linked = Get-ChildItem 'src-tauri\binaries' -Filter 'tomada-mcp-*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
       if (-not $linked -or -not (Same-File $linked.FullName (Engine-Exe $pair))) { & (Join-Path $PSScriptRoot 'link-engine.ps1') -Engine (Engine-Exe $pair) }
-      & cmd.exe /c "bun run tauri dev --config $Config --features dev-app > `"$Log`" 2>&1"
+      # A release's React, not the development one, which takes several times as long for each frame.
+      & cmd.exe /c "bun run vite build --mode devapp --outDir dist-devapp > `"$Log`" 2>&1"
+      if ($LASTEXITCODE -ne 0) { throw "The interface didn't build.`n`n$((Get-Content -LiteralPath $Log -Tail 12) -join "`n")" }
+      & cmd.exe /c "bun run tauri dev --config $Config --features dev-app >> `"$Log`" 2>&1"
       if ($LASTEXITCODE -ne 0) { throw "tauri dev stopped with exit code $LASTEXITCODE.`n`n$((Get-Content -LiteralPath $Log -Tail 12) -join "`n")" }
     } catch {
       $run.failed = $true

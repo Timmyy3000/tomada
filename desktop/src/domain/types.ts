@@ -1,3 +1,4 @@
+import type { Layer } from "./layers";
 import type { ClipLevels, TrackDuck } from "./mix";
 /**
  * UI-side view of a Tomada project. The engine owns the real model; these types
@@ -113,6 +114,8 @@ export interface Clip {
   sound?: Partial<ClipSound>;
   /** Engine only: level changes, fades and clip gain in seconds, as the engine mixes them. Overrides `sound` in the mix. */
   levels?: ClipLevels;
+  /** Engine only: what is under it can show through its picture (a mask, an effect file). */
+  seeThrough?: true;
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
   /** Animated properties, one track each, shaped as docs/effects-keyframes-transitions.md has them. */
@@ -224,6 +227,8 @@ export interface Sequence {
   clips: Clip[];
   /** Engine only: where the last text or graphics layer with a duration of its own ends. Layers aren't clips here. */
   graphicsEnd?: Frames;
+  /** Engine only: text and graphics, in drawing order, lowest first (domain/layers.ts). Absent when there are none. */
+  layers?: Layer[];
   /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
   masterGainDb?: number;
   /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */

@@ -251,7 +251,7 @@ pub fn take_opened_project(state: State<'_, Projects>) -> Option<String> {
 pub async fn pick_project(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let mut dialog = app.dialog().file().set_parent(&window).set_title("Open project").add_filter("Tomada project", &["toma"]);
-    if let Some(dir) = there(app.state::<Projects>().new_projects()).or_else(|| crate::workspace(&app).ok()) {
+    if let Some(dir) = there(app.state::<Projects>().new_projects(), Path::is_dir).or_else(|| crate::workspace(&app).ok()) {
         dialog = dialog.set_directory(dir);
     }
     let Some(picked) = dialog.blocking_pick_file() else { return Ok(None) };
@@ -319,17 +319,20 @@ pub fn project_rooted(state: State<'_, Projects>, path: String) -> Option<bool> 
     saved.roots.iter().find(|r| same(&r.project, Path::new(&path))).map(|r| r.own)
 }
 
-/// Note it, once: a project never changes from one to the other.
+/// Note it. A project never changes from one to the other, but one just `made` can have the name of one that is gone.
 #[tauri::command(async)]
-pub fn root_project(state: State<'_, Projects>, path: String, own: bool) {
-    if project_rooted(state.clone(), path.clone()).is_none() {
-        state.change(|s| s.roots.push(Rooted { project: path.into(), own }));
+pub fn root_project(state: State<'_, Projects>, path: String, own: bool, made: bool) {
+    if made || project_rooted(state.clone(), path.clone()).is_none() {
+        state.change(|s| {
+            s.roots.retain(|r| !same(&r.project, Path::new(&path)));
+            s.roots.push(Rooted { project: path.into(), own });
+        });
     }
 }
 
-/// `dir` when it is there now. A dead network folder counts as away, soon.
-fn there(dir: Option<PathBuf>) -> Option<PathBuf> {
-    dir.filter(|d| answers_in_time(vec![d.clone()], |d| d.is_dir()) == [Some(true)])
+/// `dir` when it is there now, as `look` says. A dead network folder counts as away, soon.
+fn there(dir: Option<PathBuf>, look: impl Fn(&Path) -> bool + Send + Sync + 'static) -> Option<PathBuf> {
+    dir.filter(|d| answers_in_time(vec![d.clone()], move |d| look(&d)) == [Some(true)])
 }
 
 /// Where new projects go: null for the workspace. Ready to use when it is there, so it is asked for at the start and again
@@ -348,7 +351,7 @@ pub fn new_projects_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, Proje
 pub async fn pick_new_projects_folder(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     let mut dialog = app.dialog().file().set_parent(&window).set_title("Folder for new projects");
-    if let Some(dir) = there(app.state::<Projects>().new_projects()).or_else(|| crate::workspace(&app).ok()) {
+    if let Some(dir) = there(app.state::<Projects>().new_projects(), Path::is_dir).or_else(|| crate::workspace(&app).ok()) {
         dialog = dialog.set_directory(dir);
     }
     let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
@@ -542,19 +545,30 @@ mod tests {
         let path = dir.join("film/cut.toma").to_str().unwrap().to_owned();
         let a = app(Projects::load(Some(dir.join("data"))));
         assert_eq!(project_rooted(a.state(), path.clone()), None);
-        root_project(a.state(), path.clone(), true);
-        root_project(a.state(), path.clone(), false);
+        root_project(a.state(), path.clone(), true, false);
+        root_project(a.state(), path.clone(), false, false);
         a.state::<Projects>().choose(Path::new(&path)).unwrap();
         a.state::<Projects>().forget(Path::new(&path));
-        assert_eq!(project_rooted(app(Projects::load(Some(dir.join("data")))).state(), path), Some(true));
+        assert_eq!(project_rooted(app(Projects::load(Some(dir.join("data")))).state(), path.clone()), Some(true));
+        // Deleted in Explorer, and another made under its name.
+        root_project(a.state(), path.clone(), false, true);
+        assert_eq!(project_rooted(app(Projects::load(Some(dir.join("data")))).state(), path), Some(false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_folder_that_is_away_is_not_where_a_picker_starts() {
         let dir = temp("start");
-        assert_eq!(there(Some(dir.clone())), Some(dir.clone()));
-        assert_eq!(there(Some(dir.join("gone"))), None);
+        assert_eq!(there(Some(dir.clone()), Path::is_dir), Some(dir.clone()));
+        assert_eq!(there(Some(dir.join("gone")), Path::is_dir), None);
+        // One whose server is dead: Windows takes half a minute to say so, and the picker doesn't wait for it.
+        let t = std::time::Instant::now();
+        let dead = |_: &Path| {
+            std::thread::sleep(Duration::from_secs(30));
+            true
+        };
+        assert_eq!(there(Some(dir.clone()), dead), None);
+        assert!(t.elapsed() < LOOK * 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

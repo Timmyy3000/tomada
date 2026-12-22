@@ -18,6 +18,8 @@ import { barHeight, levelAt, usePeaks } from "./peaks";
 import { envelopePath } from "../timeline/Waveform";
 import { UnplayableMark, useEngineDraws } from "./UnplayableMark";
 import { OverlayScroll } from "../../components/OverlayScroll";
+import { flushSync } from "react-dom";
+import { useListWindow } from "./listWindow";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -81,6 +83,10 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   // Unknown until measured (and 0 while collapsed): keep the last width.
   const [width, setWidth] = useState<number | null>(null);
   const hasProject = project !== null;
+  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath, not its elements.
+  const effects = useEditor((s) => s.railTool === "effects");
+  const text = useEditor((s) => s.railTool === "text");
+  const elsewhere = docked && (effects || text);
   useLayoutEffect(() => {
     const el = panelRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -91,7 +97,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [hasProject]);
+  }, [hasProject, elsewhere]);
   const { view, columns, narrow, forcedList } = mediaLayout(width, preferred);
   const toggleView = () => {
     const next = preferred === "grid" ? "list" : "grid";
@@ -133,15 +139,11 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   const [dropping, setDropping] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
 
   // The panel stays mounted while collapsed so search, filters and import results survive.
   // Chromium drops a scroll offset under display: none, so keep it and put it back on reopen.
   const open = useMediaOpen();
   const listScroll = useRef(0);
-  useLayoutEffect(() => {
-    if (open && listRef.current) listRef.current.scrollTop = listScroll.current;
-  }, [open]);
   const collapse = () => {
     document.getElementById(RAIL_MEDIA_ID)?.focus();
     setMediaCollapsed(true);
@@ -162,6 +164,17 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     return [...list].sort(cmp[sort]);
   }, [media, folderId, type, query, sort]);
 
+  // A long film has a thousand files: only those in view are drawn.
+  const drawn = useListWindow(visible.length, columns, [sort, type, folderId, query].join("|"), [view, columns, width].join("|"));
+  const listRef = drawn.scroller;
+  useLayoutEffect(() => {
+    if (open && listRef.current) listRef.current.scrollTop = listScroll.current;
+  }, [open]);
+  const bring = (id: Id) => {
+    const i = visible.findIndex((m) => m.id === id);
+    if (i >= 0) drawn.bring(i);
+  };
+
   // Linked selection: a clip picked on the timeline highlights its source here. A pick made
   // while the panel was hidden is scrolled to on reopen (after the restored offset); an
   // unchanged selection leaves the restored offset alone.
@@ -169,6 +182,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   useEffect(() => {
     if (!open || !selectedAssetId || scrolledTo.current === selectedAssetId) return;
     scrolledTo.current = selectedAssetId;
+    bring(selectedAssetId);
     const row = listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(selectedAssetId)}"]`);
     row?.scrollIntoView?.({ block: "nearest" });
   }, [selectedAssetId, open]);
@@ -232,9 +246,6 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   };
   // Docked, Import lives in the Media tab group's header; on its own, in the panel's header.
   const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
-  // The wand (17A) shows Effects in Media's place; Media keeps its state underneath.
-  const effects = useEditor((s) => s.railTool === "effects");
-  const text = useEditor((s) => s.railTool === "text");
   const importButton = (
     <>
       {!forcedList && (
@@ -261,7 +272,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     s.previewSource(id);
   };
 
-  const focusRow = (id: Id) => listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`)?.focus();
+  const focusRow = (id: Id) => (flushSync(() => bring(id)), listRef.current?.querySelector<HTMLElement>(`[data-asset-id="${CSS.escape(id)}"]`)?.focus());
 
   const onListKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!visible.length) return;
@@ -321,7 +332,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 
   if (!project) return null;
   const activeIdx = visible.findIndex((m) => m.id === selectedAssetId);
-  const tabStop = activeIdx >= 0 ? activeIdx : 0;
+  const tabStop = activeIdx >= drawn.from && activeIdx < drawn.to ? activeIdx : drawn.from;
   const heading = folderId === null ? "All media" : (folders.find((f) => f.id === folderId)?.name ?? "All media");
   const folderLabels: Record<string, string> = { all: `All media (${media.length})` };
   for (const f of folders) folderLabels[f.id] = `${f.name} (${media.filter((m) => m.folderId === f.id).length})`;
@@ -504,7 +515,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       ) : (
         <OverlayScroll
           wrapperClassName={styles.listWrap}
-          viewportRef={listRef}
+          viewportRef={drawn.attach}
           className={view === "grid" ? styles.grid : styles.list}
           style={view === "grid" ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
           role="listbox"
@@ -515,7 +526,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             if (open) listScroll.current = e.currentTarget.scrollTop;
           }}
         >
-          {visible.map((m, i) => (
+          {drawn.before > 0 && <div role="presentation" className={styles.spacer} style={{ height: drawn.before }} />}
+          {visible.slice(drawn.from, drawn.to).map((m, i) => (
             <MediaRow
               key={m.id}
               grid={view === "grid"}
@@ -527,12 +539,15 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
               selected={m.id === selectedAssetId}
               inSource={playTarget === "source" && sourceAssetId === m.id}
               used={used.has(m.id)}
-              tabIndex={i === tabStop ? 0 : -1}
+              index={drawn.from + i}
+              count={visible.length}
+              tabIndex={drawn.from + i === tabStop ? 0 : -1}
               onClick={() => preview(m.id)}
               onDoubleClick={() => void api.getState().insertAtPlayhead(m.id)}
               onPointerDown={(e) => onItemPointerDown(e, m)}
             />
           ))}
+          {drawn.after > 0 && <div role="presentation" className={styles.spacer} style={{ height: drawn.after }} />}
         </OverlayScroll>
       )}
 
@@ -551,6 +566,8 @@ function MediaRow({
   selected,
   inSource,
   used,
+  index,
+  count,
   tabIndex,
   onClick,
   onDoubleClick,
@@ -567,6 +584,9 @@ function MediaRow({
   selected: boolean;
   inSource: boolean;
   used: boolean;
+  /** Its place in the whole list, which is only partly on the page. */
+  index: number;
+  count: number;
   tabIndex: number;
   onClick: () => void;
   onDoubleClick: () => void;
@@ -592,6 +612,8 @@ function MediaRow({
     <div
       role="option"
       aria-selected={selected}
+      aria-posinset={index + 1}
+      aria-setsize={count}
       tabIndex={tabIndex}
       data-asset-id={asset.id}
       className={[grid ? styles.tile : styles.row, problem && styles.problem].filter(Boolean).join(" ")}
