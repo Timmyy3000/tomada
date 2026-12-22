@@ -137,7 +137,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(r.rejected[0]!.reason).toMatch(/outside the project workspace/);
     expect(r.rejected[1]!.reason).toMatch(/outside the project workspace/);
     expect(r.rejected[2]!.reason).toMatch(/does not exist/);
-    expect(r.rejected[3]!.reason).toMatch(/ffprobe/);
+    expect(r.rejected[3]!.reason).toMatch(/reading "bad\.mp4" failed/);
     project = await a.openProject(project.id);
     expect(project.media.map((m) => m.id)).toEqual([r.imported[0]!.id]);
   });
@@ -404,8 +404,8 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const reopened = await a.openProject(project.id);
     expect(reopened.sequence.clips).toEqual(project.sequence.clips);
     expect(await a.historyState(project.id)).toEqual(history);
-    // Session-held track settings don't survive; the engine's do.
-    expect(reopened.sequence.tracks.find((x) => x.id === "V1")).toMatchObject({ locked: false, color: null });
+    // A colour is this session's alone; a lock and a mute are the project's.
+    expect(reopened.sequence.tracks.find((x) => x.id === "V1")).toMatchObject({ locked: true, color: null });
     expect(reopened.sequence.tracks.find((x) => x.id === "A1")!.muted).toBe(true);
     project = reopened;
   });

@@ -59,7 +59,7 @@ describe.skipIf(!BIN)("a frame taken apart for a hand (TOMADA_MCP)", { timeout: 
     // The picture is what the box is round, to a pixel or two.
     expect([region.x - mine.x0, region.y - mine.y0, region.x + region.width - mine.x1].every((d) => Math.abs(d) <= 2)).toBe(true);
     expect(above!.region.x).toBeGreaterThan(region.x + region.width);
-    expect(await size(parts!.rest.split(/[\\/]/).pop()!)).toBeGreaterThan(0);
+    expect(await size(parts!.rest.split("?")[0]!.split(/[\\/]/).pop()!)).toBeGreaterThan(0);
     // With one between them: each on its own, to be moved together. And nothing for what isn't on screen.
     expect((await client.frameParts(id, ["under", "over"], 10))!.runs.map((r) => r.moves)).toEqual([true, false, true]);
     expect(await client.frameParts(id, ["under"], 59)).toBeNull();
