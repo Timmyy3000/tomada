@@ -3531,9 +3531,15 @@ impl Workspace {
         // The new disk's room, asked again below once the media are known.
         let size = conn.path().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
         room_for(pending.tmp(), size)?;
-        store::copy_to(&conn, &file)?;
+        // The records are changed in a draft, and the file to hand on is then
+        // written from the draft's records: a file changed in place would
+        // keep old paths in its unused parts.
+        let writing = |e: std::io::Error| Error::new(Code::Io, format!("writing {output:?}: {e}"));
+        let draft = pending.tmp().join("draft");
+        std::fs::create_dir(&draft).map_err(writing)?;
+        store::copy_to(&conn, &draft.join(&name))?;
         // From here on the copy says what the project is; the project itself may move on.
-        let mut copy = store::open(&file)?;
+        let mut copy = store::open(&draft.join(&name))?;
         let mut used = HashSet::new();
         for branch in store::branches(&copy)? {
             let (_, state, _) = store::replay(&copy, Some(branch.tip))?;
@@ -3563,8 +3569,13 @@ impl Workspace {
         let total = found.iter().map(|(_, from, _)| Ok(Self::size_and_time(from)?.0)).sum::<Result<u64>>()?;
         room_for(pending.tmp(), total)?;
         store::move_media(&mut copy, &paths)?;
+        store::copy_to(&copy, &file)?;
+        copy.close().map_err(|(_, e)| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        // The draft goes with whatever SQLite kept beside it; an export that cannot remove it is refused.
+        std::fs::remove_dir_all(&draft).map_err(writing)?;
+        let copy = store::open(&file)?;
         let dir = pending.tmp().join("media");
-        std::fs::create_dir(&dir).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;
+        std::fs::create_dir(&dir).map_err(writing)?;
         let mut bytes = 0;
         for (info, from, named) in &found {
             let to = dir.join(named);

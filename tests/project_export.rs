@@ -240,30 +240,59 @@ fn nothing_is_replaced_and_a_cancel_leaves_nothing() {
     ws.project_export(P, "done").unwrap();
 }
 
+/// Every file under `dir`.
+fn files(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).flat_map(|p| if p.is_dir() { files(&p) } else { vec![p] }).collect()
+}
+
 #[test]
 fn media_from_another_folder_comes_along_without_its_old_path() {
     let (root, footage) = (Root::new("cards"), Root::new("private-card"));
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.add_root(&footage.0).unwrap();
     ws.project_create_timeline("film.toma", 160, 90, Time::int(30), Some(48000)).unwrap();
-    // Several records to a page, with paths long enough to leave gaps when they are rewritten.
-    let sources = ["testsrc2", "testsrc", "smptebars", "smptehdbars", "pal75bars", "yuvtestsrc"];
+    // Enough records, with paths as long as Windows makes them, that SQLite
+    // splits its pages. One clip under many hashes: bytes after the end of
+    // an MP4's last box change nothing in it.
+    let original = footage.0.join("original.mp4");
+    clip(&original, "testsrc2");
+    let bytes = std::fs::read(&original).unwrap();
     let mut hashes = Vec::new();
-    for (n, source) in sources.iter().enumerate() {
-        let file = footage.0.join(format!("a rather long folder name for day {n}")).join(format!("take{n}.mp4"));
-        clip(&file, source);
+    for n in 0..40u32 {
+        let file = footage.0.join(format!("a rather long folder name for day {n} {}", "of many ".repeat(9).trim())).join(format!("take{n}.mp4"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let free = [&12u32.to_be_bytes()[..], b"free", &n.to_be_bytes()].concat();
+        std::fs::write(&file, [&bytes[..], &free].concat()).unwrap();
         hashes.push(ws.media_import("film.toma", file.to_str().unwrap()).unwrap().hash);
     }
     ws.edit_apply("film.toma", 0, &[add("one", &hashes[0], 0)], None, None).unwrap();
     let made = ws.project_export("film.toma", "Copy").unwrap();
-    assert_eq!(made.media, sources.len());
-    let holds = |file: &Path, text: &str| std::fs::read(file).unwrap().windows(text.len()).any(|w| w == text.as_bytes());
+    assert_eq!((made.media, names(&root.0.join("Copy"))), (40, vec!["Copy.toma".to_string(), "media".to_string()]), "no draft, journal or other file");
+
+    // The folder as the engine writes it (`\\?\\` and all on Windows), as JSON
+    // escapes it, and its parts, in both encodings SQLite and Windows use.
+    let folder = footage.0.to_string_lossy().into_owned();
+    let escaped = serde_json::to_string(&folder).unwrap().trim_matches('"').to_string();
+    let plain = folder.trim_start_matches(r"\\?\").to_string();
+    let user = std::env::temp_dir().canonicalize().unwrap().to_string_lossy().into_owned();
+    let mut texts = vec![folder, escaped, plain, r"\\?\".into(), r"\\\\?\\".into(), "private-card".into(), "a rather long folder name".into(), "of many".into()];
+    if user.len() > 8 {
+        texts.push(user);
+    }
+    let holds = |file: &Path, text: &str| {
+        let bytes = std::fs::read(file).unwrap().to_ascii_lowercase();
+        let (narrow, wide) = (text.to_ascii_lowercase().into_bytes(), text.to_ascii_lowercase().encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
+        [narrow, wide].iter().any(|t| bytes.windows(t.len()).any(|w| w == &t[..]))
+    };
     assert!(holds(&root.0.join("film.toma"), "private-card"), "the project itself keeps its paths");
-    for text in ["private-card", "a rather long folder name"] {
-        assert!(!holds(Path::new(&made.project), text), "the copy still holds {text:?}, if only in free space");
+    for file in files(&root.0.join("Copy")) {
+        for text in &texts {
+            assert!(!holds(&file, text), "{} still holds {text:?}, if only in unused space", file.display());
+        }
     }
     let mut alone = Workspace::without_cache(&root.0).unwrap();
     alone.render_frame_pixels("Copy/Copy.toma", None, 0).unwrap();
+    alone.project_replay("Copy/Copy.toma").unwrap();
 }
 
 #[test]
