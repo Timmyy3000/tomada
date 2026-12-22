@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -77,5 +77,38 @@ describe("an agent turn in the panel", () => {
     expect(await screen.findByText("You stopped it here.")).toBeInTheDocument();
     expect(ask).toHaveTextContent("Declined");
     expect(screen.queryByText("1 edit on the timeline")).not.toBeInTheDocument();
+  });
+
+  it("offers to try again only after a turn that changed nothing, and sends the same request", async () => {
+    const failed = { type: "turn.done", turnId: "t", status: "failed", error: "Lost." } as const;
+    const step = (name: string) => ({ type: "tool.started", turnId: "t", toolId: name, name, server: "tomada" }) as const;
+    const landed = { type: "edit.landed", turnId: "t", toolId: "e", tool: "edit_apply", revision: 2 } as const;
+    for (const [did, again] of [
+      [[], true],
+      [[step("timeline_inspect")], true],
+      [[step("edit_apply")], false], // cut off: it may have landed
+      [[step("timeline_inspect"), landed], false],
+      [[step("shell")], false],
+    ] as const) {
+      const store = createEditorStore(new FixtureClient({ agentTurn: [...did, failed], transcribeTick: 1 }));
+      await store.getState().openProject("p-walkthrough");
+      const { unmount } = render(
+        <StoreContext.Provider value={store}>
+          <AgentPanel />
+        </StoreContext.Provider>,
+      );
+      await act(async () => {
+        store.getState().setDraft("Cut it");
+        await store.getState().send();
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("Couldn't finish. Lost.");
+      const button = screen.queryByRole("button", { name: "Try again" });
+      expect(button !== null).toBe(again);
+      if (button) {
+        await userEvent.click(button);
+        expect(store.getState().chats[0]!.messages.filter((m) => m.role === "user").map((m) => m.text)).toEqual(["Cut it", "Cut it"]);
+      }
+      unmount();
+    }
   });
 });

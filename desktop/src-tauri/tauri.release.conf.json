@@ -14,7 +14,9 @@
     "resources": {
       "icons/project.ico": "project.ico",
       "binaries/ffmpeg-LICENSE.txt": "licenses/ffmpeg-LICENSE.txt",
-      "binaries/ffmpeg-README.txt": "licenses/ffmpeg-README.txt"
+      "binaries/ffmpeg-README.txt": "licenses/ffmpeg-README.txt",
+      "../node_modules/@fontsource-variable/dm-sans/LICENSE": "licenses/DM-Sans-OFL.txt",
+      "../node_modules/@fontsource/manrope/LICENSE": "licenses/Manrope-OFL.txt"
     },
     "windows": {
       "webviewInstallMode": { "type": "embedBootstrapper" },

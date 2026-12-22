@@ -59,7 +59,7 @@ async function setup() {
   const chat = () => selectActiveChat(s())!;
   const said = () => chat().messages.map((m) => m.text);
   await open(A);
-  return { client, s, open, send, chat, said };
+  return { client, store, s, open, send, chat, said };
 }
 
 beforeEach(() => localStorage.clear());
@@ -127,7 +127,7 @@ describe.each(["claude:opus", "codex:gpt-b"])("chats stay with their project whi
     await open(A);
     expect(chat().messages[1]!.activity?.status).toBe("working");
     client.turns[0]!.say({ type: "text.delta", turnId: "t", text: ", here." });
-    expect(said()[1]).toBe("Looking, still, here.");
+    await vi.waitFor(() => expect(said()[1]).toBe("Looking, still, here.")); // gathered, so not at once
     s().stopAgent();
     await turn;
     expect(client.stopped).toEqual([chat().id]);
@@ -214,5 +214,57 @@ describe("a project's chats and its place", () => {
     expect(JSON.parse(localStorage.getItem(MODEL_KEY)!)).toMatchObject({ id: "codex:gpt-b" });
     await open(B);
     expect(s().modelId).toBe("codex:gpt-b");
+  });
+});
+
+describe("an answer as it is written", () => {
+  const text = (t: string): ProviderEvent => ({ type: "text.delta", turnId: "t", text: t });
+
+  it("is shown in fewer, larger pieces, and in the order things happened", async () => {
+    const { client, store, send, chat, said } = await setup();
+    const turn = send("Cut the pause");
+    const { say, end } = client.turns[0]!;
+    let shown = 0;
+    let before = said()[1];
+    const stop = store.subscribe(() => {
+      if (said()[1] !== before) shown++;
+      before = said()[1];
+    });
+    for (let i = 0; i < 100; i++) say(text("a"));
+    expect(said()[1]).toBe("a"); // the first at once
+    await vi.waitFor(() => expect(said()[1]).toBe("a".repeat(100)));
+    expect(shown).toBe(2);
+    // What was said before a tool stands before it.
+    say(text("b"));
+    say({ type: "tool.started", turnId: "t", toolId: "x", name: "timeline_inspect", server: "tomada" });
+    expect(said()[1]).toBe(`${"a".repeat(100)}b\n\n`);
+    expect(chat().messages[1]!.activity!.steps).toHaveLength(1);
+    end();
+    await turn;
+    stop();
+  });
+
+  it("loses nothing of its last piece when the turn ends, fails or is stopped", async () => {
+    const { client, s, send, said } = await setup();
+    for (const [i, how] of [() => client.turns[0]!.end(), () => client.turns[1]!.end({ status: "failed", error: "Lost." }), () => s().stopAgent()].entries()) {
+      const turn = send(`request ${i}`);
+      client.turns[i]!.say(text("the last "));
+      client.turns[i]!.say(text(`word ${i}`));
+      how();
+      expect(said().at(-1)).toBe(`the last word ${i}`);
+      await turn;
+      client.turns[i]!.chatId = "ended"; // Stop looks for the running one by its chat
+    }
+  });
+
+  it("loses nothing when the host is gone without ending the turn", async () => {
+    const { client, send, said } = await setup();
+    client.sendAgentMessage = async (_p, _c, _m, _model, on) => {
+      on(text("half "));
+      on(text("a sen"));
+      return { delivered: true };
+    };
+    await send("Cut the pause");
+    expect(said().at(-1)).toBe("half a sen");
   });
 });
