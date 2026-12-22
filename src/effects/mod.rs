@@ -41,7 +41,7 @@ pub const MAX_WORK: u64 = 200_000;
 /// Bytes of variables one pixel may hold at once.
 pub const MAX_HELD_BYTES: u64 = 64 * 1024;
 /// Largest value of one type, such as an array.
-pub const MAX_VARIABLE_BYTES: u32 = 16 * 1024;
+pub const MAX_VARIABLE_BYTES: u64 = 16 * 1024;
 
 /// The example every author can start from.
 pub const TEMPLATE: &str = include_str!("template.wgsl");

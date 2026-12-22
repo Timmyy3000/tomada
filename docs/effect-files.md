@@ -85,9 +85,9 @@ Helper functions, constants, structs and private variables of your own are fine.
 
 Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does: an effect cannot draw past its rectangle.
 
-**Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused.
+**Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, the condition and the step read `i` itself and not a copy made before the loop, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused.
 
-**Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 200,000 operations. `effect_create` returns the count as `work`. One `sample` is about 175, so 64 of them come to about 11,000.
+**Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 200,000 operations. To index an array held by `let` or `const` with a number worked out in the code copies all of it each time: put it in a `var` first. `effect_create` returns the count as `work`. One `sample` is about 175, so 64 of them come to about 11,000.
 
 **Not allowed**: bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, and more than 64 KB of variables held at once. The file is at most 64 KB.
 

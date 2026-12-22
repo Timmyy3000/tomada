@@ -132,6 +132,14 @@ fn a_loop_needs_an_end_that_can_be_counted() {
         ("for (var a = 100000000.0; a < 100000010.0; a += 0.1) { }", "a step lost to rounding"),
         ("for (var i = 0; i < 100000; i++) { }", "too many turns"),
         ("for (;;) { }", "nothing"),
+        ("var i = 0; let go = i < 10; for (; go; i++) { }", "a condition worked out once, before it"),
+        ("var i = 0; let n = i + 1; for (; i < 10; i = n) { }", "a step worked out once, before it"),
+        ("var i = 0; let was = i; for (; was < 10; i++) { }", "a count read once, before it"),
+        ("var i = 0; let was = i; for (; i < 10; i = was + 1) { }", "a step from a count read once"),
+        (
+            "var i = 0; let was = i; for (; was < 10 && params.amount > 0.0; i++) { }",
+            "one half of a condition, read once",
+        ),
     ] {
         let file = with(&format!(
             "fn back(p: ptr<function, i32>) {{ *p = 0; }}\nfn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv);\n}}\n"
@@ -175,6 +183,62 @@ fn large_values_are_weighed() {
         .unwrap()
         .work;
     assert!(small < 20_000, "{small}");
+}
+
+/// A size past 4 GB wraps round to a small one where it is counted in 32 bits.
+#[test]
+fn a_huge_value_is_not_small() {
+    for (declared, used, why) in [
+        ("", "var a: array<vec4f, 268435457>; a[0] = vec4f(1.0);", "an array that measures 16 bytes"),
+        ("", "var a: array<array<vec4f, 65536>, 4097>; a[0][0] = vec4f(1.0);", "an array of arrays"),
+        (
+            "struct Big { a: array<vec4f, 268435456>, b: vec4f }\n",
+            "var a: Big; a.b = vec4f(1.0);",
+            "a struct",
+        ),
+        (
+            "struct Big { a: array<vec4f, 134217728>, b: array<vec4f, 134217728>, c: vec4f }\n",
+            "var a: Big; a.c = vec4f(1.0);",
+            "a struct whose members add up to it",
+        ),
+        (
+            "struct One { a: array<vec4f, 268435457> }\n",
+            "var a: array<One, 2>; a[0].a[0] = vec4f(1.0);",
+            "an array of such structs",
+        ),
+        ("var<private> a: array<vec4f, 268435457>;\n", "a[0] = vec4f(1.0);", "a private one"),
+    ] {
+        let file = with(&format!("{declared}fn effect(uv: vec2f) -> vec4f {{\n{used}\nreturn sample(uv);\n}}\n"));
+        let e = file.err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.contains("takes more than"), "{why}: {e}");
+    }
+}
+
+/// To index a value that is in no variable, the card first copies all of it into one.
+#[test]
+fn indexing_a_value_costs_a_copy_of_it() {
+    let table = format!("const TABLE = array<vec4f, 256>({});\n", vec!["vec4f(1.0)"; 256].join(", "));
+    for (code, why) in [
+        (
+            "var a: array<vec4f, 1024>; let held = a; var s = vec4f(0.0); for (var j = 0; j < 1000; j++) { s += held[j]; }",
+            "held by let",
+        ),
+        ("var s = vec4f(0.0); for (var j = 0; j < 1000; j++) { s += TABLE[j % 256]; }", "a constant"),
+    ] {
+        let file = with(&format!("{table}fn effect(uv: vec2f) -> vec4f {{\n{code}\nreturn sample(uv) + s;\n}}\n"));
+        let e = file.err().unwrap_or_else(|| panic!("{why}: taken"));
+        assert!(e.message.contains("operations for one pixel"), "{why}: {e}");
+    }
+    // The copies are variables too: five of 16 KB are more than is allowed at once.
+    let five: String = (0..5)
+        .map(|i| format!("var a{i}: array<vec4f, 1024>; let h{i} = a{i}; s += h{i}[j];\n"))
+        .collect();
+    let e = body(&format!("let j = i32(uv.x * 9.0); var s = vec4f(0.0);\n{five}")).unwrap_err();
+    assert!(e.message.contains("of variables at once"), "{e}");
+    let e = body("let j = i32(uv.x * 9.0); var a: array<vec4f, 1024>; var b: array<vec4f, 1024>; let h = a; let g = b; var s = h[j] + g[j] + a[j] + b[j]; let k = a; s += k[j];").unwrap_err();
+    assert!(e.message.contains("of variables at once"), "two in variables, three copies: {e}");
+    // In a variable of its own it costs what it is.
+    with(&format!("{table}fn effect(uv: vec2f) -> vec4f {{\nvar t = TABLE; var s = vec4f(0.0); for (var j = 0; j < 1000; j++) {{ s += t[j % 256]; }}\nreturn sample(uv) + s;\n}}\n")).unwrap();
 }
 
 #[test]

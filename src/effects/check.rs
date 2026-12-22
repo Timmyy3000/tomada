@@ -2,9 +2,10 @@
 //! bindings of its own, and sure to end. The author's text comes first in
 //! the finished code, so a line number in it is a line number in the file.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use wgpu::naga::proc::TypeResolution;
 use wgpu::naga::valid::{FunctionInfo, ModuleInfo};
 use wgpu::naga::{
     self, AddressSpace, BinaryOperator, Block, Expression, Function, Handle, Literal, LocalVariable, Module, ScalarKind, Span, Statement, TypeInner, VectorSize,
@@ -139,6 +140,46 @@ fn in_wgsl(mut what: String) -> String {
     what.replace("Scalar(Scalar { kind: Bool, width: 1 })", "bool")
 }
 
+/// Bytes of every type of a module. naga counts them in 32 bits, where a
+/// large enough array comes out small.
+struct Sizes(Vec<u64>);
+
+impl Sizes {
+    fn of(module: &Module) -> Sizes {
+        let mut sizes = Sizes(Vec::with_capacity(module.types.len()));
+        // A type comes after every type it is made of, so each is worked out once.
+        for (_, ty) in module.types.iter() {
+            let bytes = sizes.inner(&ty.inner, module);
+            sizes.0.push(bytes);
+        }
+        sizes
+    }
+
+    fn get(&self, ty: Handle<naga::Type>) -> u64 {
+        self.0[ty.index()]
+    }
+
+    fn inner(&self, inner: &TypeInner, module: &Module) -> u64 {
+        match inner {
+            TypeInner::Array { base, size, stride } => {
+                let count = if let naga::ArraySize::Constant(n) = size { n.get() as u64 } else { u64::MAX };
+                count.saturating_mul(self.get(*base).max(*stride as u64))
+            }
+            TypeInner::Struct { members, span } => {
+                // What the members take at the most, each on a boundary of its own.
+                let most = members.iter().map(|m| self.get(m.ty).saturating_add(15) / 16 * 16).fold(0, u64::saturating_add);
+                // Under 4 GB naga's own count, with its exact spacing, cannot have wrapped.
+                if most <= u32::MAX as u64 {
+                    *span as u64
+                } else {
+                    most
+                }
+            }
+            simple => simple.size(module.to_ctx()) as u64,
+        }
+    }
+}
+
 struct Author<'a> {
     source: &'a str,
     module_text: &'a str,
@@ -207,8 +248,9 @@ impl Author<'_> {
         if let Some((handle, _)) = module.overrides.iter().next() {
             return Err(self.at(&[module.overrides.get_span(handle)], "an effect has no overrides; use a param or a const"));
         }
-        for (handle, ty) in module.types.iter() {
-            if ty.inner.size(module.to_ctx()) > MAX_VARIABLE_BYTES {
+        let sizes = Sizes::of(module);
+        for (handle, _) in module.types.iter() {
+            if sizes.get(handle) > MAX_VARIABLE_BYTES {
                 // An array written in place has no name of its own; what is declared with it does.
                 let globals = module
                     .global_variables
@@ -251,18 +293,19 @@ impl Author<'_> {
     /// The most work one pixel can take, from how often each loop can turn
     /// and how large what it moves is.
     fn work(&self, module: &Module, info: &ModuleInfo) -> Result<u64> {
+        let sizes = Sizes::of(module);
         let mut known = HashMap::new();
         // A function comes after every function it calls.
         for (handle, f) in module.functions.iter() {
-            let cost = Turns::new(self, module, f, &info[handle], &known).cost()?;
+            let cost = Turns::new(self, module, f, &info[handle], &sizes, &known).cost()?;
             known.insert(handle, cost);
         }
         let draw = module.entry_points.iter().position(|e| e.name == "tomada_draw").expect("Tomada wrote it");
-        let mut cost = Turns::new(self, module, &module.entry_points[draw].function, info.get_entry_point(draw), &known).cost()?;
+        let mut cost = Turns::new(self, module, &module.entry_points[draw].function, info.get_entry_point(draw), &sizes, &known).cost()?;
         // Private variables are there for every pixel, and start out set.
         for (_, var) in module.global_variables.iter().filter(|(_, v)| v.space == AddressSpace::Private) {
-            let bytes = module.types[var.ty].inner.size(module.to_ctx());
-            cost.held += bytes as u64;
+            let bytes = sizes.get(var.ty);
+            cost.held = cost.held.saturating_add(bytes);
             cost.work = cost.work.saturating_add(weight(bytes));
         }
         if cost.held > MAX_HELD_BYTES {
@@ -283,8 +326,8 @@ impl Author<'_> {
 
 /// What a value of this size costs to make, read, write or hand over: one
 /// operation for each 16 bytes, which is one vec4f.
-fn weight(bytes: u32) -> u64 {
-    (bytes as u64).div_ceil(16).max(1)
+fn weight(bytes: u64) -> u64 {
+    bytes.div_ceil(16).max(1)
 }
 
 /// What one call of a function takes.
@@ -294,6 +337,9 @@ struct Cost {
     /// Bytes of variables held at once, those of the functions it calls included.
     held: u64,
 }
+
+/// Expressions worked out again on every turn of a loop.
+type Anew = HashSet<Handle<Expression>>;
 
 /// A constant a loop counts with.
 #[derive(Clone, Copy)]
@@ -309,33 +355,49 @@ struct Turns<'a> {
     module: &'a Module,
     f: &'a Function,
     info: &'a FunctionInfo,
+    sizes: &'a Sizes,
     known: &'a HashMap<Handle<Function>, Cost>,
 }
 
 impl<'a> Turns<'a> {
-    fn new(author: &'a Author<'a>, module: &'a Module, f: &'a Function, info: &'a FunctionInfo, known: &'a HashMap<Handle<Function>, Cost>) -> Turns<'a> {
+    fn new(
+        author: &'a Author<'a>,
+        module: &'a Module,
+        f: &'a Function,
+        info: &'a FunctionInfo,
+        sizes: &'a Sizes,
+        known: &'a HashMap<Handle<Function>, Cost>,
+    ) -> Turns<'a> {
         Turns {
             author,
             module,
             f,
             info,
+            sizes,
             known,
         }
     }
 
     fn cost(&self) -> Result<Cost> {
-        let sizes = self
-            .f
-            .local_variables
-            .iter()
-            .map(|(_, v)| self.module.types[v.ty].inner.size(self.module.to_ctx()));
-        let own: Vec<u32> = sizes.collect();
-        let deepest = self.calls(&self.f.body);
+        let own: Vec<u64> = self.f.local_variables.iter().map(|(_, v)| self.sizes.get(v.ty)).collect();
+        // A value that is indexed gets a variable to be copied into.
+        let copied: HashSet<Handle<Expression>> = self.f.expressions.iter().filter_map(|(e, _)| self.copies(e)).collect();
+        let held = own.iter().copied().chain(copied.iter().map(|e| self.bytes(*e)));
         Ok(Cost {
             // Every call sets its variables to their first values.
             work: own.iter().copied().map(weight).fold(self.block(&self.f.body)?, u64::saturating_add),
-            held: own.iter().copied().map(u64::from).sum::<u64>() + deepest,
+            held: held.fold(self.calls(&self.f.body), u64::saturating_add),
         })
+    }
+
+    /// The value a dynamic index into it makes the card copy whole: one that
+    /// is in no variable, such as a `let` or a `const`.
+    fn copies(&self, e: Handle<Expression>) -> Option<Handle<Expression>> {
+        let Expression::Access { base, .. } = self.f.expressions[e] else {
+            return None;
+        };
+        let pointer = self.info[base].ty.inner_with(&self.module.types).pointer_space().is_some();
+        (!pointer).then_some(base)
     }
 
     /// The most bytes any function called from `block` holds.
@@ -351,9 +413,25 @@ impl<'a> Turns<'a> {
         block.iter().map(of).max().unwrap_or(0)
     }
 
+    fn bytes(&self, e: Handle<Expression>) -> u64 {
+        match &self.info[e].ty {
+            TypeResolution::Handle(ty) => self.sizes.get(*ty),
+            TypeResolution::Value(inner) => self.sizes.inner(inner, self.module),
+        }
+    }
+
     /// The weight of an expression's value.
     fn size(&self, e: Handle<Expression>) -> u64 {
-        weight(self.info[e].ty.inner_with(&self.module.types).size(self.module.to_ctx()))
+        weight(self.bytes(e))
+    }
+
+    /// The work of making an expression's value.
+    fn making(&self, e: Handle<Expression>) -> u64 {
+        let more = match self.f.expressions[e] {
+            Expression::ImageLoad { .. } => 3,
+            _ => self.copies(e).map_or(0, |base| self.size(base)),
+        };
+        self.size(e).saturating_add(more)
     }
 
     fn block(&self, block: &Block) -> Result<u64> {
@@ -362,7 +440,7 @@ impl<'a> Turns<'a> {
             sum = sum.saturating_add(match statement {
                 Statement::Emit(range) => range
                     .clone()
-                    .map(|e| self.size(e) + if matches!(self.f.expressions[e], Expression::ImageLoad { .. }) { 3 } else { 0 })
+                    .map(|e| self.making(e))
                     .fold(0, u64::saturating_add),
                 Statement::Block(inner) => self.block(inner)?,
                 Statement::If { accept, reject, .. } => self.block(accept)?.max(self.block(reject)?).saturating_add(1),
@@ -413,27 +491,38 @@ impl<'a> Turns<'a> {
         }
     }
 
-    fn reads(&self, e: Handle<Expression>, v: Handle<LocalVariable>) -> bool {
-        matches!(self.f.expressions[e], Expression::Load { pointer } if self.variable(pointer) == Some(v))
+    /// Whether `e` is the variable read afresh: in one of `anew`, which are
+    /// worked out again on every turn. Read before the loop it never changes.
+    /// What is made of a fresh read is fresh too, so nothing else need be asked.
+    fn reads(&self, e: Handle<Expression>, v: Handle<LocalVariable>, anew: &Anew) -> bool {
+        anew.contains(&e) && matches!(self.f.expressions[e], Expression::Load { pointer } if self.variable(pointer) == Some(v))
     }
 
     /// The largest number of turns of a loop shaped as `for` with constants,
     /// and `None` for any other. `before` is what comes before it in its block.
     fn turns(&self, before: &[Statement], body: &Block, continuing: &Block) -> Option<u64> {
         let real = |s: &&Statement| !matches!(s, Statement::Emit(_));
+        // What is worked out before the first real statement of a block.
+        let anew = |block: &Block| -> Anew {
+            let first = block
+                .iter()
+                .map_while(|s| if let Statement::Emit(range) = s { Some(range.clone()) } else { None });
+            first.flatten().collect()
+        };
         // The step: one store, i = i ± constant.
         let mut steps = continuing.iter().filter(real);
         let (Statement::Store { pointer, value }, None) = (steps.next()?, steps.next()) else {
             return None;
         };
         let v = self.variable(*pointer)?;
+        let stepped = anew(continuing);
         let Expression::Binary { op, left, right } = self.f.expressions[*value] else {
             return None;
         };
         let (step, up) = match op {
-            BinaryOperator::Add if self.reads(left, v) => (self.constant(right)?, true),
-            BinaryOperator::Add if self.reads(right, v) => (self.constant(left)?, true),
-            BinaryOperator::Subtract if self.reads(left, v) => (self.constant(right)?, false),
+            BinaryOperator::Add if self.reads(left, v, &stepped) => (self.constant(right)?, true),
+            BinaryOperator::Add if self.reads(right, v, &stepped) => (self.constant(left)?, true),
+            BinaryOperator::Subtract if self.reads(left, v, &stepped) => (self.constant(right)?, false),
             _ => return None,
         };
         // The end: the loop begins with `if (condition) {} else { break; }`.
@@ -456,20 +545,20 @@ impl<'a> Turns<'a> {
         if writes(self.f, &self.f.body, v) != stores {
             return None;
         }
-        self.end(*condition, v, start, step, up)
+        self.end(*condition, v, start, step, up, &anew(body))
     }
 
-    fn end(&self, condition: Handle<Expression>, v: Handle<LocalVariable>, start: Count, step: Count, up: bool) -> Option<u64> {
+    fn end(&self, condition: Handle<Expression>, v: Handle<LocalVariable>, start: Count, step: Count, up: bool, anew: &Anew) -> Option<u64> {
         use BinaryOperator as B;
         let Expression::Binary { op, left, right } = self.f.expressions[condition] else {
             return None;
         };
         if op == B::LogicalAnd {
-            return self.end(left, v, start, step, up).or_else(|| self.end(right, v, start, step, up));
+            return self.end(left, v, start, step, up, anew).or_else(|| self.end(right, v, start, step, up, anew));
         }
-        let (op, end) = if self.reads(left, v) {
+        let (op, end) = if self.reads(left, v, anew) {
             (op, self.constant(right)?)
-        } else if self.reads(right, v) {
+        } else if self.reads(right, v, anew) {
             let turned = match op {
                 B::Less => B::Greater,
                 B::LessEqual => B::GreaterEqual,
