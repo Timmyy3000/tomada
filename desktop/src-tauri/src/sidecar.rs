@@ -55,7 +55,7 @@ impl Sidecars {
 /// `\\?\C:\x` → `C:\x`, `\\?\UNC\s\x` → `\\s\x`: canonical Windows paths, in the form the sidecars take.
 pub fn plain(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy().into_owned();
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+    if let Some((_, rest)) = s.split_at_checked(8).filter(|(head, _)| head.eq_ignore_ascii_case(r"\\?\UNC\")) {
         return PathBuf::from(format!(r"\\{rest}"));
     }
     match s.strip_prefix(r"\\?\") {

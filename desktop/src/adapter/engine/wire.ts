@@ -37,7 +37,7 @@ export type EngineKeyValue = number | { x: number; y: number };
 export interface EngineLaneRef {
   property: "position" | "scale" | "rotation" | "opacity" | "effect" | "mask";
   effect?: string;
-  /** "radius" for a blur, else an effect file's own. */
+  /** "radius" for a blur, else an effect file's own or a mask's. */
   param?: string;
 }
 export interface EngineKeyLane extends EngineLaneRef {

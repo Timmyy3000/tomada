@@ -60,3 +60,29 @@ it("doesn't stay in the way when the answer fails", async () => {
   expect(dialog()).toBeNull();
   expect(store.getState().toast).not.toBeNull();
 });
+
+it("looks again by itself for an allowed file whose disk is slow, until it is found", async () => {
+  vi.useFakeTimers();
+  try {
+    const client = new FixtureClient();
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    const p = store.getState().project!;
+    const slow: MediaAsset = { ...p.media[0]!, status: "analyzing", looking: true };
+    const looked = vi.fn(async () => (looked.mock.calls.length < 2 ? [slow] : [p.media[0]!]));
+    Object.assign(client, { lookAgain: looked });
+    store.setState({ project: { ...p, media: [slow] } });
+    render(
+      <StoreContext.Provider value={store}>
+        <MediaPanel />
+        <AllowMedia />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByRole("option")).toHaveTextContent("Still looking");
+    for (let i = 0; i < 4; i++) await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(looked).toHaveBeenCalledTimes(2);
+    expect(store.getState().project!.media[0]!.status).toBe(p.media[0]!.status);
+  } finally {
+    vi.useRealTimers();
+  }
+});

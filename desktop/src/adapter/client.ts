@@ -197,6 +197,8 @@ export interface TomadaClient {
    * the project's media after it, and why the answer holds only until the app closes, if so. Only on their word.
    */
   answerOutsideMedia?(projectId: Id, assetIds: Id[], allow: boolean): Promise<{ media: MediaAsset[]; note: string | null }>;
+  /** The project's media again, for files that were still being looked for (MediaAsset.looking). */
+  lookAgain?(projectId: Id): Promise<MediaAsset[]>;
   copyMediaIn?(projectId: Id, assetId: Id): Promise<MediaAsset>;
   /** Desktop app: choose where a missing file is now and relink the asset to it. Null when the dialog was cancelled. */
   locateMedia?(projectId: Id, assetId: Id): Promise<MediaAsset | null>;

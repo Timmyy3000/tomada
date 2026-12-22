@@ -57,9 +57,12 @@ export function lackingOriginals(message: string): LackingOriginal[] {
 /** New projects: 1920×1080 at 30 fps unless the UI asks otherwise (it can't yet). */
 export const NEW_PROJECT = { width: 1920, height: 1080, frameRate: 30 } as const;
 
-/** What the host says about one media file outside the root: not answered yet, not allowed, or allowed and there or not. */
+/**
+ * What the host says about one media file outside the root: not answered yet, not allowed, never to be allowed (it is no
+ * file on a disk or a share), or allowed and there, not there, or still being looked for.
+ */
 export interface OutsideMedia {
-  state: "ask" | "refused" | "ready" | "missing";
+  state: "ask" | "refused" | "blocked" | "looking" | "ready" | "missing";
   /** Looking at it contacts another computer. */
   network: boolean;
 }
@@ -107,6 +110,8 @@ interface Open {
   history: History;
   /** Media outside the root that the user hasn't allowed (hashes). */
   unlooked: Set<string>;
+  /** Those the host has looked at on the user's word. */
+  opened: Set<string>;
   /** The engine's timeline and canvas at `head`, which a timeline_diff is applied to. */
   timeline: EngineTimeline;
   canvas: { width: number; height: number };
@@ -403,11 +408,11 @@ export class EngineClient implements TomadaClient {
   }
 
   /**
-   * Whether a clip uses a file the user hasn't allowed. The engine must not draw or play the timeline then: it looks for
+   * Whether a clip uses a file the user hasn't allowed, or one not heard of yet. The engine must not draw or play the timeline then: it looks for
    * the file's folder before it refuses one outside its root.
    */
   private held(p: Open): boolean {
-    return p.timeline.clips.some((c) => p.unlooked.has(c.media));
+    return p.timeline.clips.some((c) => p.unlooked.has(c.media) || !p.media.has(c.media));
   }
 
   /** The user's answer about media outside the project's folder; every asset again, as it is after it. */
@@ -1048,6 +1053,7 @@ export class EngineClient implements TomadaClient {
       storedSolo: new Set(),
       history: { canUndo: false, canRedo: false },
       unlooked: this.open.get(rel)?.unlooked ?? new Set(),
+      opened: this.open.get(rel)?.opened ?? new Set(),
       timeline,
       canvas: status.state.canvas,
       state: {},
@@ -1087,14 +1093,38 @@ export class EngineClient implements TomadaClient {
     return { rate: r.bins_per_second, peak, ...(r.source_start ? { start: toNumber(parseTime(r.source_start)) } : {}) };
   }
 
+  /** The project's media as it is now, for files that were still being looked for. */
+  async lookAgain(projectId: Id): Promise<MediaAsset[]> {
+    return this.assets(await this.require(projectId));
+  }
+
+  /**
+   * Whether the media of the project `rel`, below the root's top, is found from its own folder, as an engine started
+   * there leaves it, or from the root. Null when that can't be told: it has none, or as much is in both.
+   */
+  async rootedInOwnFolder(rel: string): Promise<boolean | null> {
+    const status = await this.mcp.callTool<EngineStatus>("project_status", { project: rel, detail: "full" });
+    const { mediaPresent } = this.options;
+    if (!mediaPresent) return null;
+    // Only paths that say nothing of where they start from: the others are the same file for either.
+    const inside = status.media.map((m) => m.path).filter((path) => !isAbsolute(path) && !outsideWorkspace(this.root, path));
+    const own = joinRoot(this.root, dirname(rel));
+    const count = async (from: string) => (await Promise.all(inside.map((path) => mediaPresent(joinRoot(from, path))))).filter(Boolean).length;
+    const [there, here] = [await count(this.root), await count(own)];
+    return here === there ? null : here > there;
+  }
+
   /** Every asset of `p`. The host is asked once about all the media outside the root. */
   private async assets(p: Open): Promise<MediaAsset[]> {
     const all = [...p.media.values()];
     const outside = all.filter((m) => outsideWorkspace(this.root, m.path));
     const paths = outside.map((m) => mediaPath(this.root, m.path));
+    // Held before the host is asked, not once it has answered: the timeline can be drawn at any moment.
+    p.unlooked = new Set(outside.map((m) => m.hash).filter((h) => !p.opened.has(h)));
     const said = outside.length ? await this.options.outsideMedia?.(joinRoot(this.root, p.rel), paths).catch(() => undefined) : undefined;
     const answers = new Map(outside.map((m, i) => [m.hash, said?.[i] ?? { state: "refused" as const, network: false }]));
-    p.unlooked = new Set([...answers].filter(([, a]) => a.state === "ask" || a.state === "refused").map(([hash]) => hash));
+    p.opened = new Set([...answers].filter(([, a]) => a.state === "ready" || a.state === "missing").map(([hash]) => hash));
+    p.unlooked = new Set(outside.map((m) => m.hash).filter((h) => !p.opened.has(h)));
     return Promise.all(all.map((m) => this.asset(m, p, answers.get(m.hash))));
   }
 

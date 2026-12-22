@@ -45,7 +45,9 @@ describe("effect files (docs/effect-files.md)", () => {
     expect(clip.keyframes).toBeUndefined();
     // A file's own param can be called "radius" too: it isn't Blur's.
     const radius = (effect: string) => ({ property: "effect" as const, effect, param: "radius", keys: [{ at: "0", value: 3, ease: "linear" as const }] });
-    const both = { ...engineClip, keyframes: [radius("d"), radius("b")] };
+    // Nor has the app controls for a mask's.
+    const mask = { property: "mask" as const, param: "feather", keys: [{ at: "0", value: 3, ease: "linear" as const }] };
+    const both = { ...engineClip, keyframes: [radius("d"), radius("b"), mask] };
     expect(toSequence({ frame_rate: "30", audio_rate: 48000, clips: [both] }, { width: 1920, height: 1080 }, FPS).clips[0]!.keyframes).toMatchObject([{ effect: "b", param: "radius" }]);
     expect(maxRadius(clip.effects!, "b")).toBe(100);
   });

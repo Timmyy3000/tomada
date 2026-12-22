@@ -94,6 +94,10 @@ export const forgetProject = (path: string): Promise<void> => ask("forget_projec
 /** Undo of forgetProject, in the same run. */
 export const restoreProject = (path: string): Promise<void> => ask("restore_project", { path });
 
+/** Whether a project's media is found from its own folder, or from the workspace's; null when that was never noted. Noted once, it stays. */
+export const projectRooted = (path: string): Promise<boolean | null> => ask("project_rooted", { path });
+export const rootProject = (path: string, own: boolean): Promise<void> => ask("root_project", { path, own });
+
 /** The folder new projects go to, when the user chose one. */
 export const newProjectsFolder = (): Promise<string | null> => ask<string | null>("new_projects_folder").catch(() => null);
 export const pickNewProjectsFolder = (): Promise<string | null> => ask("pick_new_projects_folder");
@@ -331,6 +335,8 @@ export interface Host {
   recentProjects(): Promise<{ path: string; opened: number; present: boolean }[]>;
   forgetProject(path: string): Promise<void>;
   restoreProject(path: string): Promise<void>;
+  projectRooted(path: string): Promise<boolean | null>;
+  rootProject(path: string, own: boolean): Promise<void>;
   newProjectsFolder(): Promise<string | null>;
   pickNewProjectsFolder(): Promise<string | null>;
   resetNewProjectsFolder(): Promise<void>;
@@ -364,6 +370,8 @@ export const host: Host = {
   recentProjects,
   forgetProject,
   restoreProject,
+  projectRooted,
+  rootProject,
   newProjectsFolder,
   pickNewProjectsFolder,
   resetNewProjectsFolder,
