@@ -80,7 +80,7 @@ describe("dissolve in the viewer (17C/D)", () => {
     expect(store.getState().frame).toBe(174 - 30);
     expect(setPlaying).toHaveBeenCalledWith(true);
     act(() => store.getState().setTransitionPreview(null));
-    expect(screen.getByText("Timeline")).toBeInTheDocument();
+    expect(screen.queryByText(/^Preview · /)).toBeNull();
     expect(screen.queryByRole("button", { name: "Play preview" })).toBeNull();
   });
 

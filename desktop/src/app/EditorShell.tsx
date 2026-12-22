@@ -200,6 +200,7 @@ export function EditorShell() {
     // Hidden Media drops its gutter too, so the viewer sits one gap from the rail.
     "--media-gutter": leftOpen ? "var(--space-8)" : "0px",
     "--dock-width": `${fit.right}px`,
+    "--dock-gutter": dockOpen ? "var(--space-8)" : "0px",
     "--timeline-height": `${fit.timelineHeight}px`,
     "--timeline-max": `${fit.timelineMax}px`,
   } as CSSProperties;

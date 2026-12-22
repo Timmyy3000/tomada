@@ -63,7 +63,9 @@ describe("Viewer", () => {
     const store = await setup();
     fireEvent.keyDown(window, { key: "f" });
     expect(store.getState().expanded).toBe(true);
-    expect(screen.getByRole("button", { name: "Expand viewer" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Back to editing" }));
+    expect(store.getState().expanded).toBe(false);
+    expect(screen.getByRole("button", { name: "Expand viewer" })).toBeInTheDocument();
   });
 
   it("marks in and out on Source, adds the range at the playhead and returns to the timeline", async () => {
@@ -72,8 +74,9 @@ describe("Viewer", () => {
       store.getState().seek(12 * FPS);
       store.getState().previewSource("m-harbor");
     });
-    expect(screen.getByText("Source")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Back to timeline · 0:12/ })).toBeInTheDocument();
+    expect(screen.getByLabelText("Source viewer, harbor.mp4")).toBeInTheDocument();
+    expect(screen.getByText("harbor.mp4")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to the film" })).toHaveAttribute("title", "Back to 0:12 in the film");
     // Without marks the whole 12 s file is offered.
     expect(screen.getByRole("button", { name: "Add 12 s at 0:12" })).toBeInTheDocument();
 
@@ -104,7 +107,7 @@ describe("Viewer", () => {
     expect(s.selectedClipIds).toEqual(added.map((c) => c.id));
   });
 
-  it("Back to timeline restores the timeline frame and inserts nothing", async () => {
+  it("Back to the film restores the timeline frame and inserts nothing", async () => {
     const store = await setup();
     act(() => {
       store.getState().seek(5 * FPS);
@@ -112,7 +115,7 @@ describe("Viewer", () => {
       store.getState().seek(3 * FPS);
     });
     const before = store.getState().project!.sequence.clips.length;
-    fireEvent.click(screen.getByRole("button", { name: /Back to timeline/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Back to the film" }));
     expect(store.getState()).toMatchObject({ playTarget: "timeline", frame: 5 * FPS });
     expect(store.getState().project!.sequence.clips).toHaveLength(before);
   });

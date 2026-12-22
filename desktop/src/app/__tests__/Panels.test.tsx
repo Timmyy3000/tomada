@@ -42,8 +42,8 @@ describe("Panel dividers", () => {
     const { user } = await setup();
     sep("Resize Media panel").focus();
     await user.keyboard("{End}");
-    // 1200 − 56 rail − 8 padding − 24 gutters − 320 viewer − 428 dock.
-    expect(layout().left.width).toBe(364);
+    // 1200 − 56 rail − 8 padding − 24 gutters − 320 viewer − 328 dock.
+    expect(layout().left.width).toBe(464);
     expect(sep("Resize timeline")).toHaveAttribute("aria-valuemax", String(640 - 48 - 8 - 8 - 200));
   });
 
