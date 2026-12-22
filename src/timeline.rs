@@ -27,11 +27,17 @@ pub fn of(state: &State) -> Result<&Timeline> {
     state.timeline.as_ref().ok_or_else(|| Error::new(Code::InvalidRequest, "this project has no timeline; create a project with frame_rate"))
 }
 
-/// End of the last clip.
-pub fn duration(tl: &Timeline) -> Result<Time> {
+/// Where the timeline ends: with its last clip, or with the last text or
+/// vector layer that has a duration of its own when that ends later.
+pub fn duration(state: &State) -> Result<Time> {
     let mut end = Time::ZERO;
-    for c in &tl.clips {
+    for c in &of(state)?.clips {
         end = end.max(c.start.plus(c.duration)?);
+    }
+    for s in state.layers.iter().filter_map(|l| l.staging()) {
+        if let Some(d) = s.duration {
+            end = end.max(s.start.plus(d)?);
+        }
     }
     Ok(end)
 }
@@ -41,8 +47,8 @@ fn grid(t: Time, rate: Time) -> Result<i64> {
     Ok(t.times(rate)?.ceil())
 }
 
-pub fn frames(tl: &Timeline) -> Result<i64> {
-    grid(duration(tl)?, tl.frame_rate)
+pub fn frames(state: &State) -> Result<i64> {
+    grid(duration(state)?, of(state)?.frame_rate)
 }
 
 /// The first sample at or after the start of output frame `frame`. Ranges cut
@@ -58,8 +64,8 @@ pub fn frame_at_or_after(tl: &Timeline, t: Time) -> Result<i64> {
     grid(t, tl.frame_rate)
 }
 
-pub fn frame_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
-    let total = frames(tl)?;
+pub fn frame_range(state: &State, start: Option<Time>, end: Option<Time>) -> Result<(i64, i64)> {
+    let (tl, total) = (of(state)?, frames(state)?);
     let first = match start {
         Some(s) => s.times(tl.frame_rate)?.floor().max(0),
         None => 0,
@@ -69,7 +75,7 @@ pub fn frame_range(tl: &Timeline, start: Option<Time>, end: Option<Time>) -> Res
         None => total,
     };
     if first >= last {
-        let seconds = duration(tl)?;
+        let seconds = duration(state)?;
         return Err(Error::new(Code::InvalidRequest, format!("the requested range holds no frames; the timeline has {total} frames ({seconds} s)")));
     }
     Ok((first, last))
@@ -142,16 +148,17 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
     let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
     let mut transform = c.transform.unwrap_or(Transform::NONE);
     let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius).collect();
+    // An easing that runs past its key stays inside what the property can be.
     for lane in &c.keyframes {
         let value = value_at(&lane.keys, at)?;
         match (lane.property, value) {
             (Animated::Position, KeyValue::Point { x, y }) => (transform.x, transform.y) = (x, y),
-            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v,
+            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v.clamp(MIN_SCALE, MAX_SCALE),
             (Animated::Rotation, KeyValue::Number(v)) => transform.rotation = v,
-            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v,
+            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v.clamp(0.0, 1.0),
             (Animated::Effect, KeyValue::Number(v)) => {
                 if let Some(i) = c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()) {
-                    radii[i] = v;
+                    radii[i] = v.clamp(BLUR_RADIUS.0, BLUR_RADIUS.1);
                 }
             }
             _ => return Err(Error::new(Code::Corrupt, format!("clip {:?} has a {:?} key of the wrong form", c.id, lane.property))),
@@ -184,7 +191,9 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
     Ok(match (a.value, b.value) {
         (KeyValue::Number(from), KeyValue::Number(to)) => KeyValue::Number(mix(from, to)),
         (KeyValue::Point { x: x0, y: y0 }, KeyValue::Point { x: x1, y: y1 }) => KeyValue::Point { x: mix(x0, x1), y: mix(y0, y1) },
-        _ => return Err(Error::new(Code::Corrupt, "a lane of keys mixes numbers and points")),
+        // A layer's scale: one number is the same both ways.
+        (KeyValue::Number(from), KeyValue::Point { x, y }) => KeyValue::Point { x: mix(from, x), y: mix(from, y) },
+        (KeyValue::Point { x, y }, KeyValue::Number(to)) => KeyValue::Point { x: mix(x, to), y: mix(y, to) },
     })
 }
 
@@ -534,6 +543,10 @@ mod tests {
         Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![] }
     }
 
+    fn state(tl: &Timeline) -> State {
+        State { name: None, canvas: CANVAS, background: None, layers: Vec::new(), timeline: Some(tl.clone()) }
+    }
+
     #[test]
     fn mixed_rates_resolve_on_the_output_grid() {
         let l = library();
@@ -541,7 +554,7 @@ mod tests {
         tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
-        assert_eq!((frames(&tl).unwrap(), duration(&tl).unwrap()), (120, Time::int(4)));
+        assert_eq!((frames(&state(&tl)).unwrap(), duration(&state(&tl)).unwrap()), (120, Time::int(4)));
         let shown = video(&tl, &l, CANVAS, 0, 120).unwrap();
         // 23.976 fps under 30 fps: frame k shows floor(k / 30 * 24000 / 1001).
         for k in (0i64..45).chain(75..120) {
@@ -559,9 +572,9 @@ mod tests {
 
         // A range is the same frames as the whole.
         assert_eq!(video(&tl, &l, CANVAS, 40, 50).unwrap(), shown[40..50]);
-        assert_eq!(frame_range(&tl, Some(t(4, 3)), Some(t(5, 3))).unwrap(), (40, 50));
-        assert_eq!(frame_range(&tl, Some(t(401, 300)), Some(t(499, 300))).unwrap(), (40, 50), "widened to whole frames");
-        assert!(frame_range(&tl, Some(Time::int(9)), None).is_err());
+        assert_eq!(frame_range(&state(&tl), Some(t(4, 3)), Some(t(5, 3))).unwrap(), (40, 50));
+        assert_eq!(frame_range(&state(&tl), Some(t(401, 300)), Some(t(499, 300))).unwrap(), (40, 50), "widened to whole frames");
+        assert!(frame_range(&state(&tl), Some(Time::int(9)), None).is_err());
     }
 
     #[test]

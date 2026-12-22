@@ -200,7 +200,7 @@ fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
         opacity: 1.0,
         tracking_px: 0.0,
         ranges: Vec::new(),
-        motion: None,
+        motion: None, staging: Default::default(),
     }
 }
 
