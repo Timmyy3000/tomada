@@ -210,6 +210,9 @@ describe("Properties: a clip's Blur (17B)", () => {
     await user.type(fields[3]!, "95{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("Blur radius goes from 0 to 82.");
     expect(product(store).effects?.[3]?.radius).toBe(50);
+    await user.clear(fields[3]!);
+    await user.type(fields[3]!, "82{Enter}");
+    await waitFor(() => expect(product(store).effects?.[3]?.radius).toBe(82));
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx5", effect: "blur", radius: 12 } }, "x"));
     expect(product(store).effects).toHaveLength(4);
   });
