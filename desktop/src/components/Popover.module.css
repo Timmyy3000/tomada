@@ -17,3 +17,7 @@
   color: var(--color-text);
   box-shadow: var(--shadow-popover);
 }
+/* It grows out of what opened it. From the keyboard it is there at once, and it always closes at once. */
+.popover { transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out); }
+@starting-style { .popover { opacity: 0; transform: scale(0.97); } }
+:global(:root[data-input="keyboard"]) .popover { transition: none; }

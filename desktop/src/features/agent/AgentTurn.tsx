@@ -6,6 +6,7 @@ import { useEditorApi } from "../../state/store";
 import { formatCompact } from "../../domain/time";
 import { Answer } from "./Answer";
 import { readable } from "./markdown";
+import { useChanged } from "./changed";
 import styles from "./AgentPanel.module.css";
 
 /** Each step in the user's words, one sentence-case label per tool: Tomada's MCP tools and the providers' own. */
@@ -88,15 +89,19 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
   const working = a.status === "working";
   const waiting = a.asks.some((q) => !q.answer);
   const landed = a.status === "done" && a.edits > 0;
+  const says = open && !waiting ? "Working" : workingLabel(a, message.text !== "");
+  const again = useChanged(message.id, a);
   const line = (
     <>
       {working ? <LoaderCircle size={15} className={styles.spin} data-paused={waiting || undefined} aria-hidden /> : landed && <Check size={15} aria-hidden />}
       {working ? (
         <span role="status" className={styles.ellipsis}>
-          {open && !waiting ? "Working" : workingLabel(a, message.text !== "")}
+          <span key={says} className={styles.says}>
+            {says}
+          </span>
         </span>
       ) : (
-        <span className={styles.ellipsis}>{landed ? `${count(a.edits)} on the timeline` : "Activity"}</span>
+        <span className={styles.ellipsis} onPointerEnter={landed ? again : undefined}>{landed ? `${count(a.edits)} on the timeline` : "Activity"}</span>
       )}
     </>
   );

@@ -263,5 +263,15 @@
   .spin { animation: spin 1s linear infinite; }
   .spin[data-paused] { animation-play-state: paused; }
   .textTool, .suggestion, .send { transition: background-color var(--motion-quick); }
+  /* The words are there at once and only grow clearer. */
+  .says { animation: clearer 140ms var(--ease-out); }
+  .send > * { animation: appear 100ms linear; }
+  /* What was pointed at, and a question to answer, come up into place. */
+  .refs > li { animation: arrive 120ms var(--ease-out); }
+  .ask:not([data-answer]) { animation: forward 120ms var(--ease-out); }
 }
 @keyframes spin { to { rotate: 360deg; } }
+@keyframes clearer { from { opacity: 0.5; } }
+@keyframes appear { from { opacity: 0; } }
+@keyframes arrive { from { opacity: 0; transform: translateY(3px); } }
+@keyframes forward { from { opacity: 0.5; transform: translateY(3px); } }

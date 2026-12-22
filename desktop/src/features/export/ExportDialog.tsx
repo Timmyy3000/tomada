@@ -168,14 +168,14 @@ export function ExportDialog({ project }: { project: Project }) {
   const length = formatCompact(sequenceDuration(seq), seq.fps);
 
   // ---- the card
-  const card = (thumb: { title: ReactNode; sub: ReactNode }, rest: ReactNode) => (
-    <Card poster={poster} title={thumb.title} sub={thumb.sub} onClose={close}>
+  const card = (thumb: { title: ReactNode; sub: ReactNode; done?: boolean }, rest: ReactNode) => (
+    <Card poster={poster} title={thumb.title} sub={thumb.sub} done={thumb.done} onClose={close}>
       {rest}
     </Card>
   );
   const progressBar = (label: string, percent: number) => (
     <div className={styles.bar} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={`${percent}%`}>
-      <span style={{ width: `${percent}%` }} />
+      <span style={{ transform: `scaleX(${percent / 100})` }} />
     </div>
   );
   const runningRow = (status: ReactNode, cancel: ReactNode) => (
@@ -222,7 +222,7 @@ export function ExportDialog({ project }: { project: Project }) {
     const demo = done.warnings.includes("Demo mode writes no file.");
     const noOpen = demo ? "Demo mode writes no file." : "Opening files needs the Tomada desktop app.";
     return card(
-      { title: <span role="status">Exported</span>, sub: done.fileName },
+      { title: <span role="status">Exported</span>, sub: done.fileName, done: true },
       <>
         {demo && <p className={styles.note}>Demo mode writes no file.</p>}
         <div className={`${styles.cardRow} ${styles.results}`}>
@@ -619,7 +619,7 @@ export function ExportDialog({ project }: { project: Project }) {
 const ownDialog = () => document.querySelector("[data-export-view]")?.closest('[role="dialog"]') ?? null;
 
 /** The job under the Export button. It is beside the editor, not over it: keys and clicks elsewhere go on as ever. */
-function Card({ poster, title, sub, onClose, children }: { poster: string | undefined; title: ReactNode; sub: ReactNode; onClose: () => void; children: ReactNode }) {
+function Card({ poster, title, sub, done, onClose, children }: { poster: string | undefined; title: ReactNode; sub: ReactNode; done?: boolean | undefined; onClose: () => void; children: ReactNode }) {
   return createPortal(
     <div
       role="dialog"
@@ -641,6 +641,13 @@ function Card({ poster, title, sub, onClose, children }: { poster: string | unde
           </h3>
           <span>{sub}</span>
         </span>
+        {done && (
+          <span className={styles.tick} aria-hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24">
+              <path d="m5 12.5 4.5 4.5L19 7.5" />
+            </svg>
+          </span>
+        )}
       </div>
       {children}
     </div>,

@@ -92,7 +92,7 @@
 .said + .cardRow { margin-top: var(--space-12); }
 .warnIcon { flex: none; color: var(--color-warning); }
 .bar { height: 4px; margin-top: 14px; overflow: hidden; border-radius: 2px; background: var(--color-hover); }
-.bar > span { display: block; height: 100%; border-radius: inherit; background: var(--color-primary); transition: width 200ms linear; }
+.bar > span { display: block; height: 100%; border-radius: inherit; background: var(--color-primary); transform-origin: left; transition: transform 200ms linear; }
 
 @media (max-width: 760px) {
   .columns { flex-direction: column; }
@@ -102,3 +102,8 @@
 @media (prefers-reduced-motion: reduce) {
   .bar > span { transition: none; }
 }
+/* It is done: a tick draws itself. What can be done next is there before it. */
+.tick { display: grid; place-items: center; flex: none; width: 24px; height: 24px; margin-left: auto; border-radius: 50%; background: var(--meter-ok); color: var(--color-dialog); animation: tickAppears 140ms var(--ease-out); }
+.tick path { fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 21; animation: tickDraws 220ms var(--ease-out) backwards; }
+@keyframes tickAppears { from { opacity: 0; } }
+@keyframes tickDraws { from { stroke-dashoffset: 21; } }

@@ -286,6 +286,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       aria-label={what}
       title={width < COUNT_MIN ? bar.label : undefined}
       data-layer-bar={bar.key}
+      data-layers={bar.layers.map((l) => l.id).join(" ")}
       data-tone={bar.layers.every((l) => l.kind === "text") ? "text" : undefined}
       data-selected={selected || undefined}
       data-open={open || undefined}
