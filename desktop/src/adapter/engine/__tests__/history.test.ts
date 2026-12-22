@@ -95,3 +95,48 @@ describe("asset durations follow a frame-rate change", () => {
     expect((await client.redo("p.toma"))?.media?.[0]?.duration).toBe(600);
   });
 });
+
+describe("where Undo stops", () => {
+  /** One project at a time at p.toma, with a revision for every edit. */
+  function engineAt(start: number) {
+    const t = new FakeTransport();
+    let head = start;
+    const status = (): EngineStatus => ({
+      contract: "0.37.1",
+      revision: head,
+      head_revision: head,
+      state_hash: `${start}-${head}`,
+      state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [clip("c", "0")] } },
+      media: [],
+      branches: [{ name: "main", tip: head, can_undo: head > 0, can_redo: false }],
+    });
+    t.responder = (msg) => {
+      if (msg.method === "initialize") return initResult(msg.id!);
+      const name = msg.params?.name as string;
+      if (name === "project_create") head = 0;
+      if (name === "project_create" || name === "project_status") return toolResult(msg.id!, status());
+      if (name !== "edit_apply" && name !== "edit_undo") return undefined;
+      head++;
+      return toolResult(msg.id!, { revision: head, parent: head - 1, undone_revision: head - 1, state_hash: `${start}-${head}`, retried: false });
+    };
+    return new EngineClient(t, "/ws");
+  }
+  const mute = { type: "track", trackId: "A1", patch: { muted: true } } as const;
+
+  it("is the opening of this project, not of one that was at its path before", async () => {
+    const client = engineAt(5);
+    await client.openProject("p.toma");
+    expect(await client.undo("p.toma")).toBeNull();
+    await client.createProject({ name: "p", folder: "/ws" });
+    await client.applyEdit("p.toma", mute);
+    expect(await client.undo("p.toma")).not.toBeNull();
+    expect(await client.undo("p.toma")).toBeNull();
+  });
+
+  it("offers no undo of a setting only the app holds: there is no revision to take back", async () => {
+    const client = engineAt(5);
+    await client.openProject("p.toma");
+    expect(await client.applyEdit("p.toma", { type: "track", trackId: "V1", patch: { hidden: true } })).toMatchObject({ local: true });
+    expect((await client.applyEdit("p.toma", mute)).local).toBeUndefined();
+  });
+});

@@ -1,11 +1,11 @@
-import { batchId, count, visitFrom, visitOf, type Row, type Step, type Visit } from "./steps";
+import { batchId, PERSON, stepsOf, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
 import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, notLooked, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, notLooked, mergeLocal, movesOf, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational } from "./time";
@@ -83,6 +83,8 @@ export interface EngineClientOptions {
 interface Open {
   rel: string;
   head: number;
+  /** The engine's hash of the state at `head`; empty when it came by a notice. */
+  hash: string;
   fps: Rational;
   seq: Sequence;
   clips: Map<string, EngineClip>;
@@ -93,6 +95,8 @@ interface Open {
   /** The engine's timeline and canvas at `head`, which a timeline_diff is applied to. */
   timeline: EngineTimeline;
   canvas: { width: number; height: number };
+  /** The ids of its text and graphics. */
+  layers: Id[];
   /** The display name (0.24 set_project_name), when one is set. */
   name?: string | undefined;
   /** This client's track moves, by the revision that committed each: their undo and redo move held settings exactly. */
@@ -118,7 +122,10 @@ interface Watch {
   reload: boolean;
 }
 
-type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel" | "canBringBack">;
+type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
+
+/** The edits `steps` made, once more, in the order given. */
+const opsOf = (ops: ReadonlyMap<number, EngineOp[]>, steps: readonly Step[]): EngineOp[] => steps.flatMap((s) => ops.get(s.root) ?? []);
 
 /** An edit that only sets how a track with nothing on it is (muted, hidden, its colour): no reason to end Redo. */
 const setsEmptyTrack = (seq: Sequence, op: EditOp): boolean =>
@@ -361,6 +368,9 @@ export class EngineClient implements TomadaClient {
       frame_rate: settings.rate ?? NEW_PROJECT.frameRate,
       ...(settings.audioRate ? { audio_rate: settings.audioRate } : {}),
     });
+    // A project made where another one was has nothing of its history.
+    this.visits.set(rel, { floor: status.head_revision, rows: new Map() });
+    this.open.delete(rel);
     let project = await this.load(rel, status);
     // The target is an edit (0.24 set_target_duration): the project's first undoable step.
     if (settings.target) {
@@ -373,15 +383,30 @@ export class EngineClient implements TomadaClient {
 
   /** The id is the .toma path relative to the workspace root. */
   async openProject(id: Id): Promise<Project> {
-    const left = this.visits.get(id)?.tip;
+    const was = this.open.get(id);
+    const left = was && { head: was.head, hash: was.hash };
     const project = await this.read(id);
-    // Opened, not read again: Undo starts from here, unless it is as it was when it was left.
-    const head = this.open.get(id)!.head;
-    if (id !== this.shown && head !== left) this.visits.set(id, visitFrom(head));
+    if (id !== this.shown) await this.opened(id, left);
     return project;
   }
-  /** Since each project was opened. Kept when the engine is started again. */
-  private readonly visits = new Map<Id, Visit>();
+
+  /**
+   * Where Undo stops, and the engine's rows as far as they are known: all else is worked out from them (steps.ts). Kept
+   * when the engine is started again.
+   */
+  private readonly visits = new Map<Id, { floor: number; rows: Map<number, Row> }>();
+
+  /** Opened, not read again: Undo starts from here, unless it is as this client last showed it (`left`). */
+  private async opened(id: Id, left: { head: number; hash: string } | undefined): Promise<void> {
+    const p = this.open.get(id)!;
+    const v = this.visits.get(id)!;
+    const known = v.rows.get(p.head)?.state_hash;
+    // Another file in its place: none of what is known is its history.
+    if (p.head < v.floor || (known && known !== p.hash)) v.rows.clear();
+    if (p.head !== left?.head || p.hash !== left.hash) v.floor = p.head;
+    // What is still undone from before can be made again, also after an edit: which steps those are has to be known.
+    if (p.history.canRedo && !this.stepsAt(p)?.undone.length) await this.learn(p).catch(() => {});
+  }
 
   private async read(id: Id): Promise<Project> {
     await this.connect();
@@ -501,12 +526,14 @@ export class EngineClient implements TomadaClient {
       // Only session-held track settings changed: no engine revision, no undo step.
       this.setLocal(projectId, plan.local);
       p.seq = withLocalTracks(p.seq, this.localTracks.get(projectId), p.storedSolo);
-      return { sequence: structuredClone(p.seq), ...this.historyOf(p) };
+      return { sequence: structuredClone(p.seq), ...this.historyOf(p), local: true };
     }
     const waiting = this.historyOf(p).canRedo;
+    // Known before the edit, so that what it puts out of reach can be offered with it.
+    if (waiting) await this.steps(p).catch(() => null);
     const id = this.newId();
     const r = await this.commit(projectId, p, ops, label, setsEmptyTrack(p.seq, op) ? batchId.aside(id) : id, plan.local);
-    if (waiting && !r.canRedo && r.canBringBack) r.endedRedo = true;
+    if (waiting && !r.canRedo && this.stepsAt(p)?.lost.length) r.endedRedo = true;
     return r;
   }
 
@@ -520,9 +547,8 @@ export class EngineClient implements TomadaClient {
       ...(label ? { label } : {}),
     });
     this.setLocal(projectId, local);
-    this.counted(projectId, { revision: commit.revision, parent: commit.parent, kind: "edit", label: label ?? null, batch_id: batch });
-    const move = ops.find((o): o is Extract<EngineOp, { op: "move_track" }> => o.op === "move_track");
-    const moves = move && movePermutation(move.stream, move.from, move.to);
+    this.note(projectId, { revision: commit.revision, parent: commit.parent, kind: "edit", label: label ?? null, batch_id: batch, state_hash: commit.state_hash });
+    const moves = movesOf(ops);
     if (moves) p.trackMoves.set(commit.revision, moves);
     const fps = p.seq.fps;
     await this.refresh(projectId, p, moves);
@@ -538,56 +564,66 @@ export class EngineClient implements TomadaClient {
     return r;
   }
 
-  /** This client's own commit: counted in, unless something it hasn't seen came before it. */
-  private counted(projectId: Id, row: Row): void {
-    const v = this.visits.get(projectId);
-    if (v && v.tip === row.parent) count(v, row);
+  /** This client's own commit, as a row of the history. */
+  private note(projectId: Id, row: Row): void {
+    this.visits.get(projectId)?.rows.set(row.revision, { ...row, author: PERSON });
   }
 
-  /** The steps since the project was opened, up to the head shown. Asks the engine only after an edit from elsewhere. */
-  private async visit(projectId: Id, p: Open): Promise<Visit> {
-    const known = this.visits.get(projectId) ?? visitFrom(p.head);
-    const v = known.tip === p.head ? known : visitOf(known.floor, p.head, await this.rows(p));
-    this.visits.set(projectId, v);
-    return v;
-  }
-  private async rows(p: Open) {
-    return (await this.mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel })).revisions;
-  }
-
-  /** What can be taken back and made again: the engine's word, and what this visit adds to it. */
-  private historyOf(p: Open): History {
+  private stepsAt(p: Open): Steps | null {
     const v = this.visits.get(p.rel);
-    if (!v) return { ...p.history };
-    const seen = v.tip === p.head;
+    return v ? stepsOf(v.floor, p.head, v.rows) : null;
+  }
+
+  /** The steps up to the head shown. Asks the engine only when something it doesn't know came in between. */
+  private async steps(p: Open): Promise<Steps | null> {
+    const known = this.stepsAt(p);
+    if (known) return known;
+    await this.learn(p);
+    return this.stepsAt(p);
+  }
+
+  /** The whole history from the engine. What the edits did is only passed on: it can be megabytes. */
+  private async learn(p: Open): Promise<Map<number, EngineOp[]>> {
+    const { revisions } = await this.mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel });
+    const { rows } = this.visits.get(p.rel)!;
+    for (const { ops: _ops, ...row } of revisions) rows.set(row.revision, row);
+    return new Map(revisions.map((r) => [r.revision, r.ops ?? []]));
+  }
+
+  /** What can be taken back and made again: the engine's word, and what the steps since the opening add to it. */
+  private historyOf(p: Open): History {
+    const s = this.stepsAt(p);
     const { undoLabel, ...h } = p.history;
     // Undo goes no further than the opening: it names nothing there, and says so when pressed.
-    const start = seen ? v.done.length === 0 : p.head === v.floor;
-    return { ...h, canRedo: h.canRedo || (seen && v.undone.length > 0), ...(undoLabel && !start ? { undoLabel } : {}), ...(v.lost.length || (!seen && v.undone.length) ? { canBringBack: true } : {}) };
+    const start = s ? s.done.length === 0 : p.head === this.visits.get(p.rel)?.floor;
+    return { ...h, canRedo: h.canRedo || !!s?.undone.length, ...(undoLabel && !start ? { undoLabel } : {}) };
   }
 
-  /** The edits `steps` made, once more, in the order they came. */
-  private async opsOf(p: Open, steps: readonly Step[]): Promise<EngineOp[]> {
-    const rows = new Map((await this.rows(p)).map((r) => [r.revision, r.ops ?? []]));
-    return steps.flatMap((s) => rows.get(s.root) ?? []);
-  }
-
-  /** The steps a new edit put out of Redo's reach, made again as one step on top of it. Null when there are none. */
+  /**
+   * The steps a new edit put out of Redo's reach, made again as one step on top of it: the last ones that still fit.
+   * Null when there are none.
+   */
   bringBack(projectId: Id): Promise<EditResult | null> {
     return this.inOrder(async () => {
       const p = await this.require(projectId);
-      const v = await this.visit(projectId, p);
-      const group = v.lost.at(-1);
-      if (!group) return null;
-      const steps = [...group].reverse();
-      try {
-        const names = steps.flatMap((s) => s.label ?? []);
-        return await this.commit(projectId, p, await this.opsOf(p, steps), names.length === 1 ? names[0] : `Bring back ${steps.length} steps`, batchId.back(this.newId()));
-      } catch (e) {
-        // What stands in its way may not stand in the way of the ones before it: those are next.
-        if (e instanceof EngineError && e.code !== "stale_revision") v.lost.unshift(v.lost.pop()!);
-        throw e;
+      const ops = await this.learn(p);
+      const now = this.stepsAt(p);
+      // Still within Redo's reach, past a setting of an empty track made before the app was started again.
+      if (now?.undone.length) return this.redoNow(projectId);
+      let first: unknown = null;
+      for (const { by, steps } of now?.lost.reverse() ?? []) {
+        const again = [...steps].reverse();
+        const names = again.flatMap((s) => s.label ?? []);
+        try {
+          return await this.commit(projectId, p, opsOf(ops, again), names.length === 1 ? names[0] : `Bring back ${again.length} steps`, batchId.back(by, this.newId()));
+        } catch (e) {
+          // Something changed since stands in its way: it stays, and the ones before it may fit.
+          if (!(e instanceof EngineError) || e.code !== "invalid_op") throw e;
+          first ??= e;
+        }
       }
+      if (first) throw first;
+      return null;
     });
   }
 
@@ -598,7 +634,7 @@ export class EngineClient implements TomadaClient {
 
   private async undoNow(projectId: Id): Promise<EditResult | null> {
     const p = await this.require(projectId);
-    const step = (await this.visit(projectId, p)).done.at(-1);
+    const step = (await this.steps(p))?.done.at(-1);
     if (!step) return null;
     let undo: EngineUndo;
     try {
@@ -611,11 +647,13 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
-    this.counted(projectId, { revision: undo.revision, parent: p.head, kind: "undo", undoes: undo.undone_revision });
+    this.note(projectId, { revision: undo.revision, parent: p.head, kind: "undo", undoes: undo.undone_revision, state_hash: undo.state_hash });
+    const layers = p.layers;
     const moved = p.trackMoves.get(undo.undone_revision);
     const fps = p.seq.fps;
     await this.refresh(projectId, p, moved && new Map([...moved].map(([from, to]) => [to, from])));
-    return { ...(await this.result(p, fps)), undone: { ...(step.label ? { label: step.label } : {}), agent: step.agent } };
+    const gone = layers.filter((id) => !p.layers.includes(id)).length;
+    return { ...(await this.result(p, fps)), undone: { ...(step.label ? { label: step.label } : {}), agent: step.agent, ...(gone ? { layers: gone } : {}) } };
   }
 
   /** Makes again the edit the newest undo took back, as a new revision (contract 0.12.0). */
@@ -627,8 +665,8 @@ export class EngineClient implements TomadaClient {
     const p = await this.require(projectId);
     if (!p.history.canRedo) {
       // The engine's redo ended with a setting of an empty track; the step is still the next one.
-      const step = (await this.visit(projectId, p)).undone.at(-1);
-      if (step) return this.commit(projectId, p, await this.opsOf(p, [step]), step.label, batchId.again(this.newId()));
+      const step = (await this.steps(p))?.undone.at(-1);
+      if (step) return this.commit(projectId, p, opsOf(await this.learn(p), [step]), step.label, batchId.again(this.newId()));
     }
     let redo: EngineRedo;
     try {
@@ -640,9 +678,11 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
-    this.counted(projectId, { revision: redo.revision, parent: p.head, kind: "redo" });
+    this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", state_hash: redo.state_hash });
     const fps = p.seq.fps;
-    await this.refresh(projectId, p, p.trackMoves.get(redo.redone_revision));
+    const moves = p.trackMoves.get(redo.redone_revision);
+    if (moves) p.trackMoves.set(redo.revision, moves);
+    await this.refresh(projectId, p, moves);
     return this.result(p, fps);
   }
 
@@ -857,6 +897,7 @@ export class EngineClient implements TomadaClient {
     const timeline = status.state.timeline!;
     const moved = p.head !== status.head_revision;
     p.head = status.head_revision;
+    p.hash = status.state_hash;
     if (moved && projectId === this.shown) this.reportShown(this.shownProject());
     const main = status.branches?.find((b) => b.name === "main");
     p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
@@ -865,6 +906,7 @@ export class EngineClient implements TomadaClient {
     p.timeline = timeline;
     p.canvas = status.state.canvas;
     p.name = status.state.name;
+    p.layers = (status.state.layers ?? []).map((l) => l.id);
     // A rate change (0.24 set_timeline_rates) moves no time; the frames every clip is shown on follow the new rate.
     p.fps = parseTime(timeline.frame_rate);
     this.rebuild(p);
@@ -984,6 +1026,7 @@ export class EngineClient implements TomadaClient {
       this.followMoves(p, next);
       p.timeline = next;
       p.head = notice.revision;
+      p.hash = notice.state_hash;
       p.history = { canUndo: notice.can_undo, canRedo: notice.can_redo, ...(notice.undo_label ? { undoLabel: notice.undo_label } : {}) };
       this.rebuild(p);
       if (p.rel === this.shown) this.reportShown(this.shownProject());
@@ -1004,6 +1047,7 @@ export class EngineClient implements TomadaClient {
     const p: Open = {
       rel,
       head: status.head_revision,
+      hash: status.state_hash,
       fps,
       seq: undefined as unknown as Sequence,
       clips: new Map(),
@@ -1012,12 +1056,13 @@ export class EngineClient implements TomadaClient {
       history: { canUndo: false, canRedo: false },
       timeline,
       canvas: status.state.canvas,
+      layers: [],
       // A reload keeps what this client knows of its own track moves, for their undo and redo.
       trackMoves: this.open.get(rel)?.trackMoves ?? new Map(),
     };
     this.apply(rel, p, status);
     this.open.set(rel, p);
-    if (!this.visits.has(rel)) this.visits.set(rel, visitFrom(p.head));
+    if (!this.visits.has(rel)) this.visits.set(rel, { floor: p.head, rows: new Map() });
     // A reload (an agent's edit, a stale edit) builds a new Open: the head it shows may have moved.
     if (rel === this.shown) this.reportShown(this.shownProject());
     return this.projectOf(p);

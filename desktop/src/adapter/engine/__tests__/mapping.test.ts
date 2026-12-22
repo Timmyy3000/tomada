@@ -2,7 +2,7 @@ import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
 import { FakeTransport } from "./fakeTransport";
-import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, trackMoves, type EditContext } from "../mapping";
+import { CAPTION_FONT, CAPTION_FONT_CUE, deriveLinks, effectOp, transitionOp, UNSUPPORTED_EDITS, mediaFrames, newPlan, parseTrackId, removeTrackUnsupported, toEngineOps, toMediaAsset, toSequence, movePermutation, movesOf, trackMoves, type EditContext } from "../mapping";
 import { isRenderScrap, mediaPath, normalize, relativeTo, stripVerbatim } from "../paths";
 import { parseTime } from "../time";
 import { mediaErrorMessage } from "../../../features/viewer/playback";
@@ -684,5 +684,16 @@ describe("keyframes (contract 0.31.0)", () => {
     for (const k of ["addEffect", "updateEffect", "removeEffect", "addTransition", "updateTransition", "removeTransition", "value", "keyframe", "moveKeyframe", "clearKeyframes", "reset", "setCaptions", "cueText", "cueTime", "removeCue", "captionStyle", "captionTrack"] as const) {
       expect(UNSUPPORTED_EDITS[k]).toBeUndefined();
     }
+  });
+});
+
+describe("several track moves in one edit", () => {
+  const move = (from: number, to: number, stream: "video" | "audio" = "audio") => ({ op: "move_track", stream, from, to }) as const;
+  it("say where each track ends up after all of them", () => {
+    expect(movesOf([])).toBeUndefined();
+    expect(movesOf([move(0, 2)])).toEqual(movePermutation("audio", 0, 2));
+    // A1 to the bottom of three, then what is now on top there too: A3 has gone up twice.
+    expect(movesOf([move(0, 2), move(0, 2)])).toEqual(new Map([["A1", "A2"], ["A2", "A3"], ["A3", "A1"]]));
+    expect(movesOf([move(0, 1), move(0, 1, "video")])).toEqual(new Map([["A1", "A2"], ["A2", "A1"], ["V1", "V2"], ["V2", "V1"]]));
   });
 });

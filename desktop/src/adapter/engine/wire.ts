@@ -162,6 +162,8 @@ export interface EngineStatus {
     /** 0.24.0: the display name, when one is set. */
     name?: string;
     canvas: { width: number; height: number };
+    /** Text and graphics. */
+    layers?: { id: string }[];
     /** Absent on projects created without a frame rate (stills and motion only). */
     timeline?: EngineTimeline;
   };

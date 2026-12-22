@@ -22,12 +22,12 @@ export interface EditResult {
   canRedo: boolean;
   /** What Undo would take back, when the client knows (the engine's edit label). */
   undoLabel?: string;
-  /** Undone steps a later edit put out of Redo's reach can still be brought back (`bringBack`). */
-  canBringBack?: boolean;
-  /** This edit is the one that ended Redo. */
+  /** This edit is the one that ended Redo: what waited for it can be brought back (`bringBack`). */
   endedRedo?: boolean;
-  /** What an undo took back, and whether someone else than this app made it. */
-  undone?: { label?: string; agent: boolean };
+  /** What an undo took back, whether someone else than the person made it, and how many texts and graphics went with it. */
+  undone?: { label?: string; agent: boolean; layers?: number };
+  /** Only this app holds the change: no revision was made, and there is nothing of it to undo. */
+  local?: boolean;
   /** False when the edit changed nothing, so no undo step was recorded. */
   changed?: boolean;
   /** Every asset again, when the frame rate moved: durations are in frames of the sequence's rate. */
@@ -192,7 +192,7 @@ export interface TomadaClient {
   redo(projectId: Id): Promise<EditResult | null>;
   /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none. */
   bringBack?(projectId: Id): Promise<EditResult | null>;
-  historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel" | "canBringBack">>;
+  historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /**
    * Engine mode: whether the project's head moved past what this client last
    * handed out, because another client (an agent) edited it. A cheap read that
