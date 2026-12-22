@@ -5192,8 +5192,10 @@ impl Workspace {
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
-                let commit = self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?;
-                let (layers, more_layers) = self.where_landed(&project, &commit);
+                let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
+                let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, batch_id.as_deref(), label.as_deref(), author.as_deref());
+                let (commit, states) = self.committing(&project, made, |c| c.0.revision)?;
+                let (layers, more_layers) = self.where_landed(&project, &commit, states);
                 out(Applied { commit, layers, more_layers })
             }
             Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),

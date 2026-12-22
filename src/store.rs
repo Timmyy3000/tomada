@@ -1064,6 +1064,15 @@ fn advance(conn: &Connection, branch: &str, from: i64, to: i64) -> Result<()> {
 /// `author` names who made it, such as the MCP client's name; it is kept
 /// beside the history, not in it, and changes no state or hash.
 pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<Commit> {
+    Ok(commit_seen(conn, branch, expected, ops, batch_id, label, author)?.0)
+}
+
+/// The state before a commit and the one it made.
+pub(crate) type BeforeAfter = (State, State);
+
+/// [`commit`], with the states before and after it, unless it was made earlier.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<(Commit, Option<BeforeAfter>)> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty"));
     }
@@ -1096,7 +1105,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
                 Some(notes) => notes,
                 None => retried_notes(&tx, parent, revision, &ops)?,
             };
-            return Ok(Commit { revision, parent, state_hash, ops, retried: true, notes });
+            return Ok((Commit { revision, parent, state_hash, ops, retried: true, notes }, None));
         }
     }
 
@@ -1165,7 +1174,7 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
     }
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
-    Ok(Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes })
+    Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, Some((base.state, state))))
 }
 
 /// Keep the notes of a commit for a retry of its batch, beside the history as

@@ -86,6 +86,13 @@ fn a_still_layer_is_told_where_it_lies() {
             { "layer": "out", "bounds": bounds(400.0, 10.0), "leaves": ["right"], "outside": true },
         ])
     );
+    // A retry says it again.
+    let ask = json!({ "expected_revision": 1, "batch_id": "k", "ops": [{ "op": "update_vector", "id": "in", "x": 12 }] });
+    let first = s.call("edit_apply", ask.clone());
+    s.head = 2;
+    let again = s.call("edit_apply", ask);
+    assert_eq!((&again["layers"], &again["retried"]), (&json!([{ "layer": "in", "bounds": bounds(12.0, 10.0) }]), &json!(true)));
+    assert_eq!(again["layers"], first["layers"]);
     // Only what an edit changed, and nothing for one that changed no layer.
     let done = s.edit(json!([{ "op": "update_vector", "id": "edge", "x": 100, "y": 50 }]));
     assert_eq!(done["layers"], json!([{ "layer": "edge", "bounds": bounds(100.0, 50.0) }]));
@@ -98,7 +105,7 @@ fn a_still_layer_is_told_where_it_lies() {
     // Layers keep their place from its middle.
     assert_eq!(
         done["layers"],
-        json!([{ "layer": "in", "bounds": bounds(-90.0, -35.0), "leaves": ["left", "top"], "outside": true }, { "layer": "edge", "bounds": bounds(0.0, 5.0) }])
+        json!([{ "layer": "in", "bounds": bounds(-88.0, -35.0), "leaves": ["left", "top"], "outside": true }, { "layer": "edge", "bounds": bounds(0.0, 5.0) }])
     );
 }
 

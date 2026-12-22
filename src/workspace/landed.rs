@@ -2,6 +2,7 @@
 
 use super::{Assets, Workspace};
 use crate::contract::*;
+use crate::store::BeforeAfter;
 use crate::{groups, order, store, timeline};
 
 /// Most layers told of one edit.
@@ -39,14 +40,16 @@ impl Workspace {
     /// Where each layer that `commit` changed lies once it has settled, and how
     /// many more there are than are told. The edit is made already: what
     /// cannot be said is left out and is no error.
-    pub(super) fn where_landed(&mut self, project: &str, commit: &Commit) -> (Vec<LandedLayer>, usize) {
-        self.landed_in(project, commit).unwrap_or_default()
+    pub(super) fn where_landed(&mut self, project: &str, commit: &Commit, states: Option<BeforeAfter>) -> (Vec<LandedLayer>, usize) {
+        self.landed_in(project, commit, states).unwrap_or_default()
     }
 
-    fn landed_in(&mut self, project: &str, commit: &Commit) -> Result<(Vec<LandedLayer>, usize)> {
+    fn landed_in(&mut self, project: &str, commit: &Commit, states: Option<BeforeAfter>) -> Result<(Vec<LandedLayer>, usize)> {
         let conn = self.open(project)?;
-        let (_, was, _) = store::replay(&conn, Some(commit.parent))?;
-        let (_, now, _) = store::replay(&conn, Some(commit.revision))?;
+        let (was, now) = match states {
+            Some(states) => states,
+            None => (store::replay(&conn, Some(commit.parent))?.1, store::replay(&conn, Some(commit.revision))?.1),
+        };
         let mut layers = changed(&was, &now);
         let more = layers.len().saturating_sub(MOST);
         layers.truncate(MOST);
