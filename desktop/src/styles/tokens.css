@@ -135,6 +135,9 @@
   --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
   --color-playhead: #d4491f;
   --color-popover: #ffffff;
+  /* A menu, and the fields and buttons in one. Notices keep the popover's colour. */
+  --color-menu: #ececeb;
+  --color-menu-control: #e0e0de;
   --color-dialog: #fbfbfa;
   --color-composer: #ffffff;
   --color-control: #ececeb;
@@ -224,6 +227,8 @@
     --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
     --color-playhead: #ffab87;
     --color-popover: #232323;
+    --color-menu: #242424;
+    --color-menu-control: #313131;
     --color-dialog: #1b1b1b;
     --color-composer: #212121;
     --color-control: #313131;
@@ -301,6 +306,8 @@
   --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
   --color-playhead: #ffab87;
   --color-popover: #232323;
+  --color-menu: #242424;
+  --color-menu-control: #313131;
   --color-dialog: #1b1b1b;
   --color-composer: #212121;
   --color-control: #313131;
