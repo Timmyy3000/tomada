@@ -10,7 +10,7 @@ async function editor() {
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
   render(<App client={new FixtureClient()} />);
   const user = userEvent.setup({ delay: null });
-  await user.click(await screen.findByText("First walkthrough"));
+  await user.click(await screen.findByRole("button", { name: "Continue" }));
   await screen.findByRole("menubar", { name: "Editor" });
   return user;
 }
@@ -47,6 +47,8 @@ describe("the project menu", () => {
     expect(labels("View")).toEqual(["Media", "Agent", "Properties", "Fit timeline", "Expand viewer", "Light", "Dark", "Follow system", "Reset layout"]);
     await user.hover(item("Project", "Settings"));
     expect(screen.queryByRole("menu", { name: "View" })).toBeNull();
+    // The focus was in View: it stays in the menu, so Delete isn't the timeline's.
+    expect(item("Project", "Settings")).toHaveFocus();
   });
 
   it("Alt on its own opens it and closes it again, back where focus was; Alt with another key doesn't", async () => {

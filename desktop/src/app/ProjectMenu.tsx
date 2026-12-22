@@ -303,7 +303,12 @@ export function ProjectMenu() {
             onPointerOver={(e: ReactPointerEvent) => {
               const el = (e.target as Element).closest<HTMLElement>('[role^="menuitem"]');
               if (el?.dataset.sub) sub?.label !== el.dataset.sub && openSub(el);
-              else if (el) setSub(null);
+              else if (el && sub) {
+                // What closes can hold the focus: it goes to what is pointed at, and stays in the menu.
+                const from = mainRef.current!.querySelector<HTMLElement>(`[data-sub="${sub.label}"]`);
+                (el.matches(ITEM) ? el : from)?.focus();
+                setSub(null);
+              }
             }}
           >
             <Menu label="Project">{list(items)}</Menu>

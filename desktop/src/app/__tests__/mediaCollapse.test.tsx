@@ -65,6 +65,7 @@ describe("collapsing the Media panel", () => {
 
   it("keeps the search text and filtered list through collapse and reopen", async () => {
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Search media" }));
     await user.type(search(), "beach");
     expect(within(panel()).getAllByRole("option")).toHaveLength(1);
     await user.click(collapseButton());
@@ -75,6 +76,7 @@ describe("collapsing the Media panel", () => {
 
   it("keeps the panel's state behind another rail tool too", async () => {
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Search media" }));
     await user.type(search(), "street");
     await user.click(screen.getByRole("button", { name: "Captions" }));
     expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
@@ -85,10 +87,11 @@ describe("collapsing the Media panel", () => {
 
   it("shows Effects in Media's place from the wand, and Media comes back as it was (17A)", async () => {
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Search media" }));
     await user.type(search(), "street");
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(screen.getByRole("tab", { name: "Effects" })).toBeVisible();
-    expect(screen.getByRole("searchbox", { name: "Search filters" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Search effects" })).toBeVisible();
     expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
     await user.click(railMedia());
@@ -98,6 +101,7 @@ describe("collapsing the Media panel", () => {
 
   it("shows Captions in Media's place from the rail, and Media comes back as it was (18A)", async () => {
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Search media" }));
     await user.type(search(), "street");
     await user.click(screen.getByRole("button", { name: "Captions" }));
     expect(screen.getByRole("tab", { name: "Captions" })).toBeVisible();

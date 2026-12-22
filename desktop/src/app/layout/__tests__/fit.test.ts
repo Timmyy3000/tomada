@@ -31,6 +31,13 @@ describe("fitLayout", () => {
     expect(f(1081, { ...DEFAULT_LAYOUT, timelineHeight: 300 })).toBe(300);
   });
 
+  it("untouched, the smallest window is Media 208, viewer 476, right 328", () => {
+    const f = fitLayout({ width: 1100, height: 700, layout: defaultLayout(1100), leftVisible: true, rightVisible: true });
+    expect([f.left, viewerWidth(1100, f), f.right]).toEqual([208, 476, 328]);
+    // The viewer keeps its 660 for as long as the panels have something to give.
+    for (const w of [1284, 1340, 1384, 1440]) expect(viewerWidth(w, fitLayout({ width: w, height: 800, layout: defaultLayout(w), leftVisible: true, rightVisible: true }))).toBe(660);
+  });
+
   it("in a narrow window the left panels give way first, then the right ones, so the viewer keeps its minimum", () => {
     const layout = wide(480, 500);
     const f = (width: number) => fitLayout({ width, height: 700, layout, leftVisible: true, rightVisible: true });

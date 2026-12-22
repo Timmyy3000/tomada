@@ -43,6 +43,8 @@ type View = "grid" | "list";
 /** Panel widths (UX 341683178:3935/3357/4365): three columns from 456 px, two from 220 px, a list below. */
 export const GRID_THREE_PX = 456;
 export const GRID_MIN_PX = 220;
+/** Narrower than it opens, the panel's name and all its buttons don't fit beside each other. */
+const SLIM_PX = 264;
 /** The user's preferred view, per user. Below GRID_MIN_PX the list shows without changing it. */
 export const MEDIA_VIEW_KEY = "tomada.mediaView.v1";
 /** The size of the grid's pictures, and whether their names always show, per user. */
@@ -117,6 +119,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     return () => ro.disconnect();
   }, [hasProject, elsewhere]);
   const { view, columns, forcedList } = mediaLayout(width, preferred, size);
+  const slim = width !== null && width < SLIM_PX;
   const toggleView = () => {
     const next = preferred === "grid" ? "list" : "grid";
     setPreferred(next);
@@ -291,7 +294,8 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         </IconButton>
       }
     >
-      <div className={styles.options}>
+      {/* Only while it is open: it counts every file, and the panel is drawn again on every scroll. */}
+      {options && <div className={styles.options}>
         {view === "grid" && (
           <>
             <div className={styles.option}>
@@ -323,6 +327,14 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
           </>
         )}
         <Menu label="Filter and sort">
+          {slim && !forcedList && (
+            <>
+              <MenuItem icon={view === "grid" ? <List size={16} /> : <LayoutGrid size={16} />} onClick={toggleView}>
+                {view === "grid" ? "Show as list" : "Show as grid"}
+              </MenuItem>
+              <MenuSeparator />
+            </>
+          )}
           <div role="group" aria-label="Type">
             {(Object.keys(TYPE_LABELS) as TypeFilter[]).map((k) => (
               <MenuItem key={k} radio checked={k === type} detail={count((m) => k === "all" || m.kind === k)} onClick={() => setType(k)}>
@@ -354,20 +366,22 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             ))}
           </div>
         </Menu>
-      </div>
+      </div>}
     </Popover>
   );
   // Docked, these are in the panel's header, beside its name. An empty project has only its Import.
   const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
   const actions = media.length > 0 && (
     <>
-      <span ref={searchButton} className={styles.inline}>
-        <IconButton label={searching ? "Close search" : "Search media"} aria-expanded={searching} onClick={() => search(!searching)}>
-          <Search size={17} aria-hidden />
-        </IconButton>
-      </span>
+      {!slim && (
+        <span ref={searchButton} className={styles.inline}>
+          <IconButton label={searching ? "Close search" : "Search media"} aria-expanded={searching} onClick={() => search(!searching)}>
+            <Search size={17} aria-hidden />
+          </IconButton>
+        </span>
+      )}
       {viewOptions}
-      {!forcedList && (
+      {!slim && (
         <IconButton label={view === "grid" ? "Show as list" : "Show as grid"} onClick={toggleView}>
           {view === "grid" ? <List size={17} aria-hidden /> : <LayoutGrid size={17} aria-hidden />}
         </IconButton>
@@ -487,13 +501,14 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         }}
       />
 
-      {searching && media.length > 0 && (
+      {/* Narrow, it is always there: its button has no room. */}
+      {(searching || slim) && media.length > 0 && (
         <div className={styles.search}>
           <TextField
             label="Search media"
             placeholder="Search media"
             icon={<Search size={15} />}
-            autoFocus
+            autoFocus={searching}
             value={query}
             onChange={(e) => setQuery(e.currentTarget.value)}
             onClear={() => setQuery("")}
@@ -781,12 +796,13 @@ function OneLineName({ name }: { name: string }) {
       }
       setCut(`${stem.slice(0, fits).trimEnd()}…`);
     };
-    fit();
+    // It calls once for every name that comes, all of them after one layout: measuring each as it is drawn made a long
+    // list slower to scroll.
     const ro = new ResizeObserver(fit);
     ro.observe(el);
     let live = true;
     // Measured before DM Sans arrived, the cut would be for the fallback font.
-    void document.fonts?.ready.then(() => live && fit());
+    if (document.fonts?.status !== "loaded") void document.fonts?.ready.then(() => live && fit());
     return () => {
       live = false;
       ro.disconnect();
