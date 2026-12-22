@@ -1,4 +1,7 @@
 /* What Media, Captions, Effects, Transitions and Motion share: their buttons, their empty states and their foot. */
+/* The library's icons are drawn a little thinner than the icon set's own. */
+.headIcons { display: contents; }
+.headIcons svg, .head svg, .blank svg, .foot svg, .thin svg { stroke-width: 1.8; }
 .head { display: flex; align-items: center; justify-content: flex-end; flex: none; padding: var(--space-8) var(--space-8) 0; }
 
 .blank { display: flex; flex-direction: column; gap: 6px; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); overflow-wrap: anywhere; }
@@ -7,7 +10,7 @@
 .actions { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-top: var(--space-8); }
 
 .foot { display: flex; align-items: center; gap: var(--space-8); flex: none; min-height: 56px; max-height: 60%; padding: 11px var(--space-12) var(--space-12) var(--space-16); border-top: 1px solid var(--color-rule); }
-.foot[data-tall] { flex-direction: column; align-items: stretch; gap: 10px; }
+.foot[data-tall] { flex-direction: column; align-items: stretch; gap: 10px; padding: var(--space-12) var(--space-16) 14px; }
 .footText { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: 17px; overflow-wrap: anywhere; }
 .foot[data-tall] .footText { flex: 0 1 auto; }
 .footText p { margin: 0; }

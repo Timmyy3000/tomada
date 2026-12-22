@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { CircleAlert, FileX2, Film, ImageOff, Import as ImportIcon, LayoutGrid, List, Music, PanelLeftClose, Plus, Search, Shield, SlidersHorizontal } from "lucide-react";
+import { CircleAlert, FileX2, Film, ImageOff, Import as ImportIcon, Music, PanelLeftClose, Plus, Search, Shield } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
@@ -24,7 +24,8 @@ import { UnplayableMark, useCantPlay, useEngineDraws } from "./UnplayableMark";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { flushSync } from "react-dom";
 import { useListWindow } from "./listWindow";
-import { Blank, Foot } from "./library";
+import { Blank, Foot, GridIcon, ListIcon, ViewIcon } from "./library";
+import shared from "./library.module.css";
 
 type TypeFilter = "all" | MediaKind;
 type SortKey = "added" | "name" | "duration";
@@ -211,7 +212,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     async (files: File[]) => {
       if (!files.length) return;
       dismiss();
-      setImporting(`Importing ${plural(files.length, "file", "files")}…`);
+      setImporting(`Importing ${plural(files.length, "file", "files")}`);
       try {
         report(await api.getState().importFiles(files));
       } finally {
@@ -226,7 +227,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
     async (paths: string[]) => {
       if (!paths.length) return;
       dismiss();
-      setImporting(`Importing ${plural(paths.length, "file", "files")}…`);
+      setImporting(`Importing ${plural(paths.length, "file", "files")}`);
       try {
         report(await api.getState().importDroppedPaths(paths));
       } finally {
@@ -256,7 +257,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       return;
     }
     dismiss();
-    setImporting("Importing…");
+    setImporting("Importing");
     void api
       .getState()
       .pickAndImport()
@@ -289,12 +290,12 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
           data-popover-trigger
           onClick={() => setOptions(!options)}
         >
-          <SlidersHorizontal size={17} aria-hidden />
+          <ViewIcon />
         </IconButton>
       }
     >
       {/* Only while it is open: it counts every file, and the panel is drawn again on every scroll. */}
-      {options && <div className={styles.options}>
+      {options && <div className={`${styles.options} ${shared.thin}`}>
         {view === "grid" && (
           <>
             <div className={styles.option}>
@@ -311,7 +312,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
                 }}
               />
             </div>
-            <div className={styles.option}>
+            <div className={styles.option} data-last>
               <span>Names in the grid</span>
               <Switch
                 label="Names in the grid"
@@ -328,7 +329,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
         <Menu label="Filter and sort">
           {slim && !forcedList && (
             <>
-              <MenuItem icon={view === "grid" ? <List size={16} /> : <LayoutGrid size={16} />} onClick={toggleView}>
+              <MenuItem icon={view === "grid" ? <ListIcon size={15} /> : <GridIcon size={15} />} onClick={toggleView}>
                 {view === "grid" ? "Show as list" : "Show as grid"}
               </MenuItem>
               <MenuSeparator />
@@ -336,7 +337,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
           )}
           <div role="group" aria-label="Type">
             {(Object.keys(TYPE_LABELS) as TypeFilter[]).map((k) => (
-              <MenuItem key={k} radio checked={k === type} detail={count((m) => k === "all" || m.kind === k)} onClick={() => setType(k)}>
+              <MenuItem key={k} radio checked={k === type} {...(k === "all" ? { detail: media.length } : {})} onClick={() => setType(k)}>
                 {TYPE_LABELS[k]}
               </MenuItem>
             ))}
@@ -371,7 +372,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   // Docked, these are in the panel's header, beside its name. An empty project has only its Import.
   const headerSlot = useHeaderSlots((s) => (docked ? s.slots.media : undefined));
   const actions = media.length > 0 && (
-    <>
+    <span className={shared.headIcons}>
       {!slim && (
         <span ref={searchButton} className={styles.inline}>
           <IconButton label={searching ? "Close search" : "Search media"} aria-expanded={searching} onClick={() => search(!searching)}>
@@ -382,13 +383,13 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
       {viewOptions}
       {!slim && (
         <IconButton label={view === "grid" ? "Show as list" : "Show as grid"} onClick={toggleView}>
-          {view === "grid" ? <List size={17} aria-hidden /> : <LayoutGrid size={17} aria-hidden />}
+          {view === "grid" ? <ListIcon /> : <GridIcon />}
         </IconButton>
       )}
       <IconButton label="Import" onClick={openPicker} disabled={importing !== null}>
-        <Plus size={18} aria-hidden />
+        <Plus size={17} aria-hidden />
       </IconButton>
-    </>
+    </span>
   );
 
 
@@ -465,7 +466,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   return (
     <div
       ref={panelRef}
-      className={styles.panel}
+      className={`${styles.panel} ${shared.thin}`}
       onDragOver={onPanelDragOver}
       onDragLeave={onPanelDragLeave}
       onDrop={onPanelDrop}
@@ -526,7 +527,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
               title="Start with your footage"
               actions={
                 <Button variant="primary" onClick={openPicker} disabled={importing !== null}>
-                  <Plus size={16} aria-hidden />
+                  <Plus size={15} aria-hidden />
                   Import
                 </Button>
               }
@@ -561,6 +562,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
             <MediaRow
               key={m.id}
               grid={view === "grid"}
+              compact={forcedList}
               asset={m}
               fps={fps}
               selected={m.id === selectedAssetId}
@@ -600,12 +602,12 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
 
 const hasProblem = (m: MediaAsset) => m.status === "missing" || m.status === "failed" || m.status === "noPreview";
 const shortStatus = (m: MediaAsset) => (m.status === "missing" ? "Moved" : m.asks ? "Not allowed" : m.status === "noPreview" ? "Outside workspace" : "Can't be read");
-const fullStatus = (m: MediaAsset) => m.statusDetail ?? (m.status === "missing" ? "File is missing." : m.asks ? "It is outside the project's folder, and you haven't allowed it." : "Couldn't be read.");
+const fullStatus = (m: MediaAsset) => m.statusDetail ?? (m.status === "missing" ? "Moved or renamed." : m.asks ? "It is outside the project's folder, and you haven't allowed it." : "Couldn't be read.");
 
 const FIX = {
   allow: ["Allow", "Let this project use this file"],
   copy: ["Copy into workspace", "Copy the file into the workspace folder, so it plays and exports"],
-  locate: ["Locate…", "Choose where the file is now"],
+  locate: ["Locate", "Choose where the file is now"],
 } as const;
 
 /**
@@ -673,7 +675,7 @@ function MediaFoot({
   const bad = hasProblem(of);
   return (
     <Foot
-      tall
+      tall={fix === "copy"}
       data-media-detail={of.id}
       title={bad || !cant ? of.name : cant.part === "sound" ? `The sound of ${of.name} can't be played here` : `${of.name} can't be played here`}
       actions={
@@ -691,6 +693,7 @@ function MediaFoot({
 
 function MediaRow({
   grid,
+  compact,
   asset,
   fps,
   selected,
@@ -704,6 +707,8 @@ function MediaRow({
   onPointerDown,
 }: {
   grid: boolean;
+  /** Below the grid's width (UX): the extension always shows. */
+  compact: boolean;
   asset: MediaAsset;
   fps: number;
   selected: boolean;
@@ -720,11 +725,12 @@ function MediaRow({
   const problem = hasProblem(asset);
   const cant = useCantPlay(asset);
   const detailId = `media-detail-${asset.id}`;
+  const unseen = cant !== null && cant.part !== "sound";
   const meta = problem
     ? shortStatus(asset)
     : asset.status === "analyzing"
       ? asset.looking ? "Still looking…" : "Analyzing…"
-      : cant && cant.part !== "sound" ? "Can't play" : formatRuler(asset.duration, fps);
+      : unseen ? "Can't play" : formatRuler(asset.duration, fps);
   return (
     <div
       role="option"
@@ -734,7 +740,7 @@ function MediaRow({
       tabIndex={tabIndex}
       data-asset-id={asset.id}
       className={grid ? styles.tile : styles.row}
-      data-problem={problem || undefined}
+      data-problem={problem || unseen || undefined}
       draggable={false}
       onClick={onClick}
       onDoubleClick={(e) => {
@@ -749,11 +755,11 @@ function MediaRow({
       title={used ? `${asset.name}, on the timeline` : asset.name}
       aria-describedby={problem ? detailId : undefined}
     >
-      <Thumb asset={asset} grid={grid} fps={fps} used={used} />
-      {grid ? <span className={styles.tileName}>{asset.name}</span> : <OneLineName name={asset.name} />}
+      <Thumb asset={asset} grid={grid} fps={fps} used={used} unseen={unseen} />
+      {grid ? <span className={styles.tileName}>{asset.name}</span> : compact ? <OneLineName name={asset.name} /> : <span className={styles.name}>{asset.name}</span>}
       <span className={grid ? "visually-hidden" : styles.meta}>
         {meta}
-        <UnplayableMark asset={asset} className={styles.unplayable} />
+        {!unseen && <UnplayableMark asset={asset} className={styles.unplayable} />}
         {inSource && <span className="visually-hidden">, in the viewer</span>}
       </span>
       {used && <span className="visually-hidden">On timeline</span>}
@@ -830,14 +836,15 @@ function textMeasure(): CanvasRenderingContext2D | null {
   return measure;
 }
 
-function Thumb({ asset, grid, fps, used }: { asset: MediaAsset; grid: boolean; fps: number; used: boolean }) {
+function Thumb({ asset, grid, fps, used, unseen }: { asset: MediaAsset; grid: boolean; fps: number; used: boolean; /** This computer can't show it. */ unseen: boolean }) {
   const poster = usePoster(asset);
   const engineDraws = useEngineDraws();
   const [broken, setBroken] = useState<string | null>(null);
   // On a tile the length sits on the picture; in a row it is at the end of the line.
   const badge = grid && asset.status === "ready" && <span className={styles.length}>{formatRuler(asset.duration, fps)}</span>;
   const dot = used && <span className={styles.used} />;
-  if (poster.state === "audio" && !hasProblem(asset)) {
+  const bad = hasProblem(asset) || unseen;
+  if (poster.state === "audio" && !bad) {
     return (
       <span className={`${styles.thumb} ${styles.sound}`} aria-hidden>
         {grid ? <TileWave asset={asset} fps={fps} /> : <Music size={15} />}
@@ -849,13 +856,13 @@ function Thumb({ asset, grid, fps, used }: { asset: MediaAsset; grid: boolean; f
   // The engine draws it on the timeline: it has no thumbnail, and nothing is wrong with it.
   const drawn = engineDraws && asset.status === "ready";
   // A file Tomada can't reach here has no picture, whatever poster it had (UX).
-  const state = hasProblem(asset) || poster.state === "audio" || (poster.state === "ready" && broken === poster.url) ? "failed" : poster.state;
+  const state = bad || poster.state === "audio" || (poster.state === "ready" && broken === poster.url) ? "failed" : poster.state;
   return (
     <span className={styles.thumb} data-state={state} aria-hidden title={state === "failed" && !drawn ? "No preview" : undefined}>
       {poster.state === "ready" && state === "ready" && <img src={poster.url} alt="" draggable={false} onError={() => setBroken(poster.url)} />}
-      {(state === "loading" || (state === "failed" && drawn)) && <Film size={grid ? 20 : 15} />}
-      {state === "failed" && !drawn && (hasProblem(asset) ? asset.asks ? <Shield size={18} /> : <FileX2 size={18} /> : <ImageOff size={grid ? 18 : 15} />)}
-      {state === "failed" && !drawn && !hasProblem(asset) && grid && <span className={styles.thumbLabel}>No preview</span>}
+      {(state === "loading" || (state === "failed" && drawn)) && <Film size={grid ? 18 : 15} />}
+      {state === "failed" && !drawn && (bad ? asset.asks ? <Shield size={grid ? 18 : 15} /> : <FileX2 size={grid ? 18 : 15} /> : <ImageOff size={grid ? 18 : 15} />)}
+      {state === "failed" && !drawn && !bad && grid && <span className={styles.thumbLabel}>No preview</span>}
       {badge}
       {dot}
     </span>
@@ -882,7 +889,7 @@ function TileWave({ asset, fps }: { asset: MediaAsset; fps: number }) {
     return () => io.disconnect();
   }, [seen]);
   const peaks = usePeaks(seen ? asset : undefined, fps, true);
-  if (!peaks) return <span ref={mark} className={styles.waveWait}><Music size={20} /></span>;
+  if (!peaks) return <span ref={mark} className={styles.waveWait}><Music size={18} /></span>;
   const seconds = asset.duration / fps;
   const left = 14;
   const step = (WAVE_W - 2 * left) / (WAVE_POINTS - 1);

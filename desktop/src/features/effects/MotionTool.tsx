@@ -59,7 +59,6 @@ export function MotionTool() {
         </Foot>
         {confirming && (
           <DialogFrame
-            alert
             title={`Replace ${replacing} scale ${replacing === 1 ? "key" : "keys"}?`}
             width={420}
             onClose={() => setConfirming(false)}
@@ -74,7 +73,7 @@ export function MotionTool() {
               </>
             }
           >
-            Zoom in sets the scale of {name}. Its other keys stay as they are.
+            <p className={styles.question}>Zoom in sets the scale of {name}. Its other keys stay as they are.</p>
           </DialogFrame>
         )}
       </>
@@ -82,12 +81,12 @@ export function MotionTool() {
   };
   return (
     <Tool previewing={!!picked} foot={foot()}>
-      {clip ? <OnClip name={name} /> : <p className={styles.note}>Select a video clip to move it.</p>}
+      {clip ? <OnClip name={name} /> : <p className={styles.lead}>Select a video clip to add one. This shows the clip under the playhead.</p>}
       <Tile name="Zoom in" trying={!!picked} on={false} blocked={clip ? (tooShort ?? undefined) : "Select a video clip on the timeline first"} onClick={pick}>
         <Poster asset={asset} />
         <span className={styles.frame} />
       </Tile>
-      {clip && !picked && <p className={styles.note}>{tooShort ?? `Moves in to the frame as it is now, over ${formatSeconds(keys!.at(-1)!.at - keys![0]!.at, fps)}. Adds two scale keys you can change.`}</p>}
+      {clip && !picked && <p className={styles.note}>{tooShort ?? `Moves in to this frame over ${formatSeconds(keys!.at(-1)!.at - keys![0]!.at, fps)}. Adds two scale keys you can change.`}</p>}
     </Tool>
   );
 }

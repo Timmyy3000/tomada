@@ -9,6 +9,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { SEP } from "../../domain/time";
 import { isAudioTrack, ROLE_LABEL } from "../timeline/trackStyle";
 import { Blank, Foot } from "../media/library";
+import shared from "../media/library.module.css";
 import { Transcript } from "./Transcript";
 import styles from "./CaptionsPanel.module.css";
 
@@ -141,7 +142,7 @@ export function CaptionsPanel() {
   const corrected = cues.filter((c) => c.heard !== undefined && c.heard !== c.text).length;
 
   return (
-    <div className={styles.panel}>
+    <div className={`${styles.panel} ${shared.thin}`}>
       <input
         ref={file}
         type="file"
@@ -172,7 +173,6 @@ export function CaptionsPanel() {
       )}
       {confirm && (
         <DialogFrame
-          alert
           title="Replace the captions?"
           width={420}
           onClose={() => setConfirm(null)}
@@ -194,8 +194,10 @@ export function CaptionsPanel() {
             </>
           }
         >
-          New captions take the place of {cues.length === 1 ? "the one line" : `all ${cues.length} lines`}
-          {corrected > 0 && `, with the ${corrected} you corrected`}. Undo brings them back.
+          <p className={styles.question}>
+            New captions take the place of {cues.length === 1 ? "the one line" : `all ${cues.length} lines`}
+            {corrected > 0 && `, with the ${corrected} you corrected`}. Undo brings them back.
+          </p>
         </DialogFrame>
       )}
     </div>
@@ -268,7 +270,7 @@ function Setup({ tracks, onCancel, onGenerate }: { tracks: Track[]; onCancel: ()
   if (download && model)
     return (
       <Blank title="Downloading the speech model" actions={<Button onClick={() => download.abort.abort()}>Cancel</Button>}>
-        <p>Once, for every film. Closing this panel stops it.</p>
+        <p>Keep this panel open.</p>
         <Bar
           label="Downloading the speech model"
           percent={(download.got / model.bytes) * 100}
@@ -294,7 +296,7 @@ function Setup({ tracks, onCancel, onGenerate }: { tracks: Track[]; onCancel: ()
         <span className={styles.label}>Spoken language</span>
         {setup ? <Select label="Spoken language" value={language} options={languages} onChange={setLanguage} /> : <span className={styles.note}>Checking this device…</span>}
       </div>
-      {model && !model.installed && <p className={styles.note}>This needs a speech model first: {megabytes(model.bytes)}, once. Your audio stays here.</p>}
+      {model && !model.installed && <p className={styles.note}>This needs a speech model first: {megabytes(model.bytes)}, once.</p>}
       {downloadError && (
         <p role="alert" className={styles.error}>
           Couldn’t download the speech model. {downloadError}
@@ -343,7 +345,7 @@ function Progress() {
       <p className="visually-hidden" aria-live="polite">
         {stage}
       </p>
-      <p>{track ? `From ${trackLabel(track)}. ` : ""}You can keep editing.</p>
+      <p title={track && `From ${trackLabel(track)}`}>You can keep editing.</p>
       <Bar
         label="Transcribing"
         percent={percent}

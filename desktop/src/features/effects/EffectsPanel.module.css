@@ -1,12 +1,15 @@
 .panel, .tool { display: flex; flex: 1; flex-direction: column; height: 100%; min-height: 0; }
-.body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; padding: var(--space-8) var(--space-16) var(--space-16); overflow-y: auto; }
-.search { flex: none; }
-.note { flex: none; margin: 0; color: var(--color-text-muted); font-size: var(--type-small-size); line-height: 17px; }
-.onClip { display: flex; align-items: center; flex: none; gap: 7px; margin: 0; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.body { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; padding: var(--space-4) var(--space-16) var(--space-16); overflow-y: auto; }
+.search { flex: none; margin-top: -4px; }
+.lead { flex: none; margin: 0; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.group { flex: none; margin: 0; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-regular); }
+.question { margin: 0; color: var(--color-text-muted); font-size: 14px; line-height: 21px; }
+.note { flex: none; margin: 0; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: 17px; }
+.onClip { display: flex; align-items: center; flex: none; gap: 7px; margin: -4px 0 0; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
 .onClip > svg { flex: none; }
 .onClip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: var(--space-12) var(--space-8); flex: none; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 112px)); gap: var(--space-12) var(--space-8); flex: none; }
 .tile { display: flex; flex: none; flex-direction: column; gap: 6px; max-width: 320px; padding: 0; border: 0; border-radius: var(--radius-control); background: none; color: var(--color-text-muted); font-size: var(--type-small-size); line-height: var(--type-small-leading); text-align: start; }
 .tile:hover:not([aria-disabled]), .tile[data-on] { color: var(--color-text); }
 .tile[aria-disabled] { cursor: default; }
@@ -21,16 +24,21 @@
 .thumb .blurred { filter: blur(3px); transform: scale(1.08); }
 .thumb .over { position: absolute; inset: 0; opacity: 0.5; }
 /* Where Zoom in ends. White in both themes: it is drawn on the picture. */
-.frame { position: absolute; inset: 10%; border: 1.5px solid var(--color-viewer-white); border-radius: 4px; box-shadow: 0 0 0 300px color-mix(in srgb, var(--color-viewer-black) 42%, transparent); }
+.frame { position: absolute; inset: 10%; border: 1.5px solid var(--color-viewer-label); border-radius: 4px; box-shadow: 0 0 0 300px color-mix(in srgb, var(--color-viewer-black) 42%, transparent); }
 
 .back { display: flex; align-items: center; flex: none; gap: 2px; margin: -4px 0 0 -8px; }
-.back p { flex: 1; min-width: 0; margin: 0; overflow: hidden; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); text-overflow: ellipsis; white-space: nowrap; }
+.back p { min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.back > span { flex: none; }
+
+.length { display: flex; align-items: center; flex: none; gap: var(--space-12); height: 32px; }
+.length > :first-child { color: var(--color-text-muted); }
+.lengthValue { flex: none; }
 
 .cuts { flex: 1; min-height: 80px; margin: 0 -8px; padding: 0; overflow-y: auto; list-style: none; }
-.cut { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 var(--space-8); border: 0; border-radius: var(--radius-control); background: none; color: var(--color-text-soft); font-size: var(--type-ui-size); text-align: start; --focus-ring-offset: -2px; }
+.cut { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; padding: 0 var(--space-8); border: 0; border-radius: var(--radius-control); background: none; color: var(--color-fill); font-size: 12.5px; line-height: var(--type-ui-leading); text-align: start; --focus-ring-offset: -2px; }
 .cut:hover { background: var(--color-raised); color: var(--color-text); }
 .pair { display: flex; flex: none; gap: 2px; width: 50px; height: 28px; overflow: hidden; border-radius: 5px; }
 .pair > span { flex: 1; min-width: 0; background: var(--color-raised); }
 .pair img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .cutName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.when { flex: none; color: var(--color-text-dim); font-size: var(--type-small-size); font-variant-numeric: tabular-nums; }
+.when { flex: none; color: var(--color-text-dim); font-size: var(--type-small-size); }

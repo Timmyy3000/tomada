@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -108,8 +108,17 @@ describe("Effects: a dissolve on a cut (17C/D)", () => {
     for (const side of ["Before cut", "After cut"]) expect(screen.getByText(side).nextElementSibling).toHaveTextContent("0.20 s");
     // Effects stays on the new dissolve, not back at "Point at a cut".
     expect(store.getState().railTool).toBe("transitions");
-    expect(screen.getByText("Dissolve · 0.4 s")).toBeInTheDocument();
-    expect(screen.getByText("On the cut at 0:06. Drag its edges on the timeline, or change it in Properties.")).toBeInTheDocument();
+    expect(screen.getByText("Dissolve is on")).toBeInTheDocument();
+    // Its length: the viewer follows the slider, and letting go is one edit, the same on both sides.
+    const length = screen.getAllByRole("slider", { name: "Length" })[0]!;
+    fireEvent.change(length, { target: { value: "20" } });
+    expect(store.getState().transitionPreview).toMatchObject({ id: "tr1", before: 10, after: 10 });
+    expect(transitions(store)![0]).toMatchObject({ before: 6, after: 6 });
+    fireEvent.pointerUp(length);
+    await waitFor(() => expect(transitions(store)![0]).toMatchObject({ before: 10, after: 10 }));
+    expect(store.getState().transitionPreview).toBeNull();
+    await act(() => store.getState().undo());
+    expect(transitions(store)![0]).toMatchObject({ before: 6, after: 6 });
     await act(() => store.getState().undo());
     expect(transitions(store)).toBeUndefined();
     expect(store.getState().selectedTransitionId).toBeNull();

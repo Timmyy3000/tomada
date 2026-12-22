@@ -28,7 +28,7 @@ const tile = (name: string) => screen.getByRole("button", { name: new RegExp(`^$
 describe("Effects: preview and apply a filter (17A/B)", () => {
   it("asks for a clip first, and its tiles do nothing until then", async () => {
     const { store, user } = await setup();
-    expect(screen.getByText("Select a video clip to add one.")).toBeInTheDocument();
+    expect(screen.getByText("Select a video clip to add one. These show the clip under the playhead.")).toBeInTheDocument();
     await user.click(tile("Blur"));
     expect(store.getState().effectPreview).toBeNull();
   });
@@ -94,7 +94,7 @@ describe("Effects: preview and apply a filter (17A/B)", () => {
     expect(screen.queryByText(/coming soon/i)).toBeNull();
     const p = store.getState().project!;
     act(() => store.setState({ project: { ...p, sequence: { ...p.sequence, clips: p.sequence.clips.map((c) => (c.id === "c-product" ? { ...c, effects: [{ id: "fx1", effect: "founder_grade", radius: 0 }, { id: "fx2", effect: "blur", radius: 4, bypass: true as const }] } : c)) } } }));
-    expect(screen.getByText("On this clip.").parentElement).toHaveTextContent("Founder gradeOn this clip.");
+    expect(screen.getByText("Founder grade is on")).toBeInTheDocument();
     act(() => store.getState().setRailTool("motion"));
     expect(tiles()).toEqual(["Zoom in"]);
   });
@@ -231,7 +231,7 @@ describe("Properties: a clip's Blur (17B)", () => {
     await user.click(screen.getByRole("button", { name: "Add effect" }));
     expect(store.getState().railTool).toBe("effects");
     act(() => store.getState().selectClips(["c-music"]));
-    expect(screen.queryByRole("heading", { name: /^Effects(?! work)/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Effects/, expanded: false })).toBeNull();
   });
 
   it("treats the sound half of a video as sound: no Effects in Properties, no target here (review P1)", async () => {

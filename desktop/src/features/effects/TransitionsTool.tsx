@@ -1,10 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { Slider } from "../../components/Slider";
 import { ChevronLeft } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { clipName } from "../../domain/clips";
 import { formatCompact, framesText } from "../../domain/time";
 import { cutOf, cutsOn, defaultSides, newTransitionId, transitionAt, transitionProblem, transitionsOf, type Cut } from "../../domain/transitions";
-import type { Id, Project } from "../../domain/types";
+import type { Id, Project, Transition } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Foot } from "../media/library";
 import { useListWindow } from "../media/listWindow";
@@ -36,13 +37,13 @@ export function TransitionsTool() {
   if (!cut)
     return (
       <Tool previewing={false}>
-        <p className={styles.note}>Which cut? Choose one here, or press + on it in the timeline.</p>
+        <p className={styles.lead}>Which cut? Choose one here, or press + on it in the timeline.</p>
         <Cuts project={project} />
       </Tool>
     );
 
-  const picked = preview && preview.from === cut.from && preview.to === cut.to ? preview : null;
   const existing = transitionAt(seq, cut.from, cut.to);
+  const picked = !existing && preview && preview.from === cut.from && preview.to === cut.to ? preview : null;
   const when = formatCompact(cut.at, seq.fps);
   const locked = [cut.from, cut.to].some((id) => seq.tracks.find((t) => t.id === clipOf(project, id)?.trackId)?.locked) ? "The cut is on a locked track." : null;
   const pick = () => {
@@ -76,14 +77,14 @@ export function TransitionsTool() {
     const blocked = api.getState().unsupported("removeTransition") ?? locked;
     return (
       <Foot
-        title={`Dissolve · ${formatSeconds(existing.before + existing.after, seq.fps)}`}
+        title="Dissolve is on"
         actions={
           <Button variant="quiet" disabled={!!blocked} title={blocked ?? undefined} onClick={() => void api.getState().edit({ type: "removeTransition", id: existing.id }, `Deleted the dissolve at ${when}`, `Delete dissolve at ${when}`)}>
             Remove
           </Button>
         }
       >
-        <p>On the cut at {when}. Drag its edges on the timeline, or change it in Properties.</p>
+        <p>Drag its edges in the timeline.</p>
       </Foot>
     );
   };
@@ -94,14 +95,51 @@ export function TransitionsTool() {
           <ChevronLeft size={16} aria-hidden />
         </IconButton>
         <p title={cutName(project, cut)}>{cutName(project, cut)}</p>
-        <span className={styles.when}>{when}</span>
+        <span>, {when}</span>
       </div>
       <Tile name="Dissolve" trying={!!picked} on={!!existing} blocked={existing ? "It is on this cut already" : undefined} onClick={pick}>
         <Poster asset={assetOf(project, cut.from)} />
         <Poster asset={assetOf(project, cut.to)} className={styles.over} />
       </Tile>
+      {existing && <Length project={project} dissolve={existing} blocked={api.getState().unsupported("updateTransition") ?? locked} when={when} />}
       {!picked && !existing && <p className={styles.note}>The cut stays at {when}. Both clips hold their last picture for a moment while they blend.</p>}
     </Tool>
+  );
+}
+
+/** How long a dissolve is, the same on both sides of its cut. The viewer follows; one edit when it is let go. */
+function Length({ project, dissolve: t, blocked, when }: { project: Project; dissolve: Transition; blocked: string | null; when: string }) {
+  const api = useEditorApi();
+  const { sequence: seq } = project;
+  const [draft, setDraft] = useState<number | null>(null);
+  const sides = (frames: number) => ({ before: Math.floor(frames / 2), after: Math.ceil(frames / 2) });
+  const frames = t.before + t.after;
+  // What both clips have, and no more than the line can be set to with care.
+  const most = Math.max(frames, Math.min(2 * seq.fps, 2 * clipOf(project, t.from)!.duration, 2 * clipOf(project, t.to)!.duration));
+  const commit = (n: number) => {
+    const next = { ...t, ...sides(n) };
+    const why = transitionProblem(seq, next);
+    if (why) return api.getState().notify(why);
+    void api.getState().edit({ type: "updateTransition", id: t.id, patch: sides(n) }, `Changed the dissolve at ${when} to ${framesText(n)}`, `Change dissolve at ${when}`);
+  };
+  return (
+    <div className={styles.length} title={blocked ?? undefined}>
+      <span>Length</span>
+      <Slider
+        label="Length"
+        min={1}
+        max={Math.round(most)}
+        value={frames}
+        valueText={framesText(draft ?? frames)}
+        disabled={!!blocked}
+        onDrag={(n) => {
+          setDraft(n);
+          api.getState().setTransitionPreview(n === null ? null : { ...t, ...sides(n) });
+        }}
+        onCommit={commit}
+      />
+      <span className={styles.lengthValue}>{formatSeconds(draft ?? frames, seq.fps)}</span>
+    </div>
   );
 }
 

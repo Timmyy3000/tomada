@@ -75,7 +75,7 @@ describe("Captions: from nothing to captions (18G, 18B, 18H)", () => {
   it("tells the model's size before downloading it, shows the bytes, and can cancel", async () => {
     const { user } = await setup(new FixtureClient({ transcribeTick: 20 }));
     await user.click(screen.getByRole("button", { name: "Generate" }));
-    expect(await screen.findByText("This needs a speech model first: 148 MB, once. Your audio stays here.")).toBeInTheDocument();
+    expect(await screen.findByText("This needs a speech model first: 148 MB, once.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Generate captions" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Download model" }));
     await waitFor(() => expect(screen.getByText(/of 148 MB$/)).toBeInTheDocument());
@@ -181,7 +181,7 @@ describe("Captions: when it doesn't work (18I, failure, replace)", () => {
     await user.click(screen.getByRole("menuitem", { name: "Generate again" }));
     await pick(user, "Voices from", "A1 · Audio");
     await user.click(screen.getByRole("button", { name: "Generate captions" }));
-    const question = screen.getByRole("alertdialog", { name: "Replace the captions?" });
+    const question = screen.getByRole("dialog", { name: "Replace the captions?" });
     expect(question).toHaveTextContent("New captions take the place of the one line. Undo brings them back.");
     expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus();
     await user.click(within(question).getByRole("button", { name: "Cancel" }));
