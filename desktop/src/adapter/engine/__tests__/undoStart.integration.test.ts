@@ -145,7 +145,10 @@ describe.skipIf(!BIN)("undo and the project's opening (TOMADA_MCP)", { timeout: 
     await s().edit({ type: "delete", clipIds: [`away${MANY - 1}`] }, "Deleted the last", "Delete the last");
     expect(await s().bringBack()).toBe(true);
     expect(s().project!.sequence.clips.some((c) => c.id === "away0")).toBe(false);
-    // The move is still there to bring back, and still doesn't fit: that is said, and nothing changes.
+    // The move still doesn't fit; what was undone long before does, the agent's music.
+    expect(await s().bringBack()).toBe(true);
+    expect(count("among")).toBe(MANY);
+    // Only what doesn't fit is left: that is said, and nothing changes.
     const before = await head();
     expect(await s().bringBack()).toBe(false);
     expect(s().toast?.text).toMatch(/^It doesn't fit with what you changed since\./);
