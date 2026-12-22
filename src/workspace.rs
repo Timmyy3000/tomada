@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::*;
 use crate::frames::Frames;
-use crate::media::{Encoder, Format, FrameReader, SoundReader};
+use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
@@ -73,6 +73,17 @@ const RUNS: usize = 8;
 const PREWARM_SECONDS: i64 = 30;
 /// Finished frames that may wait for the encoder while the next are drawn.
 const FRAMES_AHEAD: usize = 3;
+/// Bytes of source frames the clips of one frame of a range together have
+/// waiting to be drawn.
+const READ_AHEAD_BYTES: usize = 128 << 20;
+
+/// A source frame read ahead: as it is, if it goes out so, and for the card, if it is drawn.
+#[derive(Clone)]
+struct Taken {
+    rgb: Option<Arc<Vec<u8>>>,
+    rgba: Option<Arc<image::Rgba>>,
+}
+
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
 /// Sound decoders kept waiting between requests: one for each source a
@@ -2630,6 +2641,9 @@ impl Workspace {
         let mut black: Option<Arc<Vec<u8>>> = None;
         // One decoder for each clip being read.
         let mut readers: HashMap<usize, FrameReader> = HashMap::new();
+        // In a range each reads ahead on a thread of its own.
+        let mut ahead: HashMap<usize, Ahead<Taken>> = HashMap::new();
+        let mut matte_ahead: HashMap<usize, Ahead<Arc<Vec<u8>>>> = HashMap::new();
         let mut matte_readers: HashMap<usize, FrameReader> = HashMap::new();
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
@@ -2705,10 +2719,49 @@ impl Workspace {
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            matte_ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             for (clip, source) in stack.iter().copied() {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
+                if !preview {
+                    // Together the clips of a frame hold so many bytes ahead, however many they are.
+                    let waiting = |of: &Source| (READ_AHEAD_BYTES / (stack.len() * of.width as usize * of.height as usize * 4).max(1)).min(FRAMES_AHEAD);
+                    let rising = |mut frames: Vec<i64>| {
+                        frames.sort_unstable();
+                        frames.dedup();
+                        frames
+                    };
+                    if !ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
+                        let of = &files[&clip];
+                        let (width, height) = (of.width, of.height);
+                        // Which of them go out as they are and which are drawn.
+                        let mut uses: HashMap<i64, (bool, bool)> = HashMap::new();
+                        let shown = stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
+                        for (i, frame) in shown.filter(|(i, _)| *i == 0 || !expected[offset + i]) {
+                            let of = uses.entry(frame).or_default();
+                            (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
+                        }
+                        let frames = rising(uses.keys().copied().collect());
+                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false)?;
+                        ahead.remove(&clip);
+                        ahead.insert(clip, Ahead::new(reader, frames, waiting(of), move |frame, rgb| {
+                            let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
+                            Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: image::rgba_of(rgb) })) }
+                        }));
+                    }
+                    if let Some(first) = matte_of(clip, source)? {
+                        if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
+                            let of = &mattes[&clip];
+                            let frames = rising(run().map(|f| matte_of(clip, f)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
+                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false)?;
+                            matte_ahead.remove(&clip);
+                            matte_ahead.insert(clip, Ahead::new(reader, frames, waiting(of), |_, rgb| Arc::new(mask::brightness(rgb, 3))));
+                        }
+                    }
+                    continue;
+                }
                 if !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview)?);
@@ -2724,9 +2777,11 @@ impl Workspace {
             if direct[offset] {
                 let (clip, source) = stack[0];
                 let clock = timing::start();
-                let rgb = readers.get_mut(&clip).expect("opened above").frame(source)?;
+                let rgb = &match ahead.get_mut(&clip) {
+                    Some(ahead) => ahead.frame(source)?.rgb.expect("made for a frame that goes out as it is"),
+                    None => Arc::new(readers.get_mut(&clip).expect("opened above").frame(source)?.to_vec()),
+                };
                 let clock = timing::add("decode: read a source frame", clock);
-                let rgb = &Arc::new(rgb.to_vec());
                 sink(k, rgb)?;
                 timing::add("encode: hand the frame on", clock);
                 how.push(How::Direct);
@@ -2751,7 +2806,13 @@ impl Workspace {
                 }
                 Ok(made)
             };
-            let mut picture = |clip: usize, source: i64| take(&files[&clip], source, readers.get_mut(&clip));
+            let mut picture = |clip: usize, source: i64| {
+                let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)) };
+                let clock = timing::start();
+                let made = ahead.frame(source)?.rgba.expect("made for a frame that is drawn");
+                timing::add("decode: wait for a source frame", clock);
+                Ok(made)
+            };
             let (under, over) = split(offset, stack);
             let under = match under {
                 Some((clip, source)) => Some(picture(clip, source)?),
@@ -2773,18 +2834,19 @@ impl Workspace {
                             }
                             (None, _) => {
                                 let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
-                                let alpha = match held.get(&(m.matte.clone().unwrap_or_default(), frame)) {
-                                    Some(matte) => mask::brightness(&matte.data, 4),
-                                    None => {
+                                let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame))) {
+                                    (Some(ahead), _) => ahead.frame(frame)?,
+                                    (None, Some(matte)) => Arc::new(mask::brightness(&matte.data, 4)),
+                                    (None, None) => {
                                         let rgb = matte_readers.get_mut(&clip).expect("opened above").frame(frame)?;
                                         if remember {
                                             let made = image::Rgba { width: mattes[&clip].width, height: mattes[&clip].height, data: image::rgba_of(rgb) };
                                             kept_mattes.push((m.matte.clone().unwrap_or_default(), frame, Arc::new(made)));
                                         }
-                                        mask::brightness(rgb, 3)
+                                        Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha: Arc::new(alpha), width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
+                                mask::Image { alpha, width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
                             }
                         })
                     }

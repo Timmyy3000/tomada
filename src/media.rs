@@ -902,6 +902,68 @@ impl Drop for FrameReader {
     }
 }
 
+/// Reads the frames of a run on a thread of its own, ahead of the frame being
+/// drawn, and makes of each what the drawing needs.
+pub struct Ahead<T> {
+    made: Option<std::sync::mpsc::Receiver<Result<(i64, T)>>>,
+    held: Option<(i64, T)>,
+    /// The frames still to come, last first.
+    coming: Vec<i64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl<T: Clone + Send + 'static> Ahead<T> {
+    /// Read the frames of `run`, in rising order, from `reader`. `make` gets
+    /// each frame's RGB8. At most `waiting` made frames wait for their turn,
+    /// beside one in the making and the one last asked for.
+    pub fn new(mut reader: FrameReader, run: Vec<i64>, waiting: usize, make: impl Fn(i64, &[u8]) -> T + Send + 'static) -> Ahead<T> {
+        let (give, made) = std::sync::mpsc::sync_channel(waiting);
+        let frames = run.clone();
+        let thread = std::thread::spawn(move || {
+            for frame in frames {
+                let clock = crate::timing::start();
+                let read = reader.frame(frame);
+                let clock = crate::timing::add("beside: read a source frame", clock);
+                let one = read.map(|rgb| (frame, make(frame, rgb)));
+                crate::timing::add("beside: convert a source frame", clock);
+                let failed = one.is_err();
+                // Nobody waits for more: the render ended early.
+                if give.send(one).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        Ahead { made: Some(made), held: None, coming: run.into_iter().rev().collect(), thread: Some(thread) }
+    }
+
+    /// True when `frame` is the one last given or still to come.
+    pub fn reaches(&self, frame: i64) -> bool {
+        self.held.as_ref().is_some_and(|(at, _)| *at == frame) || self.coming.binary_search_by(|f| frame.cmp(f)).is_ok()
+    }
+
+    pub fn frame(&mut self, frame: i64) -> Result<T> {
+        while self.held.as_ref().is_none_or(|(at, _)| *at < frame) {
+            let next = self.made.as_ref().and_then(|made| made.recv().ok());
+            self.held = Some(next.ok_or_else(|| err(format!("the decoder stopped before source frame {frame}")))??);
+            self.coming.pop();
+        }
+        match &self.held {
+            Some((at, made)) if *at == frame => Ok(made.clone()),
+            _ => Err(err(format!("source frame {frame} was not asked for ahead"))),
+        }
+    }
+}
+
+impl<T> Drop for Ahead<T> {
+    fn drop(&mut self) {
+        // The thread stops at the next frame it would give, and its decoder with it.
+        self.made = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     /// Matroska with FFV1 and 32-bit float PCM. Decodes to the exact frames and samples.
