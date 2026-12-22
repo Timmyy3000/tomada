@@ -29,7 +29,7 @@ function fakeEngine(projects: Record<string, "ok" | "corrupt" | "newer_format">)
   let head = 0;
   const created: string[] = [];
   const status = (): EngineStatus => ({
-    contract: "0.37.0",
+    contract: "0.37.1",
     revision: head,
     head_revision: head,
     state_hash: String(head),

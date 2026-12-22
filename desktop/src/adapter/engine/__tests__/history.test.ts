@@ -12,7 +12,7 @@ function engine() {
   let clips = [clip("mine", "0")];
   let reads = 0;
   const status = (): EngineStatus => ({
-    contract: "0.37.0",
+    contract: "0.37.1",
     revision: head,
     head_revision: head,
     state_hash: String(head),
@@ -67,7 +67,7 @@ describe("asset durations follow a frame-rate change", () => {
     let head = 1;
     let rate = "30";
     const status = (): EngineStatus => ({
-      contract: "0.37.0",
+      contract: "0.37.1",
       revision: head,
       head_revision: head,
       state_hash: String(head),
