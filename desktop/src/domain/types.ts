@@ -1,3 +1,4 @@
+import type { Layer } from "./layers";
 import type { ClipLevels, TrackDuck } from "./mix";
 /**
  * UI-side view of a Tomada project. The engine owns the real model; these types
@@ -220,6 +221,8 @@ export interface Sequence {
   clips: Clip[];
   /** Engine only: where the last text or graphics layer with a duration of its own ends. Layers aren't clips here. */
   graphicsEnd?: Frames;
+  /** Engine only: text and graphics, in drawing order, lowest first (domain/layers.ts). Absent when there are none. */
+  layers?: Layer[];
   /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
   masterGainDb?: number;
   /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */

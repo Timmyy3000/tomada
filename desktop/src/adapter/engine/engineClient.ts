@@ -6,7 +6,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, layersOf, mergeLocal, movePermutation, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
@@ -110,7 +110,7 @@ const PEAKS_TIMEOUT_MS = 60_000;
 /** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
 const PICTURE_TIMEOUT_MS = 120_000;
 
-type SideEngine = "peaks" | "agent" | "picture";
+type SideEngine = "peaks" | "agent" | "picture" | "layers";
 
 /** The engine's own picture of a project at the revision shown (render_png, render_range). */
 export interface EnginePicture {
@@ -375,6 +375,15 @@ export class EngineClient implements TomadaClient {
         // A progress token, as the engine's cancellable calls expect.
         draw("render_range", file(key), { start: framesToTime(from, fps), end: framesToTime(to, fps) }, { signal, timeoutMs: PICTURE_TIMEOUT_MS, onProgress: () => {} }),
     };
+  }
+
+  /** In an engine of its own: the picture's may be busy drawing ahead for seconds. */
+  async layerBox(projectId: Id, layer: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number } | null> {
+    const o = this.open.get(projectId);
+    const engine = this.closing ? null : this.sideEngine("layers", "layers' engine");
+    if (!o || !engine) return null;
+    const r = await (await engine).callTool<{ ink_bounds?: { x0: number; y0: number; x1: number; y1: number } | null }>("layer_inspect", { project: o.rel, revision: o.head, layer, frame });
+    return r.ink_bounds ?? null;
   }
 
   async allowEffects(projectId: Id): Promise<void> {
@@ -885,6 +894,8 @@ export class EngineClient implements TomadaClient {
     p.storedSolo = storedSolos(p.timeline);
     const end = graphicsEnd(p.state.layers, p.fps);
     p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo), ...(end ? { graphicsEnd: end } : {}) };
+    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq));
+    if (layers.length) p.seq.layers = layers;
   }
 
   /* ------------------------------------------------------ live refresh */

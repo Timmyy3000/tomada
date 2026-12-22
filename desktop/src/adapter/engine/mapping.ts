@@ -3,6 +3,7 @@ import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarge
 import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
+import type { Layer } from "../../domain/layers";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
@@ -92,6 +93,32 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
     const { start, duration } = spanFrames(parseTime(l.start ?? 0), parseTime(l.duration), fps);
     return Math.max(end, start + duration);
   }, 0);
+}
+
+/** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
+export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
+  if (!Array.isArray(layers)) return [];
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; motion?: { start?: Time; duration?: Time } };
+  return (layers as Raw[]).map((l): Layer => {
+    const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
+    const start = parseTime(own.start ?? 0);
+    const from = frameAt(start, fps);
+    return {
+      id: l.id,
+      kind: l.kind === "vector" ? "vector" : "text",
+      start: from,
+      end: own.duration != null ? from + spanFrames(start, parseTime(own.duration), fps).duration : Math.max(from + 1, end),
+      x: l.x ?? 0,
+      y: l.y ?? 0,
+      opacity: (l.opacity ?? 1) * 100,
+      ...(l.text !== undefined ? { words: l.text } : {}),
+      ...(l.size_px !== undefined ? { size: l.size_px } : {}),
+      ...(l.color !== undefined ? { color: l.color } : {}),
+      ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
+      ...(l.hidden ? { hidden: true } : {}),
+      ...(l.locked ? { locked: true } : {}),
+    };
+  });
 }
 
 export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational, name?: string): Sequence {
@@ -455,6 +482,7 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
+  layerState: "Hiding and locking text and graphics isn't available yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
 };
 
@@ -838,6 +866,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "captionTrack":
       return [{ op: "set_caption_track", ...op.patch }];
 
+    case "layerState":
     case "props":
     case "frame":
       throw unsupported(reason ?? "Not supported by the engine.");

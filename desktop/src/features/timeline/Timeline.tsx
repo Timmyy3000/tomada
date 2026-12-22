@@ -100,6 +100,7 @@ import { ClipFxBadge } from "../effects/ClipFxBadge";
 import { CutTransitionOverlay } from "../effects/CutTransitionOverlay";
 import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, KeyLanesToggle, keyLanesHeight } from "../keyframes/KeyLanes";
+import { LAYER_ROW, LayerRows, useLayerRows } from "./LayerRows";
 
 const ROW_GAP = 6;
 /** A reorder ghost (32 px) at a valid gap ends this far above the rule's centre: its bottom 4 px clear of the line (22H2). */
@@ -340,6 +341,7 @@ function TimelineBody({ project }: { project: Project }) {
   const seq = project.sequence;
   const fps = seq.fps;
   const duration = sequenceDuration(seq);
+  const layerRows = useLayerRows(seq);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
   // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Q, W, Delete, Fit and the zoom
   // buttons move into More. The tools, Snap and the time always stay.
@@ -1023,12 +1025,22 @@ function TimelineBody({ project }: { project: Project }) {
   // 18C: captions sit in their own lane above the tracks once there are any.
   const ccLane = !!seq.captions?.cues.length && seq.clips.length > 0;
   let y = RULER_HEIGHT + (ccLane ? CC_LANE + ROW_GAP : 0);
+  // Text and graphics: over every clip above the tracks, or under a video track just below its row, as they are drawn.
+  const layersTop = y;
+  y += layerRows.over.length * (LAYER_ROW + ROW_GAP);
+  const layersBelow: { track: number; top: number }[] = [];
   const rowTop = new Map<Id, number>();
   // A row and its open keyframe lanes: what the next row starts below.
   const extent = (t: Track) => rowHeight(t) + keyLanesHeight(seq, t, keyLanes);
   for (const t of tracks) {
     rowTop.set(t.id, y);
     y += extent(t) + ROW_GAP;
+    const number = /^V(\d+)$/.exec(t.id);
+    const under = number && layerRows.below.get(Number(number[1]) - 1);
+    if (under) {
+      layersBelow.push({ track: Number(number[1]) - 1, top: y });
+      y += under.length * (LAYER_ROW + ROW_GAP);
+    }
   }
   const lastRowBottom = y - ROW_GAP;
 
@@ -1407,6 +1419,8 @@ function TimelineBody({ project }: { project: Project }) {
             />
           )}
           {ccLane && <CaptionLane seq={seq} top={RULER_HEIGHT} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} />}
+          {!empty && <LayerRows rows={layerRows.over} top={layersTop} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} />}
+          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} />)}
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;

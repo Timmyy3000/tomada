@@ -187,6 +187,10 @@ export interface EditorState {
   captionJob: { trackId: Id; language: string; status: "running" | "noSpeech" | "failed"; progress: TranscribeProgress | null; error?: string } | null;
   /** The caption selected in the transcript, viewer and CC lane (18C). */
   selectedCueId: Id | null;
+  /** The text and graphics layers selected: a word's, a drawing's or a whole group's (domain/layers.ts). */
+  selectedLayerIds: Id[];
+  /** Keys of the layer groups that are open on the timeline. */
+  openLayerGroups: string[];
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
   /** The Export dialog (20) is open. */
@@ -368,6 +372,8 @@ export interface EditorActions {
   /** Put a no-speech or failed attempt away, back to setup. */
   dismissCaptionJob(): void;
   selectCue(id: Id | null): void;
+  selectLayers(ids: Id[]): void;
+  toggleLayerGroup(key: string): void;
   /** Stop the running export, where the client can: nothing is saved. */
   cancelExport(): void;
   /** Make an Editable project copy (20) in a folder of this name. One at a time. */
@@ -839,6 +845,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         toast: carried(project.id),
         captionJob: null,
         selectedCueId: null,
+        selectedLayerIds: [],
+        openLayerGroups: [],
         exportOpen: false,
         lastExport: null,
         // A running copy goes on, as a running export does.
@@ -892,6 +900,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       exporting: false,
       captionJob: null,
       selectedCueId: null,
+      selectedLayerIds: [],
+      openLayerGroups: [],
       exportProgress: null,
       exportOpen: false,
       lastExport: null,
@@ -1349,8 +1359,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectCue: (selectedCueId) =>
         set({
           selectedCueId,
-          ...(selectedCueId ? { selectedClipIds: [], selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
+          ...(selectedCueId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
+      selectLayers: (selectedLayerIds) =>
+        set({
+          selectedLayerIds,
+          ...(selectedLayerIds.length ? { selectedClipIds: [], selectedCueId: null, selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
+        }),
+      toggleLayerGroup: (key) => set((s) => ({ openLayerGroups: s.openLayerGroups.includes(key) ? s.openLayerGroups.filter((k) => k !== key) : [...s.openLayerGroups, key] })),
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
         const p = get().project;
@@ -1360,6 +1376,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
 
       selectClips: (clipIds, additive = false) =>
         set((s) => ({
+          selectedLayerIds: [],
           selectedClipIds: additive ? Array.from(new Set([...s.selectedClipIds, ...clipIds])) : clipIds,
           // A preview belongs to the clip it was picked for; selecting another drops it (Cancel, nothing saved).
           ...(s.effectPreview && !clipIds.includes(s.effectPreview.clipId) && !additive ? { effectPreview: null } : {}),
@@ -1410,9 +1427,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setEffectPreview: (effectPreview) => set({ effectPreview }),
       setMotionPreview: (motionPreview) => set({ motionPreview }),
       selectCut: (selectedCut) =>
-        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
       selectTransition: (selectedTransitionId) =>
-        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
       toggleKeyLanes: (trackId) => set((s) => ({ keyLanes: s.keyLanes.includes(trackId) ? s.keyLanes.filter((id) => id !== trackId) : [...s.keyLanes, trackId] })),

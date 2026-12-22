@@ -19,6 +19,7 @@ import { levelAt, masterAmp, MAX_VOICES, MIX_RATE, mixAt, type Voice } from "../
 import { onOutputChange, outputEpoch, resumeMix, setLevel, setMasterLevel } from "./mixer";
 import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
+import { LayerPicker } from "./LayerPicker";
 import { isPrepared, useEnginePicture } from "./useEnginePicture";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
@@ -706,6 +707,7 @@ function ViewerBody({ project }: { project: Project }) {
             />
           ))}
           {engine.still && !isSource && <img className={styles.still} src={engine.still} alt="" />}
+          {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>

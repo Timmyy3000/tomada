@@ -158,6 +158,9 @@ export interface TomadaClient {
    */
   enginePicture?(projectId: Id): EnginePicture | null;
 
+  /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
+  layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number } | null>;
+
   /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
   allowEffects?(projectId: Id): Promise<void>;
 

@@ -346,6 +346,10 @@
 }
 .resetBtn:hover { background: var(--color-hover); }
 .menuSeparator { height: 1px; margin: var(--space-4) 0; background: var(--color-rule); }
+.roleRow[aria-disabled] { color: var(--color-text-muted); cursor: default; }
+.roleRow[aria-disabled]:hover { background: transparent; }
+.menuName { display: block; line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menuWhy { margin: 0; padding: var(--space-4) var(--space-8); color: var(--color-text-muted); font-size: 12px; line-height: 16px; }
 /* Destructive: error colour; unavailable (locked, last track, or the client can't) stays reachable with its reason. */
 .deleteRow {
   display: flex;
