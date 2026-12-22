@@ -27,6 +27,7 @@ use crate::timeline::{self, Library, Placed, Stack};
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 mod effects;
+mod landed;
 mod parts;
 mod sheet;
 pub use sheet::Moments;
@@ -1088,6 +1089,8 @@ impl Drawn {
     /// [`Drawn::made`] for a picture of this size: what is outside it is left
     /// out or worked out roughly, where none of it can show.
     fn made_in(&self, frame: Option<i64>, canvas: Option<Canvas>) -> Result<Option<Posed>> {
+        // Asked for no picture, all of it is wanted: where it lies, on the canvas or not.
+        let whole = canvas.is_none();
         // Effects may bring in what is outside.
         let canvas = canvas.filter(|_| self.stack.is_none());
         let view = |blur: Option<f64>| {
@@ -1120,7 +1123,7 @@ impl Drawn {
             }
             (Some(Rig::Text(rig)), Laid::Text(line)) => {
                 let pose = rig.pose(&self.id, frame)?;
-                let made = rig.shapes(line, &pose, keyed.map(|p| p.map())).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
+                let made = rig.shapes(line, &pose, keyed.map(|p| p.map()), whole).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
                 Posed { made, blur: pose.blur.unwrap_or(0.0) }
             }
             (rig, Laid::Vector(_, paths)) => {
@@ -5187,7 +5190,9 @@ impl Workspace {
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
-                out(self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?)
+                let commit = self.edit_apply_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &ops, batch_id.as_deref(), label.as_deref())?;
+                let (layers, more_layers) = self.where_landed(&project, &commit);
+                out(Applied { commit, layers, more_layers })
             }
             Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
             Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; an undo of the newest edit takes none")),

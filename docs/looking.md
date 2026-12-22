@@ -32,6 +32,19 @@ One picture comes back, with the frames small beside each other, from left to ri
 
 `output` and `picture` work as they do for `render_png`.
 
+## Where an edit put things
+
+`edit_apply` answers with `layers`: each text or vector layer the edit added or changed, those of a changed group and, after a change of the canvas, all of them.
+
+```json
+{"revision":12,"layers":[{"layer":"title","frame":84,"bounds":{"x0":212.4,"y0":480.1,"x1":1960.2,"y1":611.8},"leaves":["right"]}], ...}
+```
+
+- `bounds` is the upright box round its outlines, in canvas pixels to a tenth. It is absent when the layer is hidden or clear throughout.
+- `leaves` names the edges of the canvas it goes past, and `outside` is true when none of it is on the canvas. Neither is there when it lies inside.
+- A layer that moves is measured **where it settles**: at `frame`, the middle of the longest time it holds still, so a title that slides in and out is judged by where it rests. It is looked at 13 times across its time on screen; one that never rests is measured at the last of those at which it shows.
+- At most 20 layers are listed; `more_layers` counts the rest. `layer_inspect` measures the ink itself, at any frame.
+
 ## A file
 
 With `output` the frame is written as a PNG at full size, exactly as it always was, and the reply has its path and hash and no picture. Give `picture: true`, or a `region` or `scale`, to have the picture as well; the file stays whole.

@@ -2671,6 +2671,44 @@ pub struct Commit {
     pub notes: Vec<String>,
 }
 
+/// What `edit_apply` answers: the commit, and where what it changed came to lie.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Applied {
+    #[serde(flatten)]
+    pub commit: Commit,
+    /// The layers this edit added or changed, those of a changed group too,
+    /// in paint order; at most 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<LandedLayer>,
+    /// How many more it changed than `layers` has.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub more_layers: usize,
+}
+
+fn nothing(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Where a changed layer lies once it has settled.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LandedLayer {
+    pub layer: String,
+    /// The output frame it is measured at: the middle of the longest time it
+    /// holds still. Absent for one that does not move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<i64>,
+    /// The upright box round its outlines in canvas pixels, to a tenth. Absent
+    /// for a layer that is hidden or clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<Rect>,
+    /// The edges of the canvas it goes past: left, top, right, bottom.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<String>,
+    /// All of it is off the canvas.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Undo {
     pub revision: i64,

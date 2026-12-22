@@ -342,41 +342,46 @@ impl Workspace {
             };
             let layer = layers[id.as_str()];
             let drawn = self.laid_layer(assets, layer, state, rate)?;
-            let keyed = drawn.pose(frame.unwrap_or(0))?.filter(|_| frame.is_some());
-            if keyed.map_or_else(|| drawn.opacity(), |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
-                continue;
-            }
-            let through = keyed.map_or(svg::IDENTITY, |p| p.map());
-            let straight = through[1] == 0.0 && through[2] == 0.0;
-            // A motion moves the parts of a layer, and a turned outline is not the box of a turned box.
-            let bounds = if (drawn.rig.is_some() && frame.is_some()) || !straight {
-                match drawn.made(frame)? {
-                    // Letters that have not begun to appear are nowhere to be seen, though they have a place.
-                    Some(posed) if posed.clear() => None,
-                    Some(posed) => posed.bounds(),
-                    None => drawn.outline(),
-                }
-            } else {
-                drawn.outline().map(|r| pose::map_rect(through, r))
-            };
-            let Some(bounds) = bounds else { continue };
-            // Clusters set out in depth or by a camera are no longer in the line's box.
-            let spread = frame.is_some() && layer.motion().is_some_and(|m| m.depth.is_some() || m.camera.is_some() || m.tracking.is_some());
-            let (rest, through) = if spread { (bounds, svg::IDENTITY) } else { (drawn.line_box(layer), through) };
-            let corners = [(rest.x0, rest.y0), (rest.x1, rest.y0), (rest.x1, rest.y1), (rest.x0, rest.y1)]
-                .map(|(x, y)| svg::point(through, x, y))
-                .map(|(x, y)| [x, y]);
-            let locked = crate::groups::locked(state, layer);
-            out.push(ItemBox {
-                kind: Some(layer.kind()),
-                group: crate::groups::of(layer).map(str::to_string),
-                bounds,
-                corners,
-                locked,
-                item,
-            });
+            out.extend(Self::box_of(&drawn, layer, state, frame)?);
         }
         Ok(out)
+    }
+
+    /// Where a layer lies at `frame`, or at rest, as [`Workspace::boxes`] says it. None: nowhere to be seen.
+    pub(super) fn box_of(drawn: &Drawn, layer: &Layer, state: &State, frame: Option<i64>) -> Result<Option<ItemBox>> {
+        let keyed = drawn.pose(frame.unwrap_or(0))?.filter(|_| frame.is_some());
+        if keyed.map_or_else(|| drawn.opacity(), |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
+            return Ok(None);
+        }
+        let through = keyed.map_or(svg::IDENTITY, |p| p.map());
+        let straight = through[1] == 0.0 && through[2] == 0.0;
+        // A motion moves the parts of a layer, and a turned outline is not the box of a turned box.
+        let bounds = if (drawn.rig.is_some() && frame.is_some()) || !straight {
+            match drawn.made(frame)? {
+                // Letters that have not begun to appear are nowhere to be seen, though they have a place.
+                Some(posed) if posed.clear() => None,
+                Some(posed) => posed.bounds(),
+                None => drawn.outline(),
+            }
+        } else {
+            drawn.outline().map(|r| pose::map_rect(through, r))
+        };
+        let Some(bounds) = bounds else { return Ok(None) };
+        // Clusters set out in depth or by a camera are no longer in the line's box.
+        let spread = frame.is_some() && layer.motion().is_some_and(|m| m.depth.is_some() || m.camera.is_some() || m.tracking.is_some());
+        let (rest, through) = if spread { (bounds, svg::IDENTITY) } else { (drawn.line_box(layer), through) };
+        let corners = [(rest.x0, rest.y0), (rest.x1, rest.y0), (rest.x1, rest.y1), (rest.x0, rest.y1)]
+            .map(|(x, y)| svg::point(through, x, y))
+            .map(|(x, y)| [x, y]);
+        let locked = crate::groups::locked(state, layer);
+        Ok(Some(ItemBox {
+            kind: Some(layer.kind()),
+            group: crate::groups::of(layer).map(str::to_string),
+            bounds,
+            corners,
+            locked,
+            item: DrawnItem::Layer(layer.id().to_string()),
+        }))
     }
 
     /// One embedded asset of the project with its bytes, by its hash.

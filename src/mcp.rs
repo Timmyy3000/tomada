@@ -71,7 +71,7 @@ pub fn tools() -> Value {
     let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
     let region = json!({ "type": "object", "description": "Part of the canvas to look at, in its pixels", "properties": { "x0": { "type": "integer" }, "y0": { "type": "integer" }, "x1": { "type": "integer" }, "y1": { "type": "integer" } }, "required": ["x0", "y0", "x1", "y1"] });
     let drawn_item = json!({ "type": "object" });
-    let clean = json!({ "type": "boolean", "description": "Draw every frame from the project alone: the frame cache is neither read nor written. Default false." });
+    let clean = json!({ "type": "boolean", "description": "Draw without the frame cache" });
     let tracks = json!({ "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 63 }, "description": "Mix only the clips on these audio tracks. Default every track." });
     let master = json!({ "type": "number", "minimum": -120, "maximum": 24, "description": "A fixed level for the whole mix, in decibels. Default 0." });
     let sound_clean = json!({ "type": "boolean", "description": "Decode every source for this mix: cached decoded sound is neither read nor written. Default false." });
@@ -516,7 +516,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("asset_import", "Embed a PNG, an OTF/TTF font or an SVG from the workspace. For a font, path can name a bundled one, DM Sans or Noto Sans (Greek, Cyrillic, Vietnamese), with a weight (400, 500, 600, 700): DM Sans 700. Returns its hash, which edits refer to. Not an edit. An SVG must be paths only (path and g, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text, is refused.",
             json!({ "project": project, "path": { "type": "string", "description": "Path from the workspace root, or a bundled font's name" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
-        tool("edit_apply", &format!("Commit ops as one revision: all apply or none. Returns the revision, the ops as stored (with assigned ids) and notes when an op changed more than asked (a trim that shortened a fade) or was left out because it asked for what was so already. A repeated batch_id returns the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
+        tool("edit_apply", &format!("Commit ops as one revision, all or none. Returns the revision, the ops as stored (with ids) and notes when an op changed more than asked or was left out as it changed nothing. layers has the box of each changed layer once settled, and canvas edges it leaves. A repeated batch_id gives the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
             json!({ "project": project, "expected_revision": expected, "ops": ops,
                     "batch_id": { "type": "string", "description": "Optional retry key, unique per intended edit" },
                     "label": { "type": "string", "description": "Optional short note on why the edit was made" },
@@ -524,11 +524,11 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             &["project", "expected_revision", "ops"]),
         tool("edit_undo", "Undo the newest edit that has not been undone, whole batch at once, as a new revision. edit_redo takes it back. With to, everything is made as it was at that earlier revision instead, as one new edit that can be undone; later work stays in the history.",
             json!({ "project": project, "expected_revision": expected, "branch": branch, "to": { "type": "integer", "minimum": 0 }, "batch_id": { "type": "string", "description": "With to: optional retry key" } }), &["project", "expected_revision"]),
-        tool("edit_redo", "Make again the edit that the newest undo took back, as a new revision. After several undos, call it once for each. It works only while the undos are the last thing on the branch; after a new edit it fails with nothing_to_redo. Each branch has its own undos and redos.",
+        tool("edit_redo", "Make again the edit that the newest undo took back, as a new revision. After several undos, call it once for each. After a new edit it fails with nothing_to_redo.",
             json!({ "project": project, "expected_revision": expected, "branch": branch }), &["project", "expected_revision"]),
         tool("history_list", "The steps of a project. With limit: that many of a branch, newest first, each with parent, kind, label, author, batch_id, at (UTC; absent when the file does not say) and changes, how many clips, layers and cues it added, removed and changed. undoes, redoes and restores name the revision an undo, a redo or a step back is about; undone marks work taken back and not there now. next goes in before for more. Without: every revision with all its operations, which can be megabytes.",
             json!({ "project": project, "limit": { "type": "integer", "minimum": 1, "maximum": 500 }, "before": { "type": "integer" }, "branch": branch }), &["project"]),
-        tool("render_png", "See a revision: the picture comes back in the reply, so there is no file to read. It is halved until its longer side is at most 1000 pixels; for small print or fine edges give region, which comes at full size. picture in the reply says the scale. With output, a full-size PNG is written instead. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then, the same pixels as in render_range. Returns the pixel hash and the graphics adapter that drew it; with frame, reuse says whether it came from the frame cache.",
+        tool("render_png", "See a revision: the picture comes back in the reply, so there is no file to read. It is halved until its longer side is at most 1000 pixels; for small print or fine edges give region, which comes at full size. picture in the reply says the scale. With output, a full-size PNG is written instead. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then, the same pixels as in render_range. Returns their hash too.",
             json!({ "project": project, "output": { "type": "string", "description": "Only to keep a file: a path in the workspace ending in .png. Its directory must exist." },
                     "picture": { "type": "boolean", "description": "true: the picture in the reply too when output is given" },
                     "region": region,
@@ -553,7 +553,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("media_import", "Link a video or audio file from the workspace and index it. The file stays where it is: the project keeps its SHA-256, where it was seen, and its exact frame times and sample count. Returns the hash clips refer to, plus size, rates and source duration; audio.sample_rate and audio.channels say what the sound is, and a file with no audio field has no sound to place. Not an edit: the revision does not change. Importing a moved file again relinks it.",
             json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root (mp4, mov, mkv, webm, wav and similar)" } }),
             &["project", "path"]),
-        tool("media_import_many", "media_import for many files in one call: several are read at once, so it takes a fraction of the time. Each path is imported or refused on its own; results lists every path in the order given, with media (what media_import returns) or error. A cancel keeps nothing. Reports progress per file. Not an edit: the revision does not change.",
+        tool("media_import_many", "media_import for many files in one call: several are read at once, so it takes a fraction of the time. Each path is imported or refused on its own; results lists every path in the order given, with media (what media_import returns) or error. A cancel keeps nothing.",
             json!({ "project": project, "paths": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "type": "string" }, "description": "File paths relative to the workspace root" } }),
             &["project", "paths"]),
         tool("media_verify", "Read the whole of each media file and check it is the content that was imported. Ordinary use checks quickly, by size, time and a sample; this is the full check. Returns per media ok, missing or changed (with the SHA-256 it has now). Reads only. About a second per few hundred MB.",
@@ -615,12 +615,12 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("project_export", "Copy a project and its original media into a new folder that can be moved, sent and edited elsewhere: <folder>.toma with the whole history, and media/ with every original it uses, checked against its SHA-256. One in use that is missing or changed refuses the export and is named; one in use nowhere is listed in left_out. For another editor, use timeline_export instead.",
             json!({ "project": project, "output": { "type": "string", "description": "The new folder, relative to the workspace root. Its parent must exist and nothing may be at that path." } }),
             &["project", "output"]),
-        tool("render_verify", "Check incremental rendering: render the range once with cached frames and once from the project alone, and compare. identical is true when all pixels match; mismatched_frames lists any that do not, and their cache entries are deleted. Costs two renders and writes no file.",
+        tool("render_verify", "Check incremental rendering: render the range once with cached frames and once from the project alone, and compare. identical is true when all pixels match; mismatched_frames lists any that do not, and their cache entries are deleted. Writes no file.",
             json!({ "project": project, "revision": revision, "start": range_start, "end": range_end }),
             &["project"]),
-        tool("cache_status", "The frame cache of this workspace: whether it is on, its directory, its size limit, how many frames and bytes it holds, and counts since the server started. It holds only what a render can draw again.",
+        tool("cache_status", "The frame cache of this workspace: whether it is on, its directory, its size limit and what it holds.",
             json!({}), &[]),
-        tool("cache_clear", "Delete every cached frame, all cached decoded sound and all cached peak levels. Projects, media and rendered files are not touched; the next render draws its frames and decodes its sound again.",
+        tool("cache_clear", "Delete every cached frame, decoded sound and peak level. Projects, media and rendered files are not touched.",
             json!({}), &[]),
         tool("render_audio", "Mix a range of a revision's sound to a 32-bit float stereo .wav, cut at exact samples. One level multiplies the whole mix: master_gain_db (default 0), or with loudness_target the one that brings the whole programme to that integrated loudness, or as near as peak_ceiling lets it (limited_by_ceiling). Nothing is compressed or limited. Returns the sample range, a hash of the samples, and the clips and level changes in it.",
             json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .wav. Its directory must exist." },
@@ -673,7 +673,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("project_watch", "For an app, not an agent. From this call on the server sends a notification each time the tip of the branch moves, media is linked, or the file can no longer be read. Returns the tip now. See docs/engine-process.md.",
             json!({ "project": project, "branch": { "type": "string", "description": "The branch to watch. Default main" } }),
             &["project"]),
-        tool("project_unwatch", "Stop the notifications project_watch started for a project. was_watching is false when there was no watch.",
+        tool("project_unwatch", "Stop the notifications project_watch started for a project.",
             json!({ "project": project }), &["project"]),
         tool("timeline_diff", "What differs between two revisions, for a view that need not read everything again: whole clips added and changed, ids removed, audio track settings, the highest track of each kind, and in sections the other parts to read again with full project_status. If from_revision is not in the file the result has reset: true and nothing else.",
             json!({ "project": project,
