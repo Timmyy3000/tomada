@@ -74,7 +74,7 @@ describe("trimming what is animated", () => {
     keyframes: [{ property: "position", keys: [{ at: "0", value: { x: 0, y: 0 } }, { at: "1/5", value: { x: 9, y: 0 } }, { at: "14/5", value: { x: 9, y: 0 } }, { at: "3", value: { x: 50, y: 0 } }] }],
   };
   const trim = (edge: "start" | "end", by: number) => {
-    const seq = { layers: layersOf([moving], FPS, 900), fps: 30 };
+    const seq = { layers: layersOf([moving], FPS, 900), fps: 30, frame: { width: 1920, height: 1080, backdrop: "#000000" } };
     return changesIn(seq, ["m"], { do: "trim", edge, by }).flatMap((c) => layerOps(c, moving, FPS));
   };
   type Moved = { op: string; motion?: { opacity: { tracks: { start: string; duration: string }[] }; start?: string }; keys?: { at: string }[]; start?: string; duration?: string };
@@ -105,7 +105,7 @@ describe("trimming what is animated", () => {
   it.each(["30000/1001", "24000/1001", "60000/1001", "25"])("squeezes at %s frames a second to times the engine takes", (rate) => {
     const fps = parseTime(rate);
     const busy: RawLayer = { id: "b", kind: "vector", start: "1001/30000", duration: "3", keyframes: [{ property: "position", keys: ["0", "1/3", "7/9", "2", "3"].map((at, i) => ({ at, value: { x: i, y: 0 } })) }] };
-    const seq = { layers: layersOf([busy], fps, 900), fps: 30 };
+    const seq = { layers: layersOf([busy], fps, 900), fps: 30, frame: { width: 1920, height: 1080, backdrop: "#000000" } };
     for (const by of [-1, -17, -40]) {
       const ops = changesIn(seq, ["b"], { do: "trim", edge: "end", by }).flatMap((c) => layerOps(c, busy, fps)) as Moved[];
       const [time, path] = [ops.find((o) => o.op === "set_layer")!, ops.find((o) => o.op === "set_keyframes")!];

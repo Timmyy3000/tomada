@@ -1,4 +1,4 @@
-import type { Layer } from "./layers";
+import type { Layer, LayerGroup } from "./layers";
 import type { ClipLevels, TrackDuck } from "./mix";
 /**
  * UI-side view of a Tomada project. The engine owns the real model; these types
@@ -229,6 +229,8 @@ export interface Sequence {
   graphicsEnd?: Frames;
   /** Engine only: text and graphics, in drawing order, lowest first (domain/layers.ts). Absent when there are none. */
   layers?: Layer[];
+  /** Engine only: what is set on groups of them as a whole. A group with nothing set is only its layers' `group`. */
+  layerGroups?: LayerGroup[];
   /** The master fader in dB, on the sum of the heard tracks (engine 0.18 set_master_gain). Absent is 0. */
   masterGainDb?: number;
   /** Transitions on cuts (group 17). Absent when there are none. See domain/transitions.ts. */

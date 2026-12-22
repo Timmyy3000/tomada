@@ -1,5 +1,6 @@
 import { add, frameAt, parseTime, sub, type Rational } from "../../adapter/engine/time";
 import { hash } from "../../domain/hash";
+import { within } from "../../domain/layers";
 import { MAX_LAYERS } from "./playback";
 
 /*
@@ -108,7 +109,14 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   const clips = video.filter((c) => !hiddenTracks.has(c.track));
   const hiddenClips = new Set(video.filter((c) => hiddenTracks.has(c.track)).map((c) => c.id));
   for (const c of clips) put(c, drawsClip(c) && plays(String(c.media)));
-  for (const l of list(state.layers)) put(l, !!l.hidden, l.hidden ? NEVER : undefined);
+  // What is set on a layer's groups changes its picture and no other's. What the groups are called, and a lock, change none.
+  const groups = list(state.layer_groups);
+  for (const { group, ...l } of list(state.layers)) {
+    const its = typeof group === "string" ? groups.filter((g) => within(group, String(g.group))) : [];
+    const hidden = !!l.hidden || its.some((g) => g.hidden);
+    const moved = its.map(({ group: _path, hidden: _hidden, locked: _locked, ...g }) => g).filter((g) => Object.keys(g).length);
+    put({ ...l, ...(hidden ? { hidden } : {}), ...(moved.length ? { groups: moved } : {}) }, hidden, hidden ? NEVER : undefined);
+  }
   const captions = isObj(timeline.captions) ? timeline.captions : null;
   for (const c of list(captions?.cues)) put(c, true);
   const transitions = list(timeline.transitions).filter((t) => !hiddenClips.has(t.from) && !hiddenClips.has(t.to));
@@ -150,7 +158,7 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   for (const s of times) if (times.filter((o) => o.from <= s.from && o.to > s.from).length > MAX_LAYERS) spans.push(s);
 
   const rest = (o: Json, drop: string[]) => Object.fromEntries(Object.entries(o).filter(([k, v]) => !drop.includes(k) && !none(v)));
-  const base = { state: rest(state, ["timeline", "layers", "name"]), timeline: rest(timeline, tracksKnown ? [...NOT_PICTURE, "video_tracks"] : NOT_PICTURE), captions: captions && rest(captions, ["cues", "locked", "source"]) };
+  const base = { state: rest(state, ["timeline", "layers", "layer_groups", "name"]), timeline: rest(timeline, tracksKnown ? [...NOT_PICTURE, "video_tracks"] : NOT_PICTURE), captions: captions && rest(captions, ["cues", "locked", "source"]) };
   if (!only(base.state, ["canvas"]) || !only(base.timeline, ["frame_rate"])) spans.push(ALWAYS);
   const common = JSON.stringify(base);
 

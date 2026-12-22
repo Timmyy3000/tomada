@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { barsFor, follow, groupsOf, pathTo, rowsOf, type Layer, type LayerBar } from "../layers";
+import { applyEdit } from "../edits";
+import type { LayerAct } from "../layerEdits";
+import type { Sequence } from "../types";
+import { barsFor, follow, groupsOf, ownState, pathTo, rowsOf, withGroups, type Layer, type LayerBar, type LayerGroup } from "../layers";
 
 const text = (id: string, words: string, start: number, end: number, more: Partial<Layer> = {}): Layer => ({ id, kind: "text", words, start, end, x: 0, y: 0, opacity: 100, ...more });
 const shape = (id: string, start: number, end: number, more: Partial<Layer> = {}): Layer => ({ id, kind: "vector", start, end, x: 0, y: 0, opacity: 100, ...more });
@@ -136,5 +139,82 @@ describe("text and graphics on the timeline", () => {
     const rows = rowsOf(groupsOf(many, 30), []);
     expect(performance.now() - t).toBeLessThan(500);
     expect(rows.flatMap((r) => r.bars).reduce((n, b) => n + b.layers.length, 0)).toBe(1000);
+  });
+});
+
+describe("groups the project has", () => {
+  // A page with a card in it, drawn with something of no group in between; and a line that is only named alike.
+  const page: Layer[] = [
+    shape("rule-1", 10, 90, { group: "page" }),
+    text("line-we-1", "We", 20, 60),
+    text("card-title", "Results", 30, 80, { group: "page/card", y: 10 }),
+    shape("card-back", 30, 80, { group: "page/card" }),
+    text("line-are-2", "are", 25, 60, { x: 50 }),
+    text("page-note", "alone", 95, 99),
+  ];
+
+  it("are the timeline's groups, one in the other, and names say it only for layers in none", () => {
+    const groups = groupsOf(page, 30);
+    expect(groups.map((g) => [g.label, g.group, g.layers.map((l) => l.id)])).toEqual([
+      ["page", "page", ["rule-1", "card-title", "card-back"]],
+      ["We are", undefined, ["line-we-1", "line-are-2"]],
+      ["alone", undefined, ["page-note"]],
+    ]);
+    expect(groups[0]!.items!.map((i) => [i.label, i.group, i.items?.map((x) => x.label)])).toEqual([["Rule", undefined, undefined], ["card", "page/card", ["Results", "Card back"]]]);
+    expect([groups[0]!.start, groups[0]!.end]).toEqual([10, 90]);
+  });
+
+  it("open in place, and stay open when their layers change", () => {
+    const groups = groupsOf(page, 30);
+    const rows = rowsOf(groups, ["stored:page", "stored:page/card"]);
+    expect(rows.map((r) => [r.depth, r.bars.map((b) => b.label)])).toContainEqual([2, ["Results"]]);
+    const later = page.map((l) => (l.id === "rule-1" ? { ...l, start: 15 } : l)).filter((l) => l.id !== "card-back");
+    expect(follow(page, later, 30, [], ["stored:page"]).open).toEqual(["stored:page"]);
+  });
+
+  it("hold one layer as well as many", () => {
+    expect(groupsOf([text("t", "Hi", 0, 9, { group: "solo" })], 30)[0]).toMatchObject({ label: "solo", group: "solo", items: [{ label: "Hi" }] });
+  });
+
+  const seq = (layers: Layer[], layerGroups: LayerGroup[] = []) => ({ fps: 30, layers: withGroups(layers, layerGroups), layerGroups }) as unknown as Sequence;
+  const state = (s: Sequence) => s.layers!.filter((l) => l.group).map((l) => [!!l.hidden, ownState(l, "hidden")]);
+  const media = () => 0;
+  const hide = (s: Sequence, groups: string[], ids: string[], hidden: boolean) => applyEdit(s, { type: "layerState", ids, groups, patch: { hidden } }, media as never);
+
+  it("are hidden as one: each layer keeps its own, and showing the group shows all of it", () => {
+    let s = hide(seq(page), [], ["card-back"], true);
+    expect(state(s)).toEqual([[false, false], [false, false], [true, true]]);
+    s = hide(s, ["page"], [], true);
+    expect(s.layerGroups).toEqual([{ path: "page", hidden: true }]);
+    expect(state(s)).toEqual([[true, false], [true, false], [true, true]]);
+    expect(s.layers!.find((l) => l.id === "line-we-1")!.hidden).toBeUndefined();
+    // Inside a hidden group a layer is hidden with it, whatever is done to the layer.
+    expect(state(hide(s, [], ["card-back"], false))).toEqual([[true, false], [true, false], [true, false]]);
+    expect(state(hide(s, ["page"], [], false))).toEqual([[false, false], [false, false], [false, false]]);
+  });
+
+  it("move and end as one, with their own keys and what they turn about", () => {
+    const keyed: LayerGroup[] = [{ path: "page", anchor: { x: 5, y: 5 }, keyframes: [{ property: "scale", keys: [{ at: 20, value: 100, ease: "linear" }, { at: 40, value: 200, ease: "linear" }] }] }];
+    const act = (what: LayerAct, group = "page", s = seq(page, keyed)) => applyEdit(s, { type: "layers", ids: s.layers!.filter((l) => l.group?.startsWith(group)).map((l) => l.id), group, act: what }, media as never);
+    const later = act({ do: "shift", by: 10 });
+    expect(later.layers!.map((l) => l.start)).toEqual([20, 20, 40, 40, 25, 95]);
+    expect(later.layerGroups![0]!.keyframes![0]!.keys.map((k) => k.at)).toEqual([30, 50]);
+    // Never before the film.
+    expect(act({ do: "shift", by: -50 }).layers![0]!.start).toBe(0);
+    const aside = act({ do: "move", dx: 7, dy: -2 });
+    expect([aside.layers![2]!.x, aside.layers![2]!.y, aside.layerGroups![0]!.anchor]).toEqual([7, 8, { x: 12, y: 3 }]);
+    expect(act({ do: "trim", edge: "end", by: -15 }).layers!.map((l) => l.end)).toEqual([75, 60, 75, 75, 60, 99]);
+    // The card is carried by the page around it: it can't go by itself, nor can the page grow by hand yet.
+    expect(() => act({ do: "shift", by: 10 }, "page/card")).toThrow("It moves with its group");
+    expect(() => act({ do: "grow", by: 2, about: { x: 0, y: 0 } })).toThrow("It moves with its group");
+    const gone = applyEdit(seq(page, keyed), { type: "removeLayers", ids: [], group: "page" }, media as never);
+    expect([gone.layers!.map((l) => l.id), gone.layerGroups]).toEqual([["line-we-1", "line-are-2", "page-note"], []]);
+  });
+
+  it("say which group holds a layer, the outermost first", () => {
+    const [, , title] = seq(page, [{ path: "page/card", locked: true }, { path: "page", locked: true }]).layers!;
+    expect(title).toMatchObject({ locked: true, held: { locked: { by: "page", own: false } } });
+    // A name that only begins alike is another group.
+    expect(withGroups([text("a", "a", 0, 1, { group: "pages" })], [{ path: "page", hidden: true }])[0]!.hidden).toBeUndefined();
   });
 });

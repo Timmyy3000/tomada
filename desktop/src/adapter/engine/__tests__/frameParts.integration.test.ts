@@ -17,7 +17,7 @@ describe.skipIf(!BIN)("a frame taken apart for a hand (TOMADA_MCP)", { timeout: 
   const procs: NodeTransport[] = [];
   afterAll(() => procs.forEach((p) => p.kill()));
 
-  it("gives the frame without a layer, it alone, and what lies over it; or nothing, from an engine that can't", async () => {
+  it("gives the frame without a layer, it alone, and what lies over it", async () => {
     const fs = await nodeModule<Fs>("node:fs/promises");
     const os = await nodeModule<{ tmpdir(): string }>("node:os");
     const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-parts-`));
@@ -49,9 +49,8 @@ describe.skipIf(!BIN)("a frame taken apart for a hand (TOMADA_MCP)", { timeout: 
 
     const boxes = await client.layerBoxes(id, 10);
     const parts = await client.frameParts(id, ["mine"], 10);
-    if (!boxes) return expect(parts).toBeNull();
-    expect([...boxes.keys()].sort()).toEqual(["mine", "over", "under"]);
-    const mine = boxes.get("mine")!;
+    expect([...boxes!.keys()].sort()).toEqual(["mine", "over", "under"]);
+    const mine = boxes!.get("mine")!;
     expect(mine.mid!.x).toBeGreaterThan(mine.x0);
     expect(mine.mid!.x).toBeLessThan(mine.x1);
     const [alone, above] = parts!.runs;
@@ -60,7 +59,7 @@ describe.skipIf(!BIN)("a frame taken apart for a hand (TOMADA_MCP)", { timeout: 
     // The picture is what the box is round, to a pixel or two.
     expect([region.x - mine.x0, region.y - mine.y0, region.x + region.width - mine.x1].every((d) => Math.abs(d) <= 2)).toBe(true);
     expect(above!.region.x).toBeGreaterThan(region.x + region.width);
-    expect(await size(parts!.rest.split(/[\\/]/).pop()!)).toBeGreaterThan(0);
+    expect(await size(parts!.rest.split("?")[0]!.split(/[\\/]/).pop()!)).toBeGreaterThan(0);
     // With one between them: each on its own, to be moved together. And nothing for what isn't on screen.
     expect((await client.frameParts(id, ["under", "over"], 10))!.runs.map((r) => r.moves)).toEqual([true, false, true]);
     expect(await client.frameParts(id, ["under"], 59)).toBeNull();

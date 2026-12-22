@@ -8,11 +8,12 @@ import type { Sequence } from "../../../domain/types";
 
 const FPS = { n: 30n, d: 1n };
 const clip = (id: string, start: string, duration: string, more: object = {}) => ({ id, media: "m", stream: "video", track: 0, start, source_in: "0", duration, ...more });
-const state = (over: { clips?: object[]; layers?: object[]; timeline?: object; more?: object } = {}) => ({
+const state = (over: { clips?: object[]; layers?: object[]; groups?: object[]; timeline?: object; more?: object } = {}) => ({
   name: "Film",
   background: null,
   canvas: { width: 1920, height: 1080 },
   layers: over.layers ?? [],
+  ...(over.groups ? { layer_groups: over.groups } : {}),
   timeline: { frame_rate: "30", audio_rate: 48000, audio_tracks: [], clips: over.clips ?? [clip("a", "0", "5"), clip("b", "5", "5")], ...over.timeline },
   ...over.more,
 });
@@ -109,6 +110,20 @@ describe("what only the engine can draw", () => {
 
 describe("what an edit changed", () => {
   const changed = (a: Parameters<typeof state>[0], b: Parameters<typeof state>[0]) => [0, 60, 120, 180, 240].filter((f) => plan(a).key(f, f + 60) !== plan(b).key(f, f + 60));
+
+  it("counts what is set on a group for the layers in it, and only for those", () => {
+    const layers = [title({ group: "page/card" })];
+    const keys = (value: number) => [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "4", value }] }] }];
+    // Only where the group's layers are is the engine needed, and only there does another key change anything.
+    expect(plan({ layers, groups: keys(2) }).engineOnly(0, 1)).toBe(false);
+    expect(plan({ layers, groups: keys(2) }).engineOnly(120, 150)).toBe(true);
+    expect(changed({ layers, groups: keys(2) }, { layers, groups: keys(3) })).toEqual(changed({ layers }, { layers: [title({ text: "Hello" })] }));
+    // Another group's, a lock and a name change no picture; a hidden group's layers leave it.
+    expect(changed({ layers }, { layers, groups: [{ group: "other", keyframes: [{ property: "scale", keys: [{ at: "4", value: 2 }] }] }] })).toEqual([]);
+    expect(changed({ layers }, { layers, groups: [{ group: "page", locked: true }] })).toEqual([]);
+    expect(changed({ layers }, { layers: [title({ group: "sheet" })] })).toEqual([]);
+    expect(plan({ layers, groups: [{ group: "page", hidden: true }] }).engineOnly(120, 150)).toBe(false);
+  });
 
   it("is only the stretches where the edited thing shows, before or after", () => {
     expect(changed({ layers: [title()] }, { layers: [title({ text: "Hello" })] })).toEqual([120]);

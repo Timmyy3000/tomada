@@ -154,14 +154,37 @@ pub fn spaced(t: &Text) -> bool {
     t.tracking_px != 0.0 || t.motion.as_ref().and_then(|m| m.tracking.as_ref()).is_some_and(|c| c.base != 0.0 || !c.tracks.is_empty())
 }
 
+/// A font made ready to shape with. Copies share its bytes, which can be many
+/// megabytes.
+#[derive(Clone)]
+pub struct Font {
+    bytes: std::sync::Arc<Vec<u8>>,
+    shaper: harfrust::Font,
+}
+
+impl Font {
+    pub fn new(bytes: std::sync::Arc<Vec<u8>>) -> Result<Font> {
+        let shaper = harfrust::Font::new(bytes.to_vec(), 0).ok_or_else(|| Error::new(Code::InvalidRequest, "the font cannot be read for shaping"))?;
+        Ok(Font { bytes, shaper })
+    }
+
+    /// How many bytes it is.
+    pub fn size(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
 /// Shape `t` with the fonts of its chain, `fonts[0]` being `t.font`.
 pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
+    let fonts = fonts.iter().map(|b| Font::new(std::sync::Arc::new(b.to_vec()))).collect::<Result<Vec<_>>>()?;
+    layout_with(&fonts, t)
+}
+
+/// [`layout`] with fonts made ready before.
+pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
     check_string(&t.text)?;
-    let faces = fonts.iter().map(|b| face(b)).collect::<Result<Vec<_>>>()?;
-    let shapers = fonts
-        .iter()
-        .map(|b| harfrust::Font::new(b.to_vec(), 0).ok_or_else(|| Error::new(Code::InvalidRequest, "the font cannot be read for shaping")))
-        .collect::<Result<Vec<_>>>()?;
+    let faces = fonts.iter().map(|f| face(&f.bytes)).collect::<Result<Vec<_>>>()?;
+    let shapers: Vec<&harfrust::Font> = fonts.iter().map(|f| &f.shaper).collect();
     let chars: Vec<(usize, char)> = t.text.char_indices().collect();
     let n = chars.len();
     let byte = |ci: usize| chars.get(ci).map_or(t.text.len(), |c| c.0);
@@ -304,7 +327,7 @@ pub fn layout(fonts: &[&[u8]], t: &Text) -> Result<Line> {
             let b = shape.bounds;
             union = Some(union.map_or(b, |u: Rect| Rect { x0: u.x0.min(b.x0), y0: u.y0.min(b.y0), x1: u.x1.max(b.x1), y1: u.y1.max(b.y1) }));
         }
-        let shaper = harfrust::ShaperFont::new(&shapers[p.font]);
+        let shaper = harfrust::ShaperFont::new(shapers[p.font]);
         let name = shaper.glyph_name(harfrust::GlyphId::new(p.id)).map(|n| n.to_string()).unwrap_or_else(|| format!("gid{}", p.id));
         glyphs.push(Glyph { id: p.id, name, shape, outline: outline.0, scale, origin: (left + p.x, t.y - p.up), dx: p.dx, up: p.up });
     }

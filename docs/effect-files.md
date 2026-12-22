@@ -2,7 +2,7 @@
 
 An effect file is a look written in WGSL with a manifest of its parameters. An agent writes one, stores it in the project, sees it on a sheet, puts it on a clip and changes it, all without a new build of the engine. New in contract 0.39.0.
 
-This version draws filters of one full-size pass on video clips. Transitions, generators, several passes and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
+This version draws filters of one full-size pass, on video clips and on text and vector layers. Transitions, generators, several passes and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
 
 ## From nothing to a look
 
@@ -73,7 +73,7 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 | `size` | The picture's width and height in pixels: canvas pixels at the size the clip's framing gives. |
 | `time` | Seconds, when `inputs` lists it: the source's own time, so cutting, trimming or moving a clip changes no picture. |
 | `seed` | A number from 0 up to 1, when `inputs` lists it: different for each use of the effect, by its id. |
-| `sample(uv)` | The picture there, between its nearest pixels. Past an edge, the edge. |
+| `sample(uv)` | The picture there, between its nearest pixels. Past the edge of a clip, the edge. Round a layer, whatever ink is there, or nothing. |
 | `load(at: vec2i)` | One exact pixel. |
 | `blur(uv, radius)` | The picture softened over `radius` pixels, from 32 samples. Smooth to about 16; for more, put the `blur` effect before this one in the stack. |
 | `noise(p)`, `random(p)` | Smooth and rough noise, 0 to 1, always the same for the same `p`. |
@@ -83,42 +83,72 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 
 Helper functions, constants, structs and private variables of your own are fine. Names with `tomada_` in them are Tomada's.
 
-Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. The picture ends where the clip's does: an effect cannot draw past the clip's own rectangle.
+Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does: an effect cannot draw past its rectangle.
 
-**Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused.
+**Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, the condition and the step read `i` itself and not a copy made before the loop, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused.
 
-**Work**: counting every loop at its longest, one pixel may take 100,000 operations. `effect_create` returns the count as `work`. One `sample` is about 80, so 64 of them come to about 5,400.
+**Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 200,000 operations. To index an array held by `let` or `const` with a number worked out in the code copies all of it each time, and doing so twice to one value is refused: put it in a `var` first. `effect_create` returns the count as `work`. One `sample` is about 175, so 64 of them come to about 11,000.
 
-**Not allowed**: bindings, storage, workgroup memory, entry points, overrides, and any one variable over 16 KB. The file is at most 64 KB.
+**Not allowed**: `@size` and `@align` that change a struct's layout, bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, and more than 64 KB of variables held at once. The file is at most 64 KB.
 
 An error names the line in your file: ``line 14: no definition in scope for identifier: `smaple` ``.
 
+## On words and graphics
+
+`add_effect`, `update_effect`, `remove_effect` and the keyframe operations take `layer` in place of `clip`:
+
+```jsonc
+{ "op": "add_effect", "layer": "title", "effect": "word_glow", "id": "g", "params": { "spread": 30 } }
+{ "op": "set_keyframe", "layer": "title", "property": "effect", "effect": "g", "param": "spread", "at": "1/2", "value": 0 }
+```
+
+- **The picture is the layer's own box**: the line box of text, the viewBox of a vector. `uv` runs over it and `size` is its size at rest. It moves, scales and turns with the layer's keyframes, and lengths in `size` pixels with it, so a shadow turns with its word. The ink itself is drawn at full sharpness first.
+- **It is empty round the ink.** Keep the alpha of `sample(uv)`, or the whole frame is painted. `effect_test` with `layer` shows this and warns of it.
+- **An effect can draw outside the ink and the box**, as a glow and a shadow do, anywhere on the canvas. Ink up to 64 pixels off the canvas can still be read.
+- The layer's motion, its blur included, comes before its effects. Its opacity comes after them, so a layer fades with its glow; letters that fade one by one by motion do so before.
+- `time` counts from the moment the layer appears.
+- A `blur` spreads past the ink, where on a clip it keeps to the picture.
+- Titles (`add_title`) take no effects, and a layer needs a timeline to have them. `layer_inspect` measures the ink without them.
+
+## Built in
+
+| | |
+| --- | --- |
+| `blur` | A Gaussian, drawn by the engine itself. |
+| `colour_adjust` | `exposure` in stops, `temperature` and `tint` for white balance, `contrast` and `saturation` as multiples. At its defaults it changes nothing. For skin that is too red, take `tint` a little below 0, `temperature` too if it is also orange, then `saturation` a little below 1. |
+
+`colour_adjust` is an effect file like any other: `effect_read` returns it, to learn from or to copy under another name. It needs no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. It is always allowed.
+
 ## Seeing it
 
-`effect_test` writes one PNG: before and after at the defaults, across time, and each parameter low, at its default and high. It uses a test picture with a smooth sky, skin, deep shadow, strong colours and fine lines, or with `clip` that clip's own picture at five moments. See-through parts lie on grey squares.
+`effect_test` writes one PNG: before and after at the defaults, across time, and each parameter low, at its default and high. It uses a test picture with a smooth sky, skin, deep shadow, strong colours and fine lines, or with `clip` that clip's own picture at five moments, or with `layer` a text or vector layer drawn alone. See-through parts lie on grey squares.
 
 | In the reply | |
 | --- | --- |
-| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels` and `clipped_pixels`. |
+| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels`, `clipped_pixels` and, only when there are some, `endless_pixels`. |
 | `ms_per_1080p_frame` | The time the card takes to draw it once at 1920 × 1080, without upload and readback. |
 | `order_independent` | Pictures drawn again in the opposite order were the same, bit for bit. |
 | `warnings` | What to look at first: values that are not numbers, a blank picture, a parameter that changes nothing. Empty when nothing stood out. |
 
 ## In a project
 
-- The file is stored in the project under the SHA-256 of its text, with line endings made `\n`. A clip's effect holds that hash and the value of every parameter, so a project draws the same with any later version of the file around. `effect_create` is not an edit; `add_effect` and `update_effect` are.
+- The file is stored in the project under the SHA-256 of its text, with line endings made `\n`. An effect on a clip or layer holds that hash and the value of every parameter, so a project draws the same with any later version of the file around. `effect_create` is not an edit; `add_effect` and `update_effect` are.
 - Storing a version drops older ones of the same name that no revision ever used. A project holds at most 256.
-- Effects apply in the order of the stack, blurs included. They draw on the picture at its framed size, before the clip's transform.
-- `effect_list` shows `blur`, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
+- Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
+- `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, and one older than 0.42.0 for an effect on a layer.
 
 ## Safety
 
 - **Nothing endless is stored.** Every loop's bound is worked out from the checked code, not from its text, and checked again when a project is opened somewhere else.
+- **And none runs on.** Every loop also counts down a budget as it runs, twice what the check allows it, and stops when that is spent. An effect that passed never gets near it. Should one get past the check, its pixels are magenta, and `effect_test` reports them as `endless_pixels`.
+- **A text is read apart first.** A few words can make the reader of WGSL ask for more memory than there is. The engine's program starts itself as a short-lived helper to read each new text, with 256 MB, 10 seconds and a small stack; what ends the helper is refused as `invalid_effect`, also for the files of the library that `effect_list` looks at. A program that uses the engine as a Rust library reads texts itself, unless it calls `effects::apart::check_with`.
 - **A time limit.** A frame with effect files may take 5 seconds on a graphics card and 60 on a processor. It is drawn on a thread of its own; past the limit the call fails with `effect_failed`, the engine starts a new renderer for the next one, and the project and every other frame are as they were.
 - **Not twice.** An effect that ran out of time, or was being drawn when the card stopped (`gpu_lost`), is not drawn again until `effect_test` has drawn it or the engine starts anew.
-- **Projects from someone else.** An effect file runs only on a computer where it was made with `effect_create` or allowed with `effect_allow`. Until then a render that needs it fails with `effect_not_allowed`, also when the frame is in the cache; the project can be read and edited, and the effect bypassed. What is allowed is kept by hash in `allowed-effects.txt` in the per-user Tomada folder, not in the project.
+- **Projects from another computer**, someone else's or your own. An effect file runs only on a computer where it was made with `effect_create` or allowed by the person, in the app or through `effect_allow`. Until then a render that needs it fails with `effect_not_allowed`, also when the frame is in the cache; the project can be read and edited, and the effect bypassed. What is allowed is kept by hash in `allowed-effects.txt` in the per-user Tomada folder, not in the project.
+  `effect_create` with the same text as such a file in the project is refused the same way.
+  This stops code nobody has looked at from running unasked. It does not stop an agent that writes a slightly different copy, or creates the text in another project: that counts as made here. What either can do is small: an effect file reads the picture it is given, cannot read files or use the network, and is held to the limits above.
 - An effect file reads the picture it is given and nothing else: no files, no network, no other clip.
 
 A graphics driver that crashes the process it runs in still ends the engine. The project file is safe, as it is after any crash.

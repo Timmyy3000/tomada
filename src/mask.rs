@@ -213,7 +213,7 @@ fn check_assets(c: &Clip, check: &dyn AssetCheck) -> Result<()> {
                 "svg {hash:?} is not an imported SVG asset; call asset_import with kind svg first"
             )));
         }
-        check.place_vector(&vector(m, hash)).map_err(|e| invalid(e.message))?;
+        check.place_vector(&vector(m, hash), 1.0).map_err(|e| invalid(e.message))?;
     }
     if let Some(d) = &m.path {
         svg::place(&path_doc(d), &vector(m, "")).map_err(|e| invalid(e.message))?;
@@ -478,9 +478,9 @@ impl Laid {
             let pose = Pose::moved(self.rest, self.pivot, (v.x, v.y), v.scale, v.rotation);
             for p in &self.paths {
                 if p.fill.is_some() {
-                    lay(&mut out, w, h, &p.fill_at(&pose), p.even_odd, p.opacity, to);
+                    lay(&mut out, w, h, &p.fill_at(&pose, None), p.even_odd, p.opacity, to);
                 }
-                if let (Some(shape), Some(s)) = (p.stroke_at(&pose, 1.0), &p.stroke) {
+                if let (Some(shape), Some(s)) = (p.stroke_at(&pose, 1.0, None), &p.stroke) {
                     lay(&mut out, w, h, &shape, false, s.opacity, to);
                 }
             }
@@ -495,10 +495,11 @@ impl Laid {
     }
 }
 
-/// The brightness of an RGB picture, as a matte reads it: Rec. 709 weights on
-/// the encoded values.
-pub fn brightness(rgb: &[u8]) -> Vec<u8> {
-    rgb.chunks_exact(3)
+/// The brightness of a picture of `channels` bytes a pixel, red, green and
+/// blue first, as a matte reads it: Rec. 709 weights on the encoded values.
+pub fn brightness(picture: &[u8], channels: usize) -> Vec<u8> {
+    picture
+        .chunks_exact(channels)
         .map(|p| ((p[0] as u32 * 2126 + p[1] as u32 * 7152 + p[2] as u32 * 722 + 5000) / 10000) as u8)
         .collect()
 }

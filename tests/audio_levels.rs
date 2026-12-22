@@ -43,7 +43,7 @@ fn same(a: &[f32], b: &[f32]) -> bool {
 }
 
 fn level(track: u32, gain_db: f64) -> Op {
-    Op::SetTrack { track, role: None, muted: None, gain_db: Some(gain_db), solo: None }
+    Op::SetTrack { stream: None, hidden: None, locked: None, track, role: None, muted: None, gain_db: Some(gain_db), solo: None }
 }
 
 /// Every sample scaled once by `factor`, as the engine scales, skipped at exactly 1.
@@ -80,7 +80,7 @@ fn track_and_master_levels_scale_the_mix_as_documented() {
     assert!(same(&pcm, &sum(&raw[0], &one)), "clip level x track level, once");
     assert!(made.silent_tracks.is_empty());
     // The stored form carries the level because the track now has one.
-    assert_eq!(leveled.ops[0], Op::SetTrack { track: 1, role: Some(Role::Audio), muted: Some(false), gain_db: Some(-6.0), solo: Some(false) });
+    assert_eq!(leveled.ops[0], Op::SetTrack { stream: None, hidden: None, locked: None, track: 1, role: Some(Role::Audio), muted: Some(false), gain_db: Some(-6.0), solo: Some(false) });
     let seen = ws.timeline_inspect(P, None, None, None).unwrap();
     assert_eq!(seen.tracks[1].gain_db, -6.0);
     assert_eq!(seen.tracks[0].gain_db, 0.0);
@@ -132,13 +132,13 @@ fn track_and_master_levels_scale_the_mix_as_documented() {
     let zero = ws.edit_apply(P, redone.revision, &[level(1, 0.0), Op::SetClipGain { clip: "tone-1".into(), gain_db: 0.0 }], None, None).unwrap();
     assert_eq!(zero.state_hash, placed.state_hash, "a track back at 0 has nothing stored");
     // Its stored form still says 0, so that undoing it sets the level again.
-    assert_eq!(zero.ops[0], Op::SetTrack { track: 1, role: Some(Role::Audio), muted: Some(false), gain_db: Some(0.0), solo: Some(false) });
+    assert_eq!(zero.ops[0], Op::SetTrack { stream: None, hidden: None, locked: None, track: 1, role: Some(Role::Audio), muted: Some(false), gain_db: Some(0.0), solo: Some(false) });
     let back = ws.edit_undo(P, zero.revision).unwrap();
     assert_eq!(back.state_hash, leveled.state_hash);
 
     // A role on a track that never had a level stores no level at all.
-    let role = ws.edit_apply(P, back.revision, &[Op::SetTrack { track: 0, role: Some(Role::Music), muted: None, gain_db: None, solo: None }], None, None).unwrap();
-    assert_eq!(role.ops[0], Op::SetTrack { track: 0, role: Some(Role::Music), muted: Some(false), gain_db: None, solo: Some(false) });
+    let role = ws.edit_apply(P, back.revision, &[Op::SetTrack { stream: None, hidden: None, locked: None, track: 0, role: Some(Role::Music), muted: None, gain_db: None, solo: None }], None, None).unwrap();
+    assert_eq!(role.ops[0], Op::SetTrack { stream: None, hidden: None, locked: None, track: 0, role: Some(Role::Music), muted: Some(false), gain_db: None, solo: Some(false) });
     assert!(!serde_json::to_string(&role.ops).unwrap().contains("gain_db"));
 
     // Refused with nothing changed.

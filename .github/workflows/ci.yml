@@ -75,6 +75,31 @@ jobs:
           mkdir -p ~/tomada-engine
           cp target/release/tomada-mcp ~/tomada-engine/
 
+      # The engine of the last release, for what it says to a project saved by this one.
+      - name: Restore the last release's engine
+        id: old-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/tomada-engine-old/tomada-mcp
+          key: tomada-mcp-${{ runner.os }}-cd84e43c9bfb4eb359dd5a913c7d823e7a029009
+      - uses: actions/checkout@v4
+        if: steps.old-cache.outputs.cache-hit != 'true'
+        with:
+          ref: cd84e43c9bfb4eb359dd5a913c7d823e7a029009
+          path: engine-old
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.old-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: 1.91.1
+      - name: Build the last release's engine
+        if: steps.old-cache.outputs.cache-hit != 'true'
+        working-directory: engine-old
+        run: |
+          cargo build --locked --release --bin tomada-mcp
+          mkdir -p ~/tomada-engine-old
+          cp target/release/tomada-mcp ~/tomada-engine-old/
+          cd .. && rm -rf engine-old
+
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
@@ -93,7 +118,12 @@ jobs:
         run: |
           sudo mkdir -p /mnt/small && sudo mount -t tmpfs -o size=60m,mode=1777 tmpfs /mnt/small
           export VITE_TOMADA_DEV_CONTRACT="${{ steps.engine.outputs.contract }}" VITE_TOMADA_DEV_WORKSPACE=/tmp VITE_TOMADA_DEV_ENGINE=ci
-          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run .integration.test
+          TOMADA_MCP="$HOME/tomada-engine/tomada-mcp" TOMADA_MCP_OLD="$HOME/tomada-engine-old/tomada-mcp" TOMADA_SMALL_DISK=/mnt/small bunx vitest run .integration.test --reporter=default --reporter=json --outputFile.json=/tmp/engine-tests.json
+      # A test that is skipped here has never met the engine it is about.
+      - name: no engine test was skipped
+        run: |
+          jq -r '.testResults[].assertionResults[] | select(.status != "passed") | "\(.status): \(.fullName)"' /tmp/engine-tests.json
+          jq -e '.numPassedTests > 50 and .numPassedTests == .numTotalTests' /tmp/engine-tests.json
       - run: bunx vite build
       # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
       - name: no dev hooks in the build

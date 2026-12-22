@@ -43,6 +43,14 @@ def shots(asset, media):
     yield "icon", [
         {"op": "add_vector", "id": "icon", "svg": asset("icon.svg"), "x": 760, "y": 340, "scale": 4},
         keys("icon", "rotation", (0, 0, "linear"), (2, 180, "smooth")), keys("icon", "opacity", ("1/2", 1, "linear"), (2, 0, "linear"))]
+    # A camera over a page of live text: 60 lines and 12 rules in one group, pushed in on and moved across.
+    lines = [{**text(f"line{i}", f"Line {i}: every word of this page stays sharp", 0), "size_px": 22, "x": 200 + 860 * (i % 2), "y": 110 + 31 * (i // 2), "align": "left", "color": "#1d1d1f", "group": "page/text"} for i in range(60)]
+    yield "page", [
+        {"op": "add_vector", "id": "sheet", "svg": asset("card.svg"), "x": 120, "y": 40, "scale": 2.6, "group": "page"}, *lines,
+        *({"op": "add_vector", "id": f"rule{i}", "svg": asset("icon.svg"), "x": 160, "y": 90 + 75 * i, "scale": 0.3, "group": "page"} for i in range(12)),
+        {"op": "set_group", "group": "page", "anchor": {"x": -400, "y": -200}, "keyframes": [
+            {"property": "scale", "keys": [{"at": 0, "value": 1}, {"at": 3, "value": 3, "ease": "smooth"}]},
+            {"property": "position", "keys": [{"at": 0, "value": {"x": 0, "y": 0}}, {"at": 3, "value": {"x": 200, "y": 160}, "ease": "smooth"}]}]}]
     # A clip kept sharp inside a moving, soft-edged shape over itself blurred, with words between.
     yield "masked", [
         {"op": "add_effect", "clip": "under", "effect": "blur", "radius": 40},
@@ -62,6 +70,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--server", required=True, type=pathlib.Path)
     ap.add_argument("--root", required=True, type=pathlib.Path)
+    ap.add_argument("--shot", help="only this one, such as page")
     args = ap.parse_args()
     args.root.mkdir(parents=True)
     root = args.root.resolve()
@@ -71,7 +80,7 @@ def main():
     shutil.copy(FONT, root / "font.otf")
     engine = Engine(args.server.resolve(), root)
     out = {}
-    for name in ["card", "counter", "icon", "behind", "masked"]:
+    for name in [args.shot] if args.shot else ["card", "counter", "icon", "behind", "masked", "page"]:
         p = f"{name}.toma"
         engine.call("project_create", project=p, width=1920, height=1080, frame_rate=30)
         media = engine.call("media_import", project=p, path="under.mp4")["hash"]

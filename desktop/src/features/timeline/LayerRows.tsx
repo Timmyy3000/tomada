@@ -1,10 +1,11 @@
 import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronDown, ChevronRight, Layers, Shapes, Type } from "lucide-react";
-import { changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
+import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
 import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { MovesBadge, movesOf } from "../effects/ClipFxBadge";
 import { LayerMenu, LayerSwitches } from "./LayerState";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
 import { snapThresholdFrames, timeToX, trimZoneWidth } from "./timelineMath";
@@ -20,13 +21,16 @@ export const LAYER_ROW = 30;
 const NAME_MIN = 44;
 const ARROW_MIN = 34;
 const COUNT_MIN = 96;
+/** Wide enough for what a group's own keys move, beside its name and count. */
+const MOVES_MIN = 220;
 
 /** The rows of layers over every clip, and of those put below a video track, by that track's number. */
 export function useLayerRows(seq: Sequence): { over: LayerRow[]; below: Map<number, LayerRow[]> } {
   const open = useEditor((s) => s.openLayerGroups);
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
   return useMemo(() => {
-    const at = (g: LayerBar) => g.layers[0]!.belowTrack;
+    // A group of the project can have layers on both sides of a track: its row goes with its highest.
+    const at = (g: LayerBar) => g.layers.at(-1)!.belowTrack;
     const tracks = [...new Set(groups.map(at))].filter((t) => t !== undefined);
     return { over: rowsOf(groups.filter((g) => at(g) === undefined), open), below: new Map(tracks.map((t) => [t, rowsOf(groups.filter((g) => at(g) === t), open)])) };
   }, [groups, open]);
@@ -59,6 +63,8 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
   // While something is picked for the agent, the selection stays as it is, as for clips.
   const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
+  const stored = useEditor((s) => s.project?.sequence.layerGroups);
+  const moves = useMemo(() => new Map((stored ?? []).map((g) => [g.path, movesOf(g.keyframes)])), [stored]);
   const [drag, setDrag] = useState<Drag | null>(null);
   const grab = useCallback(
     (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => {
@@ -77,9 +83,16 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
       };
       let now: ReturnType<typeof plan> | null = null;
       let shown: Drag | null = null;
+      let fixed = grip === "move" ? carriedReason(bar, "shift") : null;
+      const still = !!fixed;
       track(
         (ev) => {
           if (!now && Math.abs(ev.clientX - from) < 3) return;
+          if (still) {
+            if (fixed) api.getState().notify(fixed);
+            fixed = null;
+            return;
+          }
           const raw = Math.round((ev.clientX - from) / ppf);
           const snap = api.getState().snapping ? nearestSnap(edges.map((x) => x + raw), targets, snapThresholdFrames(ppf)) : null;
           const to = raw + (snap?.offset ?? 0);
@@ -94,7 +107,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
           setDrag(left);
           const label = grip === "move" ? moveLabel([bar.label], now.by, seq.fps) : trimLabel(bar.label, grip, now.by, seq.fps);
           // It stays where it was let go until the project says so too.
-          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`, projectId).finally(() => setDrag((d) => (d === left ? null : d)));
+          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), group: bar.group, act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`, projectId).finally(() => setDrag((d) => (d === left ? null : d)));
         },
         () => setDrag(null),
       );
@@ -134,7 +147,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
               </span>
               <LayerSwitches
                 name={row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`}
-                layers={row.layers}
+                bars={row.bars}
                 group={row.inside}
                 className={styles.trackBtn}
               />
@@ -151,6 +164,7 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
                 <Bar
                   key={bar.key}
                   bar={bar}
+                  moves={(bar.group !== undefined && moves.get(bar.group)) || ""}
                   ppf={ppf}
                   fps={fps}
                   headerWidth={headerWidth}
@@ -167,12 +181,12 @@ export const LayerRows = memo(function LayerRows({ rows, top, height, gap, ppf, 
         );
       })}
       {drag?.guide != null && <span className={styles.snapLine} style={{ left: headerWidth + timeToX(drag.guide, ppf) - 1, top: 0, bottom: 0 }} aria-hidden />}
-      {menu && <LayerMenu name={menu.bar.label} layers={menu.bar.layers} at={menu} onClose={closeMenu} />}
+      {menu && <LayerMenu bar={menu.bar} at={menu} onClose={closeMenu} />}
     </div>
   );
 });
 
-const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
+const Bar = memo(function Bar({ bar, moves, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; moves: string; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (at: { bar: LayerBar; x: number; y: number }) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
   const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id));
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
@@ -182,7 +196,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
   const many = bar.layers.length > 1 && !bar.colors;
   const Arrow = open ? ChevronDown : ChevronRight;
   const [hidden, locked] = [stateOf(bar.layers, "hidden"), stateOf(bar.layers, "locked")];
-  const what = `${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}`;
+  const what = `${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${moves ? `, animated: ${moves}` : ""}`;
   return (
     <div
       className={css.bar}
@@ -245,6 +259,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
           </button>
         )}
         {width > NAME_MIN && <span className={css.text}>{bar.label}</span>}
+        {moves && width > MOVES_MIN && <MovesBadge moves={moves} title="All of the group moves with these keys." />}
       </span>
       {!picking && locked === false && zone > 0 && (
         <>

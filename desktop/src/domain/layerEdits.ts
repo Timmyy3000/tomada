@@ -1,4 +1,5 @@
-import { barsFor, groupsOf, type Layer, type LayerBar } from "./layers";
+import { barOfGroup, barsFor, groupsOf, within, type Layer, type LayerBar, type LayerGroup } from "./layers";
+import { throughGroups } from "./groupMotion";
 import type { Frames, Id, Sequence } from "./types";
 
 /*
@@ -21,11 +22,12 @@ export type LayerAct =
   | { do: "color"; color: string }
   /** Its place, as Properties shows it. */
   | { do: "place"; x?: number; y?: number }
-  | { do: "move"; dx: number; dy: number }
+  /** `at`: as a hand did it in the picture at that frame, which a group that moves shows otherwise than the layer's own numbers. */
+  | { do: "move"; dx: number; dy: number; at?: Frames }
   /** Bigger or smaller about a point given from its place. */
-  | { do: "grow"; by: number; about: Point }
+  | { do: "grow"; by: number; about: Point; at?: Frames }
   /** Degrees clockwise. A group turns about `about`, given from its place; `mids` is each layer's middle from the layer's own. */
-  | { do: "turn"; by: number; about?: Point; mids?: Record<Id, Point> }
+  | { do: "turn"; by: number; about?: Point; mids?: Record<Id, Point>; at?: Frames }
   /** To an angle, as it is typed. */
   | { do: "turn"; to: number }
   /** Per cent. A group's is of the size it has now. */
@@ -253,6 +255,21 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
   }
 }
 
+/** What depends on where the layer is seen, or when: by its own numbers this would be saved wrong under a moving group. */
+const PLACING: LayerAct["do"][] = ["size", "place", "move", "grow", "turn", "scale"];
+/** What the project does to a group as one, its own keys and anchor with it (docs/groups.md). */
+const WHOLE: LayerAct["do"][] = ["place", "move", "shift", "trim"];
+// ponytail: numbers typed in Properties are refused; what a hand does in the picture says at which frame, and is turned back through the groups (groupMotion.ts).
+export function carriedReason(bar: Pick<LayerBar, "layers" | "group">, does: LayerAct["do"]): string | null {
+  if (does !== "shift" && !PLACING.includes(does)) return null;
+  // A group moved as a whole takes its own keys along.
+  const whole = bar.group !== undefined && WHOLE.includes(does);
+  const by = bar.layers.flatMap((l) => Object.entries(l.carried ?? {})).filter(([path]) => !(whole && within(path, bar.group!))).map(([, how]) => how);
+  if (by.includes("moves")) return "It moves with its group. Ask the agent to change it.";
+  // A group's keys stay at their time of the film: moved to another, it would miss its fade.
+  return does === "shift" && by.length ? "It fades with its group. Ask the agent to move it in time." : null;
+}
+
 /** The bar of these layers as they are now; when they are no bar any more, each of them on its own. */
 export function barNow(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[]): LayerBar | null {
   const layers = (seq.layers ?? []).filter((l) => ids.includes(l.id));
@@ -264,20 +281,62 @@ export function barNow(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[]
 }
 
 /** `act` on the layers `ids` as they are in `seq`. Throws when none of them is there any more. */
-export function changesIn(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct): LayerChange[] {
-  const bar = barNow(seq, ids);
+type Film = Pick<Sequence, "layers" | "fps" | "layerGroups" | "frame">;
+
+export function changesIn(seq: Film, ids: readonly Id[], act: LayerAct, group?: string): LayerChange[] {
+  const bar = group === undefined ? barNow(seq, ids) : barOfGroup(groupsOf(seq.layers ?? [], seq.fps), group);
   if (!bar) throw new Error("It isn't in the project any more.");
-  return changesTo(bar, act);
+  const seen = "at" in act && act.at !== undefined;
+  const why = seen ? null : carriedReason(bar, act.do);
+  if (why) throw new Error(why);
+  return changesTo(bar, seen ? throughGroups(seq, bar, act, group !== undefined && WHOLE.includes(act.do)) : act);
 }
 
 /** The layers of `seq` after `act`. */
-export function layersAfter(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct): Layer[] {
-  const patches = new Map(changesIn(seq, ids, act).map((c) => [c.id, c.patch]));
+export function layersAfter(seq: Film, ids: readonly Id[], act: LayerAct, group?: string): Layer[] {
+  const patches = new Map(changesIn(seq, ids, act, group).map((c) => [c.id, c.patch]));
   return seq.layers!.map((l) => (patches.has(l.id) ? patched(l, patches.get(l.id)!) : l));
+}
+
+/** A change to a group as one: how far all of it moves, in the frame and in time, or where an edge of it goes. */
+export type GroupChange = { dx: number; dy: number } | { by: Frames } | { edge: "start" | "end"; to: Frames };
+
+/** `act` as one change to the whole of `group`. Null when it is one to each layer in it; "nothing" when it changes nothing. */
+export function groupChange(seq: Film, group: string, wish: LayerAct): GroupChange | "nothing" | null {
+  if (!WHOLE.includes(wish.do)) return null;
+  const bar = barOfGroup(groupsOf(seq.layers ?? [], seq.fps), group);
+  if (!bar) throw new Error("It isn't in the project any more.");
+  const seen = "at" in wish && wish.at !== undefined;
+  const why = seen ? null : carriedReason(bar, wish.do);
+  if (why) throw new Error(why);
+  const act = seen ? throughGroups(seq, bar, wish, true) : wish;
+  if (act.do === "shift") {
+    const by = shiftBy(bar, act.by);
+    return by ? { by } : "nothing";
+  }
+  if (act.do === "trim") {
+    const by = trimBy(bar, act.edge, act.by);
+    return by ? { edge: act.edge, to: bar[act.edge] + by } : "nothing";
+  }
+  const at = placeOf(bar);
+  const [dx, dy] = act.do === "move" ? [act.dx, act.dy] : act.do === "place" ? [(act.x ?? at.x) - at.x, (act.y ?? at.y) - at.y] : [0, 0];
+  return dx || dy ? { dx, dy } : "nothing";
+}
+
+/** What is set on groups, once `group` has changed as a whole: its keys keep their place on what they move. */
+export function groupsAfter(groups: readonly LayerGroup[], group: string, change: GroupChange): LayerGroup[] {
+  return groups.map((g) => {
+    if (!within(g.path, group)) return g;
+    if ("by" in change) return g.keyframes ? { ...g, keyframes: g.keyframes.map((t) => ({ ...t, keys: t.keys.map((k) => ({ ...k, at: k.at + change.by })) }) as typeof t) } : g;
+    if (!("dx" in change) || !(g.anchor || g.keyframes)) return g;
+    return { ...g, anchor: { x: (g.anchor?.x ?? 0) + change.dx, y: (g.anchor?.y ?? 0) + change.dy } };
+  });
 }
 
 /** Why a value can't be set by hand: it has keyframes, which are the agent's for now. Moving takes them along. */
 export function keyedReason(bar: LayerBar, property: "scale" | "opacity" | "rotation"): string | null {
+  const why = property !== "opacity" && carriedReason(bar, "turn");
+  if (why) return why;
   return bar.layers.some((l) => (l.keys?.[property]?.length ?? 0) > 0) ? `Its ${property} is animated. Ask the agent to change it.` : null;
 }
 

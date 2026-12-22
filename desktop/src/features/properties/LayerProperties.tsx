@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Layers, Shapes, Trash2, Type } from "lucide-react";
 import { Button } from "../../components/Button";
-import { keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import { formatTenths } from "../../domain/captions";
 import { formatTimecode } from "../../domain/time";
@@ -151,13 +151,14 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const opacity = said(opacityOf(bar));
   const locked = bar.layers.some((l) => l.locked);
   const blocked = api.getState().unsupported("layers") ?? (locked ? `${name} is locked.` : null);
+  const noMove = carriedReason(bar, "move");
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");
   const ids = bar.layers.map((l) => l.id);
-  const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, act: what }, done, undo, project);
+  const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, group: bar.group, act: what }, done, undo, project);
   // Where nothing was typed, the status says why.
-  const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, act: what }, done, undo);
+  const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, group: bar.group, act: what }, done, undo);
   const trim = (edge: "start" | "end", by: number) => {
     const longer = (edge === "start") === by < 0;
     if (trimBy(bar, edge, by)) now({ do: "trim", edge, by }, `${longer ? "Extended" : "Shortened"} ${name} by 1 frame at the ${edge}`, `Trim ${name}`);
@@ -185,7 +186,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           </button>
         )}
         <div className={styles.actions}>
-          <LayerSwitches name={bar.label} layers={bar.layers} group={parent} />
+          <LayerSwitches name={bar.label} bars={[bar]} group={parent} />
         </div>
       </header>
       {one && last.kind === "text" && (
@@ -203,7 +204,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             {last.size !== undefined && (
               <Row label="Size">
                 <span className={styles.unitField}>
-                  {field("Size", said(last.size), "px", null, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
+                  {field("Size", said(last.size), "px", noMove, [1], (v, began) => act({ do: "size", size: v }, `Set the size of ${name} to ${v} px`, `Set the size of ${name}`, began))}
                 </span>
               </Row>
             )}
@@ -222,13 +223,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             Reset
           </Button>
         </div>
-        <div className={styles.effectRow}>
+        <div className={styles.effectRow} title={noMove ?? undefined}>
           <span>Position</span>
           <span className={styles.fields}>
             {(["x", "y"] as const).map((axis) => (
               <span key={axis} className={styles.unitField}>
                 {axis.toUpperCase()}
-                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", null, null, (v, began) =>
+                {field(`Position ${axis.toUpperCase()}`, Math.round(place[axis]), "px", noMove, null, (v, began) =>
                   act({ do: "place", [axis]: v }, `Moved ${name} to ${axis.toUpperCase()} ${v} px`, `Move ${name}`, began),
                 )}
               </span>
@@ -325,7 +326,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         </section>
       )}
       <div className={styles.actions}>
-        <Button compact disabled={!!blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids: bar.layers.map((l) => l.id) }, `Deleted ${name}`, `Delete ${name}`)}>
+        <Button compact disabled={!!blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids: bar.layers.map((l) => l.id), group: bar.group }, `Deleted ${name}`, `Delete ${name}`)}>
           <Trash2 size={16} aria-hidden />
           Delete {bar.items ? "group" : last.kind === "text" ? "text" : "graphic"}
         </Button>

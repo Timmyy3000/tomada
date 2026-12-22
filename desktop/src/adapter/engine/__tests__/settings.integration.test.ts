@@ -5,8 +5,9 @@ import { env, nodeModule, spawnEngine, type NodeTransport } from "./nodeTranspor
 /*
  * Project settings (group 23) against the real engine: a new project made with
  * its canvas, rates and target, then renamed and retimed as one edit, reads the
- * same from a fresh engine. With TOMADA_MCP_OLD set to an engine from before
- * contract 0.24, that engine refuses the project as newer instead of guessing.
+ * same from a fresh engine. With TOMADA_MCP_OLD set to the last release's
+ * engine, that one opens what it knows, and refuses a project with anything
+ * newer in it as newer instead of guessing.
  */
 const BIN = env("TOMADA_MCP");
 const OLD = env("TOMADA_MCP_OLD");
@@ -51,9 +52,15 @@ describe.skipIf(!BIN)("project settings against the engine (TOMADA_MCP)", { time
     expect(p.sequence).toMatchObject({ rate: "30000/1001", audioRate: 44100, frame: { width: 1080, height: 1920 } });
   });
 
-  it.skipIf(!OLD)("an engine from before 0.24 says the project is newer (TOMADA_MCP_OLD)", async () => {
+  it.skipIf(!OLD)("the last release opens a project without anything new in it, and says one with is newer (TOMADA_MCP_OLD)", async () => {
     const mcp = new McpClient(await engine(OLD!));
     await mcp.initialize();
+    const status = await mcp.callTool<{ head_revision: number }>("project_status", { project: id });
+    // Nor does opening it there change it for this one.
+    const now = new McpClient(await engine());
+    await now.initialize();
+    expect(await now.callTool("project_status", { project: id })).toMatchObject({ head_revision: status.head_revision });
+    await now.callTool("edit_apply", { project: id, expected_revision: status.head_revision, batch_id: "newer", ops: [{ op: "set_track", stream: "video", track: 0, hidden: true }] });
     await expect(mcp.callTool("project_status", { project: id })).rejects.toMatchObject({
       code: "newer_format",
       message: "This project was saved by a newer Tomada. Update to open it.",

@@ -469,7 +469,8 @@ function ViewerBody({ project }: { project: Project }) {
   const theEngines = !isSource && !trying && (stored || !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V")));
   // The live preview, where there is one, is the whole picture; the rest of this file's pictures step in without it.
   const live = useLivePicture(project, frame, forward, theEngines);
-  const prepared = useEnginePicture(project, frame, playing, theEngines && !live.covers);
+  // Backwards, as a scrub: single frames, the newest place first. Stretches are drawn ahead, not behind.
+  const prepared = useEnginePicture(project, frame, forward, theEngines && !live.covers);
   const engine = live.covers ? { ...prepared, still: null, holding: false, whole: true, missing: null } : prepared;
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
@@ -478,7 +479,7 @@ function ViewerBody({ project }: { project: Project }) {
   // What to show and hear. Layers bottom first, as the engine composites them; preview decodes the top few.
   // Not drawn yet while playing: the last picture that was right stands, whichever came last: a prepared one, or the
   // paused frame. Before there is one, what is on screen stays: it never goes black. Sound plays on.
-  if ((!playing && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
+  if ((!forward && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
   const onScreen = lastPresented.current;
   const layers: ShownLayer[] = live.covers
     ? []
@@ -515,7 +516,8 @@ function ViewerBody({ project }: { project: Project }) {
   }
   const prior = lastPresented.current;
   // Paused on footage that hasn't loaded, the picture before stays over it: a scrub never flashes black.
-  const onTop = engine.still ?? (!playing && topKey && presented !== topKey ? engine.last : null);
+  const loading = !forward && !engine.still && !!engine.last && !!topKey && presented !== topKey;
+  const onTop = engine.still ?? (!forward && topKey && presented !== topKey ? engine.last : null);
   // Never one the new top carries straight on from (a razor joint): that element is the new top's, handed over.
   const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
   useEffect(() => {
@@ -675,6 +677,11 @@ function ViewerBody({ project }: { project: Project }) {
         {!isSource && engine.missing && !notAllowed && (
           <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.message}>
             {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : engine.missing === "away" ? "Preview waits until you're back in Tomada" : "This part couldn't be drawn for the preview"}
+          </span>
+        )}
+        {!isSource && loading && !engine.missing && (
+          <span className={`${styles.tag} ${styles.preparing}`} role="status">
+            Loading the picture…
           </span>
         )}
         {!isSource && previewCut && (

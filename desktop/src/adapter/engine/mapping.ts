@@ -3,15 +3,15 @@ import type { CaptionStyle, CaptionTrack, Clip, Cue, FrameSettings, Id, KeyTarge
 import type { ClipLevels } from "../../domain/mix";
 import { DEFAULT_CAPTION_STYLE } from "../../domain/captions";
 import { effectProblem } from "../../domain/effects";
-import type { Layer } from "../../domain/layers";
+import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
-import { changesIn } from "../../domain/layerEdits";
+import { changesIn, groupChange } from "../../domain/layerEdits";
 import { layerOps, type RawLayer } from "./layerOps";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { add, frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineLayerGroup, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -98,11 +98,22 @@ export function graphicsEnd(layers: unknown, fps: Rational): number {
   }, 0);
 }
 
+/** What the state has on groups of layers. */
+export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, fps: Rational): LayerGroup[] {
+  // Not on whole frames: what a hand moves is turned back through what the group does between two of them.
+  const exact = (t: Time) => Math.round(toNumber(parseTime(t)) * toNumber(fps) * 1e6) / 1e6;
+  const percent = (property: string, v: EngineKeyValue): KeyValue => (property === "scale" && typeof v !== "number" ? { x: v.x * 100, y: v.y * 100 } : fromEngineValue(property, v));
+  return (groups ?? []).map((g): LayerGroup => {
+    const keyframes = (g.keyframes ?? []).filter((l) => l.keys.length).map(({ property, keys }) => ({ property, keys: keys.map((k) => ({ at: exact(k.at), value: percent(property, k.value), ease: k.ease ?? "linear" })) }) as KeyTrack);
+    return { path: g.group, ...(g.hidden ? { hidden: true } : {}), ...(g.locked ? { locked: true } : {}), ...(g.anchor ? { anchor: g.anchor } : {}), ...(keyframes.length ? { keyframes } : {}) };
+  });
+}
+
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
-export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
+export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
-  return (layers as Raw[]).map((l): Layer => {
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
+  const read = (layers as Raw[]).map((l): Layer => {
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
     const from = frameAt(start, fps);
@@ -129,6 +140,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
       ...(l.size_px !== undefined ? { size: l.size_px } : {}),
       ...(l.color !== undefined ? { color: l.color } : {}),
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
+      ...(l.group ? { group: l.group } : {}),
       ...(l.hidden ? { hidden: true } : {}),
       ...(l.locked ? { locked: true } : {}),
       ...(l.tracking_px ? { tracking: l.tracking_px } : {}),
@@ -142,6 +154,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number): Layer[] {
       ...(animation.length ? { animation } : {}),
     };
   });
+  return groups.length ? withGroups(read, groups) : read;
 }
 
 export function toSequence(timeline: EngineTimeline, canvas: { width: number; height: number }, fps: Rational, name?: string): Sequence {
@@ -919,19 +932,34 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       return [{ op: "set_caption_track", ...op.patch }];
 
     case "layers": {
+      const change = op.group === undefined ? null : groupChange(ctx.seq, op.group, op.act);
+      if (change === "nothing") return [];
+      if (change) {
+        const group = op.group!;
+        if ("by" in change) return [{ op: "move_group", group, delta_frames: change.by }];
+        if ("edge" in change) return [{ op: "trim_group", group, edge: change.edge, to: framesToTime(change.to, ctx.fps) }];
+        return [{ op: "move_group", group, dx: change.dx, dy: change.dy }];
+      }
       const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
-      return changesIn(ctx.seq, op.ids, op.act).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
+      return changesIn(ctx.seq, op.ids, op.act, op.group).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
     }
     case "removeLayers":
+      if (op.group !== undefined) return [{ op: "remove_group", group: op.group }];
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
 
     case "layerState": {
       if (!ctx.keepsState) throw unsupported(LAYER_STATE);
+      // Shown or unlocked by itself it would still be hidden or locked with its group: that would seem to do nothing.
+      for (const l of (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)))
+        for (const k of ["hidden", "locked"] as const) {
+          const held = l.held?.[k];
+          if (op.patch[k] === false && held && !held.own) throw unsupported(`It's ${k} with the group ${groupName(held.by)}. ${k === "hidden" ? "Show" : "Unlock"} the group instead.`);
+        }
       // What is so already is left out: the engine refuses an edit that changes nothing.
-      return (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)).flatMap((l): EngineOp[] => {
-        const patch = Object.fromEntries(Object.entries(op.patch).filter(([k, v]) => v !== undefined && v !== !!l[k as "hidden" | "locked"]));
-        return Object.keys(patch).length ? [{ op: "set_layer", layer: l.id, ...patch }] : [];
-      });
+      const { onGroups, onLayers } = flagged(ctx.seq.layers ?? [], ctx.seq.layerGroups ?? [], op, op.patch);
+      // From the outermost group in: what is in a locked one can't be unlocked before it is.
+      const groups = [...onGroups].sort(([a], [b]) => a.length - b.length).map(([group, patch]): EngineOp => ({ op: "set_group", group, ...patch }));
+      return [...groups, ...[...onLayers].map(([layer, patch]): EngineOp => ({ op: "set_layer", layer, ...patch }))];
     }
     case "props":
     case "frame":

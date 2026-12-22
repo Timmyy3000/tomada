@@ -31,6 +31,13 @@ afterEach(() => {
 });
 
 describe("Settings (24)", () => {
+  it("shows the version the installer carries", () => {
+    mount();
+    openWithKeys();
+    const { version } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")) as { version: string };
+    expect(within(dialog()).getByText(`Tomada ${version}`)).toBeVisible();
+  });
+
   it("opens with Ctrl+, on General, and Escape closes it with focus back where it was", () => {
     mount();
     const before = screen.getByRole("button", { name: "Before" });

@@ -467,6 +467,435 @@ fn a_layer_below_a_clip_shows_through_the_holes_its_effect_makes() {
     );
 }
 
+/// A card of one colour, 40 x 20, as a vector layer at 30, 20, over the flat clip.
+fn card(root: &Root, ws: &mut Workspace) -> (i64, Vec<u8>) {
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let flat = ws.media_import(P, "flat.mkv").unwrap().hash;
+    std::fs::write(
+        root.0.join("card.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><path d="M0 0h40v20h-40z" fill="#ff8040"/></svg>"##,
+    )
+    .unwrap();
+    let svg = ws.asset_import(P, "card.svg", tomada::AssetKind::Svg).unwrap().hash;
+    let bare = ws.edit_apply(P, 0, &[add_clip("v", &flat, 0, Time::ZERO)], None, None).unwrap().revision;
+    let below = frame(ws, bare, 10);
+    let made = edit(ws, json!([{ "op": "add_vector", "id": "card", "svg": svg, "x": 30, "y": 20 }]));
+    (made, below)
+}
+
+fn at(rgb: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let i = (y * W + x) * 3;
+    [rgb[i], rgb[i + 1], rgb[i + 2]]
+}
+
+fn near(got: [u8; 3], want: [f64; 3], by: f64) -> bool {
+    (0..3).all(|c| (got[c] as f64 - want[c]).abs() <= by)
+}
+
+#[test]
+fn an_effect_on_a_layer_sees_its_box_and_follows_it() {
+    let root = Root::new("layer");
+    let mut ws = root.workspace();
+    let (made, below) = card(&root, &mut ws);
+    let plain = frame(&mut ws, made, 10);
+    ws.effect_create(
+        P,
+        Some(&file("same", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n")),
+        None,
+    )
+    .unwrap();
+    let same = edit(&mut ws, json!([{ "op": "add_effect", "layer": "card", "effect": "same", "id": "s" }]));
+    assert!(frame(&mut ws, same, 10) == plain, "a layer sampled where it lies is the layer");
+    edit(&mut ws, json!([{ "op": "remove_effect", "layer": "card", "id": "s" }]));
+
+    // uv runs over the card, and empty stays empty round it.
+    ws.effect_create(
+        P,
+        Some(&file(
+            "run",
+            "1",
+            "\"picture\"",
+            AMOUNT,
+            "fn effect(uv: vec2f) -> vec4f {\n    return vec4f(uv, params.amount, sample(uv).a);\n}\n",
+        )),
+        None,
+    )
+    .unwrap();
+    let ran = edit(&mut ws, json!([{ "op": "add_effect", "layer": "card", "effect": "run", "id": "r" }]));
+    let rgb = frame(&mut ws, ran, 10);
+    for y in 0..H {
+        for x in 0..W {
+            let (u, v) = ((x as f64 + 0.5 - 30.0) / 40.0, (y as f64 + 0.5 - 20.0) / 20.0);
+            let inside = (0.0..1.0).contains(&u) && (0.0..1.0).contains(&v);
+            let want = if inside {
+                [u * 255.0, v * 255.0, 63.75]
+            } else {
+                at(&below, x, y).map(f64::from)
+            };
+            assert!(near(at(&rgb, x, y), want, 1.0), "{x}, {y}: {:?}, not {want:?}", at(&rgb, x, y));
+        }
+    }
+    // Turned a quarter, moved and drawn twice as large, the picture turns with it; the opacity comes last.
+    let posed = edit(
+        &mut ws,
+        json!([
+            { "op": "set_keyframes", "layer": "card", "property": "rotation", "keys": [{ "at": 0, "value": 90, "ease": "linear" }] },
+            { "op": "set_keyframes", "layer": "card", "property": "scale", "keys": [{ "at": 0, "value": 1.5, "ease": "linear" }] },
+            { "op": "set_keyframes", "layer": "card", "property": "position", "keys": [{ "at": 0, "value": { "x": 40, "y": 26 }, "ease": "linear" }] },
+            { "op": "set_keyframes", "layer": "card", "property": "opacity", "keys": [{ "at": 0, "value": 0.5, "ease": "linear" }] },
+            { "op": "set_keyframes", "layer": "card", "property": "effect", "effect": "r", "param": "amount", "keys": [{ "at": 0, "value": 0, "ease": "linear" }, { "at": 1, "value": 1, "ease": "linear" }] }
+        ]),
+    );
+    let rgb = frame(&mut ws, posed, 15);
+    // Its middle is at 60, 36. A quarter turn clockwise takes right to down: x = 60 - 1.5 (v - 10), y = 36 + 1.5 (u - 20).
+    let mut seen = 0;
+    for y in 8..64 {
+        for x in 46..74 {
+            let (u, v) = ((((y as f64 + 0.5 - 36.0) / 1.5) + 20.0) / 40.0, (10.0 - (x as f64 + 0.5 - 60.0) / 1.5) / 20.0);
+            if (0.05..0.95).contains(&u) && (0.05..0.95).contains(&v) {
+                let under = at(&below, x, y).map(f64::from);
+                let want = [u * 255.0, v * 255.0, 127.5];
+                let want = [0, 1, 2].map(|c| (want[c] + under[c]) / 2.0);
+                assert!(near(at(&rgb, x, y), want, 1.5), "{x}, {y}: {:?}, not {want:?}", at(&rgb, x, y));
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 1000);
+    let state = ws.project_status(P, None).unwrap().state_hash;
+    assert!(ws.render_verify(P, Some(posed), None, None).unwrap().identical);
+    assert_eq!(ws.project_replay(P).unwrap().state_hash, state);
+    // Undo and redo of every layer effect op reach the same states.
+    for list in [
+        json!([{ "op": "update_effect", "layer": "card", "id": "r", "bypass": true }]),
+        json!([{ "op": "add_effect", "layer": "card", "effect": "blur", "radius": 9, "index": 0 }]),
+        json!([{ "op": "remove_effect", "layer": "card", "id": "r" }]),
+        json!([{ "op": "remove_layer", "id": "card" }]),
+        json!([{ "op": "remove_keyframe", "layer": "card", "property": "effect", "effect": "r", "param": "amount", "at": 1 }]),
+    ] {
+        let done = edit(&mut ws, list.clone());
+        let after = ws.project_status(P, None).unwrap().state_hash;
+        let undone = ws.edit_undo(P, done).unwrap();
+        assert_eq!(undone.state_hash, state, "{list}");
+        let redone = ws.edit_redo(P, undone.revision).unwrap();
+        assert_eq!(redone.state_hash, after, "{list}");
+        ws.edit_undo(P, redone.revision).unwrap();
+    }
+    for (list, says) in [
+        (json!([{ "op": "add_effect", "layer": "card", "clip": "v", "effect": "run" }]), "not both"),
+        (json!([{ "op": "add_effect", "effect": "run" }]), "needs clip"),
+        (
+            json!([{ "op": "add_effect", "layer": "card", "effect": "run", "id": "r" }]),
+            "already has an effect",
+        ),
+        (
+            json!([{ "op": "add_effect", "layer": "card", "effect": "run", "params": { "amount": 3 } }]),
+            "from 0 to 1",
+        ),
+        (
+            json!([{ "op": "set_keyframe", "layer": "card", "property": "effect", "effect": "r", "param": "amount", "at": 1, "value": 3 }]),
+            "from 0 to 1",
+        ),
+        (
+            json!([{ "op": "set_keyframe", "layer": "card", "property": "effect", "effect": "x", "param": "amount", "at": 1, "value": 1 }]),
+            "no effect",
+        ),
+        (
+            json!([{ "op": "set_keyframe", "layer": "card", "property": "effect", "effect": "r", "param": "speed", "at": 1, "value": 1 }]),
+            "no param",
+        ),
+        (json!([{ "op": "update_effect", "layer": "nobody", "id": "r", "bypass": true }]), "no layer"),
+    ] {
+        let e = refused(&mut ws, list.clone());
+        assert!(e.code == Code::InvalidOp && e.message.contains(says), "{list}: {e}");
+    }
+    // Trusted here, not elsewhere; and the sheet shows it on the layer itself.
+    assert_eq!(
+        root.on("elsewhere").render_frame_pixels(P, Some(posed), 15).unwrap_err().code,
+        Code::EffectNotAllowed
+    );
+    let sheet = ws.effect_test_on(P, "run", "card.png", None, Some("card"), false).unwrap();
+    assert!(sheet.warnings.is_empty() && !sheet.cells[0].blank, "{sheet:?}");
+    ws.effect_create(
+        P,
+        Some(&file(
+            "filled",
+            "1",
+            "\"picture\"",
+            "",
+            "fn effect(uv: vec2f) -> vec4f { return vec4f(sample(uv).rgb, 1.0); }\n",
+        )),
+        None,
+    )
+    .unwrap();
+    let sheet = ws.effect_test_on(P, "filled", "filled.png", None, Some("card"), false).unwrap();
+    assert!(sheet.warnings.iter().any(|w| w.contains("paints where the layer is empty")), "{sheet:?}");
+}
+
+/// A clip is framed, then its effects, then its mask, then its transform; a
+/// layer below it, with an effect of its own, shows where the mask hides it.
+#[test]
+fn a_mask_an_effect_and_a_layer_with_an_effect_meet_in_one_frame() {
+    let root = Root::new("mask");
+    let mut ws = root.workspace();
+    let (_, below) = card(&root, &mut ws);
+    let busy = ws.media_import(P, "busy.mkv").unwrap().hash;
+    let fill = "fn effect(uv: vec2f) -> vec4f { return vec4f(params.amount, 0.0, 0.5, sample(uv).a); }\n";
+    ws.effect_create(P, Some(&file("fill", "1", "\"picture\"", AMOUNT, fill)), None).unwrap();
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[add_clip("top", &busy, 1, Time::ZERO)], None, None).unwrap();
+    // The mask shows the clip's left 64 pixels. The card spans 30 to 70 and 20 to 40.
+    let made = edit(
+        &mut ws,
+        json!([
+            { "op": "set_layer", "layer": "card", "below_track": 1 },
+            { "op": "add_effect", "layer": "card", "effect": "fill", "id": "l", "params": { "amount": 1 } },
+            { "op": "add_effect", "clip": "top", "effect": "fill", "id": "c" },
+            { "op": "set_mask", "clip": "top", "mask": { "path": "M0 0h64v72h-64z" } },
+            { "op": "set_keyframes", "clip": "top", "property": "effect", "effect": "c", "param": "amount", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }] },
+            { "op": "set_keyframes", "clip": "top", "property": "mask", "param": "position", "keys": [{ "at": 0, "value": { "x": 0, "y": 0 } }, { "at": 1, "value": { "x": 30, "y": 0 } }] }
+        ]),
+    );
+    for k in [0, 10, 20] {
+        let rgb = frame(&mut ws, made, k);
+        let (level, edge) = (k as f64 / 30.0 * 255.0, k as usize);
+        assert!(
+            near(at(&rgb, edge + 5, 50), [level, 0.0, 127.5], 1.0),
+            "frame {k}: the clip's effect, inside its mask: {:?}",
+            at(&rgb, edge + 5, 50)
+        );
+        assert!(near(at(&rgb, edge + 40, 30), [level, 0.0, 127.5], 1.0), "frame {k}: over the layer too");
+        assert!(
+            near(at(&rgb, 100, 50), at(&below, 100, 50).map(f64::from), 1.0),
+            "frame {k}: the clip below, outside the mask"
+        );
+        if edge + 64 < 68 {
+            assert!(
+                near(at(&rgb, 68, 30), [255.0, 0.0, 127.5], 1.0),
+                "frame {k}: the layer with its own effect, outside the mask"
+            );
+        }
+    }
+    assert!(ws.render_verify(P, Some(made), None, None).unwrap().identical);
+    // The sheet tries an effect on the whole picture, whatever the mask shows of it.
+    ws.effect_create(
+        P,
+        Some(&file("same", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n")),
+        None,
+    )
+    .unwrap();
+    let masked = std::fs::read(ws.effect_test(P, "same", "masked.png", Some("top"), false).unwrap().path).unwrap();
+    edit(&mut ws, json!([{ "op": "set_mask", "clip": "top", "mask": null }]));
+    assert!(masked == std::fs::read(ws.effect_test(P, "same", "whole.png", Some("top"), false).unwrap().path).unwrap());
+
+    // An update that changes nothing is left out of a batch, and takes nothing with it.
+    let head = ws.project_status(P, None).unwrap().revision;
+    let both = json!([{ "op": "update_effect", "layer": "card", "id": "l", "params": { "amount": 1 } }, { "op": "update_effect", "clip": "top", "id": "c", "bypass": false }, { "op": "set_transform", "clip": "top", "scale": 0.5 }]);
+    let done = ws.edit_apply(P, head, &ops(both), None, None).unwrap();
+    assert_eq!((done.ops.len(), done.notes.len()), (1, 2), "{:?}", done.notes);
+    let state = ws.project_status(P, None).unwrap().state;
+    assert_eq!(state.layers[0].staging().unwrap().effects.len(), 1);
+    assert_eq!(state.timeline.unwrap().clips.iter().find(|c| c.id == "top").unwrap().effects.len(), 1);
+    let e = refused(
+        &mut ws,
+        json!([{ "op": "set_keyframe", "layer": "card", "property": "mask", "param": "feather", "at": 0, "value": 3 }]),
+    );
+    assert!(e.message.contains("a layer has no mask"), "{e}");
+}
+
+/// Over a source that shows one picture for a whole second, nothing but the
+/// value that is keyed or edited tells two frames apart, so each has to be in
+/// the key a kept frame is found by.
+#[test]
+fn every_value_of_an_effect_and_a_mask_is_in_the_frame_key() {
+    let root = Root::new("keys");
+    let mut ws = root.workspace();
+    card(&root, &mut ws);
+    let status = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=128x72:rate=1:duration=3",
+            "-c:v",
+            "ffv1",
+        ])
+        .arg(root.0.join("still.mkv"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let still = ws.media_import(P, "still.mkv").unwrap().hash;
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[Op::RemoveClip { id: "v".into() }, add_clip("s", &still, 0, Time::ZERO)], None, None)
+        .unwrap();
+    ws.effect_create(P, Some(&tint("1")), None).unwrap();
+    let rest = edit(
+        &mut ws,
+        json!([
+            { "op": "add_effect", "clip": "s", "effect": "wash", "id": "c" },
+            { "op": "add_effect", "layer": "card", "effect": "wash", "id": "l" },
+            { "op": "set_mask", "clip": "s", "mask": { "path": "M0 0h100v72h-100z" } }
+        ]),
+    );
+    let held: Vec<Vec<u8>> = (0..5).map(|k| frame(&mut ws, rest, k)).collect();
+    assert!(held.iter().all(|f| *f == held[0]), "nothing moves until something is keyed");
+    let keys = json!([{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }]);
+    for (what, key) in [
+        (
+            "an effect of a clip",
+            json!({ "op": "set_keyframes", "clip": "s", "property": "effect", "effect": "c", "param": "amount", "keys": keys }),
+        ),
+        (
+            "an effect of a layer",
+            json!({ "op": "set_keyframes", "layer": "card", "property": "effect", "effect": "l", "param": "amount", "keys": keys }),
+        ),
+        (
+            "a mask",
+            json!({ "op": "set_keyframes", "clip": "s", "property": "mask", "param": "position", "keys": [{ "at": 0, "value": { "x": 0, "y": 0 } }, { "at": 1, "value": { "x": 28, "y": 0 } }] }),
+        ),
+    ] {
+        let keyed = edit(&mut ws, json!([key]));
+        // `frame` holds each against one drawn without the cache.
+        let frames: Vec<Vec<u8>> = [2, 9, 16, 23].iter().map(|k| frame(&mut ws, keyed, *k)).collect();
+        assert!(frames.windows(2).all(|w| w[0] != w[1]), "{what}");
+        assert!(ws.render_verify(P, Some(keyed), None, Some(Time::int(1))).unwrap().identical, "{what}");
+        ws.edit_undo(P, keyed).unwrap();
+    }
+    for (what, change) in [
+        (
+            "the shape of a mask",
+            json!({ "op": "set_mask", "clip": "s", "mask": { "path": "M0 0h60v72h-60z" } }),
+        ),
+        (
+            "a mask turned inside out",
+            json!({ "op": "set_mask", "clip": "s", "mask": { "path": "M0 0h100v72h-100z", "invert": true } }),
+        ),
+        (
+            "a value of a clip's effect",
+            json!({ "op": "update_effect", "clip": "s", "id": "c", "params": { "amount": 0.9 } }),
+        ),
+        (
+            "a value of a layer's effect",
+            json!({ "op": "update_effect", "layer": "card", "id": "l", "params": { "tint": "#0000ff" } }),
+        ),
+    ] {
+        let changed = edit(&mut ws, json!([change]));
+        assert!(frame(&mut ws, changed, 0) != held[0], "{what}");
+        ws.edit_undo(P, changed).unwrap();
+    }
+}
+
+/// A film of graphics alone: nothing but the effect tells one frame from the next.
+#[test]
+fn a_layers_effect_moves_on_in_every_frame_and_in_the_cache() {
+    let root = Root::new("graphics");
+    let mut ws = root.workspace();
+    card(&root, &mut ws);
+    ws.effect_create(P, Some(&grain()), None).unwrap();
+    let made = edit(
+        &mut ws,
+        json!([{ "op": "remove_clip", "id": "v" }, { "op": "set_layer", "layer": "card", "duration": 1 }, { "op": "add_effect", "layer": "card", "effect": "speckle", "id": "g" }]),
+    );
+    let frames: Vec<Vec<u8>> = (0..4).map(|k| frame(&mut ws, made, k)).collect();
+    assert!(frames.windows(2).all(|w| w[0] != w[1]));
+    assert!(ws.render_verify(P, Some(made), None, None).unwrap().identical);
+    // Its time counts from when it appears: later on the timeline, the same frames.
+    let later = edit(&mut ws, json!([{ "op": "set_layer", "layer": "card", "start": "1/2" }]));
+    assert!((0..4).all(|k| frame(&mut ws, later, 15 + k) == frames[k as usize]));
+}
+
+/// What a shadow under words needs: to draw past the ink, to see ink that is
+/// off the canvas, and to stay on its layer in the drawing order.
+#[test]
+fn a_shadow_falls_outside_the_ink_also_from_off_the_canvas() {
+    let root = Root::new("shadow");
+    let mut ws = root.workspace();
+    let (_, below) = card(&root, &mut ws);
+    ws.effect_create(P, Some(&file("drop", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f {\n    let c = sample(uv);\n    let shade = sample(uv - vec2f(10.0, 8.0) / size).a * (1.0 - c.a);\n    return vec4f(c.rgb * step(0.5, c.a), c.a + shade);\n}\n")), None).unwrap();
+    let on = edit(&mut ws, json!([{ "op": "add_effect", "layer": "card", "effect": "drop", "id": "d" }]));
+    let rgb = frame(&mut ws, on, 10);
+    assert!(
+        near(at(&rgb, 75, 40), [0.0; 3], 1.0)
+            && near(at(&rgb, 32, 45), at(&below, 32, 45).map(f64::from), 0.0)
+            && near(at(&rgb, 40, 25), [255.0, 128.0, 64.0], 1.0)
+    );
+    // The card is wholly off the left edge; its shadow is not.
+    let off = edit(&mut ws, json!([{ "op": "update_vector", "id": "card", "x": -41, "y": 20 }]));
+    let rgb = frame(&mut ws, off, 10);
+    assert!(near(at(&rgb, 5, 35), [0.0; 3], 1.0), "{:?}", at(&rgb, 5, 35));
+    // A blur on a layer spreads past its ink and is the same as the motion's blur.
+    let blurred = edit(
+        &mut ws,
+        json!([{ "op": "remove_effect", "layer": "card", "id": "d" }, { "op": "update_vector", "id": "card", "x": 30 }, { "op": "add_effect", "layer": "card", "effect": "blur", "radius": 12, "id": "b" }]),
+    );
+    let ours = frame(&mut ws, blurred, 10);
+    let motion = edit(
+        &mut ws,
+        json!([{ "op": "remove_effect", "layer": "card", "id": "b" }, { "op": "set_motion", "layer": "card", "motion": { "blur": { "base": 4 } } }]),
+    );
+    let theirs = frame(&mut ws, motion, 10);
+    assert!(ours.iter().zip(&theirs).all(|(a, b)| a.abs_diff(*b) <= 1) && ours != below);
+}
+
+#[test]
+fn colour_adjust_does_what_its_names_say() {
+    let root = Root::new("colour");
+    let mut ws = root.workspace();
+    let (made, _) = project(&mut ws);
+    let plain = frame(&mut ws, made, 10);
+    let on = edit(&mut ws, json!([{ "op": "add_effect", "clip": "v", "effect": "color_adjust", "id": "c" }]));
+    assert!(frame(&mut ws, on, 10) == plain, "at its defaults it changes nothing");
+    let e = effect(&mut ws);
+    assert_eq!(e.effect.as_str(), "colour_adjust", "either spelling, one name");
+    let linear = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+    let coded = |v: f64| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    // Each worked out here on its own, for every pixel.
+    let mut check = |params: Value, want: &dyn Fn([f64; 3]) -> [f64; 3]| {
+        let all = json!({ "exposure": 0, "temperature": 0, "tint": 0, "contrast": 1, "saturation": 1 });
+        let mut set = all.as_object().unwrap().clone();
+        set.extend(params.as_object().unwrap().clone());
+        let made = edit(&mut ws, json!([{ "op": "update_effect", "clip": "v", "id": "c", "params": set }]));
+        let rgb = frame(&mut ws, made, 10);
+        for (got, was) in rgb.chunks_exact(3).zip(plain.chunks_exact(3)) {
+            let want = want([was[0], was[1], was[2]].map(|v| v as f64 / 255.0)).map(|v| v.clamp(0.0, 1.0) * 255.0);
+            assert!(near([got[0], got[1], got[2]], want, 1.0), "{params}: {was:?} became {got:?}, not {want:?}");
+        }
+    };
+    check(json!({ "exposure": 1 }), &|c| c.map(|v| coded(linear(v) * 2.0)));
+    check(json!({ "exposure": -2 }), &|c| c.map(|v| coded(linear(v) / 4.0)));
+    check(json!({ "contrast": 1.5 }), &|c| c.map(|v| (v - 0.4614) * 1.5 + 0.4614));
+    let luma = |c: [f64; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    check(json!({ "saturation": 0 }), &|c| [luma(c); 3]);
+    check(json!({ "saturation": 1.6 }), &|c| c.map(|v| luma(c) + (v - luma(c)) * 1.6));
+    let balance = |t: f64, m: f64| {
+        let gain = [(0.35 * t).exp2(), (-0.25 * m).exp2(), (-0.35 * t).exp2()];
+        gain.map(|g| g / luma(gain))
+    };
+    check(json!({ "temperature": -0.6, "tint": -0.5 }), &|c| {
+        [0, 1, 2].map(|i| coded(linear(c[i]) * balance(-0.6, -0.5)[i]))
+    });
+
+    // Tomada's own is drawn on any computer, and its exact version is in the project.
+    let head = ws.project_status(P, None).unwrap().revision;
+    let drawn = frame(&mut ws, head, 10);
+    let mut other = root.on("elsewhere");
+    other.cache_clear();
+    assert!(other.render_frame_pixels(P, Some(head), 10).unwrap().1 == drawn);
+    let listed = other.effect_list(Some(P)).unwrap().effects;
+    let ours: Vec<_> = listed.iter().filter(|e| e.name == "colour_adjust").collect();
+    assert_eq!((ours.len(), ours[0].hash.as_ref(), ours[0].used_by.len()), (1, e.hash.as_ref(), 1));
+    assert!(other.effect_read("colour_adjust", None).unwrap().source.unwrap().contains("balanced"));
+    // Tried before it is in any project, and its name is Tomada's.
+    assert!(ws.effect_test(P, "colour_adjust", "c.png", None, false).unwrap().order_independent);
+    let source = ws.effect_read("colour_adjust", None).unwrap().source.unwrap();
+    assert!(ws.effect_create(P, Some(&source), None).unwrap_err().message.contains("derived_from"));
+}
+
 /// Reads the time and its own seed.
 fn grain() -> String {
     file("speckle", "1", "\"picture\", \"time\", \"seed\"", AMOUNT, "fn effect(uv: vec2f) -> vec4f {\n    let c = sample(uv);\n    let n = random(floor(uv * size) + vec2f(time * 977.0, seed * 1000.0));\n    return vec4f(mix(c.rgb, vec3f(n), params.amount), c.a);\n}\n")
@@ -550,7 +979,7 @@ fn a_clip_keeps_its_version_until_it_is_given_another() {
         second
             .older_in_use
             .iter()
-            .map(|u| (u.clip.as_str(), u.id.as_str(), u.hash == one.hash))
+            .map(|u| (u.clip.as_deref().unwrap(), u.id.as_str(), u.hash == one.hash))
             .collect::<Vec<_>>(),
         [("v", "w", true)]
     );
@@ -636,10 +1065,31 @@ fn a_project_from_elsewhere_draws_its_effects_only_once_allowed() {
     );
     let bypassed = edit(&mut other, json!([{ "op": "update_effect", "clip": "v", "id": "w", "bypass": true }]));
     frame(&mut other, bypassed, 10);
+    // Creating the same text again is not the person's word: refused before it is compiled, and nothing is noted.
+    let mut asked = root.on("elsewhere");
+    let copy = asked.effect_read("wash", Some(P)).unwrap().source.unwrap();
+    std::fs::write(root.0.join("copy.wgsl"), &copy).unwrap();
+    for again in [
+        asked.effect_create(P, Some(&copy), None),
+        asked.effect_create(P, Some(&format!("\u{feff}{}", copy.replace('\n', "\r\n"))), None),
+        asked.effect_create(P, None, Some("copy.wgsl")),
+    ] {
+        let e = again.unwrap_err();
+        assert!(
+            e.code == Code::EffectNotAllowed && e.message.contains("in the Tomada app") && e.message.contains("if you have that tool"),
+            "{e}"
+        );
+    }
+    assert!(!asked.gpu_started() && !root.0.join("elsewhere/allowed-effects.txt").exists());
+    assert_eq!(asked.render_frame_pixels(P, Some(made), 10).unwrap_err().code, Code::EffectNotAllowed);
+    // An effect of one's own is as welcome as ever, and allows no other.
+    assert!(!asked.effect_create(P, Some(&grain()), None).unwrap().already);
+    assert_eq!(asked.render_frame_pixels(P, Some(made), 10).unwrap_err().code, Code::EffectNotAllowed);
     let allowed = other.effect_allow(P, None).unwrap();
     assert_eq!(allowed.allowed.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["wash"]);
     assert!(frame(&mut other, made, 10) == drawn);
     assert!(other.effect_allow(P, Some("wash")).unwrap().allowed.is_empty(), "already allowed");
+    assert!(other.effect_create(P, Some(&copy), None).unwrap().already, "allowed, it can be created again");
     assert!(frame(&mut root.on("elsewhere"), made, 10) == drawn);
 }
 
@@ -702,6 +1152,27 @@ fn a_lost_card_stops_the_effect_that_was_on_it_until_it_is_tried_again() {
     frame(&mut ws, plain, 10);
     ws.effect_test(P, "wash", "again.png", None, false).unwrap();
     assert!(frame(&mut ws, made, 10) == drawn);
+}
+
+/// The card fails on a frame without effects while the next, which has one, is
+/// about to be drawn: the effect is not blamed, and is drawn when asked again.
+#[test]
+fn an_effect_does_not_answer_for_the_frame_before_it() {
+    let root = Root::new("before");
+    let mut ws = root.workspace();
+    let (_, busy) = project(&mut ws);
+    let head = ws.project_status(P, None).unwrap().revision;
+    ws.edit_apply(P, head, &[add_clip("w", &busy, 0, Time::int(2))], None, None).unwrap();
+    ws.effect_create(P, Some(&tint("1")), None).unwrap();
+    // The first clip is turned, so its frames are drawn on the card too.
+    let made = edit(&mut ws, json!([{ "op": "set_transform", "clip": "v", "rotation": 10.0 }, { "op": "add_effect", "clip": "w", "effect": "wash" }]));
+    // From the last frame of the one to the second of the other.
+    let (start, end) = (Time::new(59, 30).unwrap(), Time::new(62, 30).unwrap());
+    ws.fail_gpu(0, GpuFault::LostLate);
+    let lost = ws.render_range_clean(P, "o.mkv", Some(made), Some(start), Some(end), false, false).unwrap_err();
+    assert!(lost.code == Code::GpuLost && !lost.message.contains("wash"), "{lost}");
+    assert!(!root.0.join("o.mkv").exists());
+    ws.render_range_clean(P, "o.mkv", Some(made), Some(start), Some(end), false, false).unwrap();
 }
 
 struct Server {
@@ -808,9 +1279,17 @@ fn an_agent_makes_a_look_over_mcp() {
         .iter()
         .map(|e| (e["name"].as_str().unwrap(), e["origin"].as_str().unwrap()))
         .collect();
-    assert_eq!(seen, [("blur", "built_in"), ("dusk", "library"), ("half_done", "library")]);
-    assert!(listed["effects"][2]["problem"].as_str().unwrap().contains("manifest"));
-    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][1]["path"] })).unwrap();
+    assert_eq!(
+        seen,
+        [
+            ("blur", "built_in"),
+            ("colour_adjust", "built_in"),
+            ("dusk", "library"),
+            ("half_done", "library")
+        ]
+    );
+    assert!(listed["effects"][3]["problem"].as_str().unwrap().contains("manifest"));
+    let created = s.call("effect_create", json!({ "project": P, "path": listed["effects"][2]["path"] })).unwrap();
     assert_eq!((&created["name"], created["params"].as_array().unwrap().len()), (&json!("dusk"), 5));
     let sheet = s
         .call("effect_test", json!({ "project": P, "effect": "dusk", "output": "dusk.png", "clip": "v" }))
@@ -830,6 +1309,14 @@ fn an_agent_makes_a_look_over_mcp() {
     );
     let png = s.call("render_png", json!({ "project": P, "output": "f.png", "frame": 10 })).unwrap();
     assert_eq!(png["reuse"]["rendered"], json!(1));
+    // One bad file in the library hides none of the others, and is told of when it is the one asked for.
+    std::fs::write(root.0.join("effects/a_binary.wgsl"), [0xffu8, 0xfe, 0x00, 0x80]).unwrap();
+    std::fs::write(root.0.join("effects/b_huge.wgsl"), "/".repeat(200_000)).unwrap();
+    assert_eq!(s.call("effect_read", json!({ "effect": "dusk" })).unwrap()["source"], json!(mine));
+    assert_eq!(s.call("effect_read", json!({ "effect": "half_done" })).unwrap()["source"], json!("fn effect"));
+    assert_eq!(s.call("effect_read", json!({ "effect": "nowhere" })).unwrap_err().0, "not_found");
+    assert_eq!(s.call("effect_read", json!({ "effect": "b_huge" })).unwrap_err().0, "invalid_effect");
+    assert_eq!(s.call("effect_read", json!({ "effect": "a_binary" })).unwrap_err().0, "io");
     // Read back from the project, it is the file, to copy into another one.
     assert_eq!(s.call("effect_read", json!({ "effect": "dusk", "project": P })).unwrap()["source"], json!(mine));
     // The copy for someone else carries the effect.
@@ -840,6 +1327,49 @@ fn an_agent_makes_a_look_over_mcp() {
         .unwrap()
         .iter()
         .any(|e| e["name"] == "dusk" && e["hash"] == created["hash"]));
+}
+
+/// A few words can make the reader of WGSL ask for more memory than there is,
+/// before anything can look at them. The library is read without being asked.
+#[test]
+fn text_that_eats_memory_costs_one_file() {
+    let root = Root::new("memory");
+    std::fs::create_dir(root.0.join("effects")).unwrap();
+    let effect = "fn effect(uv: vec2f) -> vec4f { return sample(uv); }\n";
+    let bomb = |name: &str, code: &str| {
+        std::fs::write(
+            root.0.join(format!("effects/{name}.wgsl")),
+            file(name, "1", "\"picture\"", "", &format!("{code}\n{effect}")),
+        )
+        .unwrap()
+    };
+    bomb("a_large_number", "const X = -array<f32, 4000000000u>();");
+    // No large number in sight.
+    bomb("b_product", "const N = 65536u * 60000u;\nconst X = -array<f32, N>();");
+    bomb("c_deep", &format!("const D = {}1{};", "(".repeat(20_000), ")".repeat(20_000)));
+    std::fs::write(root.0.join("effects/fine.wgsl"), tint("1")).unwrap();
+    let mut s = Server::start(&root, &[]);
+    let listed = s.call("effect_list", json!({})).unwrap();
+    let of = |name: &str| {
+        listed["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name || e["path"] == format!("effects/{name}.wgsl"))
+            .unwrap_or_else(|| panic!("{name}: {listed}"))
+            .clone()
+    };
+    for name in ["a_large_number", "b_product", "c_deep"] {
+        assert!(of(name)["problem"].as_str().is_some_and(|p| p.contains("to check")), "{name}: {}", of(name));
+    }
+    assert!(of("wash")["problem"].is_null() && of("wash")["hash"].is_string());
+    s.call("project_create", json!({ "project": P, "width": W, "height": H, "frame_rate": 30 }))
+        .unwrap();
+    let (code, _) = s
+        .call("effect_create", json!({ "project": P, "path": "effects/a_large_number.wgsl" }))
+        .unwrap_err();
+    assert_eq!(code, "invalid_effect");
+    s.call("effect_create", json!({ "project": P, "path": "effects/fine.wgsl" })).unwrap();
 }
 
 /// An effect that never ends cannot be stored. Were one to get past the

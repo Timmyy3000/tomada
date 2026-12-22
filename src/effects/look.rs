@@ -1,4 +1,4 @@
-//! What a clip's effects do to one frame, as the renderer takes it.
+//! What the effects of a clip or a layer do to one frame, as the renderer takes it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 
 use super::file::{File, Input};
 use super::types::{EffectKind, EffectParams, ParamValue};
-use crate::contract::{Clip, Code, Error, Result, Time, BLUR_RADIUS};
+use crate::contract::{Clip, Code, Effect, Error, Keyframes, Rect, Result, Time, BLUR_RADIUS};
+use crate::svg::{compose, Affine, IDENTITY};
 use crate::timeline::value_at;
 
 /// One step of a clip's stack at one frame, in the order they are drawn.
@@ -39,12 +40,68 @@ impl Look {
         Look { file, values, time, seed }
     }
 
-    /// The uniform the shader reads, for a picture of this size.
-    pub fn given(&self, width: u32, height: u32) -> Vec<f32> {
-        let mut out = vec![width as f32, height as f32, 0.0, 0.0, self.time, self.seed, 0.0, 0.0];
+    /// The uniform the shader reads, for a texture of this size in which the
+    /// picture lies as `place` says.
+    pub fn given(&self, width: u32, height: u32, place: &Place) -> Vec<f32> {
+        let [a, b, c, d, e, f] = place.there;
+        // The way back undoes the turn and the scale; a layer scaled to nothing is never drawn.
+        let det = a * d - b * c;
+        let back = [d / det, -b / det, -c / det, a / det];
+        let mut out: Vec<f32> = [place.size.0, place.size.1, width as f64, height as f64].map(|v| v as f32).to_vec();
+        out.extend([self.time, self.seed, place.open as u8 as f32, 0.0]);
+        out.extend([a, b, c, d].iter().chain(&back).chain(&[e, f, 0.0, 0.0]).map(|v| *v as f32));
         out.extend(self.values.iter().flatten());
-        out.resize(out.len().max(12), 0.0);
+        out.resize(out.len().max(24), 0.0);
         out
+    }
+}
+
+/// Where the picture an effect file sees lies in the texture it reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// The picture's own size in pixels, which `uv` runs over.
+    pub size: (f64, f64),
+    /// From the picture's own pixels to the texture's.
+    pub there: Affine,
+    /// Nothing lies outside the texture. Otherwise its edge goes on.
+    pub open: bool,
+}
+
+impl Place {
+    /// A picture that is the whole texture: a clip's.
+    pub fn whole(width: u32, height: u32) -> Place {
+        Place {
+            size: (width as f64, height as f64),
+            there: IDENTITY,
+            open: false,
+        }
+    }
+
+    /// A layer whose box at rest is `bounds`, carried to the canvas by `map`.
+    pub fn layer(bounds: Rect, map: Affine) -> Place {
+        let size = ((bounds.x1 - bounds.x0).max(1.0), (bounds.y1 - bounds.y0).max(1.0));
+        Place {
+            size,
+            there: compose(map, [1.0, 0.0, 0.0, 1.0, bounds.x0, bounds.y0]),
+            open: true,
+        }
+    }
+
+    /// The same with `margin` more pixels round the texture.
+    pub fn padded(mut self, margin: f64) -> Place {
+        self.there[4] += margin;
+        self.there[5] += margin;
+        self
+    }
+
+    /// How much larger than at rest a length is drawn.
+    pub fn scale(&self) -> f64 {
+        let [a, b, c, d, ..] = self.there;
+        (a * d - b * c).abs().sqrt()
+    }
+
+    pub fn identity(&self) -> Vec<u8> {
+        self.there.iter().chain(&[self.size.0, self.size.1]).flat_map(|v| v.to_le_bytes()).collect()
     }
 }
 
@@ -78,16 +135,28 @@ pub fn has_looks(clip: &Clip) -> bool {
     clip.effects.iter().any(|e| !e.bypass && e.effect != EffectKind::Blur)
 }
 
-/// The clip's stack `at` seconds into the clip. Neighbouring blurs are one.
+/// A clip's stack `at` seconds into the clip.
 ///
 /// The time a file reads is the source's, `source_in + at`: cutting,
 /// trimming or moving the clip leaves every picture as it was.
-pub fn steps(clip: &Clip, at: Time, files: &HashMap<String, Arc<File>>) -> Result<Vec<Step>> {
+pub fn steps(clip: &Clip, at: Time, files: &Files) -> Result<Vec<Step>> {
+    let time = clip.source_in.plus(at).map_or_else(|_| clip.source_in.as_f64() + at.as_f64(), |t| t.as_f64());
+    stack(&clip.effects, &clip.keyframes, Some(at), time, files)
+}
+
+/// Effect files that have been read, by hash.
+pub type Files = HashMap<String, Arc<File>>;
+
+/// What a stack of effects does with its keys as they are at `at`, or with
+/// `None` at rest, where keys are not looked at. Neighbouring blurs are one.
+/// `time` is what a file that reads the time is given.
+pub fn stack(effects: &[Effect], lanes: &[Keyframes], at: Option<Time>, time: f64, files: &Files) -> Result<Vec<Step>> {
     let mut out: Vec<Step> = Vec::new();
-    for e in clip.effects.iter().filter(|e| !e.bypass) {
+    for e in effects.iter().filter(|e| !e.bypass) {
         let mut params = e.params.clone();
         let mut radius = e.radius.unwrap_or(0.0);
-        for lane in clip.keyframes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)) {
+        for (lane, at) in lanes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)).zip(std::iter::repeat(at)) {
+            let Some(at) = at else { continue };
             let value: ParamValue = value_at(&lane.keys, at)?.into();
             match (&lane.param, value) {
                 (Some(_), ParamValue::Number(v)) if e.effect == EffectKind::Blur => radius = v.clamp(BLUR_RADIUS.0, BLUR_RADIUS.1),
@@ -108,8 +177,7 @@ pub fn steps(clip: &Clip, at: Time, files: &HashMap<String, Arc<File>>) -> Resul
         let hash = e.hash.as_deref().unwrap_or("");
         let file = files
             .get(hash)
-            .ok_or_else(|| Error::new(Code::NotFound, format!("effect {:?} of clip {:?} was not read", e.id, clip.id)))?;
-        let time = clip.source_in.plus(at).map_or_else(|_| clip.source_in.as_f64() + at.as_f64(), |t| t.as_f64());
+            .ok_or_else(|| Error::new(Code::NotFound, format!("effect {:?} was not read", e.id)))?;
         out.push(Step::Look(Look::new(file.clone(), &params, time, &e.id)));
     }
     out.retain(|s| !matches!(s, Step::Blur(sigma) if *sigma <= 0.0));

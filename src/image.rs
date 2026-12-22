@@ -48,10 +48,19 @@ pub fn decode_png(bytes: &[u8]) -> Result<Rgba> {
 /// stills, the default level with the Paeth filter: smaller, and the bytes
 /// stills have always had.
 pub fn encode_png(width: u32, height: u32, rgb: &[u8], fast: bool) -> Result<Vec<u8>> {
+    encode(width, height, rgb, png::ColorType::Rgb, fast)
+}
+
+/// [`encode_png`] of RGBA8 with straight alpha, fast.
+pub fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
+    encode(width, height, rgba, png::ColorType::Rgba, true)
+}
+
+fn encode(width: u32, height: u32, pixels: &[u8], color: png::ColorType, fast: bool) -> Result<Vec<u8>> {
     let err = |e: png::EncodingError| Error::new(Code::Io, format!("PNG encoding failed: {e}"));
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
-    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
     if fast {
         encoder.set_compression(png::Compression::Fast);
@@ -62,7 +71,7 @@ pub fn encode_png(width: u32, height: u32, rgb: &[u8], fast: bool) -> Result<Vec
     }
     encoder.set_adaptive_filter(png::AdaptiveFilterType::NonAdaptive);
     let mut writer = encoder.write_header().map_err(err)?;
-    writer.write_image_data(rgb).map_err(err)?;
+    writer.write_image_data(pixels).map_err(err)?;
     writer.finish().map_err(err)?;
     Ok(out)
 }

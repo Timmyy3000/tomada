@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { clipEnd, withLinked } from "../../domain/edits";
-import { barNow, keyedReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
-import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
+import { groupsMap, throughGroups, turnOf } from "../../domain/groupMotion";
+import { barNow, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { barsFor, groupsOf, pathTo, type Layer, type LayerBar } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
 import type { Clip, Frames, Id, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorState } from "../../state/store";
@@ -206,7 +207,18 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
   }, [boxes, key, frame, seq.layers, settled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const bar = path?.at(-1);
-  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !api.getState().unsupported("layers");
+  const carriedBy = !!bar?.layers.some((l) => l.carried);
+  /** Why a hand can't do this here, or null: a group that moves can stretch it, or hold parts that move apart. */
+  const byHand = (of: LayerBar, act: LayerAct): string | null => {
+    if (!carriedBy) return null;
+    try {
+      throughGroups(seq, of, { ...act, at: frame } as LayerAct, of.group !== undefined && act.do === "move");
+      return null;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const editable = !!bar && !picking && !bar.layers.some((l) => l.locked) && !byHand(bar, { do: "move", dx: 0, dy: 0 }) && !api.getState().unsupported("layers");
   useEffect(() => {
     let live = true;
     setMids(null);
@@ -215,7 +227,8 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       const got: Record<Id, { x: number; y: number }> = {};
       for (const l of bar.layers) {
         const known = middles.current.get(middleKey(l));
-        const at = known ? null : boxes.middle(l.id) ?? await client.layerMiddle!(project.id, l.id).catch(() => null);
+        // In a group that moves, its middle in the picture is not where it rests.
+        const at = known ? null : (l.carried ? null : boxes.middle(l.id)) ?? await client.layerMiddle!(project.id, l.id).catch(() => null);
         if (!live || (!known && !at)) return;
         const mid = known ?? { x: at!.x - l.x, y: at!.y - l.y };
         middles.current.set(middleKey(l), mid);
@@ -228,7 +241,8 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
     };
   }, [whole, editable, bar, client, project.id, boxes]);
   const carried = useCarried({ project, frame, ids: shown, box: whole && editable ? box : null, busy: holding, waiting, settled, drawn });
-  const turns = editable && whole && !keyedReason(bar, "rotation") && (!bar.items || !!mids);
+  const shapes = editable && !byHand(bar, { do: "grow", by: 1, about: { x: 0, y: 0 } });
+  const turns = shapes && !byHand(bar, { do: "turn", by: 0 }) && whole && !bar.layers.some((l) => l.keys?.rotation?.length) && (!bar.items || !!mids);
 
   // With the pointer over the picture a click is likely: measure ahead, so it is answered from what is known.
   const [over, setOver] = useState(false);
@@ -346,7 +360,9 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
   const turnBy = (now: Box, from: { layers: Layer[]; fps: number }, ids: Id[], r: DOMRect, per: number) => {
     const mid = { x: (now.x0 + now.x1) / 2, y: (now.y0 + now.y1) / 2 };
     const was = turning;
-    const own = barNow(from, ids)?.layers.at(-1)?.turn ?? 0;
+    const last = barNow(from, ids)?.layers.at(-1);
+    // Upright in the picture, with what its groups turn it.
+    const own = (last?.turn ?? 0) + (last?.carried ? turnOf(groupsMap(seq, last.group, frame)) : 0);
     let by = 0;
     track(
       (ev) => {
@@ -384,13 +400,15 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
     const at = words !== undefined && last ? await boxes.box(last.id, true) : null;
     if (at) setTyping({ ids: now!.layers.map((l) => l.id), words: words!, box: at });
   };
-  const save = (ids: Id[], act: LayerAct, done: string, what: string) => {
-    ahead.current = layersAfter({ layers: ahead.current ?? seq.layers!, fps: seq.fps }, ids, act);
+  const save = (ids: Id[], did: LayerAct, done: string, what: string) => {
+    const group = bar?.group;
+    const act = carriedBy ? ({ ...did, at: frame } as LayerAct) : did;
+    ahead.current = layersAfter({ ...seq, layers: ahead.current ?? seq.layers! }, ids, act, group);
     waiting.current++;
     void api
       .getState()
       // In the project it was dragged in: by now another may be open.
-      .edit({ type: "layers", ids, act }, done, what, project.id)
+      .edit({ type: "layers", ids, group, act }, done, what, project.id)
       .finally(() => {
         if (--waiting.current) return;
         ahead.current = null;
@@ -416,7 +434,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       {(held ?? box) && !typing && (
         <div className={styles.picked} style={{ ...place((held ?? box)!), ...(turning ? { rotate: `${turning}deg` } : {}) }} data-layer-box data-editable={editable || undefined} aria-hidden>
           {turns && <span className={styles.turn} data-turn />}
-          {editable && whole && !turning && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
+          {shapes && whole && !turning && CORNERS.map((c) => <span key={c} className={styles.corner} data-corner={c} />)}
         </div>
       )}
       {typing && (

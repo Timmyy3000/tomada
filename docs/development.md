@@ -68,3 +68,12 @@ The SDK tests work out every channel of every letter at every frame with their o
 - `fixtures/fonts/NotoSansArabic-Bold.ttf` is Noto Sans Arabic Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSansArabic>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSansArabic.txt`.
 - `fixtures/fonts/NotoSerif-Bold.ttf` is Noto Serif Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSerif>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSerif.txt`.
 - The fonts are unmodified. Shaping uses [HarfRust](https://github.com/harfbuzz/harfrust) (MIT), with `unicode-bidi`, `unicode-script` and `unicode-segmentation` (MIT or Apache-2.0); SVG is read with `roxmltree` (MIT or Apache-2.0).
+
+## Versions
+
+Tomada follows [Semantic Versioning](https://semver.org). While it is in alpha, the first number stays 0:
+
+- **0.1.1, a patch:** fixes only. Nothing new to learn, and projects open as before.
+- **0.2.0, a minor version:** new features, or a change that an older version can't read.
+
+The first release, 0.1.0-alpha.1, came before this rule. Releases stay marked as pre-releases on GitHub until 1.0.
