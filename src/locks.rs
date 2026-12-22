@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::contract::{Clip, Code, Duck, Error, Layer, Op, Result, Role, State, Stream, Timeline, Transition, VideoTrack};
+use crate::groups;
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
@@ -90,7 +91,12 @@ impl HeldTrack {
     fn new(tl: &Timeline, (stream, track): (Stream, u32)) -> HeldTrack {
         let clips: Vec<Clip> = tl.clips.iter().filter(|c| (c.stream, c.track) == (stream, track)).cloned().collect();
         let ids: HashSet<String> = clips.iter().map(|c| c.id.clone()).collect();
-        let transitions = tl.transitions.iter().filter(|t| ids.contains(&t.from) || ids.contains(&t.to)).cloned().collect();
+        let transitions = tl
+            .transitions
+            .iter()
+            .filter(|t| ids.contains(&t.from) || ids.contains(&t.to))
+            .cloned()
+            .collect();
         HeldTrack {
             stream,
             track,
@@ -128,14 +134,22 @@ enum Reach<'a> {
     Order(Stream, u32),
     /// The whole project's size or rates.
     Project,
-    /// Not known: everything held is looked at.
+    /// What a group has set, and not what is in it.
+    Group,
+    /// Not known, or many layers: everything held is looked at.
     Anything,
 }
 
 fn reach(op: &Op) -> Reach<'_> {
     match op {
-        Op::UpdateTitle { id, .. } | Op::RemoveLayer { id } | Op::UpdateText { id, .. } | Op::EditText { id, .. } | Op::UpdateVector { id, .. } => Reach::Layer(id),
-        Op::SetLayer { layer, .. } | Op::SetRange { layer, .. } | Op::RemoveRange { layer, .. } | Op::UpdatePath { layer, .. } | Op::SetMotion { layer, .. } => Reach::Layer(layer),
+        Op::UpdateTitle { id, .. } | Op::RemoveLayer { id } | Op::UpdateText { id, .. } | Op::EditText { id, .. } | Op::UpdateVector { id, .. } => {
+            Reach::Layer(id)
+        }
+        Op::SetLayer { layer, .. }
+        | Op::SetRange { layer, .. }
+        | Op::RemoveRange { layer, .. }
+        | Op::UpdatePath { layer, .. }
+        | Op::SetMotion { layer, .. } => Reach::Layer(layer),
         Op::SetKeyframe { layer, .. }
         | Op::MoveKeyframe { layer, .. }
         | Op::RemoveKeyframe { layer, .. }
@@ -143,13 +157,16 @@ fn reach(op: &Op) -> Reach<'_> {
         | Op::SetKeyframes { layer, .. } => layer.as_deref().map_or(Reach::Timeline, Reach::Layer),
         Op::AddTitle { .. } | Op::AddText { .. } | Op::AddVector { .. } => Reach::Timeline,
         Op::AddClip { .. } | Op::MoveClip { .. } | Op::TrimClip { .. } | Op::SplitClip { .. } | Op::JoinClips { .. } | Op::RemoveClip { .. } => Reach::Timeline,
-        Op::SetGain { .. } | Op::RemoveGain { .. } | Op::SetClipGain { .. } | Op::SetFade { .. } | Op::SetTransform { .. } | Op::SetMask { .. } => Reach::Timeline,
+        Op::SetGain { .. } | Op::RemoveGain { .. } | Op::SetClipGain { .. } | Op::SetFade { .. } | Op::SetTransform { .. } | Op::SetMask { .. } => {
+            Reach::Timeline
+        }
         Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } => Reach::Timeline,
         Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } => Reach::Timeline,
         Op::AddCue { .. } | Op::UpdateCue { .. } | Op::RemoveCue { .. } | Op::SetDuck { .. } | Op::RemoveDuck { .. } => Reach::Timeline,
         Op::SetCaptions { .. } | Op::SetCaptionStyle { .. } | Op::SetCaptionTrack { .. } => Reach::Timeline,
         Op::SetBackground { .. } | Op::SetProjectName { .. } | Op::SetMasterGain { .. } | Op::SetTargetDuration { .. } => Reach::Timeline,
         Op::SetTrack { stream, track, .. } => Reach::Track(stream.unwrap_or(Stream::Audio), *track),
+        Op::SetGroup { .. } => Reach::Group,
         Op::MoveTrack { stream, from, .. } => Reach::Order(*stream, *from),
         Op::SetCanvas { .. } | Op::SetTimelineRates { .. } => Reach::Project,
         _ => Reach::Anything,
@@ -167,10 +184,8 @@ pub struct Held {
 struct Kept {
     tracks: Vec<HeldTrack>,
     layers: HashMap<String, Layer>,
-}
-
-fn locked(layer: &Layer) -> bool {
-    layer.staging().is_some_and(|s| s.locked)
+    /// The locked groups.
+    groups: Vec<String>,
 }
 
 /// Refuse when `now` is not the locked layer `was`, its hide and lock aside.
@@ -185,6 +200,13 @@ fn layer_stays(was: &Layer, now: Option<&Layer>) -> Result<()> {
     if now.as_ref() == Some(was) {
         return Ok(());
     }
+    // Locked with a group, it is the group that has to be unlocked.
+    if let (false, Some(group)) = (was.staging().is_some_and(|s| s.locked), groups::of(was)) {
+        return Err(invalid(format!(
+            "layer {:?} is locked with its group {group:?}; unlock that first with set_group, or the group around it that is locked, in an op of its own",
+            was.id()
+        )));
+    }
     Err(invalid(format!(
         "layer {:?} is locked; unlock it first with set_layer, locked false, in an op of its own",
         was.id()
@@ -196,7 +218,13 @@ impl Held {
     pub(crate) fn see(&mut self, state: &State) {
         self.kept.get_or_insert_with(|| Kept {
             tracks: state.timeline.iter().flat_map(|tl| locked_tracks(tl).map(|t| HeldTrack::new(tl, t))).collect(),
-            layers: state.layers.iter().filter(|l| locked(l)).map(|l| (l.id().to_string(), l.clone())).collect(),
+            groups: state.layer_groups.iter().filter(|g| g.locked).map(|g| g.group.clone()).collect(),
+            layers: state
+                .layers
+                .iter()
+                .filter(|l| groups::locked(state, l))
+                .map(|l| (l.id().to_string(), l.clone()))
+                .collect(),
         });
     }
 
@@ -204,6 +232,15 @@ impl Held {
     /// locked before it. Then hold what is locked now.
     pub(crate) fn check(&mut self, op: &Op, after: &State) -> Result<()> {
         let Some(kept) = &mut self.kept else { return Ok(()) };
+        // Nothing enters a locked group, and one that is locked, holds one or is in one is not edited.
+        let shut = kept.groups.iter().find(|g| {
+            groups::enters(op).is_some_and(|to| groups::within(to, g)) || groups::edits(op).is_some_and(|e| groups::within(e, g) || groups::within(g, e))
+        });
+        if let Some(group) = shut {
+            return Err(invalid(format!(
+                "group {group:?} is locked; unlock it first with set_group, locked false, in an op of its own"
+            )));
+        }
         match reach(op) {
             Reach::Layer(id) => {
                 let relocks = matches!(op, Op::SetLayer { .. });
@@ -212,13 +249,19 @@ impl Held {
                     if let Some(was) = kept.layers.get(id) {
                         layer_stays(was, now)?;
                     }
-                    match now.filter(|l| locked(l)) {
+                    match now.filter(|l| groups::locked(after, l)) {
                         Some(now) => kept.layers.insert(id.to_string(), now.clone()),
                         None => kept.layers.remove(id),
                     };
                 }
             }
             Reach::Timeline => kept.tracks_stay(after)?,
+            // The layers are as they were; which of them are held may have changed.
+            Reach::Group => {
+                if matches!(op, Op::SetGroup { locked: Some(_), .. }) {
+                    self.kept = None;
+                }
+            }
             Reach::Track(stream, track) => {
                 kept.tracks_stay(after)?;
                 kept.tracks.retain(|t| (t.stream, t.track) != (stream, track));

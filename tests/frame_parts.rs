@@ -261,15 +261,15 @@ fn everything_that_shows_has_a_box_in_order() {
         { "op": "set_keyframes", "layer": "turned", "property": "rotation", "keys": [{ "at": 0, "value": 90 }] },
         { "op": "set_keyframes", "layer": "turned", "property": "scale", "keys": [{ "at": 0, "value": 2 }] },
         { "op": "set_keyframes", "layer": "word", "property": "rotation", "keys": [{ "at": 0, "value": 30 }] } ]));
-    let near = |a: &Value, b: Value| {
-        a.to_string() == b.to_string()
-            || a.as_array()
-                .unwrap()
-                .iter()
-                .flat_map(|p| p.as_array().unwrap())
-                .zip(b.as_array().unwrap().iter().flat_map(|p| p.as_array().unwrap()))
-                .all(|(a, b)| (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 1e-6)
+    let numbers = |v: &Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|p| p.as_array().unwrap())
+            .map(|n| n.as_f64().unwrap())
+            .collect::<Vec<_>>()
     };
+    let near = |a: &Value, b: Value| numbers(a).iter().zip(numbers(&b)).all(|(a, b)| (a - b).abs() < 1e-6);
     let seen = s.boxes(3);
     let names: Vec<&str> = seen.iter().map(|b| b.get("layer").or(b.get("clip")).unwrap().as_str().unwrap()).collect();
     assert_eq!(

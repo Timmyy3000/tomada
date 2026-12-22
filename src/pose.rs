@@ -8,7 +8,7 @@
 //!
 //! Like the motion evaluator, this uses `+ - * /` and its own sine alone.
 
-use crate::contract::{Animated, Code, Error, KeyValue, Keyframes, Layer, PoseInspection, Rect, Result, Time, MAX_SCALE};
+use crate::contract::{Animated, Code, Error, KeyValue, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
 use crate::motion::rig::Span;
 use crate::motion::sin_turns;
 use crate::staging::Anchor;
@@ -22,6 +22,9 @@ pub struct Poser {
     start: Time,
     rate: Time,
     rest: Pose,
+    /// The groups it is in that have keys, the outermost first: their lanes
+    /// and the canvas point each turns about.
+    groups: Vec<(Vec<Keyframes>, (f64, f64))>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +38,14 @@ pub struct Pose {
     /// From where the layer rests.
     by: (f64, f64),
     pivot: (f64, f64),
+    /// What the groups it is in do to it after that, and how much larger that makes it.
+    outer: Affine,
+    outer_size: f64,
+}
+
+/// An easing that runs past its key stays inside what the property can be.
+fn scales(v: f64) -> f64 {
+    v.clamp(0.0, MAX_SCALE)
 }
 
 /// When `layer` is on screen, on the frame grid. `None`: every frame.
@@ -64,13 +75,30 @@ impl Poser {
                 opacity,
                 by: (0.0, 0.0),
                 pivot,
+                outer: IDENTITY,
+                outer_size: 1.0,
             },
+            groups: Vec::new(),
         }
     }
 
-    /// Whether the layer has keys. Without any it lies as it rests at every frame.
+    /// The same layer moved by the keys of the groups it is in as well.
+    pub fn grouped(mut self, state: &State, layer: &Layer) -> Poser {
+        let middle = (state.canvas.width as f64 / 2.0, state.canvas.height as f64 / 2.0);
+        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| !g.keyframes.is_empty());
+        self.groups = keyed
+            .map(|g| (g.keyframes.clone(), g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y))))
+            .collect();
+        self
+    }
+
+    /// Whether the layer, or a group it is in, has keys. Without any it lies as it rests at every frame.
     pub fn keyed(&self) -> bool {
-        !self.lanes.is_empty()
+        !self.lanes.is_empty() || self.in_moving_group()
+    }
+
+    pub fn in_moving_group(&self) -> bool {
+        !self.groups.is_empty()
     }
 
     /// Seconds from the moment the layer appears to output frame `frame`.
@@ -81,46 +109,78 @@ impl Poser {
     pub fn at(&self, frame: i64) -> Result<Pose> {
         let at = self.seconds(frame)?;
         let mut p = self.rest;
-        for lane in &self.lanes {
-            // An easing that runs past its key stays inside what the property can be.
-            let scale = |v: f64| v.clamp(0.0, MAX_SCALE);
-            match (lane.property, value_at(&lane.keys, at)?) {
-                (Animated::Position, KeyValue::Point { x, y }) => (p.x, p.y) = (x, y),
-                (Animated::Scale, KeyValue::Number(v)) => p.scale = (scale(v), scale(v)),
-                (Animated::Scale, KeyValue::Point { x, y }) => p.scale = (scale(x), scale(y)),
-                (Animated::Rotation, KeyValue::Number(v)) => p.rotation = v,
-                (Animated::Opacity, KeyValue::Number(v)) => p.opacity = v.clamp(0.0, 1.0),
-                _ => return Err(Error::new(Code::Corrupt, format!("a layer has a {:?} key of the wrong form", lane.property))),
-            }
-        }
+        read(&self.lanes, at, &mut p)?;
         p.by = (p.x - self.rest.x, p.y - self.rest.y);
+        for (lanes, pivot) in &self.groups {
+            let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
+            read(lanes, Time::int(frame).over(self.rate)?, &mut g)?;
+            g.by = (g.x, g.y);
+            p.outer = svg::compose(p.outer, g.map());
+            p.outer_size *= g.size();
+            p.opacity *= g.opacity;
+        }
         Ok(p)
     }
+}
+
+/// Set what `lanes` have at `at`, in their own seconds.
+fn read(lanes: &[Keyframes], at: Time, p: &mut Pose) -> Result<()> {
+    for lane in lanes {
+        match (lane.property, value_at(&lane.keys, at)?) {
+            (Animated::Position, KeyValue::Point { x, y }) => (p.x, p.y) = (x, y),
+            (Animated::Scale, KeyValue::Number(v)) => p.scale = (scales(v), scales(v)),
+            (Animated::Scale, KeyValue::Point { x, y }) => p.scale = (scales(x), scales(y)),
+            (Animated::Rotation, KeyValue::Number(v)) => p.rotation = v,
+            (Animated::Opacity, KeyValue::Number(v)) => p.opacity = v.clamp(0.0, 1.0),
+            _ => return Err(Error::new(Code::Corrupt, format!("a layer has a {:?} key of the wrong form", lane.property))),
+        }
+    }
+    Ok(())
 }
 
 impl Pose {
     /// Something resting at `rest` with its middle at `pivot`, moved to `to`.
     pub fn moved(rest: (f64, f64), pivot: (f64, f64), to: (f64, f64), scale: (f64, f64), rotation: f64) -> Pose {
-        Pose { x: to.0, y: to.1, scale, rotation, opacity: 1.0, by: (to.0 - rest.0, to.1 - rest.1), pivot }
+        Pose {
+            x: to.0,
+            y: to.1,
+            scale,
+            rotation,
+            opacity: 1.0,
+            by: (to.0 - rest.0, to.1 - rest.1),
+            pivot,
+            outer: IDENTITY,
+            outer_size: 1.0,
+        }
     }
 
     /// Where a point of the resting layer goes.
     pub fn map(&self) -> Affine {
-        self.map_scaled(self.scale)
+        self.through(self.map_scaled(self.scale))
+    }
+
+    /// `own` and then what the groups do, which may be nothing, to the bit.
+    fn through(&self, own: Affine) -> Affine {
+        if self.outer == IDENTITY {
+            own
+        } else {
+            svg::compose(self.outer, own)
+        }
     }
 
     /// The same map for outlines already drawn [`Pose::size`] times larger
     /// about the canvas corner: what is left to do is never an enlargement.
     pub fn map_sized(&self) -> Affine {
-        let s = self.size();
-        let [a, b, c, d, ..] = self.map_scaled((self.scale.0 / s, self.scale.1 / s));
+        let s = self.scale.0.max(self.scale.1);
+        let [a, b, c, d, ..] = self.through(self.map_scaled((self.scale.0 / s, self.scale.1 / s)));
+        let [a, b, c, d] = [a, b, c, d].map(|v| v / self.outer_size);
         let [.., e, f] = self.map();
         [a, b, c, d, e, f]
     }
 
     /// The larger of the two scales.
     pub fn size(&self) -> f64 {
-        self.scale.0.max(self.scale.1)
+        self.scale.0.max(self.scale.1) * self.outer_size
     }
 
     fn map_scaled(&self, (sx, sy): (f64, f64)) -> Affine {
@@ -141,14 +201,24 @@ impl Pose {
 
     /// Scaled to nothing in some direction.
     pub fn flat(&self) -> bool {
-        self.scale.0 <= 0.0 || self.scale.1 <= 0.0
+        let [a, b, c, d, ..] = self.outer;
+        self.scale.0 <= 0.0 || self.scale.1 <= 0.0 || a * d == b * c
     }
 
     /// Every number that decides how the layer lies, for a cache key.
     pub fn bits(&self) -> Vec<u8> {
         [self.x, self.y, self.scale.0, self.scale.1, self.rotation, self.opacity]
             .map(f64::to_le_bytes)
-            .concat()
+            .into_iter()
+            .chain(self.outer.iter().filter(|_| self.outer != IDENTITY).map(|v| v.to_le_bytes()))
+            .flatten()
+            .collect()
+    }
+
+    /// Where the point it scales and turns about is, groups and all.
+    fn anchor(&self) -> [f64; 2] {
+        let (x, y) = svg::point(self.outer, self.pivot.0 + self.by.0, self.pivot.1 + self.by.1);
+        [x, y]
     }
 
     pub fn inspect(&self, frame: i64, seconds: Time, span: Option<Span>) -> PoseInspection {
@@ -162,7 +232,7 @@ impl Pose {
             scale: [self.scale.0, self.scale.1],
             rotation: self.rotation,
             opacity: self.opacity,
-            anchor: [self.pivot.0 + self.by.0, self.pivot.1 + self.by.1],
+            anchor: self.anchor(),
         }
     }
 }

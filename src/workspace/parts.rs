@@ -155,6 +155,7 @@ fn clip_box(state: &State, library: &timeline::Library, item: DrawnItem, k: i64)
     let locked = crate::locks::video_track(tl, tl.clips[index].track).locked;
     Ok(ItemBox {
         kind: None,
+        group: None,
         bounds,
         corners,
         locked,
@@ -241,7 +242,7 @@ impl Workspace {
             None => state
                 .layers
                 .iter()
-                .filter(|l| !order::hidden(l))
+                .filter(|l| !order::hidden(&state, l))
                 .map(|l| DrawnItem::Layer(l.id().to_string()))
                 .collect(),
         };
@@ -265,7 +266,7 @@ impl Workspace {
                 continue;
             };
             let layer = layers[id.as_str()];
-            let drawn = Self::lay_with(&mut asset, layer, canvas, rate)?;
+            let drawn = Self::lay_with(&mut asset, layer, &state, rate)?;
             let keyed = drawn.pose(frame.unwrap_or(0))?.filter(|_| frame.is_some());
             if keyed.map_or(drawn.color[3] as f64, |p| p.opacity) <= 0.0 || keyed.is_some_and(|p| p.flat()) {
                 continue;
@@ -288,9 +289,10 @@ impl Workspace {
             let corners = [(rest.x0, rest.y0), (rest.x1, rest.y0), (rest.x1, rest.y1), (rest.x0, rest.y1)]
                 .map(|(x, y)| svg::point(through, x, y))
                 .map(|(x, y)| [x, y]);
-            let locked = layer.staging().is_some_and(|s| s.locked);
+            let locked = crate::groups::locked(&state, layer);
             out.push(ItemBox {
                 kind: Some(layer.kind()),
+                group: crate::groups::of(layer).map(str::to_string),
                 bounds,
                 corners,
                 locked,

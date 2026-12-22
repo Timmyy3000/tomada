@@ -22,7 +22,7 @@ use crate::render::{GpuFault, Group, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+use crate::{groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 mod effects;
 mod parts;
@@ -679,9 +679,13 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             field(&mut h, "over pictures", &(seat as u64).to_le_bytes());
         }
         match (&layer.rig, layer.pose(frame)?) {
-            (Some(_), _) => {
+            (Some(_), pose) => {
                 field(&mut h, "moving layer", &layer.stored);
                 field(&mut h, "at frame", &frame.to_le_bytes());
+                // Its own keys are in what is stored of it; those of a group are not.
+                if let Some(pose) = pose.filter(|_| layer.poser.as_ref().is_some_and(|p| p.in_moving_group())) {
+                    field(&mut h, "moved with its group", &pose.bits());
+                }
             }
             (None, Some(pose)) => {
                 field(&mut h, "keyed layer", &layer.stored);
@@ -1001,6 +1005,9 @@ fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -
     }
     if before.layers != after.layers {
         sections.push("layers".to_string());
+    }
+    if before.layer_groups != after.layer_groups {
+        sections.push("layer_groups".to_string());
     }
     let settings = |t: &Option<Timeline>| t.as_ref().map(|t| (t.frame_rate, t.audio_rate, t.master_gain_db, t.target_duration));
     if settings(&before.timeline) != settings(&after.timeline) {
@@ -2251,12 +2258,13 @@ impl Workspace {
 
     /// Lay one layer out in device space: shape its text, or place its
     /// paths. With a frame rate, a layer that has a motion also gets its rig.
-    fn lay(conn: &Connection, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
-        Self::lay_with(&mut |hash| store::asset_bytes(conn, hash).map(std::rc::Rc::new), layer, canvas, rate)
+    fn lay(conn: &Connection, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Drawn> {
+        Self::lay_with(&mut |hash| store::asset_bytes(conn, hash).map(std::rc::Rc::new), layer, state, rate)
     }
 
     /// [`Workspace::lay`], with `asset` to read the embedded files it needs.
-    fn lay_with(asset: &mut dyn FnMut(&str) -> Result<std::rc::Rc<Vec<u8>>>, layer: &Layer, canvas: Canvas, rate: Option<Time>) -> Result<Drawn> {
+    fn lay_with(asset: &mut dyn FnMut(&str) -> Result<std::rc::Rc<Vec<u8>>>, layer: &Layer, state: &State, rate: Option<Time>) -> Result<Drawn> {
+        let canvas = state.canvas;
         let stored = |color: &str, opacity: f64| parse_color(color).map(|rgb| rgba(rgb, opacity)).ok_or_else(|| Error::new(Code::Corrupt, "stored colour is invalid"));
         let id = layer.id().to_string();
         // What names its picture in the cache. A lock changes nothing about that.
@@ -2284,7 +2292,7 @@ impl Workspace {
                 Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stored: json }
             }
         };
-        drawn.poser = rate.map(|rate| Poser::new(layer, drawn.line_box(layer), rate));
+        drawn.poser = rate.map(|rate| Poser::new(layer, drawn.line_box(layer), rate).grouped(state, layer));
         Ok(drawn)
     }
 
@@ -2297,7 +2305,7 @@ impl Workspace {
             None => None,
         };
         let rate = state.timeline.as_ref().map(|tl| tl.frame_rate);
-        let layers = state.layers.iter().map(|l| Self::lay(conn, l, state.canvas, rate)).collect::<Result<Vec<_>>>()?;
+        let layers = state.layers.iter().map(|l| Self::lay(conn, l, state, rate)).collect::<Result<Vec<_>>>()?;
         Ok(Scene { canvas: state.canvas, layers, captions: Vec::new(), background, still: state.background.clone(), masks: HashMap::new() })
     }
 
@@ -3410,8 +3418,9 @@ impl Workspace {
                 numbers.dedup();
                 numbers.into_iter().map(|n| locks::video_track(tl, n)).collect()
             },
-            hidden_layers: state.layers.iter().filter(|l| order::hidden(l)).map(|l| l.id().to_string()).collect(),
-            locked_layers: state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.locked)).map(|l| l.id().to_string()).collect(),
+            hidden_layers: state.layers.iter().filter(|l| order::hidden(&state, l)).map(|l| l.id().to_string()).collect(),
+            locked_layers: state.layers.iter().filter(|l| groups::locked(&state, l)).map(|l| l.id().to_string()).collect(),
+            groups: groups::listed(&state)?,
             order: if state.layers.is_empty() { Vec::new() } else { order::spans(&state, &library, &stacks, first_frame)? },
         })
     }
@@ -3638,7 +3647,8 @@ impl Workspace {
                 .collect::<Vec<_>>()
         };
         let drawn = |state: &State| order::shown(state).layers.iter().map(order::pictured).collect::<Vec<_>>();
-        let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
+        let moved = |state: &State| state.layer_groups.iter().filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, g.keyframes.clone())).collect::<Vec<_>>();
+        let scene_differs = drawn(&state_a) != drawn(&state_b) || moved(&state_a) != moved(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
         type Shown = (i64, i64, (String, CaptionStyle, Vec<String>));
         let shown_cues = |tl: &Timeline| -> Result<Vec<Shown>> {
@@ -4017,7 +4027,7 @@ impl Workspace {
             Some(k) if k >= 0 => Some(timeline::of(&state).map_err(|_| Error::new(Code::InvalidRequest, "frame picks an output frame of a timeline, and this project has none; leave frame out"))?.frame_rate),
             Some(_) => return Err(Error::new(Code::InvalidRequest, "frame must be 0 or greater")),
         };
-        let drawn = Self::lay(&conn, found, canvas, rate)?;
+        let drawn = Self::lay(&conn, found, &state, rate)?;
         // The layer alone, opaque: as its motion has it at the frame, or at rest.
         let made = drawn.made(frame)?;
         let (ink_bounds, ink_pixels) = match &made {
@@ -4042,8 +4052,8 @@ impl Workspace {
             adapter: self.renderer()?.adapter().clone(),
             motion: None,
             pose: None,
-            hidden: order::hidden(found),
-            locked: found.staging().is_some_and(|s| s.locked),
+            hidden: order::hidden(&state, found),
+            locked: groups::locked(&state, found),
             order: Vec::new(),
         };
         if let Some(k) = frame {

@@ -44,6 +44,8 @@ What else can touch something locked:
 | Undo and redo | Always work. They return to a state that was there before, lock included. |
 | A duck | An unlocked music track still ducks under the clips of a locked voice track, and a locked music track under those of an unlocked one: the rule is held, not where other clips are. |
 
+A whole [group](groups.md) of layers is hidden or locked with `set_group`.
+
 ## Seeing them
 
 `timeline_inspect` lists every video track in `video_tracks` and every audio track in `tracks`, with what is set on them, and the ids in `hidden_layers` and `locked_layers`. Full `project_status` has them on the timeline's `video_tracks` and `audio_tracks` and on each layer. `timeline_diff` names `video_tracks` in `sections` when a video track's hide or lock differs.

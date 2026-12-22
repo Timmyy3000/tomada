@@ -34,6 +34,9 @@ pub struct Staging {
     /// still be changed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    /// The group it is in, as a path. See [`crate::groups`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// Properties that take their values from keys, one lane each, in the
     /// order of [`Animated`]. A key's `at` counts seconds from the moment the
     /// layer appears.
@@ -60,6 +63,7 @@ impl Default for Staging {
             below_track: None,
             hidden: false,
             locked: false,
+            group: None,
             keyframes: Vec::new(),
         }
     }
@@ -82,7 +86,7 @@ impl Anchor {
 /// Latest start and longest duration, as for a motion.
 const MAX_SECONDS: i64 = 86_400;
 /// Farthest a layer or its position keys lie from the canvas corner.
-const MAX_COORDINATE: f64 = 1.0e6;
+pub(crate) const MAX_COORDINATE: f64 = 1.0e6;
 /// Farthest an anchor lies outside its layer, in sizes of the layer.
 const MAX_ANCHOR: f64 = 100.0;
 
@@ -143,7 +147,7 @@ fn invalid(msg: impl Into<String>) -> Error {
 }
 
 /// A key's value as a layer may hold it, negative zero made zero.
-fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
+pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
     let within = |name: &str, v: f64, lo: f64, hi: f64| {
         if v.is_finite() && (lo..=hi).contains(&v) {
             Ok(v + 0.0)
@@ -199,6 +203,7 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
     if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
         return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
     }
+    crate::groups::check_path(s.group.as_deref())?;
     let mut total = 0;
     for (i, lane) in s.keyframes.iter().enumerate() {
         if lane.effect.is_some() || lane.param.is_some() {
@@ -298,6 +303,15 @@ impl Lane {
     }
 }
 
+/// Give a layer a time of its own, in place of one its motion has.
+pub(crate) fn retime(layer: &mut Layer, start: Time, duration: Option<Time>) {
+    if let Some(m) = layer.motion_mut() {
+        (m.start, m.duration) = (Time::ZERO, None);
+    }
+    let s = layer.staging_mut().expect("not a title");
+    (s.start, s.duration) = (start, duration);
+}
+
 fn on_timeline(state: &State, what: &str) -> Result<()> {
     match &state.timeline {
         Some(_) => Ok(()),
@@ -355,9 +369,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             below_track,
             hidden,
             locked,
+            group,
         } => {
-            if start.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() {
-                return Err(invalid("set_layer needs start, duration, anchor, below_track, hidden or locked"));
+            if start.is_none() && duration.is_none() && anchor.is_none() && below_track.is_none() && hidden.is_none() && locked.is_none() && group.is_none() {
+                return Err(invalid("set_layer needs start, duration, anchor, below_track, group, hidden or locked"));
             }
             let i = crate::state::find(state, id)?;
             if start.is_some() || duration.is_some() || below_track.is_some() {
@@ -367,11 +382,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 if start.is_some() || duration.is_some() {
                     let (from, stays) = layer.time().unwrap_or((Time::ZERO, None));
                     let now = (start.unwrap_or(from), duration.unwrap_or(stays));
-                    if let Some(m) = layer.motion_mut() {
-                        (m.start, m.duration) = (Time::ZERO, None);
-                    }
-                    let s = layer.staging_mut().expect("not a title");
-                    (s.start, s.duration) = now;
+                    retime(layer, now.0, now.1);
                 }
                 if let Some(anchor) = anchor {
                     layer.staging_mut().expect("not a title").anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| *a != Anchor::MIDDLE);
@@ -381,6 +392,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 }
                 let s = layer.staging_mut().expect("not a title");
                 (s.hidden, s.locked) = (hidden.unwrap_or(s.hidden), locked.unwrap_or(s.locked));
+                if let Some(group) = group {
+                    s.group = group.clone();
+                }
                 Ok(())
             })?;
             if old == state.layers[i] {

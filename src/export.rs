@@ -180,13 +180,17 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         };
         note(&mut report.dropped, &item, format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
     }
-    let hidden: Vec<&Layer> = state.layers.iter().filter(|l| crate::order::hidden(l)).collect();
+    // A hidden group is one note, whatever is in it.
+    for g in state.layer_groups.iter().filter(|g| g.hidden) {
+        note(&mut report.dropped, &format!("group {}", g.group), "hidden in the project, so its layers are not in the file".to_string());
+    }
+    let hidden: Vec<&Layer> = state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.hidden)).collect();
     if hidden.len() > MAX_HIDDEN_NOTES {
         note(&mut report.dropped, "hidden layers", format!("{} layers are hidden in the project and not in the file", hidden.len()));
     } else {
         hidden.iter().for_each(|l| note(&mut report.dropped, l.id(), "hidden in the project, so it is not in the file".to_string()));
     }
-    for layer in state.layers.iter().filter(|l| !crate::order::hidden(l)) {
+    for layer in state.layers.iter().filter(|l| !crate::order::hidden(state, l)) {
         let what = match layer {
             Layer::Title(t) => format!("title {:?}", t.text),
             Layer::Text(t) => format!("text {:?}", t.text),

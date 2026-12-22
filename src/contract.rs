@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.41.0";
+pub const CONTRACT_VERSION: &str = "0.44.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -397,6 +397,7 @@ impl Layer {
 }
 
 pub use crate::staging::{Anchor, Staging};
+pub use crate::groups::{LayerAt, LayerGroup};
 
 impl<'de> Deserialize<'de> for Layer {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Layer, D::Error> {
@@ -428,6 +429,9 @@ pub struct State {
     /// Present when the project was created with a frame rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline: Option<Timeline>,
+    /// What is set on groups of layers, in order of path. See [`LayerGroup`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layer_groups: Vec<LayerGroup>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1195,6 +1199,71 @@ pub enum Op {
         hidden: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         locked: Option<bool>,
+        /// The group it is in, as a path. `null`: none.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        group: Option<Option<String>>,
+    },
+    /// Hides or locks everything in a group, or moves it as one with
+    /// keyframes. Only the fields given change. See [`LayerGroup`].
+    SetGroup {
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hidden: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
+        /// `null`: the middle of the canvas.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        anchor: Option<Option<Anchor>>,
+        /// Each replaces every key of its property; no keys clears it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keyframes: Vec<Keyframes>,
+    },
+    /// Moves everything in a group: on the canvas by `dx`, `dy` pixels, and in
+    /// time by `by` seconds or `delta_frames`. The group's own keys go along.
+    MoveGroup {
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dx: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dy: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta_frames: Option<i64>,
+    },
+    /// Moves one end of a group in time. A layer that is on screen past the
+    /// new end is cut there; one at the old end follows when the group grows.
+    TrimGroup {
+        group: String,
+        edge: Edge,
+        /// Timeline seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta_frames: Option<i64>,
+    },
+    /// Gives a group another path, and with it another place among the
+    /// groups. `null` takes the group away and leaves its layers in the one it
+    /// was in, if any.
+    RenameGroup {
+        group: String,
+        to: Option<String>,
+    },
+    /// Removes a group with everything in it.
+    RemoveGroup {
+        group: String,
+    },
+    /// Puts back layers and what is set on groups. What the engine stores to
+    /// undo an edit of a group; leave it to the engine.
+    RestoreLayers {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<LayerAt>,
+        /// Layers to take away.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        gone: Vec<String>,
+        /// Everything set on groups.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<LayerGroup>,
     },
     /// Puts a layer back exactly as it was, in place of the one with its id
     /// or, when there is none, at `index`. What the engine stores to undo an
@@ -1843,6 +1912,9 @@ pub enum Op {
         /// The video track the layer is drawn below. See [`Staging::below_track`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below_track: Option<u32>,
+        /// The group the layer is in. See [`LayerGroup`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     /// Changes only the fields that are present. A new `text` is applied as
     /// the smallest replacement between the old and new text, and named
@@ -1926,6 +1998,9 @@ pub enum Op {
         /// The video track the layer is drawn below. See [`Staging::below_track`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         below_track: Option<u32>,
+        /// The group the layer is in. See [`LayerGroup`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
     },
     /// Changes only the fields that are present.
     UpdateVector {
@@ -2568,6 +2643,21 @@ pub struct Render {
     pub clipped: bool,
 }
 
+/// A group of layers: what is in it, when it is on screen and what is set on it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GroupState {
+    #[serde(flatten)]
+    pub set: LayerGroup,
+    /// Its layers by id, in paint order, those of groups inside it too.
+    pub layers: Vec<String>,
+    /// When the first of them appears and the last goes, in timeline seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Time>,
+    /// Absent: it stays to the end of the timeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Time>,
+}
+
 /// Everything that shows in a frame and where it lies, topmost first.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Boxes {
@@ -2590,6 +2680,9 @@ pub struct ItemBox {
     /// Of a layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<LayerKind>,
+    /// The group a layer is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     /// The upright box round its outlines as they are in the frame; round the
     /// whole picture of a clip.
     pub bounds: Rect,
@@ -3392,6 +3485,9 @@ pub struct TimelineInspection {
     pub hidden_layers: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_layers: Vec<String>,
+    /// Every group of layers, outer ones first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupState>,
     /// What is drawn over what in the inspected range, for a project with
     /// text or vector layers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
