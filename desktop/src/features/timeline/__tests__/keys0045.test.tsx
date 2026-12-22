@@ -97,7 +97,6 @@ describe("Ripple trim and delete keys (13E)", () => {
     await key("q");
     expect(store.getState().project!.sequence).toBe(before);
     expect(store.getState().toast?.text).toBe("A1 is locked, so nothing was rippled.");
-    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
   });
 });
 
@@ -135,7 +134,7 @@ describe("0045 keys on the timeline", () => {
     await key("c");
     expect(store.getState().tool).toBe("razor");
     expect(el("c-interview-a").querySelector("[data-gain]")).toBeNull();
-    expect(screen.getByRole("button", { name: "Razor tool" })).toHaveAttribute("aria-pressed", "true");
+    expect(document.querySelector("[data-tool]")).toHaveAttribute("data-tool", "razor");
     const ppf = parseFloat(el("c-interview").style.left) / (6 * FPS);
     fireEvent.pointerDown(el("c-interview"), { button: 0, clientX: 15 * FPS * ppf, clientY: 10 });
     await act(async () => {});

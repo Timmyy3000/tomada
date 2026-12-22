@@ -41,7 +41,7 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
                 title={`Add a transition at ${at(cut)}`}
                 onClick={() => {
                   api.getState().selectCut({ from: cut.from, to: cut.to });
-                  api.getState().setRailTool("effects");
+                  api.getState().setRailTool("transitions");
                 }}
               >
                 <Plus size={14} strokeWidth={2.5} />

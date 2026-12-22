@@ -517,7 +517,9 @@ describe("text and graphics on the timeline", () => {
     it("deletes what is selected with the Delete key, and moves it by a frame with Alt and an arrow", async () => {
       const { store, times } = await ready();
       fireEvent.pointerDown(bar(/^are, text/), { button: 0 });
-      expect(screen.getByRole("button", { name: "Delete selection" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+      expect(screen.getByRole("menuitem", { name: "Delete selection" })).not.toHaveAttribute("aria-disabled");
+      fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
       await act(async () => void fireEvent.keyDown(document.body, { key: "ArrowRight", altKey: true }));
       expect(times()[3]).toEqual([46, 101]);
       await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));

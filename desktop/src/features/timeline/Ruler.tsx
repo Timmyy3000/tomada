@@ -1,11 +1,7 @@
-import { useCallback, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
-import { Plus, Film, AudioLines } from "lucide-react";
-import { IconButton } from "../../components/Button";
-import { Popover } from "../../components/Popover";
+import { useCallback, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import { formatCompact, formatRuler } from "../../domain/time";
-import { useEditor, useEditorApi } from "../../state/store";
-import { MAX_ROWS_PER_KIND, nextRow, rowKind, type RowKind } from "./editMath";
+import { useEditor } from "../../state/store";
 import { RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX, TRACK_AREA_LEFT } from "./timelineMath";
 import styles from "./Timeline.module.css";
 import type { Viewport } from "./viewport";
@@ -58,7 +54,7 @@ function TickLabel({ x, ppf, end, children }: { x: number; ppf: number; end: num
   );
 }
 
-/** The band over the tracks: Add track, the ruler with its marked range, and the playhead's head. `children` are the readouts that ride with it. */
+/** The band over the tracks: the ruler with its marked range, and the playhead's head. `children` are the readouts that ride with it. */
 export function RulerBand({
   fps,
   ppf,
@@ -101,13 +97,7 @@ export function RulerBand({
   }
   return (
     <div className={styles.rulerBand} data-ruler-band>
-      <div className={styles.rulerCover} style={{ width: TRACK_AREA_LEFT }}>
-        <span className={styles.tracksLabel} aria-hidden>
-          Tracks
-        </span>
-        {/* Empty: Import media and dropping are the only actions (founder decision); no tracks to add into. */}
-        {!empty && <AddTrack />}
-      </div>
+      <div className={styles.rulerCover} style={{ width: TRACK_AREA_LEFT }} aria-hidden />
       <div
         className={styles.ruler}
         data-time-area
@@ -150,47 +140,5 @@ export function RulerBand({
       )}
       {children}
     </div>
-  );
-}
-
-/* Add track (the "Tracks +" corner): an empty row, one edit, one undo. */
-function AddTrack() {
-  const api = useEditorApi();
-  const [addOpen, setAddOpen] = useState(false);
-  const addTrack = (kind: RowKind) => {
-    setAddOpen(false);
-    const s = api.getState();
-    if (!s.project) return;
-    const noun = kind === "picture" ? "video" : "audio";
-    if (s.project.sequence.tracks.filter((t) => rowKind(t) === kind).length >= MAX_ROWS_PER_KIND) {
-      return s.notify(`${MAX_ROWS_PER_KIND} ${noun} tracks is the limit.`);
-    }
-    const row = nextRow(s.project.sequence.tracks, kind);
-    void s.edit({ type: "addTrack", track: row.track, index: row.index }, `Added ${noun} track ${row.track.ref}`, `Add ${row.track.ref}`);
-  };
-  return (
-    <Popover
-      open={addOpen}
-      onClose={() => setAddOpen(false)}
-      label="Add track"
-      placement="below"
-      trigger={
-        <IconButton label="Add track" muted className={styles.addTrack} data-popover-trigger aria-expanded={addOpen} onClick={() => setAddOpen((o) => !o)}>
-          <Plus size={16} />
-        </IconButton>
-      }
-    >
-      <div className={styles.menu}>
-        {/* dark-headers.png: the kind's icon before each row. */}
-        <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("picture")}>
-          <Film size={16} aria-hidden />
-          Add video track
-        </button>
-        <button type="button" className={`${styles.menuRow} ${styles.menuRowIcon}`} onClick={() => addTrack("sound")}>
-          <AudioLines size={16} aria-hidden />
-          Add audio track
-        </button>
-      </div>
-    </Popover>
   );
 }

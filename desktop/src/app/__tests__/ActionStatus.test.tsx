@@ -62,6 +62,18 @@ describe("Action status (decision 0037)", () => {
     expect(screen.getByRole("region", { name: "Timeline" }).parentElement!.querySelectorAll(":scope > [role=status]")).toHaveLength(0);
   });
 
+  it("says how an export goes only while its card is closed", async () => {
+    const { store } = await setup();
+    const running = { id: 90, text: "Later edits won't be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: "p-walkthrough" };
+    act(() => store.setState({ toast: running, exportOpen: true }));
+    expect(screen.queryByTestId("action-status")).toBeNull();
+    // Anything else is still said beside it.
+    act(() => store.getState().notify("Can't split there."));
+    expect(status()).toHaveTextContent("Can't split there.");
+    act(() => store.setState({ toast: running, exportOpen: false }));
+    expect(status()).toHaveTextContent("Later edits won't be included.");
+  });
+
   it("offers Undo for an edit", async () => {
     const { store } = await setup();
     const user = userEvent.setup({ delay: null });

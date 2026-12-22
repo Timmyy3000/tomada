@@ -18,10 +18,13 @@ export const FADE_MS = 180;
  */
 export function ActionStatus() {
   const api = useEditorApi();
-  const toast = useEditor((s) => s.toast);
   const projectId = useEditor((s) => s.project?.id);
+  // The export's own card says how it goes, and how it went; here it is said once that is closed.
+  const card = useEditor((s) => s.exportOpen);
+  const toast = useEditor((s) => (s.exportOpen && s.toast && s.toast.from === s.project?.id && (s.toast.startedAt !== undefined || s.toast.outcome) ? null : s.toast));
   // Work that can be cancelled keeps its Cancel while another status (an edit's) covers its own (L15).
-  const { copying, cancellable: workCancel, progress, cancel, cancelTitle } = useWork();
+  const { copying, cancellable, progress, cancel, cancelTitle } = useWork();
+  const workCancel = cancellable && !card;
   const [held, setHeld] = useState(false);
   const [details, setDetails] = useState(false);
   const [leaving, setLeaving] = useState(false);

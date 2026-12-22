@@ -7,7 +7,7 @@ import { clipEnd } from "../../domain/edits";
 import { effectName, effectsOf } from "../../domain/effects";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { isPictureClip } from "../effects/EffectsPanel";
+import { isPictureClip } from "../effects/parts";
 import { AssetFacts } from "./AssetFacts";
 import { EffectsSection } from "./EffectsSection";
 import { clock, Fact, Facts, Fold, Head, Main, More, OpenSection, Poster, seconds, Times, Why } from "./parts";
