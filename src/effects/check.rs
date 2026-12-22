@@ -23,6 +23,8 @@ pub struct Checked {
     pub work: u64,
     /// The turns all loops together may take as they run.
     pub turns: u32,
+    /// How many of the loops count them.
+    pub counted: usize,
 }
 
 /// What keeps an effect from running for ever.
@@ -184,8 +186,9 @@ pub fn check(source: &str, m: &Manifest, guard: Guard) -> Result<Checked> {
         Guard::Budget(turns) => (0, Some(turns)),
         Guard::None => (0, None),
     };
+    let mut counted = 0;
     if turns.is_some() {
-        on_a_budget(&mut module);
+        counted = on_a_budget(&mut module);
         let again = validator.validate(&module);
         again.map_err(|e| wrong(format!("the code cannot be given a turn budget: {}", e.as_inner())))?;
     }
@@ -193,6 +196,7 @@ pub fn check(source: &str, m: &Manifest, guard: Guard) -> Result<Checked> {
         module,
         work,
         turns: turns.unwrap_or(1),
+        counted,
     })
 }
 
@@ -204,80 +208,250 @@ pub const TELLERS: usize = 64;
 /// Drawn, such a pixel is magenta. No other pixel has it.
 pub const SPENT: f32 = -1000.0;
 
-/// Make every loop of every function take one from a common budget at each
+/// Make every loop of every function, but one that [`plainly`] ends, take one from a common budget at each
 /// turn, and end when there is none. Whatever the checks believe of a loop,
-/// this is what the card does.
+/// this is what the card does. Returns how many loops do.
 ///
 /// The driver's compiler must not see through it. Mesa counts the turns of a
 /// loop with an end it understands, and then drops its other ends; with a plain
 /// `left - 1` it dropped this one. So what is left is taken by a `min`, which
 /// is no step it knows, and the budget itself comes with the values.
-fn on_a_budget(module: &mut Module) {
+fn on_a_budget(module: &mut Module) -> usize {
     let budget = module
         .global_variables
         .iter()
         .find(|(_, v)| v.name.as_deref() == Some("tomada_turns"))
         .map(|(h, _)| h)
         .expect("Tomada declared it");
+    let mut counted = 0;
+    let constants = Constants {
+        constants: &module.constants,
+        values: &module.global_expressions,
+    };
     let functions = module.functions.iter_mut().map(|(_, f)| f);
     for f in functions.chain(module.entry_points.iter_mut().map(|e| &mut e.function)) {
+        let mut free = HashSet::new();
+        plainly(f, &constants, &f.body, &mut free);
         let mut add = |e| f.expressions.append(e, Span::UNDEFINED);
         let left = add(Expression::GlobalVariable(budget));
         let none = add(Expression::Literal(Literal::U32(0)));
         let one = add(Expression::Literal(Literal::U32(1)));
         let mut body = std::mem::take(&mut f.body);
-        count_down(&mut body, &mut f.expressions, left, none, one);
+        let mut down = CountDown {
+            expressions: &mut f.expressions,
+            left,
+            none,
+            one,
+            free,
+            counted: 0,
+        };
+        down.block(&mut body);
+        counted += down.counted;
         f.body = body;
+    }
+    counted
+}
+
+struct Constants<'a> {
+    constants: &'a Arena<naga::Constant>,
+    values: &'a Arena<Expression>,
+}
+
+/// Find the loops of a block that plainly end, each by the variable it counts
+/// with. They keep no count, which would stop a card's compiler from writing
+/// out a short loop turn by turn: that cost up to twenty times the time.
+///
+/// A loop is one of them only if ALL of this can be read straight off it.
+/// Nothing is followed or worked out; whatever does not fit is counted.
+///
+/// 1. It counts with one variable of the function, an i32 or a u32.
+/// 2. That starts at a constant: stored by the statement right before the
+///    loop, or else its first value.
+/// 3. Each turn begins `if (i < END) {} else { break; }`, with `<` or `<=`
+///    going up and `>` or `>=` going down, END a constant, and nothing else in
+///    the condition. `i` is read there and then.
+/// 4. Each turn ends with `i = i + STEP`, or `-` going down, STEP a constant
+///    above 0, and nothing else. `i` is read there and then.
+/// 5. No other statement stores to `i`, and nothing holds or is handed a
+///    pointer to it or into it: it is only ever read.
+/// 6. With these numbers it takes at most [`MAX_STEPS`] turns, and `i` stays
+///    within its type up to and with the last step.
+fn plainly(f: &Function, constants: &Constants, block: &Block, found: &mut HashSet<Handle<LocalVariable>>) {
+    for (i, statement) in block.iter().enumerate() {
+        match statement {
+            Statement::Block(inner) => plainly(f, constants, inner, found),
+            Statement::If { accept, reject, .. } => {
+                plainly(f, constants, accept, found);
+                plainly(f, constants, reject, found);
+            }
+            Statement::Switch { cases, .. } => cases.iter().for_each(|c| plainly(f, constants, &c.body, found)),
+            Statement::Loop { body, continuing, break_if } => {
+                plainly(f, constants, body, found);
+                plainly(f, constants, continuing, found);
+                let before = i.checked_sub(1).map(|i| &block[i]);
+                found.extend(plain(f, constants, before, body, continuing).filter(|_| break_if.is_none()));
+            }
+            _ => {}
+        }
     }
 }
 
-fn count_down(block: &mut Block, expressions: &mut Arena<Expression>, left: Handle<Expression>, none: Handle<Expression>, one: Handle<Expression>) {
-    for statement in block.iter_mut() {
-        match statement {
-            Statement::Block(inner) => count_down(inner, expressions, left, none, one),
-            Statement::If { accept, reject, .. } => {
-                count_down(accept, expressions, left, none, one);
-                count_down(reject, expressions, left, none, one);
+/// The values worked out at the very start of a block, and its statements after that.
+fn opening(block: &Block) -> (Vec<Handle<Expression>>, &[Statement]) {
+    let first = block.iter().take_while(|s| matches!(s, Statement::Emit(_))).count();
+    let made = block[..first]
+        .iter()
+        .filter_map(|s| if let Statement::Emit(range) = s { Some(range.clone()) } else { None });
+    (made.flatten().collect(), &block[first..])
+}
+
+/// The variable of a loop that fits the list of [`plainly`].
+fn plain(f: &Function, constants: &Constants, before: Option<&Statement>, body: &Block, continuing: &Block) -> Option<Handle<LocalVariable>> {
+    // A constant of a type, 1 for i32 and 2 for u32.
+    let constant = |e: Handle<Expression>| {
+        let e = match f.expressions[e] {
+            Expression::Constant(c) => &constants.values[constants.constants[c].init],
+            ref e => e,
+        };
+        match *e {
+            Expression::Literal(Literal::I32(v)) => Some((1, v as i64)),
+            Expression::Literal(Literal::U32(v)) => Some((2, v as i64)),
+            _ => None,
+        }
+    };
+    // 4: the end of a turn.
+    let (emitted, [Statement::Store { pointer, value }]) = opening(continuing) else {
+        return None;
+    };
+    let (pointer, value) = (*pointer, *value);
+    let Expression::LocalVariable(v) = f.expressions[pointer] else { return None };
+    let reads = |e: Handle<Expression>, emitted: &[Handle<Expression>]| {
+        emitted.contains(&e)
+            && matches!(f.expressions[e], Expression::Load { pointer } if matches!(f.expressions[pointer], Expression::LocalVariable(of) if of == v))
+    };
+    let (up, step) = match f.expressions[value] {
+        Expression::Binary {
+            op: op @ (BinaryOperator::Add | BinaryOperator::Subtract),
+            left,
+            right,
+        } if reads(left, &emitted) && emitted.contains(&value) => (op == BinaryOperator::Add, constant(right)?),
+        _ => return None,
+    };
+    // 3: the start of a turn.
+    let (emitted, [Statement::If { condition, accept, reject }, ..]) = opening(body) else {
+        return None;
+    };
+    let condition = *condition;
+    if !accept.is_empty() || !matches!(reject[..], [Statement::Break]) || !emitted.contains(&condition) {
+        return None;
+    }
+    let (with_end, end) = match f.expressions[condition] {
+        Expression::Binary { op, left, right } if reads(left, &emitted) => match (op, up) {
+            (BinaryOperator::Less, true) | (BinaryOperator::Greater, false) => (false, constant(right)?),
+            (BinaryOperator::LessEqual, true) | (BinaryOperator::GreaterEqual, false) => (true, constant(right)?),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    // 2: where it starts.
+    let (stores, start) = match before {
+        Some(Statement::Store { pointer, value }) if matches!(f.expressions[*pointer], Expression::LocalVariable(of) if of == v) => (2, constant(*value)?),
+        _ => (1, constant(f.local_variables[v].init?)?),
+    };
+    // 5: nothing else can change it.
+    let is_v = |e: &Handle<Expression>| matches!(f.expressions[*e], Expression::LocalVariable(of) if of == v);
+    let only_read = f
+        .expressions
+        .iter()
+        .all(|(_, e)| matches!(e, Expression::Load { .. }) || !parts(e).iter().any(is_v));
+    if !only_read || writes(f, &f.body, v) != stores {
+        return None;
+    }
+    // 1 and 6: the numbers.
+    let ((kind, start), (of_step, step), (of_end, end)) = (start, step, end);
+    let (lowest, highest) = if kind == 1 {
+        (i32::MIN as i64, i32::MAX as i64)
+    } else {
+        (0, u32::MAX as i64)
+    };
+    let turns = whole(start, step, end, up, with_end, lowest, highest)?;
+    (kind == of_step && kind == of_end && turns <= MAX_STEPS).then_some(v)
+}
+
+struct CountDown<'a> {
+    expressions: &'a mut Arena<Expression>,
+    /// The budget, and the numbers 0 and 1.
+    left: Handle<Expression>,
+    none: Handle<Expression>,
+    one: Handle<Expression>,
+    /// Counters of the loops that go without.
+    free: HashSet<Handle<LocalVariable>>,
+    counted: usize,
+}
+
+impl CountDown<'_> {
+    fn block(&mut self, block: &mut Block) {
+        for statement in block.iter_mut() {
+            match statement {
+                Statement::Block(inner) => self.block(inner),
+                Statement::If { accept, reject, .. } => {
+                    self.block(accept);
+                    self.block(reject);
+                }
+                Statement::Switch { cases, .. } => cases.iter_mut().for_each(|c| self.block(&mut c.body)),
+                Statement::Loop { body, continuing, .. } => {
+                    self.block(body);
+                    self.block(continuing);
+                    // No other loop steps the variable of one that goes without.
+                    let of = |s: &Statement| match s {
+                        Statement::Store { pointer, .. } => Some(self.expressions[*pointer].clone()),
+                        _ => None,
+                    };
+                    if continuing
+                        .iter()
+                        .filter_map(of)
+                        .any(|e| matches!(e, Expression::LocalVariable(v) if self.free.contains(&v)))
+                    {
+                        continue;
+                    }
+                    self.counted += 1;
+                    let CountDown { left, none, one, .. } = *self;
+                    // if (left == 0) { break; } left = min(left, left - 1);
+                    let mut add = |e| self.expressions.append(e, Span::UNDEFINED);
+                    let now = add(Expression::Load { pointer: left });
+                    let spent = add(Expression::Binary {
+                        op: BinaryOperator::Equal,
+                        left: now,
+                        right: none,
+                    });
+                    let less = add(Expression::Binary {
+                        op: BinaryOperator::Subtract,
+                        left: now,
+                        right: one,
+                    });
+                    let next = add(Expression::Math {
+                        fun: MathFunction::Min,
+                        arg: now,
+                        arg1: Some(less),
+                        arg2: None,
+                        arg3: None,
+                    });
+                    let stop = Statement::If {
+                        condition: spent,
+                        accept: Block::from_vec(vec![Statement::Break]),
+                        reject: Block::new(),
+                    };
+                    let first = vec![
+                        Statement::Emit(Range::new_from_bounds(now, next)),
+                        stop,
+                        Statement::Store { pointer: left, value: next },
+                    ];
+                    let mut whole = Block::from_vec(first);
+                    whole.append(body);
+                    *body = whole;
+                }
+                _ => {}
             }
-            Statement::Switch { cases, .. } => cases.iter_mut().for_each(|c| count_down(&mut c.body, expressions, left, none, one)),
-            Statement::Loop { body, continuing, .. } => {
-                count_down(body, expressions, left, none, one);
-                count_down(continuing, expressions, left, none, one);
-                // if (left == 0) { break; } left = min(left, left - 1);
-                let mut add = |e| expressions.append(e, Span::UNDEFINED);
-                let now = add(Expression::Load { pointer: left });
-                let spent = add(Expression::Binary {
-                    op: BinaryOperator::Equal,
-                    left: now,
-                    right: none,
-                });
-                let less = add(Expression::Binary {
-                    op: BinaryOperator::Subtract,
-                    left: now,
-                    right: one,
-                });
-                let next = add(Expression::Math {
-                    fun: MathFunction::Min,
-                    arg: now,
-                    arg1: Some(less),
-                    arg2: None,
-                    arg3: None,
-                });
-                let stop = Statement::If {
-                    condition: spent,
-                    accept: Block::from_vec(vec![Statement::Break]),
-                    reject: Block::new(),
-                };
-                let first = vec![
-                    Statement::Emit(Range::new_from_bounds(now, next)),
-                    stop,
-                    Statement::Store { pointer: left, value: next },
-                ];
-                let mut whole = Block::from_vec(first);
-                whole.append(body);
-                *body = whole;
-            }
-            _ => {}
         }
     }
 }

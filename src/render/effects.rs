@@ -482,7 +482,12 @@ impl Renderer {
         };
         let pipes = Pipes {
             draw: pipe("tomada_draw", &self.tex_layout, wgpu::TextureFormat::Rgba16Float),
-            tell: self.told.as_ref().map(|t| pipe("tomada_tell", &t.layout, wgpu::TextureFormat::Rgba16Float)),
+            // Without a loop that counts there is nothing to tell.
+            tell: self
+                .told
+                .as_ref()
+                .filter(|_| file.counted > 0)
+                .map(|t| pipe("tomada_tell", &t.layout, wgpu::TextureFormat::Rgba16Float)),
             raw: pipe("tomada_raw", &self.tex_layout, wgpu::TextureFormat::Rgba32Float),
         };
         self.sound()?;

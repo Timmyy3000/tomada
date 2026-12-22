@@ -270,6 +270,8 @@ pub struct File {
     /// The turns its loops may take together as they run, which the shader is
     /// given with the values.
     pub turns: u32,
+    /// How many of its loops count them. Those that plainly end do not.
+    pub counted: usize,
 }
 
 pub fn wrong(msg: impl Into<String>) -> Error {
@@ -363,6 +365,7 @@ impl File {
             module: checked.module,
             work: checked.work,
             turns: checked.turns,
+            counted: checked.counted,
         })
     }
 }

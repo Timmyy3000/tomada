@@ -1637,7 +1637,7 @@ fn a_render_says_which_effect_ran_out_of_turns() {
     let mut ws = root.workspace();
     let (made, _) = project(&mut ws);
     drop(ws);
-    let turning = file("turning", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f {\n    var c = sample(uv);\n    for (var i = 0; i < 100; i++) { if (uv.x < 0.5) { break; } c.r += 0.001; }\n    return c;\n}\n");
+    let turning = file("turning", "1", "\"picture\"", "", "fn effect(uv: vec2f) -> vec4f {\n    var c = sample(uv);\n    for (var i = 0.0; i < 100.0; i += 1.0) { if (uv.x < 0.5) { break; } c.r += 0.001; }\n    return c;\n}\n");
     let odd = file(
         "odd",
         "1",
