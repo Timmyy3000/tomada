@@ -13,9 +13,10 @@ use crate::{Code, Error, Film, Result, Workspace};
 
 /// How often clips are looked for ahead while playing, in frames.
 const LOOK_EVERY: i32 = 10;
-/// How long a frame rests before clips are opened for playing on from it. A
-/// hand that drags asks for the next sooner, and those would only be in its way.
-const RESTED: Duration = Duration::from_millis(150);
+/// How long a frame rests before clips are opened for playing on from it, and
+/// copies made. Somebody who drags, or clicks from place to place, asks for the
+/// next sooner, and those would only be in the way. Playing opens them itself.
+const RESTED: Duration = Duration::from_millis(500);
 /// How long the soft picture of a new place stands before the sharp one is
 /// begun. A dragging hand asks for the next place sooner.
 const SETTLED: Duration = Duration::from_millis(40);
