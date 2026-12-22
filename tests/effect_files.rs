@@ -907,10 +907,31 @@ fn a_project_from_elsewhere_draws_its_effects_only_once_allowed() {
     );
     let bypassed = edit(&mut other, json!([{ "op": "update_effect", "clip": "v", "id": "w", "bypass": true }]));
     frame(&mut other, bypassed, 10);
+    // Creating the same text again is not the person's word: refused before it is compiled, and nothing is noted.
+    let mut asked = root.on("elsewhere");
+    let copy = asked.effect_read("wash", Some(P)).unwrap().source.unwrap();
+    std::fs::write(root.0.join("copy.wgsl"), &copy).unwrap();
+    for again in [
+        asked.effect_create(P, Some(&copy), None),
+        asked.effect_create(P, Some(&format!("\u{feff}{}", copy.replace('\n', "\r\n"))), None),
+        asked.effect_create(P, None, Some("copy.wgsl")),
+    ] {
+        let e = again.unwrap_err();
+        assert!(
+            e.code == Code::EffectNotAllowed && e.message.contains("in the Tomada app") && e.message.contains("if you have that tool"),
+            "{e}"
+        );
+    }
+    assert!(!asked.gpu_started() && !root.0.join("elsewhere/allowed-effects.txt").exists());
+    assert_eq!(asked.render_frame_pixels(P, Some(made), 10).unwrap_err().code, Code::EffectNotAllowed);
+    // An effect of one's own is as welcome as ever, and allows no other.
+    assert!(!asked.effect_create(P, Some(&grain()), None).unwrap().already);
+    assert_eq!(asked.render_frame_pixels(P, Some(made), 10).unwrap_err().code, Code::EffectNotAllowed);
     let allowed = other.effect_allow(P, None).unwrap();
     assert_eq!(allowed.allowed.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["wash"]);
     assert!(frame(&mut other, made, 10) == drawn);
     assert!(other.effect_allow(P, Some("wash")).unwrap().allowed.is_empty(), "already allowed");
+    assert!(other.effect_create(P, Some(&copy), None).unwrap().already, "allowed, it can be created again");
     assert!(frame(&mut root.on("elsewhere"), made, 10) == drawn);
 }
 

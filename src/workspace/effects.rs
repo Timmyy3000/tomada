@@ -234,7 +234,10 @@ impl Workspace {
                 };
                 let name = e.effect.as_str();
                 if !self.effect_allowed(hash) {
-                    return Err(Error::new(Code::EffectNotAllowed, format!("{what} uses the effect {name:?}, which came with this project and has not been allowed on this computer. Ask the person whether they trust where the project came from, then call effect_allow; or bypass the effect to see the picture without it")));
+                    return Err(not_allowed(
+                        &format!("{what} uses the effect {name:?}, which"),
+                        " To see the picture without it, bypass the effect.",
+                    ));
                 }
                 if let Some(why) = self.effects.stopped.get(hash) {
                     return Err(Error::new(Code::EffectFailed, format!("the effect {name:?} of {what} is not drawn: {why}. Make it lighter and take the new version with update_effect, try it again with effect_test, or bypass it")));
@@ -313,6 +316,17 @@ impl Workspace {
             (None, Some(path)) => read_effect(&self.root.existing(path, "wgsl")?)?,
             _ => return Err(Error::new(Code::InvalidRequest, "give the effect as source or as path, and not both")),
         };
+        // Making is allowing, so the same text again must not stand in for the
+        // person's word on a file that came with the project.
+        let hash = crate::state::sha256_hex(effects::file::normal(&source).as_bytes());
+        if let Some(row) = store::effects::find(&conn, &hash)?.filter(|r| r.hash == hash) {
+            if !self.effect_allowed(&hash) {
+                return Err(not_allowed(
+                    &format!("this is the text of the effect {:?}, which", row.name),
+                    " Creating it again does not allow it.",
+                ));
+            }
+        }
         let file = Arc::new(File::parse(&source)?);
         // The card's own compiler has the last word.
         self.compiled(std::slice::from_ref(&file)).map_err(|e| {
@@ -524,7 +538,7 @@ impl Workspace {
         let library = self.library(&conn)?;
         let file = self.effect_file(&conn, effect)?;
         if !self.effect_allowed(&file.hash) {
-            return Err(Error::new(Code::EffectNotAllowed, format!("the effect {effect:?} came with this project and has not been allowed on this computer. Ask the person whether they trust where the project came from, then call effect_allow")));
+            return Err(not_allowed(&format!("the effect {effect:?}"), ""));
         }
         self.job.progress(0.0, "drawing the effect");
         let whole = |(moments, pictures): (Vec<f64>, Vec<Arc<Rgba>>)| {
@@ -746,6 +760,12 @@ impl Workspace {
             }],
         )
     }
+}
+
+/// The refusal of a file that came with a project. Not every agent has
+/// `effect_allow`: in the app it is the person who allows.
+fn not_allowed(what: &str, more: &str) -> Error {
+    Error::new(Code::EffectNotAllowed, format!("{what} came with this project and has not been allowed on this computer. Ask the person whether they trust where the project came from. If they do, they can allow it in the Tomada app, or you can call effect_allow if you have that tool.{more}"))
 }
 
 fn read_effect(path: &Path) -> Result<String> {

@@ -58,7 +58,8 @@ pub enum Code {
     /// line in the file. Nothing was stored.
     InvalidEffect,
     /// The project has an effect file from somewhere else that this computer
-    /// has not been told to draw. See `effect_allow`.
+    /// has not been told to draw, or is asked to create again. Only the
+    /// person can say so: in the app, or through `effect_allow`.
     EffectNotAllowed,
     /// An effect file took longer than a frame may, or the graphics card
     /// stopped while drawing it. It is not drawn again until `effect_test`
