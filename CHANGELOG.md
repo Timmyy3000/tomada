@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.2 (22 December 2026)
+
+Undo can no longer take work away for good.
+
+- Undo and Redo cover what happened since you opened the project, your edits and the agent's. Undo stops where the project was when you opened it, and says so. Before, one press too many could take back an agent's whole edit from before that.
+- When Undo takes back something the agent made, or a lot at once, the status says what left and how much, with Redo beside it.
+- Muting an empty track, or changing its other settings, no longer ends Redo.
+- When a new edit does end Redo, the status and the Edit menu offer **Bring back what you undid**. It also works after you close and reopen the project.
+- A change that only the app holds, such as hiding a video track, no longer offers an Undo that would take back something else.
+
+Read the [release notes](docs/releases/v0.1.2.md) for how to update and the known limits.
+
 ## 0.1.1 (22 December 2026)
 
 A security update. Please install it if you have 0.1.0-alpha.1.
