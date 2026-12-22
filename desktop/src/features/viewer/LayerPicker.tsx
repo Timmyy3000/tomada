@@ -7,8 +7,8 @@ import { useEditor, useEditorApi, type EditorState } from "../../state/store";
 import { LayerBoxes, type Box } from "./layerBoxes";
 import styles from "./Viewer.module.css";
 
-/** At most this many of a selection are measured for its box: each takes the engine a third of a second. */
-const MEASURED = 12;
+/** At most this many of a selection are measured for its box, which grows as they come: each takes the engine a sixth of a second. */
+const MEASURED = 60;
 /** A layer covering this much of the frame is taken for a backdrop. */
 const WHOLE = 0.8;
 

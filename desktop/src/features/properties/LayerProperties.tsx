@@ -36,7 +36,10 @@ export function colourName(hex: string): string {
 /** What happens to one thing and when: its layers' motion, and a word's change of colour. */
 function animationOf(bar: LayerBar): { at: number; what: string }[] {
   const colors = (bar.colors ?? []).slice(1).map((c, i) => ({ at: c.at, what: `${colourName(bar.colors![i]!.color)}, then ${colourName(c.color).toLowerCase()}` }));
-  return [...bar.layers.flatMap((l) => l.animation ?? []), ...colors].sort((a, b) => a.at - b.at);
+  const all = [...bar.layers.flatMap((l) => l.animation ?? []), ...colors].sort((a, b) => a.at - b.at);
+  // Each state of a word carries the whole word's motion: said once, unless it happens again after the word's change.
+  const changes = (bar.colors ?? []).slice(1).map((c) => c.at);
+  return all.filter((a, i) => !all.slice(0, i).some((b) => b.what === a.what && (b.at === a.at || changes.some((c) => a.at <= c + 1))));
 }
 
 const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");

@@ -222,6 +222,16 @@ describe("text and graphics on the timeline", () => {
     expect(document.querySelector("[data-layer-group-box]")).toBeNull();
   });
 
+  it("puts the box round all of a big group, not its topmost layers only", async () => {
+    const parts = Array.from({ length: 20 }, (_, i) => ({ id: `big-part${i}x-a`, kind: "vector", x: 0, y: 0, start: "0", duration: "9" }));
+    const { layerBox } = await setup(null, parts);
+    layerBox.mockImplementation(async (_p, id) => ({ x0: 1900 - 90 * Number(/part(\d+)/.exec(id)![1]), y0: 0, x1: 1920, y1: 10 }));
+    fireEvent.pointerDown(bar(/, 20 layers/), { button: 0 });
+    await vi.waitFor(() => expect(layerBox).toHaveBeenCalledTimes(20));
+    await act(async () => {});
+    expect(parseFloat(document.querySelector<HTMLElement>("[data-layer-box]")!.style.left)).toBeCloseTo((190 / 1920) * 100, 3);
+  });
+
   it("tints the room of an open group behind its contents", async () => {
     await setup();
     expect(document.querySelector("[data-layer-area]")).toBeNull();
@@ -273,7 +283,7 @@ describe("text and graphics on the timeline", () => {
 
   it("shows a word's values, its animation and its group, and a group's contents", async () => {
     const moving = { ...RAW[1]!, motion: { start: "1", duration: "1/3", opacity: { base: 0, tracks: [{ amount: 1, start: "0", duration: "1/10" }] }, depth: { base: -0.012, tracks: [{ amount: 0.012, start: "0", duration: "2/5" }] }, projection: { focal: 1000, vanish_x: 10, vanish_y: -999518 } } };
-    const { store } = await setup(null, [RAW[0]!, moving, { ...RAW[2]!, scale: 0.5 }, RAW[3]!]);
+    const { store } = await setup(null, [RAW[0]!, moving, { ...RAW[2]!, scale: 0.5, motion: { ...moving.motion, ...RAW[2]!.motion, opacity: undefined } }, RAW[3]!]);
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
     fireEvent.pointerDown(bar(/^We, 2 layers/), { button: 0 });
     expect(screen.getByText("Text · 0:01.0 – 0:03.3")).toBeInTheDocument();

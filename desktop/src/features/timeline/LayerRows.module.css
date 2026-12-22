@@ -17,6 +17,8 @@
   cursor: default;
   --focus-ring-offset: 1px;
 }
+/* On the tint of an open group, as much stronger. */
+[data-inside] > .bar { background: color-mix(in srgb, var(--track-violet) 32%, var(--color-raised)); }
 .bar[data-open] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--track-violet) 65%, transparent); }
 .bar[data-selected] { box-shadow: inset 0 0 0 2px var(--color-accent); }
 .bar[data-hidden] { opacity: 0.45; }

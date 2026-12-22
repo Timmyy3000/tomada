@@ -85,6 +85,11 @@ describe("text and graphics on the timeline", () => {
     expect(pathTo([moment!], "m1-text-2").map((b) => b.label)).toEqual(["Chat", "Message one", "Message one", "Message one"]);
   });
 
+  it("lists words that take each other's place in the order they come on, wherever each begins", () => {
+    const [line] = groupsOf([text("say-a", "Ask", 0, 10, { x: 836 }), text("say-b", "Suggest", 10, 20, { x: 699 }), text("say-c", "Edit", 20, 30, { x: 833 })], 30);
+    expect(labels(line!.items)).toEqual(["Ask", "Suggest", "Edit"]);
+  });
+
   it("takes in what is drawn in the middle of it under another name", () => {
     const [only] = groupsOf([text("wave-a", "dynamic", 0, 50, { x: 0 }), shape("text-box", 5, 50), text("wave-b", "text", 10, 50, { x: 40 })], 30);
     expect([only!.label, only!.items!.length]).toEqual(["dynamic text", 3]);

@@ -140,7 +140,9 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
     const texts = out.filter((b) => wordsIn(b));
     for (const line of groupBy(texts, (b) => String(Math.round(b.layers[0]!.y)))) {
       const slots = line.map((b) => out.indexOf(b));
-      const read = [...line].sort((a, b) => b.layers[0]!.x - a.layers[0]!.x || b.start - a.start);
+      // One at a time in the same place: as they come on. Together: from left to right.
+      const inTurn = runs(line, (end, next) => next.start < end).length === line.length;
+      const read = [...line].sort((a, b) => (inTurn ? 0 : b.layers[0]!.x - a.layers[0]!.x) || b.start - a.start);
       slots.forEach((slot, i) => (out[slot] = read[i]!));
     }
     return out;
