@@ -1,0 +1,9 @@
+*.obj
+*.lib
+*.exp
+*.dll
+*.exe
+*.zip
+films/
+shipped/
+lgpl/

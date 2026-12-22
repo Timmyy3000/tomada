@@ -1,0 +1,48 @@
+# A trial for the performance release: a decoder that stays open, against the FFmpeg the app ships.
+name: Decode trial
+on:
+  push:
+    branches: [loop/decode-trial]
+    paths: ["trials/decode/**", ".github/workflows/decode-trial.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: decode-trial
+  cancel-in-progress: true
+env:
+  SHIPPED_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip
+  SHIPPED_SHA256: 60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba
+  LGPL_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/ffmpeg-n9.0.2-17-g2a571b6068-win64-lgpl-shared-9.0.zip
+  LGPL_SHA256: 7157177b8a6cb2174c1650ba8c71b363f2c78cba5330f88c4c02cf5b2b880646
+jobs:
+  decode:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: trials/decode
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch both builds (pinned, checked)
+        run: |
+          get() { curl -sSfL --retry 3 -o "$1.zip" "$2"; echo "$3 *$1.zip" | sha256sum -c; 7z x -y -o"$1" "$1.zip" > /dev/null; }
+          get shipped "$SHIPPED_URL" "$SHIPPED_SHA256" & get lgpl "$LGPL_URL" "$LGPL_SHA256" & wait %1 && wait %2
+          echo "SHIPPED=$(cygpath -m "$(ls -d "$PWD"/shipped/*/bin/ffmpeg.exe)")" >> "$GITHUB_ENV"
+          echo "FF=$(cygpath -m "$(ls -d "$PWD"/lgpl/*/)" | sed 's:/$::')" >> "$GITHUB_ENV"
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          set FF=%FF:/=\%
+          call build.bat
+      - name: What it would add to the download
+        run: |
+          "$FF/bin/ffmpeg.exe" -hide_banner -version | sed -n 1,3p
+          (cd "$FF/bin" && ls -l avcodec* avformat* avfilter* avutil* swscale* swresample* && 7z a -mx=9 "$RUNNER_TEMP/dlls.7z" avcodec* avformat* avfilter* avutil* swscale* swresample* > /dev/null); ls -l "$RUNNER_TEMP/dlls.7z" dec.exe
+      - run: python check.py make films
+      - name: The same pixels
+        run: python check.py same films/*.mp4 films/*.ts films/*.webm films/*.mkv films/*.avi
+      - name: Refusals, and a helper that dies
+        if: always()
+        run: python check.py safe films
