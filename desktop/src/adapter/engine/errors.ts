@@ -156,6 +156,7 @@ const FIXED: Partial<Record<EngineErrorCode, string>> = {
   engine_exited: "The engine stopped. Choose Restart engine to keep editing.",
   unsafe_path: "That file is outside the project's workspace folder, so Tomada won't use it.",
   media: "Tomada couldn't read or write a media file.",
+  effect_not_allowed: "This project uses effects made on another computer. Show a clip that uses one in the viewer and choose Allow effects, then try again.",
   no_space: "There isn't enough free space on the disk.",
 };
 

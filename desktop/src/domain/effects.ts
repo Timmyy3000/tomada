@@ -19,6 +19,12 @@ export const DEFAULT_BLUR_RADIUS = 12;
 /** The contract's radius range. */
 export const BLUR_RANGE = { min: 0, max: 100 };
 
+/** An effect's name as people read it: "blur" is Blur, the file "film_look" is Film look. */
+export const effectName = (e: Pick<Effect, "effect">): string => {
+  const words = e.effect.replace(/_+/g, " ").trim();
+  return words ? words[0]!.toUpperCase() + words.slice(1) : "Effect";
+};
+
 export const effectsOf = (c: Clip): Effect[] => c.effects ?? [];
 
 /** The contract's caps (0.29): a clip's blurs together, as √(r₁² + r₂² + …) with bypassed ones, and its stack length. */

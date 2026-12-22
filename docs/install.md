@@ -21,6 +21,8 @@ Windows 11, 64-bit: about 124 MB to download and 390 MB installed. Windows 10 sh
 - Installs Microsoft Edge WebView2 if it is missing. The installer carries Microsoft's small bootstrapper, which
   downloads WebView2, so a machine without it needs an internet connection during setup. Windows 10 and 11 usually
   have WebView2 already.
+- Tells Windows about `.toma` files: they show as "Tomada project" with their own icon, and a double-click opens one in
+  Tomada, wherever it is. Uninstalling removes this.
 - Adds a Start menu entry and an uninstaller (Settings → Apps → Installed apps → Tomada).
 
 The alpha has no automatic updates. To update, run a newer installer over the old one.
@@ -41,7 +43,8 @@ Only do this for an installer you downloaded from the project's own Releases pag
 | What | Where |
 |---|---|
 | The app, engine, agent host and ffmpeg | `%LOCALAPPDATA%\Tomada\` |
-| Your projects | `Documents\Tomada\` |
+| Your projects | `Documents\Tomada\`, or the folder chosen in **Settings > General**; one opened from elsewhere stays where it is |
+| Which projects outside it you opened | `%APPDATA%\dev.tomada.desktop\projects.json` |
 | Copies of the media you import | `Documents\Tomada\media\` |
 | Exported videos and project copies | `Documents\Tomada\exports\` |
 | Recent projects and session records | `%APPDATA%\Tomada\` |

@@ -200,6 +200,13 @@ fn check(c: &Clip) -> Result<()> {
 /// What a mask needs of the project's assets and media.
 fn check_assets(c: &Clip, check: &dyn AssetCheck) -> Result<()> {
     let Some(m) = &c.mask else { return Ok(()) };
+    // Farther than any source reaches, or finer than its clock, no frame could be found by it.
+    crate::state::valid_key_time(m.matte_start).map_err(|_| {
+        invalid(format!(
+            "matte_start must be within 1000000 s either way, as a fraction whose denominator is at most 1000000; {} s is not",
+            m.matte_start
+        ))
+    })?;
     if let Some(hash) = &m.svg {
         if check.kind(hash)? != Some(AssetKind::Svg) {
             return Err(invalid(format!(

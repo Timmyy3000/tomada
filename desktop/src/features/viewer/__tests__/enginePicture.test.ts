@@ -228,7 +228,7 @@ describe("the preview engine's queue", () => {
     const q2 = new PictureQueue(vi.fn());
     q2.set(work(none.e, { stretches: [S(0)] }));
     await settle();
-    expect(q2.failed.get("s0")).toBe(NO_ROOM);
+    expect(q2.failed.get("s0")?.message).toBe(NO_ROOM);
   });
 
   it("stops a stretch for a new frame, takes it up again after, and draws only the latest frame of a scrub", async () => {
@@ -258,7 +258,7 @@ describe("the preview engine's queue", () => {
     jobs[1]!.fail(new Error("gpu_memory"));
     await settle();
     expect(jobs).toHaveLength(2);
-    expect(q.failed.get("edited")).toBe("gpu_memory");
+    expect(q.failed.get("edited")).toEqual({ message: "gpu_memory" });
     q.retry();
     await settle();
     expect(jobs).toHaveLength(3);

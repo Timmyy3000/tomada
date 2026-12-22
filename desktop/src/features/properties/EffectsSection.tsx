@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
-import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectsOf, maxRadius } from "../../domain/effects";
+import { applyEffectOp, BLUR_RANGE, clampRadius, DEFAULT_BLUR_RADIUS, effectName, effectsOf, maxRadius } from "../../domain/effects";
 import type { EditOp } from "../../domain/edits";
 import type { Clip, Effect } from "../../domain/types";
 import { keyframesOf, radiusTarget, valueAt } from "../../domain/properties";
@@ -33,6 +33,18 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
       </div>
       {effects.length === 0 && <p className={styles.hint}>No effects. Add one with +, or from the wand in the tool rail.</p>}
       {effects.map((e) => {
+        if (e.effect !== "blur") {
+          return (
+            <FileRow
+              key={e.id}
+              effect={e}
+              name={name}
+              disabled={blocked}
+              onBypass={(bypass, label, undoLabel) => edit({ type: "updateEffect", clipId: clip.id, id: e.id, patch: { bypass } }, label, undoLabel)}
+              onRemove={(label, undoLabel) => edit({ type: "removeEffect", clipId: clip.id, id: e.id }, label, undoLabel)}
+            />
+          );
+        }
         // A keyed radius (17F) shows its value at the playhead, and a typed one sets the key there.
         const target = radiusTarget(e.id);
         const keyed = keyframesOf(clip, target).length > 0;
@@ -82,6 +94,42 @@ export function EffectsSection({ clip, name, locked }: { clip: Clip; name: strin
         );
       })}
     </section>
+  );
+}
+
+/** An effect written as a file: on, off or gone. Its values are the agent's to change for now. */
+function FileRow({
+  effect,
+  name,
+  disabled,
+  onBypass,
+  onRemove,
+}: {
+  effect: Effect;
+  name: string;
+  disabled: string | null;
+  onBypass: (bypass: boolean, label: string, undoLabel: string) => void;
+  onRemove: (label: string, undoLabel: string) => void;
+}) {
+  const off = !!effect.bypass;
+  const what = effectName(effect);
+  return (
+    <div className={styles.effect} data-bypassed={off || undefined}>
+      <div className={styles.effectHead}>
+        <IconButton
+          label={off ? `Turn ${what} on for ${name}` : `Turn ${what} off for ${name}`}
+          disabled={!!disabled}
+          onClick={() => onBypass(!off, `Turned ${what} ${off ? "on" : "off"} for ${name}`, `Turn ${what} ${off ? "on" : "off"} for ${name}`)}
+        >
+          {off ? <EyeOff size={16} /> : <Eye size={16} />}
+        </IconButton>
+        <span className={styles.effectName}>{what}</span>
+        <IconButton label={`Remove ${what} from ${name}`} disabled={!!disabled} onClick={() => onRemove(`Removed ${what} from ${name}`, `Remove ${what} from ${name}`)}>
+          <Trash2 size={16} />
+        </IconButton>
+      </div>
+      <p className={styles.hint}>{disabled ?? "Ask the agent to change its settings."}</p>
+    </div>
   );
 }
 

@@ -379,6 +379,69 @@ fn a_matte_stays_on_its_source_frames() {
     assert_eq!(e.code, Code::NotFound, "a matte that is gone is an error, cached frame or not: {e}");
 }
 
+/// A matte covers the source edge to edge whatever its own size and shape: a
+/// box at x 4n .. 4n + 40, y 40 .. 120 of the canvas in its frame n.
+#[test]
+fn a_matte_of_another_size_fits_its_source() {
+    let root = Root::new("sizes");
+    let mut s = Studio::new(&root);
+    root.media("square.mkv", "color=white:size=90x90:rate=30:duration=2", "");
+    let square = s.import("square.mkv");
+    for (w, h) in [(W / 2, H / 2), (W * 2, H * 2), (W / 2, H), (W / 4, H * 2)] {
+        let (sx, sy) = (w as f64 / W as f64, h as f64 / H as f64);
+        let lit = format!("255*gte(X,4*N*{sx})*lt(X,(4*N+40)*{sx})*between(Y,40*{sy},120*{sy}-1)");
+        let file = format!("matte-{w}x{h}.mkv");
+        root.media(
+            &file,
+            &format!("color=black:size={w}x{h}:rate=30:duration=2"),
+            &format!("format=rgb24,geq=r='{lit}':g='{lit}':b='{lit}'"),
+        );
+        let matte = s.import(&file);
+        s.mask(json!({ "matte": matte }));
+        for k in [1i64, 7, 23, 58, 12] {
+            let range = (Some(Time::new(k, 30).unwrap()), Some(Time::new(k + 1, 30).unwrap()));
+            let shown = s.ws.timeline_inspect(P, Some(s.head), range.0, range.1).unwrap().video[0]
+                .source_first_frame
+                .unwrap();
+            // Cached and clean alike: see `frame`.
+            let rgb = s.frame(k);
+            let what = format!("{w} x {h}, frame {k}");
+            let x = middle(&rgb, 80);
+            near(x, 4.0 * shown as f64 + 20.0, 0.1, &what);
+            near(row(&rgb, 80), 40.0, 0.1, &what);
+            near(column(&rgb, x as usize), 80.0, 0.1, &what);
+            let y = (0..H).map(|y| at(&rgb, x as usize, y) * (y as f64 + 0.5)).sum::<f64>() / column(&rgb, x as usize);
+            near(y, 80.0, 0.1, &what);
+        }
+        // Grown by pixels of the canvas, not of the matte. A soft edge is found to within a pixel.
+        s.mask(json!({ "matte": matte, "grow": 10 }));
+        near(row(&s.frame(23), 80), 60.0, 1.5, &format!("{w} x {h} grown"));
+
+        // On a square source framed `fit`, the box is as large a part of the picture as it is of the matte.
+        s.edit(
+            json!([{ "op": "add_clip", "id": "q", "media": square, "stream": "video", "track": 2, "start": 0, "duration": 2, "framing": "fit" },
+            { "op": "set_mask", "clip": "q", "mask": { "matte": matte } }, { "op": "set_mask", "clip": "w", "mask": { "path": "M0 0H1V1Z" } }]),
+        );
+        let rgb = s.frame(31);
+        near(row(&rgb, 80), 40.0 * 180.0 / 320.0, 0.2, &format!("{w} x {h} on a square"));
+        near(column(&rgb, middle(&rgb, 80) as usize), 80.0, 0.2, &format!("{w} x {h} on a square"));
+        s.edit(json!([{ "op": "remove_clip", "id": "q" }]));
+    }
+    // Lines one pixel wide, in a matte four times as large as the picture: a quarter of each pixel
+    // is lit, wherever the lines fall, and none is missed.
+    root.media(
+        "lines.mkv",
+        &format!("color=black:size={}x{}:rate=30:duration=2", W * 4, H * 4),
+        "format=rgb24,geq=r='255*eq(mod(X,4),1)':g='255*eq(mod(X,4),1)':b='255*eq(mod(X,4),1)'",
+    );
+    let lines = s.import("lines.mkv");
+    s.mask(json!({ "matte": lines }));
+    let rgb = s.frame(3);
+    for (x, y) in [(3, 3), (160, 90), (301, 177)] {
+        near(at(&rgb, x, y), 0.25, 0.005, "a line in every pixel");
+    }
+}
+
 /// The shot the masks are for: the same clip twice, soft below, one part sharp above, and a title between.
 #[test]
 fn one_part_stays_sharp_over_a_soft_picture_with_words_between() {
@@ -437,6 +500,15 @@ fn what_a_mask_cannot_be_is_refused() {
     s.refused(mask(json!({ "path": BOX, "grow": -101 })), "from -100 to 100");
     s.refused(mask(json!({ "path": BOX, "matte_start": 1 })), "goes with matte");
     s.refused(json!({ "op": "set_mask", "clip": "none", "mask": null }), "no clip with id");
+    // A start no source reaches, or finer than any clock, would leave no frame to draw.
+    let white = s.import("white.mkv");
+    for start in ["1000001", "-1000001", "9000000000000000000", "1/1000001", "1/9000000000000000000"] {
+        s.refused(mask(json!({ "matte": white, "matte_start": start })), "matte_start must be within 1000000 s");
+    }
+    s.mask(json!({ "matte": white, "matte_start": "-999999999999/1000000" }));
+    s.frame(3);
+    s.ws.project_replay(P).unwrap();
+    s.mask(Value::Null);
     let key = |param: Value, value: Value| json!({ "op": "set_keyframe", "clip": "w", "property": "mask", "param": param, "at": 0, "value": value });
     s.refused(key(json!("feather"), json!(1)), "has no mask");
     s.mask(json!({ "path": BOX }));
@@ -470,6 +542,20 @@ fn a_batch_leaves_out_what_is_so_already() {
         (12.0, 3.0, 1)
     );
     s.ws.project_replay(P).unwrap();
+    // Sent again under its batch_id, a batch answers with the first result whole, also in another
+    // process and after more edits.
+    let typed: Vec<Op> =
+        serde_json::from_value(json!([{ "op": "set_transform", "clip": "w", "x": 12 }, { "op": "set_transform", "clip": "w", "rotation": 5 }])).unwrap();
+    let first = s.ws.edit_apply(P, s.head, &typed, Some("again"), None).unwrap();
+    assert_eq!(first.notes, ["ops[0] was left out: set_transform changes nothing"]);
+    let after = s.ws.edit_undo(P, first.revision).unwrap();
+    for _ in 0..2 {
+        let again = s.ws.edit_apply(P, s.head, &typed, Some("again"), None).unwrap();
+        assert!(again.retried && !first.retried);
+        assert_eq!(tomada::Commit { retried: false, ..again }, first);
+        s.ws = Workspace::without_cache(&root.0).unwrap();
+    }
+    s.head = after.revision;
     // One undo takes back what it did.
     let undone = s.ws.edit_undo(P, s.head).unwrap();
     assert_eq!(undone.state_hash, s.ws.project_status(P, Some(before)).unwrap().state_hash);

@@ -39,7 +39,7 @@ And for any of them:
 
 **A shape** is in canvas pixels as the clip lies without a transform: draw it over a frame of the untransformed clip and it fits. `x`, `y` and `scale` place an SVG as `add_vector` does; for a path they move and size its coordinates.
 
-**A matte** covers the clip's source picture edge to edge, whatever its own size, and belongs to the clip's source. Each source frame takes the matte frame nearest to it in time, so trimming, moving, cutting and joining the clip never puts them out of step. A matte of part of the source starts at `matte_start`, in seconds of the source. Outside the matte, its first or last frame is held, and `timeline_inspect` warns. Import the matte with `media_import`; it is linked, checked and copied along like any media. Brightness is 0.2126 R + 0.7152 G + 0.0722 B of the encoded values. Lossless or high-quality mattes give the cleanest edges.
+**A matte** covers the clip's source picture edge to edge, whatever its own size and shape (one of another shape is stretched to it), and belongs to the clip's source. Each source frame takes the matte frame nearest to it in time, so trimming, moving, cutting and joining the clip never puts them out of step. A matte of part of the source starts at `matte_start`, in seconds of the source. Outside the matte, its first or last frame is held, and `timeline_inspect` warns. Import the matte with `media_import`; it is linked, checked and copied along like any media. Brightness is 0.2126 R + 0.7152 G + 0.0722 B of the encoded values. Lossless or high-quality mattes give the cleanest edges.
 
 ## Where it applies
 

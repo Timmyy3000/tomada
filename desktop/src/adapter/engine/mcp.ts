@@ -24,6 +24,7 @@ export type EngineErrorCode =
   | "render"
   | "media"
   | "no_space"
+  | "effect_not_allowed"
   | "unsupported"
   | "protocol"
   | "timeout"

@@ -139,6 +139,12 @@ export interface TomadaClient {
    */
   showing?(projectId: Id | null): void;
 
+  /** Desktop app: ask for the folder new projects go to (defaultFolder), or go back to the workspace. */
+  pickNewProjectsFolder?(): Promise<void>;
+  resetNewProjectsFolder?(): Promise<void>;
+  /** Whether that folder is one the user chose. */
+  readonly newProjectsElsewhere?: boolean;
+
   /**
    * Engine mode, desktop app: scheduled preview audio (decisions 0046, 0047). The preview engine and the pin of the
    * project as this client shows it, hearing `tracks` (app track ids; undefined for all, [] for none). Null when this
@@ -151,6 +157,9 @@ export interface TomadaClient {
    * can't draw itself. Null when this client can't, or the project isn't open.
    */
   enginePicture?(projectId: Id): EnginePicture | null;
+
+  /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
+  allowEffects?(projectId: Id): Promise<void>;
 
   listRecents(): Promise<RecentProject[]>;
   removeRecent(id: Id): Promise<void>;
@@ -183,6 +192,13 @@ export interface TomadaClient {
    * Desktop app: copy a file this app can't read (outside the workspace) into it and relink the asset there. Like
    * locateMedia, resolves to the asset now linked: a file with other contents comes back as new media (another id).
    */
+  /**
+   * The person's answer to "Allow these files?", for media outside the project's folder (MediaAsset.asks). Resolves to
+   * the project's media after it, and why the answer holds only until the app closes, if so. Only on their word.
+   */
+  answerOutsideMedia?(projectId: Id, assetIds: Id[], allow: boolean): Promise<{ media: MediaAsset[]; note: string | null }>;
+  /** The project's media again, for files that were still being looked for (MediaAsset.looking). */
+  lookAgain?(projectId: Id): Promise<MediaAsset[]>;
   copyMediaIn?(projectId: Id, assetId: Id): Promise<MediaAsset>;
   /** Desktop app: choose where a missing file is now and relink the asset to it. Null when the dialog was cancelled. */
   locateMedia?(projectId: Id, assetId: Id): Promise<MediaAsset | null>;

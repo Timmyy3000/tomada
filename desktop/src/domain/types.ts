@@ -39,6 +39,10 @@ export interface MediaAsset {
   statusDetail?: string;
   /** Outside the workspace folder: it may preview (the host allowed the file), but export can't read it yet. */
   outside?: true;
+  /** Outside the project's folder and not allowed by the user, so nothing has looked at it. `refused`: they said no. */
+  asks?: { path: string; network: boolean; refused: boolean };
+  /** Allowed, and its disk or server hasn't said yet whether it is there. */
+  looking?: true;
   addedAt: number;
 }
 
@@ -124,8 +128,9 @@ export interface Clip {
  */
 export interface Effect {
   id: Id;
-  effect: "blur";
-  /** Blur radius in canvas pixels at the framed size (transform scale 1), 0–100. */
+  /** "blur", or the name of an effect file (docs/effect-files.md), which only the engine draws. */
+  effect: string;
+  /** Blur radius in canvas pixels at the framed size (transform scale 1), 0–100. 0 for any other effect. */
   radius: number;
   /** Off in preview and export, kept in the stack (the eye in Properties). */
   bypass?: true;
