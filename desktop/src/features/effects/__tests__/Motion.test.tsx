@@ -54,7 +54,7 @@ describe("Motion: Zoom in (17E)", () => {
 
   it("previews Zoom in in the viewer only: 30% at 0:12 up to 38% at 0:16", async () => {
     const { store, user } = await setup();
-    expect(screen.getByText("Moves in to the frame as it is now, over 4 s. Adds two scale keys you can change.")).toBeInTheDocument();
+    expect(screen.getByText("Moves in to this frame over 4 s. Adds two scale keys you can change.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(store.getState().motionPreview).toEqual({ clipId: "c-product", label: "Zoom in", keys: ZOOM });
     expect(store.getState().frame).toBe(366);
@@ -106,10 +106,10 @@ describe("Motion: Zoom in (17E)", () => {
     await act(() => key("opacity", 30, 40));
     await user.click(screen.getByRole("button", { name: "Zoom in" }));
     await user.click(screen.getByRole("button", { name: "Apply to product.mp4" }));
-    const dialog = screen.getByRole("alertdialog", { name: "Replace 2 scale keys?" });
+    const dialog = screen.getByRole("dialog", { name: "Replace 2 scale keys?" });
     expect(dialog).toHaveTextContent("Zoom in sets the scale of product.mp4. Its other keys stay as they are.");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(keyframesOf(product(store), { property: "scale" }).map((k) => k.value)).toEqual([50, 60]);
     await user.click(screen.getByRole("button", { name: "Apply to product.mp4" }));
     await user.click(screen.getByRole("button", { name: "Replace" }));

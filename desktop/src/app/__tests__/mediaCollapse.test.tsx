@@ -91,7 +91,7 @@ describe("collapsing the Media panel", () => {
     await user.type(search(), "street");
     await user.click(screen.getByRole("button", { name: "Effects" }));
     expect(screen.getByRole("tab", { name: "Effects" })).toBeVisible();
-    expect(screen.getByRole("searchbox", { name: "Search filters" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Search effects" })).toBeVisible();
     expect(screen.queryByRole("searchbox", { name: "Search media" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
     await user.click(railMedia());

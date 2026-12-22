@@ -9,6 +9,7 @@ import { formatCompact } from "../../domain/time";
 import type { Cue, Id } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Foot, HeadActions } from "../media/library";
+import shared from "../media/library.module.css";
 import styles from "./CaptionsPanel.module.css";
 
 /**
@@ -54,7 +55,7 @@ export function Transcript({
       </h3>
       <HeadActions>
         <IconButton label={query === null ? "Search the transcript" : "Close search"} aria-expanded={query !== null} onClick={() => setQuery((q) => (q === null ? "" : null))}>
-          <Search size={17} aria-hidden />
+          <Search size={16} aria-hidden />
         </IconButton>
         <Popover
           open={menu}
@@ -67,7 +68,7 @@ export function Transcript({
             </IconButton>
           }
         >
-          <Menu label="Caption options">
+          <Menu label="Caption options" className={`${styles.menu} ${shared.thin}`}>
             {onGenerate && (
               <MenuItem icon={<RefreshCw size={15} />} reason={autoBlocked} onClick={from(onGenerate)}>
                 Generate again
@@ -134,7 +135,7 @@ export function Transcript({
               )
             }
           >
-            <p>The voices have changed since these lines were written.</p>
+            <p className={styles.changed}>The voices have changed since these lines were written.</p>
           </Foot>
         )
       )}

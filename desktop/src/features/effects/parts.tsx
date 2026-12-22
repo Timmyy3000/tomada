@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Film } from "lucide-react";
+import { Film, Music, Shapes, Type, type LucideIcon } from "lucide-react";
 import { isVisible } from "../../app/layout/model";
 import { useLayout } from "../../app/layout/store";
 import { Button } from "../../components/Button";
@@ -7,6 +7,7 @@ import { clipName } from "../../domain/clips";
 import type { Clip, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Blank } from "../media/library";
+import shared from "../media/library.module.css";
 import { usePoster } from "../media/posters";
 import { isAudioTrack } from "../timeline/trackStyle";
 import styles from "./EffectsPanel.module.css";
@@ -28,11 +29,13 @@ export function filterTarget(project: Project, selected: string[]): Clip | undef
     .sort((a, b) => (order.get(a.trackId) ?? 0) - (order.get(b.trackId) ?? 0))[0];
 }
 
-/** The clip a panel works on, what it is called and the file its tile shows: its own, or the film's first while none is picked. */
+/** The clip a panel works on, what it is called and the file its tile shows: its own, or that of the clip under the playhead. */
 export function useTarget(project: Project) {
   const selected = useEditor((s) => s.selectedClipIds);
   const clip = filterTarget(project, selected);
-  const shown = clip ?? project.sequence.clips.find((c) => isPictureClip(project, c));
+  // An id, so nothing is drawn again until another clip comes under the playhead.
+  const under = useEditor((s) => (clip ? null : (project.sequence.clips.find((c) => c.start <= s.frame && s.frame < c.start + c.duration && isPictureClip(project, c))?.id ?? null)));
+  const shown = clip ?? project.sequence.clips.find((c) => c.id === under);
   return { clip, name: clip ? clipName(project.media, clip, "clip") : "", asset: project.media.find((m) => m.id === shown?.assetId) };
 }
 
@@ -62,7 +65,7 @@ export function Tool({ previewing, children, foot }: { previewing: boolean; chil
   useEffect(() => () => latest.current(), []);
   return (
     <div
-      className={styles.tool}
+      className={`${styles.tool} ${shared.thin}`}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || !previewing) return;
         e.stopPropagation();
@@ -76,9 +79,9 @@ export function Tool({ previewing, children, foot }: { previewing: boolean; chil
 }
 
 /** The clip the tiles are for. */
-export const OnClip = ({ name }: { name: string }) => (
+export const OnClip = ({ name, icon: Icon = Film }: { name: string; icon?: LucideIcon }) => (
   <p className={styles.onClip}>
-    <Film size={14} aria-hidden />
+    <Icon size={14} aria-hidden />
     <span>{name}</span>
   </p>
 );
@@ -106,11 +109,15 @@ export function NotAPicture({ project, tool }: { project: Project; tool: string 
   const clip = project.sequence.clips.find((c) => c.id === clipId);
   const layer = project.sequence.layers?.find((l) => l.id === layerId);
   if (!clip && !layer) return null;
-  const what = clip ? (clip.text ? `${clipName(project.media, clip)} is text` : `${clipName(project.media, clip)} is sound here`) : layer!.kind === "text" ? "What is selected is text" : "What is selected is a graphic";
+  const text = clip ? !!clip.text : layer!.kind === "text";
+  const name = clip ? clipName(project.media, clip) : text ? layer!.words || "Text" : "Graphic";
   return (
-    <Blank title={`${tool} on video clips`} actions={<Button onClick={() => api.getState().setDockTab("properties")}>Open Properties</Button>}>
-      <p>{what}. Its settings are in Properties.</p>
-    </Blank>
+    <>
+      <OnClip name={name} icon={text ? Type : clip ? Music : Shapes} />
+      <Blank title={`${tool} on video clips`} actions={<Button onClick={() => api.getState().setDockTab("properties")}>Open Properties</Button>}>
+        <p>{text ? `${name} is text. Its look is in Properties.` : clip ? `${name} is sound here. Its settings are in Properties.` : "This is a graphic. Its look is in Properties."}</p>
+      </Blank>
+    </>
   );
 }
 

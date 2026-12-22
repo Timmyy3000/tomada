@@ -28,6 +28,7 @@ export function EffectsTool() {
 
   const picked = preview?.label && preview.clipId === clip?.id ? preview : null;
   const tiles = FILTERS.filter((f) => f.ready && f.name.toLowerCase().includes((query ?? "").trim().toLowerCase()));
+  const names = [...new Set((clip ? effectsOf(clip) : []).filter((e) => !e.bypass).map(effectName))];
   const on = clip ? effectsOf(clip).filter((e) => !e.bypass) : [];
   const selection = useEditor((s) => s.selectedClipIds.length + s.selectedLayerIds.length > 0 && !filterTarget(project, s.selectedClipIds));
 
@@ -41,8 +42,8 @@ export function EffectsTool() {
     if (!picked)
       return (
         on.length > 0 && (
-          <Foot title={[...new Set(on.map(effectName))].join(", ")} actions={<Button onClick={() => api.getState().setDockTab("properties")}>Settings</Button>}>
-            <p>On this clip.</p>
+          <Foot title={`${names.join(", ")} ${names.length === 1 ? "is" : "are"} on`} actions={<Button onClick={() => api.getState().setDockTab("properties")}>Settings</Button>}>
+            <p>Turn it off or change it in Properties.</p>
           </Foot>
         )
       );
@@ -73,7 +74,7 @@ export function EffectsTool() {
     <Tool previewing={!!picked} foot={foot()}>
       <HeadActions>
         <IconButton label={query === null ? "Search effects" : "Close search"} aria-expanded={query !== null} onClick={() => setQuery(query === null ? "" : null)}>
-          <Search size={17} aria-hidden />
+          <Search size={16} aria-hidden />
         </IconButton>
       </HeadActions>
       {query !== null && (
@@ -89,7 +90,8 @@ export function EffectsTool() {
           onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), setQuery(null))}
         />
       )}
-      {clip ? <OnClip name={name} /> : <p className={styles.note}>Select a video clip to add one.</p>}
+      {clip ? <OnClip name={name} /> : <p className={styles.lead}>Select a video clip to add one. These show the clip under the playhead.</p>}
+      <h3 className={styles.group}>Built in</h3>
       <div className={styles.grid}>
         {tiles.map((t) => (
           <Tile key={t.id} name={t.name} trying={!!picked} on={on.some((e) => e.effect === t.id)} blocked={clip ? undefined : "Select a video clip on the timeline first"} onClick={pick}>

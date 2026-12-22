@@ -10,7 +10,7 @@ async function editor() {
   vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
   render(<App client={new FixtureClient()} />);
   const user = userEvent.setup({ delay: null });
-  await user.click(await screen.findByText("First walkthrough"));
+  await user.click(await screen.findByRole("button", { name: "Continue" }));
   await screen.findByRole("menubar", { name: "Editor" });
   return user;
 }

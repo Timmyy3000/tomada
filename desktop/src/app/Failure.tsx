@@ -1,5 +1,4 @@
 import { Component, useContext, useState, useSyncExternalStore, type ErrorInfo, type ReactNode } from "react";
-import { TriangleAlert } from "lucide-react";
 import { Button } from "../components/Button";
 import { StoreContext } from "../state/store";
 import styles from "./Failure.module.css";
@@ -31,7 +30,8 @@ class Catch extends Component<CatchProps, { failed: { error: unknown } | null }>
   }
 }
 
-function Reason({ error }: { error: unknown }) {
+/** The program's own words, for whoever asks. */
+export function Reason({ error }: { error: unknown }) {
   return (
     <details className={styles.details}>
       <summary>Details</summary>
@@ -63,10 +63,9 @@ function PanelFailed({ name, dark, error, again }: { name: string; dark: boolean
   const safe = useWorkIsSafe();
   return (
     <div className={styles.panel} role="alert" data-dark={dark || undefined} data-panel-failed={name}>
-      <TriangleAlert size={20} aria-hidden />
-      <strong>{name} stopped working</strong>
-      <span>{safe} The rest of Tomada goes on.</span>
-      <Button compact onClick={again}>
+      <strong>{name} stopped</strong>
+      <span>{safe} Everything else still works.</span>
+      <Button onClick={again}>
         Show it again
       </Button>
       <Reason error={error} />
@@ -108,21 +107,19 @@ function ScreenFailed({ error, again }: { error: unknown; again: () => void }) {
   return (
     <main className={styles.screen}>
       <div className={styles.card} role="alert">
-        <h1 className={styles.title}>Tomada ran into a problem</h1>
-        <p className={styles.text}>
-          {open ? `Something went wrong while showing ${project.name}. ${safe}` : "Something went wrong while showing your projects. Nothing in them has changed."}
-        </p>
+        <h1 className={styles.title}>{`${open ? project.name : "Your projects"} couldn't be shown`}</h1>
+        <p className={styles.text}>{open ? `${safe} Open it again to carry on.` : "Nothing in them has changed."}</p>
+        <Reason error={error} />
         <div className={styles.actions}>
-          <Button variant="primary" disabled={busy} autoFocus onClick={() => void back()}>
-            {open ? (busy ? "Opening…" : "Bring the project back") : "Try again"}
-          </Button>
           {open && (
             <Button disabled={busy} onClick={home}>
-              Go to projects
+              Back to Home
             </Button>
           )}
+          <Button variant="primary" disabled={busy} autoFocus onClick={() => void back()}>
+            {open ? (busy ? "Opening…" : "Open it again") : "Try again"}
+          </Button>
         </div>
-        <Reason error={error} />
       </div>
     </main>
   );
@@ -137,12 +134,12 @@ export function AppBoundary({ children, restart = () => location.reload() }: { c
           <div className={styles.card} role="alert">
             <h1 className={styles.title}>Tomada ran into a problem</h1>
             <p className={styles.text}>Start again, then open your project from the list. Everything saved in it is still there.</p>
+            <Reason error={error} />
             <div className={styles.actions}>
               <Button variant="primary" autoFocus onClick={restart}>
                 Start again
               </Button>
             </div>
-            <Reason error={error} />
           </div>
         </main>
       )}

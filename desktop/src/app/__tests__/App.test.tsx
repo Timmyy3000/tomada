@@ -50,8 +50,8 @@ describe("starting a project from files", () => {
     const client = new FixtureClient();
     render(<App client={client} />);
     const user = userEvent.setup({ delay: null });
-    await user.click(await screen.findByText("First walkthrough"));
-    await screen.findByRole("button", { name: "Back to projects" });
+    await user.click(await screen.findByRole("button", { name: "Continue" }));
+    await screen.findByRole("menubar", { name: "Editor" });
     for (const type of ["dragover", "drop"]) {
       const e = new Event(type, { bubbles: true, cancelable: true }) as Event & { dataTransfer: { types: string[]; dropEffect: string } };
       e.dataTransfer = { types: ["Files"], dropEffect: "copy" };
@@ -69,7 +69,7 @@ describe("the desktop session record", () => {
     const { unmount } = render(<App client={client} />);
     await screen.findByText("First walkthrough");
     expect(showing).toHaveBeenLastCalledWith(null);
-    await userEvent.setup({ delay: null }).click(screen.getByText("First walkthrough"));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Continue" }));
     await vi.waitFor(() => expect(showing).toHaveBeenLastCalledWith("p-walkthrough"));
     unmount();
     expect(showing).toHaveBeenLastCalledWith(null);
