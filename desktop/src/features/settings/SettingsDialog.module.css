@@ -230,4 +230,4 @@
 .install { padding-right: var(--space-24); display: flex; align-items: center; min-height: 40px; color: var(--color-text-muted); }
 /* The folder new projects go to: a long path wraps rather than widening the dialog. */
 .folder { margin: 0; overflow-wrap: anywhere; color: var(--color-text-muted); }
-.folderButtons { display: flex; gap: var(--space-8); }
+.folderButtons { display: flex; gap: var(--space-8); margin-top: var(--space-8); }
