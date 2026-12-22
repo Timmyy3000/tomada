@@ -103,11 +103,11 @@ describe("text and graphics on the timeline", () => {
     expect(store.getState().selectedLayerIds).toEqual([]);
   });
 
-  it("has a track's eye and lock on every row; a group's act on all in it, and its rows say so", async () => {
+  it("has a track's eye on every row, or its lock; a group's act on all in it, and its rows say so", async () => {
     const { store } = await setup();
     const state = (key: "hidden" | "locked") => store.getState().project!.sequence.layers!.filter((l) => l[key]).map((l) => l.id);
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
-    for (const row of document.querySelectorAll("[data-layer-row]")) expect([...row.querySelectorAll("[data-slot]")].map((b) => b.getAttribute("data-slot"))).toEqual(["state", "lock"]);
+    for (const row of document.querySelectorAll("[data-layer-row]")) expect([...row.querySelectorAll("[data-slot]")].map((b) => b.getAttribute("data-slot"))).toEqual(["state"]);
 
     fireEvent.click(bar(/^Hide We are$/));
     await vi.waitFor(() => expect(state("hidden")).toEqual(["line-we-hot-1", "line-we-2", "line-are-3"]));
@@ -119,8 +119,12 @@ describe("text and graphics on the timeline", () => {
     await act(() => store.getState().undo());
     expect(state("hidden")).toHaveLength(3);
 
-    fireEvent.click(bar(/^Lock We are$/));
+    fireEvent.click(bar(/^Row of We are$/));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Lock" }));
     await vi.waitFor(() => expect(state("locked")).toHaveLength(3));
+    // The lock stands in the eye's place, and lets go of all of it.
+    fireEvent.click(bar(/^Unlock We are$/));
+    await vi.waitFor(() => expect(state("locked")).toHaveLength(0));
   });
 
   it("hides one group of a shared row from its right-click menu and from Properties", async () => {
@@ -147,7 +151,7 @@ describe("text and graphics on the timeline", () => {
     fireEvent.click(eye);
     fireEvent.contextMenu(bar(/^We are, 3 layers/), { button: 2 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Lock" }));
-    expect(screen.getByText("Not yet.")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Lock" })).toHaveAttribute("title", "Not yet.");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(store.getState().project!.sequence.layers!.some((l) => l.hidden || l.locked)).toBe(false);

@@ -1,9 +1,10 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { keyframesOf, retimeRange, sameTarget, targetKey } from "../../domain/properties";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Id, Keyframe, KeyTarget, KeyValue, Sequence, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import timeline from "../timeline/Timeline.module.css";
 import styles from "./KeyLanes.module.css";
 
 /*
@@ -49,13 +50,13 @@ export const KeyLanesToggle = memo(function KeyLanesToggle({ seq, track }: { seq
   return (
     <button
       type="button"
-      className={styles.toggle}
+      className={timeline.arrow}
       aria-expanded={open}
       aria-label={`${open ? "Hide" : "Show"} keyframes on ${track.ref}`}
       title={`${open ? "Hide" : "Show"} keyframes`}
       onClick={() => api.getState().toggleKeyLanes(track.id)}
     >
-      {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
+      <ChevronRight size={12} aria-hidden />
     </button>
   );
 });

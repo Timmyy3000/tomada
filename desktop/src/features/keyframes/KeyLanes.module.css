@@ -1,24 +1,4 @@
-/* 17G/H (60522, 60612): the disclosure in the track header, and one lane per animated property under the row. */
-.toggle {
-  position: absolute;
-  left: 22px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-.toggle:hover { background: var(--color-pressed); color: var(--color-text); }
-.toggle { --focus-ring-offset: 1px; }
-
+/* 17G/H: one lane per animated property under the row. */
 .lanes { position: absolute; left: 0; right: 0; }
 .lane { position: relative; height: 36px; }
 .label {
@@ -75,7 +55,4 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .toggle { transition: background-color 120ms ease; }
 }

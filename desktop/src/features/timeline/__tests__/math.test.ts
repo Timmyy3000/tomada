@@ -48,7 +48,7 @@ describe("ruler math", () => {
     // The panel less the track heads and 10 px at its right.
     const wide = 1096 - TRACK_AREA_LEFT - 10;
     expect(sc.usable).toBe(wide);
-    expect(sc.pxPerFrame * FPS).toBe(wide / 32);
+    expect(sc.pxPerFrame * FPS).toBeCloseTo(wide / 32, 6);
     expect(timeToX(12 * FPS, sc.pxPerFrame) / sc.usable).toBeCloseTo(0.375, 6);
     expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(wide, 6);
   });
@@ -77,7 +77,7 @@ describe("ruler math", () => {
         expect(Number.isInteger(sc.usable)).toBe(true);
         expect(Number.isInteger(sc.contentWidth)).toBe(true);
         // The scroller content at Fit is TRACK_AREA_LEFT + contentWidth + right inset.
-        if (z === 1) expect(112 + sc.contentWidth + 8).toBeLessThanOrEqual(w);
+        if (z === 1) expect(TRACK_AREA_LEFT + sc.contentWidth + 10).toBeLessThanOrEqual(w);
       }
       // The same whole-pixel width gives the same scale, so sub-pixel resizes don't re-layout.
       expect(timelineScale(w, 32 * FPS, 1, FPS)).toEqual(timelineScale(Math.floor(w), 32 * FPS, 1, FPS));

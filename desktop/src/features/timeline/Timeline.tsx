@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { clampTrim, rowKind, ripplePlan, splitPlan, type DragContext } from "./editMath";
+import { clampTrim, rowKind, type DragContext } from "./editMath";
 import { DEFAULT_PANEL_WIDTH, MAX_ZOOM, RULER_HEIGHT, scrollForZoom, snapThresholdFrames, timelineScale, timeToX, TRACK_AREA_LEFT, TRACK_AREA_RIGHT_INSET, xToTime, scrollTo, fitRows, tallRow } from "./timelineMath";
 import { CORNER_INSET, OverlayScroll } from "../../components/OverlayScroll";
 import { isAudioTrack } from "./trackStyle";
@@ -15,7 +15,7 @@ import { LayerRows, usualRow, useLayerRows } from "./LayerRows";
 import { Keep } from "./Keep";
 import { EmptyBed } from "./EmptyBed";
 import { ClipView, TrimGhost, MIN_SOUND_BOX, NO_HANDLERS, NO_HANDLERS_REF, type ClipHandlers } from "./ClipView";
-import { TimelineToolbar, type Allowed } from "./TimelineToolbar";
+import { TimelineToolbar } from "./TimelineToolbar";
 import { Playhead, RulerBand } from "./Ruler";
 import { DragReadouts, DragMarks } from "./DragReadouts";
 import { TrackHead } from "./TrackHead";
@@ -54,7 +54,6 @@ function TimelineBody({ project }: { project: Project }) {
   const [linkHover, setLinkHover] = useState<Id | null>(null);
   const [trackMenu, setTrackMenu] = useState<Id | null>(null);
   const roleButtons = useRef(new Map<Id, HTMLButtonElement>());
-  const trackMenuAnchor = useRef<HTMLButtonElement | null>(null);
 
   const seq = project.sequence;
   const fps = seq.fps;
@@ -310,24 +309,6 @@ function TimelineBody({ project }: { project: Project }) {
   };
   fitNow.current = fitRowsToView;
 
-  // What the playhead allows: worked out on each tick, but the timeline renders only when one of them changes.
-  // It goes through every clip twice, so once per frame of the film, not once per render: a drag or a zoom has many.
-  const allowedAt = useMemo(() => {
-    let frame = -1;
-    let said = "";
-    return (at: Frames) => {
-      if (at === frame) return said;
-      const split = splitPlan(seq, selected, at);
-      const gap = ripplePlan(seq, "delete", at, selected, project.media);
-      frame = at;
-      return (said = JSON.stringify([{ n: split.ids.length, reason: split.reason }, gap.ok ? { ok: true } : { ok: false, reason: gap.reason }]));
-    };
-  }, [seq, selected, project.media]);
-  const atPlayhead = useEditor((s) => allowedAt(s.frame));
-  const [splitNow, closeGap] = useMemo(
-    () => JSON.parse(atPlayhead) as [{ n: number; reason: string | null }, Allowed],
-    [atPlayhead],
-  );
   // Delete needs an editable selection: something selected on an unlocked track (decision 15).
   const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
   const layerPicked = useEditor((s) => s.selectedLayerIds.length > 0 && !!s.project?.sequence.layers?.some((l) => !l.locked && s.selectedLayerIds.includes(l.id)));
@@ -346,6 +327,8 @@ function TimelineBody({ project }: { project: Project }) {
     if (row) row.push(c);
     else clipsOn.set(id, [c]);
   }
+  /** The tracks with something selected on them. */
+  const litTracks = useMemo(() => new Set(seq.clips.filter((c) => selected.includes(c.id)).map((c) => c.trackId)), [seq.clips, selected]);
   const heldClip = held && seq.clips.find((c) => c.id === held);
   const pinned = new Set([focused?.closest<HTMLElement>("[data-track-id]")?.dataset.trackId, reorder?.id, trackMenu, heldClip && heldClip.trackId, heldClip && geom(heldClip).trackId]);
   const handlers = useRef<ClipHandlers>(NO_HANDLERS);
@@ -368,8 +351,8 @@ function TimelineBody({ project }: { project: Project }) {
         </div>
       )}
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
-      <Keep deps={[seq, selected, closeGap, splitNow, canDelete, empty, fps, duration, fit, closest]}>
-        {() => <TimelineToolbar splitNow={splitNow} closeGap={closeGap} canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
+      <Keep deps={[canDelete, empty, fps, duration, fit, closest]}>
+        {() => <TimelineToolbar canDelete={canDelete} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
       </Keep>
 
       <OverlayScroll
@@ -406,7 +389,7 @@ function TimelineBody({ project }: { project: Project }) {
             </span>
           )}
           {reorderTrack && reorder?.gap != null && (
-            <div className={styles.reorderRule} style={{ top: reorderRuleY(reorderTrack, reorder.gap) - 1, width: TRACK_AREA_LEFT + scale.contentWidth }} aria-hidden />
+            <div className={styles.reorderRule} style={{ top: reorderRuleY(reorderTrack, reorder.gap) - 1.5, width: TRACK_AREA_LEFT + scale.contentWidth - 14 }} aria-hidden />
           )}
           {/* Tracks */}
           {empty && (
@@ -473,29 +456,30 @@ function TimelineBody({ project }: { project: Project }) {
               <div
                 key={t.id}
                 className={styles.row}
-                style={{ top, height: h }}
+                style={{ top, height: h, ...(reorder?.id === t.id ? { transform: `translateY(${reorder.by}px)` } : {}) }}
+                data-moving={reorder?.id === t.id || undefined}
                 data-track-id={t.id}
                 data-kind={rowKind(t)}
                 data-locked={t.locked || undefined}
                 data-reject={rejectTrack === t.id || undefined}
               >
                 {/* Neither the zoom nor the scroll changes it, so they don't draw it again. */}
-                <Keep deps={[seq, tracks, linkUp, keyLanes, layerRows, t, i, top, h, silent, picking, trackMenu === t.id, linkHover, reorder]}>
+                <Keep deps={[seq, tracks, linkUp, keyLanes, layerRows, t, i, top, h, litTracks.has(t.id), picking, trackMenu === t.id, linkHover, reorder]}>
                   {() => (
                     <TrackHead
                       seq={seq}
                       track={t}
                       top={top}
                       height={h}
+                      on={litTracks.has(t.id)}
                       picking={!!picking}
                       moving={moving}
                       menuOpen={trackMenu === t.id}
                       setTrackMenu={setTrackMenu}
                       onCloseMenu={closeTrackMenu}
-                      trackMenuAnchor={trackMenuAnchor}
                       roleButtons={roleButtons}
-                      // Centred between the two role icons, by the real distance between the rows (lanes may be open above).
-                      linkTop={linkUp.has(t.id) ? (h / 2 + rowHeight(tracks[i - 1]!) / 2 - (rowTop.get(t.id)! - rowTop.get(tracks[i - 1]!.id)!)) / 2 - 14 : null}
+                      // Centred between the two kind icons, by the real distance between the rows (lanes may be open above).
+                      linkTop={linkUp.has(t.id) ? (h / 2 + rowHeight(tracks[i - 1]!) / 2 - (rowTop.get(t.id)! - rowTop.get(tracks[i - 1]!.id)!)) / 2 - 6.5 : null}
                       linkShown={linkHover === t.id}
                       onLinkHover={(on) => setLinkHover(on ? linkKey(t.id) : null)}
                     />

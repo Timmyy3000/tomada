@@ -111,7 +111,7 @@ describe("playhead at the edge of the view", () => {
     const x = parseFloat(line.style.transform.replace(/[^\d.-]/g, "")) + 1;
     expect(line).not.toHaveAttribute("data-outside");
     act(() => {
-      el.scrollLeft = x; // the playhead now sits under the 144 px headers
+      el.scrollLeft = x; // the playhead now sits under the track heads
       el.dispatchEvent(new Event("scroll"));
     });
     expect(line).toHaveAttribute("data-outside");
