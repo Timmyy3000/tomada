@@ -4,7 +4,7 @@ import { clipEnd } from "../../domain/edits";
 import type { Clip, Frames, Id, MediaAsset, Project, Track } from "../../domain/types";
 import { clampTrim, formatSeconds, landingText, placementConsequence, rowKind, type MovePlan } from "./editMath";
 import { byHow, clock, movedBy, spanOf, trimmedTo } from "./names";
-import { RULER_HEIGHT, timeToX, TRACK_AREA_LEFT } from "./timelineMath";
+import { RULER_HEIGHT, timeToX } from "./timelineMath";
 import styles from "./Timeline.module.css";
 import type { At, Drag } from "./useClipDrag";
 import type { Span } from "./useRulerDrag";
@@ -45,6 +45,7 @@ const snappedAt = (label: string) => label.replace(/^Snaps to /, "at the ");
 
 /** What a drag says, by the pointer: one readout for every kind. Where a clip lands is also said to screen readers. */
 export function DragReadouts({
+  heads,
   project,
   fps,
   ppf,
@@ -57,6 +58,7 @@ export function DragReadouts({
   fileSlot,
   pending,
 }: {
+  heads: number;
   project: Project;
   fps: number;
   ppf: number;
@@ -76,7 +78,7 @@ export function DragReadouts({
       <Readout {...{ project, fps, drag, pickDrag, trimClip, trimAsset, reorder, slot, fileSlot }} />
       {/* Dropped files importing: a visible status where they will land, until they're placed. */}
       {pending.map((m) => (
-        <span key={m.key} className={styles.pending} style={{ left: TRACK_AREA_LEFT + timeToX(m.start, ppf) }} role="status" data-testid="pending-drop">
+        <span key={m.key} className={styles.pending} style={{ left: heads + timeToX(m.start, ppf) }} role="status" data-testid="pending-drop">
           {m.label}
         </span>
       ))}
@@ -84,7 +86,7 @@ export function DragReadouts({
   );
 }
 
-function Readout({ project, fps, drag, pickDrag, trimClip, trimAsset, reorder, slot, fileSlot }: Omit<Parameters<typeof DragReadouts>[0], "ppf" | "pending">) {
+function Readout({ project, fps, drag, pickDrag, trimClip, trimAsset, reorder, slot, fileSlot }: Omit<Parameters<typeof DragReadouts>[0], "heads" | "ppf" | "pending">) {
   if (reorder?.says) {
     return (
       <PointerReadout x={reorder.x} y={reorder.y} warn={!reorder.valid}>
@@ -159,6 +161,7 @@ const landsOn = (p: Extract<MovePlan, { ok: true }>["placement"], row: Id) => (p
 
 /** What a drag draws over the tracks: where clips were, what a trim takes away, the picked range, the snap line, and where files will land. */
 export function DragMarks({
+  heads,
   clips,
   ppf,
   drag,
@@ -172,6 +175,7 @@ export function DragMarks({
   rowHeight,
   lastRowBottom,
 }: {
+  heads: number;
   clips: readonly Clip[];
   ppf: number;
   drag: Drag | null;
@@ -185,17 +189,17 @@ export function DragMarks({
   rowHeight: (t: Track) => number;
   lastRowBottom: number;
 }) {
-  const X = (f: Frames) => TRACK_AREA_LEFT + timeToX(f, ppf);
+  const X = (f: Frames) => heads + timeToX(f, ppf);
   const snapLine = drag && drag.kind !== "range" ? drag.snap?.frame : undefined;
   const rowOf = (id: Id) => {
     const t = tracks.find((x) => x.id === id);
     return t && rowTop.has(id) ? { top: rowTop.get(id)!, height: rowHeight(t) } : undefined;
   };
   // Only what is moved or trimmed: a move of a whole film would be one box for every clip of it, so past a few there are none.
-  const moved = drag?.kind === "move" && drag.ids.length <= 12 && drag.plan?.ok && drag.plan.changed ? clips.filter((c) => drag.ids.includes(c.id)) : [];
+  const moved = drag?.kind === "move" && drag.ids.length <= 12 && drag.plan?.ok && drag.plan.changed ? clips.filter((c) => drag.ids.includes(c.id) && rowTop.has(c.trackId)) : [];
   const d = trimClip && drag?.kind === "trim" ? clampTrim(trimClip, drag.edge, drag.delta, trimAsset?.duration ?? Infinity) : 0;
   const shorter = drag?.kind === "trim" && (drag.edge === "start" ? d > 0 : d < 0);
-  const cut = shorter && trimClip ? clips.filter((c) => c === trimClip || drag.partners.includes(c.id)) : [];
+  const cut = shorter && trimClip ? clips.filter((c) => (c === trimClip || drag.partners.includes(c.id)) && rowTop.has(c.trackId)) : [];
   const [a, b] = pickDrag ? [Math.min(pickDrag.start, pickDrag.end), Math.max(pickDrag.start, pickDrag.end)] : [0, 0];
   const files = (m: FileSlot) => rowOf(m.rowId ?? "") ?? { top: RULER_HEIGHT, height: lastRowBottom - RULER_HEIGHT };
   return (

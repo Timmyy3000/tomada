@@ -1,0 +1,51 @@
+/* The mixer in the timeline: each track's level in its own head, 8 px in from both sides. */
+.title { flex: none; margin: 0; font-size: 14px; line-height: 18px; font-weight: var(--weight-semibold); }
+.says { flex: 1; min-width: 0; margin-left: 4px; overflow: hidden; color: var(--color-text-muted); text-overflow: ellipsis; white-space: nowrap; }
+
+/* In a track's head: after its kind icon, to 16 px from the lanes. */
+.inHead { position: absolute; inset: 0 16px 0 39px; }
+.fold.fold { left: 14px; width: auto; justify-content: flex-start; gap: 8px; color: var(--color-text-dim); font-size: var(--type-ui-size); white-space: nowrap; }
+.picture { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-video); }
+/* Where it was too loud, on the ruler and down the lanes. */
+.loudAt { position: absolute; z-index: 1; top: 28px; bottom: 54px; background: var(--color-error); opacity: 0.2; pointer-events: none; }
+.loudMark { position: absolute; top: 20px; height: 4px; border-radius: 2px; background: var(--color-error); pointer-events: none; }
+
+.strip { container-type: inline-size; display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--color-text-muted); }
+.name { flex: none; width: 62px; overflow: hidden; color: var(--color-text); text-overflow: ellipsis; white-space: nowrap; }
+/* The fader's line is 3 px, its meters 4 px each under it; together in the row's middle. */
+.fader { position: relative; flex: 1; min-width: 40px; height: 12px; }
+.fader::before, .fader::after { content: ""; position: absolute; top: 0; left: 0; height: 3px; border-radius: 2px; pointer-events: none; }
+.fader::before { right: 0; background: var(--color-hover); }
+.fader::after { width: calc(var(--at) * 100%); background: var(--color-text-muted); }
+/* It reaches 6 px past each end, so the 12 px knob's middle runs from one end to the other. */
+.slider { position: absolute; z-index: 1; top: -6.5px; left: -6px; width: calc(100% + 12px); height: 16px; margin: 0; appearance: none; background: transparent; cursor: pointer; }
+.slider::-webkit-slider-runnable-track { height: 16px; background: transparent; }
+.slider::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: 2px; border: 0; border-radius: 50%; background: var(--color-primary); }
+.meters { position: absolute; top: 10px; left: 0; right: 0; display: flex; flex-direction: column; gap: 2px; }
+.meter { height: 4px; border-radius: 2px; overflow: hidden; }
+.meter::before { content: ""; display: block; width: calc(var(--level, 0) * 100%); height: 100%; border-radius: 2px; background: var(--clip-audio-wave); }
+.meter[data-clipping]::before { background: var(--color-error); }
+.meter[data-unavailable] { background: repeating-linear-gradient(90deg, var(--color-hover) 0 4px, transparent 4px 8px); }
+.db { flex: none; width: 38px; padding: 0; border: 0; border-radius: var(--radius-thumb); background: transparent; color: var(--color-text); font: inherit; font-weight: var(--weight-semibold); text-align: right; }
+.db:hover { background: var(--color-hover); }
+.tools { flex: none; display: flex; gap: 8px; }
+.toggle { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--color-text-muted); cursor: pointer; }
+.toggle:hover { background: var(--color-hover); color: var(--color-text); }
+.toggle[aria-pressed="true"] { background: var(--color-hover); color: var(--color-text); }
+.toggle[data-solo][aria-pressed="true"] { background: var(--color-selected); color: var(--color-accent); }
+/* A stored solo the engine no longer applies: outlined, not filled. */
+.toggle[data-stale] { color: var(--color-accent); box-shadow: inset 0 0 0 1px var(--color-accent); }
+/* Not heard: muted, or another one is alone. */
+.strip[data-quiet] :is(.name, .db) { color: var(--color-text-dim); }
+.strip[data-quiet] .fader::after, .strip[data-quiet] .slider { opacity: 0.4; }
+.strip[data-quiet] .meters { visibility: hidden; }
+
+.master { position: absolute; left: 8px; bottom: 0; z-index: 5; height: 54px; padding: 5px 8px 6px; border-top: 1px solid var(--color-rule); background: var(--color-panel); }
+.master .strip { height: 42px; }
+.master .name { width: 85px; font-weight: var(--weight-semibold); }
+.peak, .loud { flex: none; width: 60px; text-align: right; white-space: nowrap; }
+.peak { color: var(--color-text-dim); }
+.loud { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 26px; padding: 0; border: 0; border-radius: var(--radius-small); background: var(--color-field); color: var(--color-error); font: inherit; font-weight: var(--weight-semibold); cursor: pointer; }
+.loud:hover { background: var(--color-hover); }
+/* A narrow head keeps the fader and gives up the name. */
+@container (max-width: 230px) { .strip > .name { display: none; } }

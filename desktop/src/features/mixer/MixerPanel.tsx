@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, Headphones, PanelRightClose, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -8,6 +8,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { RoleIcon } from "../timeline/TrackMenu";
 import { isAudioTrack, ROLE_LABEL } from "../timeline/trackStyle";
 import { readMeters, type MeterReading } from "../viewer/mixer";
+import { useMixerPanel } from "./levels";
 import styles from "./MixerPanel.module.css";
 
 /** How long the master's Peak readout holds its highest value before it follows the level down again. */
@@ -152,6 +153,10 @@ function Level({ label, db, onCommit, head, meters }: { label: string; db: numbe
 
 /** Audio mixer (group 19): takes over the right column. Mute is saved and is in the export; solo is for listening only. */
 export function MixerPanel({ onCollapse }: { onCollapse: () => void }) {
+  useLayoutEffect(() => {
+    useMixerPanel.setState({ shown: true });
+    return () => useMixerPanel.setState({ shown: false });
+  }, []);
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
   const { tracks: trackPeaks, master, tracksUnavailable } = useMeters();

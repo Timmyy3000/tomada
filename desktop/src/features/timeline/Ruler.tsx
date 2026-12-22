@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore, type CSSProperties, type HTMLAttribu
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import { formatCompact, formatRuler } from "../../domain/time";
 import { useEditor } from "../../state/store";
-import { RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX, TRACK_AREA_LEFT } from "./timelineMath";
+import { RULER_HEIGHT, rulerSteps, tickLabelLeft, timeToX } from "./timelineMath";
 import { clock } from "./names";
 import styles from "./Timeline.module.css";
 import type { Viewport } from "./viewport";
@@ -16,13 +16,14 @@ const PLAYHEAD_TOP = 4;
  * ruler labels beside it); the rest of the timeline, every clip and waveform, doesn't render on a tick.
  */
 export function Playhead({
+  heads,
   ppf,
   scroller,
   style,
   children,
   ...rest
-}: { ppf: number; scroller: RefObject<HTMLElement | null>; style: CSSProperties; children?: ReactNode } & HTMLAttributes<HTMLDivElement>) {
-  const x = useEditor((s) => TRACK_AREA_LEFT + timeToX(s.frame, ppf));
+}: { heads: number; ppf: number; scroller: RefObject<HTMLElement | null>; style: CSSProperties; children?: ReactNode } & HTMLAttributes<HTMLDivElement>) {
+  const x = useEditor((s) => heads + timeToX(s.frame, ppf));
   // Scrolled past, the playhead sat under the sticky track headers and its cap showed as a red sliver at their edge:
   // it shows only over the lanes in view. Reads the scroll itself, so scrolling renders the playhead, not the timeline.
   const left = useSyncExternalStore(
@@ -37,7 +38,7 @@ export function Playhead({
     () => scroller.current?.scrollLeft ?? 0,
   );
   const view = scroller.current?.clientWidth;
-  const outside = x < left + TRACK_AREA_LEFT || (view !== undefined && view > 0 && x > left + view);
+  const outside = x < left + heads || (view !== undefined && view > 0 && x > left + view);
   return (
     <div className={styles.playhead} style={{ ...style, left: 0, transform: `translateX(${x}px)`, ...(outside ? { visibility: "hidden" } : {}) }} data-outside={outside || undefined} {...rest}>
       {children}
@@ -57,6 +58,7 @@ function TickLabel({ x, ppf, end, children }: { x: number; ppf: number; end: num
 
 /** The band over the tracks: the ruler with its marked range, and the playhead's head. `children` are the readouts that ride with it. */
 export function RulerBand({
+  heads,
   fps,
   ppf,
   width,
@@ -69,6 +71,8 @@ export function RulerBand({
   onPlayheadPointerDown,
   children,
 }: {
+  /** The track heads' width: the lanes begin after them. */
+  heads: number;
   fps: number;
   ppf: number;
   /** Of the lanes, in px. */
@@ -100,11 +104,11 @@ export function RulerBand({
   }
   return (
     <div className={styles.rulerBand} data-ruler-band data-empty={empty || undefined}>
-      <div className={styles.rulerCover} style={{ width: TRACK_AREA_LEFT }} aria-hidden />
+      <div className={styles.rulerCover} style={{ width: heads }} aria-hidden />
       <div
         className={styles.ruler}
         data-time-area
-        style={{ left: TRACK_AREA_LEFT, width }}
+        style={{ left: heads, width }}
         onPointerDown={onRulerPointerDown}
         aria-hidden
       >
@@ -137,7 +141,7 @@ export function RulerBand({
       </div>
       {/* The playhead's head and the live readouts ride with the ruler. */}
       {!empty && (
-        <Playhead ppf={ppf} scroller={scroller} style={{ top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
+        <Playhead heads={heads} ppf={ppf} scroller={scroller} style={{ top: PLAYHEAD_TOP, height: RULER_HEIGHT - PLAYHEAD_TOP }} data-playhead-head>
           <span className={styles.cap} onPointerDown={onPlayheadPointerDown} aria-hidden />
         </Playhead>
       )}
