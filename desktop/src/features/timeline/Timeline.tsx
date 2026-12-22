@@ -88,6 +88,7 @@ import {
   trimZoneWidth,
   xToTime,
   zoomToSlider,
+  scrollTo,
 } from "./timelineMath";
 import { CORNER_INSET, OverlayScroll } from "../../components/OverlayScroll";
 import { RoleIcon, TrackMenu } from "./TrackMenu";
@@ -1052,6 +1053,30 @@ function TimelineBody({ project }: { project: Project }) {
   }
   placeBelow(-Infinity);
   const lastRowBottom = y - ROW_GAP;
+
+  // Selected in the viewer: its row, and its bar when none of that is in view, come into view.
+  const reveals = useEditor((s) => s.reveals);
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!reveals || !el?.clientHeight) return;
+    const s = api.getState();
+    const ids = s.selectedLayerIds;
+    let found: { top: number; height: number; start: Frames; end: Frames } | undefined;
+    for (const { rows, top } of [{ rows: layerRows.over, top: layersTop }, ...layersBelow.map((b) => ({ rows: layerRows.below.get(b.track)!, top: b.top }))]) {
+      rows.forEach((row, i) => {
+        const bar = row.bars.find((b) => ids.length > 0 && b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
+        if (bar) found = { top: top + i * (LAYER_ROW + ROW_GAP), height: LAYER_ROW, start: bar.start, end: bar.end };
+      });
+    }
+    // Its picture, before the sound linked to it.
+    const clip = seq.clips.filter((c) => s.selectedClipIds.includes(c.id)).sort((a, b) => (rowTop.get(a.trackId) ?? 0) - (rowTop.get(b.trackId) ?? 0))[0];
+    const track = clip && tracks.find((t) => t.id === clip.trackId);
+    if (clip && track) found = { top: rowTop.get(track.id)!, height: rowHeight(track), start: clip.start, end: clip.start + clip.duration };
+    if (!found) return;
+    el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - RULER_HEIGHT, found.top - RULER_HEIGHT, found.top - RULER_HEIGHT + found.height, ROW_GAP);
+    const [x0, x1, wide] = [timeToX(found.start, ppf), timeToX(found.end, ppf), el.clientWidth - TRACK_AREA_LEFT];
+    if (x1 <= el.scrollLeft || x0 >= el.scrollLeft + wide) el.scrollLeft = Math.max(0, x0 - wide / 3);
+  }, [reveals]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /*
    * 22H track reorder: a track moves among the tracks of its own kind (pictures or sound), by its grip or by

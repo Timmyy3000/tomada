@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { demoProject } from "../../../adapter/fixtures";
 import { applyEdit } from "../../../domain/edits";
 import type { Clip, Sequence } from "../../../domain/types";
+import { scrollTo } from "../timelineMath";
 import {
   describeShift,
   insertOps,
@@ -472,4 +473,13 @@ describe("trimZoneWidth", () => {
     expect(trimZoneWidth(11.9)).toBe(0);
     expect(trimZoneWidth(2)).toBe(0);
   });
+});
+
+it("scrolls no further than it takes to show a row, and not at all when it shows", () => {
+  expect(scrollTo(100, 200, 120, 150, 6)).toBe(100);
+  expect(scrollTo(100, 200, 40, 70, 6)).toBe(34);
+  expect(scrollTo(100, 200, 400, 430, 6)).toBe(236);
+  expect(scrollTo(100, 200, 0, 30, 6)).toBe(0);
+  // Taller than the view: from its top.
+  expect(scrollTo(0, 20, 400, 430, 6)).toBe(394);
 });

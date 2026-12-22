@@ -108,3 +108,9 @@ export function tickLabelLeft(tickX: number, playheadX: number, end: number): nu
 export function trimZoneWidth(clipWidth: number): number {
   return clipWidth < 12 ? 0 : Math.min(6, Math.floor(clipWidth / 3));
 }
+
+/** Where to scroll so that [from, to) shows, with `pad` around it: no further than it takes, and not at all when it does. */
+export function scrollTo(at: number, size: number, from: number, to: number, pad: number): number {
+  if (from - pad < at) return Math.max(0, from - pad);
+  return to + pad > at + size ? Math.max(0, Math.min(from - pad, to + pad - size)) : at;
+}

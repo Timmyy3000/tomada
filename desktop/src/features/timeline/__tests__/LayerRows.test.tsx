@@ -203,6 +203,24 @@ describe("text and graphics on the timeline", () => {
     expect(store.getState().selectedLayerIds).toEqual([]);
   });
 
+  it("shows on the timeline what was clicked in the viewer, footage too, with a box round it there", async () => {
+    const { store } = await setup();
+    const scroller = screen.getByTestId("timeline-scroller");
+    Object.defineProperty(scroller, "clientHeight", { value: 70 });
+    Object.defineProperty(scroller, "clientWidth", { value: 800 });
+    click(500, 150);
+    await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
+    await vi.waitFor(() => expect(scroller.scrollTop).toBeGreaterThan(0));
+    expect(document.querySelector("[data-clip-box]")).toBeNull();
+    // Where no text or graphic is, the clip on top.
+    click(1500, 1000);
+    await vi.waitFor(() => expect(store.getState().selectedClipIds.length).toBeGreaterThan(0));
+    const { sequence } = store.getState().project!;
+    const clip = sequence.clips.find((c) => c.id === store.getState().selectedClipIds[0])!;
+    expect(sequence.tracks.find((t) => t.id === clip.trackId)!.ref).toMatch(/^V/);
+    expect(document.querySelector("[data-clip-box]")).toHaveAttribute("data-clip-box", clip.id);
+  });
+
   it("doesn't pick a layer behind footage that covers it, and does where the footage is see-through", async () => {
     const { store } = await setup(null, [RAW[4]!]);
     act(() => store.setState({ frame: 30 }));

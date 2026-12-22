@@ -96,6 +96,8 @@
 /* The frame in parts while a hand moves something: laid over the engine's picture. */
 .carried, .carried > img { position: absolute; display: block; pointer-events: none; }
 .carried { inset: 0; overflow: hidden; }
+/* Selected footage: inside its edge, as it often fills the frame. */
+.clipBox { position: absolute; box-sizing: border-box; border: 2px solid var(--color-accent); pointer-events: none; }
 /* By hand: the box moves it, a corner resizes it. The corner's reach is wider than what is drawn. */
 .picked[data-editable] { pointer-events: auto; cursor: move; touch-action: none; }
 .corner { position: absolute; width: 20px; height: 20px; }

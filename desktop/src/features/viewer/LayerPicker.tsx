@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { clipEnd } from "../../domain/edits";
+import { clipEnd, withLinked } from "../../domain/edits";
 import { barNow, keyedReason, layersAfter, placeOf, wordsOf, type LayerAct } from "../../domain/layerEdits";
 import { barsFor, groupsOf, pathTo, type Layer } from "../../domain/layers";
 import { placedAt } from "../../domain/properties";
-import type { Frames, Id, Project } from "../../domain/types";
+import type { Clip, Frames, Id, Project } from "../../domain/types";
 import { useEditor, useEditorApi, type EditorState } from "../../state/store";
 import { FieldWhy, isTheirs, useDraft, type Began } from "../properties/useDraft";
 import { track } from "../timeline/track";
@@ -23,19 +23,32 @@ const WHOLE = 0.8;
 const union = (boxes: Box[]): Box | null =>
   boxes.length ? { x0: Math.min(...boxes.map((b) => b.x0)), y0: Math.min(...boxes.map((b) => b.y0)), x1: Math.max(...boxes.map((b) => b.x1)), y1: Math.max(...boxes.map((b) => b.y1)) } : null;
 
+/** Where a clip's picture lies in the frame, scaled about its middle and then turned about it. */
+function pictureOf({ sequence: seq, media }: Project, c: Clip, frame: Frames) {
+  const p = placedAt(seq.frame, c, media.find((m) => m.id === c.assetId), frame);
+  const [w, h] = [p.width * p.scale, p.height * p.scale];
+  return { x: p.left + (p.width - w) / 2, y: p.top + (p.height - h) / 2, w, h, rotation: p.rotation, opacity: p.opacity };
+}
+const within = (r: ReturnType<typeof pictureOf>, at: { x: number; y: number }) => {
+  const turn = (-r.rotation * Math.PI) / 180;
+  const [dx, dy] = [at.x - r.x - r.w / 2, at.y - r.y - r.h / 2];
+  return Math.abs(dx * Math.cos(turn) - dy * Math.sin(turn)) <= r.w / 2 && Math.abs(dx * Math.sin(turn) + dy * Math.cos(turn)) <= r.h / 2;
+};
+const videoTrack = (ref: string) => Number(/^V(\d+)$/.exec(ref)?.[1] ?? 0);
+/** The clips that show in a frame, topmost first. */
+function footageAt({ sequence: seq }: Project, frame: Frames): Clip[] {
+  const height = new Map(seq.tracks.filter((t) => !t.hidden).map((t) => [t.id, videoTrack(t.ref)]));
+  return seq.clips.filter((c) => height.get(c.trackId) && frame >= c.start && frame < clipEnd(c)).sort((a, b) => height.get(b.trackId)! - height.get(a.trackId)!);
+}
+
 /** Whether a clip drawn over `l` hides it at a point of the frame: an upright, solid picture with nothing that lets it show through. */
 function behindFootage(project: Project, l: Layer, at: { x: number; y: number }, frame: Frames): boolean {
   if (l.belowTrack === undefined) return false;
-  const { sequence: seq, media } = project;
-  const over = new Set(seq.tracks.filter((t) => !t.hidden && Number(/^V(\d+)$/.exec(t.ref)?.[1] ?? 0) > l.belowTrack!).map((t) => t.id));
-  return seq.clips.some((c) => {
-    if (!over.has(c.trackId) || frame < c.start || frame >= clipEnd(c) || c.text || c.seeThrough) return false;
-    const p = placedAt(seq.frame, c, media.find((m) => m.id === c.assetId), frame);
-    if (p.rotation !== 0 || p.opacity < 1) return false;
-    // Scaled about its middle.
-    const [w, h] = [p.width * p.scale, p.height * p.scale];
-    const [x, y] = [p.left + (p.width - w) / 2, p.top + (p.height - h) / 2];
-    return at.x >= x && at.x <= x + w && at.y >= y && at.y <= y + h;
+  const over = new Set(project.sequence.tracks.filter((t) => videoTrack(t.ref) > l.belowTrack!).map((t) => t.id));
+  return footageAt(project, frame).some((c) => {
+    if (!over.has(c.trackId) || c.text || c.seeThrough) return false;
+    const r = pictureOf(project, c, frame);
+    return r.rotation === 0 && r.opacity >= 1 && within(r, at);
   });
 }
 
@@ -105,8 +118,8 @@ function Retype({ words, size, style, onSave, onDone }: { words: string; size: s
 const selection = (s: EditorState) => [s.selectedLayerIds, s.selectedClipIds, s.selectedCueId, s.selectedCut, s.selectedTransitionId, s.selectedAssetId];
 
 /**
- * Over the paused picture: a click selects the text or graphic under it, and what is selected has a box around it, with
- * a dashed one round the group it is part of. Dragging the box moves it and a corner resizes it: the box goes with the
+ * Over the paused picture: a click selects the text or graphic under it, else the footage, on the timeline too, and what
+ * is selected has a box around it, with a dashed one round the group it is part of. Dragging the box moves it and a corner resizes it: the box goes with the
  * hand, and so does the picture where the engine can take the frame apart (useCarried.tsx); it is drawn anew when it is
  * let go. The engine says where each layer's ink is in this frame (layerBoxes.ts).
  */
@@ -115,6 +128,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
   const client = useEditor((s) => s.client);
   const picking = useEditor((s) => s.picking !== null);
   const selected = useEditor((s) => s.selectedLayerIds);
+  const clipIds = useEditor((s) => s.selectedClipIds);
   const seq = project.sequence;
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
   // Topmost first: drawing order, with those under a video track after all the others.
@@ -238,6 +252,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       const s = api.getState();
       for (const g of at.slice(0, at.indexOf(bar))) if (!s.openLayerGroups.includes(g.key)) s.toggleLayerGroup(g.key);
       s.selectLayers(bar.layers.map((l) => l.id));
+      s.revealSelection();
     };
     // A shade or vignette over the whole picture is on top of everything: it is meant only where nothing else is.
     let whole: Id | null = null;
@@ -249,7 +264,15 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       if ((b.x1 - b.x0) * (b.y1 - b.y0) < WHOLE * seq.frame.width * seq.frame.height) return select(l.id);
       whole ??= l.id;
     }
-    if (whole) select(whole);
+    if (whole) return select(whole);
+    // No text or graphic there: the footage is what was clicked.
+    const clip = footageAt(project, frame).find((c) => {
+      const r = pictureOf(project, c, frame);
+      return r.opacity > 0 && within(r, { x, y });
+    });
+    if (!clip) return;
+    api.getState().selectClips(withLinked(seq, [clip.id]));
+    api.getState().revealSelection();
   };
 
   /** The last click's answer: which layer it was on can take a moment. */
@@ -381,6 +404,10 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
   return (
     <div className={styles.picker} onPointerDown={press} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)} data-layer-picker>
       {carried.picture}
+      {footageAt(project, frame).filter((c) => clipIds.includes(c.id)).map((c) => {
+        const r = pictureOf(project, c, frame);
+        return <div key={c.id} className={styles.clipBox} style={{ ...place({ x0: r.x, y0: r.y, x1: r.x + r.w, y1: r.y + r.h }), rotate: `${r.rotation}deg` }} data-clip-box={c.id} aria-hidden />;
+      })}
       {around && <div className={styles.around} style={place(around)} data-layer-group-box aria-hidden />}
       {lines.x !== null && <span className={styles.line} style={{ left: pct(lines.x, seq.frame.width), top: 0, bottom: 0 }} data-guide="x" aria-hidden />}
       {lines.y !== null && <span className={styles.line} style={{ top: pct(lines.y, seq.frame.height), left: 0, right: 0 }} data-guide="y" aria-hidden />}

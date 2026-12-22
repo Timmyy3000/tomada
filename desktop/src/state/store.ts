@@ -197,6 +197,8 @@ export interface EditorState {
   selectedLayerIds: Id[];
   /** Keys of the layer groups that are open on the timeline. */
   openLayerGroups: string[];
+  /** Counts revealSelection. */
+  reveals: number;
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
   /** The Export dialog (20) is open. */
@@ -400,6 +402,8 @@ export interface EditorActions {
   selectCue(id: Id | null): void;
   selectLayers(ids: Id[]): void;
   toggleLayerGroup(key: string): void;
+  /** The timeline scrolls to what is selected: for a selection made elsewhere, in the viewer. */
+  revealSelection(): void;
   /** Stop the running export, where the client can: nothing is saved. */
   cancelExport(): void;
   /** Make an Editable project copy (20) in a folder of this name. One at a time. */
@@ -997,6 +1001,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectedCueId: null,
       selectedLayerIds: [],
       openLayerGroups: [],
+      reveals: 0,
       exportProgress: null,
       exportOpen: false,
       lastExport: null,
@@ -1527,6 +1532,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           selectedLayerIds,
           ...(selectedLayerIds.length ? { selectedClipIds: [], selectedCueId: null, selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
+      revealSelection: () => set((s) => ({ reveals: s.reveals + 1 })),
       toggleLayerGroup: (key) => set((s) => ({ openLayerGroups: s.openLayerGroups.includes(key) ? s.openLayerGroups.filter((k) => k !== key) : [...s.openLayerGroups, key] })),
       unsupported: (cap) => client.unsupported(cap),
       unsupportedEdit: (op) => {
