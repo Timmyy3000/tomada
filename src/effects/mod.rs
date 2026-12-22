@@ -1,6 +1,7 @@
 //! Effects as files: a look an agent writes in WGSL, stored in the project
 //! under the hash of its text and drawn like the engine's own blur.
 //!
+//! - [`builtin`]: the engine's own effects, files like any other.
 //! - [`file`]: the format, its manifest and its checks.
 //! - `check`: the WGSL checks. Every loop has a constant bound and one pixel
 //!   a bounded amount of work, so no stored effect can run for ever.
@@ -10,6 +11,7 @@
 //!
 //! See `docs/effect-files.md`.
 
+pub mod builtin;
 mod check;
 pub mod file;
 pub mod look;
@@ -31,10 +33,11 @@ pub const MAX_PARAMS: usize = 16;
 pub const MAX_PASSES: usize = 8;
 /// Turns of one loop.
 pub const MAX_STEPS: u64 = 1024;
-/// Shader operations one pixel may take, counting every loop at its longest
-/// and every branch at its dearest. At 1080p this is about 2 × 10¹¹
-/// operations a frame, a fraction of a second on a small graphics card.
-pub const MAX_WORK: u64 = 100_000;
+/// Shader operations one pixel may take, counting every loop at its longest,
+/// every branch at its dearest and every value by its size: about 1,100
+/// samples of the picture. At 1080p that is a fraction of a second on a small
+/// graphics card.
+pub const MAX_WORK: u64 = 200_000;
 /// Bytes of variables one pixel may hold at once.
 pub const MAX_HELD_BYTES: u64 = 64 * 1024;
 /// Largest value of one type, such as an array.

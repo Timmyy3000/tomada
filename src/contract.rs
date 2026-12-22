@@ -1296,7 +1296,11 @@ pub enum Op {
     /// version stored last, or by its hash, and takes `params`; one left out
     /// has its default. The stored form has the hash and every value.
     AddEffect {
-        clip: String,
+        /// A video clip, or a text or vector `layer`: one of the two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         effect: EffectKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hash: Option<String>,
@@ -1322,7 +1326,11 @@ pub enum Op {
     /// `effect`, a name or a hash, takes another version of an effect file:
     /// its name the one stored last. Values the two versions share are kept.
     UpdateEffect {
-        clip: String,
+        /// A video clip, or a text or vector `layer`: one of the two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<EffectKind>,
@@ -1339,7 +1347,11 @@ pub enum Op {
     },
     /// Removes an effect from a clip, with its lanes of keys.
     RemoveEffect {
-        clip: String,
+        /// A video clip, or a text or vector `layer`: one of the two.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
         id: String,
     },
     /// Adds a key to a property of a video clip at `at`, or changes the key
@@ -2234,6 +2246,9 @@ pub enum Request {
         /// A video clip whose picture to use. Default a test picture.
         #[serde(default)]
         clip: Option<String>,
+        /// Or a text or vector layer, drawn alone.
+        #[serde(default)]
+        layer: Option<String>,
         #[serde(default)]
         overwrite: bool,
     },

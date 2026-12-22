@@ -27,7 +27,7 @@ fn added(m: &Manifest) -> String {
     let mut out = String::from("\n");
     let _ = writeln!(
         out,
-        "struct tomada_Given {{ size: vec4f, clock: vec4f, values: array<vec4f, {}> }};",
+        "struct tomada_Given {{ size: vec4f, clock: vec4f, there: vec4f, back: vec4f, at: vec4f, values: array<vec4f, {}> }};",
         m.params.len().max(1)
     );
     out.push_str("@group(0) @binding(0) var<uniform> tomada_given: tomada_Given;\n@group(0) @binding(1) var tomada_picture: texture_2d<f32>;\n");
@@ -66,7 +66,7 @@ fn added(m: &Manifest) -> String {
 /// `tomada_draw` for drawing and `tomada_raw`, whose values are as the
 /// function returned them, for testing.
 fn entries(m: &Manifest) -> String {
-    let mut out = String::from("fn tomada_ready() {\n    size = tomada_given.size.xy;\n");
+    let mut out = String::from("fn tomada_uv(at: vec2f) -> vec2f {\n    let m = tomada_given.back;\n    let p = at - tomada_given.at.xy;\n    return vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) / size;\n}\nfn tomada_ready() {\n    size = tomada_given.size.xy;\n");
     if m.takes(Input::Time) {
         out.push_str("    time = tomada_given.clock.x;\n");
     }
@@ -87,7 +87,7 @@ fn entries(m: &Manifest) -> String {
     let function = &m.passes[0].function;
     let _ = write!(
         out,
-        "}}\n@fragment\nfn tomada_draw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    let c = {function}(at.xy / size);\n    let whole = vec4f(tomada_finite(c.r), tomada_finite(c.g), tomada_finite(c.b), tomada_finite(c.a));\n    return premultiply(clamp(whole, vec4f(0.0), vec4f(1.0)));\n}}\n@fragment\nfn tomada_raw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    return {function}(at.xy / size);\n}}\n"
+        "}}\n@fragment\nfn tomada_draw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    let c = {function}(tomada_uv(at.xy));\n    let whole = vec4f(tomada_finite(c.r), tomada_finite(c.g), tomada_finite(c.b), tomada_finite(c.a));\n    return premultiply(clamp(whole, vec4f(0.0), vec4f(1.0)));\n}}\n@fragment\nfn tomada_raw(@builtin(position) at: vec4f) -> @location(0) vec4f {{\n    tomada_ready();\n    return {function}(tomada_uv(at.xy));\n}}\n"
     );
     out
 }

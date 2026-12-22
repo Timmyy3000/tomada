@@ -39,6 +39,14 @@ fn line_endings_do_not_change_the_hash() {
     assert_eq!(unix.hash, crate::state::sha256_hex(unix.source.as_bytes()));
 }
 
+/// A project holds a built-in effect by its hash. When a file here changes,
+/// put the hash it had in `EARLIER`, or old projects would ask to be allowed.
+#[test]
+fn built_in_files_keep_their_hashes() {
+    let held: Vec<(&str, &str)> = builtin::all().iter().map(|f| (f.manifest.name.as_str(), &f.hash[..16])).collect();
+    assert_eq!(held, [("colour_adjust", "4f33a3e99f9bcd97")]);
+}
+
 /// Every error names the author's own line, whatever Tomada adds below.
 #[test]
 fn an_error_names_the_line_in_the_file() {

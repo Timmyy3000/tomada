@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **Effects as files.** Write a look in WGSL with a manifest of its parameters, store it in the project with `effect_create`, see it with `effect_test` and put it on a clip with `add_effect`. Numbers, colours and points can have keyframes. `effect_list`, `effect_read` and `effect_allow` go with it. Filters of one pass on video clips for now. See [docs/effect-files.md](docs/effect-files.md). Contract 0.39.0; a project that uses one needs this engine or a newer one, and all others open and render as before.
+- **Effects as files.** Write a look in WGSL with a manifest of its parameters, store it in the project with `effect_create`, see it with `effect_test` and put it on a clip with `add_effect`. Numbers, colours and points can have keyframes. `effect_list`, `effect_read` and `effect_allow` go with it. Filters of one pass for now, on video clips and on text and vector layers, so words can glow, cast a shadow or change colour as one. See [docs/effect-files.md](docs/effect-files.md). Contract 0.39.0; a project that uses one needs this engine or a newer one, and all others open and render as before.
+- **`colour_adjust`**, a built-in effect: exposure, white balance, contrast and saturation, each with keyframes.
 - Text and vector layers can be on screen for part of the timeline, with a `start` and `duration` of their own.
 - Keyframes move, scale, turn and fade a whole text or vector layer, with the operations clips use and an anchor to scale and turn about. See [moving graphics](docs/moving-graphics.md).
 - A text or vector layer can be drawn below a video track, so words can pass behind a clip. `timeline_inspect` and `layer_inspect` report the drawing order.

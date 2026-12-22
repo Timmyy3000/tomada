@@ -282,6 +282,13 @@ impl File {
         File::parse_as(normal(source), true, bounded)
     }
 
+    /// A file a project holds. It may have a name only Tomada takes: a
+    /// built-in one, of this engine or of a later one.
+    pub fn parse_stored(source: &str) -> Result<File> {
+        let bounded = std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_none();
+        File::parse_as(normal(source), false, bounded)
+    }
+
     /// The engine's own example, which keeps a name nobody else may take.
     pub(crate) fn parse_own(source: &str) -> Result<File> {
         File::parse_as(normal(source), false, true)
@@ -311,7 +318,7 @@ impl File {
 /// check the values an edit gives it. Drawing it checks the rest.
 pub fn stored_manifest(source: &str) -> Result<Manifest> {
     let m = manifest(source)?;
-    valid(&m, true)?;
+    valid(&m, false)?;
     Ok(m)
 }
 

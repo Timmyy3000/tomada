@@ -2,7 +2,7 @@
 
 An effect file is a look written in WGSL with a manifest of its parameters. An agent writes one, stores it in the project, sees it on a sheet, puts it on a clip and changes it, all without a new build of the engine. New in contract 0.39.0.
 
-This version draws filters of one full-size pass on video clips. Transitions, generators, several passes and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
+This version draws filters of one full-size pass, on video clips and on text and vector layers. Transitions, generators, several passes and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
 
 ## From nothing to a look
 
@@ -73,7 +73,7 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 | `size` | The picture's width and height in pixels: canvas pixels at the size the clip's framing gives. |
 | `time` | Seconds, when `inputs` lists it: the source's own time, so cutting, trimming or moving a clip changes no picture. |
 | `seed` | A number from 0 up to 1, when `inputs` lists it: different for each use of the effect, by its id. |
-| `sample(uv)` | The picture there, between its nearest pixels. Past an edge, the edge. |
+| `sample(uv)` | The picture there, between its nearest pixels. Past the edge of a clip, the edge. Round a layer, whatever ink is there, or nothing. |
 | `load(at: vec2i)` | One exact pixel. |
 | `blur(uv, radius)` | The picture softened over `radius` pixels, from 32 samples. Smooth to about 16; for more, put the `blur` effect before this one in the stack. |
 | `noise(p)`, `random(p)` | Smooth and rough noise, 0 to 1, always the same for the same `p`. |
@@ -83,19 +83,45 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 
 Helper functions, constants, structs and private variables of your own are fine. Names with `tomada_` in them are Tomada's.
 
-Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. The picture ends where the clip's does: an effect cannot draw past the clip's own rectangle.
+Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does: an effect cannot draw past its rectangle.
 
 **Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused.
 
-**Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 100,000 operations. `effect_create` returns the count as `work`. One `sample` is about 80, so 64 of them come to about 5,400.
+**Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 200,000 operations. `effect_create` returns the count as `work`. One `sample` is about 175, so 64 of them come to about 11,000.
 
 **Not allowed**: bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, and more than 64 KB of variables held at once. The file is at most 64 KB.
 
 An error names the line in your file: ``line 14: no definition in scope for identifier: `smaple` ``.
 
+## On words and graphics
+
+`add_effect`, `update_effect`, `remove_effect` and the keyframe operations take `layer` in place of `clip`:
+
+```jsonc
+{ "op": "add_effect", "layer": "title", "effect": "word_glow", "id": "g", "params": { "spread": 30 } }
+{ "op": "set_keyframe", "layer": "title", "property": "effect", "effect": "g", "param": "spread", "at": "1/2", "value": 0 }
+```
+
+- **The picture is the layer's own box**: the line box of text, the viewBox of a vector. `uv` runs over it and `size` is its size at rest. It moves, scales and turns with the layer's keyframes, and lengths in `size` pixels with it, so a shadow turns with its word. The ink itself is drawn at full sharpness first.
+- **It is empty round the ink.** Keep the alpha of `sample(uv)`, or the whole frame is painted. `effect_test` with `layer` shows this and warns of it.
+- **An effect can draw outside the ink and the box**, as a glow and a shadow do, anywhere on the canvas. Ink up to 64 pixels off the canvas can still be read.
+- The layer's motion, its blur included, comes before its effects. Its opacity comes after them, so a layer fades with its glow; letters that fade one by one by motion do so before.
+- `time` counts from the moment the layer appears.
+- A `blur` spreads past the ink, where on a clip it keeps to the picture.
+- Titles (`add_title`) take no effects, and a layer needs a timeline to have them. `layer_inspect` measures the ink without them.
+
+## Built in
+
+| | |
+| --- | --- |
+| `blur` | A Gaussian, drawn by the engine itself. |
+| `colour_adjust` | `exposure` in stops, `temperature` and `tint` for white balance, `contrast` and `saturation` as multiples. At its defaults it changes nothing. For skin that is too red, take `tint` a little below 0, `temperature` too if it is also orange, then `saturation` a little below 1. |
+
+`colour_adjust` is an effect file like any other: `effect_read` returns it, to learn from or to copy under another name. It needs no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. It is always allowed.
+
 ## Seeing it
 
-`effect_test` writes one PNG: before and after at the defaults, across time, and each parameter low, at its default and high. It uses a test picture with a smooth sky, skin, deep shadow, strong colours and fine lines, or with `clip` that clip's own picture at five moments. See-through parts lie on grey squares.
+`effect_test` writes one PNG: before and after at the defaults, across time, and each parameter low, at its default and high. It uses a test picture with a smooth sky, skin, deep shadow, strong colours and fine lines, or with `clip` that clip's own picture at five moments, or with `layer` a text or vector layer drawn alone. See-through parts lie on grey squares.
 
 | In the reply | |
 | --- | --- |
@@ -106,10 +132,10 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 
 ## In a project
 
-- The file is stored in the project under the SHA-256 of its text, with line endings made `\n`. A clip's effect holds that hash and the value of every parameter, so a project draws the same with any later version of the file around. `effect_create` is not an edit; `add_effect` and `update_effect` are.
+- The file is stored in the project under the SHA-256 of its text, with line endings made `\n`. An effect on a clip or layer holds that hash and the value of every parameter, so a project draws the same with any later version of the file around. `effect_create` is not an edit; `add_effect` and `update_effect` are.
 - Storing a version drops older ones of the same name that no revision ever used. A project holds at most 256.
-- Effects apply in the order of the stack, blurs included. They draw on the picture at its framed size, before the clip's transform.
-- `effect_list` shows `blur`, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
+- Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size, before the clip's transform.
+- `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
 - `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one.
 

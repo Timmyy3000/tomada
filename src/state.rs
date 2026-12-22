@@ -3,9 +3,9 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Effect, EffectKind, MAX_EFFECTS, MAX_STACKED_BLUR, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
+use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
 use crate::effects::file::Manifest;
-use crate::effects::stored::{self, Asked};
+use crate::effects::stored;
 use crate::motion::rig;
 use crate::staging::{self, Staging};
 use crate::easing::valid_ease;
@@ -582,7 +582,7 @@ fn find_lane(c: &Clip, lane: &(Animated, Option<String>, Option<EffectParam>)) -
 
 /// A key's value as it may be stored: of the lane's form, in the range its
 /// property's static value takes, negative zero made zero.
-fn valid_key_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
+pub(crate) fn valid_key_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
     let within = |name: &str, v: f64, lo: f64, hi: f64| if v.is_finite() && (lo..=hi).contains(&v) { Ok(v + 0.0) } else { Err(invalid(format!("a {name} key must be from {lo} to {hi}, not {v}"))) };
     Ok(match (property, value) {
         (Animated::Position, KeyValue::Point { x, y }) => KeyValue::Point { x: within("position x", x, -MAX_OFFSET, MAX_OFFSET)?, y: within("position y", y, -MAX_OFFSET, MAX_OFFSET)? },
@@ -600,13 +600,7 @@ fn valid_key_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
 
 /// Lanes in one order: by property, and effect lanes as their effects are stacked.
 fn sort_lanes(c: &mut Clip) {
-    let effects: Vec<String> = c.effects.iter().map(|e| e.id.clone()).collect();
-    // Two lanes of one effect go by their parameters' names.
-    c.keyframes.sort_by(|a, b| {
-        let place = |l: &Keyframes| (l.property, l.effect.as_ref().and_then(|id| effects.iter().position(|e| e == id)));
-        let param = |l: &Keyframes| l.param.map(|p| p.as_str().to_string());
-        place(a).cmp(&place(b)).then_with(|| param(a).cmp(&param(b)))
-    });
+    stored::sort_lanes(&c.effects, &mut c.keyframes);
 }
 
 /// A clip's keys as they may be stored.
@@ -671,32 +665,7 @@ fn valid_effects(clip: &Clip) -> Result<()> {
     if clip.stream != Stream::Video {
         return Err(invalid(format!("clip {:?} is an audio clip; effects need a video clip", clip.id)));
     }
-    if clip.effects.len() > MAX_EFFECTS {
-        return Err(invalid(format!("a clip holds at most {MAX_EFFECTS} effects")));
-    }
-    for (i, e) in clip.effects.iter().enumerate() {
-        if !valid_id(&e.id) {
-            return Err(invalid("an effect id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
-        }
-        if clip.effects[..i].iter().any(|o| o.id == e.id) {
-            return Err(invalid(format!("clip {:?} already has an effect with id {:?}", clip.id, e.id)));
-        }
-        stored::well_formed(clip, e)?;
-    }
-    // Counted with the bypassed ones, so turning one on never goes past it,
-    // and at the largest value each takes, static or keyed.
-    let widest = |e: &Effect| {
-        let keyed = clip.keyframes.iter().filter(|l| l.effect.as_ref() == Some(&e.id)).flat_map(|l| &l.keys).filter_map(|k| match k.value {
-            KeyValue::Number(v) => Some(v),
-            _ => None,
-        });
-        keyed.fold(e.radius.unwrap_or(0.0), f64::max)
-    };
-    let stacked = clip.effects.iter().filter(|e| e.effect == EffectKind::Blur).map(|e| widest(e).powi(2)).sum::<f64>().sqrt();
-    if stacked > MAX_STACKED_BLUR {
-        return Err(invalid(format!("the blurs of clip {:?} add up to a radius of {stacked:.1} (the square root of the sum of their squares, bypassed ones included); at most {MAX_STACKED_BLUR} is drawn", clip.id)));
-    }
-    Ok(())
+    stored::valid(&format!("clip {:?}", clip.id), &clip.effects, &clip.keyframes)
 }
 
 /// A level of a track or of the whole mix, inside [`GAIN_DB`], with negative
@@ -830,7 +799,8 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
     if let (Some(check), Some(clip)) = (check, sets_effects(op)) {
         // Every value is one its effect file takes. Replay trusts what was stored.
         let tl = timeline(state)?;
-        stored::checked(&tl.clips[find_clip(tl, clip)?], check)?;
+        let c = &tl.clips[find_clip(tl, clip)?];
+        stored::checked(&c.effects, &c.keyframes, check)?;
     }
     if before.is_empty() || matches!(op, Op::AddTransition { .. } | Op::UpdateTransition { .. } | Op::RemoveTransition { .. } | Op::RestoreTransitions { .. }) {
         return Ok((stored, inverse));
@@ -845,18 +815,11 @@ pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
     Ok((stored, Op::RestoreTransitions { transitions: before, then: Box::new(inverse) }))
 }
 
-/// The op that puts effect `e` at `index` of a clip's stack, whole.
-fn add_effect_op(clip: &str, e: Effect, index: u32, keyframes: Vec<Keyframes>) -> Op {
-    let params = (e.effect != EffectKind::Blur).then_some(e.params);
-    Op::AddEffect { clip: clip.into(), effect: e.effect, hash: e.hash, radius: e.radius, params, id: Some(e.id), index: Some(index), bypass: e.bypass, keyframes }
-}
-
 /// The clip whose effects or their keys an op sets, if it does.
 fn sets_effects(op: &Op) -> Option<&str> {
     match op {
-        Op::AddEffect { clip, .. } | Op::UpdateEffect { clip, .. } => Some(clip),
-        // Those of a layer name no clip.
-        Op::SetKeyframe { clip, .. } | Op::SetKeyframes { clip, .. } => clip.as_deref(),
+        // Those of a layer name no clip; `staging` checks them.
+        Op::AddEffect { clip, .. } | Op::UpdateEffect { clip, .. } | Op::SetKeyframe { clip, .. } | Op::SetKeyframes { clip, .. } => clip.as_deref(),
         Op::RestoreClip { clip } => Some(&clip.id),
         _ => None,
     }
@@ -1112,7 +1075,7 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
 }
 
 fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
-    if let Some(done) = staging::apply(state, op, check)? {
+    if let Some(done) = staging::apply(state, op, rev, index_in_batch, check)? {
         return Ok(done);
     }
     match op {
@@ -1245,7 +1208,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     tracking_px: t.tracking_px,
                 },
                 // What an add op cannot say is put back whole.
-                layer if layer.staging().is_some_and(|s| s.anchor.is_some() || !s.keyframes.is_empty()) => Op::RestoreLayer { index: i, layer: Box::new(layer) },
+                layer if layer.staging().is_some_and(|s| s.anchor.is_some() || !s.keyframes.is_empty() || !s.effects.is_empty()) => Op::RestoreLayer { index: i, layer: Box::new(layer) },
                 Layer::Text(t) => add_text_op(&t, i),
                 Layer::Vector(v) => add_vector_op(&v, i),
             };
@@ -2115,72 +2078,31 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let whole = |t: Transform, f: Framing| Op::SetTransform { clip: clip.clone(), x: Some(t.x), y: Some(t.y), scale: Some(t.scale), rotation: Some(t.rotation), opacity: Some(t.opacity), framing: Some(f) };
             Ok((whole(after, reframed), whole(before, framed)))
         }
-        Op::AddEffect { clip, effect, hash, radius, params, id, index, bypass, keyframes } => {
+        Op::AddEffect { clip: Some(clip), .. } | Op::UpdateEffect { clip: Some(clip), .. } | Op::RemoveEffect { clip: Some(clip), .. } => {
             let tl = timeline(state)?;
             let at = find_clip(tl, clip)?;
             let c = &mut tl.clips[at];
             if c.stream != Stream::Video {
                 return Err(invalid(format!("clip {clip:?} is an audio clip; effects need a video clip")));
             }
-            let id = id.clone().unwrap_or_else(|| format!("fx-{rev}-{index_in_batch}"));
-            let index = index.unwrap_or(c.effects.len() as u32);
-            if index as usize > c.effects.len() {
-                return Err(invalid(format!("index {index} is past the end of clip {clip:?}'s {} effects", c.effects.len())));
-            }
-            let asked = Asked { effect: Some(*effect), hash: hash.as_ref(), radius: *radius, params: params.as_ref(), bypass: Some(*bypass) };
-            let new = stored::added(id.clone(), &asked, check)?;
-            c.effects.insert(index as usize, new.clone());
-            if !keyframes.is_empty() {
-                if check.is_some() {
-                    return Err(invalid("keyframes is set by the engine when it undoes remove_effect; add keys with set_keyframe"));
-                }
-                if keyframes.iter().any(|l| l.effect.as_ref() != Some(&id)) {
-                    return Err(invalid(format!("the keyframes of effect {id:?} are its own lanes")));
-                }
-                c.keyframes.extend(keyframes.iter().cloned());
-                sort_lanes(c);
-            }
-            valid_effects(c)?;
+            let (was, lanes) = (c.effects.clone(), c.keyframes.clone());
+            let done = stored::apply(&format!("clip {clip:?}"), &mut c.effects, &mut c.keyframes, op, format!("fx-{rev}-{index_in_batch}"), check)?;
             valid_keyframes(c)?;
-            let stored = add_effect_op(clip, new, index, keyframes.clone());
-            Ok((stored, Op::RemoveEffect { clip: clip.clone(), id }))
-        }
-        Op::UpdateEffect { clip, id, effect, hash, params, radius, bypass, index } => {
-            let tl = timeline(state)?;
-            let at = find_clip(tl, clip)?;
-            let c = &mut tl.clips[at];
-            if effect.is_none() && hash.is_none() && params.is_none() && radius.is_none() && bypass.is_none() && index.is_none() {
-                return Err(invalid("update_effect needs at least one of effect, params, radius, bypass and index"));
-            }
-            let was = c.effects.iter().position(|e| &e.id == id).ok_or_else(|| invalid(format!("clip {clip:?} has no effect {id:?}")))?;
-            let before = c.effects.remove(was);
-            let to = index.unwrap_or(was as u32);
-            if to as usize > c.effects.len() {
-                return Err(invalid(format!("index {to} is past the end of clip {clip:?}'s {} effects", c.effects.len() + 1)));
-            }
-            let after = stored::updated(&before, &Asked { effect: *effect, hash: hash.as_ref(), radius: *radius, params: params.as_ref(), bypass: *bypass }, check)?;
-            if after == before && to as usize == was {
-                return Err(invalid("update_effect changes nothing"));
-            }
-            c.effects.insert(to as usize, after.clone());
-            valid_effects(c)?;
-            sort_lanes(c);
-            let whole = |e: &Effect, i: usize| {
-                let file = e.effect != EffectKind::Blur;
-                Op::UpdateEffect { clip: clip.clone(), id: id.clone(), effect: file.then_some(e.effect), hash: e.hash.clone(), params: file.then(|| e.params.clone()), radius: e.radius, bypass: Some(e.bypass), index: Some(i as u32) }
+            let on = (Some(clip.clone()), None);
+            let held = |id: &String| was.iter().enumerate().find(|(_, e)| &e.id == id).map(|(i, e)| (i as u32, e.clone())).expect("it was found");
+            let inverse = match &done {
+                Op::AddEffect { id, .. } => Op::RemoveEffect { clip: Some(clip.clone()), layer: None, id: id.clone().expect("an id was given") },
+                Op::UpdateEffect { id, .. } => {
+                    let (i, e) = held(id);
+                    stored::update_op(on, &e, i)
+                }
+                Op::RemoveEffect { id, .. } => {
+                    let (i, e) = held(id);
+                    stored::add_op(on, e, i, lanes.into_iter().filter(|l| l.effect.as_ref() == Some(id)).collect())
+                }
+                _ => unreachable!("an effect op stays one"),
             };
-            Ok((whole(&after, to as usize), whole(&before, was)))
-        }
-        Op::RemoveEffect { clip, id } => {
-            let tl = timeline(state)?;
-            let at = find_clip(tl, clip)?;
-            let c = &mut tl.clips[at];
-            let was = c.effects.iter().position(|e| &e.id == id).ok_or_else(|| invalid(format!("clip {clip:?} has no effect {id:?}")))?;
-            let e = c.effects.remove(was);
-            let (lanes, kept): (Vec<Keyframes>, Vec<Keyframes>) = std::mem::take(&mut c.keyframes).into_iter().partition(|l| l.effect.as_ref() == Some(&e.id));
-            c.keyframes = kept;
-            let inverse = add_effect_op(clip, e, was as u32, lanes);
-            Ok((op.clone(), inverse))
+            Ok((done, inverse))
         }
         Op::SetKeyframe { clip: Some(clip), layer: _, property, effect, param, at, value, ease } => {
             let tl = timeline(state)?;
@@ -2369,7 +2291,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let g = c.gains.remove(i);
             Ok((op.clone(), set_gain_op(clip, g)))
         }
-        Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("staging::apply answers these first"),
+        Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("staging::apply answers these first"),
     }
 }
 

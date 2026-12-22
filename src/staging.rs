@@ -4,9 +4,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Layer, Op, Result, State, Time, MAX_KEYS, MAX_ROTATION, MAX_SCALE};
+use crate::contract::{
+    Animated, Code, Effect, EffectParam, Error, KeyValue, Keyframe, Keyframes, Layer, Op, Result, State, Time, MAX_KEYS, MAX_ROTATION, MAX_SCALE,
+};
 use crate::easing::valid_ease;
-use crate::state::{valid_key_time, AssetCheck};
+use crate::effects::stored;
+use crate::state::{valid_key_time, valid_key_value, AssetCheck};
 
 /// What a text or vector layer has besides its look and its motion. Every
 /// field is left out of the stored layer while it has its default.
@@ -26,6 +29,10 @@ pub struct Staging {
     /// track when `move_track` renumbers it. Absent: over every clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub below_track: Option<u32>,
+    /// What is done to the layer's picture once it is drawn, in order: as on a
+    /// clip, with the layer's box as the picture.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
     /// Properties that take their values from keys, one lane each, in the
     /// order of [`Animated`]. A key's `at` counts seconds from the moment the
     /// layer appears.
@@ -35,6 +42,7 @@ pub struct Staging {
     /// - `scale` 1 is the size the layer is placed at; a number, or `x` and `y`.
     /// - `rotation` is degrees clockwise.
     /// - `opacity` stands for the layer's `opacity`.
+    /// - `effect` is a parameter of one of the layer's effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
 }
@@ -50,6 +58,7 @@ impl Default for Staging {
             duration: None,
             anchor: None,
             below_track: None,
+            effects: Vec::new(),
             keyframes: Vec::new(),
         }
     }
@@ -154,13 +163,10 @@ fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValue> {
         (Animated::Scale, KeyValue::Point { x, y }) => KeyValue::Point { x: scale(x)?, y: scale(y)? },
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
-        (Animated::Effect, _) => return Err(no_effects()),
+        // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
+        (Animated::Effect, _) => valid_key_value(property, value)?,
         (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
     })
-}
-
-fn no_effects() -> Error {
-    invalid("a layer has no effects to keyframe: its keys set position, scale, rotation and opacity. To blur it over time, give it a motion with blur")
 }
 
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
@@ -187,12 +193,13 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
     if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
         return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
     }
+    stored::valid(&format!("layer {id:?}"), &s.effects, &s.keyframes)?;
+    let mut sorted = s.keyframes.clone();
+    stored::sort_lanes(&s.effects, &mut sorted);
     let mut total = 0;
     for (i, lane) in s.keyframes.iter().enumerate() {
-        if lane.effect.is_some() || lane.param.is_some() {
-            return Err(no_effects());
-        }
-        if lane.keys.is_empty() || s.keyframes[..i].iter().any(|o| o.property >= lane.property) {
+        let of = Lane::of(id, s, lane.property, &lane.effect, &lane.param)?;
+        if lane.keys.is_empty() || sorted[i] != *lane || s.keyframes[..i].iter().any(|o| of.is(o)) {
             return Err(invalid(format!(
                 "the lanes of layer {id:?} must each have keys and be in order, one per property"
             )));
@@ -223,41 +230,56 @@ fn span_text(s: &Staging) -> String {
     }
 }
 
-/// A keyframe op without the one it is for.
+/// What a keyframe op sets, without the layer it is on.
 struct Lane {
     property: Animated,
-}
-
-fn lane(id: &str, property: Animated, effect: &Option<String>, param: bool) -> Result<Lane> {
-    if property == Animated::Effect {
-        return Err(no_effects());
-    }
-    if effect.is_some() || param {
-        return Err(invalid(format!("effect and param name an effect of a clip; leave them out for layer {id:?}")));
-    }
-    Ok(Lane { property })
+    effect: Option<String>,
+    param: Option<EffectParam>,
 }
 
 impl Lane {
+    fn of(id: &str, s: &Staging, property: Animated, effect: &Option<String>, param: &Option<EffectParam>) -> Result<Lane> {
+        match (property, effect, param) {
+            (Animated::Effect, Some(e), Some(_)) if s.effects.iter().any(|o| &o.id == e) => {}
+            (Animated::Effect, Some(e), Some(_)) => return Err(invalid(format!("layer {id:?} has no effect {e:?}"))),
+            (Animated::Effect, ..) => return Err(invalid("an effect lane needs effect (the effect's id) and param")),
+            (_, None, None) => {}
+            _ => {
+                return Err(invalid(
+                    format!("effect and param name an effect's lane; leave them out for {property:?}").to_lowercase(),
+                ))
+            }
+        }
+        Ok(Lane {
+            property,
+            effect: effect.clone(),
+            param: *param,
+        })
+    }
+
+    fn is(&self, l: &Keyframes) -> bool {
+        (l.property, &l.effect, l.param) == (self.property, &self.effect, self.param)
+    }
+
     fn keys<'a>(&self, s: &'a mut Staging, id: &str) -> Result<&'a mut Vec<Keyframe>> {
         s.keyframes
             .iter_mut()
-            .find(|l| l.property == self.property)
+            .find(|l| self.is(l))
             .map(|l| &mut l.keys)
             .ok_or_else(|| invalid(format!("{:?} of layer {id:?} has no keys", self.property).to_lowercase()))
     }
 
     /// Store `keys` as the whole lane, or no lane when there are none.
     fn put(&self, s: &mut Staging, keys: Vec<Keyframe>) {
-        s.keyframes.retain(|l| l.property != self.property);
+        s.keyframes.retain(|l| !self.is(l));
         if !keys.is_empty() {
             s.keyframes.push(Keyframes {
                 property: self.property,
-                effect: None,
-                param: None,
+                effect: self.effect.clone(),
+                param: self.param,
                 keys,
             });
-            s.keyframes.sort_by_key(|l| l.property);
+            stored::sort_lanes(&s.effects, &mut s.keyframes);
         }
     }
 
@@ -266,8 +288,8 @@ impl Lane {
             clip: None,
             layer: Some(id.into()),
             property: self.property,
-            effect: None,
-            param: None,
+            effect: self.effect.clone(),
+            param: self.param,
             at: k.at,
             value: Some(k.value),
             ease: Some(k.ease),
@@ -279,8 +301,8 @@ impl Lane {
             clip: None,
             layer: Some(id.into()),
             property: self.property,
-            effect: None,
-            param: None,
+            effect: self.effect.clone(),
+            param: self.param,
             keys,
         }
     }
@@ -291,12 +313,12 @@ fn edit<T>(state: &mut State, id: &str, check: Option<&dyn AssetCheck>, change: 
     let i = crate::state::find(state, id)?;
     if state.layers[i].staging().is_none() {
         return Err(invalid(format!(
-            "layer {id:?} is a title, which stays as it is for the whole timeline. Add the line with add_text to give it a time or keyframes"
+            "layer {id:?} is a title, which stays as it is for the whole timeline. Add the line with add_text to give it a time, keyframes or effects"
         )));
     }
     if state.timeline.is_none() {
         return Err(invalid(
-            "a layer's time and keyframes need a timeline, and this project has none. Create the project with frame_rate",
+            "a layer's time, keyframes and effects need a timeline, and this project has none. Create the project with frame_rate",
         ));
     }
     let mut layer = state.layers[i].clone();
@@ -305,7 +327,18 @@ fn edit<T>(state: &mut State, id: &str, check: Option<&dyn AssetCheck>, change: 
     if let (Some(check), Layer::Vector(v)) = (check, &layer) {
         check.place_vector(v).map_err(|e| invalid(e.message))?;
     }
+    if let (Some(check), Some(s)) = (check, layer.staging()) {
+        stored::checked(&s.effects, &s.keyframes, check)?;
+    }
     Ok((std::mem::replace(&mut state.layers[i], layer), made))
+}
+
+/// The lane an op names, on the layer as it is.
+fn lane(state: &State, id: &str, property: Animated, effect: &Option<String>, param: &Option<EffectParam>) -> Result<Lane> {
+    let none = Staging::default();
+    let i = crate::state::find(state, id)?;
+    // A title has none; `edit` says so.
+    Lane::of(id, state.layers[i].staging().unwrap_or(&none), property, effect, param)
 }
 
 /// Where a new or moved key may be: from the moment the layer appears for as
@@ -324,7 +357,7 @@ fn on_layer(layer: &Layer, at: Time) -> Result<()> {
 
 /// Apply `op` when it is one of a layer's: its stored form and its inverse.
 /// `None`: it is some other op.
-pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
+pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
     let live = check.is_some();
     Ok(Some(match op {
         Op::SetLayer {
@@ -397,7 +430,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             value,
             ease,
         } => {
-            let lane = lane(id, *property, effect, param.is_some())?;
+            let lane = lane(state, id, *property, effect, param)?;
             let value = value.map(|v| valid_value(*property, v)).transpose()?;
             let (_, (new, was)) = edit(state, id, check, |layer| {
                 let mut keys = lane.keys(layer.staging_mut().expect("not a title"), id).map(|k| k.clone()).unwrap_or_default();
@@ -436,8 +469,8 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                     clip: None,
                     layer: Some(id.clone()),
                     property: *property,
-                    effect: None,
-                    param: None,
+                    effect: effect.clone(),
+                    param: *param,
                     at: *at,
                 },
             };
@@ -452,7 +485,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             from,
             to,
         } => {
-            let lane = lane(id, *property, effect, param.is_some())?;
+            let lane = lane(state, id, *property, effect, param)?;
             if from == to {
                 return Err(invalid("move_keyframe changes nothing"));
             }
@@ -475,8 +508,8 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 clip: None,
                 layer: Some(id.clone()),
                 property: *property,
-                effect: None,
-                param: None,
+                effect: effect.clone(),
+                param: *param,
                 from: *to,
                 to: *from,
             };
@@ -490,7 +523,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             param,
             at,
         } => {
-            let lane = lane(id, *property, effect, param.is_some())?;
+            let lane = lane(state, id, *property, effect, param)?;
             let (_, gone) = edit(state, id, check, |layer| {
                 let s = layer.staging_mut().expect("not a title");
                 let mut keys = lane.keys(s, id)?.clone();
@@ -511,7 +544,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             effect,
             param,
         } => {
-            let lane = lane(id, *property, effect, param.is_some())?;
+            let lane = lane(state, id, *property, effect, param)?;
             let (_, gone) = edit(state, id, check, |layer| {
                 let s = layer.staging_mut().expect("not a title");
                 let gone = std::mem::take(lane.keys(s, id)?);
@@ -528,7 +561,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
             param,
             keys,
         } => {
-            let lane = lane(id, *property, effect, param.is_some())?;
+            let lane = lane(state, id, *property, effect, param)?;
             if live {
                 keys.iter().try_for_each(|k| valid_key_time(k.at))?;
             }
@@ -555,6 +588,40 @@ pub(crate) fn apply(state: &mut State, op: &Op, check: Option<&dyn AssetCheck>) 
                 Ok(was)
             })?;
             (lane.set_all_op(id, new), lane.set_all_op(id, was))
+        }
+        Op::AddEffect {
+            layer: Some(id), clip: None, ..
+        }
+        | Op::UpdateEffect {
+            layer: Some(id), clip: None, ..
+        }
+        | Op::RemoveEffect {
+            layer: Some(id), clip: None, ..
+        } => {
+            let i = crate::state::find(state, id)?;
+            let (old, done) = edit(state, id, check, |layer| {
+                let s = layer.staging_mut().expect("not a title");
+                stored::apply(
+                    &format!("layer {id:?}"),
+                    &mut s.effects,
+                    &mut s.keyframes,
+                    op,
+                    format!("fx-{rev}-{index_in_batch}"),
+                    check,
+                )
+            })?;
+            let inverse = Op::RestoreLayer {
+                index: i,
+                layer: Box::new(old),
+            };
+            (done, inverse)
+        }
+        Op::AddEffect { clip, layer, .. } | Op::UpdateEffect { clip, layer, .. } | Op::RemoveEffect { clip, layer, .. } => {
+            return match (clip, layer) {
+                (Some(_), None) => Ok(None),
+                (Some(_), Some(_)) => Err(invalid("an effect op is for a clip or a layer, not both")),
+                _ => Err(invalid("an effect op needs clip (a video clip) or layer (a text or vector layer)")),
+            }
         }
         Op::SetKeyframe { clip, layer, .. }
         | Op::MoveKeyframe { clip, layer, .. }

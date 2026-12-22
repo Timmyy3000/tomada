@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::{blur_radius, err, gaussian, whole, Group, Paint, Plate, Renderer};
 use crate::contract::{Code, Error, Result};
-use crate::effects::look::{Look, Step};
+use crate::effects::look::{Look, Place, Step};
 use crate::effects::File;
 use crate::image::Rgba;
 use crate::text::Shape;
@@ -83,6 +83,7 @@ struct OwnGroup {
     paints: Vec<(Vec<Shape>, [f32; 4], bool)>,
     blur: f64,
     over: usize,
+    looks: Option<Looks>,
 }
 
 /// A whole frame to draw, owned, so that a thread can be left behind with it.
@@ -122,6 +123,7 @@ impl Frame {
                         .collect(),
                     blur: g.blur,
                     over: g.over,
+                    looks: g.looks.clone(),
                 })
                 .collect(),
         }
@@ -159,13 +161,39 @@ impl Frame {
                     .collect(),
                 blur: g.blur,
                 over: g.over,
+                looks: g.looks.clone(),
             })
             .collect();
         renderer.render(self.width, self.height, self.background.as_ref(), &plates, &groups)
     }
 }
 
-/// The effect files among a plate's steps.
+/// What is done to a layer once it is drawn alone.
+#[derive(Clone, Debug)]
+pub struct Looks {
+    pub steps: Vec<Step>,
+    pub place: Place,
+    /// The layer's opacity, which comes after them all.
+    pub fade: f32,
+}
+
+/// Room round the canvas, in pixels, for ink outside it to be read from it.
+const REACH: u32 = 64;
+/// The most room there is.
+const MAX_MARGIN: u32 = 1024;
+
+impl Looks {
+    /// How far outside the canvas something can show in it.
+    pub(super) fn reach(&self) -> u32 {
+        let of = |s: &Step| match s {
+            Step::Blur(sigma) => blur_radius(sigma * self.place.scale()),
+            Step::Look(_) => REACH,
+        };
+        self.steps.iter().map(of).sum::<u32>().min(MAX_MARGIN)
+    }
+}
+
+/// The effect files among a frame's steps.
 pub fn files<'a>(steps: impl Iterator<Item = &'a Step>) -> Vec<Arc<File>> {
     steps
         .filter_map(|s| if let Step::Look(look) = s { Some(look.file.clone()) } else { None })
@@ -323,53 +351,80 @@ impl Renderer {
             0.0,
             0.0,
         ];
-        let mut held = target("framed", F::Rgba8Unorm);
+        let framed = target("framed", F::Rgba8Unorm);
         runs.push(Run {
             label: "framing",
-            target: held.clone(),
+            target: framed.clone(),
             pipe: self.plate_pipe.clone(),
             bind: (make.bind)("framing", &self.tex_layout, &uniform("framing", &framing), Some(picture)),
             clear: wgpu::Color::BLACK,
         });
         // A picture too large for the card is held smaller, and blurred less by as much.
         let held_at = (width as f64 / plate.width.max(1.0)).min(height as f64 / plate.height.max(1.0)).min(1.0);
+        self.chain(plate.steps, framed, (width, height), &Place::whole(width, height), held_at, make, runs)
+    }
+
+    /// The passes that draw `steps` one after another over `picture`, a
+    /// texture of `width` x `height`, and the texture the last one leaves.
+    /// Blurs are drawn `scale` times as wide.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn chain(
+        &self,
+        steps: &[Step],
+        picture: wgpu::TextureView,
+        (width, height): (u32, u32),
+        place: &Place,
+        scale: f64,
+        make: &Make,
+        runs: &mut Vec<Run>,
+    ) -> wgpu::TextureView {
+        use wgpu::TextureUsages as U;
+        let mut held = picture;
         let mut run = |label: &'static str, pipe: &wgpu::RenderPipeline, data: &[f32]| {
-            let next = target(label, F::Rgba16Float);
-            let bind = (make.bind)(label, &self.tex_layout, &uniform(label, data), Some(&held));
+            let next = (make.tex)(
+                label,
+                width,
+                height,
+                wgpu::TextureFormat::Rgba16Float,
+                U::RENDER_ATTACHMENT | U::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default());
+            let uniform = (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
             runs.push(Run {
                 label,
                 target: next.clone(),
                 pipe: pipe.clone(),
-                bind,
+                bind: (make.bind)(label, &self.tex_layout, &uniform, Some(&held)),
                 clear: wgpu::Color::TRANSPARENT,
             });
             held = next;
         };
-        for step in plate.steps {
+        for step in steps {
             match step {
                 Step::Blur(sigma) => {
-                    let sigma = sigma * held_at;
+                    let sigma = sigma * scale;
                     let radius = blur_radius(sigma);
                     let weights = gaussian(sigma, radius);
                     for (label, across, down) in [("effect blur across", 1.0, 0.0), ("effect blur down", 0.0, 1.0)] {
-                        let mut data = vec![across, down, radius as f32, 1.0, w, h, 0.0, 0.0];
+                        let edge = if place.open { 0.0 } else { 1.0 };
+                        let mut data = vec![across, down, radius as f32, edge, width as f32, height as f32, 0.0, 0.0];
                         data.extend_from_slice(&weights);
                         run(label, &self.blur_pipe, &data);
                     }
                 }
-                Step::Look(look) => run("effect file", &self.compiled[&look.file.hash].draw, &look.given(width, height)),
+                Step::Look(look) => run("effect file", &self.compiled[&look.file.hash].draw, &look.given(width, height, place)),
             }
         }
         held
     }
 
     /// Draw an effect file over a whole picture and read its own values.
-    pub fn look_raw(&mut self, picture: &Rgba, look: &Look) -> Result<Raw> {
+    pub fn look_raw(&mut self, picture: &Rgba, look: &Look, place: &Place) -> Result<Raw> {
         let faults = self.faults.clone();
         faults.watch(|| {
             let pipe = self.pipes(&look.file)?.raw;
             let (w, h) = (picture.width, picture.height);
-            let (target, bind) = self.alone(picture, look, wgpu::TextureFormat::Rgba32Float);
+            let (target, bind) = self.alone(picture, look, place, wgpu::TextureFormat::Rgba32Float);
             let row = (w * 16).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("effect readback"),
@@ -433,7 +488,7 @@ impl Renderer {
         let faults = self.faults.clone();
         faults.watch(|| {
             let pipe = self.pipes(&look.file)?.draw;
-            let (target, bind) = self.alone(picture, look, wgpu::TextureFormat::Rgba16Float);
+            let (target, bind) = self.alone(picture, look, &Place::whole(picture.width, picture.height), wgpu::TextureFormat::Rgba16Float);
             let view = target.create_view(&Default::default());
             let time = |times: usize| -> Result<f64> {
                 let mut enc = self.device.create_command_encoder(&Default::default());
@@ -474,7 +529,7 @@ impl Renderer {
     }
 
     /// A target of `format` and what an effect file reads to fill it.
-    fn alone(&self, picture: &Rgba, look: &Look, format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::BindGroup) {
+    fn alone(&self, picture: &Rgba, look: &Look, place: &Place, format: wgpu::TextureFormat) -> (wgpu::Texture, wgpu::BindGroup) {
         use wgpu::TextureUsages as U;
         let size = wgpu::Extent3d {
             width: picture.width,
@@ -496,7 +551,7 @@ impl Renderer {
         let source = texture("effect picture", wgpu::TextureFormat::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
         self.queue.write_texture(
             whole(&source),
-            &picture.data,
+            &premultiplied(picture),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(picture.width * 4),
@@ -504,7 +559,7 @@ impl Renderer {
             },
             size,
         );
-        let given = look.given(picture.width, picture.height);
+        let given = look.given(picture.width, picture.height, place);
         let uniform = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("effect values"),
             size: given.len() as u64 * 4,
@@ -528,4 +583,19 @@ impl Renderer {
         });
         (texture("effect result", format, U::RENDER_ATTACHMENT | U::COPY_SRC), bind)
     }
+}
+
+/// A picture's bytes with its colours multiplied by their alpha, as the
+/// textures between passes hold them.
+fn premultiplied(picture: &Rgba) -> std::borrow::Cow<'_, [u8]> {
+    if picture.data.chunks_exact(4).all(|px| px[3] == 255) {
+        return (&picture.data).into();
+    }
+    let times = |v: u8, a: u8| ((v as u32 * a as u32 + 127) / 255) as u8;
+    picture
+        .data
+        .chunks_exact(4)
+        .flat_map(|px| [times(px[0], px[3]), times(px[1], px[3]), times(px[2], px[3]), px[3]])
+        .collect::<Vec<u8>>()
+        .into()
 }
