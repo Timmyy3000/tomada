@@ -54,7 +54,6 @@ export function ExportDialog({ project }: { project: Project }) {
   const [settings, setSettings] = useState<ExportSettings>(() => presets(project)[0]!.settings);
   const [failed, setFailed] = useState<string | null>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
-  const cancelled = useRef(false);
   /** The written file or folder Windows couldn't open or show, when it was last asked to. */
   const [unreached, setUnreached] = useState<string | null>(null);
   const reach = (open: ((path: string) => Promise<void>) | undefined, path: string) => {
@@ -88,24 +87,27 @@ export function ExportDialog({ project }: { project: Project }) {
     api.getState().closeExport();
     if (returnTo?.isConnected) returnTo.focus();
   };
-  // Whether the card or the dialog had the focus, read before this render changes what is on screen.
-  const inside = !!document.activeElement?.closest('[data-export], [aria-modal="true"]');
+  // Whether Export's card or its dialog had the focus, read before this render changes what is on screen. No other
+  // dialog counts: a job that ends must not take the focus from someone typing in Settings.
+  const inside = !!(document.activeElement?.closest("[data-export]") || ownDialog()?.contains(document.activeElement));
   // A job can end by itself, also in a card opened after it began: what it ended with is taken up here.
   const [wasExporting, setWasExporting] = useState(exporting);
+  /** A job cancelled while its card is up: the card goes, and the status line says it. */
   const [cancelledElsewhere, setCancelledElsewhere] = useState(false);
   const [copyWas, setCopyWas] = useState(copy?.status);
   /** A copy refused while the focus was elsewhere stays a card: no dialog comes up over someone at work. */
   const [held, setHeld] = useState(false);
   if (wasExporting !== exporting) {
     setWasExporting(exporting);
-    if (!exporting && !done && !cancelled.current) {
-      // A cancel from the status bar says so there; anything else is why it failed.
+    if (!exporting && !done) {
+      // A cancel says so in the status bar; anything else is why it failed.
       if (toast?.text.startsWith("Export cancelled")) setCancelledElsewhere(true);
       else setFailed(toast?.text ?? "Couldn't export.");
     }
   }
   if (copyWas !== copy?.status) {
     setCopyWas(copy?.status);
+    if (copyWas === "running" && !copy) setCancelledElsewhere(true);
     setHeld(copyWas === "running" && copy?.status === "failed" && !inside);
   }
   useEffect(() => {
@@ -137,11 +139,24 @@ export function ExportDialog({ project }: { project: Project }) {
   useEffect(() => {
     if (lacking.length) setView("missing");
   }, [lacking.length]);
+  // Escape leaves the settings first, then the dialog, wherever in the dialog the focus is (its head and foot too).
+  useEffect(() => {
+    if (view !== "settings") return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      const at = e.target as Element;
+      // An open list closes first, by itself.
+      if (e.key !== "Escape" || at.closest?.('[role="listbox"]') || !ownDialog()?.contains(at)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setView("form");
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [view]);
   const exportVideo = async () => {
     if (missing.length) return setView("missing");
     setFailed(null);
     setCancelledElsewhere(false);
-    cancelled.current = false;
     await api.getState().exportVideo({ name: fileName, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
   };
   const createCopy = () => {
@@ -189,8 +204,9 @@ export function ExportDialog({ project }: { project: Project }) {
               variant="quiet"
               aria-label="Cancel export"
               onClick={() => {
-                cancelled.current = true;
+                // The cancel takes a moment; no dialog comes up when it lands.
                 api.getState().cancelExport();
+                close();
               }}
             >
               Cancel
@@ -265,7 +281,14 @@ export function ExportDialog({ project }: { project: Project }) {
         {progressBar("Creating the editable copy", percent)}
         {runningRow(
           <span>{!copy.progress ? "Starting…" : stage && stage !== "done" ? `${stage[0]!.toUpperCase()}${stage.slice(1)}…` : ""}</span>,
-          <Button variant="quiet" aria-label="Cancel copy" onClick={() => api.getState().cancelProjectCopy()}>
+          <Button
+            variant="quiet"
+            aria-label="Cancel copy"
+            onClick={() => {
+              api.getState().cancelProjectCopy();
+              close();
+            }}
+          >
             Cancel
           </Button>,
         )}
@@ -564,16 +587,7 @@ export function ExportDialog({ project }: { project: Project }) {
 
   return (
     <DialogFrame title="Export" width={920} onClose={close} actions={footer}>
-      <div
-        className={styles.columns}
-        onKeyDown={(e) => {
-          // Escape leaves the settings first, then the dialog.
-          if (e.key !== "Escape" || view !== "settings") return;
-          e.preventDefault();
-          e.stopPropagation();
-          setView("form");
-        }}
-      >
+      <div className={styles.columns} data-export-view>
         <aside className={styles.summary} aria-label="What is exported">
           <div className={styles.poster}>{poster ? <img src={poster} alt="" /> : <Film size={28} strokeWidth={1.4} aria-hidden />}</div>
           <div className={styles.caption}>
@@ -600,6 +614,9 @@ export function ExportDialog({ project }: { project: Project }) {
     </DialogFrame>
   );
 }
+
+/** Export's dialog, the whole of it: the frame draws its head and foot around what is marked. */
+const ownDialog = () => document.querySelector("[data-export-view]")?.closest('[role="dialog"]') ?? null;
 
 /** The job under the Export button. It is beside the editor, not over it: keys and clicks elsewhere go on as ever. */
 function Card({ poster, title, sub, onClose, children }: { poster: string | undefined; title: ReactNode; sub: ReactNode; onClose: () => void; children: ReactNode }) {

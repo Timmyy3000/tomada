@@ -26,6 +26,7 @@ export function isSettingsKey(e: Pick<globalThis.KeyboardEvent, "key" | "ctrlKey
 export function SettingsHost() {
   const page = useEditor((s) => s.settings);
   const api = useEditorApi();
+  const project = useEditor((s) => (s.screen === "editor" ? s.project?.id : undefined));
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (!isSettingsKey(e) || e.defaultPrevented || api.getState().settings) return;
@@ -37,7 +38,8 @@ export function SettingsHost() {
     return () => window.removeEventListener("keydown", onKey);
   }, [api]);
   if (!page) return null;
-  return <SettingsDialog page={page} onPage={(p) => api.getState().openSettings(p)} onClose={() => api.getState().closeSettings()} />;
+  // Another project, another dialog: what was typed for one is never shown with, or saved into, the next.
+  return <SettingsDialog key={project ?? ""} page={page} onPage={(p) => api.getState().openSettings(p)} onClose={() => api.getState().closeSettings()} />;
 }
 
 const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
