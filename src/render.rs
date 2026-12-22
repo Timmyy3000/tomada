@@ -371,6 +371,8 @@ fn inject(fault: Option<GpuFault>, device: &wgpu::Device, faults: &Faults) {
 pub struct Renderer {
     asked: Asked,
     pool: Pool,
+    /// Hand frames over this large, as RGBA: for a live preview.
+    pub(crate) view: Option<(u32, u32)>,
     faults: Faults,
     injected: Option<GpuFault>,
     device: wgpu::Device,
@@ -595,7 +597,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pool: Pool::default(), view: None, faults, injected: None, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -710,7 +712,7 @@ impl Renderer {
         let margin = stages.iter().map(|s| s.radius + s.looks.map_or(0, |l| l.reach())).max().unwrap_or(0);
         let (lw, lh) = (w + 2 * margin, h + 2 * margin);
 
-        let out_tex = tex("out", w, h, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC);
+        let out_tex = tex("out", w, h, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING);
         let acc_tex = tex("coverage", lw, lh, F::R16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let out_view = out_tex.create_view(&Default::default());
         let acc_view = acc_tex.create_view(&Default::default());
@@ -1075,6 +1077,23 @@ impl Renderer {
         }
         lay(&mut enc, drawn, plate_binds.len());
         mark(&mut enc, "card: lay background and clips");
+        // For a viewer of another size, the picture is laid on one of that size as a clip would be.
+        let (out_tex, w, h) = match self.view.filter(|view| *view != (w, h)) {
+            None => (out_tex, w, h),
+            Some((vw, vh)) => {
+                let small = tex("view", vw, vh, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC);
+                let [w, h, dw, dh] = [w, h, vw, vh].map(|v| v as f32);
+                let data = [1.0, 0.0, 0.0, 1.0, dw / 2.0, dh / 2.0, dw / 2.0, dh / 2.0, w, h, dw, dh, 1.0, 1.0, 0.0, 0.0];
+                let laid = bind("view", &self.tex_layout, &buffer("view", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM), Some(&out_view));
+                let view = small.create_view(&Default::default());
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("view"), color_attachments: &[attach(&view, wgpu::LoadOp::Clear(wgpu::Color::BLACK))], ..Default::default() });
+                p.set_pipeline(&self.plate_pipe);
+                p.set_bind_group(0, &laid, &[]);
+                p.draw(0..3, 0..1);
+                drop(p);
+                (small, vw, vh)
+            }
+        };
         // Rows in the readback buffer are padded to wgpu's 256-byte alignment.
         let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let readback = kept_buffer("readback", padded as u64 * h as u64, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
@@ -1101,8 +1120,12 @@ impl Renderer {
         self.sound()?;
         rx.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
         let clock = crate::timing::add("gpu: draw and wait for readback", clock);
-        let mut rgb = vec![0u8; (w * h * 3) as usize];
-        {
+        let channels = if self.view.is_some() { 4 } else { 3 };
+        let mut rgb = vec![0u8; (w * h * channels) as usize];
+        if channels == 4 {
+            let data = slice.get_mapped_range();
+            data.chunks_exact(padded as usize).zip(rgb.chunks_exact_mut((w * 4) as usize)).for_each(|(row, out)| out.copy_from_slice(&row[..out.len()]));
+        } else {
             let data = slice.get_mapped_range();
             for (row, out) in data.chunks_exact(padded as usize).zip(rgb.chunks_exact_mut((w * 3) as usize)) {
                 for (px, o) in row[..(w * 4) as usize].chunks_exact(4).zip(out.chunks_exact_mut(3)) {

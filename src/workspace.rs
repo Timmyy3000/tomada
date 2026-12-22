@@ -26,6 +26,9 @@ use crate::timeline::{self, Library, Placed, Stack};
 use crate::{mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
 
 mod effects;
+mod live;
+
+pub use live::Film;
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -73,6 +76,8 @@ const RUNS: usize = 8;
 const PREWARM_SECONDS: i64 = 30;
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
+/// The same while a live preview is watched, which opens clips ahead.
+const LIVE_DECODERS: usize = 8;
 /// Sound decoders kept waiting between requests: one for each source a
 /// passage of a few tracks plays from.
 const WARM_SOUNDS: usize = 8;
@@ -112,9 +117,20 @@ enum Waiting {
 struct Warm {
     kept: std::sync::Arc<std::sync::Mutex<Vec<(Waiting, std::time::Instant)>>>,
     watched: bool,
+    /// Kept until told otherwise: a live preview is being watched.
+    live: bool,
 }
 
 impl Warm {
+    /// Whether a kept decoder of `key` reads on to `frame`.
+    fn serves(&self, key: &Source, frame: i64) -> bool {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(k, _)| matches!(k, Waiting::Frames(k, r) if k == key && r.serves(frame, frame)))
+    }
+
+    fn clear(&mut self) {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
     fn take(&mut self, key: &Source, first: i64, last: i64) -> Option<FrameReader> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         let i = kept.iter().position(|(k, _)| matches!(k, Waiting::Frames(k, r) if k == key && r.serves(first, last)))?;
@@ -157,13 +173,13 @@ impl Warm {
             let sound = matches!(new, Waiting::Sound(..));
             kept.push((new, std::time::Instant::now()));
             // Let go of the oldest of the same kind beyond its limit.
-            let limit = if sound { WARM_SOUNDS } else { WARM_DECODERS };
+            let limit = if sound { WARM_SOUNDS } else if self.live { LIVE_DECODERS } else { WARM_DECODERS };
             let same: Vec<usize> = kept.iter().enumerate().filter(|(_, (k, _))| matches!(k, Waiting::Sound(..)) == sound).map(|(i, _)| i).collect();
             for i in same[..same.len().saturating_sub(limit)].iter().rev() {
                 kept.remove(*i);
             }
         }
-        if !self.watched {
+        if !self.watched && !self.live {
             let kept = std::sync::Arc::downgrade(&self.kept);
             // If the thread cannot start, nothing is let go early; the decoders still end with the workspace.
             self.watched = std::thread::Builder::new()
@@ -572,6 +588,8 @@ pub struct Workspace {
     sources: Frames,
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
+    /// Set while a frame of a live preview is drawn: how large it is to come back.
+    view: Option<(u32, u32)>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -1236,7 +1254,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default(), laid: HashMap::new() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, sources: Frames::default(), laid: HashMap::new() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2283,7 +2301,9 @@ impl Workspace {
             }
             None => None,
         };
+        let view = self.view;
         let renderer = self.renderer()?;
+        renderer.view = view;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
@@ -2573,6 +2593,8 @@ impl Workspace {
                 _ => false,
             })
             .collect();
+        // What a live preview shows comes back from the card, in the viewer's size.
+        let direct = if self.view.is_some() { vec![false; direct.len()] } else { direct };
 
         // A frame that needs compositing is kept in the cache. So is a source
         // frame asked for on its own, which is a preview: it needs no

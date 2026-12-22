@@ -1,8 +1,10 @@
 # Live preview
 
-The engine draws the film while it plays and hands each frame to the app's page, with no file between. This page describes the channel they use. The frame layout and both ends of it are here; the engine mode that serves it is being built.
+The engine draws the film while it plays and hands each frame to the app's page, with no file between. This page describes the channel they use.
 
-- Engine: [src/live.rs](../src/live.rs)
+The app starts an engine of its own for it, `tomada-mcp --live --root <folder> --no-app`, and keeps it running while a project is open: the graphics card is then ready before the first frame is asked for. It speaks no MCP and writes no files.
+
+- Engine: [src/live.rs](../src/live.rs) is the channel, [src/live/serve.rs](../src/live/serve.rs) the process
 - Page: [desktop/src/live/frames.ts](../desktop/src/live/frames.ts) takes frames, [view.ts](../desktop/src/live/view.ts) draws them into a canvas
 - Sample: `bun run dev` in `desktop`, then open `http://127.0.0.1:5173/live-sample.html`. A made-up engine stands in for the real one.
 
@@ -62,10 +64,14 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 | Line | Meaning |
 |---|---|
 | `open` | A project, and the largest frame that will be asked for. Without `shared` the answer names a local connection |
-| `show` | One frame: paused, or under the hand while scrubbing. A small one may come first, then the sharp one |
+| `show` | One frame: paused, or under the hand while scrubbing. A small one may come first, then the sharp one. For now only the sharp one does |
 | `play` | Frames from here on. The page moves `at` by the sound; the engine draws ahead of it and skips what is late |
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
+
+After a frame is shown, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It keeps at most 8 clips open.
+
+A line it does not understand is answered with `failed` and the line's id, or 0.
 
 Send `rest` when the window is minimised or covered and the film is not playing. The next `show` or `play` wakes the engine.
 

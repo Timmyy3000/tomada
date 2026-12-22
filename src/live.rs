@@ -4,6 +4,10 @@
 //! say to each other. The page's half is `desktop/src/live/frames.ts`; both
 //! are described in `docs/live-preview.md`.
 
+mod serve;
+
+pub use serve::serve;
+
 use std::sync::atomic::{fence, AtomicI32, Ordering};
 
 use serde::{Deserialize, Serialize};

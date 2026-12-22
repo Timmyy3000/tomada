@@ -286,7 +286,7 @@ impl Workspace {
         done.map_err(|e| self.let_go(e, files))
     }
 
-    fn compiled(&mut self, files: &[Arc<File>]) -> Result<()> {
+    pub(super) fn compiled(&mut self, files: &[Arc<File>]) -> Result<()> {
         if self.renderer()?.compiled(files) {
             return Ok(());
         }

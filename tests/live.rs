@@ -1,0 +1,282 @@
+//! The live preview: what it shows is the engine's own still, at any size,
+//! however it is asked for. Needs ffmpeg and a graphics adapter.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{json, Value};
+use tomada::{Op, Stream, Time, Workspace};
+
+const P: &str = "film.toma";
+const W: u32 = 160;
+const H: u32 = 90;
+
+struct Root(PathBuf);
+
+impl Root {
+    fn new(name: &str) -> Root {
+        let dir = std::env::temp_dir().join(format!("tomada-live-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, source) in [("one.mp4", "testsrc2=size=320x180:rate=30:duration=3"), ("two.mp4", "smptebars=size=160x90:rate=30:duration=3")] {
+            let status = Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+                .arg(dir.join(file))
+                .status()
+                .expect("run ffmpeg");
+            assert!(status.success());
+        }
+        Root(dir.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A clip that is made smaller, one of the canvas's own size after a second,
+/// and words over both. Returns the revisions before and after the words.
+fn build(root: &Root) -> (i64, i64) {
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let mut clip = |id: &str, file: &str, start: i64| Op::AddClip { id: Some(id.into()), media: ws.media_import(P, file).unwrap().hash, stream: Stream::Video, track: 0, start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None };
+    let clips = [clip("a", "one.mp4", 0), clip("b", "two.mp4", 1)];
+    let plain = ws.edit_apply(P, 0, &clips, None, None).unwrap().revision;
+    let cue: Op = serde_json::from_value(json!({ "op": "add_cue", "id": "c", "start": "1/2", "end": "3/2", "text": "Hello" })).unwrap();
+    (plain, ws.edit_apply(P, plain, &[cue], None, None).unwrap().revision)
+}
+
+/// A live engine and the page's end of its connection.
+struct Live {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    stream: Option<TcpStream>,
+}
+
+struct Got {
+    request: i32,
+    frame: i32,
+    size: (i32, i32),
+    pixels: Vec<u8>,
+}
+
+impl Live {
+    fn start(root: &Root) -> Live {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
+            .args(["--live", "--no-app", "--root"])
+            .arg(&root.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (input, output) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
+        Live { child, input, output, stream: None }
+    }
+
+    fn say(&mut self, line: Value) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn hear(&mut self) -> Value {
+        let mut line = String::new();
+        assert!(self.output.read_line(&mut line).unwrap() > 0, "the engine ended");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Open the film and connect as the page does.
+    fn open(&mut self, id: i32) -> Value {
+        self.say(json!({ "do": "open", "id": id, "project": P, "width": W, "height": H }));
+        let said = self.hear();
+        let address = said["opened"]["stream"].as_str().unwrap_or_else(|| panic!("{said}"));
+        let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        // Somebody who does not know the address gets nothing, and does not use it up.
+        let mut other = TcpStream::connect(host).unwrap();
+        other.write_all(b"GET /guess HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut refused = String::new();
+        other.read_to_string(&mut refused).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 404"), "{refused}");
+        let mut stream = TcpStream::connect(host).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let (mut head, mut byte) = (Vec::new(), [0]);
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200"));
+        self.stream = Some(stream);
+        said
+    }
+
+    fn frame(&mut self) -> Got {
+        let stream = self.stream.as_mut().unwrap();
+        let mut head = [0; 64];
+        stream.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..4], b"TMLV");
+        let int = |i: usize| i32::from_le_bytes(head[i * 4..][..4].try_into().unwrap());
+        let mut pixels = vec![0; (int(4) * int(5) * 4) as usize];
+        stream.read_exact(&mut pixels).unwrap();
+        Got { request: int(1), frame: int(2), size: (int(4), int(5)), pixels }
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn rgb(rgba: &[u8]) -> Vec<u8> {
+    assert!(rgba.chunks_exact(4).all(|p| p[3] == 255), "the picture is opaque");
+    rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+}
+
+/// The still, each pixel the mean of the four it covers.
+fn half(still: &[u8]) -> Vec<f64> {
+    let (w, h) = (W as usize, H as usize);
+    let at = |x: usize, y: usize, c: usize| f64::from(still[(y * w + x) * 3 + c]);
+    let mut out = Vec::new();
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            out.extend((0..3).map(|c| (at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c)) / 4.0));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_live_frame_is_the_engines_own_still() {
+    let root = Root::new("still");
+    let (plain, words) = build(&root);
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    let mut still = |revision: i64, frame: i32| stills.render_frame_pixels_clean(P, Some(revision), i64::from(frame)).unwrap().1;
+    let mut live = Live::start(&root);
+    let said = live.open(1);
+    assert_eq!((&said["id"], &said["opened"]["frames"], &said["opened"]["frame_rate"]), (&json!(1), &json!(60), &json!("30")));
+
+    // Anywhere, in any order, at each revision and at two sizes.
+    let mut id = 1;
+    for (revision, frame) in [(words, 0), (words, 20), (plain, 20), (words, 21), (words, 45), (words, 29), (words, 30), (plain, 59), (words, 0)] {
+        for (w, h) in [(W, H), (W / 2, H / 2)] {
+            id += 1;
+            live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": revision, "width": w, "height": h }));
+            let got = live.frame();
+            assert_eq!((got.request, got.frame, got.size), (id, frame, (w as i32, h as i32)));
+            let (seen, right) = (rgb(&got.pixels), still(revision, frame));
+            if w == W {
+                assert!(seen == right, "frame {frame} of revision {revision}");
+            } else {
+                let worst = seen.iter().zip(half(&right)).map(|(a, b)| (f64::from(*a) - b).abs()).fold(0.0, f64::max);
+                assert!(worst <= 1.0, "frame {frame} of revision {revision} at half its size is off by {worst}");
+            }
+        }
+    }
+    assert!(still(plain, 20) != still(words, 20), "the words show");
+
+    // Played over the cut from one clip to the other, to the end.
+    id += 1;
+    live.say(json!({ "do": "play", "id": id, "frame": 10, "revision": words, "width": W, "height": H }));
+    for frame in 10..60 {
+        let got = live.frame();
+        assert_eq!((got.request, got.frame), (id, frame));
+        assert!(rgb(&got.pixels) == still(words, frame), "frame {frame} while playing");
+    }
+    assert_eq!(live.hear(), json!({ "id": id, "ended": {} }));
+
+    // Nothing of it was written beside the project.
+    let mut names: Vec<_> = std::fs::read_dir(&root.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["film.toma", "one.mp4", "two.mp4"]);
+}
+
+#[test]
+fn only_the_newest_request_counts() {
+    let root = Root::new("newest");
+    let (_, head) = build(&root);
+    let mut live = Live::start(&root);
+    live.open(1);
+    let ask = |what: &str, id: i32, frame: i32| json!({ "do": what, "id": id, "frame": frame, "revision": head, "width": W, "height": H });
+    // The clock runs ahead: what it has passed is left out, and the order stays.
+    live.say(ask("play", 2, 0));
+    assert_eq!(live.frame().frame, 0);
+    live.say(json!({ "do": "at", "frame": 40 }));
+    let mut last = 0;
+    while last < 59 {
+        let got = live.frame();
+        assert!(got.request == 2 && got.frame > last);
+        last = got.frame;
+    }
+    assert_eq!(live.hear()["id"], 2);
+    // A hand that drags over the film: the last place is what comes last, and nothing older after it.
+    for id in 3..40 {
+        live.say(ask("show", id, id));
+    }
+    let mut request = 2;
+    while request < 39 {
+        let got = live.frame();
+        assert!(got.request > request && got.frame == got.request);
+        request = got.request;
+    }
+    // An id that is not newer changes nothing; resting and waking does not either.
+    live.say(ask("show", 38, 5));
+    live.say(json!({ "do": "rest", "id": 40 }));
+    live.say(ask("show", 41, 7));
+    let got = live.frame();
+    assert_eq!((got.request, got.frame), (41, 7));
+}
+
+#[test]
+fn what_cannot_be_done_is_answered_and_the_engine_goes_on() {
+    let root = Root::new("wrong");
+    let (_, head) = build(&root);
+    let mut live = Live::start(&root);
+    let show = |id: i32, frame: i32, w: u32| json!({ "do": "show", "id": id, "frame": frame, "revision": head, "width": w, "height": H });
+    let refused = |live: &mut Live, line: Value, code: &str| {
+        let id = line["id"].clone();
+        live.say(line);
+        let said = live.hear();
+        assert_eq!((&said["id"], &said["failed"]["code"]), (&id, &json!(code)), "{said}");
+    };
+    refused(&mut live, show(1, 0, W), "invalid_request");
+    refused(&mut live, json!({ "do": "open", "id": 2, "project": "none.toma", "width": W, "height": H }), "not_found");
+    refused(&mut live, json!({ "do": "open", "id": 3, "project": P, "width": 7680, "height": 4320 }), "invalid_request");
+    refused(&mut live, json!({ "do": "dance", "id": 4 }), "invalid_request");
+    live.open(5);
+    refused(&mut live, show(6, 0, W + 1), "invalid_request");
+    refused(&mut live, show(7, 60, W), "invalid_request");
+    live.say(show(8, 59, W));
+    assert_eq!(live.frame().frame, 59);
+    // Opened again, as after the page was loaded anew.
+    live.open(9);
+    live.say(show(10, 3, W));
+    assert_eq!(live.frame().frame, 3);
+}
+
+/// The next clip is open before its first frame is due, and resting lets go of everything.
+#[test]
+fn clips_are_opened_ahead_and_let_go_of() {
+    let root = Root::new("ahead");
+    let (_, head) = build(&root);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    let first = ws.live_frame(&film, 5, (W, H)).unwrap();
+    assert_eq!(ws.live_held().0, 1);
+    ws.live_ahead(&film, 5, || true).unwrap();
+    assert_eq!(ws.live_held().0, 1, "told to stop");
+    for _ in 0..2 {
+        ws.live_ahead(&film, 5, || false).unwrap();
+        assert_eq!(ws.live_held().0, 2, "the clip in the picture and the one after it, once");
+    }
+    assert!(ws.live_held().1 > 0);
+    ws.live_rest();
+    assert_eq!(ws.live_held(), (0, 0));
+    assert!(ws.live_frame(&film, 5, (W, H)).unwrap() == first);
+}
