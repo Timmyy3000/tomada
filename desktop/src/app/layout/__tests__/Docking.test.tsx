@@ -117,9 +117,17 @@ describe("rendering the layout", () => {
 });
 
 describe("panel menu", () => {
-  it("offers only Hide: panels move by dragging (founder, L8)", async () => {
+  it("hides a tab behind another one and leaves the one in front", async () => {
     const { user } = await setup();
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "Properties" }));
+    await user.click(screen.getByRole("menuitem", { name: "Hide Properties" }));
+    expect(screen.queryByRole("tab", { name: "Properties" })).toBeNull();
+    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("offers only Hide, on a right-click on the tab: panels move by dragging (founder, L8)", async () => {
+    await setup();
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "Media" }));
     const items = screen.getAllByRole("menuitem").filter((b) => !b.closest("[role=menubar]")).map((b) => b.textContent);
     expect(items).toEqual(["Hide Media"]);
   });
@@ -332,11 +340,11 @@ describe("collapse controls follow the docked panels", () => {
 });
 
 describe("Media header actions", () => {
-  it("puts Import in the Media tab group's header, left of the panel menu, with no row of its own", async () => {
+  it("puts Import in the Media tab group's header, left of the collapse button, with no row of its own", async () => {
     await setup();
     const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
     const buttons = within(header).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
-    expect(buttons).toEqual(["Show as list", "Import", "Media panel options", "Collapse left panel"]);
+    expect(buttons).toEqual(["Search media", "View options", "Show as list", "Import", "Collapse left panel"]);
     expect(screen.getAllByRole("button", { name: "Import" })).toHaveLength(1);
     expect(screen.getAllByRole("button", { name: "Collapse left panel" })).toHaveLength(1);
     expect(screen.queryByRole("heading", { name: "Media" })).not.toBeInTheDocument();
@@ -509,7 +517,7 @@ describe("a window too short for the minimums", () => {
     });
     const column = document.querySelector('[data-dock-column="right"]')!;
     expect(column).toHaveAttribute("data-overflow");
-    await user.click(screen.getByRole("button", { name: "Media panel options" }));
+    fireEvent.contextMenu(screen.getByRole("tab", { name: "Media" }));
     const menu = screen.getByRole("dialog", { name: "Media panel options" });
     expect(column.contains(menu)).toBe(false);
     expect(menu.parentElement).toBe(document.body);

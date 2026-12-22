@@ -1,0 +1,79 @@
+/* What every kind of selection in Properties is made of. Lines run edge to edge, so the padding is on what stands in them. */
+.header { display: flex; align-items: center; gap: var(--space-12); flex: none; height: 60px; padding: 0 10px 6px 18px; }
+.picture { display: grid; place-items: center; flex: none; width: 40px; height: 40px; overflow: hidden; border-radius: var(--radius-control); background: var(--color-field); color: var(--color-text-muted); }
+.picture img, .pair img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.title { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.name { margin: 0; overflow: hidden; font-size: 15px; line-height: 20px; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.detail { overflow: hidden; color: var(--color-text-dim); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); text-overflow: ellipsis; white-space: nowrap; }
+.tools { display: flex; flex: none; }
+@container properties (max-width: 320px) {
+  .picture { display: none; }
+  /* A slider stays beside its number. */
+  :is(.main, .fold) input[type="range"] { min-width: 24px; }
+}
+
+.main { display: flex; flex: none; flex-direction: column; gap: 2px; padding: 0 18px 12px; }
+.fold { flex: none; }
+.list { display: flex; flex-direction: column; gap: 2px; margin: 0; }
+
+/* A fact in the rows' columns: what is only read stands where the numbers do. */
+.fact { display: flex; align-items: center; gap: var(--space-8); min-height: 36px; padding-inline-end: 26px; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.fact dt { flex: none; width: 84px; color: var(--color-text-muted); }
+.fact dd { display: flex; flex: 1; align-items: center; justify-content: flex-end; min-width: 0; margin: 0; overflow-wrap: anywhere; text-align: end; font-variant-numeric: tabular-nums; }
+.time { min-width: 72px; padding-inline-end: 9px; text-align: end; }
+.dim { color: var(--color-text-dim); font-variant-numeric: tabular-nums; }
+
+/* What a number comes to. Too narrow for both, the number stays. */
+.derived { white-space: nowrap; }
+@container properties (max-width: 360px) { .derived { display: none; } }
+
+.items { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.item { display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: calc(100% + 16px); min-height: 34px; margin: 0 -8px; padding: 0 8px; border: 0; border-radius: var(--radius-small); background: none; color: var(--color-text); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); text-align: start; --focus-ring-offset: calc(-1 * var(--stroke-focus)); }
+button.item:hover { background: var(--color-hover); }
+.item > svg { flex: none; color: var(--color-text-dim); }
+.itemName { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Why something here can't change, and the way out where there is one. */
+.why { display: flex; align-items: center; gap: var(--space-8); min-height: 36px; margin: 0; color: var(--color-text-muted); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+.why > span { flex: 1; min-width: 0; }
+
+/* A property's keys, under its row. */
+.keys { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; }
+.lane { height: 30px; margin: var(--space-4) 0 2px; padding: 0 12px; border-radius: var(--radius-clip); background: var(--clip-bed); }
+.strip { position: relative; height: 100%; }
+.strip::before { content: ""; position: absolute; inset: 13.5px 0 auto; height: 3px; border-radius: 2px; background: var(--color-hover); }
+.keyFill { position: absolute; top: 13.5px; height: 3px; border-radius: 2px; background: var(--color-accent); pointer-events: none; }
+.keyPlayhead { position: absolute; top: 0; bottom: 0; width: 1.5px; margin-left: -0.75px; background: var(--color-playhead); pointer-events: none; }
+/* 9 px drawn, the lane's height to press. */
+.keyDot { position: absolute; top: 0; width: 16px; height: 100%; margin-left: -8px; padding: 0; border: 0; border-radius: var(--radius-tag); background: none; }
+.keyDot::before { content: ""; position: absolute; top: 50%; left: 50%; width: 9px; height: 9px; margin: -4.5px; border-radius: 1.5px; background: var(--clip-key); transform: rotate(45deg); }
+.keyDot[data-selected]::before { background: var(--color-accent); }
+.keyNav { display: flex; align-items: center; height: 36px; margin-inline-start: -8px; }
+.keyCount { flex: 1; padding-inline-start: var(--space-4); color: var(--color-text-muted); font-size: var(--type-ui-size); }
+.keyNav .keyRemove { width: 24px; margin: 0 -3px 0 5px; }
+.eases { display: grid; grid-template-columns: repeat(auto-fit, minmax(52px, 1fr)); gap: var(--space-4); }
+.ease { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; padding: 5px 2px; border: 0; border-radius: var(--radius-control); background: none; color: var(--color-text-dim); font-size: var(--type-small-size); line-height: var(--type-small-leading); white-space: nowrap; }
+.ease svg { color: var(--color-text-muted); }
+.ease:hover:not(:disabled) { background: var(--color-hover); color: var(--color-text); }
+.ease[aria-checked="true"] { background: var(--color-selected); color: var(--color-text); }
+.ease[aria-checked="true"] svg { color: var(--color-accent); }
+.ease:disabled:not([aria-checked="true"]) { opacity: 0.5; }
+
+.effect { display: flex; align-items: center; min-height: 40px; }
+.effect .itemName { padding-inline-start: 10px; font-weight: var(--weight-medium); }
+.effect[data-off] .itemName { color: var(--color-text-dim); }
+.main .add, .fold .add { align-self: flex-start; margin-inline-start: -8px; }
+
+.foot { flex: none; padding: var(--space-4) 18px 14px; border-top: 1px solid var(--color-rule); }
+.footTitle { display: flex; align-items: center; height: 36px; margin: 0; font-size: var(--type-ui-size); font-weight: var(--weight-semibold); }
+.main .start, .foot .start { align-self: flex-start; margin-top: var(--space-8); }
+
+/* The two clips of a cut; a dissolve lies across it. */
+.pair { position: relative; display: flex; gap: 6px; height: 66px; margin-bottom: 10px; }
+.pair > span:not(.across) { flex: 1; min-width: 0; overflow: hidden; border-radius: var(--radius-small); background: var(--color-field); }
+.across { position: absolute; inset: 0 38%; border: solid var(--color-accent); border-width: 0 2px; background: var(--color-control-border); }
+
+/* What a caption says. */
+.words { margin: 0 0 6px; font-size: var(--type-reading-size); line-height: 21px; white-space: pre-line; overflow-wrap: anywhere; }
+.plain { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 6px 0 0; padding: 0; border: 0; }
+.fold .end { align-self: flex-end; margin-inline-end: 18px; }

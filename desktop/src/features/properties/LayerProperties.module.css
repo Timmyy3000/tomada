@@ -1,21 +1,14 @@
-/* A layer's or group's values, to change by hand (still 1 and 2 of the approved design). */
-.words { display: block; width: 100%; box-sizing: border-box; margin: 0; padding: var(--space-8) var(--space-12); border: 0; border-radius: var(--radius-control); background: var(--color-hover); color: inherit; font: inherit; resize: none; overflow-wrap: anywhere; }
-.color.color input[type="text"] { width: 8ch; text-transform: uppercase; }
-.color .swatch { width: 14px; height: 14px; margin-right: 6px; padding: 0; border: 1px solid var(--color-control-border); border-radius: 4px; overflow: hidden; cursor: pointer; }
+/* A text's own fields: its words and its colour. */
+.field { display: block; margin-bottom: var(--space-4); }
+.words { display: block; box-sizing: border-box; width: 100%; min-height: 34px; margin: 0; padding: 8px 11px; border: 0; border-radius: var(--radius-control); background: var(--color-field); color: var(--color-text); font: inherit; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); resize: none; overflow-wrap: anywhere; }
+.words:disabled { color: var(--color-text-off); }
+.words[aria-invalid="true"], .color:has([aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--color-error); }
+.color { display: flex; align-items: center; gap: var(--space-8); box-sizing: border-box; flex: 0 1 100px; min-width: 88px; height: 30px; padding: 0 9px; border-radius: var(--radius-small); background: var(--color-field); font-variant-numeric: tabular-nums; }
+.color:has(:disabled) { color: var(--color-text-off); }
+.color input[type="text"] { flex: 1; width: 100%; min-width: 0; height: 100%; padding: 0; border: 0; background: none; text-transform: uppercase; }
+.color .swatch { flex: none; width: 15px; height: 15px; padding: 0; border: 1px solid var(--color-control-border); border-radius: 5px; background: none; overflow: hidden; cursor: pointer; }
 .swatch::-webkit-color-swatch-wrapper { padding: 0; }
 .swatch::-webkit-color-swatch { border: 0; }
-.parent { display: inline-flex; align-items: center; gap: var(--space-8); align-self: flex-start; max-width: 100%; min-height: 24px; padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; font-size: var(--type-meta-size); text-align: left; cursor: pointer; }
-.parent > svg { flex: none; }
-.parent > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.parent:hover > span { text-decoration: underline; }
-.items { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; }
-.item { display: flex; align-items: center; gap: var(--space-8); width: 100%; min-height: 32px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-size: var(--type-meta-size); text-align: left; }
-button.item { cursor: pointer; border-radius: var(--radius-small); }
-button.item:hover { background: var(--color-hover); }
-.item > svg { flex: none; }
-.item > span:first-of-type { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.when { display: inline-flex; align-items: center; gap: 6px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
-.when > svg { color: var(--color-accent); }
-.count { color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
-.field { position: relative; display: block; }
-.words[aria-invalid="true"] { outline: 1.5px solid var(--color-error); }
+/* Its text ends where the numbers do. */
+.parent.parent { flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 9px; }
+.parent > span { overflow: hidden; text-overflow: ellipsis; }

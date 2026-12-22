@@ -1,11 +1,15 @@
 import { useState } from "react";
-import { Button } from "../../components/Button";
+import { Captions, Eye, EyeOff, Lock, LockOpen } from "lucide-react";
+import { Button, IconButton } from "../../components/Button";
+import { PropertyRow } from "../../components/Section";
 import { Select, type Option } from "../../components/Select";
-import { DEFAULT_CAPTION_STYLE, styleOf } from "../../domain/captions";
+import { Tabs } from "../../components/Tabs";
+import { cuesOf, DEFAULT_CAPTION_STYLE, formatTenths, styleOf } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { CaptionStyle, Cue, Sequence } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
-import styles from "../properties/PropertiesPanel.module.css";
+import { Fold, Head, Main, Why } from "../properties/parts";
+import styles from "../properties/parts.module.css";
 
 const FONTS: Option<string>[] = ["DM Sans", "Manrope"].map((f) => ({ value: f, label: f }));
 const WEIGHTS: Option<string>[] = [
@@ -16,17 +20,17 @@ const WEIGHTS: Option<string>[] = [
 ];
 const SIZES: Option<string>[] = [48, 56, 64, 72, 84, 96].map((n) => ({ value: String(n), label: `${n} px` }));
 const POSITIONS: Option<CaptionStyle["position"]>[] = [
-  { value: "bottom", label: "Bottom centre" },
-  { value: "middle", label: "Middle centre" },
-  { value: "top", label: "Top centre" },
+  { value: "bottom", label: "Bottom" },
+  { value: "middle", label: "Middle" },
+  { value: "top", label: "Top" },
 ];
 const BACKGROUNDS: Option<CaptionStyle["background"]>[] = [
-  { value: "none", label: "None" },
-  { value: "box", label: "Box" },
+  { value: "none", label: "Nothing" },
+  { value: "box", label: "A box" },
 ];
 const same = (a: CaptionStyle, b: CaptionStyle) => (Object.keys(a) as (keyof CaptionStyle)[]).every((k) => a[k] === b[k]);
 
-/** 18F: Caption style for all captions or the selected one, each with its own Reset. Sizes are project pixels. */
+/** 18F: a caption, and the style of all captions or of this one, each with its own Reset. Sizes are project pixels. */
 export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
   const api = useEditorApi();
   const [scope, setScope] = useState<"all" | "this">("all");
@@ -43,50 +47,61 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
   const fonts = fontBlocked ? FONTS.filter((f) => f.value === DEFAULT_CAPTION_STYLE.font) : FONTS;
   const fontOptions = fonts.some((f) => f.value === style.font) ? fonts : [...fonts, { value: style.font, label: "Imported font" }];
   const field = <T extends string>(label: string, value: T, options: Option<T>[], change: (v: T) => void, title?: string) => (
-    <div className={styles.row} title={title}>
-      <span className={styles.rowLabel}>{label}</span>
-      <Select label={label} className={styles.styleSelect ?? ""} value={value} options={options} onChange={(v) => v !== value && change(v)} />
-    </div>
+    <PropertyRow label={label} title={title}>
+      <Select label={label} value={value} options={options} onChange={(v) => v !== value && change(v)} />
+    </PropertyRow>
   );
   const name = (options: Option<string>[], v: string) => options.find((o) => o.value === v)?.label ?? v;
 
+  const cues = cuesOf(seq);
+  const toggle = (key: "hidden" | "locked") => {
+    const on = !track[key];
+    const [did, does] = key === "hidden" ? (on ? ["Hid", "Hide"] : ["Showed", "Show"]) : on ? ["Locked", "Lock"] : ["Unlocked", "Unlock"];
+    void api.getState().edit({ type: "captionTrack", patch: { [key]: on } }, `${did} captions`, `${does} captions`);
+  };
+
   return (
-    <section className={styles.section} aria-labelledby="props-captions" title={blocked ?? undefined}>
-      <div className={styles.sectionHead}>
-        <h3 id="props-captions" className={styles.captionTitle}>
-          Caption style
-        </h3>
+    <>
+      <Head picture={<Captions size={18} />} name={`Caption ${cues.findIndex((c) => c.id === cue.id) + 1} of ${cues.length}`} detail={`${formatTenths(cue.start, seq.fps)} to ${formatTenths(cue.end, seq.fps)}`}>
+        <IconButton label={track.hidden ? "Show captions" : "Hide captions"} aria-pressed={!!track.hidden} onClick={() => toggle("hidden")}>
+          {track.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
+        </IconButton>
+        <IconButton label={track.locked ? "Unlock captions" : "Lock captions"} aria-pressed={!!track.locked} onClick={() => toggle("locked")}>
+          {track.locked ? <Lock size={16} /> : <LockOpen size={16} />}
+        </IconButton>
+      </Head>
+      <Main>
+        <p className={`${styles.words} selectable`}>{cue.text}</p>
+        <Why onUnlock={locked ? () => toggle("locked") : undefined}>{blocked}</Why>
+      </Main>
+      <Fold id="style" title="Style" state={[name(fontOptions, style.font), name(WEIGHTS, String(style.weight)), `${style.size} px`].join(", ")}>
+        <Tabs
+          choice
+          label="Style applies to"
+          value={scope}
+          options={[
+            { value: "all", label: "All captions" },
+            { value: "this", label: "Only this one" },
+          ]}
+          onChange={setScope}
+        />
+        <fieldset className={styles.plain} disabled={!!blocked}>
+          {field("Font", style.font, fontOptions, (v) => set({ font: v }, "font", name(fontOptions, v)), fontBlocked ?? undefined)}
+          {field("Weight", String(style.weight), WEIGHTS, (v) => set({ weight: Number(v) as CaptionStyle["weight"] }, "weight", name(WEIGHTS, v)))}
+          {field("Size", String(style.size), SIZES, (v) => set({ size: Number(v) }, "size", `${v} px`))}
+          {field("Position", style.position, POSITIONS, (v) => set({ position: v }, "position", name(POSITIONS, v)))}
+          {field("Behind it", style.background, BACKGROUNDS, (v) => set({ background: v }, "background", name(BACKGROUNDS, v)))}
+        </fieldset>
         <Button
           variant="quiet"
-          compact
+          className={styles.end}
           disabled={!canReset}
-          aria-label={`Reset the style of ${where}`}
-          onClick={() =>
-            void api.getState().edit({ type: "captionStyle", ...(scope === "this" ? { cueId: cue.id } : {}), patch: null }, `Reset the style of ${where}`, "Reset caption style")
-          }
+          aria-label={`Reset style of ${where}`}
+          onClick={() => void api.getState().edit({ type: "captionStyle", ...(scope === "this" ? { cueId: cue.id } : {}), patch: null }, `Reset the style of ${where}`, "Reset caption style")}
         >
-          Reset
+          Reset style
         </Button>
-      </div>
-      <div className={styles.segments} style={{ gridTemplateColumns: "1fr 1fr" }} role="radiogroup" aria-label="Style applies to">
-        {(
-          [
-            ["all", "All captions"],
-            ["this", "This caption"],
-          ] as const
-        ).map(([id, label]) => (
-          <button key={id} type="button" role="radio" aria-checked={scope === id} className={styles.segment} onClick={() => setScope(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
-      <fieldset className={styles.plain} disabled={!!blocked}>
-        {field("Font", style.font, fontOptions, (v) => set({ font: v }, "font", name(fontOptions, v)), fontBlocked ?? undefined)}
-        {field("Weight", String(style.weight), WEIGHTS, (v) => set({ weight: Number(v) as CaptionStyle["weight"] }, "weight", name(WEIGHTS, v)))}
-        {field("Size", String(style.size), SIZES, (v) => set({ size: Number(v) }, "size", `${v} px`))}
-        {field("Position", style.position, POSITIONS, (v) => set({ position: v }, "position", name(POSITIONS, v)))}
-        {field("Background", style.background, BACKGROUNDS, (v) => set({ background: v }, "background", name(BACKGROUNDS, v)))}
-      </fieldset>
-    </section>
+      </Fold>
+    </>
   );
 }

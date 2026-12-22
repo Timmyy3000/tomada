@@ -72,11 +72,14 @@ export const DEFAULT_LAYOUT: Layout = {
 };
 
 /**
- * First-run column widths: 264 and 428 px in a 1440 px window, growing to 384 and 460 at 1920. A width the user sets
- * is kept as it is.
+ * First-run column widths: 264 and 428 px in a 1440 px window, growing to 384 and 460 at 1920. In a narrower one the
+ * left column gives way first, down to 208, then the right one, down to 328, and only then the viewer's 660 px. A width
+ * the user sets is kept as it is.
  */
 const first = (min: number, max: number, vw: number, more: number) => (width: number) => Math.round(Math.min(max, Math.max(min, vw * width + more)));
-const FIRST = { left: first(264, 384, 0.25, -96), right: first(428, 460, 1 / 15, 332) };
+const [wideLeft, wideRight] = [first(264, 384, 0.25, -96), first(428, 460, 1 / 15, 332)];
+const [narrowLeft, narrowRight] = [first(LIMITS.left.min, 264, 1, -1176), first(LIMITS.right.min, 428, 1, -956)];
+const FIRST = { left: (vw: number) => (vw < 1440 ? narrowLeft : wideLeft)(vw), right: (vw: number) => (vw < 1440 ? narrowRight : wideRight)(vw) };
 /** What they were until 0.2.0. A layout saved with these was never touched, and gets today's. */
 const FIRST_020 = { left: first(300, 488, 0.244, 0), right: first(320, 466, 0.233, 0) };
 

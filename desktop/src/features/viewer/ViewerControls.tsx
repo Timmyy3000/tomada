@@ -1,24 +1,30 @@
 import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, Maximize2, Minimize2, Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { Film, Maximize, Minimize, Music, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Frames, MediaAsset } from "../../domain/types";
-import { useEditorApi, type SourcePreview } from "../../state/store";
+import { useEditor, useEditorApi, type SourcePreview } from "../../state/store";
 import { formatSeconds } from "../timeline/editMath";
 import { sourceRange } from "./playback";
 import { addFromSource, markAt } from "./sourceMarks";
 import styles from "./Viewer.module.css";
 
+/** The position to the frame: "0:45.18". */
+const exact = (f: Frames, fps: number) => `${formatCompact(f, fps)}.${String(Math.floor(Math.max(0, f) % fps)).padStart(2, "0")}`;
+
 /** Over the picture while the viewer is on Source: the file's name and the way back. */
 export function SourceHeader({ name, frame, fps }: { name: string; frame: Frames; fps: number }) {
   const api = useEditorApi();
+  const sound = useEditor((s) => s.project?.media.find((m) => m.id === s.source?.assetId)?.kind === "audio");
+  const Icon = sound ? Music : Film;
   return (
     <div className={styles.sourceHeader}>
-      <span className={styles.tag}>Source</span>
-      <span className={styles.sourceName}>{name}</span>
-      <span className={styles.flex} />
-      <button type="button" className={styles.back} onClick={() => api.getState().backToTimeline()}>
-        <ArrowLeft size={14} aria-hidden /> Back to timeline · {formatCompact(frame, fps)}
+      <span className={styles.sourceName} title={name}>
+        <Icon size={14} aria-hidden />
+        <span>{name}</span>
+      </span>
+      <button type="button" className={styles.back} title={`Back to ${formatCompact(frame, fps)} in the film`} onClick={() => api.getState().backToTimeline()}>
+        Back to the film
       </button>
     </div>
   );
@@ -50,31 +56,7 @@ export function ControlBar({
 }) {
   const api = useEditorApi();
   return (
-    <div className={styles.strip}>
-      <div className={styles.transport}>
-        <IconButton label="Previous frame" title="Previous frame  ←" aria-keyshortcuts="ArrowLeft" className={styles.wellIcon} onClick={() => api.getState().step(-1)}>
-          <ChevronLeft size={18} />
-        </IconButton>
-        <IconButton
-          label={playing ? "Pause" : "Play"}
-          title={playing ? "Pause  Space" : "Play  Space"}
-          aria-keyshortcuts="Space"
-          className={styles.play}
-          disabled={total <= 0}
-          onClick={() => {
-            onForward();
-            api.getState().togglePlay();
-          }}
-        >
-          {playing ? <Pause size={18} /> : <Play size={18} />}
-        </IconButton>
-        <IconButton label="Next frame" title="Next frame  →" aria-keyshortcuts="ArrowRight" className={styles.wellIcon} onClick={() => api.getState().step(1)}>
-          <ChevronRight size={18} />
-        </IconButton>
-      </div>
-      <span className={styles.time}>
-        {formatCompact(current, fps)} <span className={styles.muted}>/ {formatCompact(total, fps)}</span>
-      </span>
+    <>
       <Scrub
         value={current}
         max={source ? Math.max(0, total - 1) : total}
@@ -92,20 +74,47 @@ export function ControlBar({
             }
           : {})}
       />
-      <IconButton label="Mute preview" aria-pressed={muted} className={styles.wellIcon} onClick={onMute}>
-        {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
-      </IconButton>
-      <IconButton
-        label="Expand viewer"
-        title={expanded ? "Exit expanded viewer  Esc" : "Expand viewer  F"}
-        aria-pressed={expanded}
-        aria-keyshortcuts="F"
-        className={styles.wellIcon}
-        onClick={() => api.getState().setExpanded(!expanded)}
-      >
-        {expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-      </IconButton>
-    </div>
+      <div className={styles.strip}>
+        <span className={styles.time}>
+          {exact(current, fps)} <span className={styles.total}>/ {formatCompact(total, fps)}</span>
+        </span>
+        <div className={styles.transport}>
+          <IconButton label="Previous frame" title="Previous frame  ←" aria-keyshortcuts="ArrowLeft" onClick={() => api.getState().step(-1)}>
+            <SkipBack size={17} />
+          </IconButton>
+          <IconButton
+            label={playing ? "Pause" : "Play"}
+            title={playing ? "Pause  Space" : "Play  Space"}
+            aria-keyshortcuts="Space"
+            className={styles.play}
+            disabled={total <= 0}
+            onClick={() => {
+              onForward();
+              api.getState().togglePlay();
+            }}
+          >
+            {playing ? <Pause size={20} /> : <Play size={20} />}
+          </IconButton>
+          <IconButton label="Next frame" title="Next frame  →" aria-keyshortcuts="ArrowRight" onClick={() => api.getState().step(1)}>
+            <SkipForward size={17} />
+          </IconButton>
+        </div>
+        <div className={styles.end}>
+          <IconButton label="Mute preview" aria-pressed={muted} onClick={onMute}>
+            {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+          </IconButton>
+          {expanded ? (
+            <Button title="Back to editing  Esc" aria-keyshortcuts="F Escape" onClick={() => api.getState().setExpanded(false)}>
+              <Minimize size={15} aria-hidden /> Back to editing
+            </Button>
+          ) : (
+            <IconButton label="Expand viewer" title="Expand viewer  F" aria-keyshortcuts="F" onClick={() => api.getState().setExpanded(true)}>
+              <Maximize size={16} />
+            </IconButton>
+          )}
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -115,20 +124,19 @@ export function SourceRangeBar({ source, asset, frame, fps }: { source: SourcePr
   const range = sourceRange(source.markIn, source.markOut, asset.duration);
   return (
     <div className={styles.readout}>
-      <button type="button" className={styles.mark} aria-keyshortcuts="I" onClick={() => markAt(api.getState(), "in", source.frame)}>
+      <Button aria-keyshortcuts="I" onClick={() => markAt(api.getState(), "in", source.frame)}>
         Mark start <kbd className={styles.kbd}>I</kbd>
-      </button>
-      <button type="button" className={styles.mark} aria-keyshortcuts="O" onClick={() => markAt(api.getState(), "out", source.frame)}>
+      </Button>
+      <Button aria-keyshortcuts="O" onClick={() => markAt(api.getState(), "out", source.frame)}>
         Mark end <kbd className={styles.kbd}>O</kbd>
-      </button>
+      </Button>
       <span className={styles.rangeText} aria-live="polite">
         Start {formatCompact(range.start, fps)} · End {formatCompact(range.end, fps)} ·{" "}
         <span className={styles.strong}>
           {formatSeconds(range.end - range.start, fps)} selected{source.markIn === null && source.markOut === null ? " (whole file)" : ""}
         </span>
       </span>
-      <span className={styles.flex} />
-      <Button variant="primary" compact onClick={() => void addFromSource(api.getState())}>
+      <Button variant="primary" title="Add it at the playhead  ," onClick={() => void addFromSource(api.getState())}>
         Add {formatSeconds(range.end - range.start, fps)} at {formatCompact(frame, fps)}
       </Button>
     </div>
@@ -234,7 +242,7 @@ function Scrub({
       )}
       {hover !== null && (
         <span className={styles.hoverTime} style={{ left: `${pct(hover)}%` }} aria-hidden>
-          {formatTimecode(hover, fps)} <span className={styles.muted}>/ {formatTimecode(total, fps)}</span>
+          {formatTimecode(hover, fps)} <span className={styles.total}>/ {formatTimecode(total, fps)}</span>
         </span>
       )}
     </div>

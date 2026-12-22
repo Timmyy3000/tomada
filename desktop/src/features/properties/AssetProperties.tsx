@@ -1,35 +1,49 @@
-import { formatDuration } from "../../domain/time";
+import { AudioLines, Film, Image, Plus } from "lucide-react";
+import { Button } from "../../components/Button";
+import { withLinked } from "../../domain/edits";
 import type { MediaAsset, Project } from "../../domain/types";
-import { Row } from "./parts";
-import styles from "./PropertiesPanel.module.css";
+import { useEditorApi } from "../../state/store";
+import { AssetFacts } from "./AssetFacts";
+import { clock, Fact, Facts, Fold, Head, Item, Items, Main, Poster } from "./parts";
+import styles from "./parts.module.css";
 
-export function AssetRows({ asset, fps }: { asset: MediaAsset; fps: number }) {
-  return (
-    <>
-      <Row label="Length">{formatDuration(asset.duration, fps)}</Row>
-      {asset.width && asset.height ? <Row label="Size">{`${asset.width} × ${asset.height}`}</Row> : null}
-      <Row label="Sound">{asset.hasAudio ? "Yes" : "No sound"}</Row>
-      {asset.status !== "ready" && <Row label="Status">{asset.statusDetail ?? asset.status}</Row>}
-    </>
-  );
-}
+const KINDS = { video: { kind: "Video", Icon: Film }, audio: { kind: "Audio", Icon: AudioLines }, image: { kind: "Image", Icon: Image } };
 
+/** A file picked in Media. */
 export function AssetProperties({ project, asset }: { project: Project; asset: MediaAsset }) {
-  const uses = new Set(project.sequence.clips.filter((c) => c.assetId === asset.id).map((c) => c.linkId ?? c.id)).size;
+  const api = useEditorApi();
+  const { sequence: seq } = project;
+  const { fps } = seq;
+  const order = new Map(seq.tracks.map((t, i) => [t.id, i]));
+  // A picture and its linked sound are one use of the file: the picture's.
+  const uses = seq.clips
+    .filter((c) => c.assetId === asset.id)
+    .sort((a, b) => (order.get(a.trackId) ?? 0) - (order.get(b.trackId) ?? 0))
+    .filter((c, i, all) => !c.linkId || all.findIndex((x) => x.linkId === c.linkId) === i)
+    .sort((a, b) => a.start - b.start);
+  const { kind, Icon } = KINDS[asset.kind];
   return (
     <>
-      <header className={styles.header}>
-        <h2 className={`${styles.name} selectable`} title={asset.name}>
-          {asset.name}
-        </h2>
-        <span className={styles.meta}>{asset.kind === "audio" ? "Audio" : asset.kind === "image" ? "Image" : "Video"} in the media list</span>
-      </header>
-      <section className={styles.section}>
-        <dl className={styles.list}>
-          <AssetRows asset={asset} fps={project.sequence.fps} />
-        </dl>
-        <p className={styles.hint}>{uses === 0 ? "Not on the timeline yet" : uses === 1 ? "Used once on the timeline" : `Used ${uses} times on the timeline`}</p>
-      </section>
+      <Head picture={<Poster project={project} assetId={asset.id} icon={<Icon size={18} />} />} name={asset.name} detail={`${kind} in Media`} />
+      <Main>
+        <Facts>
+          <AssetFacts asset={asset} fps={fps} />
+          {uses.length === 0 && <Fact label="On timeline">Not yet</Fact>}
+        </Facts>
+        <Button className={styles.start} title="Add to the timeline at the playhead" onClick={() => void api.getState().insertAtPlayhead(asset.id)}>
+          <Plus size={15} aria-hidden />
+          Add to timeline
+        </Button>
+      </Main>
+      {uses.length > 0 && (
+        <Fold id="uses" title="On the timeline" state={uses.length === 1 ? "Once" : `${uses.length} times`}>
+          <Items label="On the timeline">
+            {uses.map((c) => (
+              <Item key={c.id} name={clock(c.start, fps)} detail={seq.tracks.find((t) => t.id === c.trackId)?.ref} onClick={() => api.getState().selectClips(withLinked(seq, [c.id]))} />
+            ))}
+          </Items>
+        </Fold>
+      )}
     </>
   );
 }

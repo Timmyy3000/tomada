@@ -232,6 +232,22 @@ describe("MediaPanel", () => {
     expect(mediaLayout(null, "grid")).toMatchObject({ view: "grid", columns: 3 });
   });
 
+  it("narrower than it opens, keeps the grid and its switch in the view menu, and the panel's name whole", async () => {
+    cleanup();
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(230);
+    try {
+      const user = userEvent.setup();
+      mount();
+      expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "grid");
+      expect(screen.queryByRole("button", { name: "Show as list" })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "View options" }));
+      await user.click(screen.getByRole("menuitem", { name: "Show as list" }));
+      expect(screen.getByRole("listbox")).toHaveAttribute("data-view", "list");
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it("sorts by name, and the newest and the longest first", async () => {
     const user = userEvent.setup();
     const ids = store.getState().project!.media.map((m) => m.id);
@@ -597,6 +613,9 @@ describe("MediaPanel: add at the playhead", () => {
       const importButton = screen.getByRole("button", { name: "Import" });
       expect(importButton).toHaveAttribute("title", "Import");
       expect(importButton).not.toHaveTextContent("Import");
+      // No room for its button: the search is there from the start.
+      expect(screen.getByRole("searchbox", { name: "Search media" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Search media" })).toBeNull();
       const interview = row("street.mov");
       expect(within(interview).getByText(".mov")).toBeInTheDocument();
       expect(within(interview).getByText("street")).toBeInTheDocument();

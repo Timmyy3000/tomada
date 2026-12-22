@@ -7,7 +7,7 @@
   display: grid;
   grid-template-columns:
     var(--rail-width) var(--space-8) var(--media-width) var(--media-gutter, var(--space-8))
-    minmax(320px, 1fr) var(--space-8) var(--dock-width);
+    minmax(320px, 1fr) var(--dock-gutter, var(--space-8)) var(--dock-width);
   grid-template-rows: var(--toolbar-height) minmax(0, 1fr) var(--space-8) auto;
   grid-template-areas:
     "top  top top      top      top      top    top"
@@ -30,6 +30,8 @@
 .spacer { flex: 1; }
 .panelButton[aria-expanded="true"]:not(:hover) { background: transparent; }
 .top > button:last-of-type { margin: 0 var(--space-8); }
+/* The card of a running export hangs under it. */
+.export { anchor-name: --export; }
 .windowControls { margin-left: var(--space-4); }
 
 .rail { grid-area: rail; min-height: 0; }

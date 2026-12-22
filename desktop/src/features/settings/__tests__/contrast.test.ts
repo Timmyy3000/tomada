@@ -48,7 +48,7 @@ describe("text contrast", () => {
       it(`${palette} ${look} is at least 4.5:1`, () => {
         const block = (of: string) => vars(palettes, look === "light" ? `:root${of}` : `:root${of}[data-theme="dark"]`);
         // Every palette but Neutral stands on Slate's values.
-        const own = { ...base.light, ...base[look], ...(palette === "default" ? {} : { ...vars(palettes, ":root[data-palette]"), ...block("[data-palette]") }), ...(palette === "default" || palette === "slate" ? {} : block(`[data-palette="${palette}"]`)) };
+        const own = { ...base[look], ...(palette === "default" ? {} : { ...vars(palettes, ":root[data-palette]"), ...block("[data-palette]") }), ...(palette === "default" || palette === "slate" ? {} : block(`[data-palette="${palette}"]`)) };
         // Text and what it stands on: fields and their units, controls in a menu, keys and headings of menus, a danger button, an agent's state.
         const pairs = [
           ["text-muted", "hover"],

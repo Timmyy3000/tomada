@@ -1,14 +1,17 @@
-import type { ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor } from "../../state/store";
 import { CaptionStyleSection } from "../captions/CaptionStyleSection";
+import { isPictureClip } from "../effects/EffectsPanel";
 import { AssetProperties } from "./AssetProperties";
 import { ClipProperties } from "./ClipProperties";
+import { CutProperties } from "./CutProperties";
 import { LayerProperties } from "./LayerProperties";
 import { MultiProperties } from "./MultiProperties";
+import { NothingSelected } from "./NothingSelected";
+import { OpenSection } from "./parts";
 import styles from "./PropertiesPanel.module.css";
-import { CutProperties, TransitionProperties } from "./TransitionProperties";
 
 export function PropertiesPanel() {
   const project = useEditor((s) => s.project);
@@ -25,21 +28,38 @@ export function PropertiesPanel() {
   // A picture clip and its linked sound selected together read as one clip.
   const links = new Set(clips.map((c) => c.linkId ?? c.id));
   const cue = cueId ? project.sequence.captions?.cues.find((c) => c.id === cueId) : undefined;
-  let body: ReactNode;
-  if (layerIds.length) body = <LayerProperties project={project} ids={layerIds} />;
-  else if (cue) body = <CaptionStyleSection key={cue.id} seq={project.sequence} cue={cue} />;
-  else if (transition) body = <TransitionProperties project={project} transition={transition} />;
-  else if (selectedCut) body = <CutProperties project={project} cut={selectedCut} />;
-  else if (clips.length > 0 && links.size === 1) body = <ClipProperties key={primaryOf(project, clips).id} project={project} clip={primaryOf(project, clips)} />;
-  else if (clips.length > 1) body = <MultiProperties project={project} clips={clips} count={links.size} />;
-  else {
-    const asset = selectedAssetId ? project.media.find((m) => m.id === selectedAssetId) : undefined;
-    body = asset ? <AssetProperties project={project} asset={asset} /> : <p className={styles.empty}>Select a clip to see its properties.</p>;
+  const asset = selectedAssetId ? project.media.find((m) => m.id === selectedAssetId) : undefined;
+  if (layerIds.length) return <Panel kind="layers"><LayerProperties project={project} ids={layerIds} /></Panel>;
+  if (cue) return <Panel kind="caption"><CaptionStyleSection key={cue.id} seq={project.sequence} cue={cue} /></Panel>;
+  if (transition) return <Panel kind="cut"><CutProperties project={project} cut={transition} transition={transition} /></Panel>;
+  if (selectedCut) return <Panel kind="cut"><CutProperties project={project} cut={selectedCut} /></Panel>;
+  if (clips.length && links.size === 1) {
+    const clip = primaryOf(project, clips);
+    return (
+      <Panel kind={isPictureClip(project, clip) ? "picture" : "sound"}>
+        <ClipProperties key={clip.id} project={project} clip={clip} />
+      </Panel>
+    );
   }
+  if (clips.length) return <Panel kind="several"><MultiProperties project={project} clips={clips} count={links.size} /></Panel>;
+  if (asset) return <Panel kind="media"><AssetProperties project={project} asset={asset} /></Panel>;
+  return <Panel kind="nothing"><NothingSelected project={project} /></Panel>;
+}
+
+/** What is open at first, for a kind that has little else to show. */
+const FIRST: Record<string, string> = { sound: "time", layers: "inside", caption: "style", several: "selected", media: "uses" };
+
+/** The panel, with the section left open for this kind of selection. */
+function Panel({ kind, children }: { kind: string; children: ReactNode }) {
+  const [left, setLeft] = useState<Record<string, string | null>>({});
+  const open = kind in left ? left[kind]! : (FIRST[kind] ?? null);
+  const value = useMemo(() => ({ open, setOpen: (id: string | null) => setLeft((l) => ({ ...l, [kind]: id })) }), [open, kind]);
   return (
-    <OverlayScroll className={styles.panel} wrapperClassName={styles.panelWrap}>
-      {body}
-    </OverlayScroll>
+    <OpenSection value={value}>
+      <OverlayScroll className={styles.panel} wrapperClassName={styles.panelWrap}>
+        {children}
+      </OverlayScroll>
+    </OpenSection>
   );
 }
 
