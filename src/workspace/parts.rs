@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::{union, Assets, Drawn, Laid, Workspace};
 use crate::contract::*;
 use crate::image::{self, Rgba};
+use crate::picture::Look;
 use crate::{audio, order, pose, store, svg, timeline};
 
 /// Stands for a white still in a state made here. No asset has this hash.
@@ -217,6 +218,23 @@ impl Workspace {
         overwrite: bool,
         clean: bool,
     ) -> Result<Render> {
+        self.render_items(project, Some(output), None, revision, frame, items, overwrite, clean)
+    }
+
+    /// [`Workspace::render_only`] with a file written only when `output` names
+    /// one, and the picture in the reply when `look` says how large.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_items(
+        &mut self,
+        project: &str,
+        output: Option<&str>,
+        look: Option<&Look>,
+        revision: Option<i64>,
+        frame: Option<i64>,
+        items: &[DrawnItem],
+        overwrite: bool,
+        clean: bool,
+    ) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         known(&state, items)?;
@@ -257,16 +275,24 @@ impl Workspace {
             Some(r) => (r.x1 - r.x0, r.y1 - r.y0, cut(&rgba, canvas.width, r)),
             None => (1, 1, vec![0; 4]),
         };
-        let png = image::encode_rgba_png(width, height, &pixels)?;
-        let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
+        let picture = look.map(|look| crate::picture::of(width, height, &pixels, look)).transpose()?;
+        let (path, file_sha256) = match output {
+            Some(output) => {
+                let png = image::encode_rgba_png(width, height, &pixels)?;
+                let path = self.root.write_png(output, &png, overwrite, &self.kept(&conn, project)?)?;
+                (path.to_string_lossy().into_owned(), crate::state::sha256_hex(&png))
+            }
+            None => Default::default(),
+        };
         Ok(Render {
-            path: path.to_string_lossy().into_owned(),
+            path,
             revision,
             state_hash,
             width,
             height,
             pixels_sha256: crate::state::sha256_hex(&pixels),
-            file_sha256: crate::state::sha256_hex(&png),
+            file_sha256,
+            picture,
             adapter: if drawn { Some(self.renderer()?.adapter().clone()) } else { None },
             frame,
             reuse,

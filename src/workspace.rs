@@ -18,6 +18,7 @@ use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
+use crate::picture::Look;
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
 use crate::state::{hex, parse_color, sha256_hex};
@@ -4819,6 +4820,13 @@ impl Workspace {
     /// `without` were hidden.
     #[allow(clippy::too_many_arguments)]
     pub fn render_png_at(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, frame: Option<i64>, without: &[DrawnItem], clean: bool) -> Result<Render> {
+        self.render_still(project, Some(output), None, revision, overwrite, frame, without, clean)
+    }
+
+    /// [`Workspace::render_png_at`] with a file written only when `output`
+    /// names one, and the picture in the reply when `look` says what of it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_still(&mut self, project: &str, output: Option<&str>, look: Option<&Look>, revision: Option<i64>, overwrite: bool, frame: Option<i64>, without: &[DrawnItem], clean: bool) -> Result<Render> {
         let clock = timing::start();
         let conn = self.open(project)?;
         let (revision, mut state, state_hash) = store::replay(&conn, revision)?;
@@ -4828,6 +4836,9 @@ impl Workspace {
         timing::add("prepare: list the media", clock);
         if let Some(frame) = frame {
             Self::on_timeline(&state, frame)?;
+        }
+        if let Some(look) = look {
+            look.part(state.canvas.width, state.canvas.height)?;
         }
         if !without.is_empty() {
             state = parts::without(&state, without)?;
@@ -4841,47 +4852,56 @@ impl Workspace {
             None => (Arc::new(self.draw(&conn, &state)?), None, true, None),
         };
         let Canvas { width, height } = state.canvas;
-        let clock = timing::start();
-        // The same frame as the last PNG: its bytes and hashes are already made.
-        let memo = self.png_memo.take().filter(|m| key.is_some_and(|k| m.key == k) && m.rgb == rgb);
-        let (png, pixels_sha256, file_sha256) = match memo {
-            Some(m) => {
-                self.png_memo_hits += 1;
-                (m.png, m.pixels_sha256, m.file_sha256)
-            }
-            None => {
-                // A frame drawn just now went into the cache as this very PNG, its pixels hashed.
-                let stored = key.and_then(|key| self.cache.as_mut()?.take_last(&key));
-                let (pixels, png) = match stored {
-                    Some((pixels, png)) => (hex(&pixels), png),
-                    None => (sha256_hex(&rgb), image::encode_png(width, height, &rgb, frame.is_some())?),
+        let picture = look.map(|look| crate::picture::of(width, height, &rgb, look)).transpose()?;
+        let (path, pixels_sha256, file_sha256) = match output {
+            Some(output) => {
+                let clock = timing::start();
+                // The same frame as the last PNG: its bytes and hashes are already made.
+                let memo = self.png_memo.take().filter(|m| key.is_some_and(|k| m.key == k) && m.rgb == rgb);
+                let (png, pixels_sha256, file_sha256) = match memo {
+                    Some(m) => {
+                        self.png_memo_hits += 1;
+                        (m.png, m.pixels_sha256, m.file_sha256)
+                    }
+                    None => {
+                        // A frame drawn just now went into the cache as this very PNG, its pixels hashed.
+                        let stored = key.and_then(|key| self.cache.as_mut()?.take_last(&key));
+                        let (pixels, png) = match stored {
+                            Some((pixels, png)) => (hex(&pixels), png),
+                            None => (sha256_hex(&rgb), image::encode_png(width, height, &rgb, frame.is_some())?),
+                        };
+                        let clock = timing::add("output: encode the PNG", clock);
+                        let hashes = (pixels, sha256_hex(&png));
+                        timing::add("output: hash pixels and file", clock);
+                        (png, hashes.0, hashes.1)
+                    }
                 };
-                let clock = timing::add("output: encode the PNG", clock);
-                let hashes = (pixels, sha256_hex(&png));
-                timing::add("output: hash pixels and file", clock);
-                (png, hashes.0, hashes.1)
+                let clock = timing::start();
+                // The sources as they are now: those read above, unless anyone has committed since.
+                let kept = if store::data_version(&conn)? == version { self.kept_of(&conn, project, &library) } else { self.kept(&conn, project)? };
+                let path = self.root.write_png(output, &png, overwrite, &kept)?;
+                timing::add("output: write the PNG", clock);
+                if let Some(key) = key.filter(|_| png.len() + rgb.len() <= PNG_MEMO_BYTES) {
+                    self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
+                }
+                (path.to_string_lossy().into_owned(), pixels_sha256, file_sha256)
             }
+            None => (String::new(), sha256_hex(&rgb), String::new()),
         };
         let clock = timing::start();
-        // The sources as they are now: those read above, unless anyone has committed since.
-        let kept = if store::data_version(&conn)? == version { self.kept_of(&conn, project, &library) } else { self.kept(&conn, project)? };
-        let path = self.root.write_png(output, &png, overwrite, &kept)?;
-        let clock = timing::add("output: write the PNG", clock);
-        if let Some(key) = key.filter(|_| png.len() + rgb.len() <= PNG_MEMO_BYTES) {
-            self.png_memo = Some(PngMemo { key, rgb, png, pixels_sha256: pixels_sha256.clone(), file_sha256: file_sha256.clone() });
-        }
         // Named only when the GPU drew the picture, now or when it was cached.
         let adapter = if drawn { Some(self.renderer()?.adapter().clone()) } else { None };
         timing::add("output: name the adapter", clock);
         timing::report("png", 1);
         Ok(Render {
-            path: path.to_string_lossy().into_owned(),
+            path,
             revision,
             state_hash,
             width,
             height,
             pixels_sha256,
             file_sha256,
+            picture,
             adapter,
             frame,
             reuse,
@@ -5169,8 +5189,16 @@ impl Workspace {
             Request::CaptionsExport { project, output, revision, overwrite } => out(self.captions_export(&project, &output, revision, overwrite)?),
             Request::RenderPng { only: Some(only), .. } if only.is_empty() => Err(Error::new(Code::InvalidRequest, "only names nothing: give at least one layer or clip, or leave it out for the whole frame")),
             Request::RenderPng { only: Some(_), without, .. } if !without.is_empty() => Err(Error::new(Code::InvalidRequest, "give only or without, not both: two calls make two pictures")),
-            Request::RenderPng { project, output, revision, overwrite, frame, only: Some(only), clean, .. } => out(self.render_only(&project, &output, revision, frame, &only, overwrite, clean)?),
-            Request::RenderPng { project, output, revision, overwrite, frame, without, clean, .. } => out(self.render_png_at(&project, &output, revision, overwrite, frame, &without, clean)?),
+            Request::RenderPng { output: None, picture: Some(false), .. } => Err(Error::new(Code::InvalidRequest, "give output for a file, or leave picture out to have the picture in the reply")),
+            Request::RenderPng { only: Some(_), region: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "only is cut to what shows of its items already: leave region out")),
+            Request::RenderPng { project, output, picture, region, scale, revision, overwrite, frame, only, without, clean } => {
+                let look = picture.unwrap_or(output.is_none() || region.is_some() || scale.is_some()).then_some(Look { region, scale });
+                let (output, look) = (output.as_deref(), look.as_ref());
+                match only {
+                    Some(only) => out(self.render_items(&project, output, look, revision, frame, &only, overwrite, clean)?),
+                    None => out(self.render_still(&project, output, look, revision, overwrite, frame, &without, clean)?),
+                }
+            }
             Request::LayerInspect { layer: None, range, path, .. } if range.is_some() || path.is_some() => Err(Error::new(Code::InvalidRequest, "range and path are parts of one layer: name it with layer")),
             Request::LayerInspect { project, layer: None, revision, frame, .. } => out(self.boxes(&project, revision, frame)?),
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),

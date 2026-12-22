@@ -13,7 +13,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "Tomada edits stills, type, vector art, motion and video cuts in a .toma project file. All paths are relative to the workspace root. \
 When the user means the project they have open in the Tomada app and gives no path, call app_session first: it lists the projects open in the app, the value to pass as project for each, and the revision to edit from. \
 Every edit names the revision it expects; on stale_revision read project_status and retry. For the entire state pass detail=full to project_status. A batch commits completely or not at all, and repeating a batch_id returns the saved result instead of editing twice. \
-Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply with set_background, add_text and add_vector, render_png, then layer_inspect to check where the ink landed. \
+Stills: project_create, asset_import (a PNG, OTF/TTF fonts, an SVG), edit_apply with set_background, add_text and add_vector, render_png to see it, then layer_inspect to check where the ink landed. \
 Type: add_text needs a font from asset_import: when the user has none, path \"DM Sans\" with kind font gives a bundled one. It shapes one line with the font's own rules (joining, ligatures, kerning, accents) in any direction; list fallback fonts for other scripts. A character no font can draw is an error, never a blank box. \
 Name parts of a line with ranges (start..end in characters, end exclusive). To change wording use edit_text on just the characters that change: ranges before them keep their numbers, ranges after them shift, and an edit that would cut through a range is refused. \
 Vector: add_vector places an imported SVG; layer_inspect lists its paths by id; update_path changes one path's d, fill or opacity and leaves every other path alone. Paths may be filled and stroked (butt caps, mitre joins). SVG features that cannot be drawn exactly (gradients, dashes, round caps, shapes other than path) are refused by name at import. \
@@ -527,14 +527,17 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             json!({ "project": project, "expected_revision": expected, "branch": branch }), &["project", "expected_revision"]),
         tool("history_list", "The steps of a project. With limit: that many of a branch, newest first, each with parent, kind, label, author, batch_id, at (UTC; absent when the file does not say) and changes, how many clips, layers and cues it added, removed and changed. undoes, redoes and restores name the revision an undo, a redo or a step back is about; undone marks work taken back and not there now. next goes in before for more. Without: every revision with all its operations, which can be megabytes.",
             json!({ "project": project, "limit": { "type": "integer", "minimum": 1, "maximum": 500 }, "before": { "type": "integer" }, "branch": branch }), &["project"]),
-        tool("render_png", "Render a revision to a PNG file inside the workspace. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then, the same pixels as in render_range. Returns the absolute path, pixel hash and the graphics adapter that drew it; with frame, reuse says whether it came from the frame cache.",
-            json!({ "project": project, "output": { "type": "string", "description": "Output path relative to the workspace root, ending in .png. Its directory must exist." },
+        tool("render_png", "See a revision: the picture comes back in the reply, so there is no file to read. It is halved until its longer side is at most 1000 pixels; for small print or fine edges give region, which comes at full size. picture in the reply says the scale. With output, a full-size PNG is written instead. Without frame: the still background with every layer at rest, whatever its motion. With frame: that output frame of the timeline, the video under it and every layer as its motion has it then, the same pixels as in render_range. Returns the pixel hash and the graphics adapter that drew it; with frame, reuse says whether it came from the frame cache.",
+            json!({ "project": project, "output": { "type": "string", "description": "Only to keep a file: a path in the workspace ending in .png. Its directory must exist." },
+                    "picture": { "type": "boolean", "description": "true: the picture in the reply too when output is given" },
+                    "region": { "type": "object", "description": "Part of the canvas to look at, in its pixels", "properties": { "x0": { "type": "integer" }, "y0": { "type": "integer" }, "x1": { "type": "integer" }, "y1": { "type": "integer" } }, "required": ["x0", "y0", "x1", "y1"] },
+                    "scale": { "type": "number", "description": "Size of the picture in the reply; 1 is every pixel" },
                     "revision": revision, "overwrite": { "type": "boolean", "description": "Replace an existing PNG at that path. Default false." },
                     "frame": { "type": "integer", "minimum": 0, "description": "Output frame to render: frame k is the instant k / frame_rate. Frames past the last clip show the layers over the still background or black." },
                     "only": { "type": "array", "items": drawn_item, "description": "Just these, each { \"layer\": id } or { \"clip\": id }, on a transparent background and cut to what shows; region is where that lies on the canvas" },
                     "without": { "type": "array", "items": drawn_item, "description": "Everything but these" },
                     "clean": clean }),
-            &["project", "output"]),
+            &["project"]),
         tool("layer_inspect", "Measure a layer as rendered: ink_bounds is the tight pixel box round its ink (drawn alone at full opacity, x1 and y1 exclusive), with outline bounds, line box and whether the canvas cuts it. To centre visible ink, shift x and y by how far the middle of these bounds is off. A text layer also returns its clusters and named ranges with their boxes; a vector layer its paths with id, path data, fill, stroke and ink. With frame, it is measured as its motion, keyframes and groups have it then: pose gives position, scale, rotation, opacity and anchor, motion every channel's value, and order everything drawn, lowest first.",
             json!({ "project": project, "layer": { "type": "string", "description": "Layer id. Leave out for the box of everything that shows, topmost first: bounds is upright, corners follow the turn" }, "revision": revision,
                     "range": { "type": "string", "description": "Text layers: measure only this named range." },
@@ -751,7 +754,13 @@ fn call_reply(id: &Value, outcome: crate::Result<Value>) -> Value {
     };
     // Samples, peak levels and files go once, in structuredContent; the text says what they are.
     let bulky: Vec<(&str, Value)> = ["pcm", "peaks", "data"].into_iter().filter_map(|k| Some((k, body.as_object_mut()?.remove(k)?))).collect();
+    // A picture to look at goes as an image. Some clients show structuredContent alone and would
+    // drop it, so such a reply has none: its text says the same.
+    let image = body.get_mut("picture").and_then(|p| p.as_object_mut()?.remove("data"));
     let text = body.to_string();
+    if let Some(data) = image {
+        return reply(id, json!({ "content": [{ "type": "text", "text": text }, { "type": "image", "data": data, "mimeType": "image/png" }], "isError": is_error }));
+    }
     if let Some(o) = body.as_object_mut() {
         for (k, v) in bulky {
             o.insert(k.into(), v);

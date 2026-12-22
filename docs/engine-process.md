@@ -46,7 +46,7 @@ Every operation is a `tools/call`:
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"project_status","arguments":{"project":"demo.toma"}}}
 ```
 
-In the reply, `result.structuredContent` is the typed result and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
+In the reply, `result.structuredContent` is the typed result (a reply with a picture in it has only its `content`) and `result.isError` says whether the call was refused. A refusal has `{"error":{"code":"...","message":"...","head_revision":N}}`, where `head_revision` is present for `stale_revision`. The message says what was wrong and what to do.
 
 From contract 0.28.0, `project_status` defaults to a summary. It returns `contract`, `revision`, `state_hash`, `name`, `canvas` and `timeline` (rates, master gain, target duration and clip count, or null). The current project supplies `head_revision`, `main.can_undo`, `main.can_redo`, `embedded_bytes` and counts of branches, media and assets. The layer count is for the requested revision.
 

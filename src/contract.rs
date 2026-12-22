@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.45.0";
+pub const CONTRACT_VERSION: &str = "0.46.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2219,7 +2219,20 @@ pub enum Request {
     },
     RenderPng {
         project: String,
-        output: String,
+        /// The file to write. Absent: none, and the reply has the picture.
+        #[serde(default)]
+        output: Option<String>,
+        /// Whether the reply has the picture. Default: when no file is
+        /// written, or `region` or `scale` is given.
+        #[serde(default)]
+        picture: Option<bool>,
+        /// The part of the canvas the picture in the reply shows. The file is whole.
+        #[serde(default)]
+        region: Option<PixelRect>,
+        /// Its size: 1 is every pixel. Default 1 with `region`; without, the
+        /// whole is halved until its longer side is at most 1000 pixels.
+        #[serde(default)]
+        scale: Option<f64>,
         #[serde(default)]
         revision: Option<i64>,
         #[serde(default)]
@@ -2802,9 +2815,29 @@ pub struct Adapter {
     pub software: bool,
 }
 
+/// A picture in a reply, for looking at. `width` and `height` of the reply it
+/// is in are those of the whole at full size.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    /// How large it is drawn: at 0.5, a pixel of it is two of the canvas.
+    pub scale: f64,
+    /// The part of the canvas it shows, when one was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<PixelRect>,
+    /// It is smaller than asked for: what was would be too large for a reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
+    /// The PNG in base64. An MCP reply has it as an image instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Render {
-    /// Absolute path of the PNG that was written.
+    /// Absolute path of the PNG that was written. Empty, and left out, when none was.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
     pub revision: i64,
     pub state_hash: String,
@@ -2812,7 +2845,12 @@ pub struct Render {
     pub height: u32,
     /// SHA-256 of the packed RGB8 pixels, row by row.
     pub pixels_sha256: String,
+    /// Empty, and left out, when no file was written.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file_sha256: String,
+    /// The picture to look at, when it was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
     /// The graphics adapter that drew the picture, now or when it was cached.
     /// Absent for a source frame shown as it is, which no adapter draws.
     #[serde(default, skip_serializing_if = "Option::is_none")]
