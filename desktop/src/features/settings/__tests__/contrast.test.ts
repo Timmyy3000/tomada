@@ -22,7 +22,19 @@ function contrast(a: string, b: string): number {
   return (hi! + 0.05) / (lo! + 0.05);
 }
 
-describe("placeholder contrast", () => {
+/** A token's colour as #rrggbb, through var() and a color-mix of two colours in sRGB. */
+function colour(own: Record<string, string>, value: string): string {
+  const named = /^var\((--[\w-]+)\)$/.exec(value);
+  if (named) return colour(own, own[named[1]!]!);
+  const mix = /^color-mix\(in srgb, (.+?) (\d+)%, (.+)\)$/.exec(value);
+  if (!mix) return value;
+  const [a, b] = [colour(own, mix[1]!), colour(own, mix[3]!)];
+  const part = Number(mix[2]) / 100;
+  const at = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
+  return `#${[1, 3, 5].map((i) => Math.round(at(a, i) * part + at(b, i) * (1 - part)).toString(16).padStart(2, "0")).join("")}`;
+}
+
+describe("text contrast", () => {
   const tokens = css("tokens.css");
   const palettes = css("palettes.css");
   const base = { light: vars(tokens, ':root, :root[data-theme="light"]'), dark: vars(tokens, ':root[data-theme="dark"]') };
@@ -36,10 +48,18 @@ describe("placeholder contrast", () => {
       it(`${palette} ${look} is at least 4.5:1`, () => {
         const block = (of: string) => vars(palettes, look === "light" ? `:root${of}` : `:root${of}[data-theme="dark"]`);
         // Every palette but Neutral stands on Slate's values.
-        const own = { ...base[look], ...(palette === "default" ? {} : block("[data-palette]")), ...(palette === "default" || palette === "slate" ? {} : block(`[data-palette="${palette}"]`)) };
-        const field = own["--color-hover"]!;
-        const text = own["--color-text-muted"]!;
-        expect(contrast(text, field)).toBeGreaterThanOrEqual(4.5);
+        const own = { ...base[look], ...(palette === "default" ? {} : { ...vars(palettes, ":root[data-palette]"), ...block("[data-palette]") }), ...(palette === "default" || palette === "slate" ? {} : block(`[data-palette="${palette}"]`)) };
+        // Text and what it stands on: fields and their units, controls in a menu, keys and headings of menus, a danger button.
+        const pairs = [
+          ["text-muted", "hover"],
+          ["text-muted", "field"],
+          ["text-muted", "control"],
+          ["text-muted", "popover"],
+          ["text-dim", "popover"],
+          ["text-dim", "panel"],
+          ["error", "error-bg"],
+        ];
+        for (const [text, on] of pairs) expect(contrast(colour(own, `var(--color-${text})`), colour(own, `var(--color-${on})`)), `${text} on ${on}`).toBeGreaterThanOrEqual(4.5);
       });
     }
   }

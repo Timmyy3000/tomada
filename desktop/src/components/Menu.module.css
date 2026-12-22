@@ -28,6 +28,7 @@
   --focus-ring-offset: calc(-1 * var(--stroke-focus));
 }
 .item:hover:not(:disabled, [aria-disabled]), .item:focus-visible { background: var(--color-hover); }
+.item:is(:hover, :focus-visible):not(:disabled, [aria-disabled]) .end { color: var(--color-text-muted); }
 .item:active:not(:disabled, [aria-disabled]) { background: var(--color-pressed); }
 .icon { display: inline-flex; flex: none; width: 16px; color: var(--color-text-muted); }
 .text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

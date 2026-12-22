@@ -3,7 +3,7 @@
  * corner so a maximized window's close sits in the screen corner.
  * Raised above modal scrims so the window can always be minimized or closed.
  */
-.controls { display: flex; align-self: stretch; flex: none; position: relative; z-index: 110; }
+.controls { display: flex; align-self: stretch; flex: none; position: relative; z-index: var(--layer-window); }
 
 .button {
   display: grid;

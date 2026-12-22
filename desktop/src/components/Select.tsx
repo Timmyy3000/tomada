@@ -77,7 +77,7 @@ export function Select<T extends string>({
   };
 
   return (
-    <div className={`${styles.select} ${className ?? ""}`}>
+    <div className={`${styles.select} ${className || styles.grow}`}>
       <button
         ref={button}
         id={id}
