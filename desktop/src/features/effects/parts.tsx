@@ -7,7 +7,6 @@ import { clipName } from "../../domain/clips";
 import type { Clip, MediaAsset, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { Blank } from "../media/library";
-import shared from "../media/library.module.css";
 import { usePoster } from "../media/posters";
 import { isAudioTrack } from "../timeline/trackStyle";
 import styles from "./EffectsPanel.module.css";
@@ -65,7 +64,7 @@ export function Tool({ previewing, children, foot }: { previewing: boolean; chil
   useEffect(() => () => latest.current(), []);
   return (
     <div
-      className={`${styles.tool} ${shared.thin}`}
+      className={styles.tool}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || !previewing) return;
         e.stopPropagation();
