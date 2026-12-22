@@ -45,6 +45,7 @@ pub mod shape;
 pub mod small;
 mod spelling;
 pub mod staging;
+mod stall;
 pub mod state;
 pub mod store;
 pub mod stroke;

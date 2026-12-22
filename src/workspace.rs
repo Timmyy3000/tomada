@@ -2043,7 +2043,7 @@ impl Workspace {
         self.sound_starts
     }
 
-    /// How many picture decoders were started for one clip each. For tests.
+    /// How many picture decoders were started, those that several clips shared among them. For tests.
     #[doc(hidden)]
     pub fn frame_decoders_started(&self) -> u64 {
         self.frame_starts
@@ -3467,9 +3467,10 @@ impl Workspace {
         let mut asked = Vec::new();
         for (of, frame) in &missing {
             let media = &library[&of.media];
-            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)? });
+            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone() });
         }
-        let made = media::frames_at_once(&asked)?;
+        let (made, started) = media::frames_at_once(&asked, self.warm.live)?;
+        self.frame_starts += started;
         timing::add("decode: many clips at once", clock);
         for ((of, frame), data) in missing.into_iter().zip(made) {
             let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data });
@@ -3506,6 +3507,10 @@ impl Workspace {
             }
         }
         self.frame_starts += 1;
+        if self.warm.live {
+            let many = self.warm.len().0 >= WARM_DECODERS;
+            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, many);
+        }
         let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref());
         timing::add("decode: start a decoder", clock);
         reader

@@ -7,8 +7,9 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
@@ -736,6 +737,13 @@ pub struct Seek {
     last_pts: i64,
 }
 
+impl Seek {
+    /// The same frames, looked for from so many seconds earlier in the file.
+    fn earlier(&self, seconds: f64) -> Seek {
+        Seek { at: format!("{:.6}", self.at.parse::<f64>().unwrap_or(0.0) - seconds), ..self.clone() }
+    }
+}
+
 impl Index {
     /// How to reach frames `first ..= last` without decoding from the start
     /// of the file. None for a run that begins the file, for an index
@@ -779,6 +787,8 @@ pub struct Wanted {
     pub seek: Option<Seek>,
     /// What the file says of its colours ([`Index::matrix`]).
     pub matrix: Option<String>,
+    /// The hash of the media it holds.
+    pub media: String,
 }
 
 /// Files one FFmpeg reads for [`frames_at_once`], and how many of them run
@@ -798,8 +808,11 @@ fn side_by_side() -> usize {
 /// One frame of each of many files as opaque RGBA8, in the order asked for:
 /// the pixels a [`FrameReader`] gives, without a process for each. Beside the
 /// frames themselves it holds at most [`STACKED`] bytes for each process, or
-/// one frame where that is more.
-pub fn frames_at_once(wanted: &[Wanted]) -> Result<Vec<Vec<u8>>> {
+/// one frame where that is more. Also says how many programs were started.
+///
+/// `live`: for a live preview, whose decoders never read a file from its start
+/// because a seek did not arrive; see [`FrameReader::open_live`].
+pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u64)> {
     // Frames of one width are stacked into one picture, exactly as they are.
     let mut widths: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
     wanted.iter().enumerate().for_each(|(i, w)| widths.entry(w.width).or_default().push(i));
@@ -836,14 +849,25 @@ pub fn frames_at_once(wanted: &[Wanted]) -> Result<Vec<Vec<u8>>> {
             });
         }
     });
-    let made = made.into_inner().unwrap_or_else(|e| e.into_inner());
-    made.into_iter()
-        .zip(wanted)
-        .map(|(made, w)| match made {
-            Some(frame) => Ok(frame),
-            None => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref())?.frame(w.frame).map(crate::image::rgba_of),
-        })
-        .collect()
+    let mut made = made.into_inner().unwrap_or_else(|e| e.into_inner());
+    let mut started = batches.len() as u64;
+    let failed: Vec<usize> = (0..wanted.len()).filter(|i| made[*i].is_none()).collect();
+    if !failed.is_empty() {
+        eprintln!("[tomada] {} of {} source frames did not come out of a shared decoder: each is read by one of its own", failed.len(), wanted.len());
+    }
+    // Each on its own, but side by side: all of a few are started before the first is waited for.
+    for some in failed.chunks(SIDE_BY_SIDE) {
+        let open = |w: &Wanted| match live {
+            true => FrameReader::open_live(&w.file, w.width, w.height, w.frame, w.frame, w.seek.clone(), w.matrix.as_deref(), &w.media, false),
+            false => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref()),
+        };
+        let mut readers = some.iter().map(|i| open(&wanted[*i])).collect::<Result<Vec<_>>>()?;
+        started += readers.len() as u64;
+        for (i, reader) in some.iter().zip(&mut readers) {
+            made[*i] = Some(crate::image::rgba_of(reader.frame(wanted[*i].frame)?));
+        }
+    }
+    Ok((made.into_iter().flatten().collect(), started))
 }
 
 /// The frames wanted of files of one width, one above the other. `None`
@@ -861,12 +885,22 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
     let stack = if wanted.len() > 1 { format!("vstack=inputs={}", wanted.len()) } else { "null".into() };
     c.args(["-filter_complex_threads", "1", "-filter_complex", &format!("{graph}{names}{stack}[out]")]);
     c.args(["-map", "[out]", "-fps_mode", "passthrough", "-frames:v", "1", "-f", "rawvideo", "-"]);
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = spawn(c).ok()?;
-    let mut out = Vec::new();
-    let read = child.stdout.take()?.read_to_end(&mut out);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let out = spawn(c).ok()?.wait_with_output().ok()?;
     let whole: usize = wanted.iter().map(|w| w.width as usize * w.height as usize * 3).sum();
-    (child.wait().ok()?.success() && read.is_ok() && out.len() == whole).then_some(out)
+    if out.status.success() && out.stdout.len() == whole {
+        return Some(out.stdout);
+    }
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said = wanted.iter().fold(said.into_owned(), |said, w| crate::stall::without_names(&said, &w.file));
+    let said: String = said.chars().take(500).collect();
+    eprintln!("[tomada] a decoder shared by {} files gave {} of {whole} bytes and {}: {said}", wanted.len(), out.stdout.len(), how(&out.status));
+    None
+}
+
+/// How a program ended.
+fn how(status: &ExitStatus) -> String {
+    status.code().map_or("was ended".to_string(), |code| format!("ended with exit code {code}"))
 }
 
 /// How far ahead of its position a kept decoder is read forward rather than
@@ -875,32 +909,116 @@ pub const WARM_REACH: i64 = 90;
 /// And in bytes of frames read on the way, which for large ones comes sooner:
 /// 17 frames of 1080p, about what finding the place anew takes.
 const WARM_BYTES: i64 = 110_000_000;
-/// Threads of a decoder that starts part-way into a file. Each holds back a
-/// frame before the first comes out, and more than this do not read faster.
-const SEEK_THREADS: &str = "8";
+/// Threads of a live preview's decoder. Each holds back a frame before the first
+/// comes out, and more than this do not read faster.
+const LIVE_THREADS: &str = "8";
+/// And when many are open at once, for each also holds frames in memory.
+const FEW_THREADS: &str = "4";
+/// Where a live preview's decoder starts instead, in seconds before the place it
+/// was to go to, when that place never came.
+const EARLIER: [f64; 2] = [10.0, 60.0];
 /// How many frames past a single preview frame a decoder is opened for, so
 /// that the frames after it are already on their way.
 pub const LOOK_AHEAD: i64 = 240;
 
+/// How far a decoder of pictures of so many pixels is read forward rather than replaced.
+pub fn reach(pixels: usize) -> i64 {
+    WARM_REACH.min(WARM_BYTES / (pixels as i64 * 3).max(1))
+}
+
+/// What a decoder is started with, to start it again.
+struct Run {
+    file: PathBuf,
+    /// The part of the picture it gives, when not the whole.
+    part: Option<(u32, u32, u32, u32)>,
+    first: i64,
+    last: i64,
+    /// The matrix its colours are read with; see [`read_as`].
+    matrix: Option<&'static str>,
+    threads: Option<&'static str>,
+}
+
+impl Run {
+    fn command(&self, seek: Option<&Seek>) -> Command {
+        let mut c = ffmpeg();
+        if let Some(threads) = self.threads {
+            c.args(["-threads", threads]);
+        }
+        let pick = pick(&mut c, &self.file, self.first, self.last, seek);
+        // The count matters: without it FFmpeg holds the last selected frame
+        // until another arrives, which is the end of the file.
+        let count = (self.last - self.first + 1).max(1).to_string();
+        let crop = self.part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c
+    }
+}
+
+/// What a decoder of a live preview has besides.
+struct Aside {
+    seek: Option<Seek>,
+    /// How often it was started again.
+    again: usize,
+    note: Arc<crate::stall::Decoder>,
+}
+
+/// The process of a decoder. None while it is being started, and after it ended.
+type Slot = Arc<Mutex<Option<Child>>>;
+
 /// Decodes a run of source video frames in order as packed RGB8.
 pub struct FrameReader {
-    child: Arc<Mutex<Child>>,
+    child: Slot,
     /// Set when nobody wants more of it, from whichever thread.
     ended: Arc<AtomicBool>,
-    stdout: ChildStdout,
-    first: i64,
-    /// Index of the frame held in `frame`; `first - 1` before any read.
+    stdout: Option<ChildStdout>,
+    /// Where its output comes from once it is started, for one that is started aside.
+    coming: Option<Receiver<Result<ChildStdout>>>,
+    run: Run,
+    /// Index of the frame held in `frame`; one before the run's first before any read.
     at: i64,
-    last: i64,
     frame: Vec<u8>,
-    file: PathBuf,
     /// Set while the decoder was started part-way into the file: it starts
     /// again from the beginning if the seek did not arrive.
     sought: bool,
-    /// The part of the picture it gives, when not the whole.
-    part: Option<(u32, u32, u32, u32)>,
-    /// The matrix its colours are read with; see [`read_as`].
-    matrix: Option<&'static str>,
+    /// Set for one of a live preview.
+    aside: Option<Aside>,
+}
+
+/// Start a decoder on a thread of its own, which then listens to what it says.
+fn start_aside(mut command: Command, child: Slot, ended: Arc<AtomicBool>, note: Arc<crate::stall::Decoder>) -> Receiver<Result<ChildStdout>> {
+    let (give, coming) = channel();
+    // Without a thread nothing is given, which the reader takes for a failure.
+    let _ = std::thread::Builder::new().name("tomada-decoder".into()).spawn(move || {
+        command.stderr(Stdio::piped());
+        let mut new = match spawn(command) {
+            Ok(new) => new,
+            Err(e) => {
+                let _ = give.send(Err(e));
+                return;
+            }
+        };
+        let (stdout, stderr) = (new.stdout.take().unwrap(), new.stderr.take());
+        {
+            let mut slot = held(&child);
+            // Let go of while it was started: whoever did found nothing to end.
+            if ended.load(Ordering::SeqCst) {
+                end(&mut new);
+                return;
+            }
+            *slot = Some(new);
+        }
+        let _ = give.send(Ok(stdout));
+        if let Some(stderr) = stderr {
+            note.listen(stderr);
+        }
+    });
+    coming
+}
+
+fn end(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Why a decoder gave no frame `index`. It writes nothing about it itself, so
@@ -925,7 +1043,24 @@ impl FrameReader {
     ///
     /// `matrix` is what the file says of its colours ([`Index::matrix`]).
     pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        FrameReader::start(file, (width, height), None, first, last, seek, read_as(height, matrix))
+        let run = Run { file: file.to_path_buf(), part: None, first, last, matrix: read_as(height, matrix), threads: None };
+        FrameReader::start(run, (width, height), seek)
+    }
+
+    /// [`FrameReader::open`] for a live preview, on which nobody waits: the
+    /// program is started on a thread of its own, and only the first read waits
+    /// for it. It gives the same frames.
+    ///
+    /// When it ends without a frame it is started again: at the same place if it
+    /// failed, and further back if the place never came. It does not read the
+    /// file from its start, which can take many seconds. `media` is the hash of
+    /// what the file holds, and `many` says that many decoders are open.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, many: bool) -> Result<FrameReader> {
+        let run = Run { file: file.to_path_buf(), part: None, first, last, matrix: read_as(height, matrix), threads: Some(if many { FEW_THREADS } else { LIVE_THREADS }) };
+        let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
+        let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
+        Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), at: first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: false, aside: Some(Aside { seek, again: 0, note }) })
     }
 
     /// [`FrameReader::open`] for a part of a picture of `lines`: left, top,
@@ -933,41 +1068,42 @@ impl FrameReader {
     /// colours are those of the whole picture from four pixels inside the cut;
     /// in a picture with an odd side they may lie up to a pixel beside them.
     pub fn open_part(file: &Path, part: (u32, u32, u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        FrameReader::start(file, (part.2, part.3), Some(part), first, last, seek, read_as(lines, matrix))
+        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, matrix: read_as(lines, matrix), threads: None };
+        FrameReader::start(run, (part.2, part.3), seek)
     }
 
-    fn start(file: &Path, (width, height): (u32, u32), part: Option<(u32, u32, u32, u32)>, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&'static str>) -> Result<FrameReader> {
-        let mut c = ffmpeg();
-        if seek.is_some() {
-            c.args(["-threads", SEEK_THREADS]);
-        }
-        let pick = pick(&mut c, file, first, last, seek);
-        // The count matters: without it FFmpeg holds the last selected frame
-        // until another arrives, which is the end of the file.
-        let count = (last - first + 1).max(1).to_string();
-        let crop = part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(matrix)), "-fps_mode", "passthrough", "-frames:v", &count, "-f", "rawvideo", "-"]);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = spawn(c)?;
-        let stdout = child.stdout.take().unwrap();
-        Ok(FrameReader { child: Arc::new(Mutex::new(child)), ended: Arc::default(), stdout, first, at: first - 1, last, frame: vec![0; width as usize * height as usize * 3], file: file.to_path_buf(), sought: seek.is_some(), part, matrix })
+    fn start(run: Run, (width, height): (u32, u32), seek: Option<&Seek>) -> Result<FrameReader> {
+        let mut child = spawn(run.command(seek))?;
+        let stdout = child.stdout.take();
+        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, at: run.first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: seek.is_some(), aside: None })
     }
 
     /// True when `index` can still be reached by reading forward.
     pub fn reaches(&self, index: i64) -> bool {
-        index <= self.last && (index > self.at || (index == self.at && self.at >= self.first))
+        index <= self.run.last && (index > self.at || (index == self.at && self.at >= self.run.first))
     }
 
     /// True when this reader, kept from an earlier request, serves a run
     /// `index ..= last` sooner than a new one would: the run lies ahead of
     /// it, within [`WARM_REACH`] frames.
     pub fn serves(&self, index: i64, last: i64) -> bool {
-        self.reaches(index) && last <= self.last && index - self.at <= WARM_REACH.min(WARM_BYTES / (self.frame.len() as i64).max(1))
+        self.reaches(index) && last <= self.run.last && index - self.at <= reach(self.frame.len() / 3)
     }
 
     /// How many frames it reads to get to `index`, when it can.
     pub fn away(&self, index: i64) -> Option<i64> {
         self.reaches(index).then_some(index - self.at)
+    }
+
+    /// Note why it is not read on to `index`, for the log of a live preview.
+    pub fn refused(&self, index: i64) {
+        if let Some(aside) = &self.aside {
+            aside.note.refused(match self.away(index) {
+                Some(n) => format!("frame {index} is {n} frames ahead of it"),
+                None if index > self.run.last => format!("frame {index} is past its last"),
+                None => format!("frame {index} is behind it"),
+            });
+        }
     }
 
     /// Whether [`FrameReader::goto`] can take it to another place at all, so
@@ -985,40 +1121,98 @@ impl FrameReader {
 
     /// True while frames it was opened for are still unread.
     pub fn unfinished(&self) -> bool {
-        self.at < self.last
+        self.at < self.run.last
     }
 
     pub fn frame(&mut self, index: i64) -> Result<&[u8]> {
+        if let Some(aside) = &self.aside {
+            aside.note.wants(index);
+            if self.at < index {
+                crate::stall::stage(if self.at < self.run.first { "the first frame of a decoder" } else { "the next frame of a decoder" });
+            }
+        }
         while self.at < index {
-            if self.stdout.read_exact(&mut self.frame).is_err() {
-                // A seek that did not arrive passes no frame at all. Count from the start instead.
-                if !(std::mem::take(&mut self.sought) && self.at == self.first - 1) {
-                    return Err(stopped(&self.file, index));
+            if let Some(coming) = self.coming.take() {
+                self.stdout = Some(coming.recv().unwrap_or_else(|_| Err(err("a decoder could not be started")))?);
+            }
+            if !self.stdout.as_mut().is_some_and(|from| from.read_exact(&mut self.frame).is_ok()) {
+                match self.aside.is_some() {
+                    true => self.again_live(index)?,
+                    false => self.again(index)?,
                 }
-                let file = self.file.clone();
-                // The buffer keeps its size; only the process is new. The old one ends with `new`.
-                let mut new = FrameReader::start(&file, (0, 0), self.part, self.first, self.last, None, self.matrix)?;
-                {
-                    let mut child = held(&self.child);
-                    if self.ended.load(Ordering::SeqCst) {
-                        return Err(err("reading the source frames was ended"));
-                    }
-                    std::mem::swap(&mut *child, &mut *held(&new.child));
-                }
-                std::mem::swap(&mut self.stdout, &mut new.stdout);
                 continue;
             }
             self.at += 1;
+            if let Some(aside) = &self.aside {
+                aside.note.gave(self.at);
+            }
         }
         Ok(&self.frame)
+    }
+
+    /// A seek that did not arrive passes no frame at all. Count from the start instead.
+    fn again(&mut self, index: i64) -> Result<()> {
+        if !(std::mem::take(&mut self.sought) && self.at == self.run.first - 1) {
+            return Err(stopped(&self.run.file, index));
+        }
+        eprintln!("[tomada] a decoder did not arrive at source frame {}: the file is read from its start", self.run.first);
+        let mut new = spawn(self.run.command(None))?;
+        let stdout = new.stdout.take();
+        let mut child = held(&self.child);
+        if self.ended.load(Ordering::SeqCst) {
+            end(&mut new);
+            return Err(err("reading the source frames was ended"));
+        }
+        if let Some(mut old) = child.replace(new) {
+            end(&mut old);
+        }
+        self.stdout = stdout;
+        Ok(())
+    }
+
+    /// The same for a live preview: once more at the same place when the program
+    /// failed, and from further back when it ended well and the place never came.
+    fn again_live(&mut self, index: i64) -> Result<()> {
+        let begun = self.at >= self.run.first;
+        let old = held(&self.child).take();
+        // Its output has ended, so it is about to.
+        let status = old.and_then(|mut old| {
+            for _ in 0..200 {
+                if let Ok(Some(status)) = old.try_wait() {
+                    return Some(status);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            end(&mut old);
+            None
+        });
+        let aside = self.aside.as_mut().expect("asked for by the caller");
+        aside.note.ended(status.as_ref().map_or("did not end by itself".to_string(), how));
+        eprintln!("[tomada] live: a decoder stopped before source frame {index}: {}", aside.note.told());
+        let earlier = match (&aside.seek, status.is_some_and(|status| status.success())) {
+            _ if begun => None,
+            (Some(seek), true) => EARLIER.get(aside.again).map(|seconds| Some(seek.earlier(*seconds))),
+            (None, true) => None,
+            (seek, false) => (aside.again == 0).then(|| seek.clone()),
+        };
+        let Some(seek) = earlier else {
+            return Err(err(format!("the decoder stopped before source frame {index}")));
+        };
+        aside.again += 1;
+        aside.note.again();
+        self.stdout = None;
+        self.coming = Some(start_aside(self.run.command(seek.as_ref()), self.child.clone(), self.ended.clone(), aside.note.clone()));
+        Ok(())
     }
 }
 
 impl Drop for FrameReader {
     fn drop(&mut self) {
-        let mut child = held(&self.child);
-        let _ = child.kill();
-        let _ = child.wait();
+        // Said first: one that is only being started is ended by the thread that starts it.
+        self.ended.store(true, Ordering::SeqCst);
+        if let Some(child) = held(&self.child).as_mut() {
+            end(child);
+        }
     }
 }
 
@@ -1082,7 +1276,7 @@ pub struct Ahead<T> {
     coming: Vec<i64>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// The reader's process, to end a read that is under way.
-    child: Arc<Mutex<Child>>,
+    child: Slot,
     ended: Arc<AtomicBool>,
 }
 
@@ -1135,7 +1329,9 @@ impl<T> Drop for Ahead<T> {
         // never end, ends with its process. Said first, so that no other is started in its place.
         self.made = None;
         self.ended.store(true, Ordering::SeqCst);
-        let _ = held(&self.child).kill();
+        if let Some(child) = held(&self.child).as_mut() {
+            let _ = child.kill();
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -1485,6 +1681,23 @@ mod probe_tests {
             let of = &all[51][((y + row) * 160 + x + 4) * 3..][..(w - 8) * 3];
             assert!(&rgb[(row * w + 4) * 3..][..(w - 8) * 3] == of, "row {row}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_live_decoder_that_arrived_too_late_starts_further_back() {
+        let dir = std::env::temp_dir().join(format!("tomada-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("film.mp4");
+        let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=4", "-pix_fmt", "yuv420p", "-g", "30"]).arg(&file).status().unwrap();
+        assert!(made.success());
+        let (_, index) = probe(&file, "", "", "", 0).unwrap();
+        let want = FrameReader::open(&file, 160, 90, 0, 119, None, None).unwrap().frame(40).unwrap().to_vec();
+        // Sent to the key frame at 60, from where the 40th never comes.
+        let late = Seek { at: index.seek(60, 119).unwrap().at, ..index.seek(40, 119).unwrap() };
+        let mut reader = FrameReader::open_live(&file, 160, 90, 40, 119, Some(late), None, "hash", true).unwrap();
+        assert!(reader.frame(40).unwrap() == want);
+        assert_eq!(reader.aside.as_ref().unwrap().again, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
