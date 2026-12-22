@@ -28,7 +28,10 @@
 .save[data-kind="failed"] { color: var(--color-error); }
 .save { margin-left: var(--space-8); }
 .spacer { flex: 1; }
-.panelButton[aria-expanded="true"]:not(:hover) { background: transparent; }
+.panelButton[aria-expanded="true"]:not(:hover) { background: transparent; color: var(--color-text-muted); }
+/* The two digits and the sign, whichever they are. */
+.percent { display: inline-grid; justify-items: start; margin-left: calc(4px - 7px); font-variant-numeric: tabular-nums; }
+.percent::after { content: "00%"; height: 0; overflow: hidden; visibility: hidden; }
 /* The card of a running export hangs under it. */
 .export { margin: 0 var(--space-8); anchor-name: --export; }
 .windowControls { margin-left: -2px; }

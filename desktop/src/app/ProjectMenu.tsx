@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { Menu, MenuHeading, MenuItem, MenuSeparator, menuSurface } from "../components/Menu";
 import { devApp } from "../devApp";
 import { ProjectSettingsDialog } from "../features/home/ProjectSettingsDialog";
-import { draftOf, newSettings, patchOf, type SettingsDraft } from "../features/home/projectSettings";
+import { draftOf, newSettings } from "../features/home/projectSettings";
 import { timelineCommands, type TimelineCommand } from "../features/timeline/commands";
 import { useEditor, useEditorApi, type Theme } from "../state/store";
 import { isVisible } from "./layout/model";
@@ -52,22 +52,13 @@ export function ProjectMenu() {
   const [open, setOpen] = useState(false);
   const [sub, setSub] = useState<Sub | null>(null);
   const [newProject, setNewProject] = useState(false);
-  /** Project settings: the draft it opened with, or null when closed. */
-  const [settings, setSettings] = useState<SettingsDraft | null>(null);
   const dialogReturn = useRef<Element | null>(null);
   const askNewProject = () => {
     dialogReturn.current = document.activeElement;
     setNewProject(true);
   };
-  const askSettings = () => {
-    const p = api.getState().project;
-    if (!p) return;
-    dialogReturn.current = document.activeElement;
-    setSettings(draftOf(p.name, p.sequence));
-  };
   const closeDialog = () => {
     setNewProject(false);
-    setSettings(null);
     if (dialogReturn.current instanceof HTMLElement && dialogReturn.current.isConnected) dialogReturn.current.focus();
   };
   const rootRef = useRef<HTMLDivElement>(null);
@@ -85,7 +76,7 @@ export function ProjectMenu() {
     "separator",
     { label: "New project", keys: "Ctrl+N", run: askNewProject },
     { label: "Open project", keys: "Ctrl+O", run: () => void s.chooseProject() },
-    { label: "Project settings", run: askSettings },
+    { label: "Project settings", run: () => s.openSettings("project") },
     { label: "Export", disabled: exportBlocked !== null, run: () => s.openExport() },
     "separator",
     {
@@ -323,7 +314,6 @@ export function ProjectMenu() {
       </div>
       {newProject && (
         <ProjectSettingsDialog
-          mode="new"
           initial={draftOf("Untitled project")}
           onSubmit={async (d) => {
             await api.getState().createProject(d.name, client.defaultFolder, newSettings(d));
@@ -331,17 +321,6 @@ export function ProjectMenu() {
             // no focus back to a control of the project that was shown before.
             dialogReturn.current = null;
             setNewProject(false);
-          }}
-          onClose={closeDialog}
-        />
-      )}
-      {settings && (
-        <ProjectSettingsDialog
-          mode="edit"
-          initial={settings}
-          onSubmit={async (d) => {
-            await api.getState().saveSettings(patchOf(settings, d));
-            closeDialog();
           }}
           onClose={closeDialog}
         />

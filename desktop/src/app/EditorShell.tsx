@@ -52,6 +52,12 @@ function withPreview(layout: Layout, live: { target: ResizeTarget; px: number } 
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
+/** How far the video is. Two digits wide from the start, so the button never changes its width; 100 is when it is done. */
+function Percent() {
+  const percent = useEditor((s) => Math.min(99, Math.floor(s.exportProgress?.percent ?? 0)));
+  return <span className={styles.percent}>{percent}%</span>;
+}
+
 export function EditorShell() {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
@@ -269,7 +275,15 @@ export function EditorShell() {
             className={styles.export}
             onClick={() => s.openExport()}
           >
-            {exporting || copying ? "Exporting…" : "Export"}
+            {exporting ? (
+              <>
+                Exporting <Percent />
+              </>
+            ) : copying ? (
+              "Exporting…"
+            ) : (
+              "Export"
+            )}
           </Button>
           <WindowControls className={styles.windowControls} />
         </header>

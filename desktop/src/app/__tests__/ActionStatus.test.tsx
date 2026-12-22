@@ -74,6 +74,17 @@ describe("Action status (decision 0037)", () => {
     expect(status()).toHaveTextContent("Later edits won't be included.");
   });
 
+  it("the Export button says how far the video is, never 100", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ exporting: true }));
+    const button = screen.getByRole("button", { name: /^Exporting/ });
+    expect(button).toHaveTextContent("Exporting 0%");
+    act(() => store.setState({ exportProgress: { stage: "drawing frames", percent: 42.7 } }));
+    expect(button).toHaveTextContent("Exporting 42%");
+    act(() => store.setState({ exportProgress: { stage: "drawing frames", percent: 100 } }));
+    expect(button).toHaveTextContent("Exporting 99%");
+  });
+
   it("offers Undo for an edit", async () => {
     const { store } = await setup();
     const user = userEvent.setup({ delay: null });

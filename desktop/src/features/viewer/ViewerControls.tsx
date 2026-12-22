@@ -76,7 +76,8 @@ export function ControlBar({
       />
       <div className={styles.strip}>
         <span className={styles.time}>
-          {exact(current, fps)} <span className={styles.total}>/ {formatCompact(total, fps)}</span>
+          {exact(current, fps)}
+          <span className={styles.total}>/ {formatCompact(total, fps)}</span>
         </span>
         <div className={styles.transport}>
           <IconButton label="Previous frame" title="Previous frame  ←" aria-keyshortcuts="ArrowLeft" onClick={() => api.getState().step(-1)}>
@@ -243,7 +244,8 @@ function Scrub({
       )}
       {hover !== null && (
         <span className={styles.hoverTime} style={{ left: `${pct(hover)}%` }} aria-hidden>
-          {formatTimecode(hover, fps)} <span className={styles.total}>/ {formatTimecode(total, fps)}</span>
+          {formatTimecode(hover, fps)}
+          <span className={styles.total}>/ {formatTimecode(total, fps)}</span>
         </span>
       )}
     </div>
