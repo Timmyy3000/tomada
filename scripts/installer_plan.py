@@ -151,15 +151,29 @@ def say(folder, taken):
     return f"**{name}** was built here. It is not the file you tried from another run.\n\nSHA-256 `{digest}`\n"
 
 
-def changed():
-    """What this push changed: since the commit before it, or since main where that is gone or there was none."""
+def built(repo, branch, api):
+    """The commits this branch has a green run and an installer of, the newest first."""
+    for a in api(f"repos/{repo}/actions/artifacts?name={ARTIFACT}&per_page=100")["artifacts"]:
+        of = a["workflow_run"]
+        if of["head_branch"] == branch and of["head_repository_id"] == of["repository_id"]:
+            run = api(f"repos/{repo}/actions/runs/{of['id']}")
+            if run["conclusion"] == "success" and run["path"] == WORKFLOW:
+                yield of["head_sha"]
+
+
+def changed(repo, branch, api=ask):
+    """What changed since this branch's last installer, or since main when it has none. Not since the last push: that
+    one's run may have been cancelled, or red."""
     git = lambda *args: subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
-    before = os.environ.get("BEFORE", "")
-    if not before.strip("0") or git("cat-file", "-e", f"{before}^{{commit}}").returncode:
-        before = git("merge-base", "origin/main", "HEAD").stdout.strip()
-    diff = git("diff", "--no-renames", "--name-only", "-z", before, "HEAD")
+    try:
+        since = next(built(repo, branch, api), None) or git("merge-base", "origin/main", "HEAD").stdout.strip()
+    except (SystemExit, KeyError, ValueError) as e:
+        print(f"what was built before couldn't be read ({e})")
+        return [WORKFLOW]
+    diff = git("diff", "--no-renames", "--name-only", "-z", since, "HEAD")
+    print(f"compared with {since or 'nothing'}")
     # Not known: build.
-    return diff.stdout.split("\0")[:-1] if before and not diff.returncode else [WORKFLOW]
+    return diff.stdout.split("\0")[:-1] if since and not diff.returncode else [WORKFLOW]
 
 
 def main():
@@ -180,7 +194,7 @@ def main():
     ref = os.environ["GITHUB_REF"]
     app = version(ref)
     taken = None
-    build = must_build(os.environ["GITHUB_EVENT_NAME"], ref, changed)
+    build = must_build(os.environ["GITHUB_EVENT_NAME"], ref, lambda: changed(os.environ["GITHUB_REPOSITORY"], ref.removeprefix("refs/heads/")))
     if ref.startswith("refs/tags/"):
         taken = take(os.environ["GITHUB_REPOSITORY"], head(), f"v{app}", args.dir)
         build = not taken

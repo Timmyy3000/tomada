@@ -142,6 +142,17 @@ class Plan(unittest.TestCase):
         for file, builds in (("desktop/src-tauri/src/lib.rs", True), ("desktop/engine-pin.json", True), ("docs/releases/v1.md", True), ("desktop/src/app/App.tsx", False), ("docs/audio.md", False)):
             self.assertEqual(installer_plan.must_build("push", "refs/heads/feat/x", lambda: ["README.md", file]), builds, file)
 
+    def test_compares_with_the_last_installer_not_the_last_push(self):
+        artifact = lambda id, sha, branch="feat/x", repo=1: {"workflow_run": {"id": id, "head_sha": sha, "head_branch": branch, "head_repository_id": repo, "repository_id": 1}}
+        runs = {5: "failure", 4: "success", 3: "success", 2: "success"}
+        found = [artifact(5, "red"), artifact(4, "fork", repo=2), artifact(3, "other", "feat/y"), artifact(2, "good")]
+        api = lambda path: {"artifacts": found} if "/artifacts?" in path else {"conclusion": runs[int(path.rsplit("/", 1)[1])], "path": installer_plan.WORKFLOW}
+        self.assertEqual(list(installer_plan.built(REPO, "feat/x", api)), ["good"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            # A commit that isn't here any more, and no answer from GitHub: build.
+            self.assertEqual(installer_plan.changed(REPO, "feat/x", api), [installer_plan.WORKFLOW])
+            self.assertEqual(installer_plan.changed(REPO, "feat/x", mock.Mock(side_effect=SystemExit("no"))), [installer_plan.WORKFLOW])
+
     def test_one_version_everywhere_and_a_tag_that_matches_it(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

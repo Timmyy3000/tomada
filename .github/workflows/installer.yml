@@ -49,7 +49,6 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
         run: python3 scripts/installer_plan.py --dir "$RUNNER_TEMP/ready"
       # The same file as built before, under the name the jobs below know.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
