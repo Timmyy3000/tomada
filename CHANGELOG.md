@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A soft background without the person in it.** `background_blur` on a mask shows what it hides after all, blurred as if the person were not there: no dark glow round them. One clip, one matte, one number, which takes keys for a focus pull. With `background_only` it goes under words that stand behind the person. See [masks](docs/masks.md).
+- **No rim of the old room round a cutout.** `clean_edge` gives the part see-through edge of a mask the person's own colour, and makes soft hair of the steps of a coarse matte. `matte_make` asks for it in the mask it returns; a mask set before stays as it was.
 - **Picture and sound as one.** `add_clip` with `sound` places a file's picture and its sound, linked: moving, trimming, splitting, joining or removing one does it to both, in one step. `alone` changes one, `link_clips` links and separates. See [linked clips](docs/linked-clips.md).
 - **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
 - `history_list` names the fields a step changed, such as `update_text subtitle (color, size_px, y)`, of steps with a label and of undos too.

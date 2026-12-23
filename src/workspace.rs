@@ -3084,7 +3084,7 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
@@ -3690,8 +3690,8 @@ impl Workspace {
                 let mask = match (&tl.clips[clip].mask, placed.mask) {
                     (Some(m), Some(values)) => {
                         let fit = mask::Fit::new(placed.width, placed.height, &values, m.matte.is_none());
-                        Some(match (scene.masks.get(&clip), shapes.get(&clip)) {
-                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert },
+                        let image = match (scene.masks.get(&clip), shapes.get(&clip)) {
+                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: mask::Edge::default() },
                             (Some(laid), _) => {
                                 let image = laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert);
                                 shapes.insert(clip, (values, fit, image.alpha.clone()));
@@ -3716,9 +3716,10 @@ impl Workspace {
                                         Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert }
+                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert, edge: mask::Edge::default() }
                             }
-                        })
+                        };
+                        Some(mask::Image { edge: mask::Edge::new(m, &values), ..image })
                     }
                     _ => None,
                 };
@@ -5231,6 +5232,8 @@ impl Workspace {
             if plain(&matte) && plain(&sheet) && matte.is_file() && sheet.is_file() && self.hash_of(&matte)? == made.mask.matte {
                 drop(conn);
                 made.media = self.media_import(project, &self.root.short(&matte))?;
+                // A note from before the edge could be cleaned does not ask for it.
+                made.mask.clean_edge = 1.0;
                 (made.sheet.path, made.reused) = (self.root.short(&sheet), true);
                 return Ok(made);
             }
@@ -5309,7 +5312,7 @@ impl Workspace {
         let media = self.media_import(project, &matte)?;
         let ((x0, y0, x1, y1), (cell_width, cell_height)) = (made.sheet.part(), made.sheet.cell());
         let out = Matte {
-            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0 },
+            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0, clean_edge: 1.0 },
             media,
             start: covered.0,
             end: covered.1,

@@ -1,7 +1,7 @@
 //! What an edit did that its author may not have meant, a short line each:
 //! told once, by the edit that brought it about.
 
-use crate::contract::{Animated, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time};
+use crate::contract::{Animated, Clip, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time};
 use crate::{groups, pose, timeline};
 
 /// Most layers named for one reason. The rest are counted.
@@ -23,10 +23,18 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
         before.layers.iter().find(|b| b.id() == l.id()).is_none_or(|b| unmet(b).is_none()).then(|| format!("layer {:?}: {why}", l.id()))
     });
     out.extend(few(unheard.collect()));
+    let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
+    let old = clips(before);
+    let hardened = clips(after).into_iter().filter(hardened).filter(|c| !old.iter().any(|b| b.id == c.id && self::hardened(b)));
+    out.extend(few(hardened.map(|c| format!("the mask of clip {:?} has grow and clean_edge: grow makes a hard edge of the soft hair clean_edge keeps. Leave grow out, unless that is meant", c.id)).collect()));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
     out
+}
+
+fn hardened(clip: &Clip) -> bool {
+    clip.mask.as_ref().is_some_and(|m| m.clean_edge > 0.0 && m.grow != 0.0)
 }
 
 pub(crate) fn few(mut notes: Vec<String>) -> Vec<String> {
