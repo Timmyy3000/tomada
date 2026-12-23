@@ -32,14 +32,14 @@ Every revision after the starting point is applied and checked as always. A snap
 ```json
 {"name":"history_list","arguments":{"project":"film.toma","limit":50}}
 {"branch":"main","total":1015,"next":965,"steps":[
-  {"revision":1014,"parent":1013,"kind":"undo","undoes":1013,"label":"voice, music and effects","author":"claude-code","at":"2026-12-22T17:03:11.250Z","changes":{"audio_clips":{"removed":68}}}, ...]}
+  {"revision":1014,"parent":1013,"kind":"undo","undoes":1013,"label":"voice, music and effects","did":["add_clip v1","set_track 1 (role)"],"author":"claude-code","at":"2026-12-22T17:03:11.250Z","changes":{"audio_clips":{"removed":68}}}, ...]}
 ```
 
 - `next` goes in `before` for the page that follows. `branch` lists another branch: its own line, back to the first step.
 - `at` is when the step was made, in UTC. Steps made before contract 0.45.0 have none, because the file does not say.
 - `changes` counts what the step added, removed and changed: `video_clips`, `audio_clips`, `layers`, `cues` and `transitions`. `other` names further parts that differ. What a step did nothing to is left out. Only a step the file has no counts for and that cannot be made again to count it has no `changes` at all, and with it those up to the next snapshot; their rows are listed all the same.
 - `undoes`, `redoes` and `restores` name the edit an undo took back, the undo a redo took back, and the revision a step made everything as it was at. `parent` is the step before. `batch_id` is the key a client committed the step with.
-- `did` is there for a step without a label: its first eight operations, each with what it was for, such as `update_text title`, and how many more there were. An undo has those of the edit it took back.
+- `did` has the first eight operations of a step, each with what it was for and the fields it changed, such as `update_text title (color, size_px, y)`, and how many more there were. A field given with the value it had already is not named. Of keys it is the property. An undo has those of the edit it took back: say what an undo changed by these, not by the label.
 - `undone` marks an edit or redo that an undo took back and whose work is not there now. When a redo, or going back to a step that had it, brings the work back, the mark goes. Work a client makes again as a new edit of its own is a new step; the mark stays on the old one. An undo and a redo carry the label of the edit they are about.
 - Without `limit`, `before` and `branch`, the tool gives every revision with its operations, as before.
 

@@ -1108,5 +1108,12 @@ fn visible(plate: &Plate, canvas: (u32, u32), size: (u32, u32)) -> Area {
     let most = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::NEG_INFINITY, f64::max).clamp(-1.0e6, 1.0e6).ceil() as i64;
     let around = Area::new(-most(|c| -c.0), -most(|c| -c.1), most(|c| c.0), most(|c| c.1));
     // Two more all round: a pixel laid down lies between four, of those that were halved last.
-    around.grown(2 << halvings(plate, (size.0 as f64, size.1 as f64)))
+    let around = around.grown(2 << halvings(plate, (size.0 as f64, size.1 as f64)));
+    match plate.mask.map(|m| m.edge) {
+        // A soft background is filled from as far as there is anything.
+        Some(edge) if edge.background.is_some() => around.grown(size.0.max(size.1) as i64),
+        // The colours along an edge are looked for past the canvas too.
+        Some(edge) if edge.clean > 0.0 => around.grown((0.04 * size.1 as f64).ceil() as i64),
+        _ => around,
+    }
 }

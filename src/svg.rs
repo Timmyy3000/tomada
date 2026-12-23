@@ -321,7 +321,7 @@ fn arc(out: &mut Vec<Cmd>, from: (f64, f64), to: (f64, f64), rx: f64, ry: f64, r
 }
 
 /// Path commands carried through `m`.
-fn moved(cmds: &[Cmd], m: Affine) -> Vec<Cmd> {
+pub(crate) fn moved(cmds: &[Cmd], m: Affine) -> Vec<Cmd> {
     cmds.iter()
         .map(|c| match *c {
             Cmd::Move(x, y) => {

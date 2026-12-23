@@ -13,7 +13,7 @@ fn a_decoder_that_hangs_is_ended() {
     std::fs::write(&program, "#!/bin/sh\nexec sleep 600\n").unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::env::set_var("TOMADA_FFMPEG", &program);
-    let reader = FrameReader::open("none.mp4".as_ref(), 16, 16, 0, 9, None, None).unwrap();
+    let reader = FrameReader::open("none.mp4".as_ref(), 16, 16, 0, 9, None, None, None).unwrap();
     let ahead = Ahead::new(reader, (0..10).collect(), 2, |_, rgb| rgb.to_vec());
     std::thread::sleep(Duration::from_millis(200));
     let began = Instant::now();

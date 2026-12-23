@@ -101,6 +101,10 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
         { op: "set_fade", clip: "whoosh", fade_in: "1/2" },
         // 0.16.0: the whole clip's level, on top of its fade.
         { op: "set_clip_gain", clip: "whoosh", gain_db: -9 },
+        // 0.50.0: its level by keys, and the gain above then isn't heard. One key lies between two frames.
+        { op: "add_clip", id: "swell", media: hash("sfx"), stream: "audio", track: 3, start: "1", source_in: "0", duration: "6" },
+        { op: "set_clip_gain", clip: "swell", gain_db: -20 },
+        { op: "set_keyframes", clip: "swell", property: "gain", keys: [{ at: "1/2", value: -30, ease: "linear" }, { at: "201/100", value: 3, ease: "smooth" }, { at: "4", value: -18, ease: "spring" }] },
         { op: "set_duck", track: 1, by: ["dialogue"], depth_db: -12, attack: "1/5", recovery: "1/2" },
         // 0.18.0: a track's fader and the master level, on top of everything above.
         { op: "set_track", track: 1, gain_db: -4.5 },
@@ -122,7 +126,7 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
     const WINDOW = MIX_RATE / 20;
     const misses: string[] = [];
     let compared = 0;
-    for (const [k, clipId] of [[0, "voice"], [1, "bed"], [2, "whoosh"]] as const) {
+    for (const [k, clipId] of [[0, "voice"], [1, "bed"], [2, "whoosh"], [3, "swell"]] as const) {
       await mcp.callTool("render_audio", { project: created.id, start: "0", end: "8", tracks: [k], output: `stem-${k}.wav` });
       const stem = wavLeft(await fs.readFile(`${root}/stem-${k}.wav`));
       const clip = seq.clips.find((c) => c.id === clipId)!;
@@ -139,6 +143,6 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
     mcp.close();
     expect(misses).toEqual([]);
     // Voice 3 s, bed 8 s, whoosh 2 s of 50 ms windows: nothing was skipped by accident.
-    expect(compared).toBe((3 + 8 + 2) * 20);
+    expect(compared).toBe((3 + 8 + 2 + 6) * 20);
   });
 });

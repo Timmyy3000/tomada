@@ -21,6 +21,11 @@ filter = 'binary(live_gaps) | binary(live_memory)'
 threads-required = "num-test-threads"
 success-output = "immediate"
 
+# Says how much of the card a mask holds.
+[[profile.default.overrides]]
+filter = 'test(=the_edge_and_the_blur_hold_little_of_the_card_at_4k)'
+success-output = "immediate"
+
 [profile.ci]
 fail-fast = false
 # No retries: a test that fails by chance is to be seen.

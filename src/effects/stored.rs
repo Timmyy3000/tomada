@@ -241,9 +241,16 @@ pub fn updated(before: &Effect, asked: &Asked, check: Option<&dyn AssetCheck>) -
     if m.name != before.effect.as_str() {
         return Err(another(&m.name));
     }
+    let params = filled(&m, &before.params, given).map_err(|e| match super::builtin::renewed(&hash, &m.name) {
+        // What the version of today takes, this effect can have by naming it.
+        Some(new) if filled(&new.manifest, &before.params, given).is_ok() => {
+            invalid(format!("{}. That is version {} of it, which this effect keeps; version {} takes it: give effect {:?} in the same update_effect", e.message, m.version, new.manifest.version, m.name))
+        }
+        _ => e,
+    })?;
     Ok(Effect {
         hash: Some(hash),
-        params: filled(&m, &before.params, given)?,
+        params,
         bypass,
         ..before.clone()
     })

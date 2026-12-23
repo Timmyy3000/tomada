@@ -199,7 +199,7 @@ fn build(ws: &mut Workspace) -> i64 {
     let hashes: Vec<String> = SOURCES.iter().map(|(file, ..)| ws.media_import(P, file).unwrap().hash).collect();
     let ops: Vec<Op> = clips()
         .into_iter()
-        .map(|(id, source, track, start, source_in, duration)| Op::AddClip { id: Some(id.into()), media: hashes[source].clone(), stream: Stream::Audio, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false })
+        .map(|(id, source, track, start, source_in, duration)| Op::AddClip { id: Some(id.into()), media: hashes[source].clone(), stream: Stream::Audio, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None })
         .collect();
     ws.edit_apply(P, 0, &ops, None, Some("eight tracks")).unwrap().revision
 }
@@ -592,4 +592,22 @@ fn an_agent_changes_one_word_over_mcp() {
     assert_eq!((&clean["audio_sha256"], &clean["sources"]), (&after["audio_sha256"], &json!({ "mode": "clean", "reused": 0, "decoded": 10 })));
     mcp.stop();
     eprintln!("[audio] over MCP: edit to preview of 24000 samples {took:?} (unoptimised test build)");
+}
+
+/// Of a long mix, which is made a part at a time, every clip that had to be
+/// decoded says so, also one beside two clips of one file.
+#[test]
+fn a_long_mix_counts_what_it_decoded() {
+    let root = Root::new("counted");
+    let cache = CacheConfig { dir: Some(root.path().join("cache")), ..Default::default() };
+    let mut ws = Workspace::with_cache(root.path(), cache).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), Some(RATE as u32)).unwrap();
+    let [voice, music] = ["voice.wav", "music.flac"].map(|file| ws.media_import(P, file).unwrap().hash);
+    let clip = |id: &str, media: &str, track: u32, source_in: i64| json!({ "op": "add_clip", "id": id, "media": media, "stream": "audio", "track": track, "start": 0, "source_in": source_in, "duration": 50 });
+    let ops: Vec<Op> = serde_json::from_value(json!([clip("one", &voice, 0, 0), clip("two", &voice, 1, 30), clip("music", &music, 2, 0)])).unwrap();
+    ws.edit_apply(P, 0, &ops, None, None).unwrap();
+    let cold = ws.render_audio(P, "cold.wav", &MixOptions::default()).unwrap();
+    assert_eq!((cold.sources.decoded, cold.sources.reused), (3, 0));
+    let warm = ws.render_audio(P, "warm.wav", &MixOptions::default()).unwrap();
+    assert_eq!((warm.sources.decoded, warm.sources.reused, &warm.audio_sha256), (0, 3, &cold.audio_sha256));
 }
