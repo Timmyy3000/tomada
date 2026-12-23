@@ -1814,8 +1814,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_in.plus(a.duration)?)));
             }
             // An older history replays as it was written.
-            if check.is_some() && a.still && b.source_in != a.source_in.plus(a.duration)? && a.effects.iter().any(|e| e.effect != crate::contract::EffectKind::Blur) {
-                return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect on them may go by it")));
+            let by_clock = a.effects.iter().any(|e| e.effect != crate::contract::EffectKind::Blur) || a.mask.as_ref().is_some_and(|m| m.on_picture);
+            if check.is_some() && a.still && by_clock && b.source_in != a.source_in.plus(a.duration)? {
+                return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by it")));
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
                 return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
@@ -2141,6 +2142,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if let Some(check) = check {
                 clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
                 check_media(tl, &mut clip, check)?;
+                mask::settle(&mut clip);
             }
             let id = clip.id.clone();
             place_clip(tl, clip.clone())?;

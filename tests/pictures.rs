@@ -233,6 +233,59 @@ fn an_effect_goes_on_through_a_split_or_a_trim() {
 }
 
 #[test]
+fn a_matte_plays_on_a_picture() {
+    let mut s = Studio::new("matte");
+    // White up to x = 4n + 4 in its frame n, for two seconds.
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=2,format=gray,geq=lum='255*lt(X,4*N+4)'", "-c:v", "ffv1", "wipe.mkv"]);
+    let (blue, green, wipe) = (s.import("blue.mkv"), s.import("green.png"), s.import("wipe.mkv"));
+    s.edit(json!([clip("v", &blue, 0, 0, 4), clip("p", &green, 1, 1, 3), { "op": "set_mask", "clip": "p", "mask": { "matte": wipe } }]));
+    let edge = |rgb: &[u8]| (0..W).filter(|x| near(at(rgb, *x, 90), [0, 255, 0], 2)).count();
+    let right = |s: &mut Studio, what: &str| {
+        for k in [31i64, 45, 30, 59, 60, 89, 90, 119] {
+            // Past its end the matte holds its last frame.
+            assert_eq!(edge(&s.frame(k)), 4 * (k as usize - 30).min(59) + 4, "{what}, frame {k}");
+        }
+    };
+    right(&mut s, "whole");
+    assert_eq!(s.clips()[1]["mask"]["on_picture"], json!(true), "an older engine calls the project newer");
+    let said = s.ws.timeline_inspect(P, None, None, None).unwrap().warnings;
+    assert!(said.iter().all(|w| !w.contains("matte")), "{said:?}");
+    // A film of it, on one decoder, and frames apart from each other.
+    let clean = s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap().frame_hashes.unwrap();
+    let warm = s.ws.render_range(P, "r.mkv", None, None, None, false, true).unwrap().frame_hashes.unwrap();
+    assert_eq!(clean, warm);
+    for k in [30i64, 47, 90] {
+        assert_eq!(tomada::state::sha256_hex(&s.frame(k)), clean[k as usize], "frame {k} of the film");
+    }
+    s.call("render_sheet", json!({ "output": "s.png", "frames": [31, 50, 80, 110] })).unwrap();
+    // Cut, trimmed and put together again, each part goes on where it was.
+    let before = s.head;
+    s.edit(json!([{ "op": "split_clip", "id": "p", "at": 2, "new_id": "q" }, { "op": "trim_clip", "id": "q", "edge": "start", "to": "5/2" }, { "op": "trim_clip", "id": "q", "edge": "start", "to": 2 }]));
+    right(&mut s, "cut");
+    let done = s.call("render_compare", json!({ "a": before, "b": s.head })).unwrap();
+    assert_eq!((&done["differing_frames"], &done["affected_frames"]), (&json!([]), &json!([])), "{done}");
+    s.edit(json!([{ "op": "join_clips", "id": "p", "next": "q" }]));
+    right(&mut s, "joined");
+    let apart = s.refused(json!([{ "op": "split_clip", "id": "p", "at": 2, "new_id": "q" }, { "op": "trim_clip", "id": "q", "edge": "start", "to": 3 }, { "op": "move_clip", "id": "q", "start": 2 }, { "op": "join_clips", "id": "p", "next": "q" }]));
+    assert!(apart.contains("does not go on in time"), "{apart}");
+    // From another place in it, and off again with a shape.
+    s.edit(json!([{ "op": "set_mask", "clip": "p", "mask": { "matte": wipe, "matte_start": "-1/3" } }]));
+    assert_eq!(edge(&s.frame(35)), 4 * 15 + 4);
+    // The live preview has a decoder for the matte alone.
+    let film = s.ws.live_film(P, None).unwrap();
+    for k in [35i64, 36, 50] {
+        let live = s.ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        // Three bytes a pixel from the cache, four from the card.
+        let rgb: Vec<u8> = live.chunks_exact(live.len() / (W * H)).flat_map(|p| p[..3].to_vec()).collect();
+        assert_eq!(edge(&rgb), 4 * (k as usize - 20) + 4, "live frame {k}");
+    }
+    s.ws.live_rest();
+    s.edit(json!([{ "op": "set_mask", "clip": "p", "mask": { "path": "M0 0H100V180H0Z" } }]));
+    assert_eq!((edge(&s.frame(35)), s.clips()[1]["mask"].get("on_picture")), (100, None));
+    s.call("project_replay", json!({})).unwrap();
+}
+
+#[test]
 fn a_dissolve_with_a_clear_picture_mixes_both() {
     let mut s = Studio::new("dissolve");
     let (blue, wide, green) = (s.import("blue.mkv"), s.import("wide.png"), s.import("green.png"));
@@ -468,10 +521,6 @@ fn half_a_picture_is_refused_and_more_than_one_is_not() {
         std::fs::write(s.root.0.join(name), [&whole[..], more].concat()).unwrap();
         s.import(name);
     }
-    let (green, blue) = (s.import("green.png"), s.import("blue.mkv"));
-    s.edit(json!([clip("p", &green, 0, 0, 1)]));
-    let said = s.refused(json!([{ "op": "set_mask", "clip": "p", "mask": { "matte": blue } }]));
-    assert!(said.contains("holds still") && said.contains("svg or path"), "{said}");
 }
 
 /// A live preview of a film with photos: they take no decoder, are read once and beside it, and a soft frame does not wait.

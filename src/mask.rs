@@ -34,13 +34,19 @@ pub struct Mask {
     pub path: Option<String>,
     /// An imported video whose brightness is the opacity: white shows, black
     /// does not. It covers the clip's source picture edge to edge and is
-    /// locked to the clip's source time, whatever is trimmed, cut or moved.
+    /// locked to the clip's source time, whatever is trimmed, cut or moved. On
+    /// a picture that is the picture's own clock, 0 where it began.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matte: Option<String>,
     /// The time in the clip's source at which the matte's own time is 0, for a
     /// matte made from part of the source.
     #[serde(default = "zero", skip_serializing_if = "Time::is_zero")]
     pub matte_start: Time,
+    /// Set by the engine for a matte on a picture, which plays by the
+    /// picture's own clock. An engine older than contract 0.49.0 would hold
+    /// its first frame; this makes it report the project as newer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_picture: bool,
     /// Where the corner of the SVG's viewBox, or the path's (0, 0), goes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub x: f64,
@@ -247,11 +253,6 @@ pub(crate) fn apply(state: &mut State, op: &Op, assets: Option<&dyn AssetCheck>)
         .position(|c| c.id == *clip)
         .ok_or_else(|| invalid(format!("no clip with id {clip:?}")))?;
     let mut c = tl.clips[i].clone();
-    if assets.is_some() && c.still && mask.as_ref().is_some_and(|m| m.matte.is_some()) {
-        return Err(invalid(format!(
-            "clip {clip:?} is a picture that holds still, and a matte is a video that follows another. Give it a shape with svg or path; to cut it out, import it as a PNG that is transparent where it should be"
-        )));
-    }
     let is_lane = |l: &Keyframes| l.property == Animated::Mask;
     let was: Vec<Keyframes> = c.keyframes.iter().filter(|l| is_lane(l)).cloned().collect();
     let before = std::mem::replace(
@@ -264,6 +265,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, assets: Option<&dyn AssetCheck>)
             ..m
         }),
     );
+    if assets.is_some() {
+        settle(&mut c);
+    }
     // A new mask takes the keys of the one it replaces; without a mask they go.
     let lanes = match (assets, mask) {
         (None, _) => keyframes.clone(),
@@ -298,6 +302,13 @@ pub(crate) fn apply(state: &mut State, op: &Op, assets: Option<&dyn AssetCheck>)
             keyframes: was,
         },
     )))
+}
+
+/// Say of a matte whether it is on a picture.
+pub(crate) fn settle(c: &mut Clip) {
+    if let Some(m) = &mut c.mask {
+        m.on_picture = c.still && m.matte.is_some();
+    }
 }
 
 /// The check a clip that is put back whole goes through.
@@ -355,7 +366,10 @@ pub fn values(c: &Clip, at: Time) -> Result<Option<Values>> {
 
 /// The matte's frame for source frame `frame` of the clip: the one nearest in
 /// time, so a matte whose file rounds its times differently stays in step.
-pub fn matte_frame(c: &Clip, library: &Library, frame: i64) -> Result<Option<(String, i64)>> {
+/// A picture has one frame, and its matte plays by the picture's own clock as
+/// it stands at timeline frame `k`.
+pub fn matte_frame(tl: &crate::contract::Timeline, clip: usize, library: &Library, frame: i64, k: i64) -> Result<Option<(String, i64)>> {
+    let c = &tl.clips[clip];
     let Some((hash, start)) = c.mask.as_ref().and_then(|m| Some((m.matte.as_ref()?, m.matte_start))) else {
         return Ok(None);
     };
@@ -367,7 +381,11 @@ pub fn matte_frame(c: &Clip, library: &Library, frame: i64) -> Result<Option<(St
     };
     let source = &library.get(&c.media).ok_or_else(|| missing(&c.media))?.index;
     let matte = &library.get(hash).ok_or_else(|| missing(hash))?.index;
-    let time = source.time_of(frame)?.minus(start)?;
+    let time = match c.still {
+        true => c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?,
+        false => source.time_of(frame)?,
+    }
+    .minus(start)?;
     Ok(Some((hash.clone(), matte.frame_near(time)?)))
 }
 

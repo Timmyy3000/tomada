@@ -3234,7 +3234,7 @@ impl Workspace {
                 scene.masks.insert(clip, laid);
             }
         }
-        let matte_of = |clip: usize, source: i64| -> Result<Option<i64>> { Ok(mask::matte_frame(&tl.clips[clip], library, source)?.map(|(_, frame)| frame)) };
+        let matte_of = |clip: usize, source: i64, offset: usize| -> Result<Option<i64>> { Ok(mask::matte_frame(tl, clip, library, source, first + offset as i64)?.map(|(_, frame)| frame)) };
         // How each clip of the range lies on the canvas: once for a clip
         // without keys, at each frame for one with them.
         let mut places: HashMap<(usize, i64), Placed> = HashMap::new();
@@ -3329,7 +3329,7 @@ impl Workspace {
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
+                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame, offset)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
                 keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
@@ -3477,7 +3477,7 @@ impl Workspace {
                     if !stills.contains(clip) {
                         wanted.push((&files[clip], *source));
                     }
-                    if let Some(frame) = matte_of(*clip, *source)? {
+                    if let Some(frame) = matte_of(*clip, *source, offset)? {
                         wanted.push((&mattes[clip], frame));
                     }
                 }
@@ -3505,12 +3505,18 @@ impl Workspace {
                 timing::add("decode: read a picture", clock);
                 pictured.insert(*clip, (size, made));
             }
-            // One may have a matte all the same: the frame of it that belongs to the picture's one.
+            // One may have a matte all the same, which plays by the picture's own clock.
             for (clip, source) in stack.iter().copied().filter(|(clip, _)| stills.contains(clip)) {
-                let Some(frame) = matte_of(clip, source)? else { continue };
+                let Some(frame) = matte_of(clip, source, offset)? else { continue };
                 let of = &mattes[&clip];
                 if !held.contains_key(&(of.media.clone(), frame)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(frame)) {
-                    matte_readers.insert(clip, self.reader(of, &library[&of.media], frame, frame, preview, None)?);
+                    // To the last frame of the run that is not expected from the cache, as for a video.
+                    let run = stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).take_while(|(_, s)| s.iter().any(|(c, _)| *c == clip)).filter(|(i, _)| !expected[offset + i]);
+                    let mut frames = run.map(|(i, _)| matte_of(clip, source, offset + i)).collect::<Result<Vec<_>>>()?.into_iter().flatten().chain([frame]).collect::<Vec<_>>();
+                    frames.sort_unstable();
+                    frames.dedup();
+                    let among = these.filter(|_| !preview).map(|_| &frames[..]);
+                    matte_readers.insert(clip, self.reader(of, &library[&of.media], frame, *frames.last().expect("the frame itself"), preview, among)?);
                 }
             }
             for (nth, (clip, source)) in stack.iter().copied().enumerate().filter(|(_, (clip, _))| !stills.contains(clip)) {
@@ -3553,10 +3559,10 @@ impl Workspace {
                             Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(rgb)) })) }
                         }));
                     }
-                    if let Some(first) = matte_of(clip, source)? {
+                    if let Some(first) = matte_of(clip, source, offset)? {
                         if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
                             let of = &mattes[&clip];
-                            let frames = rising(run().map(|f| matte_of(clip, f)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
+                            let frames = rising(run().map(|f| matte_of(clip, f, offset)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
                             let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
                             matte_ahead.remove(&clip);
                             matte_ahead.insert(clip, Ahead::new(reader, frames, waiting, |_, rgb| Arc::new(mask::brightness(rgb, 3))));
@@ -3569,12 +3575,12 @@ impl Workspace {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview, None)?);
                 }
-                if let Some(first) = matte_of(clip, source)? {
+                if let Some(first) = matte_of(clip, source, offset)? {
                     let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
                     let mut before = stack[..nth].iter().filter(|(c, _)| live && mattes.get(c) == mattes.get(&clip));
-                    let twice = before.any(|(c, s)| matches!(matte_of(*c, *s), Ok(Some(frame)) if frame == first));
+                    let twice = before.any(|(c, s)| matches!(matte_of(*c, *s, offset), Ok(Some(frame)) if frame == first));
                     if !twice && !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
-                        let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
+                        let last = matte_of(clip, run().max().unwrap_or(source), offset)?.unwrap_or(first).max(first);
                         matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview, None)?);
                     }
                 }
@@ -3649,7 +3655,7 @@ impl Workspace {
                                 image
                             }
                             (None, _) => {
-                                let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
+                                let frame = matte_of(clip, source, offset)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
                                 let mut size = (mattes[&clip].width, mattes[&clip].height);
                                 let before = kept_mattes.iter().find(|(of, f, _)| live && *f == frame && Some(of) == m.matte.as_ref()).map(|(_, _, made)| made.clone());
                                 let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame)).or(before.as_ref())) {
@@ -4520,7 +4526,8 @@ impl Workspace {
             }
         }
         for (c, m) in tl.clips.iter().filter_map(|c| Some((c, c.mask.as_ref()?))) {
-            let Some(video) = m.matte.as_ref().and_then(|hash| library.get(hash)?.info.video.as_ref()) else { continue };
+            // Of a picture, past its ends too, that is as wanted.
+            let Some(video) = m.matte.as_ref().filter(|_| !c.still).and_then(|hash| library.get(hash)?.info.video.as_ref()) else { continue };
             // On the source's clock; a matte holds its first and last frame past its ends.
             let (from, until) = (video.start.plus(m.matte_start)?, video.end.plus(m.matte_start)?);
             let Some(source) = library.get(&c.media) else { continue };
@@ -4817,7 +4824,7 @@ impl Workspace {
             s.iter()
                 .map(|(clip, frame)| {
                     let c = &tl.clips[*clip];
-                    let exact = (!c.keyframes.is_empty() || look::has_looks(c)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
                     // And what a transition by an effect file makes of it.

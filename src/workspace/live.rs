@@ -140,7 +140,7 @@ impl Workspace {
                 continue;
             }
             let c = &tl.clips[*clip];
-            let matte = mask::matte_frame(c, &film.library, *source)?.map(|(_, frame)| frame).zip(c.mask.as_ref().and_then(|m| m.matte.as_ref()));
+            let matte = mask::matte_frame(tl, *clip, &film.library, *source, at)?.map(|(_, frame)| frame).zip(c.mask.as_ref().and_then(|m| m.matte.as_ref()));
             for (frame, hash) in Some((*source, &c.media)).filter(|_| !c.still).into_iter().chain(matte) {
                 let Some(media) = film.library.get(hash) else { continue };
                 let Some(video) = media.info.video.as_ref() else { continue };
@@ -259,7 +259,7 @@ impl Workspace {
             for (k, stack) in (0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)?) {
                 for (clip, source) in stack {
                     let c = &tl.clips[clip];
-                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still).into_iter().chain(mask::matte_frame(c, &film.library, source)?) {
+                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still).into_iter().chain(mask::matte_frame(tl, clip, &film.library, source, k)?) {
                         plan.entry((hash, source.div_euclid(PIECE) * PIECE)).or_insert((k, k)).1 = k;
                     }
                 }
