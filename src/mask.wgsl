@@ -273,7 +273,8 @@ fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 // its colour is from that of the black side, `four`, to that of the white one,
 // `three`. So hair is as fine and as still as it was filmed, and nothing of
 // another frame is in it. Where the two sides look alike the mask stays as it is,
-// and it never strays from the soft mask `five`. a.x: how far.
+// and it never strays from the soft mask `five`: what that hardly shows, such as writing
+// on a wall behind hair, does not come out stronger. a.x: how far.
 @fragment
 fn fs_refine(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let v = textureLoad(two, vec2<i32>(pos.xy), 0).r;
@@ -289,7 +290,7 @@ fn fs_refine(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let apart = dot(way, way);
     let tell = smoothstep(0.006, 0.04, apart) * white.a * black.a;
     let c = mixed(one, at * vec2<f32>(textureDimensions(one))).rgb;
-    let seen = clamp(dot(c - black.rgb, way) / max(apart, 0.001), smoothstep(0.6, 0.98, near), smoothstep(0.02, 0.4, near));
+    let seen = clamp(dot(c - black.rgb, way) / max(apart, 0.001), smoothstep(0.6, 0.98, near), smoothstep(0.14, 0.55, near));
     return vec4<f32>(mix(v, seen, tell * m.a.x));
 }
 
