@@ -3045,7 +3045,7 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }

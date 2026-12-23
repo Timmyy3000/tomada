@@ -445,6 +445,31 @@ fn a_photo_moves_with_the_words_of_its_card() {
     }
 }
 
+/// Rings finer than a pixel of the canvas: passed over they flicker, taken together they are grey.
+#[test]
+fn a_small_logo_with_an_effect_is_as_smooth_as_without() {
+    let mut s = Studio::new("small");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=white:s=1440x1440:d=1,format=rgba,geq=r=255:g=255:b=255:a='255*lt(mod(hypot(X-720,Y-720),24),12)*lt(hypot(X-720,Y-720),700)'", "-frames:v", "1", "rings.png"]);
+    let (blue, rings) = (s.import("blue.mkv"), s.import("rings.png"));
+    let film = |s: &mut Studio, scale: f64, rotation: f64, effect: Value| {
+        let mut ops = vec![json!({ "op": "remove_clip", "id": "l" }), clip("l", &rings, 1, 0, 1), json!({ "op": "set_transform", "clip": "l", "scale": scale, "x": 60.3, "y": -20.6, "rotation": rotation })];
+        ops.extend(Some(effect).filter(|e| !e.is_null()));
+        s.edit(json!(ops));
+        s.frame(3)
+    };
+    s.edit(json!([clip("v", &blue, 0, 0, 1), clip("l", &rings, 1, 0, 1)]));
+    let looks = [json!({ "op": "add_effect", "clip": "l", "effect": "colour_adjust", "params": { "saturation": 0 } }), json!({ "op": "add_effect", "clip": "l", "effect": "blur", "radius": 0.5 })];
+    // On average half of what it was, and less, when every second pixel or more was passed over.
+    for (scale, rotation, most) in [(0.12, 0.0, 0.05), (0.25, 30.0, 0.05), (0.3, 0.0, 0.8), (0.45, 45.0, 2.0)] {
+        let bare = film(&mut s, scale, rotation, Value::Null);
+        for look in &looks {
+            let with = film(&mut s, scale, rotation, look.clone());
+            let off = bare.iter().zip(&with).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / bare.len() as f64;
+            assert!(off <= most, "{scale} {rotation} {}: {off:.3} on average", look["effect"]);
+        }
+    }
+}
+
 /// A transition by an effect file between a clear picture and another shows what is below where both are clear.
 #[test]
 fn a_clear_picture_stays_clear_in_a_block_wipe() {
