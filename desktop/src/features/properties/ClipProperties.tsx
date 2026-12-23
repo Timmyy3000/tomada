@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef } from "react";
 import { AudioLines, Film, Image, Music, RotateCcw, Trash2, Type } from "lucide-react";
+import { keyLabel } from "../../platform";
 import { Button } from "../../components/Button";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
 import { PropertyRow } from "../../components/Section";
@@ -112,7 +113,7 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
         {partners.length > 0 && !api.getState().unsupported("link") && (
           <PropertyRow label={picture ? "Its sound" : "Its picture"}>
             <span className={styles.on}>on {partners.map((c) => project.sequence.tracks.find((t) => t.id === c.trackId)?.ref).join(" and ")}</span>
-            <Button title="Each goes by itself from here on  Ctrl+L" disabled={!!locked} onClick={(e) => void pairFrom(e.currentTarget, clip.id)}>
+            <Button title={`Each goes by itself from here on  ${keyLabel("Ctrl+L")}`} disabled={!!locked} onClick={(e) => void pairFrom(e.currentTarget, clip.id)}>
               Separate
             </Button>
           </PropertyRow>

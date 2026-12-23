@@ -21,12 +21,13 @@ Only do this with the file from [Tomada's releases](https://github.com/Timmyy300
 
 ## Connect your agent
 
-Tomada uses your own Claude Code or Codex. It finds them when they were installed with their own installer, with Homebrew or with npm. Then choose **Settings > Agent > Connect**. Tomada 0.4.2 works with Codex 0.178 to 0.180.
+Tomada uses your own Claude Code or Codex. It finds them when they were installed with their own installer, with Homebrew or with npm. Then choose **Settings > Agent > Connect**. It works with Codex 0.178 to 0.180.
 
 ## Known not to work
 
 - Tomada tells you about a new version but doesn't install it. To update, drag the new version onto **Applications** and allow it again. It may also tell you about a version that is only out for Windows.
 - There is no version for Intel Macs.
+- **Settings > Monitoring** can only measure on Windows.
 - Thumbnails of projects on the start page can be missing.
 - What applies to every system is in the [release notes](https://github.com/Timmyy3000/tomada/releases).
 

@@ -1,4 +1,5 @@
 import { Layers, Trash2 } from "lucide-react";
+import { keyLabel } from "../../platform";
 import { Button } from "../../components/Button";
 import { MenuItem } from "../../components/Menu";
 import { clipName } from "../../domain/clips";
@@ -41,7 +42,7 @@ export function MultiProperties({ project, clips, count }: { project: Project; c
         {pair?.linked && !api.getState().unsupported("link") && (
           <div className={styles.unlock}>
             <span>A picture and a sound</span>
-            <Button title="What you do to one is done to both  Ctrl+L" onClick={(e) => void pairFrom(e.currentTarget, pair.ids[0]!)}>
+            <Button title={`What you do to one is done to both  ${keyLabel("Ctrl+L")}`} onClick={(e) => void pairFrom(e.currentTarget, pair.ids[0]!)}>
               Link them
             </Button>
           </div>
