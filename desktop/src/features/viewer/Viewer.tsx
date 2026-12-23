@@ -17,7 +17,7 @@ import { usePlayWatch } from "./usePlayWatch";
 import { LayerPicker } from "./LayerPicker";
 import { isPrepared, useEnginePicture } from "./useEnginePicture";
 import { useLivePicture } from "../../live/useLivePicture";
-import { usePictureLog } from "./usePictureLog";
+import { standsStill, usePictureLog } from "./usePictureLog";
 import { note } from "../../adapter/host/note";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
@@ -541,7 +541,7 @@ function ViewerBody({ project }: { project: Project }) {
   const held = forward && topKey && !here && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
   // The first one prepared after a still: that still.
   const under = fills && !here && !held ? engine.last : null;
-  usePictureLog(live.covers ? "live" : isSource ? "source file" : onTop ? "still" : !picture ? "nothing" : onTimeline(picture) && isPrepared(picture.clip) ? "prepared part" : picture.asset.kind, playing, forward && (engine.holding || !!held), engine.missing);
+  usePictureLog(live.covers ? "live" : isSource ? "source file" : onTop ? "still" : !picture ? "nothing" : onTimeline(picture) && isPrepared(picture.clip) ? "prepared part" : picture.asset.kind, playing, standsStill(forward, engine.holding, !!held, presented === topKey), engine.missing);
   useEffect(() => {
     if (held && presentedNow.current !== topKey) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
     // Once per late cut, not every frame it stays late.

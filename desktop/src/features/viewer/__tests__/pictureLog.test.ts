@@ -1,7 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { note } from "../../../adapter/host/note";
-import { usePictureLog, type OnScreen } from "../usePictureLog";
+import { standsStill, usePictureLog, type OnScreen } from "../usePictureLog";
 
 vi.mock("../../../adapter/host/note", () => ({ note: vi.fn() }));
 const noted = () => vi.mocked(note).mock.calls.map(([t]) => t);
@@ -18,6 +18,15 @@ it("notes each change of what is on screen, once", () => {
   rerender({ what: "prepared part", playing: true, waits: false, missing: null });
   rerender({ what: "video", playing: true, waits: false, missing: null });
   expect(noted()).toEqual(["picture: still", "picture: still to prepared part, playing", "picture: prepared part to video, playing"]);
+});
+
+it("doesn't take the moment two pictures overlap for one that stands still", () => {
+  // The next part has its first frame and plays; the one before lies under it a little longer.
+  expect(standsStill(true, false, true, true)).toBe(false);
+  // It has none yet, or there is no next part.
+  expect(standsStill(true, false, true, false)).toBe(true);
+  expect(standsStill(true, true, false, false)).toBe(true);
+  expect(standsStill(false, true, true, false)).toBe(false);
 });
 
 it("notes how long the picture stood still, unless nobody saw it", () => {
