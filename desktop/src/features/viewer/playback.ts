@@ -35,8 +35,8 @@ export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): L
     const asset = media.find((m) => m.id === clip.assetId);
     if (!asset || asset.kind === "audio") continue;
     out.push(layerFor(clip, asset, frame, seq.fps));
-    // Through the clear parts of an image what is below shows.
-    if (!asset.clear && covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
+    // Through the clear parts of an image or a video what is below shows.
+    if (!asset.clear && !clip.clear && covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
   }
   return out.reverse();
 }

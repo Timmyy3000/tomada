@@ -56,4 +56,17 @@ describe("an image clip", () => {
     expect(shown(photo)).toEqual([clip.id]);
     expect(shown({ ...photo, clear: true })).toEqual(["under", clip.id]);
   });
+
+  it("goes by the clip, not its file, for a video with transparency", () => {
+    const { seq, clip } = film();
+    const track = seq.tracks.find((t) => t.id === clip.trackId)!;
+    const video: MediaAsset = { ...photo, id: "video", kind: "video" };
+    const of = (clear: object) => {
+      const under: Clip = { id: "under", trackId: "low", assetId: "video", start: 0, sourceIn: 0, duration: 900 };
+      const both: Sequence = { ...seq, tracks: [track, { ...track, id: "low", ref: "V0" }], clips: [{ ...under, id: "over", trackId: track.id, ...clear }, under] };
+      return picturesAt(both, [video], 320).map((l) => l.clip.id);
+    };
+    expect(of({ clear: true })).toEqual(["under", "over"]);
+    expect(of({})).toEqual(["over"]);
+  });
 });
