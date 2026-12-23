@@ -48,6 +48,8 @@ describe("what an agent's change did", () => {
     expect(work(from, film([clip("a", 80, 90)]))!.traces).toEqual([{ of: "a", start: 170, end: 190 }]);
     expect(work(from, film([clip("a", 400, 90)]))!.traces).toEqual([{ of: "a", start: 100, end: 190 }]);
     expect(work(from, film([clip("a", 100, 90, { trackId: "a1" })]))!.traces).toEqual([{ of: "a", start: 100, end: 190 }]);
+    // Earlier, and longer than to its old end: nothing is bare.
+    expect(work(from, film([clip("a", 80, 150)]))!.traces).toEqual([]);
   });
 
   it("calls a picture and its sound one thing", () => {

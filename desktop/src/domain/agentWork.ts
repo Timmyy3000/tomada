@@ -192,6 +192,8 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
       if (was?.of === c.id && old.trackId === c.trackId) {
         if (c.start > old.start) was.end = Math.min(was.end, c.start);
         else if (c.start < old.start) was.start = Math.max(was.start, c.start + c.duration);
+        // It covers all of it.
+        if (was.end <= was.start) work.traces.pop();
       }
       continue;
     }

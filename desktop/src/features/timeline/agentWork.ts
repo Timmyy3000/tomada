@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { dragging } from "../../app/externalChanges";
 import { workOf, type Mark, type Trace } from "../../domain/agentWork";
 import { PERSON, whoOf } from "../../domain/history";
+import type { BroughtStep } from "../../adapter/client";
 import type { Frames, Project } from "../../domain/types";
 import { useEditorApi, type EditorState } from "../../state/store";
 
@@ -20,6 +21,8 @@ export const TRACE_MS = 3200;
 export const QUIET_MS = 20_000;
 /** More than this at once is white without a shimmer: each one that moves costs the graphics card a layer. */
 const MOST = 60;
+/** A stretch of sound draws its waveform once more: it counts for this many. */
+const LEVEL_COST = 6;
 /** The steps the line lists. */
 const LISTED = 5;
 
@@ -43,8 +46,11 @@ export interface PlacedTrace extends Trace {
   height: number;
 }
 
+/** What the one who made a change calls itself; null for several, undefined when that isn't known. */
+type By = string | null | undefined;
+
 interface AgentWork {
-  by: string | undefined;
+  by: By;
   /** The newest first. */
   steps: Step[];
   /** All it did since the line came. */
@@ -69,16 +75,51 @@ const { getState: get, setState: set } = useAgentWork;
 export const useLit = (id: string) => useAgentWork((s) => s.marks.get(id));
 
 /** The agent's name in the line: short, as people say it. */
-export function shortName(by: string | undefined): string {
-  const who = by ? whoOf(by) : "agent";
-  return who === "claude" ? "Claude" : who === "codex" ? "Codex" : by && !by.startsWith(PERSON) ? by : "An agent";
+export function shortName(by: string): string {
+  const who = whoOf(by);
+  return who === "claude" ? "Claude" : who === "codex" ? "Codex" : by.startsWith(PERSON) ? "An agent" : by;
 }
+
+/** Who made these steps. "you" is the person, in another window. */
+function makerOf(steps: readonly BroughtStep[] | undefined): By {
+  if (!steps?.length) return undefined;
+  const names = new Set(steps.map((s) => (whoOf(s.author) === "you" ? PERSON : shortName(s.author))));
+  return names.size === 1 ? steps[0]!.author : null;
+}
+
+/** What each update of this project lit up, by its steps: a turn in the chat finds its own among them. The newest last. */
+let landings: { steps: readonly number[]; marks: ReadonlyMap<string, Mark> }[] = [];
+const KEPT = 500;
+/** Until when the person is looking around by themselves, in ms: Follow waits. */
+let looking = 0;
+const LOOK_MS = 4000;
+const looksAround = () => void (looking = Date.now() + LOOK_MS);
+/** Writing somewhere: the timeline stays as it is. A slider is no field. */
+const writing = () => {
+  const el = document.activeElement;
+  return el instanceof HTMLElement && (el.isContentEditable || (el.matches("input, textarea, select") && !el.matches("[type=range]")));
+};
 
 let n = 0;
 let quiet: ReturnType<typeof setTimeout> | undefined;
 
-/** Lights up `marks` as step `step`, and puts them out again. */
-function light(marks: ReadonlyMap<string, Mark>, step: number): void {
+/** Marks one by one, or with too many of them in one step the stretch they are in: each is drawn and fades by itself. */
+function squeezed(marks: ReadonlyMap<string, Mark>): ReadonlyMap<string, Mark> {
+  const count = [...marks.values()].reduce((sum, m) => sum + (m.keys?.length ?? 0) + (m.parts?.length ?? 0) * (m.level ? LEVEL_COST : 1), 0);
+  if (count <= MOST) return marks;
+  return new Map(
+    [...marks].map(([id, m]) => {
+      const at = m.keys ?? m.parts?.flat();
+      if (!at || at.length < 3) return [id, m];
+      const [from, to] = at.reduce(([a, b], x) => [Math.min(a, x), Math.max(b, x)], [Infinity, -Infinity]);
+      return [id, { ...(m.level ? { level: true } : {}), parts: [[from, to]] }];
+    }),
+  );
+}
+
+/** Lights up `all` as step `step`, and puts them out again. */
+function light(all: ReadonlyMap<string, Mark>, step: number): void {
+  const marks = squeezed(all);
   const at = Date.now();
   const calm = marks.size > MOST;
   set((s) => ({ marks: new Map([...s.marks, ...[...marks].map(([id, m]) => [id, { ...m, at, n: step, calm }] as const)]) }));
@@ -121,8 +162,18 @@ export function forgetAgentWork(): void {
   if (get().steps.length || get().marks.size || get().traces.length) set(NOTHING);
 }
 
-/** Lights up what a turn in the chat changed. */
-export const lightAgain = (marks: ReadonlyMap<string, Mark>) => light(marks, ++n);
+/** The line was closed: the timeline follows nobody. */
+export function closeAgentWork(): void {
+  forgetAgentWork();
+  set({ following: false });
+}
+
+/** Lights up what these steps changed, and nothing anyone else did. */
+export function lightSteps(steps: readonly number[]): void {
+  const mine = new Set(steps);
+  const marks = new Map(landings.filter((l) => l.steps.every((s) => mine.has(s))).flatMap((l) => [...l.marks]));
+  if (marks.size) light(marks, ++n);
+}
 
 /** Goes to a step, or to everything it did, and lights that up again. */
 export function showAgain(ids: readonly string[], span?: Step["span"]): void {
@@ -131,11 +182,13 @@ export function showAgain(ids: readonly string[], span?: Step["span"]): void {
   set({ going: { ids: new Set(ids), span } });
 }
 
-function land({ from, to, by }: NonNullable<EditorState["landed"]>, project: Project, still: boolean): void {
-  // Tomada open twice: the person's own work in the other one.
-  if (by && whoOf(by) === "you") return;
+function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: Project, still: boolean): void {
+  const by = makerOf(steps);
+  // Tomada open twice: the person went on editing in the other one.
+  if (by && whoOf(by) === "you") return forgetAgentWork();
   const work = workOf(from, to, project.media);
   if (!work) return;
+  if (steps?.length) landings = [...landings, { steps: steps.map((x) => x.revision), marks: work.marks }].slice(-KEPT);
   if (get().steps.length && get().by !== by) forgetAgentWork();
   const step = ++n;
   const s = get();
@@ -159,11 +212,34 @@ function land({ from, to, by }: NonNullable<EditorState["landed"]>, project: Pro
 export function useWatchAgentWork(): void {
   const api = useEditorApi();
   useEffect(() => {
+    landings = [];
     forgetAgentWork();
-    return api.subscribe((s, was) => {
-      if (s.project?.id !== was.project?.id) return forgetAgentWork();
-      if (s.landed && s.landed !== was.landed) return land(s.landed, s.project!, !s.playing && !dragging() && !document.querySelector(":active"));
+    // Not the scroll itself: the timeline's own going somewhere is one too.
+    const inTimeline = (e: Event) => e.target instanceof Element && e.target.closest("[data-timeline-scroller]") && looksAround();
+    const events = ["wheel", "pointerdown", "pointerup", "touchmove"] as const;
+    for (const e of events) window.addEventListener(e, inTimeline, { capture: true, passive: true });
+    const stop = api.subscribe((s, was) => {
+      if (s.project?.id !== was.project?.id) {
+        landings = [];
+        return closeAgentWork();
+      }
+      if (s.zoom !== was.zoom) looksAround();
+      if (s.landed && s.landed !== was.landed) {
+        // The film doesn't show the change yet: whatever goes wrong here must not keep it from that.
+        try {
+          land(s.landed, s.project!, !s.playing && Date.now() >= looking && !writing() && !dragging() && !document.querySelector(":active"));
+        } catch (e) {
+          console.warn("Tomada: what an agent changed could not be shown", e);
+          forgetAgentWork();
+        }
+        return;
+      }
       if (s.project && s.project.sequence !== was.project!.sequence && s.project.sequence !== s.landed?.to) forgetAgentWork();
     });
+    return () => {
+      stop();
+      looking = 0;
+      for (const e of events) window.removeEventListener(e, inTimeline, { capture: true });
+    };
   }, [api]);
 }

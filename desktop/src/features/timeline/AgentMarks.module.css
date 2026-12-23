@@ -27,6 +27,9 @@
 /* Pictures and sound stay to be seen: the edge and the name's row are white, the shimmer goes over the rest. */
 .lit[data-agent-lit="over"] { background: linear-gradient(var(--color-agent-edge), var(--color-agent-edge)) top / 100% 16px no-repeat; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 22%, transparent), inset 0 0 0 2px var(--color-agent-edge); }
 .lit[data-agent-lit="level"] { background: none; }
+/* On a light timeline white sound needs a darker ground; in the dark this is nothing. */
+.lit[data-wave] { background: linear-gradient(var(--color-agent-ground), var(--color-agent-ground)) 0 15px / 100% 100% no-repeat; }
+.lit[data-wave][data-agent-lit="over"] { background: linear-gradient(var(--color-agent-edge), var(--color-agent-edge)) top / 100% 16px no-repeat, linear-gradient(var(--color-agent-ground), var(--color-agent-ground)) 0 15px / 100% 100% no-repeat; }
 .lit:is([data-agent-lit="over"], [data-agent-lit="level"])::before { opacity: 0.5; }
 /* The waveform once more, in white, where it changed. */
 .wave { position: absolute; top: 0; }

@@ -7,7 +7,7 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { ProviderEvent } from "../../agent-host/events";
 import { modelName } from "../../agent-host/modelName";
-import type { TomadaClient } from "../adapter/client";
+import type { BroughtStep, TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
@@ -221,8 +221,8 @@ export interface EditorState {
   openLayerGroups: string[];
   /** Counts revealSelection. */
   reveals: number;
-  /** The film before and after the newest change from elsewhere, and who made it. Set just before the film shows it. */
-  landed: { from: Sequence; to: Sequence; by: string | undefined } | null;
+  /** The film before and after the newest change from elsewhere, and its steps, as far as known. Set just before the film shows it. */
+  landed: { from: Sequence; to: Sequence; steps: BroughtStep[] | undefined } | null;
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
   /** The Export dialog (20) is open. */
@@ -659,7 +659,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const fresh = await client.openProject(projectId);
       const history = await client.historyState(projectId);
       if (get().project?.id !== projectId) return false;
-      set((s) => (s.project ? { project: { ...s.project, media: fresh.media }, landed: { from: s.project.sequence, to: fresh.sequence, by: client.changedBy?.(projectId) } } : {}));
+      set((s) => (s.project ? { project: { ...s.project, media: fresh.media }, landed: { from: s.project.sequence, to: fresh.sequence, steps: client.broughtBy?.(projectId) } } : {}));
       applyResult({ sequence: fresh.sequence, ...history }, {});
       return true;
     };

@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
-import { Bot, ChevronLeft, ChevronRight, Crosshair, X } from "lucide-react";
+import { Bot, ChevronLeft, ChevronRight, Crosshair, Pencil, X } from "lucide-react";
 import { toggleHistory } from "../../app/layout/commands";
 import { isVisible } from "../../app/layout/model";
 import { useLayout } from "../../app/layout/store";
@@ -12,7 +12,7 @@ import { formatCompact } from "../../domain/time";
 import type { Frames } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { ClaudeMark, CodexMark } from "../settings/providerMarks";
-import { forgetAgentWork, INK_MS, shortName, showAgain, useAgentWork, type Lit, type PlacedTrace, type Step } from "./agentWork";
+import { closeAgentWork, INK_MS, shortName, showAgain, useAgentWork, type Lit, type PlacedTrace, type Step } from "./agentWork";
 import { RULER_HEIGHT, timeToX } from "./timelineMath";
 import css from "./AgentMarks.module.css";
 
@@ -51,6 +51,7 @@ function Light({ lit, over, width, ppf, wave }: { lit: Lit; over: boolean; width
       style={{ ...time, ...p }}
       data-agent-lit={lit.level ? "level" : over ? "over" : "all"}
       data-calm={lit.calm || undefined}
+      data-wave={!!wave || undefined}
       data-ink={(early && !lit.level && p.left === 0 && p.width >= Math.min(width, NAME)) || undefined}
       data-whole={!lit.parts || undefined}
       aria-hidden
@@ -84,8 +85,10 @@ export function BarLit({ bar, width, ppf }: { bar: LayerBar; width: number; ppf:
       if (m?.keys) of(m).keys.push(...m.keys.map((k) => k + at));
       else if (m) of(m).parts.push(...(m.parts ?? [[0, l.end - l.start]]).map(([a, b]): [Frames, Frames] => [a + at, b + at]));
     }
+    // A group's own are times of the film.
     const own = bar.group === undefined ? undefined : marks.get(groupKey(bar.group));
-    if (own) of(own).keys.push(...(own.keys ?? []).map((k) => k - bar.start));
+    if (own?.keys) of(own).keys.push(...own.keys.map((k) => k - bar.start));
+    if (own?.parts) of(own).parts.push(...own.parts.map(([a, b]): [Frames, Frames] => [Math.max(0, a - bar.start), b - bar.start]));
     return [...steps.values()].flatMap(({ keys, parts, ...step }): Lit[] => {
       const spans = merged(parts);
       const all = spans.length === 1 && spans[0]![0] <= 0 && spans[0]![1] >= bar.end - bar.start;
@@ -124,11 +127,15 @@ function Trace({ of: t, heads, left, width }: { of: PlacedTrace; heads: number; 
   );
 }
 
-function Maker({ by, size }: { by: string | undefined; size: number }) {
-  const who = by ? whoOf(by) : "agent";
-  const Mark = who === "claude" ? ClaudeMark : who === "codex" ? CodexMark : Bot;
+type By = string | null | undefined;
+
+function Maker({ by, size }: { by: By; size: number }) {
+  const who = by && whoOf(by);
+  const Mark = !by ? Pencil : who === "claude" ? ClaudeMark : who === "codex" ? CodexMark : Bot;
   return <Mark size={size} />;
 }
+/** Nobody is named who isn't known to have made it. */
+const lead = (by: By) => (by ? shortName(by) : by === null ? "Several changes:" : "Changed elsewhere:");
 
 const ago = (ms: number) => {
   const min = Math.floor(ms / 60_000);
@@ -146,10 +153,11 @@ export function AgentLine({ fps }: { fps: number }) {
   return <Line fps={fps} by={by} steps={steps} step={step} count={count} last={last} quiet={quiet} following={following} />;
 }
 
-function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: number; by: string | undefined; steps: readonly Step[]; step: Step; count: number; last: number; quiet: boolean; following: boolean }) {
+function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: number; by: By; steps: readonly Step[]; step: Step; count: number; last: number; quiet: boolean; following: boolean }) {
   const api = useEditorApi();
   const hasHistory = useEditor((s) => s.client.historyPage !== undefined);
-  const [open, setOpen] = useState(false);
+  /** Pointed at it goes away by itself; pressed it stays. */
+  const [open, setOpen] = useState<false | "pointed" | "pressed">(false);
   const [, tick] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -164,7 +172,7 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
   };
   const soon = (to: boolean, ms: number) => {
     stop();
-    timer.current = setTimeout(() => ((timer.current = undefined), setOpen(to)), ms);
+    timer.current = setTimeout(() => ((timer.current = undefined), setOpen((o) => (o === "pressed" ? o : to && "pointed"))), ms);
   };
   const goTo = (s: Step) => {
     setOpen(false);
@@ -173,7 +181,7 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
     if (api.getState().playTarget === "source") api.getState().backToTimeline();
     api.getState().seek(s.span[0]);
   };
-  const says = quiet && count > 1 ? `made ${count} changes` : step.says;
+  const says = quiet && count > 1 ? (by ? `made ${count} changes` : `${count} in all`) : step.says;
   const when = quiet ? `${count > 1 && Date.now() - last >= 60_000 ? "last one " : ""}${ago(Date.now() - last)}` : step.span ? formatCompact(step.span[0], fps) : "";
   return (
     <div className={css.line} data-agent-line={quiet ? "quiet" : "at work"}>
@@ -186,18 +194,19 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
         onPointerLeave={() => soon(false, CLOSE_MS)}
       >
         <Popover
-          open={open}
+          open={!!open}
+          passive={open === "pointed"}
           onClose={() => setOpen(false)}
           label="Last steps"
           placement="below"
           offset={-10}
           trigger={
-            <button type="button" className={css.what} data-popover-trigger aria-haspopup="dialog" aria-expanded={open} title={open ? undefined : `${shortName(by)} ${says}`} onClick={() => (stop(), setOpen((o) => !o))}>
+            <button type="button" className={css.what} data-popover-trigger aria-haspopup="dialog" aria-expanded={!!open} title={open ? undefined : `${lead(by)} ${says}`} onClick={() => (stop(), setOpen((o) => (o === "pressed" ? false : "pressed")))}>
               <span className={css.maker}>
                 <Maker by={by} size={15} />
               </span>
               <span key={quiet ? "sum" : step.n} className={css.words}>
-                <b>{shortName(by)}</b> {says}
+                <b>{lead(by)}</b> {says}
               </span>
               {when && <span className={css.when}>{when}</span>}
             </button>
@@ -234,7 +243,7 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
           <button type="button" className={css.follow} data-show onClick={() => showAgain([...useAgentWork.getState().touched.keys()])}>
             {count > 1 ? "Show them" : "Show it"}
           </button>
-          <IconButton label="Close" title="Close" className={css.close} onClick={forgetAgentWork}>
+          <IconButton label="Close" title="Close" className={css.close} onClick={closeAgentWork}>
             <X size={14} />
           </IconButton>
         </>
@@ -274,7 +283,7 @@ export function EdgeTab({ scroller, heads, ppf, fps }: { scroller: RefObject<HTM
   if (!side || !step || !span) return null;
   const at = formatCompact(span[0], fps);
   return (
-    <button type="button" className={css.edge} style={{ top: 42 + RULER_HEIGHT + 2, ...(side === "left" ? { left: heads + 4 } : { right: 14 }) }} data-side={side} aria-label={`Go to where ${shortName(by)} works, ${at}`} onClick={() => showAgain(step.ids, span)}>
+    <button type="button" className={css.edge} style={{ top: 42 + RULER_HEIGHT + 2, ...(side === "left" ? { left: heads + 4 } : { right: 14 }) }} data-side={side} aria-label={by ? `Go to where ${shortName(by)} works, ${at}` : `Go to the newest change, ${at}`} onClick={() => showAgain(step.ids, span)}>
       {side === "left" && <ChevronLeft size={14} strokeWidth={2.2} aria-hidden />}
       <Maker by={by} size={12} />
       <span>{at}</span>
