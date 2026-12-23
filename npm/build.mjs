@@ -44,6 +44,8 @@ for (const [system, file] of engines) {
   cpSync(file, join(dir, program));
   chmodSync(join(dir, program), 0o755);
   cpSync(join(REPO, "LICENSE"), join(dir, "LICENSE"));
+  // What scripts/third_party.py wrote beside the engine.
+  cpSync(join(dirname(file), "THIRD-PARTY.txt"), join(dir, "licenses", "THIRD-PARTY.txt"));
   // The fonts are inside the engine.
   for (const font of ["OFL-DMSans.txt", "OFL-NotoSans.txt"]) cpSync(join(REPO, "assets/fonts", font), join(dir, "licenses", font));
   write(join(dir, "package.json"), {

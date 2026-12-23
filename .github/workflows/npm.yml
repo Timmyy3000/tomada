@@ -5,7 +5,7 @@ name: npm package
 # hand.
 on:
   push:
-    branches: ["ci/mac-npm*"]
+    branches: ["ci/mac-npm*", "feat/mac-and-npm"]
   workflow_dispatch:
 
 permissions:
@@ -27,8 +27,6 @@ jobs:
         include:
           # As in the installer: with the VC runtime inside, and Windows' own C library.
           - { system: win32-x64, os: windows-latest, target: x86_64-pc-windows-msvc, file: tomada-mcp.exe, flags: "-C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib" }
-          # Made on an Intel Mac: GitHub has more of them.
-          - { system: darwin-arm64, os: macos-15-intel, target: aarch64-apple-darwin, file: tomada-mcp, flags: "" }
           # On an old system (2026.12.19-1), as a program made on a new one doesn't start on an older one.
           - { system: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, file: tomada-mcp, flags: "", container: "quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7" }
     runs-on: ${{ matrix.os }}
@@ -42,8 +40,10 @@ jobs:
       - id: engine
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: target/${{ matrix.target }}/release/${{ matrix.file }}
-          key: npm-engine-${{ matrix.system }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/npm.yml') }}
+          path: |
+            target/${{ matrix.target }}/release/${{ matrix.file }}
+            target/${{ matrix.target }}/release/THIRD-PARTY.txt
+          key: npm-engine-${{ matrix.system }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/npm.yml', 'scripts/third_party.py') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -53,11 +53,16 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.flags }}
           MACOSX_DEPLOYMENT_TARGET: "13.0"
-        run: cargo build --locked --release --bin tomada-mcp --target ${{ matrix.target }}
+        shell: bash
+        run: |
+          cargo build --locked --release --bin tomada-mcp --target ${{ matrix.target }}
+          "$(command -v python3 || command -v python)" scripts/third_party.py ${{ matrix.target }} > target/${{ matrix.target }}/release/THIRD-PARTY.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-engine-${{ matrix.system }}
-          path: target/${{ matrix.target }}/release/${{ matrix.file }}
+          path: |
+            target/${{ matrix.target }}/release/${{ matrix.file }}
+            target/${{ matrix.target }}/release/THIRD-PARTY.txt
           if-no-files-found: error
           retention-days: 3
 
@@ -88,11 +93,11 @@ jobs:
           for f in apps/*_aarch64.dmg; do [ -f "$f" ] && app+=(--app "darwin-arm64=$f"); done
           node npm/build.mjs --out packages "${app[@]}" \
             --engine win32-x64=engines/npm-engine-win32-x64/tomada-mcp.exe \
-            --engine darwin-arm64=engines/npm-engine-darwin-arm64/tomada-mcp \
             --engine linux-x64=engines/npm-engine-linux-x64/tomada-mcp
           cat packages/tomada/release.json
           mkdir tgz && for d in packages/*/; do npm pack "./$d" --pack-destination tgz; done
           ls -l tgz
+          for f in tgz/*.tgz; do echo "== $f"; tar -tvzf "$f"; npm publish --dry-run --ignore-scripts "./$f" 2>&1 | grep -vE '^npm (warn|WARN)'; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-packages
@@ -105,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, xcode-27, ubuntu-latest, ubuntu-22.04]
+        os: [windows-latest, ubuntu-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:

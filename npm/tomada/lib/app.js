@@ -67,7 +67,9 @@ export async function app(args) {
   const file = release.files[SYSTEM];
   const system = SYSTEMS[SYSTEM];
   if (!file || !system) {
-    console.log(`Tomada ${release.version} has no app for ${SYSTEM} yet, only for ${Object.keys(release.files).join(", ") || "no system"}. The engine works without it: npx tomada setup`);
+    const here = process.platform === "darwin" ? "the Mac" : process.platform === "linux" ? "Linux" : SYSTEM;
+    console.log(`There is no Tomada app for ${here} yet, only for Windows 10 and 11 (64-bit). Nothing was downloaded.`);
+    if (process.platform === "linux") console.log("The engine works here without it: npx tomada setup");
     return 1;
   }
   const where = system.where();

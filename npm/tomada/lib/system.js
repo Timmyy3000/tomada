@@ -19,10 +19,12 @@ export function engine() {
   try {
     return require.resolve(`@tomada/${SYSTEM}/${exe("tomada-mcp")}`);
   } catch {
+    if (process.platform === "linux" && !process.report?.getReport().header.glibcVersionRuntime) throw new Error("the engine for Linux needs glibc, which this system (Alpine, for one) doesn't have");
     const { optionalDependencies = {} } = JSON.parse(readFileSync(join(HERE, "package.json"), "utf8"));
     if (optionalDependencies[`@tomada/${SYSTEM}`]) throw new Error(`the package @tomada/${SYSTEM} is missing. It comes with this one unless optional packages are left out: install again without --omit=optional or --no-optional`);
     const known = Object.keys(optionalDependencies).map((n) => n.replace("@tomada/", ""));
-    throw new Error(`there is no engine for ${SYSTEM} yet, only for ${known.join(", ")}`);
+    if (process.platform === "darwin") throw new Error("Tomada doesn't run on a Mac yet. A Mac version is being worked on: https://github.com/Timmyy3000/tomada");
+    throw new Error(`there is no engine for ${SYSTEM} yet, only for ${known.join(" and ")}`);
   }
 }
 

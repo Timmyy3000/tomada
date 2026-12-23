@@ -50,11 +50,14 @@ jobs:
           ls -l tgz
       - name: Every package has this version, and the app is named with its hash
         run: |
-          test "$(ls tgz | sort | tr '\n' ' ')" = "tomada-$VERSION.tgz tomada-darwin-arm64-$VERSION.tgz tomada-linux-x64-$VERSION.tgz tomada-win32-x64-$VERSION.tgz "
+          tar -xzOf "tgz/tomada-$VERSION.tgz" package/package.json > package.json
+          jq -e --arg v "$VERSION" '.name == "tomada" and .version == $v and (.optionalDependencies | length > 0 and all(. == $v))' package.json
+          jq -r '.optionalDependencies | keys[] | ltrimstr("@")  | gsub("/"; "-")' package.json > engines
+          diff <(ls tgz | sort) <( (echo "tomada-$VERSION.tgz"; sed "s/$/-$VERSION.tgz/" engines) | sort)
           tar -xzOf "tgz/tomada-$VERSION.tgz" package/release.json | tee release.json
           jq -e '.files | length > 0' release.json
       # The engines first: the package that names them must never be there without them.
       - run: |
           npm --version
-          for system in win32-x64 darwin-arm64 linux-x64; do npm publish "./tgz/tomada-$system-$VERSION.tgz" --access public; done
+          while read -r name; do npm publish "./tgz/$name-$VERSION.tgz" --access public; done < engines
           npm publish "./tgz/tomada-$VERSION.tgz" --access public

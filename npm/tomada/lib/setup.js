@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { ensure } from "./ffmpeg.js";
 import { words } from "./main.js";
-import { ask, home, VERSION } from "./system.js";
+import { ask, engine, home, VERSION } from "./system.js";
 
 /*
  * The agents' own commands change their settings (claude mcp add, codex mcp add): they know the file, its other
@@ -111,6 +111,8 @@ function remember(now) {
 export async function setup(args) {
   const said = words(args, { flags: ["yes", "undo", "dry-run"], values: ["root"], names: Object.keys(AGENTS) });
   if (said.undo) return undo(said);
+  // Before anything is changed: an agent must not be given a server that can't start here.
+  engine();
   const root = said.root && resolve(said.root);
   if (root && !(existsSync(root) && statSync(root).isDirectory())) throw new Error(`${root} isn't a folder`);
   const wanted = said.names.length ? said.names : Object.keys(AGENTS);
