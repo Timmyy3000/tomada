@@ -65,6 +65,17 @@ class DraftRelease(unittest.TestCase):
             self.put("latest.json", json.dumps(wrong).encode())
             self.assertIn("latest.json is not for", self.run_with())
 
+    def test_takes_along_the_macs_file_only_with_its_own_line(self):
+        dmg, good = EXE.replace("x64-setup.exe", "aarch64.dmg"), hashlib.sha256(b"installer").hexdigest()
+        self.put(dmg, b"mac")
+        self.assertIn("does not name exactly", self.run_with())
+        line = f"{hashlib.sha256(b'mac').hexdigest()}  {dmg}\n"
+        self.put("SHA256SUMS.txt", f"{good}  {EXE}\n{line}".encode())
+        [command] = self.run_with()
+        self.assertEqual([pathlib.Path(p).name for p in command[3:6]], [EXE, "SHA256SUMS.txt", dmg])
+        (self.dir / dmg).unlink()
+        self.assertIn("does not name exactly", self.run_with())
+
     def test_a_rerun_replaces_the_drafts_files_and_makes_no_second_release(self):
         [command] = self.run_with(True)
         self.assertEqual(command[:3], ("release", "upload", TAG))
