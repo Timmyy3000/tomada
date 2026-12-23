@@ -335,6 +335,16 @@ describe("new rows from placement", () => {
     expect(ops).toEqual([{ op: "move_clip", id: "x", track: 1 }]);
   });
 
+  it("gives a sound row made for a voice its role, before the voice is on it", () => {
+    const c = ctx([clip("x-sound", "audio", 0, "0", "1")]);
+    const add = (role: "dialogue" | "audio") => ({ type: "addTrack", track: { ...row("t-a2", "A2"), role, initialRole: role }, index: 1 }) as const;
+    const ops = toEngineOps({ type: "batch", ops: [add("dialogue"), { type: "move", clipIds: ["x-sound"], delta: 0, tracks: { "x-sound": "t-a2" } }] }, c);
+    expect(ops).toEqual([{ op: "set_track", track: 1, role: "dialogue" }, { op: "move_clip", id: "x-sound", track: 1 }]);
+    expect(toEngineOps(add("audio"), c)).toEqual([]);
+    const muted = { ...add("dialogue"), track: { ...add("dialogue").track, muted: true } };
+    expect(toEngineOps(muted, ctx([clip("x-sound", "audio", 0, "0", "1")]))).toEqual([{ op: "set_track", track: 1, role: "dialogue", muted: true }]);
+  });
+
   it("refuses a row the engine can't number", () => {
     const c = ctx([clip("x", "video", 0, "0", "1")]);
     expect(() => toEngineOps({ type: "addTrack", track: row("t-v5", "V5"), index: 0 }, c)).toThrow(/only add a track/);
@@ -743,5 +753,7 @@ describe("an image (0.48.0)", () => {
   it("is a clip that says so", () => {
     const tl = { frame_rate: "30", audio_rate: 48000, clips: [{ id: "l", media: logo.hash, stream: "video" as const, track: 1, start: "2", source_in: "0", duration: "60", framing: "fit" as const, still: true }] };
     expect(toSequence(tl, { width: 1920, height: 1080 }, fps).clips[0]).toMatchObject({ start: 60, duration: 1800, sourceIn: 0, still: true, framing: "fit" });
+    const drawnOut = { ...tl, clips: [{ ...tl.clips[0]!, source_in: "-2" }] };
+    expect(toSequence(drawnOut, { width: 1920, height: 1080 }, fps).clips[0]).toMatchObject({ start: 60, duration: 1800, sourceIn: 0, still: true });
   });
 });

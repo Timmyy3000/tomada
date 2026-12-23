@@ -89,6 +89,22 @@ impl Workspace {
         self.small_plan = None;
     }
 
+    /// Work in the folder `root` from now on, with nothing kept of the one before but the graphics
+    /// card: starting that is most of the wait for a first picture. False when it is this folder already.
+    pub fn live_move(&mut self, root: &Path) -> Result<bool> {
+        let mut next = Workspace::without_cache(root)?;
+        if next.root.path() == self.root.path() {
+            return Ok(false);
+        }
+        self.live_rest();
+        next.renderer = self.renderer.take();
+        next.gpu_starting = self.gpu_starting.take();
+        next.gpu_fault = self.gpu_fault.take();
+        next.watch_live();
+        *self = next;
+        Ok(true)
+    }
+
     /// Read a revision of a project, the head without one.
     pub fn live_film(&mut self, project: &str, revision: Option<i64>) -> Result<Film> {
         let conn = self.open(project)?;
@@ -140,7 +156,7 @@ impl Workspace {
                 continue;
             }
             let c = &tl.clips[*clip];
-            let matte = mask::matte_frame(c, &film.library, *source)?.map(|(_, frame)| frame).zip(c.mask.as_ref().and_then(|m| m.matte.as_ref()));
+            let matte = mask::matte_frame(tl, *clip, &film.library, *source, at)?.map(|(_, frame)| frame).zip(c.mask.as_ref().and_then(|m| m.matte.as_ref()));
             for (frame, hash) in Some((*source, &c.media)).filter(|_| !c.still).into_iter().chain(matte) {
                 let Some(media) = film.library.get(hash) else { continue };
                 let Some(video) = media.info.video.as_ref() else { continue };
@@ -259,7 +275,7 @@ impl Workspace {
             for (k, stack) in (0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)?) {
                 for (clip, source) in stack {
                     let c = &tl.clips[clip];
-                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still).into_iter().chain(mask::matte_frame(c, &film.library, source)?) {
+                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still).into_iter().chain(mask::matte_frame(tl, clip, &film.library, source, k)?) {
                         plan.entry((hash, source.div_euclid(PIECE) * PIECE)).or_insert((k, k)).1 = k;
                     }
                 }

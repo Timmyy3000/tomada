@@ -13,6 +13,8 @@ import { soundLayout, Waveform } from "./Waveform";
 import { fmt, GainLine } from "./GainLine";
 import { UnplayableMark } from "../media/UnplayableMark";
 import { ClipFxBadge } from "../effects/ClipFxBadge";
+import { PieceLit } from "./AgentMarks";
+import { useLit } from "./agentWork";
 
 /** What a clip does with the pointer. Held in a ref: a clip is drawn again when it changes, not when the timeline is. */
 export interface ClipHandlers {
@@ -76,6 +78,7 @@ export const ClipView = memo(function ClipView({
   on: RefObject<ClipHandlers>;
 }) {
   const audio = isAudioTrack(t);
+  const lit = useLit(clip.id);
   // The volume line is drawn only while a sound clip is pointed at or selected: calm, and nothing to work out for the rest.
   const [over, setOver] = useState(false);
   const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
@@ -131,6 +134,7 @@ export const ClipView = memo(function ClipView({
   const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
   const levels = audio && (over || selected) ? levelsOf(clip, fps, 0) : null;
   const pps = (drawW / dur) * fps;
+  const wave = audio && <Waveform asset={asset} sourceIn={clip.sourceIn} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />;
   const body = (
     <div
       className={styles.clip}
@@ -169,7 +173,8 @@ export const ClipView = memo(function ClipView({
     >
       {audio ? (
         <>
-          <Waveform asset={asset} sourceIn={clip.sourceIn} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />
+          {wave}
+          {lit && <PieceLit lit={lit} over width={drawW} ppf={drawW / dur} wave={wave} />}
           {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}
@@ -194,6 +199,7 @@ export const ClipView = memo(function ClipView({
       ) : (
         <>
           {!clip.text && <ClipThumb asset={asset} />}
+          {lit && <PieceLit lit={lit} over={!clip.text} width={width} ppf={ppf} />}
           {width >= 18 && <span className={styles.name}>{clip.text?.words || name}</span>}
           <UnplayableMark asset={asset} className={styles.unplayable} />
           {width > MARKED && <ClipFxBadge clip={clip} />}

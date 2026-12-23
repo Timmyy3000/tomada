@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::window::{self, Area};
-use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Plate, Renderer};
+use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Plate, Renderer, MAX_FRAMED};
 use crate::contract::{Code, Error, Result};
 use crate::effects::check::TELLERS;
 use crate::effects::file::Kind;
@@ -91,8 +91,8 @@ struct OwnGroup {
 }
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
-/// scale, rotation, opacity and blur, whether it is clear and mixed, and its transition.
-type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 2], Option<(Step, Side)>);
+/// scale, rotation, opacity and blur, whether it is clear, mixed and halved, and its transition.
+type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>);
 
 /// Which of the two pictures of a transition a plate is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,7 +127,7 @@ impl Frame {
                         p.steps.to_vec(),
                         p.mask.cloned(),
                         [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
-                        [p.clear, p.mixed],
+                        [p.clear, p.mixed, p.halved],
                         p.join.map(|(step, side)| (step.clone(), side)),
                     )
                 })
@@ -152,9 +152,10 @@ impl Frame {
         let plates: Vec<Plate> = self
             .plates
             .iter()
-            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed], join)| Plate {
+            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed, halved], join)| Plate {
                 clear: *clear,
                 mixed: *mixed,
+                halved: *halved,
                 image,
                 width: *width,
                 height: *height,
@@ -669,7 +670,34 @@ impl Renderer {
         }
         let last = turn.last();
         turn.rest().into_iter().for_each(make.done);
-        (last.create_view(&Default::default()), held, lies)
+        let (view, held) = self.halve(plate, last.create_view(&Default::default()), held, make, runs);
+        (view, held, lies)
+    }
+
+    /// The passes that halve what `view` holds of a plate, `held` pixels large,
+    /// as often as [`halvings`] says: each pixel the mean of four. Gives the
+    /// last one's target and its size.
+    pub(super) fn halve(&self, plate: &Plate, view: wgpu::TextureView, held: (u32, u32), make: &Make, runs: &mut Vec<Run>) -> (wgpu::TextureView, (u32, u32)) {
+        use wgpu::TextureUsages as U;
+        let framed = (plate.width.round().clamp(1.0, MAX_FRAMED as f64), plate.height.round().clamp(1.0, MAX_FRAMED as f64));
+        let (mut view, (mut w, mut h)) = (view, held);
+        for _ in 0..halvings(plate, framed) {
+            let (to_w, to_h) = (w.div_ceil(2), h.div_ceil(2));
+            let to = (make.tex)("halved", to_w, to_h, wgpu::TextureFormat::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
+            let (x, y) = (to_w as f32 / 2.0, to_h as f32 / 2.0);
+            let data = [1.0, 0.0, 0.0, 1.0, x, y, x, y, w as f32, h as f32, to_w as f32, to_h as f32, 1.0, 1.0, 0.0, 0.0];
+            let uniform = (make.buffer)("halving", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM);
+            runs.push(Run {
+                label: "halving",
+                area: None,
+                target: to.clone(),
+                pipe: self.solo.alpha.clone(),
+                bind: (make.bind)("halving", &self.tex_layout, &uniform, Some(&view)),
+                clear: wgpu::Color::TRANSPARENT,
+            });
+            (view, w, h) = (to, to_w, to_h);
+        }
+        (view, (w, h))
     }
 
     /// The passes that draw `steps` one after another over what `turn` holds,
@@ -1054,6 +1082,16 @@ fn premultiplied(picture: &Rgba) -> std::borrow::Cow<'_, [u8]> {
         .into()
 }
 
+/// How often a plate held at `framed` pixels is halved before it is laid down.
+fn halvings(plate: &Plate, framed: (f64, f64)) -> u32 {
+    let mut scale = plate.scale * (plate.width / framed.0).max(plate.height / framed.1);
+    let mut times = 0;
+    while plate.halved && scale <= 0.5 && framed.0.min(framed.1) >= (2u32 << times) as f64 {
+        (scale, times) = (scale * 2.0, times + 1);
+    }
+    times
+}
+
 /// What of a plate's framed picture, held at `size`, the canvas can show, and
 /// what beside it.
 fn visible(plate: &Plate, canvas: (u32, u32), size: (u32, u32)) -> Area {
@@ -1069,6 +1107,6 @@ fn visible(plate: &Plate, canvas: (u32, u32), size: (u32, u32)) -> Area {
     });
     let most = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::NEG_INFINITY, f64::max).clamp(-1.0e6, 1.0e6).ceil() as i64;
     let around = Area::new(-most(|c| -c.0), -most(|c| -c.1), most(|c| c.0), most(|c| c.1));
-    // Two more all round: a pixel laid down lies between four.
-    around.grown(2)
+    // Two more all round: a pixel laid down lies between four, of those that were halved last.
+    around.grown(2 << halvings(plate, (size.0 as f64, size.1 as f64)))
 }

@@ -191,7 +191,8 @@ impl Workspace {
         let listed: std::collections::HashSet<String> = order.iter().filter_map(|i| if let DrawnItem::Layer(id) = i { Some(id.clone()) } else { None }).collect();
         for l in state.layers.iter().filter(|l| listed.contains(l.id())) {
             let whole = pose::Poser::new(l, nowhere, tl.frame_rate).grouped(state, l).at(k)?.opacity;
-            let letters = whole > 0.0 && l.motion().is_some_and(|m| m.opacity.is_some());
+            let words = matches!(l, Layer::Text(t) if !t.word_times.is_empty());
+            let letters = whole > 0.0 && (words || l.motion().is_some_and(|m| m.opacity.is_some()));
             if whole <= 0.0 || (letters && self.laid_layer(assets, l, state, Some(tl.frame_rate))?.made(frame)?.is_some_and(|p| p.clear())) {
                 faded.insert(l.id());
             }
@@ -353,7 +354,7 @@ impl Workspace {
         let through = keyed.map_or(svg::IDENTITY, |p| p.map());
         let straight = through[1] == 0.0 && through[2] == 0.0;
         // A motion moves the parts of a layer, and a turned outline is not the box of a turned box.
-        let bounds = if (drawn.rig.is_some() && frame.is_some()) || !straight {
+        let bounds = if ((drawn.rig.is_some() || drawn.telling.is_some()) && frame.is_some()) || !straight {
             match drawn.made(frame)? {
                 // Letters that have not begun to appear are nowhere to be seen, though they have a place.
                 Some(posed) if posed.clear() => None,

@@ -6,6 +6,8 @@ import { clampCueEdge, cuesOf, formatTenths } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { Cue, Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { PieceLit } from "./AgentMarks";
+import { useLit } from "./agentWork";
 import { byHow, clock } from "./names";
 import { PlacedMenu, underHead, type MenuPlace } from "./PlacedMenu";
 import { timeToX } from "./timelineMath";
@@ -114,7 +116,8 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
           return (
             <div key={c.id} data-cue={c.id} className={cc.cue} style={{ left: timeToX(start, ppf), width: Math.max(4, timeToX(end - start, ppf) - 2) }} data-selected={selected === c.id || undefined}>
               <button type="button" className={cc.body} aria-label={`${picking ? "Pick caption" : "Caption"} ${formatCompact(c.start, fps)}, ${c.text}`} aria-pressed={selected === c.id} onClick={() => select(c)}>
-                {c.text}
+                <CueLit id={c.id} width={Math.max(4, timeToX(end - start, ppf) - 2)} ppf={ppf} />
+                <span>{c.text}</span>
               </button>
               {!track.locked &&
                 !picking &&
@@ -142,4 +145,9 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
       </div>
     </div>
   );
+}
+
+function CueLit({ id, width, ppf }: { id: Id; width: number; ppf: number }) {
+  const lit = useLit(id);
+  return lit && <PieceLit lit={lit} width={width} ppf={ppf} />;
 }

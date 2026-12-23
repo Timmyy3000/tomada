@@ -1010,3 +1010,45 @@ describe("text and graphics on the timeline", () => {
     expect(screen.queryByRole("img", { name: /^Scale has/ })).toBeNull();
   });
 });
+
+describe("words that arrive one by one", () => {
+  const LINE = [{ id: "l", kind: "text", text: "one two three", size_px: 90, x: 10, y: 20, opacity: 1, start: "1", duration: "4", word_times: ["0", "1", "2"] }];
+  const marks = () => [...document.querySelectorAll<HTMLElement>("[data-word]")];
+
+  it("stand where they arrive, and one is dragged between its neighbours as one edit", async () => {
+    const { store } = await setup(null, LINE);
+    const words = () => [...document.querySelectorAll('[data-layer-bar] [class*="word"]')].map((w) => w.textContent);
+    expect(words()).toEqual(["one", "two", "three"]);
+    const [, two, three] = marks().map((m) => parseFloat(m.style.left));
+    const perFrame = (three! - two!) / 30;
+    fireEvent.pointerDown(marks()[1]!, { button: 0, clientX: 100 });
+    fireEvent.pointerMove(window, { clientX: 100 + 10 * perFrame });
+    expect(screen.getByRole("status")).toHaveTextContent("“two” 0:02.10+10 frames");
+    expect(store.getState().project!.sequence.layers![0]!.start).toBe(30);
+    fireEvent.pointerMove(window, { clientX: 100 + 500 * perFrame });
+    expect(screen.getByRole("status")).toHaveTextContent("“two” 0:03.00");
+    fireEvent.pointerMove(window, { clientX: 100 + 6 * perFrame });
+    await act(async () => void fireEvent.pointerUp(window));
+    expect(store.getState().project!.sequence.layers![0]).toMatchObject({ start: 30, end: 150, arrives: [0, 36, 60] });
+    await act(async () => void (await store.getState().undo()));
+    expect(store.getState().project!.sequence.layers![0]!.arrives).toEqual([0, 30, 60]);
+  });
+
+  it("stay where they are with Escape, when locked, and on a bar too narrow for them", async () => {
+    const { store } = await setup(null, [{ ...LINE[0]!, locked: true }]);
+    const drag = () => {
+      fireEvent.pointerDown(marks()[1]!, { button: 0, clientX: 100 });
+      fireEvent.pointerMove(window, { clientX: 160 });
+    };
+    drag();
+    expect(screen.queryByRole("status")).toBeNull();
+    act(() => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, layers: s.project!.sequence.layers!.map(({ locked: _, ...l }) => l) } } })));
+    drag();
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(store.getState().project!.sequence.layers![0]!.arrives).toEqual([0, 30, 60]);
+    act(() => store.setState((s) => ({ project: { ...s.project!, sequence: { ...s.project!.sequence, layers: s.project!.sequence.layers!.map((l) => ({ ...l, end: l.start + 5, arrives: [0, 1, 2] })) } } })));
+    expect(marks()).toHaveLength(0);
+  });
+});

@@ -65,6 +65,83 @@ describe("the live preview's engine", () => {
     expect(sizes({ width: 1080, height: 1920 }, { width: 300, height: 533 }).asked).toEqual({ width: 300, height: 534 });
   });
 
+  it("leaves its engine for the next project once it has answered everything", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    e.live.close();
+    expect(e.last()).toMatchObject({ do: "close" });
+    expect(e.transport.close).toHaveBeenCalledWith(e.last().id);
+    const next = await open();
+    // The same engine would hear these: they go up from the last project's.
+    expect(next.lines[0]!.id).toBeGreaterThan(e.last().id);
+  });
+
+  it("never passes on one that had a fault, also when a picture came after it", async () => {
+    const e = await open();
+    e.say({ id: e.last().id, failed: { code: "gpu_lost", message: "" } });
+    e.live.retry();
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+    e.live.close();
+    expect(e.transport.close).toHaveBeenCalledWith(undefined);
+  });
+
+  it("nor one that owes a picture for long", async () => {
+    const e = await open();
+    e.wait(5000);
+    e.live.close();
+    expect(e.transport.close).toHaveBeenCalledWith(undefined);
+  });
+
+  describe("whose engine never answers an open", () => {
+    /** The native side is done with the line at once; the engine says nothing. */
+    const silent = () => ({ ...made().transport, close: vi.fn(), open: vi.fn(async (_id: number) => null) });
+    const canvas = () => document.createElement("canvas");
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(() => void vi.useRealTimers());
+
+    it("ends it with the project: the next one gets another", async () => {
+      const engine = silent();
+      const live = new LiveEngine(canvas(), async () => engine, () => {});
+      live.show(place);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(engine.open).toHaveBeenCalledTimes(1);
+      live.close();
+      expect(engine.close).toHaveBeenCalledWith(undefined);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(engine.close).toHaveBeenCalledTimes(1);
+    });
+
+    it("counts that as a fault after a while, and goes on with another", async () => {
+      const engines = [silent(), silent()];
+      const start = vi.fn();
+      const live = new LiveEngine(canvas(), async () => (start(), engines[start.mock.calls.length - 1]!), () => {});
+      live.show(place);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(engines[0]!.close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(engines[0]!.close).toHaveBeenCalledTimes(1);
+      expect([start.mock.calls.length, engines[1]!.open.mock.calls.length, live.counts.failed]).toEqual([2, 1, 1]);
+      live.close();
+    });
+
+    it("keeps count of each open: the answer to an older one is none to a newer", async () => {
+      let hear: (line: string) => void = () => {};
+      const engine = { ...silent(), onLine: (cb: (line: string) => void) => (hear = cb) };
+      const live = new LiveEngine(canvas(), async () => engine, () => {});
+      live.show(place);
+      await vi.advanceTimersByTimeAsync(0);
+      live.show({ ...place, project: "other.toma" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(engine.open).toHaveBeenCalledTimes(2);
+      hear(JSON.stringify({ id: engine.open.mock.calls[0]![0], opened: {} }));
+      live.close();
+      expect(engine.close).toHaveBeenCalledWith(undefined);
+    });
+  });
+
   it("shows a frame once it is there, and keeps it until a newer right one is", async () => {
     const e = await open();
     expect(e.lines.map((l) => l.do)).toEqual(["open", "show"]);

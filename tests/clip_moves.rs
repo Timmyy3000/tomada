@@ -262,8 +262,10 @@ fn a_clip_changes_track_through_the_mcp_server() {
     let mut server = start();
     open(&mut server);
     let tools = request(&mut server, "tools/list", json!({}));
-    let listed = serde_json::to_string(&tools).unwrap();
-    assert!(listed.contains("The track to move to"), "the schema offers track on move_clip");
+    let edit = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap();
+    let ops = edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap();
+    let moves = ops.iter().find(|o| o["properties"]["op"]["const"] == "move_clip").unwrap();
+    assert!(moves["properties"]["track"].is_object(), "the schema offers track on move_clip");
 
     let clip_a = |server: &mut Server| -> Value {
         let (status, failed) = call(server, "project_status", json!({ "project": P, "detail": "full" }));

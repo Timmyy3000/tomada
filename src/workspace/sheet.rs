@@ -200,7 +200,8 @@ fn keys(state: &State, of: Option<&str>, out: &mut Happens) -> Result<()> {
             continue;
         }
         let staged = l.staging().map(|s| &s.keyframes[..]).unwrap_or_default();
-        if of.is_none() && staged.is_empty() && l.motion().is_none() {
+        let words = if let Layer::Text(t) = l { &t.word_times[..] } else { &[] };
+        if of.is_none() && staged.is_empty() && l.motion().is_none() && words.is_empty() {
             continue;
         }
         let Some(span) = pose::span(l, tl.frame_rate)? else { continue };
@@ -211,6 +212,10 @@ fn keys(state: &State, of: Option<&str>, out: &mut Happens) -> Result<()> {
         own.note(last, format!("last of {}", l.id()));
         let start = l.time().map_or(Time::ZERO, |t| t.0);
         lanes(l.id(), start, staged, &mut own)?;
+        for (i, at) in words.iter().enumerate() {
+            // When it shows whole.
+            own.note(frame(start.plus(*at)?.plus(crate::telling::fade())?)?, format!("word {} of {}", i + 1, l.id()));
+        }
         if let Some(m) = l.motion() {
             let parts = match l {
                 Layer::Text(t) => t.text.chars().filter(|c| !c.is_whitespace()).count(),

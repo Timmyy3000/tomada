@@ -62,10 +62,10 @@ describe("startClient", () => {
 });
 
 describe("the live preview's engine", () => {
-  it("is started ahead of time, one at a time, and none is left when the project is", async () => {
-    const engines: { close: ReturnType<typeof vi.fn> }[] = [];
+  it("is started ahead of time, and goes from project to project and from folder to folder", async () => {
+    const engines: { open: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }[] = [];
     const start = vi.fn(async () => {
-      const e = { send: vi.fn(), onLine: vi.fn(), onExit: vi.fn(), open: vi.fn(async () => null), close: vi.fn(async () => {}) };
+      const e = { send: vi.fn(), onLine: vi.fn((hear: (line: string) => void) => queueMicrotask(() => hear('{"id":9,"closed":{}}'))), onExit: vi.fn(), open: vi.fn(async (_id: number, _line: string, _bytes: number, _folder?: string) => null), close: vi.fn(async () => {}) };
       engines.push(e);
       return e;
     });
@@ -76,14 +76,17 @@ describe("the live preview's engine", () => {
     const live = await client.liveEngine!("a.toma");
     await client.connect(); // every project that is opened asks for the connection
     expect(start).toHaveBeenCalledTimes(1);
-    await live.close();
-    expect(engines[0]!.close).toHaveBeenCalled();
-    expect(start).toHaveBeenCalledTimes(1);
-    // The next one to open asks for the connection: one gets ready, and goes with the app.
-    await client.connect();
-    expect(start).toHaveBeenCalledTimes(2);
+    await live.close(9);
     client.close();
-    await vi.waitFor(() => expect(engines[1]!.close).toHaveBeenCalled());
+    const elsewhere = new DesktopEngineClient(engine(), "D:/films", fakeHost(), undefined, undefined, start);
+    await elsewhere.connect();
+    const next = await elsewhere.liveEngine!("b.toma");
+    await next.open(1, "{}", 0);
+    expect(engines[0]!.open).toHaveBeenCalledWith(1, "{}", 0, "D:/films");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(engines[0]!.close).not.toHaveBeenCalled();
+    await next.close();
+    expect(engines[0]!.close).toHaveBeenCalledTimes(1);
   });
 });
 

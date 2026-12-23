@@ -171,7 +171,7 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     assert_eq!(effects(&mut ws, "v")[2].id, "mid");
 
     // A split keeps the stack on both halves; they join back only while it is the same.
-    let split = ws.edit_apply(P, back.revision, &[Op::SplitClip { id: "v".into(), at: Some(Time::int(1)), frame: None, new_id: Some("v2".into()) }], None, None).unwrap();
+    let split = ws.edit_apply(P, back.revision, &[Op::SplitClip { id: "v".into(), at: Some(Time::int(1)), frame: None, new_id: Some("v2".into()), source_in: None }], None, None).unwrap();
     assert_eq!(effects(&mut ws, "v2"), effects(&mut ws, "v"));
     let apart = ws.edit_apply(P, split.revision, &[Op::RemoveEffect { clip: Some("v2".into()), layer: None, id: "mid".into() }], None, None).unwrap();
     let refused = ws.edit_apply(P, apart.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into() }], None, None).unwrap_err();

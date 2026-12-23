@@ -60,7 +60,7 @@ export class DesktopEngineClient extends EngineClient {
     });
     this.backgroundExport = !!exportEngine;
     this.startLive = liveEngine;
-    this.liveEngine = liveEngine && (() => LIVE_ENGINES.take(liveEngine));
+    this.liveEngine = liveEngine && (() => LIVE_ENGINES.take(liveEngine, workspace));
     this.agent = new AgentLink(agentHost, (method, params, signal, provider) => this.agentTools(method, params, signal, provider));
   }
 
@@ -102,7 +102,6 @@ export class DesktopEngineClient extends EngineClient {
   }
 
   override close(): void {
-    if (this.startLive) LIVE_ENGINES.drop(this.startLive);
     this.agent.close();
     super.close();
   }
@@ -258,7 +257,7 @@ export class DesktopEngineClient extends EngineClient {
 }
 
 /** The whole app's: folders that are open share them. */
-const LIVE_ENGINES = new LiveEngines();
+const LIVE_ENGINES = new LiveEngines(livePreviewOn);
 // Turned off, none waits either. The viewer closes the one it has.
 onLivePreview(() => livePreviewOn() || LIVE_ENGINES.drop());
 
