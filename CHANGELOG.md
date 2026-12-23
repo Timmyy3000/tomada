@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Your agent can look up how to do things in Tomada, and what to tell you when Windows, your screen or a download is in the way. The same guide is in [Tomada for agents](docs/agent-guide.md).
+- Ask for warmer or cooler colours and see the difference. An effect that's already on a clip keeps its look.
+
 ## 0.5.0 (24 December 2026)
 
 A clip and its sound stay together as you edit.

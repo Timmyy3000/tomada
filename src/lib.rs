@@ -26,6 +26,7 @@ mod easing;
 pub mod effects;
 pub mod export;
 pub mod frames;
+pub mod guide;
 pub mod groups;
 pub mod history;
 pub mod image;

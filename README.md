@@ -80,7 +80,7 @@ Create a workspace folder for your projects and media. Add the following server 
 }
 ```
 
-The server communicates over standard input and output. On Windows, use `tomada-mcp.exe`. For clients with a different configuration format, see [connecting to the engine](docs/engine-process.md).
+The server communicates over standard input and output. On Windows, use `tomada-mcp.exe`. For clients with a different configuration format, see [connecting to the engine](docs/engine-process.md). How to work with it is in [Tomada for agents](docs/agent-guide.md), which a connected agent also gets from the tool `guide`.
 
 ## What you can edit
 

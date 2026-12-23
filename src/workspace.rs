@@ -6077,6 +6077,7 @@ impl Workspace {
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
+            Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
             Request::AppSession {} => out(self.app_session()),
             Request::ProjectWatch { project, branch } => out(self.project_watch(&project, branch.as_deref())?),
             Request::ProjectUnwatch { project } => out(self.project_unwatch(&project)?),
