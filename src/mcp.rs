@@ -438,10 +438,6 @@ mod tests {
         let edit = listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap();
         for op in edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
             let (name, fields) = (op["properties"]["op"]["const"].as_str().unwrap(), &op["properties"]);
-            // It holds a clip whole and names none.
-            if name == "restore_clip" {
-                continue;
-            }
             let own: Vec<&str> = ["clip", "layer"].into_iter().filter(|n| fields.get(n).is_some() && fields.get("id").is_none()).collect();
             assert_eq!(crate::asked::names(name), own, "{name}");
         }
@@ -534,6 +530,17 @@ mod tests {
         let keys: Vec<String> = ease.as_array().unwrap().iter().map(|e| e.get("const").and_then(Value::as_str).map(String::from).or_else(|| e["required"][0].as_str().map(String::from)).unwrap()).collect();
         assert_eq!(keys, ["linear", "in", "out", "in_out", "wobble"]);
         assert_eq!((&ease[1]["properties"]["in"]["minimum"], &ease[1]["properties"]["in"]["maximum"]), (&json!(1), &json!(8)));
+    }
+
+    /// What an agent has no use for is taken all the same, as from an older script.
+    #[test]
+    fn an_operation_that_is_not_listed_is_still_taken() {
+        let text = serde_json::to_string(&tools()).unwrap();
+        for op in ["add_title", "restore_clip"] {
+            assert!(!text.contains(op), "{op}");
+        }
+        let title = json!({ "op": "add_title", "text": "T", "font": "f", "size_px": 20, "x": 1, "y": 30 });
+        assert!(serde_json::from_value::<Request>(json!({ "tool": "edit_apply", "args": { "project": "p", "expected_revision": 0, "ops": [title] } })).is_ok());
     }
 
     /// The service lists exactly the contract's operations, and every listed
