@@ -37,7 +37,7 @@ const LANES = ["position", "scale", "rotation", "opacity", "effect"];
 /** Whether the viewer draws this video clip as the engine does (Viewer's layerStyle and blurFilter). */
 function drawsClip(c: Json): boolean {
   return (
-    only(c, ["id", "media", "stream", "track", "start", "source_in", "duration", "transform", "framing", "effects", "keyframes", "still", "link"]) &&
+    only(c, ["id", "media", "stream", "track", "start", "source_in", "duration", "transform", "framing", "effects", "keyframes", "still"]) &&
     (none(c.transform) || only(c.transform, ["x", "y", "scale", "rotation", "opacity"])) &&
     (none(c.framing) || ["fit", "fill", "stretch"].includes(c.framing as string)) &&
     (none(c.effects) || (Array.isArray(c.effects) && c.effects.every((e) => only(e, ["id", "effect", "radius", "bypass"]) && e.effect === "blur"))) &&
@@ -109,7 +109,8 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   const video = list(timeline.clips).filter((c) => c.stream !== "audio");
   const clips = video.filter((c) => !hiddenTracks.has(c.track));
   const hiddenClips = new Set(video.filter((c) => hiddenTracks.has(c.track)).map((c) => c.id));
-  for (const c of clips) put(c, drawsClip(c) && plays(String(c.media)));
+  // Which clips belong together changes no picture.
+  for (const { link: _link, ...c } of clips) put(c, drawsClip(c) && plays(String(c.media)));
   // What is set on a layer's groups changes its picture and no other's. What the groups are called, and a lock, change none.
   const groups = list(state.layer_groups);
   for (const { group, ...l } of list(state.layers)) {

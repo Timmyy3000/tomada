@@ -6,9 +6,8 @@ import { clipEnd, withLinked } from "../../domain/edits";
 import { pairPlan } from "../../domain/pairs";
 import type { Clip, Project } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
-import { timelineCommands } from "../timeline/commands";
 import { clipKind } from "./ClipProperties";
-import { clock, Fact, Facts, Fold, Head, Item, Items, Main, More, seconds, Seconds, tenths, Value } from "./parts";
+import { clock, Fact, Facts, Fold, Head, Item, Items, Main, More, pairFrom, seconds, Seconds, tenths, Value } from "./parts";
 import styles from "./parts.module.css";
 
 /** Several clips. A picture and its linked sound are one of `count`. */
@@ -42,7 +41,7 @@ export function MultiProperties({ project, clips, count }: { project: Project; c
         {pair?.linked && !api.getState().unsupported("link") && (
           <div className={styles.unlock}>
             <span>A picture and a sound</span>
-            <Button title="What you do to one is done to both  Ctrl+L" onClick={() => void timelineCommands.pair?.()}>
+            <Button title="What you do to one is done to both  Ctrl+L" onClick={(e) => void pairFrom(e.currentTarget, pair.ids[0]!)}>
               Link them
             </Button>
           </div>

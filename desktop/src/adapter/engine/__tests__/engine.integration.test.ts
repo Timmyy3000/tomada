@@ -864,6 +864,25 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect([now(v.id)!.start, now(s.id)!.start]).toEqual([7, 0]);
   });
 
+  it("keeps the halves of a separated pair apart, and splits past a partner on a locked track (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const on = (stream: "V" | "A") => project.sequence.clips.filter((c) => c.trackId.startsWith(stream)).sort((x, y) => x.start - y.start);
+    const [v, s] = [on("V")[0]!, on("A")[0]!];
+    await apply({ type: "track", trackId: "A1", patch: { locked: true } });
+    await apply({ type: "split", clipIds: [v.id], at: 12 });
+    expect([on("V").length, on("A").length]).toEqual([2, 1]);
+    await a.undo(project.id);
+    await apply({ type: "track", trackId: "A1", patch: { locked: false } });
+    await apply({ type: "link", clipIds: [v.id, s.id], linked: false });
+    // Both at once, so that their second halves are X-12 and X-12-sound, at one place.
+    await apply({ type: "split", clipIds: [v.id, s.id], at: 12 });
+    expect([...on("V"), ...on("A")].map((c) => c.linkId)).toEqual([undefined, undefined, undefined, undefined]);
+    await apply({ type: "delete", clipIds: [on("A")[1]!.id] });
+    expect([on("V").length, on("A").length]).toEqual([2, 1]);
+  });
+
   it("puts a pair an older agent made down as one with its first edit, and deletes one of two (0.50.0)", async () => {
     await fresh();
     if (a.unsupported("link")) return;

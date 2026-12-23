@@ -136,6 +136,7 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
                   key={`outline-${scope}`}
                   label="Outline colour"
                   color={style.outlineColor}
+                  unused={!style.outline}
                   disabled={!!blocked}
                   onCommit={(outlineColor, began) => save({ outlineColor, ...(style.outline ? {} : { outline: FIRST_OUTLINE }) }, "outline colour", outlineColor.toUpperCase(), began)}
                 />

@@ -65,14 +65,20 @@ function AroundField({ label, words, disabled, onCommit }: { label: string; word
   );
 }
 
-/** A colour by its swatch (the system's picker, saved when it closes) or typed as #RRGGBB. */
-export function ColorField({ label = "Colour", color, disabled, onCommit }: { label?: string; color: string; disabled: boolean; onCommit: (v: string, began: Began<string>) => Promise<string | null> }) {
+/** The colour next to it. The system's picker says nothing when it is left with the colour it began with. */
+const beside = (color: string) => `#${(parseInt(color.slice(1), 16) ^ 1).toString(16).padStart(6, "0")}`;
+
+/**
+ * A colour by its swatch (the system's picker, saved when it closes) or typed as #RRGGBB. `unused`: what it shows isn't
+ * drawn yet, so that choosing the same colour is a choice as well.
+ */
+export function ColorField({ label = "Colour", color, unused = false, disabled, onCommit }: { label?: string; color: string; unused?: boolean; disabled: boolean; onCommit: (v: string, began: Began<string>) => Promise<string | null> }) {
   const draft = useDraft<string, string>(color.toLowerCase(), (text, shown) => {
     const typed = text.trim().replace("#", "").toLowerCase();
     if (!typed) return null;
     const hex = `#${/^[0-9a-f]{3}$/.test(typed) ? [...typed].map((c) => c + c).join("") : typed}`;
     if (!/^#[0-9a-f]{6}$/.test(hex)) return { why: "Type a colour as six digits or letters from A to F, like FF8800." };
-    return hex === shown ? null : { value: hex };
+    return hex === shown && !unused ? null : { value: hex };
   }, onCommit);
   const swatch = useRef<HTMLInputElement>(null);
   const left = useRef(() => {});
@@ -84,7 +90,7 @@ export function ColorField({ label = "Colour", color, disabled, onCommit }: { la
     el.addEventListener("change", done);
     return () => el.removeEventListener("change", done);
   }, []);
-  useEffect(() => void (swatch.current!.value = color), [color]);
+  useEffect(() => void (swatch.current!.value = unused ? beside(color) : color), [color, unused]);
   return (
     <>
       <span className={css.color}>

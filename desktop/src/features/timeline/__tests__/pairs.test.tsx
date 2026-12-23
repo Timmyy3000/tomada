@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
-import { pairPlan } from "../../../domain/pairs";
+import { linkWords, pairPlan } from "../../../domain/pairs";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { PropertiesPanel } from "../../properties/PropertiesPanel";
 import { Timeline } from "../Timeline";
@@ -46,6 +46,8 @@ describe("a clip and its sound", () => {
     expect([clip("c-interview").start, clip("c-interview-a").start]).toEqual([was, was]);
     expect(store.getState().selectedClipIds).toEqual(["c-interview"]);
     expect(screen.queryByRole("button", { name: "Separate" })).toBeNull();
+    // The button is gone: whoever pressed it by key goes on from the clip.
+    await waitFor(() => expect(box("c-interview").contains(document.activeElement)).toBe(true));
     await act(async () => void (await store.getState().edit({ type: "move", clipIds: ["c-interview-a"], delta: 6 }, "Moved", "Move")));
     expect([clip("c-interview").start, clip("c-interview-a").start]).toEqual([was, was + 6]);
     await act(async () => void (await store.getState().undo()));
@@ -66,6 +68,15 @@ describe("a clip and its sound", () => {
     expect(clip("c-interview-a").start - clip("c-interview").start).toBe(6);
     await ctrlL();
     expect(clip("c-interview").linkId).toBeUndefined();
+  });
+
+  it("says what a clip is linked to: its sound, its picture, or how many others", async () => {
+    const { seq } = await setup();
+    const words = (link: string[]) => linkWords({ ...seq(), clips: seq().clips.map(({ linkId: _was, ...c }) => (link.includes(c.id) ? { ...c, linkId: "l" } : c)) });
+    expect([...words(["c-interview", "c-interview-a"]).values()].sort()).toEqual(["linked to its picture", "linked to its sound"]);
+    expect(words(["c-street", "c-beach"]).get("c-beach")).toBe("linked to another clip");
+    expect(words(["c-interview", "c-interview-a", "c-music"]).get("c-music")).toBe("linked to 2 other clips");
+    expect(words(["c-street"]).size).toBe(0);
   });
 
   it("says what to select when there is nothing to separate or link", async () => {

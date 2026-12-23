@@ -297,7 +297,7 @@ export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other
 
 /** What 0.50.0 added to a style. */
 const LOOK = [["color", "color"], ["outlineColor", "outline_color"], ["outline", "outline_width"]] as const;
-/** The track's style without what of that is as it begins: an older engine refuses a project that says it. */
+/** The track's style without what of that is as it begins: an older engine refuses an edit that says it. */
 function plainly(style: CaptionStyle): Partial<CaptionStyle> {
   const out: Partial<CaptionStyle> = { ...style };
   for (const [key] of LOOK) if (style[key] === DEFAULT_CAPTION_STYLE[key]) delete out[key];
@@ -697,9 +697,9 @@ function deedOf(o: EngineOp): string | undefined {
 
 /**
  * An edit of the app names every clip it is for, and the engine would take a partner along that isn't named (one on a
- * locked track, say): such an op says that it is for its clip alone. Not a split: of a partner that isn't under the cut
- * the engine knows which half it goes on with. A pair only this client worked out is put down
- * as one first: once its clips are elsewhere nothing else would tell.
+ * locked track, say): such an op says that it is for its clip alone. A split only when the partner is under the cut too:
+ * of one that isn't, the engine knows which half it goes on with. A pair only this client worked out is put down as one
+ * first: once its clips are elsewhere nothing else would tell.
  */
 function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
   const ui = new Map(ctx.seq.clips.map((c) => [c.id, c]));
@@ -721,7 +721,8 @@ function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
     // Deleting it needs no link, and a locked clip can't be given one.
     const put = !kept && o.op !== "remove_clip" && !said.has(id) && !pair.some((c) => locked.has(c.trackId));
     if (put) first.set(ui.get(id)!.linkId!, { op: "link_clips", clips: pair.map((c) => c.id) });
-    return (kept || put) && o.op !== "split_clip" && pair.some((c) => !named.has(`${deed} ${c.id}`)) ? ({ ...o, alone: true } as EngineOp) : o;
+    const left = pair.some((c) => !named.has(`${deed} ${c.id}`) && (o.op !== "split_clip" || (o.frame > c.start && o.frame < c.start + c.duration)));
+    return (kept || put) && left ? ({ ...o, alone: true } as EngineOp) : o;
   });
   return [...first.values(), ...out];
 }
@@ -836,11 +837,13 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       // One split_clip per clip (contract 0.11.0): the engine keeps fades and
       // level changes on their side of the cut and refuses a cut it can't make.
       const ops: EngineOp[] = [];
-      // A linked pair always splits together, so neither half loses its link.
+      // A linked pair splits together, so neither half loses its link; but not a partner on a locked track: that one is
+      // left as it is, as the app says (splitPlan), and the engine is told so (forPairs).
+      const locked = new Set(ctx.seq.tracks.filter((t) => t.locked).map((t) => t.id));
       const ids = new Set(op.clipIds);
       for (const id of op.clipIds) {
         const link = ctx.seq.clips.find((c) => c.id === id)?.linkId;
-        if (link) for (const c of ctx.seq.clips) if (c.linkId === link) ids.add(c.id);
+        if (link) for (const c of ctx.seq.clips) if (c.linkId === link && !locked.has(c.trackId)) ids.add(c.id);
       }
       const targets = [...ids]
         .map((id) => ({ ui: ctx.seq.clips.find((c) => c.id === id), c: clipOf(ctx, id) }))
@@ -1019,7 +1022,8 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
         const own = op.cueId ? (track?.cues.find((c) => c.id === op.cueId)?.style?.font ?? BUNDLED_FONT) : trackFont;
         if (own !== BUNDLED_FONT) fields.font = null;
       }
-      // As every track begins: cleared, a project without colours or outlines stays one that an older Tomada opens.
+      // As every track begins: cleared, so that the state says nothing of it. The history keeps what was set before: an
+      // older Tomada doesn't open the project again for it.
       if (!op.cueId) for (const [app, engine] of LOOK) if (op.patch[app] === DEFAULT_CAPTION_STYLE[app]) fields[engine] = null;
       return Object.keys(fields).length ? [{ op: "set_caption_style", ...cue, ...fields }] : [];
     }

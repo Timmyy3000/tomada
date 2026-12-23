@@ -76,7 +76,13 @@ describe("Properties → Caption style (18F)", () => {
     expect(screen.getByRole("textbox", { name: "Outline in pixels" })).toHaveValue("0");
     await type("Colour", "ffd400");
     await waitFor(() => expect(captions().style.color).toBe("#ffd400"));
-    // Choosing its colour first is asking for an outline.
+    // Choosing its colour first is asking for an outline, also the one that shows already.
+    const swatch = screen.getByLabelText("Pick the outline colour");
+    expect(swatch).toHaveValue("#000001");
+    await type("Outline colour", "000000");
+    await waitFor(() => expect(captions().style).toMatchObject({ outlineColor: "#000000", outline: 4 }));
+    expect(swatch).toHaveValue("#000000");
+    await act(async () => void (await store.getState().undo()));
     await type("Outline colour", "c00");
     await waitFor(() => expect(captions().style).toMatchObject({ outlineColor: "#cc0000", outline: 4 }));
     await type("Outline in pixels", "6");

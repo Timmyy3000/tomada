@@ -277,7 +277,7 @@ export type EngineOp =
   | ({ op: "move_keyframe"; clip: string; from: Time; to: Time } & EngineLaneRef)
   | ({ op: "remove_keyframe"; clip: string; at: Time } & EngineLaneRef)
   | ({ op: "clear_keyframes"; clip: string } & EngineLaneRef)
-  | { op: "split_clip"; id: string; frame: number; new_id: string }
+  | { op: "split_clip"; id: string; frame: number; new_id: string; alone?: true }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number; locked?: boolean }
   | { op: "set_track"; stream: "video"; track: number; hidden?: boolean; locked?: boolean }
   | { op: "set_master_gain"; gain_db: number }

@@ -32,9 +32,24 @@
   /* The engine softens by a sigma of 0.06 × size; a CSS blur is two sigmas. */
   text-shadow: 0 0.04em 0.12em color-mix(in srgb, var(--color-viewer-black) 50%, transparent);
 }
-/* A stroke lies half inside the letters: it is drawn twice as wide and first, so all that shows is outside them. */
+/* The words themselves give the places of the lines, and are what is read out; what shows is drawn over them. */
 .text[data-outlined] {
-  paint-order: stroke fill;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+}
+.drawn {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  /* As the text's: here the length is the sigma itself. */
+  filter: drop-shadow(0 0.04em 0.06em color-mix(in srgb, var(--color-viewer-black) 50%, transparent));
+}
+.text[data-background="box"] .drawn { filter: none; }
+/* A stroke lies half inside the letters: twice as wide and under them, all that shows is outside. */
+.outline {
+  stroke-width: calc(2 * var(--cap-outline));
   stroke-linejoin: round;
 }
 .text[data-background="box"] {

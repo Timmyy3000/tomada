@@ -21,3 +21,15 @@ export function pairPlan(seq: Sequence, ids: readonly Id[]): PairPlan | null {
   const clipIds = first(chosen);
   return { linked: true, ids: clipIds, op: { type: "link", clipIds, linked: true } };
 }
+
+/** What each linked clip is linked to, in words, by its id. */
+export function linkWords(seq: Sequence): Map<Id, string> {
+  const by = new Map<Id, Clip[]>();
+  for (const c of seq.clips) if (c.linkId !== undefined) by.set(c.linkId, [...(by.get(c.linkId) ?? []), c]);
+  const words = new Map<Id, string>();
+  for (const clips of by.values()) {
+    const two = clips.length === 2 && isPicture(seq, clips[0]!) !== isPicture(seq, clips[1]!);
+    if (clips.length > 1) for (const c of clips) words.set(c.id, two ? (isPicture(seq, c) ? "linked to its sound" : "linked to its picture") : clips.length === 2 ? "linked to another clip" : `linked to ${clips.length - 1} other clips`);
+  }
+  return words;
+}

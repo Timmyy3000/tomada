@@ -9,10 +9,9 @@ import { effectName, effectsOf } from "../../domain/effects";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { isPictureClip } from "../effects/parts";
-import { timelineCommands } from "../timeline/commands";
 import { factsOf } from "./AssetFacts";
 import { EffectsSection } from "./EffectsSection";
-import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, Poster, seconds, tenths, Times, Why } from "./parts";
+import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, pairFrom, Poster, seconds, tenths, Times, Why } from "./parts";
 import { TransformSection } from "./TransformSection";
 import styles from "./parts.module.css";
 
@@ -113,7 +112,7 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
         {partners.length > 0 && !api.getState().unsupported("link") && (
           <PropertyRow label={picture ? "Its sound" : "Its picture"}>
             <span className={styles.on}>on {partners.map((c) => project.sequence.tracks.find((t) => t.id === c.trackId)?.ref).join(" and ")}</span>
-            <Button title="Each goes by itself from here on  Ctrl+L" disabled={!!locked} onClick={() => void timelineCommands.pair?.()}>
+            <Button title="Each goes by itself from here on  Ctrl+L" disabled={!!locked} onClick={(e) => void pairFrom(e.currentTarget, clip.id)}>
               Separate
             </Button>
           </PropertyRow>

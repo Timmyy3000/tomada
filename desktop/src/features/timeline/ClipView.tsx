@@ -53,6 +53,7 @@ export const ClipView = memo(function ClipView({
   selected,
   dimmed,
   lifted,
+  linked,
   silent,
   picking,
   tool,
@@ -74,6 +75,8 @@ export const ClipView = memo(function ClipView({
   dimmed: boolean;
   /** In the hand, on its way to another place. */
   lifted?: boolean;
+  /** What it is linked to, in words. */
+  linked?: string | undefined;
   silent: boolean;
   picking: boolean;
   /** The volume line takes drags only with the Selection tool; with the razor the click splits. */
@@ -137,7 +140,7 @@ export const ClipView = memo(function ClipView({
   // The colour chosen for the track, else what the clip is (data-tone). Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, ...(t.color ? { "--clip-tint": colorVar(t.color) } : {}) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
-  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${clip.linkId !== undefined ? (audio ? ", linked to its picture" : ", linked to its sound") : ""}${state}`;
+  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${linked ? `, ${linked}` : ""}${state}`;
   const chain = clip.linkId !== undefined && (pointed || selected) && width > MARKED && <Link2 size={12} className={styles.chain} data-linked aria-hidden />;
   const levels = audio && (over || selected) ? levelsOf(clip, fps, 0) : null;
   const pps = (drawW / dur) * fps;
