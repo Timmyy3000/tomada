@@ -1143,6 +1143,14 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
         };
+        let one;
+        let op = match crate::asked::of_one(&state, op).map_err(refused)? {
+            Some(made) => {
+                one = made;
+                &one
+            }
+            None => op,
+        };
         let op = match with_file(&tx, op).map_err(refused)? {
             Some(made) => {
                 drawn = made;

@@ -62,7 +62,7 @@ pub fn tools() -> Value {
         let ops = op_summary(&edit["inputSchema"]["properties"]["ops"]);
         let words = edit["description"].as_str().unwrap_or_default().to_string();
         // Last, so that a client that cuts long descriptions loses only this.
-        edit["description"] = json!(format!("{words} Each op is {{\"op\": name, ...fields}}, ? = optional: {ops}"));
+        edit["description"] = json!(format!("{words} Each op is {{\"op\": name, ...fields}}; id does for its clip or layer too; ? = optional: {ops}"));
         listed
     });
     LISTED.clone()
@@ -131,6 +131,11 @@ fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
 fn misfit_of(tool: &str, args: &Value, e: &serde_json::Error) -> String {
     use crate::contract::{Keyframe, Op};
     for (i, op) in args.get("ops").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let named = |e: String| format!("ops[{i}] ({}): {e}", op.get("op").and_then(Value::as_str).unwrap_or_default());
+        let op = &match crate::asked::own_names(op.clone()) {
+            Ok(op) => op,
+            Err(e) => return named(e),
+        };
         let Err(e) = serde_json::from_value::<Op>(op.clone()) else { continue };
         let name = op.get("op").and_then(Value::as_str).map(|n| format!(" ({n})")).unwrap_or_default();
         let keys = op.get("keys").and_then(Value::as_array).into_iter().flatten().enumerate();
@@ -426,6 +431,22 @@ mod tests {
         }
     }
 
+    /// A new operation on one clip or layer takes `id` too, unless its `id` is something else.
+    #[test]
+    fn id_does_for_every_operation_on_one_thing() {
+        let listed = tools();
+        let edit = listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap();
+        for op in edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
+            let (name, fields) = (op["properties"]["op"]["const"].as_str().unwrap(), &op["properties"]);
+            // It holds a clip whole and names none.
+            if name == "restore_clip" {
+                continue;
+            }
+            let own: Vec<&str> = ["clip", "layer"].into_iter().filter(|n| fields.get(n).is_some() && fields.get("id").is_none()).collect();
+            assert_eq!(crate::asked::names(name), own, "{name}");
+        }
+    }
+
     #[test]
     fn a_wrong_argument_is_named() {
         let said = |tool: &str, args: Value| {
@@ -449,6 +470,9 @@ mod tests {
         assert!(group.contains("unknown variant `blur`, expected one of `position`, `scale`, `rotation`, `opacity`") && !group.contains("mask"), "{group}");
         let quoted = said("edit_apply", ops(json!({ "op": "set_keyframes", "layer": "a", "property": "number", "keys": [{ "at": 0, "value": "0" }] })));
         assert!(quoted.starts_with("ops[1] (set_keyframes), keys[0]: a key's value is a number, such as 0 and not \"0\""), "{quoted}");
+        let two = said("edit_apply", ops(json!({ "op": "set_layer", "id": "a", "layer": "b", "opacity": 1 })));
+        assert_eq!(two, "ops[1] (set_layer): id \"a\" and layer \"b\" are two different things; give layer alone");
+        assert!(said("edit_apply", ops(json!({ "op": "set_fade", "id": "a", "fade": 1 }))).starts_with("ops[1] (set_fade): unknown field `fade`"));
         // And of any other tool.
         assert_eq!(said("render_png", json!({ "project": "p", "frame": "ten" })), "frame: invalid type: string \"ten\", expected i64");
         assert_eq!(said("render_png", json!({ "frame": 1 })), "missing field `project`");

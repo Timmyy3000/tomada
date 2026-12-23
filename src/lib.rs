@@ -16,6 +16,7 @@
 
 #![recursion_limit = "256"]
 
+mod asked;
 pub mod audio;
 pub mod cache;
 pub mod captions;

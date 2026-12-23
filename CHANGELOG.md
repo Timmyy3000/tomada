@@ -7,6 +7,7 @@
 - `history_list` names the fields a step changed, such as `update_text subtitle (color, size_px, y)`, of steps with a label and of undos too.
 - `colour_adjust` takes a `temperature` from -3 to 3, three times as warm or cool as before. Every value up to 1 looks as it did.
 - `add_text` and `update_text` take a font by name, such as `DM Sans 700`: a bundled one, without `asset_import`, or one the project has.
+- Every operation on one clip or layer takes `id` for it, also `set_layer`, `set_clip_gain`, `set_transform` and those of keyframes.
 - Contract 0.50.0. A project with linked clips or a video with transparency answers `newer_format` in an older engine.
 
 ## 0.4.2 (23 December 2026)
