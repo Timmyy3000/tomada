@@ -111,7 +111,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Group "([^"]*)" has captions in it(?: or behind it)?, and the caption track is locked/i, say: ([group]) => `“${group}” has captions in it, and the captions are locked. Unlock them first.` },
   { re: /^The caption track is locked/i, say: () => "The captions are locked. Unlock them first." },
   { re: /^Clip "[^"]*" would be .* linked clips are in one group or in none/i, say: () => "A clip and its sound are in one group or in none. Separate them first." },
-  { re: /^(?:Layer "[^"]*" is locked with its group|Group) "([^"]*)"(?: is locked|; unlock that first)/i, say: ([group]) => `The group "${group}" is locked. Unlock it first.` },
+  { re: /^(?:Layer "[^"]*" is locked with its group|Group) "([^"]*)"(?: is locked|; unlock that first)/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^Layer "[^"]*" is locked; unlock it/i, say: () => "That text or graphic is locked. Unlock it first." },
   {
     // Any refusal of a file by what it holds: "…. The engine reads MP4, … and OGG files, and … under one of those names,

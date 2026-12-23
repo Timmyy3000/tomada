@@ -50,7 +50,7 @@ describe("engine errors in plain words", () => {
       "The group “Boss fight” is locked. Unlock it first.",
       "The group “Boss fight” is locked. Unlock it first.",
       "“Boss fight” has captions in it, and the captions are locked. Unlock them first.",
-      expect.stringMatching(/The group .Boss fight. is locked\. Unlock it first\./),
+      "The group “Boss fight” is locked. Unlock it first.",
     ]);
   });
 
