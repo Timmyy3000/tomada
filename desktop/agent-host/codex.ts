@@ -18,7 +18,7 @@ export type CodexProcess = LineIO & { kill(): void };
  * isn't here because 0.179 keeps it on whatever the config says; with shell_tool off it runs nothing, and a command
  * that starts anyway stops the turn (see CodexSession). 0.178 and 0.180 offer each of the 15 models they know the same
  * tools as 0.179, word for word, and refuse the same when a model calls for more, in the JavaScript tool and in
- * sub-agents too. Codex's web search, which runs at OpenAI, stays on in all three.
+ * sub-agents too.
  */
 export const LOCKED_FEATURES = ["shell_tool", "code_mode_host", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals", "tool_suggest", "web_search_cached"];
 
@@ -32,9 +32,13 @@ export function codexVersion(userAgent: string): string | null {
   return /\/(\d+\.\d+\.\d+)/.exec(userAgent)?.[1] ?? null;
 }
 
-/** A thread's config: the features above off, every MCP server the user has configured off, and Tomada's MCP on. */
+/**
+ * A thread's config: the features above off, no web search, every MCP server the user has configured off, and Tomada's
+ * MCP on. Codex's web search runs at OpenAI without asking anyone, so a film's words could leave in one. Its feature
+ * `web_search_cached` no longer decides that (0.178 and later): `web_search` does.
+ */
 export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): Record<string, unknown> {
-  const config: Record<string, unknown> = {};
+  const config: Record<string, unknown> = { web_search: "disabled" };
   for (const f of LOCKED_FEATURES) config[`features.${f}`] = false;
   for (const name of userServers) if (name !== TOMADA_SERVER) config[`mcp_servers.${name}.enabled`] = false;
   // Tomada's own tools run without asking, as Claude's allowedTools lets them (Codex would otherwise ask for each call).
@@ -202,9 +206,10 @@ class CodexSession implements AgentSession {
         const item = params.item as Item;
         const tool = toolOf(item);
         if (tool) turn.emit({ type: "tool.started", turnId, toolId: item.id, ...tool });
-        // The shell is off for Tomada sessions; a command that starts anyway ends the turn.
-        if (item.type === "commandExecution" && !this.forbidden) {
-          this.forbidden = "Codex tried to run a command, which Tomada doesn't allow, so the request was stopped.";
+        // The shell and the web are off for Tomada sessions; what starts anyway ends the turn.
+        const does = item.type === "commandExecution" ? "run a command" : item.type === "webSearch" ? "search the web" : null;
+        if (does && !this.forbidden) {
+          this.forbidden = `Codex tried to ${does}, which Tomada doesn't allow, so the request was stopped.`;
           void this.interrupt();
         }
         return;
