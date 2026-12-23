@@ -104,6 +104,7 @@ echo "== 3. again, with Homebrew's"
 rm -rf ~/.local/bin/claude ~/.npm-global; rm -f ~/.zshrc; brew install --quiet --cask claude-code codex 2>&1 | tail -3; ls -l /opt/homebrew/bin/claude /opt/homebrew/bin/codex
 begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using command down'; sleep 2; ax press Agent; sleep 8; shot settings-agent-homebrew; quit
 echo "== 5. the log"; cat "$log"; cp "$log" "$shots/"
+check "no picture failed" "! grep 'picture error' '$log'"
 check "there is a log" "[ -s '$log' ]"
 check "the log names no file and no folder" "! grep -iE 'film|clip|/Users|runner' '$log'"
 check "both agents were found both times" "! grep -E '(claude|codex): not found' '$log'" && check "and the log says so" "grep -q 'codex: found' '$log'"
