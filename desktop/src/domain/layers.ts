@@ -1,4 +1,4 @@
-import type { Frames, Id } from "./types";
+import type { Frames, Id, ReferenceTarget } from "./types";
 
 /*
  * Text and graphics layers on the timeline. The engine keeps them beside the clips, in drawing order; a film can have
@@ -83,6 +83,15 @@ export interface LayerRow {
   /** Its open groups, and how many of the rows after it hold what is in each, in turn. */
   opened?: { bar: LayerBar; rows: number }[];
 }
+
+/** Layers as the agent is pointed at them: by the name on the timeline, and each by its id with its own time. */
+export const layersTarget = (label: string, layers: readonly Layer[]): ReferenceTarget => ({
+  kind: "layers",
+  label,
+  start: Math.min(...layers.map((l) => l.start)),
+  end: Math.max(...layers.map((l) => l.end)),
+  layers: layers.map((l) => ({ id: l.id, ...(l.words ? { words: l.words } : {}), start: l.start, end: l.end })),
+});
 
 /** A pause this long (seconds) within one name starts another group: the same name used again later in the film. */
 const GAP_S = 0.6;

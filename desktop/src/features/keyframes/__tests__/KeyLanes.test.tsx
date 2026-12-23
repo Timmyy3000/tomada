@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { keyframesOf, radiusTarget } from "../../../domain/properties";
-import { createEditorStore, StoreContext } from "../../../state/store";
+import { createEditorStore, selectActiveChat, StoreContext } from "../../../state/store";
 import { Timeline } from "../../timeline/Timeline";
 import { crowds, KeyLanes, LANE_HEIGHT } from "../KeyLanes";
 
@@ -48,6 +48,20 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     // The rows below make room for the two lanes.
     expect(top("t-v1")).toBe(v1 + 2 * LANE_HEIGHT);
     expect(screen.getByRole("button", { name: "Hide keyframes on V2" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("stands for its clip while something is picked for the agent", async () => {
+    const { store, user } = await setup();
+    await animate(store);
+    await user.click(screen.getByRole("button", { name: "Show keyframes on V2" }));
+    act(() => store.getState().startPick());
+    const row = screen.getByRole("slider", { name: "Scale keyframe at 0:16" }).parentElement!.parentElement!;
+    const px = parseFloat(document.querySelector<HTMLElement>('[data-clip-id="c-product"]')!.style.left) / 360; // of a frame
+    fireEvent.pointerDown(row, { button: 0, clientX: 100 * px });
+    expect(store.getState().picking).not.toBeNull(); // no clip of V2 there
+    fireEvent.pointerDown(row, { button: 0, clientX: 480 * px });
+    expect(selectActiveChat(store.getState())!.draftReferences.map((r) => r.target)).toEqual([{ kind: "clip", clipId: "c-product", label: "product.mp4", trackRef: "V2", start: 360, end: 600 }]);
+    expect(store.getState().selectedKey).toBeNull();
   });
 
   it("selects a key for Properties and moves the playhead to it on a click", async () => {

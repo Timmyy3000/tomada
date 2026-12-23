@@ -103,7 +103,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
     }
     pickStart.current = { at: token.start, seen: next };
     setHighlight(0);
-    setAnnouncement("Picking on the timeline. Click a clip or drag a range. Esc to cancel.");
+    setAnnouncement("Picking on the timeline. Click anything on it, or drag a range. Esc to cancel.");
     api.getState().startPick();
     draftRef.current?.focus();
   };

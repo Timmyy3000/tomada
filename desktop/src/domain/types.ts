@@ -316,6 +316,10 @@ export type SaveState =
 
 export type ReferenceTarget =
   | { kind: "clip"; clipId: Id; label: string; trackRef: string; start: Frames; end: Frames }
+  /** Text and graphics: a group, a word or a graphic, by every layer in it. */
+  | { kind: "layers"; label: string; start: Frames; end: Frames; layers: { id: Id; words?: string; start: Frames; end: Frames }[] }
+  /** One caption, or without an id all of them. */
+  | { kind: "captions"; cueId?: Id; label: string; start: Frames; end: Frames }
   | { kind: "track"; trackId: Id; label: string }
   | { kind: "range"; start: Frames; end: Frames; label: string }
   | { kind: "source"; assetId: Id; label: string; sourceIn?: Frames; sourceOut?: Frames };
