@@ -141,7 +141,7 @@ fn expected(root: &Path, rate: u32, only: Option<u32>) -> Vec<f32> {
 }
 
 fn add(id: &str, media: &str, track: u32, start: Time, source_in: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 fn build(ws: &mut Workspace, rate: u32) -> Vec<String> {
@@ -236,16 +236,16 @@ fn a_resampled_clip_is_edited_and_replayed_like_any_other() {
     let was = clip(&mut ws, "cd");
 
     // A cut changes no sample; both halves say how they are resampled.
-    ws.edit_apply(P, 1, &[Op::SplitClip { id: "cd".into(), at: Some(t(10, 7)), frame: None, new_id: Some("cd-2".into()), source_in: None }], None, None).unwrap();
+    ws.edit_apply(P, 1, &[Op::SplitClip { id: "cd".into(), at: Some(t(10, 7)), frame: None, new_id: Some("cd-2".into()), source_in: None, alone: false, links: None }], None, None).unwrap();
     assert_eq!((clip(&mut ws, "cd").resampler, clip(&mut ws, "cd-2").resampler), (was.resampler.clone(), was.resampler.clone()));
     assert!(same(&render(&mut ws, MixOptions::default()).1, &whole));
     ws.edit_undo(P, 2).unwrap();
 
     // Removing and undoing puts the same clip back; so does a trim and its undo.
-    ws.edit_apply(P, 3, &[Op::RemoveClip { id: "cd".into() }], None, None).unwrap();
+    ws.edit_apply(P, 3, &[Op::RemoveClip { id: "cd".into(), alone: false }], None, None).unwrap();
     assert_eq!(ws.edit_undo(P, 4).unwrap().state_hash, before.state_hash);
     assert_eq!(clip(&mut ws, "cd"), was);
-    ws.edit_apply(P, 5, &[Op::TrimClip { id: "cd".into(), edge: tomada::Edge::End, to: Some(Time::int(2)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
+    ws.edit_apply(P, 5, &[Op::TrimClip { id: "cd".into(), edge: tomada::Edge::End, to: Some(Time::int(2)), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false }], None, None).unwrap();
     assert_eq!(clip(&mut ws, "cd").resampler, was.resampler);
     assert_eq!(ws.edit_undo(P, 6).unwrap().state_hash, before.state_hash);
     assert!(same(&render(&mut ws, MixOptions::default()).1, &whole));
@@ -281,9 +281,9 @@ fn what_cannot_be_placed_is_refused_with_the_reason() {
     let one = Time::int(1);
     refused(add("a", &surround.hash, 0, Time::ZERO, Time::ZERO, one), &["6 audio channels", "mono and stereo", "no downmix"]);
     refused(add("a", &slow.hash, 0, Time::ZERO, Time::ZERO, one), &["4000 Hz", "48000 Hz", "between 8000 and 192000 Hz"]);
-    refused(Op::AddClip { id: None, media: cd.hash.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some("other 9".into()), framing: None, still: false, clear: false }, &["\"other 9\"", resample::ID]);
+    refused(Op::AddClip { id: None, media: cd.hash.clone(), stream: Stream::Audio, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some("other 9".into()), framing: None, still: false, clear: false, sound: None, link: None }, &["\"other 9\"", resample::ID]);
     refused(
-        Op::AddClip { id: None, media: native.hash.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some(resample::ID.into()), framing: None, still: false, clear: false },
+        Op::AddClip { id: None, media: native.hash.clone(), stream: Stream::Audio, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: one, gains: vec![], resampler: Some(resample::ID.into()), framing: None, still: false, clear: false, sound: None, link: None },
         &["nothing about it is resampled"],
     );
     // The end of the source is still the end, to the sample of its own rate.

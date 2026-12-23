@@ -66,7 +66,7 @@ fn track_and_master_levels_scale_the_mix_as_documented() {
     let mut ops = Vec::new();
     for track in 0..2u32 {
         let hash = ws.media_import(P, &format!("{track}.wav")).unwrap().hash;
-        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false });
+        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None });
     }
     let placed = ws.edit_apply(P, 0, &ops, None, None).unwrap();
     let raw: Vec<Vec<f32>> = (0..2).map(|t| mix(&mut ws, MixOptions { tracks: Some(vec![t]), ..MixOptions::default() }).1).collect();

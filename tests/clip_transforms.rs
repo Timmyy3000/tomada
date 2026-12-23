@@ -47,7 +47,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 /// A request that gives every field.
@@ -123,7 +123,7 @@ fn a_transform_places_the_picture_over_the_tracks_below() {
     // Each clip's own picture: the top one covers the canvas, and past its end the lower one shows.
     let top = frame(&mut ws, K);
     let under = {
-        let only_under = ws.edit_apply(P, base, &[Op::RemoveClip { id: "top".into() }], None, None).unwrap();
+        let only_under = ws.edit_apply(P, base, &[Op::RemoveClip { id: "top".into(), alone: false }], None, None).unwrap();
         let rgb = frame(&mut ws, K);
         assert_eq!(ws.edit_undo(P, only_under.revision).unwrap().state_hash, base_hash);
         rgb
@@ -178,7 +178,7 @@ fn a_transform_places_the_picture_over_the_tracks_below() {
 
     // With no clip below, the canvas is black round the inset.
     let alone = {
-        let short = ws.edit_apply(P, head, &[Op::TrimClip { id: "under".into(), edge: Edge::End, to: Some(t(1, 10)), delta_frames: None, restore: None, shortens: false, source_in: None }, set("top", 0.0, 0.0, 0.5, 0.0, 1.0)], None, None).unwrap();
+        let short = ws.edit_apply(P, head, &[Op::TrimClip { id: "under".into(), edge: Edge::End, to: Some(t(1, 10)), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false }, set("top", 0.0, 0.0, 0.5, 0.0, 1.0)], None, None).unwrap();
         let rgb = frame(&mut ws, K);
         head = ws.edit_undo(P, short.revision).unwrap().revision;
         rgb
@@ -238,13 +238,13 @@ fn a_transform_is_one_undoable_edit_that_stays_with_the_clip() {
         .edit_apply(
             P,
             placed.revision,
-            &[Op::MoveClip { id: "top".into(), start: Some(t(1, 2)), delta_frames: None, track: Some(3) }, Op::TrimClip { id: "top".into(), edge: Edge::End, to: None, delta_frames: Some(-6), restore: None, shortens: false, source_in: None }],
+            &[Op::MoveClip { id: "top".into(), start: Some(t(1, 2)), delta_frames: None, track: Some(3), alone: false }, Op::TrimClip { id: "top".into(), edge: Edge::End, to: None, delta_frames: Some(-6), restore: None, shortens: false, source_in: None, alone: false }],
             None,
             None,
         )
         .unwrap();
     assert_eq!(clip(&mut ws, "top"), Clip { track: 3, start: t(1, 2), duration: t(4, 5), ..Clip { transform: Some(want), ..clip(&mut ws, "top") } });
-    let gone = ws.edit_apply(P, moved.revision, &[Op::RemoveClip { id: "top".into() }], None, None).unwrap();
+    let gone = ws.edit_apply(P, moved.revision, &[Op::RemoveClip { id: "top".into(), alone: false }], None, None).unwrap();
     let back = ws.edit_undo(P, gone.revision).unwrap();
     assert_eq!((back.state_hash.as_str(), clip(&mut ws, "top").transform), (moved.state_hash.as_str(), Some(want)));
     // Undo the move and trim: the inset is where it was, to the pixel.
@@ -378,7 +378,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     let [under, wide, tall, top] = ["under.mkv", "wide.mkv", "tall.mkv", "top.mkv"].map(|f| ws.media_import(P, f).unwrap().hash);
     let base = ws.edit_apply(P, 0, &[add("under", &under, Stream::Video, 0, Time::int(2))], None, None).unwrap();
     let below = frame(&mut ws, K);
-    let framed = |id: &str, media: &str, framing: Option<Framing>| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 1, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing, still: false, clear: false };
+    let framed = |id: &str, media: &str, framing: Option<Framing>| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: Some(1), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing, still: false, clear: false, sound: None, link: None };
     let under_spans = |ws: &mut Workspace| ws.timeline_inspect(P, None, None, None).unwrap().video[0].under.clone();
     // Each case starts from the lower track alone.
     let head = std::cell::Cell::new(base.revision);
@@ -431,7 +431,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     assert_eq!(under_spans(&mut ws), vec!["under".to_string()]);
 
     // An upright source fitted: 16 x 32 becomes 18 x 36 in the middle, bars at the sides.
-    let upright = with(&mut ws, &[Op::RemoveClip { id: "wide".into() }, framed("tall", &tall, Some(Framing::Fit))]);
+    let upright = with(&mut ws, &[Op::RemoveClip { id: "wide".into(), alone: false }, framed("tall", &tall, Some(Framing::Fit))]);
     check("upright fitted", &upright, 1.0, |x, y| if (23..41).contains(&x) { sampled(&tall_px, 16, 32, (x as f64 - 22.5) * 16.0 / 18.0, (y as f64 + 0.5) * 32.0 / 36.0) } else { as_f(px(&below, x, y)) });
     check("the bars beside it", &upright, 0.0, |x, y| if (23..41).contains(&x) { as_f(px(&upright, x, y)) } else { as_f(px(&below, x, y)) });
     assert_eq!(ws.history_list(P).unwrap().last().unwrap().ops[1], framed("tall", &tall, Some(Framing::Fit)), "add_clip keeps the framing it was given");
@@ -443,7 +443,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     check("upright filled and turned", &lying, 1.0, |x, y| sampled(&tall_px, 16, 32, (y as f64 + 14.5) / 4.0, (95.5 - x as f64) / 4.0));
 
     // A source with the canvas's own shape is the same picture under every framing, and hides what is below.
-    let same = with(&mut ws, &[Op::RemoveClip { id: "tall".into() }, framed("top", &top, Some(Framing::Fit))]);
+    let same = with(&mut ws, &[Op::RemoveClip { id: "tall".into(), alone: false }, framed("top", &top, Some(Framing::Fit))]);
     assert_eq!((clip(&mut ws, "top").framing, under_spans(&mut ws)), (Some(Framing::Fit), vec![]));
     let filled = with(&mut ws, &[part("top", Part { framing: Some(Framing::Fill), ..Part::default() })]);
     let pulled = with(&mut ws, &[part("top", Part { framing: Some(Framing::Stretch), ..Part::default() })]);
@@ -451,7 +451,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     assert_eq!(clip(&mut ws, "top").framing, None);
 
     // A title over a fitted clip is drawn over picture and bars alike, and changes nothing else.
-    let before_title = with(&mut ws, &[Op::RemoveClip { id: "top".into() }, framed("wide", &wide, Some(Framing::Fit))]);
+    let before_title = with(&mut ws, &[Op::RemoveClip { id: "top".into(), alone: false }, framed("wide", &wide, Some(Framing::Fit))]);
     assert_eq!(before_title, fit);
     let font = ws.asset_import(P, "Inter-Bold.otf", AssetKind::Font).unwrap().hash;
     let titled = with(&mut ws, &[Op::AddTitle { id: Some("t".into()), index: None, text: "HI".into(), font, size_px: 16.0, x: 2.0, y: 26.0, align: Align::Left, color: "#ffffff".into(), opacity: 1.0, tracking_px: 0.0 }]);
@@ -471,16 +471,16 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     assert!(changed > 10, "the title is drawn: {changed} pixels");
 
     // Framing is refused on sound, and an unknown one never gets in.
-    let sound_free = ws.edit_apply(P, head.get(), &[Op::AddClip { id: Some("s".into()), media: wide.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: Some(Framing::Fit), still: false, clear: false }], None, None).unwrap_err();
+    let sound_free = ws.edit_apply(P, head.get(), &[Op::AddClip { id: Some("s".into()), media: wide.clone(), stream: Stream::Audio, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: Some(Framing::Fit), still: false, clear: false, sound: None, link: None }], None, None).unwrap_err();
     assert!(sound_free.code == Code::InvalidOp && sound_free.message.contains("framing needs a video clip"), "{}", sound_free.message);
 
     // Two halves of a cut keep the framing; they join again only while they are drawn alike.
-    let cut = ws.edit_apply(P, head.get(), &[Op::SplitClip { id: "wide".into(), at: Some(t(1, 2)), frame: None, new_id: Some("wide-b".into()), source_in: None }], None, None).unwrap();
+    let cut = ws.edit_apply(P, head.get(), &[Op::SplitClip { id: "wide".into(), at: Some(t(1, 2)), frame: None, new_id: Some("wide-b".into()), source_in: None, alone: false, links: None }], None, None).unwrap();
     assert_eq!((clip(&mut ws, "wide").framing, clip(&mut ws, "wide-b").framing), (Some(Framing::Fit), Some(Framing::Fit)));
     assert_eq!(frame(&mut ws, K), titled);
-    let e = ws.edit_apply(P, cut.revision, &[part("wide-b", Part { framing: Some(Framing::Fill), ..Part::default() }), Op::JoinClips { id: "wide".into(), next: "wide-b".into() }], None, None).unwrap_err();
+    let e = ws.edit_apply(P, cut.revision, &[part("wide-b", Part { framing: Some(Framing::Fill), ..Part::default() }), Op::JoinClips { id: "wide".into(), next: "wide-b".into(), alone: false, link: None }], None, None).unwrap_err();
     assert!(e.message.contains("not drawn alike"), "{}", e.message);
-    let joined = ws.edit_apply(P, cut.revision, &[Op::JoinClips { id: "wide".into(), next: "wide-b".into() }], None, None).unwrap();
+    let joined = ws.edit_apply(P, cut.revision, &[Op::JoinClips { id: "wide".into(), next: "wide-b".into(), alone: false, link: None }], None, None).unwrap();
     assert_eq!(clip(&mut ws, "wide").framing, Some(Framing::Fit));
 
     // With the frame cache: the same pixels as a clean render, and a change of framing alone is seen.

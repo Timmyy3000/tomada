@@ -483,6 +483,15 @@ pub enum Stream {
     Audio,
 }
 
+/// Whether [`Op::AddClip`] puts the sound of a file down with its picture.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Sound {
+    On(bool),
+    /// On this audio track.
+    Track(u32),
+}
+
 /// One stream of one media file placed on the timeline. It occupies the
 /// half-open interval `start .. start + duration` and plays the source from
 /// `source_in` at its own speed. Picture and sound are separate clips.
@@ -552,6 +561,13 @@ pub struct Clip {
     /// contract 0.50.0 has it not, and stays the whole rectangle it was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear: bool,
+    /// What the clips that belong together share, such as a picture and its
+    /// sound: a new edit of one is one of each. Set by [`Op::AddClip`] with
+    /// `sound` and by [`Op::LinkClips`], and never by itself. One that no
+    /// other clip has says that this one was separated on purpose; none at all,
+    /// that nobody ever asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 pub use crate::mask::Mask;
@@ -1376,8 +1392,9 @@ pub enum Op {
         id: Option<String>,
         media: String,
         stream: Stream,
-        #[serde(default)]
-        track: u32,
+        /// Default 0; with `sound`, the lowest that is free.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<u32>,
         start: Time,
         /// Start of the source. Default 0.
         #[serde(default = "zero")]
@@ -1403,6 +1420,15 @@ pub enum Op {
         /// see [`Clip::clear`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         clear: bool,
+        /// Put the sound of the file down too, as a clip of its own that is
+        /// linked to the picture: `true` on the lowest audio track that is
+        /// free, or the number of one. It may be shorter than the picture. The
+        /// stored form is two `add_clip`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<Sound>,
+        /// Set by the engine; see [`Clip::link`]. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     /// Sets the level of part of an audio clip, or replaces the level change
     /// that has this `id`. Give the interval on the timeline (`start`, `end`)
@@ -1892,6 +1918,9 @@ pub enum Op {
         /// track for an audio clip.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         track: Option<u32>,
+        /// Leave the clips it is linked with as they are. Never stored.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
     },
     /// Moves one edge of a clip and leaves the rest where it is: the clip
     /// gets shorter or longer at that end, and everything it still plays
@@ -1950,6 +1979,9 @@ pub enum Op {
         /// again at 0. Leave out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_in: Option<Time>,
+        /// Leave the clips it is linked with as they are. Never stored.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
     },
     /// Cuts a clip in two at a time on the timeline. Nothing that is seen or
     /// heard changes: the two clips together play exactly what the one
@@ -1989,6 +2021,13 @@ pub enum Op {
         /// second clip, as for [`Op::TrimClip`]. Leave out.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_in: Option<Time>,
+        /// Leave the clips it is linked with as they are. Never stored.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
+        /// Set by the engine for a linked clip: the links of the first and of
+        /// the second part. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        links: Option<[Option<String>; 2]>,
     },
     /// Makes one clip of two that a cut separates: `next` must start where
     /// `id` ends, on the same track, from the same media, and go on in the
@@ -2008,9 +2047,30 @@ pub enum Op {
     JoinClips {
         id: String,
         next: String,
+        /// Leave the clips it is linked with as they are. Never stored.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
+        /// Set by the engine: the link of the joined clip. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<String>,
     },
     RemoveClip {
         id: String,
+        /// Leave the clips it is linked with as they are. Never stored.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
+    },
+    /// Link clips that belong together, or with `linked` false separate them:
+    /// each then has a link of its own. No clip moves. A linked clip that is
+    /// linked anew leaves those it was with. Clips linked at a distance keep it.
+    LinkClips {
+        clips: Vec<String>,
+        /// Default true.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        linked: Option<bool>,
+        /// Set by the engine: the link of each. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        links: Option<Vec<Option<String>>>,
     },
     /// A line of shaped text. Every character must have a glyph in `font` or
     /// in one of `fallback`; nothing is drawn as a missing-glyph box.

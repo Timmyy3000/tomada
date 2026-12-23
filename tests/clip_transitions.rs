@@ -46,7 +46,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn clip(id: &str, media: &str, start: Time, source_in: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 0, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: Some(0), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 fn dissolve(id: &str, from: &str, to: &str, before: Time, after: Time) -> Op {
@@ -101,7 +101,7 @@ fn a_dissolve_draws_the_clip_coming_in_over_the_one_going_out() {
     // A retried batch gives its first commit's notes, also for a transition
     // the batch itself added to a timeline that had none.
     let plain = ws.edit_apply(P, after_only.revision, &[Op::RemoveTransition { id: "x".into() }], None, None).unwrap();
-    let batch = [dissolve("z", "a", "b", t(1, 5), t(1, 5)), Op::RemoveClip { id: "b".into() }];
+    let batch = [dissolve("z", "a", "b", t(1, 5), t(1, 5)), Op::RemoveClip { id: "b".into(), alone: false }];
     let once = ws.edit_apply(P, plain.revision, &batch, Some("retry-z"), None).unwrap();
     assert_eq!(once.notes.len(), 1, "{:?}", once.notes);
     let again = ws.edit_apply(P, plain.revision, &batch, Some("retry-z"), None).unwrap();
@@ -125,7 +125,7 @@ fn past_the_cut_each_clip_plays_on_into_its_source_or_holds_its_edge() {
 
     // Played from 1 s, a has no source past 2 s: it holds its last (blue) frame.
     let late = ws
-        .edit_apply(P, made.revision, &[Op::RemoveTransition { id: "x".into() }, Op::RemoveClip { id: "a".into() }, Op::RemoveClip { id: "b".into() }, clip("a", &redblue, Time::ZERO, Time::int(1), Time::int(1)), clip("b", &white, Time::int(1), Time::ZERO, Time::int(1)), dissolve("x", "a", "b", t(1, 5), t(1, 5))], None, None)
+        .edit_apply(P, made.revision, &[Op::RemoveTransition { id: "x".into() }, Op::RemoveClip { id: "a".into(), alone: false }, Op::RemoveClip { id: "b".into(), alone: false }, clip("a", &redblue, Time::ZERO, Time::int(1), Time::int(1)), clip("b", &white, Time::int(1), Time::ZERO, Time::int(1)), dissolve("x", "a", "b", t(1, 5), t(1, 5))], None, None)
         .unwrap();
     let [r, _, b] = mid(&frame(&mut ws, late.revision, 33));
     assert!(b > r, "a holds its last (blue) frame under b: {r} {b}");
@@ -146,7 +146,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
             clip("b", &white, Time::int(1), Time::ZERO, Time::int(1)),
             clip("c", &red, Time::int(2), Time::ZERO, Time::int(1)),
             clip("gap", &red, Time::int(4), Time::ZERO, Time::int(1)),
-            Op::AddClip { id: Some("up".into()), media: white.clone(), stream: Stream::Video, track: 1, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false },
+            Op::AddClip { id: Some("up".into()), media: white.clone(), stream: Stream::Video, track: Some(1), start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None },
             // A small inset over b, out of the way.
             Op::SetTransform { clip: "up".into(), x: Some(-28.0), y: Some(-14.0), scale: Some(0.1), rotation: None, opacity: None, framing: None },
         ], None, None)
@@ -165,7 +165,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
         (dissolve("bad id", "a", "b", t(1, 5), t(1, 5)), "a bad id"),
         (Op::UpdateTransition { id: "none".into(), before: Some(t(1, 5)), after: None, params: None }, "no such transition"),
         (Op::RemoveTransition { id: "none".into() }, "no transition to remove"),
-        (Op::RestoreTransitions { transitions: vec![], then: Box::new(Op::RemoveClip { id: "gap".into() }) }, "the engine's own op"),
+        (Op::RestoreTransitions { transitions: vec![], then: Box::new(Op::RemoveClip { id: "gap".into(), alone: false }) }, "the engine's own op"),
     ] {
         let refused = ws.edit_apply(P, head, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");
@@ -188,7 +188,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
     // Trimming b's end shortens both of its sides in proportion and breaks the
     // cut to c, which removes y; the notes say so, and undo puts them back.
     let before = transitions(&mut ws);
-    let trimmed = ws.edit_apply(P, two.revision, &[Op::TrimClip { id: "b".into(), edge: Edge::End, to: Some(t(13, 10)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
+    let trimmed = ws.edit_apply(P, two.revision, &[Op::TrimClip { id: "b".into(), edge: Edge::End, to: Some(t(13, 10)), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false }], None, None).unwrap();
     let now = transitions(&mut ws);
     assert_eq!(now.len(), 1);
     assert_eq!((now[0].id.as_str(), now[0].before, now[0].after), ("x", t(1, 5), t(3, 10)), "x's after is cut to b's length");
@@ -202,28 +202,28 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
     let undone = ws.edit_undo(P, redone.revision).unwrap();
 
     // Moving b off a removes x, and the transitions of a batch follow each op.
-    let moved = ws.edit_apply(P, undone.revision, &[Op::MoveClip { id: "gap".into(), start: Some(Time::int(5)), delta_frames: None, track: None }, Op::MoveClip { id: "c".into(), start: Some(Time::int(3)), delta_frames: None, track: None }], None, None).unwrap();
+    let moved = ws.edit_apply(P, undone.revision, &[Op::MoveClip { id: "gap".into(), start: Some(Time::int(5)), delta_frames: None, track: None, alone: false }, Op::MoveClip { id: "c".into(), start: Some(Time::int(3)), delta_frames: None, track: None, alone: false }], None, None).unwrap();
     assert_eq!(transitions(&mut ws).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["x"]);
     assert_eq!(moved.notes.len(), 1, "{:?}", moved.notes);
     let head = ws.edit_undo(P, moved.revision).unwrap().revision;
     assert_eq!(transitions(&mut ws), before);
 
     // Splitting b keeps x on the first half and y on the second; joining gives them back to b.
-    let split = ws.edit_apply(P, head, &[Op::SplitClip { id: "b".into(), at: Some(t(3, 2)), frame: None, new_id: Some("b2".into()), source_in: None }], None, None).unwrap();
+    let split = ws.edit_apply(P, head, &[Op::SplitClip { id: "b".into(), at: Some(t(3, 2)), frame: None, new_id: Some("b2".into()), source_in: None, alone: false, links: None }], None, None).unwrap();
     let now = transitions(&mut ws);
     assert_eq!((now[0].to.as_str(), now[1].from.as_str()), ("b", "b2"));
     assert!(split.notes.is_empty(), "{:?}", split.notes);
-    let joined = ws.edit_apply(P, split.revision, &[Op::JoinClips { id: "b".into(), next: "b2".into() }], None, None).unwrap();
+    let joined = ws.edit_apply(P, split.revision, &[Op::JoinClips { id: "b".into(), next: "b2".into(), alone: false, link: None }], None, None).unwrap();
     assert_eq!(transitions(&mut ws), before);
     assert!(joined.notes.is_empty(), "{:?}", joined.notes);
     // A split inside a side shortens it to the half it lies on.
-    let split = ws.edit_apply(P, joined.revision, &[Op::SplitClip { id: "b".into(), at: Some(t(6, 5)), frame: None, new_id: Some("b2".into()), source_in: None }], None, None).unwrap();
+    let split = ws.edit_apply(P, joined.revision, &[Op::SplitClip { id: "b".into(), at: Some(t(6, 5)), frame: None, new_id: Some("b2".into()), source_in: None, alone: false, links: None }], None, None).unwrap();
     assert_eq!(transitions(&mut ws)[0].after, t(1, 5));
     assert_eq!(split.notes.len(), 1, "{:?}", split.notes);
     let head = ws.edit_undo(P, split.revision).unwrap().revision;
 
     // Removing a clip removes its transitions; undo restores the clip and them.
-    let removed = ws.edit_apply(P, head, &[Op::RemoveClip { id: "b".into() }], None, None).unwrap();
+    let removed = ws.edit_apply(P, head, &[Op::RemoveClip { id: "b".into(), alone: false }], None, None).unwrap();
     assert!(transitions(&mut ws).is_empty());
     assert_eq!(removed.notes.len(), 2, "{:?}", removed.notes);
     let head = ws.edit_undo(P, removed.revision).unwrap().revision;

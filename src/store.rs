@@ -1129,10 +1129,9 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     // Something was said of an op that its stored form does not show.
     let mut told = false;
     let mut held = crate::locks::Held::default();
+    let mut links = crate::links::Links::new(ops);
     for (i, op) in ops.iter().enumerate() {
         let drawn;
-        let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
-        let transitions = transitions_of(&state);
         let refused = |mut e: Error| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
@@ -1155,29 +1154,35 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             }
             None => op,
         };
-        let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
-            Ok(done) => done,
-            // Asks for what is so already: left out. A refused op may have begun
-            // its change, so the state is made again from what came before it.
-            Err(e) if state::unchanged(&e) => {
-                state = base.state.clone();
-                for (k, op) in stored.iter().enumerate() {
-                    state::apply(&mut state, op, revision, k, None)?;
+        // An edit of a linked clip is one of each it is linked with.
+        for step in links.spread(&state, op, revision, i, &Check(&tx)).map_err(refused)? {
+            let op = &step.op;
+            let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
+            let transitions = transitions_of(&state);
+            let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
+                Ok(done) => done,
+                // Asks for what is so already: left out. A refused op may have begun
+                // its change, so the state is made again from what came before it.
+                Err(e) if step.partner.is_none() && state::unchanged(&e) => {
+                    state = base.state.clone();
+                    for (k, op) in stored.iter().enumerate() {
+                        state::apply(&mut state, op, revision, k, None)?;
+                    }
+                    notes.push(format!("ops[{i}] was left out: {}", e.message));
+                    nothing.get_or_insert(refused(e));
+                    continue;
                 }
-                notes.push(format!("ops[{i}] was left out: {}", e.message));
-                nothing.get_or_insert(refused(e));
-                continue;
+                Err(e) => return Err(refused(step.refused(e))),
+            };
+            if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
+                notes.extend(state::trim_notes(before, &state, id));
             }
-            Err(e) => return Err(refused(e)),
-        };
-        if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
-            notes.extend(state::trim_notes(before, &state, id));
+            if matches!(inv, Op::RestoreTransitions { .. }) {
+                notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
+            }
+            stored.push(s);
+            inverse.push(inv);
         }
-        if matches!(inv, Op::RestoreTransitions { .. }) {
-            notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
-        }
-        stored.push(s);
-        inverse.push(inv);
     }
     held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();

@@ -43,7 +43,7 @@ impl Drop for Root {
 fn build(root: &Root) -> (i64, i64) {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
-    let mut clip = |id: &str, file: &str, start: i64| Op::AddClip { id: Some(id.into()), media: ws.media_import(P, file).unwrap().hash, stream: Stream::Video, track: 0, start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false };
+    let mut clip = |id: &str, file: &str, start: i64| Op::AddClip { id: Some(id.into()), media: ws.media_import(P, file).unwrap().hash, stream: Stream::Video, track: Some(0), start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
     let clips = [clip("a", "one.mp4", 0), clip("b", "two.mp4", 1)];
     let plain = ws.edit_apply(P, 0, &clips, None, None).unwrap().revision;
     let cue: Op = serde_json::from_value(json!({ "op": "add_cue", "id": "c", "start": "1/2", "end": "3/2", "text": "Hello" })).unwrap();
@@ -373,7 +373,7 @@ fn every_clip_of_a_quick_edit_is_open_before_its_cut() {
     // Two thirds of a second each, from places that go to and fro in the two files.
     let length = Time::new(2, 3).unwrap();
     let clips: Vec<Op> = (0..15i64)
-        .map(|i| Op::AddClip { id: Some(format!("c{i}")), media: media[i as usize % 2].clone(), stream: Stream::Video, track: 0, start: Time::new(2 * i, 3).unwrap(), source_in: Time::new((i * 7) % 20, 10).unwrap(), duration: length, gains: vec![], resampler: None, framing: None, still: false, clear: false })
+        .map(|i| Op::AddClip { id: Some(format!("c{i}")), media: media[i as usize % 2].clone(), stream: Stream::Video, track: Some(0), start: Time::new(2 * i, 3).unwrap(), source_in: Time::new((i * 7) % 20, 10).unwrap(), duration: length, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None })
         .collect();
     let head = ws.edit_apply(P, 0, &clips, None, None).unwrap().revision;
     ws.watch_live();
@@ -444,7 +444,7 @@ fn decoders_while_playing(name: &str, ops: impl Fn(&str) -> Vec<Op>, frames: i64
 
 fn placed(id: usize, media: &str, track: u32, source_in: i64, seconds: i64, scale: f64) -> [Op; 2] {
     let id = format!("c{id}");
-    let clip = Op::AddClip { id: Some(id.clone()), media: media.into(), stream: Stream::Video, track, start: Time::ZERO, source_in: Time::int(source_in), duration: Time::int(seconds), gains: vec![], resampler: None, framing: None, still: false, clear: false };
+    let clip = Op::AddClip { id: Some(id.clone()), media: media.into(), stream: Stream::Video, track: Some(track), start: Time::ZERO, source_in: Time::int(source_in), duration: Time::int(seconds), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
     [clip, Op::SetTransform { clip: id, x: Some(track as f64 * 9.0 - 20.0), y: None, scale: Some(scale), rotation: None, opacity: None, framing: None }]
 }
 
@@ -477,9 +477,9 @@ fn a_frame_of_very_many_pictures_is_still_drawn() {
 /// A clip that starts a little later in its file than the others from the same second.
 fn shifted(op: Op, by: usize) -> Op {
     match op {
-        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing, still, clear } => {
+        Op::AddClip { id, media, stream, track: Some(track), start, source_in, duration, gains, resampler, framing, still, clear, sound: None, link: None } => {
             let source_in = source_in.plus(Time::new(by as i64, 30).unwrap()).unwrap();
-            Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing, still, clear }
+            Op::AddClip { id, media, stream, track: Some(track), start, source_in, duration, gains, resampler, framing, still, clear, sound: None, link: None }
         }
         op => op,
     }

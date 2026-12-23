@@ -2,8 +2,9 @@
 
 ## Unreleased
 
+- **Picture and sound as one.** `add_clip` with `sound` places a file's picture and its sound, linked: moving, trimming, splitting, joining or removing one does it to both, in one step. `alone` changes one, `link_clips` links and separates. See [linked clips](docs/linked-clips.md).
 - **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
-- Contract 0.50.0. A project saved by this version answers `newer_format` in an older engine when it holds a video with transparency.
+- Contract 0.50.0. A project with linked clips or a video with transparency answers `newer_format` in an older engine.
 
 ## 0.4.1 (23 December 2026)
 

@@ -45,7 +45,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn add(id: &str, media: &str, track: u32) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, clear: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 fn key(clip: &str, property: Animated, at: Time, value: Option<f64>, ease: Option<KeyEase>) -> Op {
@@ -155,7 +155,7 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
 
     // Trimming the start keeps each key on its picture: a key at 1 s is at 2/3 s
     // after 1/3 s is trimmed, and a key that ends up before the clip is kept.
-    let trimmed = ws.edit_apply(P, at_rest.revision, &[Op::TrimClip { id: "v".into(), edge: tomada::Edge::Start, to: Some(t(1, 3)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
+    let trimmed = ws.edit_apply(P, at_rest.revision, &[Op::TrimClip { id: "v".into(), edge: tomada::Edge::Start, to: Some(t(1, 3)), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false }], None, None).unwrap();
     let scale_lane = lanes(&mut ws, "v").into_iter().find(|l| l.property == Animated::Rotation).unwrap();
     assert_eq!(scale_lane.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [t(-1, 3), t(2, 3)]);
     assert_eq!(frame(&mut ws, trimmed.revision, 20), seen[2], "frame 20 shows the same picture of the same moment");
@@ -172,17 +172,17 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
     let untrimmed = ws.edit_undo(P, trimmed.revision).unwrap();
 
     // A split keeps every key on both halves, the second's shifted; they join again.
-    let split = ws.edit_apply(P, untrimmed.revision, &[Op::SplitClip { id: "v".into(), at: Some(t(1, 2)), frame: None, new_id: Some("v2".into()), source_in: None }], None, None).unwrap();
+    let split = ws.edit_apply(P, untrimmed.revision, &[Op::SplitClip { id: "v".into(), at: Some(t(1, 2)), frame: None, new_id: Some("v2".into()), source_in: None, alone: false, links: None }], None, None).unwrap();
     let second = lanes(&mut ws, "v2").into_iter().find(|l| l.property == Animated::Opacity).unwrap();
     assert_eq!(second.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [t(-1, 2), t(1, 2)]);
     for k in [10, 20, 30] {
         assert_eq!(frame(&mut ws, split.revision, k), seen[k as usize / 10], "a split changes no frame");
     }
-    let joined = ws.edit_apply(P, split.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into() }], None, None).unwrap();
+    let joined = ws.edit_apply(P, split.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into(), alone: false, link: None }], None, None).unwrap();
     assert_eq!(frame(&mut ws, joined.revision, 20), seen[2]);
     let split = ws.edit_undo(P, joined.revision).unwrap();
     let moved = ws.edit_apply(P, split.revision, &[Op::MoveKeyframe { clip: Some("v2".into()), layer: None, property: Animated::Opacity, effect: None, param: None, from: t(1, 2), to: t(1, 4) }], None, None).unwrap();
-    let refused = ws.edit_apply(P, moved.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into() }], None, None).unwrap_err();
+    let refused = ws.edit_apply(P, moved.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into(), alone: false, link: None }], None, None).unwrap_err();
     assert!(refused.message.contains("keyframes"), "{refused:?}");
 
     // Removing the effect takes its lane; undoing puts both back.
@@ -262,7 +262,7 @@ fn a_keyed_clip_moved_by_a_frame_is_affected_at_every_frame_whatever_its_source_
     // 24 frames a second under a 30 frame timeline: some neighbouring frames show one source frame.
     let white = ws.media_import(P, "white24.mkv").unwrap().hash;
     let made = ws.edit_apply(P, 0, &[add("w", &white, 0), key("w", Animated::Scale, Time::ZERO, Some(0.3), None), key("w", Animated::Scale, Time::int(2), Some(0.6), None)], None, None).unwrap();
-    let moved = ws.edit_apply(P, made.revision, &[Op::MoveClip { id: "w".into(), start: None, delta_frames: Some(1), track: None }], None, None).unwrap();
+    let moved = ws.edit_apply(P, made.revision, &[Op::MoveClip { id: "w".into(), start: None, delta_frames: Some(1), track: None, alone: false }], None, None).unwrap();
     let compared = serde_json::to_value(ws.render_compare(P, made.revision, moved.revision, None, None).unwrap()).unwrap();
     assert_eq!(compared["unexpected_frames"], serde_json::json!([]), "{compared}");
     assert_eq!(compared["affected_frames"], serde_json::json!([[0, 61]]), "{compared}");
