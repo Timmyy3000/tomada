@@ -802,7 +802,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       ],
     });
     project = await a.openProject(project.id);
-    expect(project.sequence.layers!.map((l) => [l.id, l.words, l.start, l.end])).toEqual([["count", "{number} %", 30, 90], ["line", "one two three", 30, 90]]);
+    expect(project.sequence.layers!.map((l) => [l.id, l.words, l.start, l.end])).toEqual([["count", "100.0 %", 30, 90], ["line", "one two three", 30, 90]]);
     const raw = async (id: string) => (await status()).state.layers.find((l) => l.id === id)!;
     const lane = async () => ((await raw("count")).keyframes as { property: string; keys: { at: unknown; value: number }[] }[]).find((l) => l.property === "number")!.keys.map((k) => [String(k.at), k.value]);
     const act = async (id: string, act: LayerAct) => (project = { ...project, sequence: (await a.applyEdit(project.id, { type: "layers", ids: [id], act })).sequence });
@@ -819,8 +819,20 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await act("count", { do: "trim", edge: "start", by: 6 });
     expect(await raw("count")).toMatchObject({ number: { decimals: 1 }, start: "17/10" });
     expect(await lane()).toEqual([["0", 0], ["1", 100]]);
+    // Every part of the number by itself, and the rest of it as it was.
+    const count = () => project.sequence.layers!.find((l) => l.id === "count")!;
+    await act("count", { do: "count", set: { before: "$", after: "" } });
+    await act("count", { do: "count", set: { to: 12500.5 } });
+    await act("count", { do: "count", set: { from: 500 } });
+    await act("count", { do: "count", set: { takes: 36 } });
+    await act("count", { do: "count", set: { decimals: 2 } });
+    expect(count().words).toBe("$12500.50");
+    expect(count().count).toEqual({ before: "$", after: "", from: 500, to: 12500.5, takes: 36, decimals: 2, separator: "none" });
+    expect(await raw("count")).toMatchObject({ text: "${number}", number: { decimals: 2 } });
+    expect(await lane()).toEqual([["0", 500], ["6/5", 12500.5]]);
+    await act("count", { do: "count", set: { before: "up ", after: " % now" } });
     // Without its place the number has nowhere to stand: refused in words a person can use, and nothing is lost.
     await expect(a.applyEdit(project.id, { type: "layers", ids: ["count"], act: { do: "words", words: "all of it" } })).rejects.toMatchObject({ code: "invalid_op" });
-    expect(await raw("count")).toMatchObject({ text: "up {number} % now", number: { decimals: 1 } });
+    expect(await raw("count")).toMatchObject({ text: "up {number} % now", number: { decimals: 2 } });
   });
 });

@@ -13,3 +13,7 @@
 /* Its text ends where the numbers do. */
 .parent.parent { flex: 0 1 auto; min-width: 0; height: 30px; padding: 0 9px; }
 .parent > span { overflow: hidden; text-overflow: ellipsis; }
+/* The words around a number that counts. */
+.around { display: flex; align-items: center; gap: var(--space-8); margin-bottom: var(--space-4); }
+.around > b { flex: none; max-width: 40%; overflow: hidden; color: var(--color-accent); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.beside { flex: 1 1 0; min-width: 0; }

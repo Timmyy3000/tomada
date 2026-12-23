@@ -8,13 +8,14 @@ import { PropertyRow } from "../../components/Section";
 import { Slider } from "../../components/Slider";
 import type { Began } from "../../components/useDraft";
 import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { MOST, readNumber, written, type Count } from "../../domain/count";
 import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import type { Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Why } from "./parts";
-import { ColorField, WordsField } from "./TextFields";
+import { AroundFields, ColorField, WordsField } from "./TextFields";
 
 const COLOURS: [name: string, r: number, g: number, b: number][] = [
   ["White", 255, 255, 255], ["Black", 0, 0, 0], ["Grey", 128, 128, 128], ["Red", 220, 38, 38], ["Orange", 255, 122, 60], ["Yellow", 250, 204, 21],
@@ -84,6 +85,30 @@ function Switches({ name, bars, group }: { name: string; bars: readonly LayerBar
   );
 }
 
+/** From where to where a number counts, for how long, and how it is written. */
+function CountSection({ count: c, fps, most, disabled, set }: { count: Count; fps: number; most: number; disabled: boolean; set: (set: Partial<Count>, what: string, began?: { project: string | undefined }) => Promise<string | null> }) {
+  // One that stood still begins to count: over two seconds, or as long as it is on.
+  const begins = c.takes ? {} : { takes: Math.max(1, Math.min(Math.round(2 * fps), most)) };
+  const span = Number((c.takes / fps).toFixed(2));
+  const value = { unit: "", disabled, least: -MOST, most: MOST, decimals: 6, read: (text: string) => readNumber(text, c.separator) };
+  return (
+    <Fold id="inside" title="Counts" state={c.takes ? `${written(c.from, c)} to ${written(c.to, c)} in ${span} s` : `Stands at ${written(c.to, c)}`}>
+      <PropertyRow label="From">
+        <NumberField label="From" value={c.from} {...value} onCommit={(from, began) => set({ from, ...begins }, "Set where it counts from", began)} />
+      </PropertyRow>
+      <PropertyRow label="To">
+        <NumberField label="To" value={c.to} {...value} onCommit={(to, began) => set({ to, ...begins }, "Set where it counts to", began)} />
+      </PropertyRow>
+      <PropertyRow label="Takes">
+        <NumberField label="Takes in seconds" value={span} unit="s" disabled={disabled} least={Number((1 / fps).toFixed(2))} most={Number((most / fps).toFixed(2))} decimals={2} onCommit={(s, began) => set({ takes: Math.max(1, Math.round(s * fps)) }, "Set how long it counts", began)} />
+      </PropertyRow>
+      <PropertyRow label="Decimals">
+        <NumberField label="Decimals" value={c.decimals} unit="" disabled={disabled} least={0} most={6} onCommit={(d, began) => set({ decimals: Math.round(d) }, "Set the decimals", began)} />
+      </PropertyRow>
+    </Fold>
+  );
+}
+
 /** One bar's. A group's change is one to everything in it, as one undo. */
 function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; parent: LayerBar | undefined }) {
   const api = useEditorApi();
@@ -119,11 +144,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   );
   const animation = one ? animationOf(bar) : [];
   const text = one && last.kind === "text";
+  const count = text ? last.count : undefined;
+  const setCount = (set: Partial<Count>, what: string, { project }: { project?: string | undefined } = {}) => act({ do: "count", set }, `${what} on ${name}`, `Change ${name}`, { project });
   const turn = said(last.turn ?? 0);
   // A line of words: what it says comes first, as for a word. Anything else is a drawing, or has one in it.
   const line = !!bar.items?.every(isWords);
   const wordy = text || line;
-  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : text ? "Text" : "Graphic";
+  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : text ? "Text" : "Graphic";
   /** In a line, the word that came on last. */
   const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
   /** Why a row can't change, once for all rows it is true of, and only where nothing above has said it. */
@@ -194,7 +221,9 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         <Why onUnlock={locked && !state.locked.why ? state.locked.toggle : undefined}>{blocked}</Why>
         <Held by={locked}>
           {text &&
-            (words !== undefined ? (
+            (count ? (
+              <AroundFields count={count} disabled={!!blocked} onCommit={(set, began) => setCount(set, "Changed the words", began)} />
+            ) : words !== undefined ? (
               <WordsField words={words} disabled={!!blocked} onCommit={(v, began) => act({ do: "words", words: v }, `Changed ${name} to ${v}`, `Change the words of ${name}`, began)} />
             ) : (
               <>
@@ -226,6 +255,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         </Held>
       </Main>
       <Held by={locked}>
+        {count && <CountSection count={count} fps={seq.fps} most={bar.end - bar.start} disabled={!!blocked} set={setCount} />}
         {bar.items && (
           <Fold id="inside" title={line ? "Words" : "In this group"} state={`${bar.items.length}`}>
             <Items label={line ? "Words" : "In this group"}>

@@ -1,3 +1,4 @@
+import { around, atRest, textOf, type Count } from "./count";
 import { barOfGroup, barsFor, groupsOf, within, type Layer, type LayerBar, type LayerGroup } from "./layers";
 import { throughGroups } from "./groupMotion";
 import type { Frames, Id, Sequence } from "./types";
@@ -16,6 +17,8 @@ interface Point {
 
 export type LayerAct =
   | { do: "words"; words: string }
+  /** What is given of a number that counts. */
+  | { do: "count"; set: Partial<Count> }
   /** px */
   | { do: "size"; size: number }
   /** #rrggbb */
@@ -51,7 +54,9 @@ export interface Retime {
 
 /** A change to one layer; what is absent stays. */
 export interface LayerPatch {
+  /** Of a text with a number in it, the engine's own, with a place for that. */
   words?: string;
+  count?: Partial<Omit<Count, "before" | "after">>;
   size?: number;
   tracking?: number;
   color?: string;
@@ -84,6 +89,10 @@ export function patched(l: Layer, p: LayerPatch): Layer {
   const { shift = 0, grow = 1 } = p;
   const { words, size, tracking, color, x, y, scale, placed, opacity, turn, path } = p;
   const given = Object.fromEntries(Object.entries({ words, size, tracking, color, x, y, scale, placed, opacity, turn, path }).filter(([, v]) => v !== undefined));
+  if (l.count && (words !== undefined || p.count)) {
+    const count = { ...l.count, ...p.count, ...(words === undefined ? {} : around(words)) };
+    Object.assign(given, { count, words: atRest(count) });
+  }
   const [dx, dy] = [(x ?? l.x) - l.x, (y ?? l.y) - l.y];
   return {
     ...l,
@@ -102,8 +111,9 @@ export const settledOf = (bar: LayerBar): Layer[] => bar.layers.filter((l) => l.
 
 const all = (bar: LayerBar, patch: (l: Layer) => LayerPatch): LayerChange[] => bar.layers.map((l) => ({ id: l.id, patch: patch(l) }));
 
-/** What the bar says when it is one text, in however many states or steps; undefined for anything else. */
+/** What the bar says when it is one text to type, in however many states or steps; undefined for anything else. */
 export function wordsOf(bar: LayerBar): string | undefined {
+  if (bar.layers.some((l) => l.count)) return undefined;
   const words = bar.layers[0]?.words;
   return words !== undefined && bar.layers.every((l) => l.words === words) ? words : undefined;
 }
@@ -217,6 +227,11 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
   switch (act.do) {
     case "words":
       return all(bar, () => ({ words: act.words }));
+    case "count": {
+      const { before, after, ...count } = act.set;
+      const says = before !== undefined || after !== undefined;
+      return bar.layers.flatMap((l) => (l.count ? [{ id: l.id, patch: { ...(says ? { words: textOf({ ...l.count, ...act.set }) } : {}), ...(Object.keys(count).length ? { count } : {}) } }] : []));
+    }
     case "size": {
       // The size it settles in; a state that is bigger or smaller on the way there stays so by as much.
       const now = last.size ?? act.size;

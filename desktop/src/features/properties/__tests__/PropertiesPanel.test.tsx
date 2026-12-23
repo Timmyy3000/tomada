@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import type { Project } from "../../../domain/types";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { PropertiesPanel } from "../PropertiesPanel";
 
@@ -152,5 +153,67 @@ describe("Properties panel", () => {
     expect(screen.getByRole("button", { name: /^Time/ })).toHaveFocus();
     act(() => store.getState().selectClips(["c-beach"]));
     expect(screen.getByRole("button", { name: "End +1 frame" })).toBeInTheDocument();
+  });
+});
+
+describe("a number that counts", () => {
+  async function counting(locked = false) {
+    const client = new FixtureClient();
+    const project = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
+    const count = { before: "", after: " views", from: 0, to: 10_000, takes: 60, decimals: 0, separator: "comma" as const };
+    project.sequence.layers = [{ id: "n", kind: "text", words: "10,000 views", count, start: 30, end: 150, x: 960, y: 600, size: 90, color: "#ffffff", opacity: 100, ...(locked ? { locked: true } : {}) }];
+    const store = createEditorStore(client);
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <PropertiesPanel />
+      </StoreContext.Provider>,
+    );
+    act(() => store.getState().selectLayers(["n"]));
+    return { store, user: userEvent.setup({ delay: null }), layer: () => store.getState().project!.sequence.layers![0]! };
+  }
+
+  it("shows the words around it, and from where to where, never the engine's own text", async () => {
+    const { user } = await counting();
+    expect(screen.getByRole("heading", { name: "10,000 views" })).toBeInTheDocument();
+    expect(screen.getByText(/^Number, /)).toBeInTheDocument();
+    expect(screen.getByLabelText("Words after the number")).toHaveValue(" views");
+    expect(screen.queryByLabelText("Words")).toBeNull();
+    expect(screen.getByLabelText("To")).toHaveValue("10000");
+    await open(user, "Counts");
+    expect(screen.getByRole("button", { name: /^Counts/ })).toHaveTextContent("0 to 10,000 in 2 s");
+    expect(document.body.textContent).not.toContain("{number}");
+  });
+
+  it("takes each of them by hand, as one undo each", async () => {
+    const { store, user, layer } = await counting();
+    const type = async (label: string, text: string) => {
+      await user.clear(screen.getByLabelText(label));
+      await user.type(screen.getByLabelText(label), `${text}{Enter}`);
+    };
+    await type("To", "2500");
+    await waitFor(() => expect(layer().words).toBe("2,500 views"));
+    await type("To", "49.99");
+    await waitFor(() => expect(layer().count!.to).toBe(49.99));
+    await type("To", "2,500");
+    await waitFor(() => expect(layer().count!.to).toBe(2500));
+    await type("Takes in seconds", "1,5");
+    await waitFor(() => expect(layer().count!.takes).toBe(45));
+    await type("Words before the number", "$");
+    await waitFor(() => expect(layer().words).toBe("$2,500 views"));
+    // Nothing after it is as good as something.
+    await user.clear(screen.getByLabelText("Words after the number"));
+    await user.tab();
+    await waitFor(() => expect(layer().words).toBe("$2,500"));
+    await act(async () => void (await store.getState().undo()));
+    expect(layer().words).toBe("$2,500 views");
+    // It can't take longer than it is on.
+    await type("Takes in seconds", "9");
+    expect(screen.getByText(/^Takes goes from 0\.03\d* to 4\.$/)).toBeInTheDocument();
+  });
+
+  it("can't be changed while it is locked", async () => {
+    await counting(true);
+    for (const label of ["Words before the number", "From", "To", "Takes in seconds", "Decimals"]) expect(screen.getByLabelText(label)).toBeDisabled();
   });
 });

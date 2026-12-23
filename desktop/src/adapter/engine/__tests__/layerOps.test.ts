@@ -118,3 +118,26 @@ describe("trimming what is animated", () => {
     }
   });
 });
+
+it("changes a number that counts: its keys, how it is written, or the words around it, and nothing else", () => {
+  const keys = [{ at: "0", value: 0 }, { at: "2", value: 100, ease: "ease_out" as const }];
+  const n: RawLayer = { id: "n", kind: "text", text: "{number} %", number: { decimals: 0 }, start: "1", duration: "4", keyframes: [{ property: "number", keys }] };
+  const lane = (keys: object[]) => ({ op: "set_keyframes", layer: "n", property: "number", keys });
+  const ops = (count: object, raw = n) => layerOps({ id: "n", patch: { count } }, raw, FPS);
+  expect(layersOf([n], FPS, 300)[0]).toMatchObject({ words: "100 %", count: { before: "", after: " %", from: 0, to: 100, takes: 60, decimals: 0, separator: "none" } });
+  expect(ops({ to: 250 })).toEqual([lane([keys[0]!, { ...keys[1]!, value: 250 }])]);
+  expect(ops({ from: 5 })).toEqual([lane([{ ...keys[0]!, value: 5 }, keys[1]!])]);
+  expect(ops({ takes: 45 })).toEqual([lane([keys[0]!, { ...keys[1]!, at: "3/2" }])]);
+  expect(ops({ decimals: 2 })).toEqual([{ op: "update_text", id: "n", number: { decimals: 2 } }]);
+  expect(ops({ separator: "comma" })).toEqual([{ op: "update_text", id: "n", number: { decimals: 0, separator: "comma" } }]);
+  // As it is already: the engine would refuse that.
+  expect(ops({ from: 0, to: 100, takes: 60, decimals: 0, separator: "none" })).toEqual([]);
+  // Keys in between keep their value, and their place in the time it takes.
+  const held = { ...n, keyframes: [{ property: "number", keys: [keys[0]!, { at: "1", value: 80 }, keys[1]!] }] };
+  expect(ops({ takes: 30 }, held)).toEqual([lane([keys[0]!, { at: "1/2", value: 80 }, { ...keys[1]!, at: "1" }])]);
+  expect(ops({ to: 90 }, held)).toEqual([lane([keys[0]!, { at: "1", value: 80 }, { ...keys[1]!, value: 90 }])]);
+  // One that stands still begins to count.
+  const still: RawLayer = { ...n, number: { decimals: 0, value: 7 }, keyframes: [] };
+  expect(layersOf([still], FPS, 300)[0]).toMatchObject({ words: "7 %", count: { from: 7, to: 7, takes: 0 } });
+  expect(ops({ to: 20, takes: 60 }, still)).toEqual([lane([{ at: "0", value: 7, ease: "linear" }, { at: "2", value: 20, ease: "ease_out" }])]);
+});

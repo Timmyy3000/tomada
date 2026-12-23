@@ -1,5 +1,5 @@
 import { isExit, retimed, type LayerChange, type Retime } from "../../domain/layerEdits";
-import type { EngineEase, EngineKeyValue, EngineOp, Time } from "./wire";
+import type { EngineEase, EngineKeyValue, EngineNumber, EngineOp, Time } from "./wire";
 import { EngineError } from "./mcp";
 import { add, eq, formatTime, frameAt, frameTime, parseTime, rational, sub, toNumber, type Rational } from "./time";
 import { movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
@@ -9,6 +9,7 @@ export interface RawLayer {
   id: string;
   kind?: string;
   text?: string;
+  number?: EngineNumber | null;
   color?: string;
   opacity?: number;
   x?: number;
@@ -44,7 +45,8 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   const grow = p.grow ?? (p.placed !== undefined ? p.placed / was : 1);
   const to = { x: p.x === undefined ? x : round(p.x), y: p.y === undefined ? y : round(p.y) };
 
-  const own: Record<string, string | number> = {};
+  const lanes = new Map<string, Key[]>();
+  const own: Record<string, string | number | EngineNumber> = {};
   const put = (key: string, now: string | number | undefined, then: string | number | undefined) => {
     if (then !== undefined && then !== now) own[key] = then;
   };
@@ -57,6 +59,16 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
     put("size_px", raw.size_px, p.size !== undefined ? round(p.size) : raw.size_px && round(raw.size_px * grow));
     put("tracking_px", raw.tracking_px, p.tracking !== undefined ? round(p.tracking) : raw.tracking_px && round(raw.tracking_px * grow));
   } else if (grow !== 1) put("scale", was, factor(was * grow));
+  if (raw.number && p.count) {
+    const { decimals, separator, from, to: last, takes } = p.count;
+    const [now, then] = [raw.number, { ...raw.number, ...(decimals === undefined ? {} : { decimals }), ...(separator === undefined ? {} : { separator }) }];
+    if (now.decimals !== then.decimals || (now.separator ?? "none") !== (then.separator ?? "none")) own.number = then;
+    if (from !== undefined || last !== undefined || takes !== undefined) {
+      const was = lane("number");
+      const is = counting(was, now.value ?? 0, { from, to: last, takes }, fps);
+      if (JSON.stringify(is) !== JSON.stringify(was)) lanes.set("number", is);
+    }
+  }
   if (Object.keys(own).length) ops.push(text ? { op: "update_text", id, ...own } : { op: "update_vector", id, ...own });
 
   // Its position keys say where it is, in the same units: they go along.
@@ -64,7 +76,6 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   let keys: Key[] = path;
   if (path.length && p.path?.length === path.length) keys = path.map((k, i) => ({ ...k, value: { x: round(p.path![i]!.x), y: round(p.path![i]!.y) } }));
   else if (path.length && (to.x !== x || to.y !== y || grow !== 1)) keys = path.map((k) => ({ ...k, value: { x: round(to.x + (k.value.x - x) * grow), y: round(to.y + (k.value.y - y) * grow) } }));
-  const lanes = new Map<string, Key[]>();
   if (JSON.stringify(keys) !== JSON.stringify(path)) lanes.set("position", keys);
 
   // One key is a fixed value: of the scale about its middle, on top of a drawing's own, which can differ by direction.
@@ -103,6 +114,20 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   if (p.retime) ops.push(...retime(id, raw, p.retime, { began, lasted, start: p.start, length: p.end === undefined && p.start === undefined ? null : true }, lanes, fps));
   for (const [property, k] of lanes) ops.push({ op: "set_keyframes", layer: id, property, keys: k });
   return ops;
+}
+
+/** The keys of a number that counts from, to and for as long as is asked; what is not asked stays, also keys in between. */
+function counting(keys: Key[], value: number, { from, to, takes }: { from: number | undefined; to: number | undefined; takes: number | undefined }, fps: Rational): Key[] {
+  const first = keys[0] ?? { at: "0", value, ease: "linear" as const };
+  const last = keys.length > 1 ? keys.at(-1)! : { ...first, ease: "ease_out" as const };
+  const [a, b] = [parseTime(first.at), parseTime(last.at)];
+  const span = takes === undefined ? sub(b, a) : frameTime(Math.max(1, takes), fps);
+  const ends = { first: { ...first, value: from ?? first.value }, last: { ...last, at: say(add(a, span)), value: to ?? last.value } };
+  // Nowhere to count to: it stands still.
+  if (span.n === 0n) return [{ ...ends.first, value: to ?? from ?? first.value }];
+  const pace = keys.length > 2 ? toNumber(span) / toNumber(sub(b, a)) : 1;
+  const between = keys.slice(1, -1).map((k) => (pace === 1 ? k : { ...k, at: say(add(a, rational(BigInt(Math.round(toNumber(sub(parseTime(k.at), a)) * pace * 1e6)), 1000000n))) }));
+  return [ends.first, ...between, takes === undefined && keys.length > 1 ? { ...ends.last, at: last.at } : ends.last];
 }
 
 /** Moves what a trimmed layer does to where it belongs, on the layer's own clock. Fills `lanes` with keys that change. */

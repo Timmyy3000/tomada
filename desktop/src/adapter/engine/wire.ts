@@ -4,6 +4,8 @@
  * left out; unknown fields are tolerated.
  */
 
+import type { Separator } from "../../domain/count";
+
 export type Time = string;
 
 export interface EngineClip {
@@ -33,6 +35,13 @@ export interface EngineClip {
   keyframes?: EngineKeyLane[];
   /** Video only (0.48.0, docs/pictures.md): its media is a picture, so it is as long as it is wanted. Its `source_in` is a clock its effects go by, which a trim or split moves (0.49.0) and which may be below 0. The engine sets it. */
   still?: boolean;
+}
+
+/** A number in a text that counts, by its keys or standing at `value` (docs/changing-text.md). */
+export interface EngineNumber {
+  decimals?: number;
+  value?: number;
+  separator?: Separator;
 }
 
 export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };
@@ -267,7 +276,7 @@ export type EngineOp =
   | { op: "set_master_gain"; gain_db: number }
   | { op: "set_clip_gain"; clip: string; gain_db: number }
   | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
-  | { op: "update_text"; id: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
+  | { op: "update_text"; id: string; text?: string; number?: EngineNumber; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean }
   | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean }
