@@ -8,8 +8,6 @@
 //! for a hold to cuts, one shift of what lies behind and the clip that holds,
 //! and those are: replay and undo know nothing of it.
 
-use std::collections::HashSet;
-
 use crate::contract::{Clip, Code, Edge, Error, HoldSound, Op, Pitch, Result, State, Stream, Time, Timeline};
 use crate::links::{end, free_id, partners, source_ends, Step};
 use crate::state::AssetCheck;
@@ -146,7 +144,7 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
         made.push(now);
     }
     // Later clips on their tracks keep their distance with push, and may be in the way without.
-    let tracks: HashSet<(Stream, u32)> = group.iter().map(|p| (p.stream, p.track)).collect();
+    let tracks: Vec<(Stream, u32)> = group.iter().map(|p| (p.stream, p.track)).collect();
     let (old_end, new_end) = (end(c)?, end(&made[0])?);
     let mine = |id: &str| group.iter().any(|p| p.id == id);
     let later: Vec<&Clip> = tl.clips.iter().filter(|o| !mine(&o.id) && tracks.contains(&(o.stream, o.track)) && o.start >= old_end).collect();
