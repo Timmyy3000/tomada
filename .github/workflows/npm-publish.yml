@@ -1,0 +1,60 @@
+name: Publish to npm
+
+# Publishes the packages that a run of npm.yml made and tried: the same files, nothing is built here. Started by hand, on
+# main only. npm trusts this workflow by name (its "trusted publisher"), so there is no token to keep, and npm shows for
+# each package which commit it was made from. The environment "npm" is where a person has to say yes first.
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: The number of the green "npm package" run on main
+        required: true
+      version:
+        description: The version it made, once more, to be sure
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      RUN: ${{ inputs.run }}
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: That run is of npm.yml, on main, and green
+        run: |
+          [[ "$RUN" =~ ^[0-9]+$ && "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-z.]+)?$ ]]
+          gh api "repos/$GH_REPO/actions/runs/$RUN" > run.json
+          jq '{path, head_branch, head_sha, conclusion, event, repository: .head_repository.full_name}' run.json
+          jq -e --arg repo "$GH_REPO" '(.path | startswith(".github/workflows/npm.yml")) and .head_branch == "main" and .conclusion == "success" and .head_repository.full_name == $repo' run.json
+          gh run download "$RUN" --name npm-packages --dir tgz
+          ls -l tgz
+      - name: Every package has this version, and the app is named with its hash
+        run: |
+          test "$(ls tgz | sort | tr '\n' ' ')" = "tomada-$VERSION.tgz tomada-darwin-arm64-$VERSION.tgz tomada-linux-x64-$VERSION.tgz tomada-win32-x64-$VERSION.tgz "
+          tar -xzOf "tgz/tomada-$VERSION.tgz" package/release.json | tee release.json
+          jq -e '.files | length > 0' release.json
+      # The engines first: the package that names them must never be there without them.
+      - run: |
+          npm --version
+          for system in win32-x64 darwin-arm64 linux-x64; do npm publish "./tgz/tomada-$system-$VERSION.tgz" --access public; done
+          npm publish "./tgz/tomada-$VERSION.tgz" --access public
