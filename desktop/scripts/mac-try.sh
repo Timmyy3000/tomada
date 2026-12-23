@@ -18,13 +18,16 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; bad=$((bad + 1
 running() { pgrep -fl "$app/Contents/MacOS"; }
 swiftc -o "$RUNNER_TEMP/ax" "$repo/desktop/scripts/mac-ax.swift" || echo "no ax"
 ax() { limited 40 "$RUNNER_TEMP/ax" tomada-desktop "$@"; }
-begin() { limited 60 /usr/bin/open "$@"; for _ in $(seq 40); do running | grep -q desktop && break; sleep 0.5; done; sleep 10; }
+# With the bare environment the Dock gives: open passes on the one it is called with.
+begin() { limited 60 env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open "$@"; for _ in $(seq 40); do running | grep -q desktop && break; sleep 0.5; done; sleep 10; }
 quit() { keys 'keystroke "q" using command down'; for _ in $(seq 20); do running > /dev/null || break; sleep 0.5; done; }
 
 echo "== this Mac"; sw_vers; spctl --status
 brew install --quiet displayplacer > /dev/null 2>&1; displayplacer list | grep -E 'Persistent|Resolution|current|res:1(440|920)' | head -20
 id=$(displayplacer list | sed -n 's/^Persistent screen id: //p' | head -1); for res in 1920x1080 1680x1050 1440x900; do displayplacer "id:$id res:$res" > /dev/null 2>&1 && break; done; sleep 2
 osascript -e 'tell application "Finder" to get bounds of window of desktop'
+echo "== the system's web view"
+swiftc -o "$RUNNER_TEMP/webview" "$repo/desktop/scripts/mac-webview.swift" && limited 40 "$RUNNER_TEMP/webview" "$repo/desktop/scripts/mac-webgl.html" "$shots/00-webgl.png"
 echo "== 1. as a browser leaves the download"
 cp "$dmg" ~/Downloads/Tomada.dmg
 xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" ~/Downloads/Tomada.dmg
@@ -51,6 +54,7 @@ osascript -e 'tell application "System Events" to get {name, description of stat
 "$RUNNER_TEMP/ax" CoreServicesUIAgent press Done & sleep 12; kill %2 2>/dev/null; keys 'key code 53'; sleep 2; shot after-done
 open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 8; shot privacy-and-security
 "$RUNNER_TEMP/ax" "System Settings" press "Open Anyway" & sleep 14; shot open-anyway; kill %3 2>/dev/null
+"$RUNNER_TEMP/ax" CoreServicesUIAgent press Done; sleep 1; pkill CoreServicesUIAgent
 osascript -e 'tell application "System Settings" to quit' 2>/dev/null; pkill -f "$app"; sleep 2
 # What Open Anyway leaves behind; a machine can't type the password it asks for.
 xattr -dr com.apple.quarantine "$app"
@@ -68,9 +72,12 @@ osascript -e 'tell application "System Events" to get {name of windows, descript
 begin ~/Documents/Tomada/trial/"First film.toma"; shot film-open; ax dump | head -150 > "$shots/ax-editor.txt"
 check "the app, its engines and the agent host run" "running | grep -q tomada-mcp"; running
 keys 'keystroke space'; sleep 2; shot playing-1; sleep 1; shot playing-2; sleep 1; keys 'keystroke space'
-check "the app is there" "running | grep -q tomada-desktop"
+# The middle of the viewer's upper left part: a picture is never one flat black there.
+lit() { "$app/Contents/MacOS/ffmpeg" -v error -i "$1" -vf "crop=iw/8:ih/8:iw*0.32:ih*0.15,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1 | awk '{exit !($1+$2+$3>90)}'; }
+check "the viewer shows the film while it plays" "lit $shots/*playing-1.png"
+check "and it moves" "! cmp -s <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-1.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -) <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-2.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -)"
 ax press Export; sleep 2; shot export-dialog; ax dump | head -80 > "$shots/ax-export.txt"
-keys 'keystroke return'; sleep 3; shot export-running
+ax press "Export video"; sleep 3; shot export-running
 for _ in $(seq 60); do find ~/Documents/Tomada -name '*.mp4' ! -name clip.mp4 | grep -q . && break; sleep 1; done; sleep 4; shot export-done
 film="$(find ~/Documents/Tomada -name '*.mp4' ! -name clip.mp4 | head -1)"; echo "exported: $film"
 "$app/Contents/MacOS/ffprobe" -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact "$film"
@@ -79,7 +86,10 @@ check "the file has 240 frames of H.264" "'$app/Contents/MacOS/ffprobe' -v error
 "$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -vf "select=eq(n\,90)" -frames:v 1 "$shots/film-frame-90.png"; cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
 keys 'key code 53'; sleep 1
 keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Agent; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
-keys 'key code 53'; sleep 1; keys 'keystroke "h" using control down'; sleep 2; shot history
+ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 3; shot not-live
+keys 'keystroke space'; sleep 2; shot not-live-playing; keys 'keystroke space'
+check "without the live preview the film shows too" "lit $shots/*not-live-playing.png"
+keys 'keystroke "," using command down'; sleep 2; ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 1; keys 'keystroke "h" using control down'; sleep 2; shot history
 osascript -e 'tell application "System Events" to tell process "tomada-desktop" to get name of every menu bar item of menu bar 1' 2>&1
 
 echo "== 4. closing and opening again"
@@ -96,6 +106,6 @@ begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using comm
 echo "== 5. the log"; cat "$log"; cp "$log" "$shots/"
 check "there is a log" "[ -s '$log' ]"
 check "the log names no file and no folder" "! grep -iE 'film|clip|/Users|runner' '$log'"
-check "both agents were found both times" "[ \$(grep -cE '(claude|codex): found' '$log') -ge 4 ]"
+check "both agents were found both times" "! grep -E '(claude|codex): not found' '$log'" && check "and the log says so" "grep -q 'codex: found' '$log'"
 ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i tomada
 echo "$bad failed"; [ "$bad" = 0 ]

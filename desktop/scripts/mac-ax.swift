@@ -25,7 +25,7 @@ for _ in 0..<20 {
         }
     } else {
         found = walk(root, 0) { e, role, names in
-            guard ["AXButton", "AXMenuItem", "AXRadioButton", "AXLink"].contains(role), names.contains(args[3]) else { return false }
+            guard ["AXButton", "AXMenuItem", "AXRadioButton", "AXLink", "AXCheckBox", "AXSwitch"].contains(role), names.contains(args[3]) else { return false }
             return AXUIElementPerformAction(e, "AXPress" as CFString) == .success
         }
         if found { print("pressed \(args[3])") }

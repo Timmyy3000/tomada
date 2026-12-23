@@ -1,0 +1,33 @@
+<!doctype html><meta charset="utf-8"><style>body{background:#444;color:#fff;font:12px sans-serif;margin:8px}div{display:inline-block;margin:6px;width:290px}canvas{width:280px;height:158px;display:block}</style><body><script>
+// The live preview's own way of drawing (src/live/view.ts), and ways that differ from it by one thing each.
+const V = `#version 300 es
+out vec2 at; void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2); at=vec2(p.x,1.0-p.y); gl_Position=vec4(p*2.0-1.0,0.0,1.0);} `;
+const VB = `#version 300 es
+in vec2 p; out vec2 at; void main(){ at=vec2(p.x,1.0-p.y); gl_Position=vec4(p*2.0-1.0,0.0,1.0);} `;
+const F = `#version 300 es
+precision highp float; uniform sampler2D frame; in vec2 at; out vec4 color; void main(){ color=vec4(texture(frame,at).rgb,1.0);} `;
+const F1 = F.replace("vec4(texture(frame,at).rgb,1.0)", "vec4(at,0.0,1.0)");
+const W=640,H=360, lines=[];
+const pixels=(n,w=W,h=H)=>{const d=new Uint8Array(w*h*4);for(let i=0;i<w*h;i++){d[i*4]=(i%w)*255/w;d[i*4+1]=200;d[i*4+2]=(n*8)%256;d[i*4+3]=255}return d};
+function one(name,o={}){
+  const box=document.createElement("div"),c=document.createElement("canvas");box.append(name,c);document.body.append(box);
+  if(o.first){c.width=W;c.height=H}
+  if(o.two){c.width=W;c.height=H;const x=c.getContext("2d");x.putImageData(new ImageData(new Uint8ClampedArray(pixels(1).buffer),W,H),0,0);return}
+  const gl=c.getContext("webgl2",{antialias:!!o.aa,alpha:!!o.alpha,depth:false,preserveDrawingBuffer:!!o.keep});
+  if(!gl){lines.push(name+": no webgl2");return}
+  const p=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,o.buffer?VB:V],[gl.FRAGMENT_SHADER,o.plain?F1:F]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))lines.push(name+": "+gl.getShaderInfoLog(h));gl.attachShader(p,h)}
+  gl.linkProgram(p);gl.useProgram(p);
+  if(o.buffer){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,2,0,0,2]),gl.STATIC_DRAW);const l=gl.getAttribLocation(p,"p");gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0)}
+  const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
+  for(const[k,v]of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+  let n=0,sized=false,said=false;
+  const draw=()=>{n++;const d=pixels(n);if(sized)gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,W,H,gl.RGBA,gl.UNSIGNED_BYTE,d);else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,W,H,0,gl.RGBA,gl.UNSIGNED_BYTE,d);sized=true;
+    if(c.width!==W||c.height!==H){c.width=W;c.height=H}
+    gl.viewport(0,0,W,H);if(o.clear){gl.clearColor(1,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT)}else gl.drawArrays(gl.TRIANGLES,0,3);
+    if(!said||n===30){said=true;const px=new Uint8Array(4);gl.readPixels(W/2,H/2,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);lines.push(`${name} #${n}: middle ${[...px]} error ${gl.getError()} linked ${gl.getProgramParameter(p,gl.LINK_STATUS)}`)}};
+  draw();if(o.goes)setInterval(()=>requestAnimationFrame(draw),33);
+}
+one("as in the app, once");one("as in the app, playing",{goes:1});one("cleared red",{clear:1});one("no texture",{plain:1});one("with a vertex buffer",{buffer:1});one("sized before",{first:1});one("kept buffer",{keep:1});one("with alpha",{alpha:1});one("2d canvas",{two:1});
+window.onerror=(m)=>lines.push("page error "+m);
+function said(){const g=document.createElement("canvas").getContext("webgl2");const i=g?.getExtension("WEBGL_debug_renderer_info");return [navigator.userAgent,i&&g.getParameter(i.UNMASKED_RENDERER_WEBGL),...lines].join("\n")}
+</script>
