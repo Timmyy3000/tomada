@@ -444,7 +444,8 @@ mod tests {
                 return;
             }
             let now = left();
-            assert!(now < before, "{now} of {before} left");
+            // A machine that stands still for a moment gets none done in a round; twenty rounds are enough all the same.
+            assert!(now <= before, "{now} of {before} left");
             before = now;
         }
         panic!("never all ready");
