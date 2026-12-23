@@ -23,6 +23,8 @@ The frames come from `scripts/editable_type.py`, which drives the real server ov
   "size_px": 72, "x": 1216, "y": 640, "align": "right" }
 ```
 
+`font` and `fallback` take a name instead of a hash: `DM Sans 700` or another [bundled font](reference.md), which needs no import, or the name of a font file the project has, with or without its ending. Capitals, spaces and hyphens do not matter, and `Bold` is 700. Stored are the hashes. A family alone, such as `Inter`, means its one font; when the project has several, the refusal lists them.
+
 `x`, `y` is a point on the baseline. `align` says whether that point is the left end, the middle or the right end of the line, whatever the direction of the text. `direction` is `auto` (from the first strongly directional character), `ltr` or `rtl`.
 
 **Nothing is drawn wrong in silence.** If no font in the chain has a character, the edit is refused and the message names the character; there is never a missing-glyph box. A glyph with no outline (a colour or bitmap glyph) is refused too. `layer_inspect` reports `clipped` when outlines leave the canvas.

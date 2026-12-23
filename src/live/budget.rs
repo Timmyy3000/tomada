@@ -47,6 +47,12 @@ pub fn decoder(pixels: u64, threads: u32) -> u64 {
     program + pixels * (pixel + thread * u64::from(threads))
 }
 
+/// The pixels to reckon a decoder by: two and a quarter times as many as there are for a video read with its
+/// transparency, whose pictures are deeper and have a fourth plane. Counted with ProRes 4444.
+pub fn weight(pixels: u64, clear: bool) -> u64 {
+    if clear { pixels * 9 / 4 } else { pixels }
+}
+
 /// Finished pictures that wait in FFmpeg for the pipe. It would keep eight.
 pub fn queue(threads: u32) -> u32 {
     (threads / 2).max(1)

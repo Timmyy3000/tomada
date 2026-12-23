@@ -28,7 +28,7 @@ use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, stall, store, svg, text, timing};
+use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing};
 
 mod effects;
 mod landed;
@@ -43,7 +43,12 @@ pub use live::Film;
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
 /// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
-const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+const MAX_RANGE_SAMPLES: i64 = 518_400_000;
+/// The longest programme brought to a loudness, in samples: 11 hours at 48 kHz.
+const MAX_PROGRAMME_SAMPLES: i64 = 2_000_000_000;
+/// Quiet stretches and clips `audio_measure` lists at most.
+const MOST_QUIET: usize = 10;
+const MOST_CLIPS: usize = 20;
 /// How long the cutout models stay loaded after their last use.
 const MODELS_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 /// A frame given to the card, or already drawn.
@@ -98,6 +103,17 @@ const FRAMES_AHEAD: usize = 3;
 /// while they are read ahead.
 const READ_AHEAD_BYTES: usize = 128 << 20;
 
+/// Samples of a file's sound in memory at once while it is resampled.
+const SOURCE_AT_ONCE: i64 = 1 << 20;
+
+/// How long a frame of a clip that goes backwards waits for a small copy that is being made:
+/// decoders started in the meantime would only hold that up.
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Frames apart from each other that one decoder is asked for: each is a part
+/// of its command, which has an end.
+const APART: usize = 400;
+
 /// How many frames of a clip wait to be drawn, when at most `clips` share the
 /// picture with it. Counted with them are the one last drawn, the one in the
 /// making and the one the decoder fills, each `pixels` large, and as many of
@@ -106,6 +122,12 @@ fn frames_ahead(clips: usize, pixels: usize, matte: usize) -> usize {
     // RGB8 as it is read, RGBA for the card; a matte is kept as its brightness.
     let (waiting, held) = (pixels * 4 + matte, pixels * (3 + 4 + 4) + matte * (3 + 1 + 1));
     ((READ_AHEAD_BYTES / clips.max(1)).saturating_sub(held) / waiting.max(1)).min(FRAMES_AHEAD)
+}
+
+/// How many frames of so many pixels a clip that goes backwards has in memory at
+/// once, in `room` bytes: the more, the seldomer a file is gone through again.
+fn backwards_at_once(room: usize, pixels: u64) -> usize {
+    (room as u64 / (pixels * 4).max(1)).clamp(1, 240) as usize
 }
 
 /// A source frame read ahead: as it is, if it goes out so, and for the card, if it is drawn.
@@ -174,6 +196,8 @@ struct Source {
     file: PathBuf,
     width: u32,
     height: u32,
+    /// The codec of a video that is drawn with its transparency.
+    clear: Option<String>,
 }
 
 enum Waiting {
@@ -186,13 +210,34 @@ impl Source {
     fn pixels(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
+
+    /// The pixels its decoder is reckoned by.
+    fn weight(&self) -> u64 {
+        budget::weight(self.pixels(), self.clear.is_some())
+    }
+
+    /// What its frames are kept in memory under: apart from those of the same
+    /// media as a whole rectangle.
+    fn name(&self) -> String {
+        if self.clear.is_some() { format!("{} clear", self.media) } else { self.media.clone() }
+    }
+
+    /// One of its frames as decoded, for the card.
+    fn picture(&self, frame: &[u8]) -> image::Rgba {
+        image::Rgba { width: self.width, height: self.height, data: Arc::new(image::drawn(frame, self.clear.is_some())) }
+    }
+}
+
+/// The codec to read clip `c` of `video` with its transparency by, when it is drawn with it.
+fn clear_of(c: &Clip, video: &VideoInfo) -> Option<String> {
+    c.clear.then(|| video.codec.clone())
 }
 
 impl Waiting {
     /// What a picture decoder of a live preview takes, in bytes.
     fn takes(&self) -> Option<u64> {
         match self {
-            Waiting::Frames(of, r) => Some(budget::decoder(of.pixels(), r.threads().unwrap_or(budget::THREADS[0]))),
+            Waiting::Frames(of, r) => Some(budget::decoder(of.weight(), r.threads().unwrap_or(budget::THREADS[0]))),
             Waiting::Sound(..) => None,
         }
     }
@@ -351,7 +396,7 @@ impl Warm {
 
     /// What one more decoder of `key` would take, in bytes.
     fn price(&self, key: &Source) -> u64 {
-        budget::decoder(key.pixels(), self.threads)
+        budget::decoder(key.weight(), self.threads)
     }
 
     /// Whether so many picture decoders, which take so many bytes together, are too many to keep.
@@ -484,6 +529,9 @@ pub struct MixOptions {
     pub master_gain_db: Option<f64>,
     pub loudness_target: Option<f64>,
     pub peak_ceiling: Option<f64>,
+    /// With `loudness_target`: take down the peaks that would go over the
+    /// ceiling, rather than hold the whole mix under it. See [`Limiting`].
+    pub limiter: bool,
     pub overwrite: bool,
     pub clean: bool,
 }
@@ -503,8 +551,8 @@ struct SoundJob {
     media: String,
     file: PathBuf,
     channels: u32,
-    /// The file's rate and the mix's, when they differ.
-    resampled: Option<(u32, u32)>,
+    /// The file's rate and the mix's, when they differ; see [`rates`].
+    resampled: Option<(i64, i64)>,
     first: i64,
     end: i64,
     /// The range asked for.
@@ -564,6 +612,14 @@ fn seek_exact(info: &MediaInfo) -> bool {
     info.audio.as_ref().is_some_and(|a| a.codec.starts_with("pcm_") || a.codec == "flac" || a.codec == "mp3")
 }
 
+/// The rates sound is resampled between, when it is: from the file's to the
+/// mix's, or at a speed, either way, from as many times the file's. Whole numbers.
+fn rates(source: u32, rate: u32, speed: Option<Time>) -> Option<(i64, i64)> {
+    let speed = speed.unwrap_or(Time::int(1));
+    let (from, to) = (i64::from(source) * speed.num().abs(), i64::from(rate) * speed.den());
+    (from != to).then_some((from, to))
+}
+
 /// The key a play run's decoder waits under, apart from exact ones.
 fn seek_key(media: &str) -> String {
     format!("{media}#seek")
@@ -573,7 +629,7 @@ impl SoundJob {
     /// The source samples the decode reads, filter halos included.
     fn source_range(&self) -> (i64, i64) {
         match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(self.first, self.end),
+            Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(self.first, self.end),
             None => (self.first, self.end),
         }
     }
@@ -581,27 +637,45 @@ impl SoundJob {
     /// Decode `first .. end`. Needs nothing of the workspace, so it can run on another thread.
     fn decode(&mut self) -> Result<Vec<f32>> {
         let (a, b) = self.source_range();
-        let raw = match self.run.is_some() {
-            true => match self.read_run(a, b) {
-                Ok(raw) => raw,
-                // A seek that did not arrive: decode from the start instead.
-                Err(_) => {
-                    self.run = None;
-                    self.reader = None;
-                    self.exact = true;
-                    self.read_new = true;
-                    read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
-                }
-            },
-            false => {
-                self.read_new = true;
-                read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
+        if self.run.is_some() {
+            // The window of a play run is a second at most, and is read whole.
+            if let Ok(raw) = self.read_run(a, b) {
+                return Ok(match self.resampled {
+                    Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).run(&raw, a, self.first, self.end),
+                    None => raw,
+                });
             }
+            // A seek that did not arrive: decode from the start instead.
+            self.run = None;
+            self.reader = None;
+            self.exact = true;
+        }
+        self.read_new = true;
+        let Some((source_rate, rate)) = self.resampled else {
+            return read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b);
         };
-        Ok(match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).run(&raw, a, self.first, self.end),
-            None => raw,
-        })
+        // Some of the source at a time: a fast clip has up to a hundred times as much of it as of sound.
+        let mut resampler = resample::Resampler::paced(source_rate, rate);
+        let step = resampler.made_from(SOURCE_AT_ONCE);
+        let mut out = Vec::with_capacity((self.end - self.first).max(0) as usize * 2);
+        let (mut raw, mut from, mut at) = (Vec::new(), a, self.first);
+        while at < self.end {
+            let to = at.saturating_add(step).min(self.end);
+            let (a, b) = resampler.needs(at, to);
+            // What the last ones were made from and these are too.
+            raw.drain(..(a - from) as usize * 2);
+            from = a;
+            let have = from + (raw.len() / 2) as i64;
+            if self.reader.is_none() && at > self.first && have > 0 {
+                // The file is over.
+                raw.resize((b - from) as usize * 2, 0.0);
+            } else if b > have {
+                raw.extend(read_source(&mut self.reader, &mut self.started, &self.file, self.channels, have, b)?);
+            }
+            out.extend(resampler.run(&raw, from, at, to));
+            at = to;
+        }
+        Ok(out)
     }
 
     /// Source samples `a .. b` from the play run: what it holds, then
@@ -614,9 +688,10 @@ impl SoundJob {
         let reader_at_end = self.reader.as_ref().is_some_and(|r| r.at() == run.end());
         // A start a little past the run reads on from its decoder rather than seeking again.
         let near = a <= run.end() || (reader_at_end && a - run.end() <= READ_ON_SECONDS * rate as i64);
-        let held = a >= run.first && near && (b <= run.end() || reader_at_end);
+        let held = a.max(0) >= run.first && near && (b <= run.end() || reader_at_end);
         if !held {
-            let first = a.max(0);
+            // One that is new begins where it was told to, which may be long before.
+            let first = if run.buf.is_empty() { a.min(run.first) } else { a }.max(0);
             run.first = first;
             run.buf.clear();
             self.reader = Some(SoundReader::open_seek(&self.file, self.channels, first, offset, rate, samples, PREROLL_SECONDS)?);
@@ -709,9 +784,72 @@ struct Mixed {
     /// The clips counted in `sources`, and those of them decoded for this mix.
     heard: Vec<String>,
     decoded_clips: Vec<String>,
+    /// How high each clip was, before the project's master level.
+    traces: Vec<listen::Trace>,
     /// False when some source's samples were started from a seek and may
     /// differ from a decode from the start (decision 0047).
     exact: bool,
+}
+
+/// What [`Workspace::heard`] finds in a range.
+struct Heard {
+    spans: Vec<AudioSpan>,
+    gains: Vec<GainTiming>,
+    fades: Vec<FadeTiming>,
+    ducks: Vec<DuckTiming>,
+    silent_tracks: Vec<u32>,
+}
+
+/// The sound of a render as it is written: what a `.wav` holds, or bare samples.
+struct SoundFile {
+    file: std::io::BufWriter<std::fs::File>,
+    /// Of the samples, and of the file when it has a header.
+    samples: Sha256,
+    whole: Option<Sha256>,
+    peak: f64,
+    /// Samples still to come.
+    left: usize,
+}
+
+impl SoundFile {
+    /// For `frames` samples; `rate` for a header.
+    fn new(path: &Path, frames: usize, rate: Option<u32>) -> Result<SoundFile> {
+        let file = std::fs::File::create(path).map_err(Self::failed)?;
+        let mut out = SoundFile { file: std::io::BufWriter::new(file), samples: Sha256::new(), whole: None, peak: 0.0, left: frames };
+        if let Some(rate) = rate {
+            let header = audio::wav_header(frames, rate);
+            out.file.write_all(&header).map_err(Self::failed)?;
+            out.whole = Some(Sha256::new_with_prefix(&header));
+        }
+        Ok(out)
+    }
+
+    fn failed(e: std::io::Error) -> Error {
+        let code = if e.kind() == std::io::ErrorKind::StorageFull { Code::NoSpace } else { Code::Io };
+        Error::new(code, format!("writing audio: {e}"))
+    }
+
+    fn write(&mut self, pcm: &[f32]) -> Result<()> {
+        let bytes = pcm_bytes(pcm);
+        self.samples.update(&bytes);
+        if let Some(whole) = self.whole.as_mut() {
+            whole.update(&bytes);
+        }
+        self.peak = pcm.iter().fold(self.peak, |m, v| m.max((*v as f64).abs()));
+        self.left = self.left.saturating_sub(pcm.len() / 2);
+        self.file.write_all(&bytes).map_err(Self::failed)
+    }
+
+    /// Silence for what never came, as past the end of the timeline, and the
+    /// hashes of the samples and of the file.
+    fn finish(mut self) -> Result<(String, String, f64)> {
+        while self.left > 0 {
+            self.write(&vec![0.0; self.left.min(BLOCK) * 2])?;
+        }
+        self.file.flush().map_err(Self::failed)?;
+        let samples = hex(&self.samples.finalize());
+        Ok((samples.clone(), self.whole.map_or(samples, |w| hex(&w.finalize())), self.peak))
+    }
 }
 
 /// How a long call is followed and stopped: a flag another thread sets to
@@ -851,6 +989,9 @@ pub struct Workspace {
     warm: Warm,
     /// Sound decoders started, for tests.
     sound_starts: u64,
+    /// While a long mix is made block by block: the decoders of the clips it
+    /// goes on with, by media, the newest last. They wait however long a block takes.
+    mixing: Option<Vec<(String, SoundReader)>>,
     /// Picture decoders started, for tests.
     frame_starts: u64,
     /// Set while mixing for a player, which may start deep sound from a seek.
@@ -883,6 +1024,8 @@ pub struct Workspace {
     /// The layers of the last scene laid out, by all that decides how: the
     /// next one, most often the same project after an edit, needs few new.
     laid: HashMap<Vec<u8>, Arc<Drawn>>,
+    /// Caption cues laid out, by all that decides how they lie.
+    cues: HashMap<Vec<u8>, Arc<crate::captions::Laid>>,
     fonts: Fonts,
     /// Source frames of previews, kept to draw them again after an edit.
     sources: Frames,
@@ -1067,6 +1210,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if let Some((width, height)) = o.still {
             field(&mut h, "over picture read at", &[width.to_le_bytes(), height.to_le_bytes()].concat());
         }
+        if o.placed.clear && o.still.is_none() {
+            field(&mut h, "over with its transparency", &[]);
+        }
         if o.placed.mixed {
             field(&mut h, "over mixed with the next", &[]);
         }
@@ -1148,6 +1294,9 @@ struct Assets<'a> {
 /// Chinese or Japanese is many megabytes to read and check.
 type Fonts = HashMap<String, shape::Font>;
 
+/// Most bytes of caption cues kept laid out.
+const MAX_CUE_BYTES: usize = 32 << 20;
+
 /// Most bytes of fonts kept.
 const MAX_FONT_BYTES: usize = 64 << 20;
 
@@ -1202,7 +1351,7 @@ fn glyphs(lines: &[crate::shape::Line]) -> Vec<&crate::text::Shape> {
 struct CueDrawn {
     first: i64,
     end: i64,
-    laid: crate::captions::Laid,
+    laid: Arc<crate::captions::Laid>,
     /// The cue's text and resolved style: all that decides how it is drawn.
     stored: Vec<u8>,
 }
@@ -1213,17 +1362,25 @@ impl CueDrawn {
     }
 
     /// Its backing (black at 60%) or its shadow (black at 50%, softened),
-    /// then its text, white, all over `over` pictures.
-    fn groups(&self, over: usize) -> Vec<Group<'_>> {
+    /// then the outline of all its letters and the letters, over `over` pictures.
+    /// `cast` is what [`outline_shadow`](crate::captions::Laid::outline_shadow) made.
+    fn groups<'a>(&'a self, cast: &'a [text::Shape], over: usize) -> Vec<Group<'a>> {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
             out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over, looks: None });
+            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: self.laid.softness(), over, looks: None });
         }
-        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0, over, looks: None });
+        if !cast.is_empty() {
+            // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
+            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5 };
+            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false }], blur: self.laid.softness(), over, looks: Some(looks) });
+        }
+        let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false };
+        let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false });
+        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None });
         out
     }
 }
@@ -1746,7 +1903,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), live_shares: (0, 0), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), live_shares: (0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2079,10 +2236,11 @@ impl Workspace {
     /// modified time its stamp records (decision 0044): importing it again
     /// then reads nothing. Several media may have been imported from one
     /// path as its content changed; the one whose stamp matches is the one.
-    /// A file `media_verify` found changed has no stamp, so it is read again.
+    /// A file `media_verify` found changed has no stamp, so it is read again,
+    /// and so is a video that was never asked whether it has transparency.
     fn imported_unchanged(known: &HashMap<String, Vec<(MediaInfo, u64, i64)>>, target: &ImportTarget) -> Option<MediaInfo> {
         let (size, modified) = target.stamp;
-        known.get(&target.relative)?.iter().find(|(_, s, m)| *s == size && *m == nanos(modified)).map(|(info, _, _)| info.clone())
+        known.get(&target.relative)?.iter().find(|(info, s, m)| *s == size && *m == nanos(modified) && !store::unasked(info)).map(|(info, _, _)| info.clone())
     }
 
     /// Import many files at once, reading up to [`import_jobs`] of them side
@@ -2183,6 +2341,7 @@ impl Workspace {
         };
         let (mut info, index) = read.probed?;
         info.hash = hash;
+        store::tell_of_older_clips(conn, &mut info)?;
         store::import_media(conn, &info, &index)?;
         // What the file looked like when it was read, so a later process need
         // not read it all; it is unchanged since, as checked above.
@@ -3008,7 +3167,7 @@ impl Workspace {
 
     /// The cues that show on output frames `first .. end`, laid out, unless
     /// the caption track is hidden.
-    fn lay_captions(conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
+    fn lay_captions(&mut self, conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
         let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         // Each imported font is read once.
@@ -3020,15 +3179,26 @@ impl Workspace {
             }
             let style = crate::captions::style_of(&track.style, cue);
             let imported = crate::captions::fonts_of(&track.style, cue);
-            for hash in &imported {
-                if !read.contains_key(hash) {
-                    read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
-                }
-            }
-            let fonts: Vec<&[u8]> = imported.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
-            let laid = crate::captions::lay(&fonts, cue, &style, canvas)?;
             // The text, the style and every font it may draw from.
             let stored = serde_json::to_vec(&(&cue.text, &style, &imported)).expect("a cue serialises");
+            let key = [&stored[..], &canvas.width.to_le_bytes(), &canvas.height.to_le_bytes()].concat();
+            let laid = match self.cues.get(&key) {
+                Some(laid) => laid.clone(),
+                None => {
+                    for hash in &imported {
+                        if !read.contains_key(hash) {
+                            read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
+                        }
+                    }
+                    let fonts: Vec<&[u8]> = imported.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
+                    let laid = Arc::new(crate::captions::lay(&fonts, cue, &style, canvas)?);
+                    if self.cues.values().map(|l| l.bytes()).sum::<usize>() + laid.bytes() > MAX_CUE_BYTES {
+                        self.cues.clear();
+                    }
+                    self.cues.insert(key, laid.clone());
+                    laid
+                }
+            };
             out.push(CueDrawn { first: a, end: b, laid, stored });
         }
         Ok(out)
@@ -3049,14 +3219,13 @@ impl Workspace {
     fn composite_ahead(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Drawing> {
         let clock = timing::start();
         let made = scene.made(frame)?;
+        let cues: Vec<(&CueDrawn, Vec<text::Shape>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| (c, c.laid.outline_shadow())).collect();
         let mut groups = scene.groups(&made, scene.looks(frame)?, seats);
         timing::add("cpu: pose the layers", clock);
-        if let Some(frame) = frame {
-            groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(|c| c.groups(over.len())));
-        }
+        groups.extend(cues.iter().flat_map(|(c, cast)| c.groups(cast, over.len())));
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
@@ -3204,7 +3373,7 @@ impl Workspace {
         stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
         let mut scene = self.scene(conn, state)?;
-        scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
+        scene.captions = self.lay_captions(conn, tl, scene.canvas, first, end)?;
         let clock = timing::add("prepare: lay out every layer", clock);
         let Canvas { width, height } = scene.canvas;
         let plain = state.layers.is_empty();
@@ -3225,7 +3394,8 @@ impl Workspace {
             if !files.contains_key(clip) {
                 let (width, height) = size_of(*clip)?;
                 let media = &tl.clips[*clip].media;
-                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height });
+                let clear = library[media].info.video.as_ref().and_then(|v| clear_of(&tl.clips[*clip], v));
+                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear });
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
@@ -3240,7 +3410,7 @@ impl Workspace {
             if let Some(hash) = &m.matte {
                 let info = &library.get(hash).ok_or_else(|| Error::new(Code::NotFound, format!("the matte of clip {:?}, media {hash}, is not imported in this project", tl.clips[clip].id)))?.info;
                 let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
-                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height });
+                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None });
             } else if let Some(laid) = mask::Laid::new(m, |hash| store::asset_bytes(conn, hash))? {
                 scene.masks.insert(clip, laid);
             }
@@ -3379,6 +3549,9 @@ impl Workspace {
         let mut ahead: HashMap<usize, Ahead<Taken>> = HashMap::new();
         let mut matte_ahead: HashMap<usize, Ahead<Arc<Vec<u8>>>> = HashMap::new();
         let mut matte_readers: HashMap<usize, FrameReader> = HashMap::new();
+        // Of a clip that goes backwards some frames are read at once, forwards, and shown from the last.
+        let mut back: HashMap<usize, HashMap<i64, Arc<image::Rgba>>> = HashMap::new();
+        let mut matte_back: HashMap<usize, HashMap<i64, Arc<Vec<u8>>>> = HashMap::new();
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
         // The pictures of the clips showing now, each as large as it is read.
@@ -3483,23 +3656,44 @@ impl Workspace {
             // memory, and those found there are not decoded. A clean one has no part in that.
             let mut held: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
             if preview && !direct[offset] {
+                // While a live preview plays, the next frame of such a clip is one before this one.
+                let live_back = self.warm.live && remember && self.soft.is_none();
+                // It is shown from small copies, which are made in good time; without one, a few are read at once.
+                let sharing: usize = stack.iter().map(|(clip, _)| &tl.clips[*clip]).filter(|c| c.backwards()).map(|c| 1 + c.mask.as_ref().is_some_and(|m| m.matte.is_some()) as usize).sum();
+                let mut copied: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
                 let mut wanted: Vec<(&Source, i64)> = Vec::new();
                 for (clip, source) in stack {
-                    if !stills.contains(clip) {
-                        wanted.push((&files[clip], *source));
-                    }
-                    if let Some(frame) = matte_of(*clip, *source, offset)? {
-                        wanted.push((&mattes[clip], frame));
+                    let c = &tl.clips[*clip];
+                    let own = (!stills.contains(clip)).then(|| (&files[clip], *source));
+                    let matte = matte_of(*clip, *source, offset)?.map(|frame| (&mattes[clip], frame));
+                    for ((of, frame), is_matte) in own.map(|o| (o, false)).into_iter().chain(matte.map(|m| (m, true))) {
+                        if live_back && c.backwards() {
+                            if let Some(copy) = self.warm.playing.then(|| self.small.get_soon(&of.name(), frame, COPY_WAIT)).flatten() {
+                                copied.insert((of.name(), frame), Arc::new(copy));
+                                continue;
+                            }
+                            let shown = |k: i64| {
+                                let into = Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).ok().filter(|into| *into < c.duration)?;
+                                let frame = c.frame_at(&library[&c.media].index, into).ok()?;
+                                if is_matte { mask::matte_frame(tl, *clip, library, frame, k).ok()?.map(|(_, frame)| frame) } else { Some(frame) }
+                            };
+                            let coming = (first + offset as i64..).map_while(shown);
+                            self.before_it(of, &library[&of.media], frame, coming, sharing)?;
+                        }
+                        wanted.push((of, frame));
                     }
                 }
                 held = match self.soft.take() {
                     Some(small) => small,
                     None => self.held(&wanted, library, remember)?,
                 };
+                held.extend(copied);
             }
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            back.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            matte_back.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             pictured.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
@@ -3534,27 +3728,54 @@ impl Workspace {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
+                if !preview && tl.clips[clip].backwards() {
+                    // As many as there is room for, among the clips that show with it.
+                    let sharing = stacks[offset..].iter().take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
+                    let room = |of: &Source| backwards_at_once(READ_AHEAD_BYTES / sharing.max(1), of.pixels());
+                    if !back.get(&clip).is_some_and(|b| b.contains_key(&source)) {
+                        // Those of before go first.
+                        back.remove(&clip);
+                        let of = &files[&clip];
+                        let made = self.some_frames(of, &library[&of.media], run(), room(of), |read| Arc::new(of.picture(read)))?;
+                        back.insert(clip, made);
+                    }
+                    if let Some(first) = matte_of(clip, source, offset)? {
+                        if !matte_back.get(&clip).is_some_and(|b| b.contains_key(&first)) {
+                            matte_back.remove(&clip);
+                            let of = &mattes[&clip];
+                            let frames = run().map(|f| matte_of(clip, f, offset)).collect::<Result<Vec<_>>>()?;
+                            let made = self.some_frames(of, &library[&of.media], frames.into_iter().flatten(), room(of), |read| Arc::new(mask::brightness(read, 3)))?;
+                            matte_back.insert(clip, made);
+                        }
+                    }
+                    continue;
+                }
                 // Read on a thread beside this one, or here: a clip stays with what it began with.
                 let waiting = if preview || readers.contains_key(&clip) {
                     0
                 } else if ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
                     1
                 } else {
-                    let pixels = |of: &Source| of.width as usize * of.height as usize;
+                    // Four bytes to a pixel with transparency where there are three without.
+                    let pixels = |of: &Source| of.width as usize * of.height as usize * if of.clear.is_some() { 4 } else { 3 } / 3;
                     let sharing = stacks[offset..].iter().zip(&passed[offset..]).filter(|(_, passed)| !**passed).map(|(s, _)| s).take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
                     frames_ahead(sharing, pixels(&files[&clip]), mattes.get(&clip).map_or(0, pixels)).max(ahead.contains_key(&clip) as usize)
                 };
                 // Of frames apart from each other only those are read, however large, on a thread that
                 // a cancel can end while it is still on its way to the next.
-                if waiting > 0 || (these.is_some() && !preview) {
+                let apart = these.is_some() || tl.clips[clip].pace() >= Time::int(2);
+                if waiting > 0 || (apart && !preview) {
                     let rising = |mut frames: Vec<i64>| {
                         frames.sort_unstable();
                         frames.dedup();
+                        if apart {
+                            frames.truncate(APART);
+                        }
                         frames
                     };
                     if !ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
                         let of = &files[&clip];
-                        let (width, height) = (of.width, of.height);
+                        let shape = of.clone();
                         // Which of them go out as they are and which are drawn.
                         let mut uses: HashMap<i64, (bool, bool)> = HashMap::new();
                         let shown = stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
@@ -3563,18 +3784,20 @@ impl Workspace {
                             (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
                         }
                         let frames = rising(uses.keys().copied().collect());
-                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
+                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, apart.then_some(&frames[..]))?;
                         ahead.remove(&clip);
-                        ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, rgb| {
+                        ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, read| {
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
-                            Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(rgb)) })) }
+                            // One with transparency never goes out as it is.
+                            let clear = shape.clear.is_some();
+                            Taken { rgb: (whole && !clear).then(|| Arc::new(read.to_vec())), rgba: (drawn || clear).then(|| Arc::new(shape.picture(read))) }
                         }));
                     }
                     if let Some(first) = matte_of(clip, source, offset)? {
                         if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
                             let of = &mattes[&clip];
                             let frames = rising(run().map(|f| matte_of(clip, f, offset)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
-                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
+                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, apart.then_some(&frames[..]))?;
                             matte_ahead.remove(&clip);
                             matte_ahead.insert(clip, Ahead::new(reader, frames, waiting, |_, rgb| Arc::new(mask::brightness(rgb, 3))));
                         }
@@ -3582,7 +3805,7 @@ impl Workspace {
                     continue;
                 }
                 let twice = live && stack[..nth].iter().any(|(c, s)| *s == source && files[c] == files[&clip]);
-                if !twice && !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
+                if !twice && !held.contains_key(&(files[&clip].name(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview, None)?);
                 }
@@ -3600,6 +3823,7 @@ impl Workspace {
                 let (clip, source) = stack[0];
                 let clock = timing::start();
                 let rgb = &match ahead.get_mut(&clip) {
+                    _ if back.contains_key(&clip) => Taken { rgb: None, rgba: back[&clip].get(&source).cloned() }.whole()?,
                     Some(ahead) => ahead.frame_unless(source, &|| job.check())?.whole()?,
                     None => Arc::new(readers.get_mut(&clip).expect("opened above").frame(source)?.to_vec()),
                 };
@@ -3618,18 +3842,18 @@ impl Workspace {
             let mut read: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
             // One frame of a clip's media or of its matte: from memory, or read now and then kept there.
             let mut take = |of: &Source, frame: i64, reader: Option<&mut FrameReader>| -> Result<Arc<image::Rgba>> {
-                let named = (of.media.clone(), frame);
+                let named = (of.name(), frame);
                 if let Some(picture) = held.get(&named).or_else(|| read.get(&named)) {
                     return Ok(picture.clone());
                 }
                 let clock = timing::start();
                 let rgb = reader.expect("opened above").frame(frame)?;
                 let clock = timing::add("decode: read a source frame", clock);
-                let made = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(image::rgba_of(rgb)) });
+                let made = Arc::new(of.picture(rgb));
                 timing::add("cpu: RGB to RGBA", clock);
                 stall::stage("making the pictures");
                 if remember {
-                    sources.put(&of.media, frame, &made);
+                    sources.put(&of.name(), frame, &made);
                 }
                 if live {
                     read.insert(named, made.clone());
@@ -3638,6 +3862,9 @@ impl Workspace {
             };
             let mut picture = |clip: usize, source: i64| {
                 if let Some((_, made)) = pictured.get(&clip) {
+                    return Ok(made.clone());
+                }
+                if let Some(made) = back.get(&clip).and_then(|b| b.get(&source)) {
                     return Ok(made.clone());
                 }
                 let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)) };
@@ -3658,8 +3885,8 @@ impl Workspace {
                 let mask = match (&tl.clips[clip].mask, placed.mask) {
                     (Some(m), Some(values)) => {
                         let fit = mask::Fit::new(placed.width, placed.height, &values, m.matte.is_none());
-                        Some(match (scene.masks.get(&clip), shapes.get(&clip)) {
-                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert },
+                        let image = match (scene.masks.get(&clip), shapes.get(&clip)) {
+                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: mask::Edge::default() },
                             (Some(laid), _) => {
                                 let image = laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert);
                                 shapes.insert(clip, (values, fit, image.alpha.clone()));
@@ -3670,6 +3897,7 @@ impl Workspace {
                                 let mut size = (mattes[&clip].width, mattes[&clip].height);
                                 let before = kept_mattes.iter().find(|(of, f, _)| live && *f == frame && Some(of) == m.matte.as_ref()).map(|(_, _, made)| made.clone());
                                 let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame)).or(before.as_ref())) {
+                                    _ if matte_back.get(&clip).is_some_and(|b| b.contains_key(&frame)) => matte_back[&clip][&frame].clone(),
                                     (Some(ahead), _) => ahead.frame_unless(frame, &|| job.check())?,
                                     (None, Some(matte)) => {
                                         size = (matte.width, matte.height);
@@ -3684,9 +3912,10 @@ impl Workspace {
                                         Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert }
+                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert, edge: mask::Edge::default() }
                             }
-                        })
+                        };
+                        Some(mask::Image { edge: mask::Edge::new(m, &values), ..image })
                     }
                     _ => None,
                 };
@@ -3775,11 +4004,11 @@ impl Workspace {
         let mut held = HashMap::new();
         let mut missing: Vec<(&Source, i64)> = Vec::new();
         for (of, frame) in wanted {
-            match self.sources.get(&of.media, *frame).filter(|_| remember) {
+            match self.sources.get(&of.name(), *frame).filter(|_| remember) {
                 Some(picture) => {
-                    held.insert((of.media.clone(), *frame), picture);
+                    held.insert((of.name(), *frame), picture);
                 }
-                None if missing.iter().any(|(m, f)| (&m.media, f) == (&of.media, frame)) => {}
+                None if missing.iter().any(|(m, f)| (m.name(), f) == (of.name(), frame)) => {}
                 None => missing.push((of, *frame)),
             }
         }
@@ -3819,7 +4048,7 @@ impl Workspace {
         let mut asked = Vec::new();
         for (of, frame) in &missing {
             let media = &library[&of.media];
-            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone() });
+            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone(), clear: of.clear.clone() });
         }
         let (made, started) = media::frames_at_once(&asked, self.warm.live)?;
         self.frame_starts += started;
@@ -3827,11 +4056,49 @@ impl Workspace {
         for ((of, frame), data) in missing.into_iter().zip(made) {
             let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(data) });
             if remember {
-                self.sources.put(&of.media, frame, &picture);
+                self.sources.put(&of.name(), frame, &picture);
             }
-            held.insert((of.media.clone(), frame), picture);
+            held.insert((of.name(), frame), picture);
         }
         Ok(held)
+    }
+
+    /// The first `most` of `frames`, in whatever order they come, read in one go.
+    fn some_frames<T>(&mut self, of: &Source, media: &timeline::Media, frames: impl Iterator<Item = i64>, most: usize, make: impl Fn(&[u8]) -> T) -> Result<HashMap<i64, T>> {
+        let mut rising: Vec<i64> = Vec::new();
+        for f in frames {
+            if !rising.contains(&f) {
+                rising.push(f);
+            }
+            if rising.len() >= most {
+                break;
+            }
+        }
+        rising.sort_unstable();
+        let (Some(first), Some(last)) = (rising.first().copied(), rising.last().copied()) else { return Ok(HashMap::new()) };
+        let mut reader = self.reader(of, media, first, last, false, Some(&rising))?;
+        let mut out = HashMap::new();
+        for f in rising {
+            self.job.check()?;
+            out.insert(f, make(reader.frame(f)?));
+        }
+        Ok(out)
+    }
+
+    /// Have source frame `frame` in memory, and with it as many of those that are `coming`,
+    /// as a clip that goes backwards comes to them, as fit in half the memory for frames
+    /// when `sharing` files do the same.
+    fn before_it(&mut self, of: &Source, media: &timeline::Media, frame: i64, coming: impl Iterator<Item = i64>, sharing: usize) -> Result<()> {
+        if self.sources.get(&of.name(), frame).is_some() {
+            return Ok(());
+        }
+        let most = backwards_at_once(self.sources.most() / 2 / sharing.max(1), of.pixels());
+        // Of a slow clip or a long matte the same one may come again and again: not looked for without end.
+        let coming = std::iter::once(frame).chain(coming.take(most * 4));
+        for (f, made) in self.some_frames(of, media, coming, most, |read| Arc::new(of.picture(read)))? {
+            self.sources.put(&of.name(), f, &made);
+        }
+        Ok(())
     }
 
     /// A decoder of `of` from frame `first` to `last`: one the last request
@@ -3841,7 +4108,7 @@ impl Workspace {
         if let Some(wanted) = among {
             let clock = timing::start();
             self.frame_starts += 1;
-            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref());
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then_some(self.warm.threads));
             timing::add("decode: start a decoder", clock);
             return reader;
         }
@@ -3872,9 +4139,9 @@ impl Workspace {
         self.frame_starts += 1;
         if self.warm.live {
             stall::stage("starting a decoder");
-            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads);
+            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads, of.clear.as_deref());
         }
-        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref());
+        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref());
         timing::add("decode: start a decoder", clock);
         reader
     }
@@ -3885,7 +4152,7 @@ impl Workspace {
     ///
     /// Sound resampled to another rate is kept under its own keys, which
     /// also name the resampler and both rates.
-    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(u32, u32)>) -> Result<Key> {
+    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(i64, i64)>) -> Result<Key> {
         let decoder = self.decoder_noted()?;
         let mut h = Sha256::new();
         field(&mut h, "tomada sound", &[1]);
@@ -3911,8 +4178,8 @@ impl Workspace {
     /// missing or fails its check is decoded again, together with any between
     /// it and the next missing one. The media file is only opened, and only
     /// then verified, when something has to be decoded.
-    fn sound(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
-        match self.sound_begin(info, rate, from, length, clean)? {
+    fn sound(&mut self, info: &MediaInfo, rate: u32, speed: Option<Time>, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        match self.sound_begin(info, rate, speed, from, length, clean)? {
             Begun::Ready(pcm) => Ok((pcm, false, true)),
             Begun::Decode(mut job) => {
                 let decoded = job.decode();
@@ -3923,11 +4190,11 @@ impl Workspace {
 
     /// [`Workspace::sound`] for several ranges at once, keyed by the first
     /// of each: whatever has to be decoded is decoded side by side.
-    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
+    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, Option<Time>, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
         let mut out = Vec::new();
         let mut jobs = Vec::new();
-        for (key, info, from, length) in wanted {
-            match self.sound_begin(info, rate, *from, *length, clean)? {
+        for (key, info, speed, from, length) in wanted {
+            match self.sound_begin(info, rate, *speed, *from, *length, clean)? {
                 Begun::Ready(pcm) => out.push((*key, (pcm, false, true))),
                 Begun::Decode(job) => jobs.push((*key, job)),
             }
@@ -3970,18 +4237,20 @@ impl Workspace {
     /// The first half of [`Workspace::sound`]: what the cache holds, and
     /// what is left to decode, with a kept decoder to read on from if one
     /// serves. The decoding can then run on any thread.
-    fn sound_begin(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<Begun> {
+    fn sound_begin(&mut self, info: &MediaInfo, rate: u32, speed: Option<Time>, from: i64, length: i64, clean: bool) -> Result<Begun> {
         self.may_read(info)?;
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
-        let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
+        let resampled = rates(info.audio.as_ref().map_or(rate, |a| a.sample_rate), rate, speed);
         let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true };
         // A player's play run that reaches this range goes on, so its windows join.
+        // Backwards each window lies before the last: such a run is read a good way before the place, and serves until there.
+        let back = speed.is_some_and(Time::is_negative);
         let seeking = self.seeking && !clean;
         if seeking {
             let (a, _) = job.source_range();
             // Or starts a little past it: the run's decoder reads on over the gap.
             let gap = READ_ON_SECONDS * info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
-            if let Some(i) = self.runs.iter().position(|r| r.media == info.hash && a >= r.first && a <= r.end() + gap) {
+            if let Some(i) = self.runs.iter().position(|r| r.media == info.hash && a.max(0) >= r.first && a <= r.end() + gap) {
                 let run = self.runs.remove(i);
                 return self.run_job(info, job, run);
             }
@@ -4006,7 +4275,7 @@ impl Workspace {
             if self.decoder.as_ref().is_some_and(|(_, asked)| !asked) {
                 let noted = self.decoder_noted()?;
                 if self.decoder_id()? != noted {
-                    return self.sound_begin(info, rate, from, length, clean);
+                    return self.sound_begin(info, rate, speed, from, length, clean);
                 }
             }
             job.first = (first_piece + a as i64) * SOUND_PIECE;
@@ -4016,14 +4285,23 @@ impl Workspace {
         }
         job.file = self.locate(info)?;
         let start = job.source_range().0.max(0);
-        job.reader = self.warm.take_sound(&job.media, &job.file, start);
+        let back = back && seeking && seek_of(info).is_some();
+        job.reader = self.mixing.as_mut().and_then(|held| {
+            let serves = |(media, r): &(String, SoundReader)| *media == job.media && r.serves(start);
+            let i = held.iter().enumerate().filter(|(_, h)| serves(h)).max_by_key(|(_, h)| h.1.at())?.0;
+            Some(held.remove(i).1)
+        });
+        if job.reader.is_none() && !back {
+            job.reader = self.warm.take_sound(&job.media, &job.file, start);
+        }
         // Deep in a source with no decoder going there, a player's sound starts from a seek.
         let source_rate = info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
-        if seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
-            let a = match resampled {
-                Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(from, from + length).0,
-                None => from,
+        if back || seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
+            let (a, b) = match resampled {
+                Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(from, from + length),
+                None => (from, from + length),
             };
+            let a = if back { a.min((b - RUN_SECONDS * source_rate).max(0)) } else { a };
             let run = Run { media: info.hash.clone(), first: a, buf: Vec::new(), exact: seek_exact(info) };
             return self.run_job(info, job, run);
         }
@@ -4051,7 +4329,10 @@ impl Workspace {
         self.sound_starts += u64::from(job.started);
         let key = if job.run.is_some() { seek_key(&job.media) } else { job.media.clone() };
         if let Some(reader) = job.reader.take() {
-            self.warm.keep_sound(key, reader);
+            match self.mixing.as_mut().filter(|_| job.run.is_none()) {
+                Some(held) => held.push((key, reader)),
+                None => self.warm.keep_sound(key, reader),
+            }
         }
         if let Some(run) = job.run.take() {
             self.runs.push(run);
@@ -4078,6 +4359,88 @@ impl Workspace {
         Ok((job.assemble(), true, true))
     }
 
+    /// What is heard in output samples `first .. end`, and what touches it.
+    fn heard(tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>) -> Result<Heard> {
+        let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
+        // `tracks` narrows the mix; mute decides what is heard among them.
+        let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
+        let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
+        let on = |clip: &str| named(clip) && !unheard.contains(&track_of[clip]);
+        let all = timeline::audio_spans(tl, library, first, end)?;
+        let mut silent_tracks: Vec<u32> = all.iter().filter(|s| named(&s.clip) && !on(&s.clip)).map(|s| track_of[s.clip.as_str()]).collect();
+        silent_tracks.sort();
+        silent_tracks.dedup();
+        Ok(Heard {
+            spans: all.into_iter().filter(|s| on(&s.clip)).collect(),
+            gains: timeline::gain_timings(tl)?.into_iter().filter(|g| on(&g.clip) && g.first_sample < end && g.end_sample > first).collect(),
+            fades: timeline::fade_timings(tl)?.into_iter().filter(|f| on(&f.clip) && f.first_sample < end && f.end_sample > first).collect(),
+            // A duck comes from the timeline alone, whichever tracks were asked for.
+            ducks: timeline::duck_timings(tl)?
+                .into_iter()
+                .filter(|d| tracks.is_none_or(|t| t.contains(&d.track)) && !unheard.contains(&d.track) && d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first)
+                .collect(),
+            silent_tracks,
+        })
+    }
+
+    /// [`Workspace::mix`] a block at a time, at one level more, each block
+    /// given to `each`: the same samples in as much memory as a block takes.
+    /// What comes back has no samples of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn mix_through(&mut self, tl: &Timeline, library: &Library, first: i64, end: i64, tracks: Option<&[u32]>, factor: f64, clean: bool, mut each: impl FnMut(&[f32]) -> Result<()>) -> Result<Mixed> {
+        let whole = self.job.range;
+        let Heard { spans, gains, fades, ducks, silent_tracks } = Self::heard(tl, library, first, end, tracks)?;
+        let mut all = Mixed { pcm: Vec::new(), spans, gains, fades, ducks, silent_tracks, sources: AudioReuse { mode: self.mode(clean), reused: 0, decoded: 0 }, heard: Vec::new(), decoded_clips: Vec::new(), traces: Vec::new(), exact: true };
+        let (mut heard, mut decoded) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
+        let block = BLOCK as i64;
+        if end - first > block {
+            self.mixing = Some(Vec::new());
+        }
+        let done = (|| -> Result<()> {
+            let mut at = first;
+            while at < end {
+                let to = (at + block).min(end);
+                let share = |s: i64| whole.0 + (whole.1 - whole.0) * (s - first) as f64 / (end - first) as f64;
+                self.job.stage(share(at), share(to));
+                let mut mixed = self.mix(tl, library, at, to, tracks, clean)?;
+                if factor != 1.0 {
+                    mixed.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
+                }
+                each(&mixed.pcm)?;
+                all.sources.mode = mixed.sources.mode;
+                all.exact &= mixed.exact;
+                heard.extend(mixed.heard);
+                decoded.extend(mixed.decoded_clips);
+                listen::follow(&mut all.traces, mixed.traces);
+                if let Some(held) = self.mixing.as_mut() {
+                    // A decoder is held for as long as a clip in the next block reads its file.
+                    let mut wanted: HashMap<&str, usize> = HashMap::new();
+                    for s in all.spans.iter().filter(|s| s.end_sample > to && s.first_sample < to + block) {
+                        *wanted.entry(&s.media).or_default() += 1;
+                    }
+                    let mut keep = Vec::new();
+                    for h in std::mem::take(held).into_iter().rev() {
+                        if let Some(n) = wanted.get_mut(h.0.as_str()).filter(|n| **n > 0) {
+                            *n -= 1;
+                            keep.push(h);
+                        }
+                    }
+                    keep.reverse();
+                    *held = keep;
+                }
+                at = to;
+            }
+            Ok(())
+        })();
+        self.mixing = None;
+        self.job.range = whole;
+        done?;
+        all.sources.reused = (heard.len() - decoded.len()) as i64;
+        all.sources.decoded = decoded.len() as i64;
+        (all.heard, all.decoded_clips) = (heard.into_iter().collect(), decoded.into_iter().collect());
+        Ok(all)
+    }
+
     /// Mix output samples `first .. end` to interleaved stereo floats. Each
     /// clip is a whole-sample copy of its source, with its level changes
     /// applied; overlapping clips are summed in timeline order. A sample only
@@ -4091,35 +4454,36 @@ impl Workspace {
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
         let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
         let track_db: HashMap<u32, f64> = tl.audio_tracks.iter().map(|t| (t.track, t.gain_db)).collect();
-        // `tracks` narrows the mix; mute decides what is heard among them.
-        let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
-        let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
-        let on = |clip: &str| named(clip) && !unheard.contains(&track_of[clip]);
-        let all = timeline::audio_spans(tl, library, first, end)?;
-        let mut silent_tracks: Vec<u32> = all.iter().filter(|s| named(&s.clip) && !on(&s.clip)).map(|s| track_of[s.clip.as_str()]).collect();
-        silent_tracks.sort();
-        silent_tracks.dedup();
-        let spans: Vec<AudioSpan> = all.into_iter().filter(|s| on(&s.clip)).collect();
-        let gains: Vec<GainTiming> = timeline::gain_timings(tl)?.into_iter().filter(|g| on(&g.clip) && g.first_sample < end && g.end_sample > first).collect();
-        let fades: Vec<FadeTiming> = timeline::fade_timings(tl)?.into_iter().filter(|f| on(&f.clip) && f.first_sample < end && f.end_sample > first).collect();
-        // A duck comes from the timeline alone, whichever tracks were asked for.
-        let ducks: Vec<DuckTiming> = timeline::duck_timings(tl)?
-            .into_iter()
-            .filter(|d| tracks.is_none_or(|t| t.contains(&d.track)) && !unheard.contains(&d.track) && d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first)
-            .collect();
+        let starts: HashMap<&str, i64> = tl.clips.iter().filter(|c| c.stream == Stream::Audio).map(|c| Ok((c.id.as_str(), timeline::clip_timing(tl, c)?.first))).collect::<Result<_>>()?;
+        // The clips whose level follows keys, and what each sample of them is multiplied by.
+        let mut envelopes: HashMap<&str, audio::Envelope> = HashMap::new();
+        for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio) {
+            if let Some(lane) = c.keyframes.iter().find(|l| l.property == Animated::Gain) {
+                envelopes.extend(audio::Envelope::new(&lane.keys, c.start, tl.audio_rate)?.map(|e| (c.id.as_str(), e)));
+            }
+        }
+        let Heard { spans, gains, fades, ducks, silent_tracks } = Self::heard(tl, library, first, end, tracks)?;
         let count = (end - first).max(0) as usize;
         let (mut out, mut written) = (vec![0f32; count * 2], vec![false; count]);
         let (mut reused, mut decoded) = (0, 0);
         let job = self.job.clone();
         // Source positions before the first sample are silence.
         let reach = |span: &AudioSpan| {
+            if span.speed.is_some_and(Time::is_negative) {
+                return (0, (span.end_sample - span.first_sample).min(span.source_first_sample + 1));
+            }
             let skip = (-span.source_first_sample).max(0);
             (skip, span.end_sample - span.first_sample - skip)
+        };
+        // The first of those samples in the order of the source.
+        let from = |span: &AudioSpan| match span.speed.is_some_and(Time::is_negative) {
+            true => span.source_first_sample + 1 - reach(span).1,
+            false => span.source_first_sample + reach(span).0,
         };
         // The sound of the spans ahead, decoded together.
         let mut ahead: HashMap<usize, (Vec<f32>, bool, bool)> = HashMap::new();
         let mut exact = true;
-        let (mut heard, mut decoded_clips) = (Vec::new(), Vec::new());
+        let (mut heard, mut decoded_clips, mut traces) = (Vec::new(), Vec::new(), Vec::new());
         for (done, span) in spans.iter().enumerate() {
             job.check()?;
             job.progress(done as f64 / spans.len() as f64, "mixing sound");
@@ -4130,15 +4494,25 @@ impl Workspace {
             }
             if !ahead.contains_key(&done) {
                 let short = |span: &AudioSpan| reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
-                let batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i])).take(PARALLEL_SOUNDS).collect() } else { vec![] };
+                let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i])).take(PARALLEL_SOUNDS).collect() } else { vec![] };
+                if self.mixing.is_some() {
+                    // Two clips of one long file one after the other are read by one decoder.
+                    // What is there from the last batch is not read again.
+                    let mut seen = HashSet::new();
+                    batch.retain(|i| !ahead.contains_key(i) && seen.insert(&spans[*i].media));
+                }
                 if batch.len() > 1 {
-                    ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].source_first_sample + reach(&spans[*i]).0, reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
+                    ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].speed, from(&spans[*i]), reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
                 }
             }
             let (mut pcm, fresh, from_start) = match ahead.remove(&done) {
                 Some(got) => got,
-                None => self.sound(info, tl.audio_rate, span.source_first_sample + skip, length, clean)?,
+                None => self.sound(info, tl.audio_rate, span.speed, from(span), length, clean)?,
             };
+            if span.speed.is_some_and(Time::is_negative) {
+                pcm.reverse();
+                pcm.chunks_exact_mut(2).for_each(|both| both.swap(0, 1));
+            }
             exact &= from_start;
             heard.push(span.clip.clone());
             if fresh {
@@ -4157,8 +4531,10 @@ impl Workspace {
             let fade = fades.iter().find(|f| f.clip == span.clip).map(|f| audio::Fades { first: f.first_sample, end: f.end_sample, fade_in: f.fade_in_samples, fade_out: f.fade_out_samples });
             let mut stretches: Vec<(i64, i64)> = shapes.iter().map(|s| (s.first, s.end)).collect();
             // The clip's own level and its track's reach every sample of it.
-            let whole = audio::amplitude(clip_db[span.clip.as_str()]) * audio::amplitude(track_db.get(&track_of[span.clip.as_str()]).copied().unwrap_or(0.0));
-            if whole != 1.0 {
+            let keyed = envelopes.get(span.clip.as_str()).map(|e| e.factors(start, start + length));
+            let own = if keyed.is_some() { 1.0 } else { audio::amplitude(clip_db[span.clip.as_str()]) };
+            let whole = own * audio::amplitude(track_db.get(&track_of[span.clip.as_str()]).copied().unwrap_or(0.0));
+            if whole != 1.0 || keyed.is_some() {
                 stretches.push((start, start + length));
             }
             stretches.extend(fade.iter().flat_map(|f| f.touched()));
@@ -4181,13 +4557,14 @@ impl Workspace {
             let mut done = start;
             for (a, b) in stretches {
                 for n in a.max(done)..b.min(start + length) {
-                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n)) * whole * down.get((n - start) as usize).copied().unwrap_or(1.0);
+                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n)) * keyed.as_ref().map_or(whole, |k| k[(n - start) as usize] * whole) * down.get((n - start) as usize).copied().unwrap_or(1.0);
                     let at = (n - start) as usize * 2;
                     pcm[at] = audio::scaled(pcm[at], level);
                     pcm[at + 1] = audio::scaled(pcm[at + 1], level);
                 }
                 done = done.max(b.min(start + length));
             }
+            traces.push(listen::Trace::new(&span.clip, track_of[span.clip.as_str()], starts[span.clip.as_str()], &pcm, start, tl.audio_rate));
             let at = (start - first) as usize;
             for (i, frame) in pcm.chunks_exact(2).enumerate() {
                 let o = at + i;
@@ -4207,7 +4584,7 @@ impl Workspace {
             out.iter_mut().for_each(|v| *v = audio::scaled(*v, master));
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
-        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, exact })
+        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, traces, exact })
     }
 
     /// The revision a render reads: the one given, or the tip of the branch
@@ -4242,6 +4619,17 @@ impl Workspace {
         Ok((first, last))
     }
 
+    /// The samples of the whole programme, which is measured whatever range
+    /// of it is wanted. Asked before any output is begun.
+    fn programme(state: &State, options: &MixOptions) -> Result<(i64, i64)> {
+        let rate = timeline::of(state)?.audio_rate as i64;
+        let total = timeline::duration(state)?.times(Time::int(rate))?.ceil();
+        if options.loudness_target.is_some() && total > MAX_PROGRAMME_SAMPLES {
+            return Err(Error::new(Code::InvalidRequest, format!("loudness_target measures the whole timeline, whatever range is rendered, and takes at most {} s of it at {rate} Hz; this one is {} s. Use master_gain_db, or finish it as several projects", MAX_PROGRAMME_SAMPLES / rate, total / rate)));
+        }
+        Ok((0, total))
+    }
+
     /// A range of a mix at one fixed level, the level applied once after the
     /// project's own master. `render_audio` at a fixed level,
     /// `audio_measure` and `render_pcm_window` all mix through here, so each
@@ -4260,6 +4648,136 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("master_gain_db must be between {} and {}", GAIN_DB.0, GAIN_DB.1)));
         }
         Ok(db)
+    }
+
+    /// What a request asks of the loudness, before anything is mixed.
+    fn loudness_asked(options: &MixOptions) -> Result<()> {
+        if options.loudness_target.is_some() && options.master_gain_db.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "give master_gain_db for a fixed level or loudness_target for a measured one, not both"));
+        }
+        if options.peak_ceiling.is_some() && options.loudness_target.is_none() {
+            return Err(Error::new(Code::InvalidRequest, "peak_ceiling needs loudness_target"));
+        }
+        if options.limiter && options.loudness_target.is_none() {
+            return Err(Error::new(Code::InvalidRequest, "limiter needs loudness_target, such as -14: it takes down the peaks that stand between the mix and that loudness"));
+        }
+        let (target, ceiling) = (options.loudness_target.unwrap_or(-14.0), options.peak_ceiling.unwrap_or(-1.0));
+        if !target.is_finite() || !(-70.0..=0.0).contains(&target) || !ceiling.is_finite() || !(-60.0..=0.0).contains(&ceiling) {
+            return Err(Error::new(Code::InvalidRequest, "loudness_target must be between -70 and 0 LUFS and peak_ceiling between -60 and 0 dBTP"));
+        }
+        Ok(())
+    }
+
+    /// A clip whose sound is no number at some sample has no loudness, and
+    /// neither has a mix that holds it.
+    fn sound_of_numbers(mixed: &Mixed, pcm_ok: bool, rate: u32) -> Result<()> {
+        if let Some((n, t)) = mixed.traces.iter().filter_map(|t| Some((t.broken?, t))).min_by_key(|(n, _)| *n) {
+            let (at, offset) = (listen::time_of(n, rate), listen::time_of(n - t.starts, rate));
+            return Err(Error::new(Code::Media, format!("the sound of clip {:?} on audio track {} holds a sample that is infinite or not a number, at {at} s ({offset} s into the clip), so the mix has no loudness. Cut that moment out with split_clip and remove_clip, or make the file again without it", t.clip, t.track)));
+        }
+        if !pcm_ok {
+            return Err(Error::new(Code::InvalidRequest, "the clips add up to more than a sample can hold somewhere in the mix, so it has no loudness; turn them down"));
+        }
+        Ok(())
+    }
+
+    /// Mixes samples `first .. end` as `options` ask for them, into `out`:
+    /// at a fixed level, or at what brings the whole programme to a
+    /// loudness, whichever part is wanted. Gives what is in it, and the
+    /// level. A long programme is kept in the file `scratch` meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    fn mastered(&mut self, tl: &Timeline, library: &Library, state: &State, options: &MixOptions, (first, end): (i64, i64), scratch: &Path, out: &mut SoundFile) -> Result<(Mixed, f64, Option<Normalization>)> {
+        let (tracks, rate) = (options.tracks.as_deref(), tl.audio_rate);
+        let Some(target) = options.loudness_target else {
+            let master_gain_db = Self::master(options)?;
+            let mixed = self.mix_through(tl, library, first, end, tracks, audio::amplitude(master_gain_db), options.clean, |pcm| out.write(pcm))?;
+            return Ok((mixed, master_gain_db, None));
+        };
+        let ceiling = options.peak_ceiling.unwrap_or(-1.0);
+        let (whole_first, whole_end) = Self::programme(state, options)?;
+        let stage = self.job.range;
+        self.job.range.1 = stage.0 + (stage.1 - stage.0) * 0.8;
+        let mut take = Take::new((whole_end - whole_first) as usize, rate, scratch, false)?;
+        let (mut measured, mut finite) = (audio::Measured::new(rate), true);
+        let mut whole = self.mix_through(tl, library, whole_first, whole_end, tracks, 1.0, options.clean, |pcm| {
+            measured.push(pcm);
+            finite &= pcm.iter().all(|v| v.is_finite());
+            take.push(pcm)
+        })?;
+        self.job.range = stage;
+        Self::sound_of_numbers(&whole, finite, rate)?;
+        let measured = measured.levels();
+        let (Some(loudness), Some(peak)) = (measured.integrated_lufs, measured.true_peak_dbtp) else {
+            return Err(Error::new(Code::InvalidRequest, "the programme is silent or shorter than 400 ms, so it has no loudness to bring to a target; use master_gain_db"));
+        };
+        // The part that is wanted goes out. The end of a range of frames can lie past the last sample.
+        let (a, b) = (first.clamp(whole_first, whole_end) - whole_first, end.clamp(whole_first, whole_end) - whole_first);
+        let mut at = 0i64;
+        let mut part = |pcm: &[f32]| {
+            let count = pcm.len() as i64 / 2;
+            let (from, to) = ((a - at).clamp(0, count), (b - at).clamp(0, count));
+            at += count;
+            if from < to { out.write(&pcm[from as usize * 2..to as usize * 2]) } else { Ok(()) }
+        };
+        let job = self.job.clone();
+        job.progress(0.8, "bringing the mix to its loudness");
+        let short = |result: &Levels| listen::tidy(target - result.integrated_lufs.unwrap_or(target));
+        let mut gain_db = target - loudness;
+        let over = peak + gain_db > ceiling;
+        let (result, limited_by_ceiling, limiter, note) = if options.limiter && over {
+            let made = limiter::limit(&take, (loudness, peak), target, ceiling, || job.check())?;
+            gain_db = made.gain_db;
+            limiter::apply(&take, &made, |pcm| {
+                job.check()?;
+                part(pcm)
+            })?;
+            let at = |sample: usize| listen::time_of(whole_first + sample as i64, rate);
+            let master = audio::amplitude(tl.master_gain_db);
+            let who = |sample: usize| listen::who(&whole.traces, whole_first + sample as i64, rate, master);
+            let places: Vec<LimitedPlace> = made.places.iter().map(|p| LimitedPlace { at: at(p.sample), reduction_db: listen::tidy(p.reduction_db), clips: who(p.sample) }).collect();
+            let short = short(&made.result);
+            let note = (!made.reached).then(|| match made.stopped_at {
+                Some(p) => format!(
+                    "{target} LUFS is not reached: {short} LU are missing. This is the loudest it gets before the limiter itself is heard. Louder, the sound at {} s{} would be taken down by more than {} dB, or by {} dB and more for 400 ms. Turn it down there with set_gain, or with set_clip_gain for its whole clip, and render again; or take this one",
+                    at(p.sample),
+                    who(p.sample).first().map_or(String::new(), |c| format!(", mostly clip {:?},", c.clip)),
+                    limiter::DEEPEST_DB,
+                    limiter::SUSTAINED_DB
+                ),
+                None if short < 0.0 => format!("{target} LUFS is passed by {} LU: this sound does not come nearer to it", -short),
+                None => format!("{target} LUFS is not reached: {short} LU are missing"),
+            });
+            let limiting = Limiting { reached: made.reached, max_reduction_db: places.first().map_or(0.0, |p| p.reduction_db), limited_s: made.seconds, places, note };
+            (made.result, !made.reached, Some(limiting), None)
+        } else {
+            if over {
+                gain_db = ceiling - peak;
+            }
+            // The level is applied to 32-bit samples, so the peak can land a
+            // hair over the ceiling. Measure what was made and step down until it does not.
+            let result = loop {
+                let (factor, mut levelled) = (audio::amplitude(gain_db), audio::Measured::new(rate));
+                take.each(|_, pcm| {
+                    job.check()?;
+                    levelled.push(&pcm.iter().map(|v| audio::scaled(*v, factor)).collect::<Vec<f32>>());
+                    Ok(())
+                })?;
+                let result = levelled.levels();
+                match result.true_peak_dbtp {
+                    Some(over) if over > ceiling => gain_db -= (over - ceiling).max(1e-6),
+                    _ => break result,
+                }
+            };
+            let factor = audio::amplitude(gain_db);
+            take.each(|_, pcm| part(&pcm.iter().map(|v| audio::scaled(*v, factor)).collect::<Vec<f32>>()))?;
+            let missing = short(&result);
+            let note = (over && missing > 0.1).then(|| format!("{target} LUFS is not reached: {missing} LU are missing, because the loudest moment is at the ceiling. With limiter: true only such moments are taken down"));
+            (result, over, options.limiter.then(|| Limiting { reached: true, max_reduction_db: 0.0, limited_s: 0.0, places: Vec::new(), note: None }), note)
+        };
+        // The whole programme was mixed; what is reported is the range that was asked for.
+        let Heard { spans, gains, fades, ducks, silent_tracks } = Self::heard(tl, library, first, end, tracks)?;
+        (whole.spans, whole.gains, whole.fades, whole.ducks, whole.silent_tracks) = (spans, gains, fades, ducks, silent_tracks);
+        Ok((whole, gain_db, Some(Normalization { target_lufs: target, peak_ceiling_dbtp: ceiling, measured, gain_db, limited_by_ceiling, result, limiter, note })))
     }
 
     /// The files no output of a project may replace: the project itself and
@@ -4301,73 +4819,20 @@ impl Workspace {
         if !Path::new(output).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
             return Err(Error::new(Code::InvalidRequest, "output must end in .wav"));
         }
-        if options.loudness_target.is_some() && options.master_gain_db.is_some() {
-            return Err(Error::new(Code::InvalidRequest, "give master_gain_db for a fixed level or loudness_target for a measured one, not both"));
-        }
-        if options.peak_ceiling.is_some() && options.loudness_target.is_none() {
-            return Err(Error::new(Code::InvalidRequest, "peak_ceiling needs loudness_target"));
-        }
+        Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
-        let tracks = options.tracks.as_deref();
+        Self::programme(&state, options)?;
         let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(&conn, project)?)?;
         self.job.stage(0.0, 0.9);
-        let (mixed, master_gain_db, normalization) = match options.loudness_target {
-            None => {
-                let master_gain_db = Self::master(options)?;
-                (self.mix_fixed(tl, &library, first, end, tracks, master_gain_db, options.clean)?, master_gain_db, None)
-            }
-            Some(target) => {
-                let ceiling = options.peak_ceiling.unwrap_or(-1.0);
-                if !target.is_finite() || !(-70.0..=0.0).contains(&target) || !ceiling.is_finite() || !(-60.0..=0.0).contains(&ceiling) {
-                    return Err(Error::new(Code::InvalidRequest, "loudness_target must be between -70 and 0 LUFS and peak_ceiling between -60 and 0 dBTP"));
-                }
-                let (whole_first, whole_end) = Self::sample_range(&state, None, None)?;
-                let mut whole = self.mix(tl, &library, whole_first, whole_end, tracks, options.clean)?;
-                let measured = audio::levels(&whole.pcm, tl.audio_rate);
-                let (Some(loudness), Some(peak)) = (measured.integrated_lufs, measured.true_peak_dbtp) else {
-                    return Err(Error::new(Code::InvalidRequest, "the programme is silent or shorter than 400 ms, so it has no loudness to bring to a target; use master_gain_db"));
-                };
-                let mut gain_db = target - loudness;
-                let limited_by_ceiling = peak + gain_db > ceiling;
-                if limited_by_ceiling {
-                    gain_db = ceiling - peak;
-                }
-                // The level is applied to 32-bit samples, so the peak can land a
-                // hair over the ceiling. Measure what was made and step down until it does not.
-                let result = loop {
-                    let factor = audio::amplitude(gain_db);
-                    let levelled: Vec<f32> = whole.pcm.iter().map(|v| audio::scaled(*v, factor)).collect();
-                    let result = audio::levels(&levelled, tl.audio_rate);
-                    match result.true_peak_dbtp {
-                        Some(over) if over > ceiling => gain_db -= (over - ceiling).max(1e-6),
-                        _ => break result,
-                    }
-                };
-                whole.pcm = whole.pcm[(first - whole_first) as usize * 2..(end - whole_first) as usize * 2].to_vec();
-                // The whole programme was mixed; what is reported is the range that was asked for.
-                let (heard, unheard): (Vec<AudioSpan>, Vec<AudioSpan>) = timeline::audio_spans(tl, &library, first, end)?.into_iter().partition(|s| whole.spans.iter().any(|w| w.clip == s.clip));
-                whole.spans = heard;
-                let track_of = |clip: &str| tl.clips.iter().find(|c| c.id == clip).map(|c| c.track);
-                whole.silent_tracks = unheard.iter().filter_map(|s| track_of(&s.clip)).filter(|t| options.tracks.as_ref().is_none_or(|named| named.contains(t))).collect();
-                whole.silent_tracks.sort();
-                whole.silent_tracks.dedup();
-                whole.gains.retain(|g| g.first_sample < end && g.end_sample > first);
-                whole.fades.retain(|f| f.first_sample < end && f.end_sample > first);
-                whole.ducks.retain(|d| d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first);
-                let factor = audio::amplitude(gain_db);
-                whole.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
-                (whole, gain_db, Some(Normalization { target_lufs: target, peak_ceiling_dbtp: ceiling, measured, gain_db, limited_by_ceiling, result }))
-            }
-        };
-        let sample_peak = mixed.pcm.iter().fold(0f64, |m, v| m.max((*v as f64).abs()));
+        let mut out = SoundFile::new(pending.tmp(), (end - first) as usize, Some(tl.audio_rate))?;
+        let (mixed, master_gain_db, normalization) = self.mastered(tl, &library, &state, options, (first, end), pending.side(), &mut out)?;
         self.job.stage(0.9, 1.0);
         self.job.progress(0.0, "writing the file");
-        let bytes = audio::wav(&mixed.pcm, tl.audio_rate);
-        std::fs::write(pending.tmp(), &bytes).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
+        let (audio_sha256, file_sha256, sample_peak) = out.finish()?;
         self.job.check()?;
         let path = pending.commit(&self.kept(&conn, project)?)?;
         self.job.progress(1.0, "done");
@@ -4379,8 +4844,8 @@ impl Workspace {
             audio_rate: tl.audio_rate,
             first_sample: first,
             end_sample: end,
-            audio_sha256: sha256_hex(&bytes[audio::WAV_HEADER..]),
-            file_sha256: sha256_hex(&bytes),
+            audio_sha256,
+            file_sha256,
             master_gain_db,
             sample_peak_dbfs: audio::decibels(sample_peak),
             tracks: options.tracks.clone(),
@@ -4397,8 +4862,8 @@ impl Workspace {
     /// Measure the loudness and peaks of a range of a revision's mix at a
     /// fixed level. Writes nothing.
     pub fn audio_measure(&mut self, project: &str, options: &MixOptions) -> Result<Loudness> {
-        if options.loudness_target.is_some() || options.peak_ceiling.is_some() {
-            return Err(Error::new(Code::InvalidRequest, "audio_measure measures at a fixed level; loudness_target and peak_ceiling belong to render_audio"));
+        if options.loudness_target.is_some() || options.peak_ceiling.is_some() || options.limiter {
+            return Err(Error::new(Code::InvalidRequest, "audio_measure measures at a fixed level; loudness_target, peak_ceiling and limiter belong to render_audio and render_range"));
         }
         let master_gain_db = Self::master(options)?;
         let conn = self.open(project)?;
@@ -4406,8 +4871,34 @@ impl Workspace {
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
-        let mixed = self.mix_fixed(tl, &library, first, end, options.tracks.as_deref(), master_gain_db, options.clean)?;
-        Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), silent_tracks: mixed.silent_tracks, sources: mixed.sources })
+        let (rate, own) = (tl.audio_rate, audio::amplitude(master_gain_db));
+        // Writes nothing but, for a long one, a scratch file that goes with the call.
+        static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let scratch = std::env::temp_dir().join(format!("tomada-mix-{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+        let mut take = Take::new((end - first) as usize, rate, &scratch, false)?;
+        let (mut measured, mut finite) = (audio::Measured::new(rate), true);
+        let mixed = self.mix_through(tl, &library, first, end, options.tracks.as_deref(), own, options.clean, |pcm| {
+            measured.push(pcm);
+            finite &= pcm.iter().all(|v| v.is_finite());
+            take.push(pcm)
+        })?;
+        Self::sound_of_numbers(&mixed, finite, rate)?;
+        let factor = audio::amplitude(tl.master_gain_db) * own;
+        let peaks = listen::peaks(&take)?.into_iter().filter_map(|(n, high)| {
+            let n = first + n as i64;
+            Some(MixPeak { at: listen::time_of(n, rate), true_peak_dbtp: listen::tidy(audio::decibels(high)?), clips: listen::who(&mixed.traces, n, rate, factor) })
+        });
+        let (peaks, mut quiet) = (peaks.collect(), listen::quiet(&take, first)?);
+        let more_quiet = quiet.len().saturating_sub(MOST_QUIET);
+        if more_quiet > 0 {
+            quiet.sort_by_key(|q| std::cmp::Reverse(q[1].minus(q[0]).unwrap_or(Time::ZERO)));
+            quiet.truncate(MOST_QUIET);
+            quiet.sort();
+        }
+        let mut clips = listen::loudest(&mixed.traces, rate, factor);
+        let more_clips = clips.len().saturating_sub(MOST_CLIPS);
+        clips.truncate(MOST_CLIPS);
+        Ok(Loudness { revision, state_hash, audio_rate: rate, first_sample: first, end_sample: end, master_gain_db, levels: measured.levels(), peaks, quiet, more_quiet, clips, more_clips, silent_tracks: mixed.silent_tracks, sources: mixed.sources })
     }
 
     /// Samples `start_sample .. start_sample + n_samples` of a pinned
@@ -4548,7 +5039,7 @@ impl Workspace {
             // Files round their times, to a millisecond at most.
             let slack = Time::new(1, 500).expect("a time");
             if from > source.index.time_of(a)?.plus(slack)? || until < source.index.time_of(b)?.plus(slack)? {
-                let (first, last) = source.index.shown(c.source_in, c.source_in.plus(c.duration)?)?;
+                let (first, last) = timeline::source_range(tl, c).and_then(|(a, b)| source.index.shown(a, b))?;
                 let how = if last - first + 1 > cutout::MAX_FRAMES {
                     format!("It is longer than one matte may be, {} frames: split it with split_clip, then call matte_make and set_mask for each part", cutout::MAX_FRAMES)
                 } else {
@@ -4603,33 +5094,40 @@ impl Workspace {
     /// hashed here; `.mp4` is for viewing.
     #[allow(clippy::too_many_arguments)]
     pub fn render_range(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool) -> Result<RangeRender> {
-        self.render_range_as(project, output, revision, start, end, overwrite, frame_hashes, false)
+        self.render_range_as(project, output, frame_hashes, &MixOptions { revision, start, end, overwrite, ..MixOptions::default() })
     }
 
     /// [`Workspace::render_range`] with every frame drawn from the project
     /// alone: the frame cache is neither read nor written.
     #[allow(clippy::too_many_arguments)]
     pub fn render_range_clean(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool) -> Result<RangeRender> {
-        self.render_range_as(project, output, revision, start, end, overwrite, frame_hashes, true)
+        self.render_range_as(project, output, frame_hashes, &MixOptions { revision, start, end, overwrite, clean: true, ..MixOptions::default() })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_range_as(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
+    /// [`Workspace::render_range`] with its sound mixed as `options` ask: at
+    /// `master_gain_db`, or brought to a `loudness_target`, with the samples
+    /// [`Workspace::render_audio`] gives for the same range. `tracks` is not taken.
+    pub fn render_range_as(&mut self, project: &str, output: &str, frame_hashes: bool, options: &MixOptions) -> Result<RangeRender> {
+        let (start, end) = (options.start, options.end);
         // The whole film is an export. A part may be a preview somebody waits for.
         let _gives_way = if start.is_none() && end.is_none() { GivesWay::start() } else { None };
-        let out = self.render_range_staged(project, output, revision, start, end, overwrite, frame_hashes, clean);
+        let out = self.render_range_staged(project, output, frame_hashes, options);
         self.job.stage(0.0, 1.0);
         out
     }
 
     /// Every staged call puts the stage back to the whole call when it ends, failed or not.
-    #[allow(clippy::too_many_arguments)]
-    fn render_range_staged(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
+    fn render_range_staged(&mut self, project: &str, output: &str, frame_hashes: bool, options: &MixOptions) -> Result<RangeRender> {
+        let &MixOptions { revision, start, end, overwrite, clean, .. } = options;
         let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("mkv") => Format::Mkv,
             Some("mp4") => Format::Mp4,
             _ => return Err(Error::new(Code::InvalidRequest, "output must end in .mkv (lossless, for checking) or .mp4 (H.264 and AAC, for viewing)")),
         };
+        if options.tracks.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "a render with picture has every heard track; mute the others with set_track"));
+        }
+        Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
@@ -4643,12 +5141,15 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
+        Self::programme(&state, options)?;
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
-        let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
-        let pcm = pcm_bytes(&pcm);
-        std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
+        let mut sound = SoundFile::new(pending.side(), (end_sample - first_sample) as usize, None)?;
+        // The film's own file is not begun yet: a long mix waits in its place.
+        let (mixed, _, normalization) = self.mastered(tl, &library, &state, &MixOptions { clean: true, ..options.clone() }, (first_sample, end_sample), pending.tmp(), &mut sound)?;
+        let Mixed { spans: audio, silent_tracks, .. } = mixed;
+        let (audio_sha256, ..) = sound.finish()?;
 
         let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
         // Frames are hashed and given to the encoder on a thread of their own, a few behind the one being drawn.
@@ -4693,6 +5194,7 @@ impl Workspace {
         self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
+        let encoded = (normalization.is_some() && format == Format::Mp4).then(|| "loudness and true peak are of the sound before it is encoded: AAC can put a peak a few tenths of a dB higher. For a strict limit ask for a lower peak_ceiling, or render an .mkv".to_string());
         Ok(RangeRender {
             path: path.to_string_lossy().into_owned(),
             revision,
@@ -4708,11 +5210,12 @@ impl Workspace {
             first_sample,
             end_sample,
             frames_sha256: hex(&all.finalize()),
-            audio_sha256: sha256_hex(&pcm),
+            audio_sha256,
             frame_hashes: each,
             file_sha256,
+            normalization,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).collect(),
+            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).chain(encoded).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
@@ -4827,15 +5330,17 @@ impl Workspace {
         // What a frame draws from: the media, source frame, transform, effects and keys of each of its
         // pictures, not the clip ids. Keys count by their source times, which a move or trim keeps.
         type Lane = ((Animated, Option<String>, Option<EffectParam>), Vec<(Option<Time>, KeyValue, KeyEase)>);
+        // A hold has one source time, and its keys and what reads the time still have their own.
+        let clock = |c: &Clip, into: Time| if c.holds() { c.source_in.plus(into) } else { c.source_at(into) };
         let on_source = |c: &Clip| -> Vec<Lane> {
-            c.keyframes.iter().map(|l| ((l.property, l.effect.clone(), l.param), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
+            c.keyframes.iter().map(|l| ((l.property, l.effect.clone(), l.param), l.keys.iter().map(|k| (clock(c, k.at).ok(), k.value, k.ease)).collect())).collect()
         };
         // A keyed clip's values, and an effect file's time, are read at the frame's exact time, finer than its source frame: that counts too.
         let source = |tl: &Timeline, s: &Stack, k: i64| {
             s.iter()
                 .map(|(clip, frame)| {
                     let c = &tl.clips[*clip];
-                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| clock(c, t)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
                     // And what a transition by an effect file makes of it.
@@ -4844,7 +5349,7 @@ impl Workspace {
                         // Its id decides its seed.
                         (t.id.clone(), t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
                     });
-                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
+                    ((c.media.clone(), c.clear), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })
                 .collect::<Vec<_>>()
         };
@@ -4871,9 +5376,10 @@ impl Workspace {
 
         let (first_sample, end_sample) = (timeline::sample_at_frame(longer, first_frame)?, timeline::sample_at_frame(longer, end_frame)?);
         self.job.stage(0.9, 0.95);
-        let pcm_a = self.mix(tl_a, &library, first_sample, end_sample, None, true)?.pcm;
+        let (mut pcm_a, mut pcm_b) = (Vec::new(), Vec::new());
+        self.mix_through(tl_a, &library, first_sample, end_sample, None, 1.0, true, |pcm| Ok(pcm_a.extend_from_slice(pcm)))?;
         self.job.stage(0.95, 1.0);
-        let pcm_b = self.mix(tl_b, &library, first_sample, end_sample, None, true)?.pcm;
+        self.mix_through(tl_b, &library, first_sample, end_sample, None, 1.0, true, |pcm| Ok(pcm_b.extend_from_slice(pcm)))?;
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         let differs = |i: usize| pcm_a[i * 2].to_bits() != pcm_b[i * 2].to_bits() || pcm_a[i * 2 + 1].to_bits() != pcm_b[i * 2 + 1].to_bits();
@@ -4959,7 +5465,7 @@ impl Workspace {
         let count = track.cues.len();
         report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
         if track.style != CaptionStyle::default() || track.cues.iter().any(|c| c.style.is_some()) {
-            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position and background) are not part of a subtitle file; the player draws the cues its own way".into() });
+            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position, background, color and outline) are not part of a subtitle file; the player draws the cues its own way".into() });
         }
         if track.hidden {
             report.survived.push(ExportNote { item: "captions".into(), note: "the track is hidden in the project, so these cues are not burned into renders; the subtitle file carries them all the same".into() });
@@ -5131,7 +5637,7 @@ impl Workspace {
                 if clip.stream != Stream::Video {
                     return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
                 }
-                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, (clip.source_in, clip.source_in.plus(clip.duration)?))))
+                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, timeline::source_range(tl, clip)?)))
             }
             (None, Some(media)) => (Self::media_named(&library, media)?, None),
             _ => return Err(invalid("give clip or media: what to cut out of".into())),
@@ -5199,6 +5705,8 @@ impl Workspace {
             if plain(&matte) && plain(&sheet) && matte.is_file() && sheet.is_file() && self.hash_of(&matte)? == made.mask.matte {
                 drop(conn);
                 made.media = self.media_import(project, &self.root.short(&matte))?;
+                // A note from before the edge could be cleaned does not ask for it.
+                made.mask.clean_edge = 1.0;
                 (made.sheet.path, made.reused) = (self.root.short(&sheet), true);
                 return Ok(made);
             }
@@ -5211,7 +5719,7 @@ impl Workspace {
         let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
         let kept = self.kept_of(&conn, project, &library);
 
-        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height };
+        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None };
         self.ask_matrices(&library, std::iter::once(&source))?;
         let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..index.clone() };
         let job = self.job.clone();
@@ -5277,7 +5785,7 @@ impl Workspace {
         let media = self.media_import(project, &matte)?;
         let ((x0, y0, x1, y1), (cell_width, cell_height)) = (made.sheet.part(), made.sheet.cell());
         let out = Matte {
-            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0 },
+            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0, clean_edge: 1.0 },
             media,
             start: covered.0,
             end: covered.1,
@@ -5717,9 +6225,9 @@ impl Workspace {
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean } => {
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?)
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
@@ -5753,9 +6261,9 @@ impl Workspace {
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
             Request::LayerInspect { project, layer: Some(layer), revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
-            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean } => {
+            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)

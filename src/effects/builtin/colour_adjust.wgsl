@@ -1,16 +1,16 @@
 /* tomada effect
 {
   "name": "colour_adjust",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Exposure, white balance, contrast and saturation of a picture. Everything at its default changes nothing.",
-  "use_when": "Making a shot lighter or darker, taking a colour cast off skin or white, matching two shots, or calming colour behind type. For skin that is too red: tint a little below 0, temperature a little below 0 if it is also orange, then saturation a little below 1.",
+  "use_when": "Making a shot lighter or darker, warmer or cooler, taking a colour cast off skin or white, matching two shots, or calming colour behind type. For skin that is too red: tint a little below 0, temperature a little below 0 if it is also orange, then saturation a little below 1.",
   "fails_when": "Bringing back what the camera lost: highlights already white and shadows already black have no detail to show. Strong values band smooth skies in 8-bit footage. It works on the whole picture, not on one colour or one place.",
   "kind": "filter",
   "inputs": ["picture"],
   "reach": 0,
   "params": [
     { "name": "exposure", "type": "number", "label": "Exposure", "unit": "stops: 1 is twice the light", "min": -4, "max": 4, "default": 0 },
-    { "name": "temperature", "type": "number", "label": "Temperature", "unit": "cool blue below 0, warm orange above", "min": -1, "max": 1, "default": 0 },
+    { "name": "temperature", "type": "number", "label": "Temperature", "unit": "blue below 0, orange above; 1 is mild, 3 strong", "min": -3, "max": 3, "default": 0 },
     { "name": "tint", "type": "number", "label": "Tint", "unit": "green below 0, magenta above", "min": -1, "max": 1, "default": 0 },
     { "name": "contrast", "type": "number", "label": "Contrast", "unit": "times: 1 is unchanged, 0 is flat grey", "min": 0, "max": 2, "default": 1 },
     { "name": "saturation", "type": "number", "label": "Saturation", "unit": "times: 1 is unchanged, 0 is black and white", "min": 0, "max": 2, "default": 1 }

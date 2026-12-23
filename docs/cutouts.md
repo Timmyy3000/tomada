@@ -18,7 +18,7 @@ Points are in pixels of the source picture, from its top left, at a time in sour
 
 The reply has:
 
-- `mask`, to pass as it is to `set_mask` on any clip of the same source.
+- `mask`, for `set_mask` on any clip of the same source. `set_mask` replaces the whole mask: when the clip has one, keep your other fields, but leave out `grow`.
 - `sheet`, the contact sheet.
 - `people`, everyone found, each with a point to ask for them by, and whether they are in the matte.
 - `device`, the graphics card used, or `processor`.

@@ -199,7 +199,7 @@ fn build(ws: &mut Workspace) -> i64 {
     let hashes: Vec<String> = SOURCES.iter().map(|(file, ..)| ws.media_import(P, file).unwrap().hash).collect();
     let ops: Vec<Op> = clips()
         .into_iter()
-        .map(|(id, source, track, start, source_in, duration)| Op::AddClip { id: Some(id.into()), media: hashes[source].clone(), stream: Stream::Audio, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false })
+        .map(|(id, source, track, start, source_in, duration)| Op::AddClip { id: Some(id.into()), media: hashes[source].clone(), stream: Stream::Audio, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None })
         .collect();
     ws.edit_apply(P, 0, &ops, None, Some("eight tracks")).unwrap().revision
 }

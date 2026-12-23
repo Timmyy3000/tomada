@@ -60,11 +60,11 @@ fn clip(ws: &mut Workspace, id: &str) -> Clip {
 }
 
 fn trim(id: &str, edge: Edge, to: Time) -> Op {
-    Op::TrimClip { id: id.into(), edge, to: Some(to), delta_frames: None, restore: None, shortens: false, source_in: None }
+    Op::TrimClip { id: id.into(), edge, to: Some(to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false }
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 /// The first output sample at or after an instant.
@@ -125,8 +125,8 @@ fn a_trim_moves_one_edge_and_nothing_else() {
         (trim("a", Edge::Start, t(3, 4)), t(3, 4), Time::int(3), "the start out past where it began, into more of the source"),
         (trim("a", Edge::End, t(5, 2)), t(3, 4), t(5, 2), "the end half a second earlier"),
         (trim("a", Edge::End, t(7, 2)), t(3, 4), t(7, 2), "the end out into more of the source"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::Start, to: None, delta_frames: Some(6), restore: None, shortens: false, source_in: None }, t(19, 20), t(7, 2), "the start six frames later"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(-45), restore: None, shortens: false, source_in: None }, t(19, 20), Time::int(2), "the end 45 frames earlier, to where the level change ends"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::Start, to: None, delta_frames: Some(6), restore: None, shortens: false, source_in: None, alone: false }, t(19, 20), t(7, 2), "the start six frames later"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(-45), restore: None, shortens: false, source_in: None, alone: false }, t(19, 20), Time::int(2), "the end 45 frames earlier, to where the level change ends"),
         (trim("a", Edge::Start, t(150_001, 100_000)), t(150_001, 100_000), Time::int(2), "the start between samples, just inside the level change's start"),
     ];
     let mut history = vec![(head, ws.project_status(P, None).unwrap().state_hash)];
@@ -196,9 +196,9 @@ fn a_trim_moves_one_edge_and_nothing_else() {
         (trim("d", Edge::End, Time::int(4)), "ends at 4 s", "past the end of the source"),
         (trim("d", Edge::Start, t(-1, 10)), "before the start of the timeline", "before time 0, with source to spare"),
         (trim("a", Edge::End, Time::int(2)), "changes nothing", "where it is"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: None, restore: None, shortens: false, source_in: None }, "exactly one", "nothing given"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: Some(Time::int(3)), delta_frames: Some(1), restore: None, shortens: false, source_in: None }, "exactly one", "a time and frames"),
-        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(0), restore: None, shortens: false, source_in: None }, "changes nothing", "no frames"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: None, restore: None, shortens: false, source_in: None, alone: false }, "exactly one", "nothing given"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: Some(Time::int(3)), delta_frames: Some(1), restore: None, shortens: false, source_in: None, alone: false }, "exactly one", "a time and frames"),
+        (Op::TrimClip { id: "a".into(), edge: Edge::End, to: None, delta_frames: Some(0), restore: None, shortens: false, source_in: None, alone: false }, "changes nothing", "no frames"),
     ] {
         let e = ws.edit_apply(P, head, std::slice::from_ref(&op), None, None).expect_err(why);
         assert!(e.code == Code::InvalidOp && e.message.contains(says), "{why}: {}", e.message);
@@ -306,7 +306,7 @@ fn picture_and_sound_trim_together_or_not_at_all() {
         .unwrap();
     let before = ws.render_range(P, "before.mkv", None, None, None, false, true).unwrap();
     let (frames, sound_before) = (before.frame_hashes.clone().unwrap(), track(&mut ws, 0, 1));
-    let both = |edge: Edge, frames: i64| -> Vec<Op> { ["v", "s"].iter().map(|id| Op::TrimClip { id: (*id).into(), edge, to: None, delta_frames: Some(frames), restore: None, shortens: false, source_in: None }).collect() };
+    let both = |edge: Edge, frames: i64| -> Vec<Op> { ["v", "s"].iter().map(|id| Op::TrimClip { id: (*id).into(), edge, to: None, delta_frames: Some(frames), restore: None, shortens: false, source_in: None, alone: false }).collect() };
 
     // Six frames off the front of both, as one revision.
     let cut = ws.edit_apply(P, made.revision, &both(Edge::Start, 6), None, None).unwrap();

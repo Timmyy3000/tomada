@@ -241,9 +241,16 @@ pub fn updated(before: &Effect, asked: &Asked, check: Option<&dyn AssetCheck>) -
     if m.name != before.effect.as_str() {
         return Err(another(&m.name));
     }
+    let params = filled(&m, &before.params, given).map_err(|e| match super::builtin::renewed(&hash, &m.name) {
+        // What the version of today takes, this effect can have by naming it.
+        Some(new) if filled(&new.manifest, &before.params, given).is_ok() => {
+            invalid(format!("{}. That is version {} of it, which this effect keeps; version {} takes it: give effect {:?} in the same update_effect", e.message, m.version, new.manifest.version, m.name))
+        }
+        _ => e,
+    })?;
     Ok(Effect {
         hash: Some(hash),
-        params: filled(&m, &before.params, given)?,
+        params,
         bypass,
         ..before.clone()
     })
@@ -350,6 +357,22 @@ pub fn checked(effects: &[Effect], lanes: &[Keyframes], check: &dyn AssetCheck) 
         }
     }
     Ok(())
+}
+
+/// The value of an effect's lane at one moment, inside what its param takes.
+pub(crate) fn held_key(effects: &[Effect], lane: &Keyframes, value: KeyValue, check: &dyn AssetCheck) -> Result<KeyValue> {
+    let Some(e) = effects.iter().find(|e| Some(&e.id) == lane.effect.as_ref()) else { return Ok(value) };
+    if let (EffectKind::Blur, KeyValue::Number(v)) = (e.effect, value) {
+        return Ok(KeyValue::Number(v.clamp(BLUR_RADIUS.0, BLUR_RADIUS.1)));
+    }
+    let (_, m) = named(e.effect, e.hash.as_ref(), check)?;
+    let held = lane.param.as_ref().and_then(|p| m.param(p.as_str())).map(|p| p.held(value.into()));
+    Ok(match held {
+        Some(ParamValue::Number(v)) => KeyValue::Number(v),
+        Some(ParamValue::Point { x, y }) => KeyValue::Point { x, y },
+        Some(ParamValue::Color(c)) => KeyValue::Color(c),
+        _ => value,
+    })
 }
 
 /// Apply an effect op to a stack, wherever it is. The stored form of the op

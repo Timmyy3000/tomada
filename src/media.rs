@@ -63,9 +63,10 @@ fn explain(what: &str, file: Option<&Path>, stderr: &[u8]) -> Error {
 }
 
 /// Colour conversion to RGB8 is part of the rendering profile.
-fn to_rgb(matrix: Option<&str>) -> String {
+/// `clear`: with the transparency, as RGBA8.
+fn to_rgb(matrix: Option<&str>, clear: bool) -> String {
     let read_as = matrix.map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
-    format!("scale={read_as}flags=accurate_rnd+full_chroma_int+bitexact,format=rgb24")
+    format!("scale={read_as}flags=accurate_rnd+full_chroma_int+bitexact,format={}", if clear { "rgba" } else { "rgb24" })
 }
 
 /// The matrix, in the scaler's words, that a picture of `height` lines is read
@@ -83,6 +84,22 @@ fn read_as(height: u32, said: Option<&str>) -> Option<&'static str> {
         "bt2020nc" => Some("bt2020"),
         _ => None,
     }
+}
+
+/// Have the input that comes next read by a decoder that gives its
+/// transparency, when that is wanted of a video of codec `clear`: FFmpeg's own
+/// decoders of these two leave it out.
+fn keep_clear(c: &mut Command, clear: Option<&str>) {
+    match clear {
+        Some("vp9") => _ = c.args(["-c:v", "libvpx-vp9"]),
+        Some("vp8") => _ = c.args(["-c:v", "libvpx"]),
+        _ => {}
+    }
+}
+
+/// Bytes to a pixel of the frames a decoder gives.
+fn bytes_of(clear: bool) -> usize {
+    if clear { 4 } else { 3 }
 }
 
 /// From this many lines on, a video that does not say is BT.709; below, BT.601.
@@ -222,6 +239,14 @@ impl Index {
         let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
         let ticks = s.over(tb)?.floor();
         Ok(self.pts.partition_point(|p| *p <= ticks).max(1) as i64 - 1)
+    }
+
+    /// The frame on screen just before source time `s`: what a clip that goes
+    /// backwards comes to there. At or before the first frame, the first.
+    pub fn frame_before(&self, s: Time) -> Result<i64> {
+        let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
+        let ticks = s.over(tb)?.ceil();
+        Ok(self.pts.partition_point(|p| *p < ticks).max(1) as i64 - 1)
     }
 
     /// The first and last frame on screen from `start` to `end`, exclusive.
@@ -454,15 +479,6 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
             if s["sample_aspect_ratio"].as_str().is_some_and(|a| a != "1:1" && a != "0:1") {
                 warnings.push("pixels are not square; the stored pixel grid is used as is".to_string());
             }
-            if has_alpha(s) {
-                // FFmpeg's own decoders of these two leave the transparency out.
-                let decoder = match s["codec_name"].as_str() {
-                    Some("vp9") => "-c:v libvpx-vp9 ",
-                    Some("vp8") => "-c:v libvpx ",
-                    _ => "",
-                };
-                warnings.push(format!("this video has transparency, which is not drawn: it shows as a whole rectangle. To keep the cutout, write its transparency to a grey video (ffmpeg {decoder}-i {name:?} -vf alphaextract -c:v ffv1 matte.mkv), media_import that too, and give its hash to set_mask as matte"));
-            }
             let nominal = nominal.unwrap_or(Time::ZERO);
             if !steady(&pts) {
                 warnings.push("frame times are irregular (variable frame rate); each frame is shown from its own timestamp".to_string());
@@ -476,6 +492,7 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
                 start: ticks(pts[0])?,
                 end: ticks(pts[pts.len() - 1] + last)?,
                 still: None,
+                clear: Some(has_alpha(s)),
             };
             index = Index { time_base: Some(tb), pts, matrix: Some(matrix_of(s)) };
             Some(info)
@@ -850,11 +867,24 @@ fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>
     pick
 }
 
+/// The sum of all of `these`, in halves of halves: FFmpeg 9 refuses an
+/// expression more than 100 deep, and a plain sum is as deep as it is long.
+fn any(these: &[String]) -> String {
+    match these {
+        [] => "0".into(),
+        [one] => one.clone(),
+        _ => {
+            let (a, b) = these.split_at(these.len() / 2);
+            format!("({}+{})", any(a), any(b))
+        }
+    }
+}
+
 /// [`pick`] for the frames `wanted` alone, in rising order: what lies between
 /// them is decoded and neither converted nor passed on.
 fn pick_among(c: &mut Command, file: &Path, wanted: &[(i64, i64)], seek: Option<&Seek>) -> String {
     c.arg("-noautorotate");
-    let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>().join("+");
+    let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| any(&wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>());
     let pick = match seek {
         Some(s) => {
             c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
@@ -879,6 +909,9 @@ pub struct Wanted {
     pub matrix: Option<String>,
     /// The hash of the media it holds.
     pub media: String,
+    /// The codec of a video whose transparency is wanted; its frames are then
+    /// RGBA8 with straight alpha. `None`: RGB8, as of any other.
+    pub clear: Option<String>,
 }
 
 /// Files one FFmpeg reads for [`frames_at_once`], and how many of them run
@@ -886,7 +919,7 @@ pub struct Wanted {
 /// frame, so files share one.
 const SHARED: usize = 8;
 const SIDE_BY_SIDE: usize = 8;
-/// The most bytes of RGB8 one FFmpeg stacks; a frame larger than that has it to itself.
+/// The most bytes of pictures one FFmpeg stacks; a frame larger than that has it to itself.
 const STACKED: usize = 32 << 20;
 
 /// How many run side by side here: half the processor's threads at most, as
@@ -895,7 +928,7 @@ fn side_by_side() -> usize {
     std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, SIDE_BY_SIDE)
 }
 
-/// One frame of each of many files as opaque RGBA8, in the order asked for:
+/// One frame of each of many files as RGBA8 for the card, in the order asked for:
 /// the pixels a [`FrameReader`] gives, without a process for each. Beside the
 /// frames themselves it holds at most [`STACKED`] bytes for each process, or
 /// one frame where that is more. Also says how many programs were started.
@@ -903,10 +936,10 @@ fn side_by_side() -> usize {
 /// `live`: for a live preview, whose decoders never read a file from its start
 /// because a seek did not arrive; see [`FrameReader::open_live`].
 pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u64)> {
-    // Frames of one width are stacked into one picture, exactly as they are.
-    let mut widths: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
-    wanted.iter().enumerate().for_each(|(i, w)| widths.entry(w.width).or_default().push(i));
-    let size = |i: usize| wanted[i].width as usize * wanted[i].height as usize * 3;
+    // Frames of one width are stacked into one picture, exactly as they are. Those with transparency by themselves.
+    let mut widths: std::collections::BTreeMap<(u32, bool), Vec<usize>> = Default::default();
+    wanted.iter().enumerate().for_each(|(i, w)| widths.entry((w.width, w.clear.is_some())).or_default().push(i));
+    let size = |i: usize| wanted[i].width as usize * wanted[i].height as usize * bytes_of(wanted[i].clear.is_some());
     let mut batches: Vec<Vec<usize>> = Vec::new();
     for of in widths.values() {
         let (mut batch, mut bytes) = (Vec::new(), 0);
@@ -933,7 +966,7 @@ pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u6
                     let mut rest = &stacked[..];
                     for i in batch {
                         let (frame, after) = rest.split_at(size(*i));
-                        let frame = crate::image::rgba_of(frame);
+                        let frame = crate::image::drawn(frame, wanted[*i].clear.is_some());
                         made.lock().unwrap_or_else(|e| e.into_inner())[*i] = Some(frame);
                         rest = after;
                     }
@@ -950,13 +983,13 @@ pub fn frames_at_once(wanted: &[Wanted], live: bool) -> Result<(Vec<Vec<u8>>, u6
     // Each on its own, but side by side: all of a few are started before the first is waited for.
     for some in failed.chunks(if live { SIDE_BY_SIDE / 2 } else { SIDE_BY_SIDE }) {
         let open = |w: &Wanted| match live {
-            true => FrameReader::open_live(&w.file, w.width, w.height, w.frame, w.frame, w.seek.clone(), w.matrix.as_deref(), &w.media, 1),
-            false => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref()),
+            true => FrameReader::open_live(&w.file, w.width, w.height, w.frame, w.frame, w.seek.clone(), w.matrix.as_deref(), &w.media, 1, w.clear.as_deref()),
+            false => FrameReader::open(&w.file, w.width, w.height, w.frame, w.frame, w.seek.as_ref(), w.matrix.as_deref(), w.clear.as_deref()),
         };
         let mut readers = some.iter().map(|i| open(&wanted[*i])).collect::<Result<Vec<_>>>()?;
         started += readers.len() as u64;
         for (i, reader) in some.iter().zip(&mut readers) {
-            made[*i] = Some(crate::image::rgba_of(reader.frame(wanted[*i].frame)?));
+            made[*i] = Some(crate::image::drawn(reader.frame(wanted[*i].frame)?, wanted[*i].clear.is_some()));
         }
     }
     Ok((made.into_iter().flatten().collect(), started))
@@ -969,9 +1002,10 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
     let (mut graph, mut names) = (String::new(), String::new());
     for (i, w) in wanted.iter().enumerate() {
         c.args(["-threads", "1"]);
+        keep_clear(&mut c, w.clear.as_deref());
         let pick = pick(&mut c, &w.file, w.frame, w.frame, w.seek.as_ref());
         // At one time, so that the stack has them all in its first picture.
-        graph += &format!("[{i}:v:0]{pick},{},setpts=0[v{i}];", to_rgb(read_as(w.height, w.matrix.as_deref())));
+        graph += &format!("[{i}:v:0]{pick},{},setpts=0[v{i}];", to_rgb(read_as(w.height, w.matrix.as_deref()), w.clear.is_some()));
         names += &format!("[v{i}]");
     }
     let stack = if wanted.len() > 1 { format!("vstack=inputs={}", wanted.len()) } else { "null".into() };
@@ -979,7 +1013,7 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
     c.args(["-map", "[out]", "-fps_mode", "passthrough", "-frames:v", "1", "-f", "rawvideo", "-"]);
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = spawn(c).ok()?.wait_with_output().ok()?;
-    let whole: usize = wanted.iter().map(|w| w.width as usize * w.height as usize * 3).sum();
+    let whole: usize = wanted.iter().map(|w| w.width as usize * w.height as usize * bytes_of(w.clear.is_some())).sum();
     if out.status.success() && out.stdout.len() == whole {
         return Some(out.stdout);
     }
@@ -1026,6 +1060,9 @@ struct Run {
     matrix: Option<&'static str>,
     /// For a live preview, which keeps what each takes small; otherwise FFmpeg's own choice.
     threads: Option<u32>,
+    /// The codec of a video whose transparency is wanted; its frames are then
+    /// RGBA8 with straight alpha. `None`: RGB8, as of any other.
+    clear: Option<String>,
 }
 
 impl Run {
@@ -1034,6 +1071,7 @@ impl Run {
         if let Some(threads) = self.threads {
             c.args(["-filter_threads", &threads.max(2).to_string(), "-threads", &threads.to_string()]);
         }
+        keep_clear(&mut c, self.clear.as_deref());
         let pick = match &self.among {
             Some(wanted) => pick_among(&mut c, &self.file, wanted, seek),
             None => pick(&mut c, &self.file, self.first, self.last, seek),
@@ -1042,7 +1080,7 @@ impl Run {
         // until another arrives, which is the end of the file.
         let count = self.among.as_ref().map_or((self.last - self.first + 1).max(1), |a| a.len() as i64).to_string();
         let crop = self.part.map(|(x, y, w, h)| format!("crop={w}:{h}:{x}:{y}:exact=1,")).unwrap_or_default();
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix)), "-fps_mode", "passthrough", "-frames:v", &count]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{crop}{}", to_rgb(self.matrix, self.clear.is_some())), "-fps_mode", "passthrough", "-frames:v", &count]);
         if let Some(threads) = self.threads {
             // Finished pictures are the largest there are. FFmpeg would keep eight of them waiting for the
             // pipe, and pass them on with a thread for every core, each with a picture or two of its own.
@@ -1069,7 +1107,8 @@ type Started = (ChildStdout, Option<u8>);
 /// The process of a decoder. None while it is being started, and after it ended.
 type Slot = Arc<Mutex<Option<Child>>>;
 
-/// Decodes a run of source video frames in order as packed RGB8.
+/// Decodes a run of source video frames in order as packed RGB8, or as RGBA8
+/// with straight alpha where the transparency of the video is wanted.
 pub struct FrameReader {
     child: Slot,
     /// Set when nobody wants more of it, from whichever thread.
@@ -1151,18 +1190,20 @@ impl FrameReader {
     /// passed and the reader starts again from the beginning of the file.
     ///
     /// `matrix` is what the file says of its colours ([`Index::matrix`]).
-    pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: None };
+    /// `clear` is the codec of a video whose transparency is wanted.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, clear: Option<&str>) -> Result<FrameReader> {
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: None, clear: clear.map(String::from) };
         FrameReader::start(run, (width, height), seek)
     }
 
     /// [`FrameReader::open`] for the frames `wanted` alone, in rising order,
     /// the first and the last of them included. The ones between are decoded
     /// and go no further, which is most of what a frame costs.
-    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>) -> Result<FrameReader> {
+    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>, threads: Option<u32>) -> Result<FrameReader> {
         let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Err(err("no source frame was asked for")) };
         let among = wanted.iter().map(|f| Some((*f, *index.pts.get(*f as usize)?))).collect::<Option<Vec<_>>>().ok_or_else(|| err(format!("source frame {last} is not in the file")))?;
-        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads: None };
+        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads, clear: clear.map(String::from) };
         FrameReader::start(run, (width, height), index.seek(*first, *last).as_ref())
     }
 
@@ -1176,11 +1217,11 @@ impl FrameReader {
     /// what the file holds, and `threads` how many it may use: more
     /// read faster and take more memory ([`budget::decoder`]).
     #[allow(clippy::too_many_arguments)]
-    pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, threads: u32) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads) };
+    pub fn open_live(file: &Path, width: u32, height: u32, first: i64, last: i64, seek: Option<Seek>, matrix: Option<&str>, media: &str, threads: u32, clear: Option<&str>) -> Result<FrameReader> {
+        let run = Run { file: file.to_path_buf(), part: None, first, last, among: None, matrix: read_as(height, matrix), threads: Some(threads), clear: clear.map(String::from) };
         let (child, ended, note) = (Slot::default(), Arc::<AtomicBool>::default(), crate::stall::Decoder::new(media, file));
         let coming = start_aside(run.command(seek.as_ref()), child.clone(), ended.clone(), note.clone());
-        Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: false, aside: Some(Aside { seek, again: 0, note }) })
+        Ok(FrameReader { child, ended, stdout: None, coming: Some(coming), early: None, at: first - 1, frame: vec![0; width as usize * height as usize * bytes_of(clear.is_some())], run, sought: false, aside: Some(Aside { seek, again: 0, note }) })
     }
 
     /// [`FrameReader::open`] for a part of a picture of `lines`: left, top,
@@ -1188,14 +1229,14 @@ impl FrameReader {
     /// colours are those of the whole picture from four pixels inside the cut;
     /// in a picture with an odd side they may lie up to a pixel beside them.
     pub fn open_part(file: &Path, part: (u32, u32, u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<FrameReader> {
-        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, among: None, matrix: read_as(lines, matrix), threads: None };
+        let run = Run { file: file.to_path_buf(), part: Some(part), first, last, among: None, matrix: read_as(lines, matrix), threads: None, clear: None };
         FrameReader::start(run, (part.2, part.3), seek)
     }
 
     fn start(run: Run, (width, height): (u32, u32), seek: Option<&Seek>) -> Result<FrameReader> {
         let mut child = spawn(run.command(seek))?;
         let stdout = child.stdout.take();
-        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, early: None, at: run.first - 1, run, frame: vec![0; width as usize * height as usize * 3], sought: seek.is_some(), aside: None })
+        Ok(FrameReader { child: Arc::new(Mutex::new(Some(child))), ended: Arc::default(), stdout, coming: None, early: None, at: run.first - 1, frame: vec![0; width as usize * height as usize * bytes_of(run.clear.is_some())], run, sought: seek.is_some(), aside: None })
     }
 
     /// True when `index` can still be reached by reading forward.
@@ -1207,7 +1248,7 @@ impl FrameReader {
     /// `index ..= last` sooner than a new one would: the run lies ahead of
     /// it, within [`WARM_REACH`] frames.
     pub fn serves(&self, index: i64, last: i64) -> bool {
-        self.reaches(index) && last <= self.run.last && index - self.at <= reach(self.frame.len() / 3)
+        self.reaches(index) && last <= self.run.last && index - self.at <= reach(self.frame.len() / bytes_of(self.run.clear.is_some()))
     }
 
     /// How many frames it reads to get to `index`, when it can.
@@ -1439,7 +1480,7 @@ pub struct Ahead<T> {
 
 impl<T: Clone + Send + 'static> Ahead<T> {
     /// Read the frames of `run`, in rising order, from `reader`. `make` gets
-    /// each frame's RGB8. At most `waiting` made frames wait for their turn,
+    /// each frame as the reader gives it. At most `waiting` made frames wait for their turn,
     /// beside one in the making and the one last asked for.
     pub fn new(mut reader: FrameReader, run: Vec<i64>, waiting: usize, make: impl Fn(i64, &[u8]) -> T + Send + 'static) -> Ahead<T> {
         let (give, made) = std::sync::mpsc::sync_channel(waiting);
@@ -1518,7 +1559,7 @@ pub fn picked_frames(file: &Path, width: u32, height: u32, index: &Index, wanted
     for seek in [seek.as_ref(), None] {
         let mut c = ffmpeg();
         let pick = pick_among(&mut c, file, &wanted.iter().map(|f| (*f, index.pts[*f as usize])).collect::<Vec<_>>(), seek);
-        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", to_rgb(read_as(height, index.matrix.as_deref()))), "-fps_mode", "passthrough", "-frames:v", &wanted.len().to_string(), "-f", "rawvideo", "-"]);
+        c.args(["-map", "0:v:0", "-vf", &format!("{pick},{}", to_rgb(read_as(height, index.matrix.as_deref()), false)), "-fps_mode", "passthrough", "-frames:v", &wanted.len().to_string(), "-f", "rawvideo", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = spawn(c)?;
         let mut stdout = child.stdout.take().unwrap();
@@ -1718,6 +1759,17 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
 mod probe_tests {
     use super::*;
 
+    /// As far as [`reach`] says for its pixels, however many bytes each takes.
+    #[test]
+    fn a_decoder_is_read_forward_as_far_with_transparency_as_without() {
+        let far = reach(1920 * 1080);
+        for clear in [None, Some("prores")] {
+            let reader = FrameReader::open("none.mov".as_ref(), 1920, 1080, 0, 200, None, None, clear).unwrap();
+            // It stands one before its first frame.
+            assert!(reader.serves(far - 1, 200) && !reader.serves(far, 200), "{clear:?}");
+        }
+    }
+
     /// Every source file is opened by [`input`], with its limits. A new call
     /// that names one itself is found here: only the encoder, whose two inputs
     /// are the engine's own and of a format it states, may write `-i`.
@@ -1810,7 +1862,7 @@ mod probe_tests {
         let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=3", "-pix_fmt", "yuv420p", "-g", "30"]).arg(&file).status().unwrap();
         assert!(made.success());
         let (_, index) = probe(&file, "", "", "", 0).unwrap();
-        let mut whole = FrameReader::open(&file, 160, 90, 0, 89, None, None).unwrap();
+        let mut whole = FrameReader::open(&file, 160, 90, 0, 89, None, None, None).unwrap();
         let all: Vec<Vec<u8>> = (0..90).map(|i| whole.frame(i).unwrap().to_vec()).collect();
         for wanted in [vec![0, 6, 12, 89], vec![40, 41, 71], vec![88]] {
             let mut got = Vec::new();
@@ -1824,7 +1876,7 @@ mod probe_tests {
         let odd = dir.join("odd.mkv");
         let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=162x92:r=30:d=0.2,hue=s=0,format=yuv420p,crop=161:91:0:0:exact=1", "-pix_fmt", "yuv420p", "-c:v", "ffv1"]).arg(&odd).status().unwrap();
         assert!(made.success());
-        let all_of = FrameReader::open(&odd, 161, 91, 0, 2, None, None).unwrap().frame(2).unwrap().to_vec();
+        let all_of = FrameReader::open(&odd, 161, 91, 0, 2, None, None, None).unwrap().frame(2).unwrap().to_vec();
         let mut part = FrameReader::open_part(&odd, (20, 10, 141, 81), 91, 0, 2, None, None).unwrap();
         let rgb = part.frame(2).unwrap();
         for row in 0..81 {
@@ -1835,7 +1887,7 @@ mod probe_tests {
         let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-i"]).arg(&file).args(["-c:v", "libx264", "-g", "45", "-bf", "3"]).arg(&stream).status().unwrap();
         assert!(made.success());
         let (_, late) = probe(&stream, "", "", "", 0).unwrap();
-        let mut whole = FrameReader::open(&stream, 160, 90, 0, 89, None, None).unwrap();
+        let mut whole = FrameReader::open(&stream, 160, 90, 0, 89, None, None, None).unwrap();
         let of: Vec<Vec<u8>> = (0..90).map(|i| whole.frame(i).unwrap().to_vec()).collect();
         // The last from before a key frame, 45, to after it: where a seek that lands on
         // that one would give the later two for the first two.
@@ -1848,14 +1900,18 @@ mod probe_tests {
             }).unwrap_or_else(|e| panic!("{wanted:?}: {e}"));
             assert_eq!(n, 3, "{wanted:?}");
             // A reader for these alone gives them, passing one by, and no other.
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
             for f in [wanted[0], wanted[2]] {
                 assert!(some.reaches(f) && some.frame(f).unwrap() == &of[f as usize][..], "{wanted:?}: {f}");
             }
             assert!(!some.reaches(wanted[1]) && some.frame(wanted[2] + 1).is_err());
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
             assert!(!some.reaches(wanted[0] + 1) && some.frame(wanted[0] + 1).is_err(), "{wanted:?}: one between them");
         }
+        // However many there are, FFmpeg takes them.
+        let many = any(&(0..400).map(|f| format!("eq(n,{f})")).collect::<Vec<_>>());
+        let depth = many.chars().scan(0, |at, c| { *at += (c == '(') as i32 - (c == ')') as i32; Some(*at) }).max();
+        assert!(depth <= Some(12) && many.matches("eq(").count() == 400, "{depth:?}");
         let mut n = 0;
         picked_frames(&file, 160, 90, &index, &[1, 2, 3], |_, _| { n += 1; n < 2 }).unwrap();
         assert_eq!(n, 2, "stops when told");
@@ -1878,10 +1934,10 @@ mod probe_tests {
         let made = Command::new(program("TOMADA_FFMPEG", "ffmpeg")).args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=4", "-pix_fmt", "yuv420p", "-g", "30"]).arg(&file).status().unwrap();
         assert!(made.success());
         let (_, index) = probe(&file, "", "", "", 0).unwrap();
-        let want = FrameReader::open(&file, 160, 90, 0, 119, None, None).unwrap().frame(40).unwrap().to_vec();
+        let want = FrameReader::open(&file, 160, 90, 0, 119, None, None, None).unwrap().frame(40).unwrap().to_vec();
         // Sent to the key frame at 60, from where the 40th never comes.
         let late = Seek { at: index.seek(60, 119).unwrap().at, ..index.seek(40, 119).unwrap() };
-        let mut reader = FrameReader::open_live(&file, 160, 90, 40, 119, Some(late), None, "hash", 4).unwrap();
+        let mut reader = FrameReader::open_live(&file, 160, 90, 40, 119, Some(late), None, "hash", 4, None).unwrap();
         assert!(reader.frame(40).unwrap() == want);
         assert_eq!(reader.aside.as_ref().unwrap().again, 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1906,7 +1962,7 @@ mod probe_tests {
         for (i, t) in times.iter().enumerate() {
             assert!((index.time_of(i as i64).unwrap().as_f64() - t).abs() < 0.0011, "frame {i}: {:?}", index);
         }
-        let mut read = FrameReader::open(&file, 32, 18, 0, times.len() as i64 - 1, None, None).unwrap();
+        let mut read = FrameReader::open(&file, 32, 18, 0, times.len() as i64 - 1, None, None, None).unwrap();
         for i in 0..times.len() as i64 {
             assert_eq!(read.frame(i).unwrap()[0], i as u8 * 3, "brightness as given");
         }
