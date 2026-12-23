@@ -1,5 +1,6 @@
 /* Settings, Monitoring: four things used, each with a line of the last minute, and which part of Tomada uses them. */
 .lead { margin: 0; color: var(--color-text-dim); }
+.old { margin: 0; color: var(--color-warning); }
 .meter { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: var(--space-16); height: 68px; }
 .meter + .meter { border-top: 1px solid var(--color-rule); }
 .label { display: block; overflow: hidden; color: var(--color-text-muted); text-overflow: ellipsis; white-space: nowrap; }

@@ -5,6 +5,7 @@ import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { Switch } from "../../components/Switch";
 import { Tabs } from "../../components/Tabs";
+import { isNativeWindows } from "../../components/WindowControls";
 import { TextField } from "../../components/TextField";
 import { draftOf, patchOf } from "../home/projectSettings";
 import { useProjectForm } from "../home/ProjectSettingsDialog";
@@ -74,8 +75,8 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
     onClose,
   });
   const newer = useNewer();
-  // Only the installed app can ask Windows.
-  const known = PAGES.filter((p) => p.id !== "monitoring" || isTauri());
+  // Only the installed app can ask Windows, and only Windows is asked so far.
+  const known = PAGES.filter((p) => p.id !== "monitoring" || isNativeWindows());
   const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...known] : known;
   const at = pages.some((p) => p.id === page) ? page : "general";
   const close = project ? form.dismiss : onClose;

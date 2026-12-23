@@ -17,7 +17,7 @@ const percent = (n: number) => (n > 0 && n < 1 ? "Under 1%" : `${Math.round(n)}%
 export const memory = (bytes: number) => (bytes < 1 << 30 ? `${Math.round(bytes / (1 << 20))} MB` : `${(bytes / (1 << 30)).toFixed(1)} GB`);
 
 /** A card Tomada draws with: Windows gives every program a little of each. */
-const inUse = (minute: Usage[], name: string) => minute.some((u) => u.cards.some((c) => c.name === name && (c.load >= 1 || c.memory >= 50 << 20)));
+const inUse = (minute: Usage[], id: string) => minute.some((u) => u.cards?.some((c) => c.id === id && (c.load >= 1 || c.memory >= 50 << 20)));
 
 /** What Tomada uses of this computer. It is read only while this page is there. */
 export function Monitoring() {
@@ -26,13 +26,17 @@ export function Monitoring() {
   useEffect(() => {
     let timer: number | undefined;
     let here = true;
+    let seen = true;
     const read = async () => {
-      if (!document.hidden) {
-        const now = await usage().catch(() => null);
-        if (!here) return usageDone();
-        setFailed(!now);
-        if (now) setMinute((was) => [...was, now].slice(-KEPT));
-      }
+      const now = document.hidden ? null : await usage().catch(() => "no" as const);
+      if (!here) return usageDone();
+      if (now === null) {
+        // Out of sight. What was read is of another minute when it comes back.
+        if (seen) void usageDone();
+        setMinute([]);
+      } else if (now !== "no") setMinute((was) => [...was, now].slice(-KEPT));
+      setFailed(now === "no");
+      seen = now !== null;
       // After the answer, so that a slow one is never asked for twice.
       timer = window.setTimeout(() => void read(), EVERY);
     };
@@ -47,29 +51,34 @@ export function Monitoring() {
   const now = minute.at(-1);
   if (!now) return <p className={styles.lead}>{failed ? "Windows didn’t say what Tomada uses. Trying again." : "Looking…"}</p>;
   const all = (of: "processor" | "memory") => (u: Usage) => Object.values(u.parts).reduce((sum, p) => sum + p[of], 0);
-  const cards = now.cards.filter((c) => inUse(minute, c.name));
-  const card = (name: string) => (u: Usage) => u.cards.find((c) => c.name === name);
+  const cards = now.cards?.filter((c) => inUse(minute, c.id));
+  const card = (id: string) => (u: Usage) => u.cards?.find((c) => c.id === id);
   return (
     <>
       <p className={styles.lead}>What Tomada uses of this computer, over the last minute.</p>
+      {failed && (
+        <p role="status" className={styles.old}>
+          Windows has stopped saying what Tomada uses. These numbers are from before. Trying again.
+        </p>
+      )}
       <div>
         <Meter label="Processor" says={percent(all("processor")(now))} of="of this computer" minute={minute.map((u) => all("processor")(u) / 100)} />
         <Meter label="Memory" says={memory(all("memory")(now))} of={`of ${memory(now.memory)}`} minute={minute.map((u) => all("memory")(u) / u.memory)} />
-        {cards.map((c) => (
-          <Meter key={c.name} label="Graphics card" name={c.name} says={percent(c.load)} of="of its work" minute={minute.map((u) => (card(c.name)(u)?.load ?? 0) / 100)} />
+        {cards?.map((c) => (
+          <Meter key={c.id} label="Graphics card" name={c.name} says={percent(c.load)} of="of its work" minute={minute.map((u) => (card(c.id)(u)?.load ?? 0) / 100)} />
         ))}
-        {cards.map((c) => (
+        {cards?.map((c) => (
           <Meter
-            key={c.name}
+            key={c.id}
             label="Graphics memory"
-            name={cards.length > 1 ? c.name : undefined}
+            name={cards!.length > 1 ? c.name : undefined}
             says={memory(c.memory)}
             of={c.of === null ? "of the computer’s memory" : `of ${memory(c.of)}`}
-            minute={minute.map((u) => (card(c.name)(u)?.memory ?? 0) / (c.of ?? u.memory))}
+            minute={minute.map((u) => (card(c.id)(u)?.memory ?? 0) / (c.of ?? u.memory))}
           />
         ))}
       </div>
-      {!cards.length && <p className={styles.lead}>Tomada isn’t using the graphics card.</p>}
+      {!cards ? <p className={styles.lead}>Windows doesn’t say what programs use of the graphics card here.</p> : !cards.length && <p className={styles.lead}>Tomada isn’t using the graphics card.</p>}
       <table className={styles.parts}>
         <thead>
           <tr>
@@ -88,7 +97,7 @@ export function Monitoring() {
                   <th scope="row">{label}</th>
                   <td>{percent(p.processor)}</td>
                   <td>{memory(p.memory)}</td>
-                  <td>{percent(p.card)}</td>
+                  <td>{p.card === null ? <span title="Windows doesn’t say">–</span> : percent(p.card)}</td>
                 </tr>
               )
             );

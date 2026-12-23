@@ -11,12 +11,12 @@ const playing: Usage = {
   parts: { window: { processor: 4.2, memory: 0.5 * GB, card: 7 }, engine: { processor: 9, memory: 1 * GB, card: 22 } },
   memory: 32 * GB,
   cards: [
-    { name: "Small", load: 0, memory: 2 << 20, of: null },
-    { name: "Large", load: 29, memory: 1.5 * GB, of: 8 * GB },
+    { id: "1", name: "Small", load: 0, memory: 2 << 20, of: null },
+    { id: "2", name: "Large", load: 29, memory: 1.5 * GB, of: 8 * GB },
   ],
 };
 const asked = (command: string) => invoke.mock.calls.filter(([c]) => c === command).length;
-const answer = (now: Usage | null) => invoke.mockImplementation(async (c) => (c !== "usage" ? undefined : now ?? Promise.reject("no")));
+const answer = (now: Usage | null | "no") => invoke.mockImplementation(async (c) => (c !== "usage" ? undefined : now === "no" ? Promise.reject("no") : now));
 const seconds = (n: number) => act(async () => void (await vi.advanceTimersByTimeAsync(n * 1000)));
 
 beforeEach(() => void vi.useFakeTimers());
@@ -77,7 +77,7 @@ describe("Settings, Monitoring", () => {
   });
 
   it("says so when Windows doesn't answer, and goes on", async () => {
-    answer(null);
+    answer("no");
     render(<Monitoring />);
     await seconds(0);
     expect(screen.getByText(/^Windows didn’t say/)).toBeInTheDocument();
@@ -85,6 +85,48 @@ describe("Settings, Monitoring", () => {
     await seconds(1);
     expect(screen.getByText("Tomada isn’t using the graphics card.")).toBeInTheDocument();
     expect(screen.getByText(/^Claude Code and Codex/)).toBeInTheDocument();
+  });
+
+  it("says that its numbers are old when Windows stops answering", async () => {
+    answer(playing);
+    render(<Monitoring />);
+    await seconds(1);
+    expect(screen.queryByRole("status")).toBeNull();
+    answer("no");
+    await seconds(1);
+    expect(screen.getByRole("status")).toHaveTextContent(/These numbers are from before/);
+    expect(screen.getAllByText("13%").length).toBeGreaterThan(0);
+    answer(playing);
+    await seconds(1);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("forgets the minute while the window is minimised, and counts from new after", async () => {
+    answer(playing);
+    render(<Monitoring />);
+    await seconds(2);
+    const done = asked("usage_done");
+    answer(null);
+    await seconds(3);
+    expect(asked("usage_done")).toBe(done + 1);
+    expect(screen.queryByText("13%")).toBeNull();
+    answer(playing);
+    await seconds(1);
+    // One reading: its line begins and ends at the right.
+    expect(document.querySelector("path:last-child")!.getAttribute("d")).toMatch(/^M59 [\d.]+$/);
+  });
+
+  it("doesn't call it none when Windows doesn't count the graphics card, and tells two of one name apart", async () => {
+    answer({ ...playing, cards: null, parts: { engine: { processor: 9, memory: GB, card: null } } });
+    render(<Monitoring />);
+    await seconds(0);
+    expect(screen.getByText(/^Windows doesn’t say what programs use of the graphics card/)).toBeInTheDocument();
+    expect(screen.queryByText(/isn’t using/)).toBeNull();
+    expect(within(screen.getByRole("row", { name: /^Engine/ })).getAllByRole("cell").at(-1)).toHaveTextContent("–");
+    const [one, two] = [40, 60].map((load, i) => ({ id: String(i), name: "Twin", load, memory: GB, of: 8 * GB }));
+    answer({ ...playing, cards: [one!, two!] });
+    await seconds(1);
+    expect(["40%", "60%"].map((s) => screen.getAllByText(s).length)).toEqual([1, 1]);
   });
 
   it("writes memory in MB until it is a GB", () => {

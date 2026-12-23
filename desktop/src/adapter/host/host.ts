@@ -132,14 +132,17 @@ export const openReleasePage = (version: string): Promise<void> => ask("open_rel
 
 /** The parts of Tomada that use this computer, and what each does (src-tauri/src/usage.rs). */
 export type UsagePart = "window" | "engine" | "video" | "agent";
-/** Of the whole computer: `processor`, `card` and `load` in percent, memory in bytes. A card without an `of` works in the computer's memory. */
+/**
+ * Of the whole computer: `processor`, `card` and `load` in percent, memory in bytes. `cards` and `card` are null where
+ * Windows doesn't count what the graphics cards do. A card without an `of` works in the computer's memory.
+ */
 export interface Usage {
-  parts: Partial<Record<UsagePart, { processor: number; memory: number; card: number }>>;
+  parts: Partial<Record<UsagePart, { processor: number; memory: number; card: number | null }>>;
   memory: number;
-  cards: { name: string; load: number; memory: number; of: number | null }[];
+  cards: { id: string; name: string; load: number; memory: number; of: number | null }[] | null;
 }
-/** What Tomada uses now, since it was last asked. */
-export const usage = (): Promise<Usage> => ask("usage");
+/** What Tomada uses now, since it was last asked. Null while its window is minimised. */
+export const usage = (): Promise<Usage | null> => ask("usage");
 /** No more questions: the native side lets go of what it counts with. */
 export const usageDone = (): Promise<void> => ask<void>("usage_done").catch(() => {});
 
