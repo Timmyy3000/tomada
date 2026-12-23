@@ -33,6 +33,8 @@ export interface EngineClip {
   keyframes?: EngineKeyLane[];
   /** Video only (0.48.0, docs/pictures.md): its media is a picture, so it is as long as it is wanted. Its `source_in` is a clock its effects go by, which a trim or split moves (0.49.0) and which may be below 0. The engine sets it. */
   still?: boolean;
+  /** Video only (0.50.0): it is drawn with its file's transparency. A clip from before stays without, whatever its file has. */
+  clear?: boolean;
 }
 
 /** A number in a text that counts, by its keys or standing at `value` (docs/changing-text.md). */

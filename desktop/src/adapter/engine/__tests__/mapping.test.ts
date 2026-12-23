@@ -741,6 +741,14 @@ describe("several track moves in one edit", () => {
   });
 });
 
+describe("a video with transparency (0.50.0)", () => {
+  it("shows what is under it only in a clip the engine draws that way", () => {
+    const c = { id: "new", media: "a".repeat(64), stream: "video" as const, track: 1, start: "0", source_in: "0", duration: "2" };
+    const clips = toSequence({ frame_rate: "30", audio_rate: 48000, clips: [{ ...c, clear: true }, { ...c, id: "old", start: "2" }] }, { width: 1920, height: 1080 }, fps).clips;
+    expect(clips.map((x) => [x.id, x.clear, x.seeThrough])).toEqual([["new", true, true], ["old", undefined, undefined]]);
+  });
+});
+
 describe("an image (0.48.0)", () => {
   const logo: EngineMedia = { hash: "b".repeat(64), name: "logo.png", path: "media/logo.png", bytes: 9, video: { width: 400, height: 200, frame_rate: "1", frames: 1, start: "0", end: "1", codec: "png", still: { clear: true, turned: 1 } } };
 
