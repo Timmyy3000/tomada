@@ -12,6 +12,7 @@ import { TextField } from "../../components/TextField";
 import { sequenceDuration } from "../../domain/edits";
 import { formatCompact, SEP } from "../../domain/time";
 import type { Project } from "../../domain/types";
+import { SYSTEM } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
 import { posterUrl } from "../media/posters";
 import { formatBytes, missingOriginals, presetOf, presets, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
@@ -63,7 +64,7 @@ export function ExportDialog({ project }: { project: Project }) {
   const unreachedNote = (path: string) =>
     unreached === path && (
       <p className={styles.problem} role="alert">
-        Windows couldn’t open it. It may have been moved or deleted.
+        {SYSTEM} couldn’t open it. It may have been moved or deleted.
       </p>
     );
 

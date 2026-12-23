@@ -10,6 +10,7 @@ import { Popover } from "../../components/Popover";
 import { WindowControls } from "../../components/WindowControls";
 import { formatDuration } from "../../domain/time";
 import type { RecentProject } from "../../domain/types";
+import { ariaKeys, SYSTEM } from "../../platform";
 import { useEditor, useEditorApi, type Toast } from "../../state/store";
 import { ProgressText, useWork, WorkBar } from "../../app/ActionStatus";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
@@ -294,7 +295,7 @@ export function Home() {
       ? (r: RecentProject) => {
           api.setState({ homeError: null });
           setNotice(null);
-          void api.getState().client.revealPath?.(r.path).catch(() => setNotice(`Windows couldn’t show ${r.name}. It may have been moved or deleted.`));
+          void api.getState().client.revealPath?.(r.path).catch(() => setNotice(`${SYSTEM} couldn’t show ${r.name}. It may have been moved or deleted.`));
         }
       : undefined,
     locate: (r: RecentProject) => {
@@ -337,10 +338,10 @@ export function Home() {
                 />
               </div>
               <div className={styles.topActions} {...waiting}>
-                <Button onClick={chooseProject} aria-keyshortcuts="Control+O">
+                <Button onClick={chooseProject} aria-keyshortcuts={ariaKeys("Ctrl+O")}>
                   Open project
                 </Button>
-                <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
+                <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts={ariaKeys("Ctrl+N")}>
                   <Plus size={15} aria-hidden />
                   New project
                 </Button>
@@ -369,10 +370,10 @@ export function Home() {
                 <Button variant="primary" onClick={chooseMedia}>
                   Choose files
                 </Button>
-                <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
+                <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts={ariaKeys("Ctrl+N")}>
                   New empty project
                 </Button>
-                <Button onClick={chooseProject} aria-keyshortcuts="Control+O">
+                <Button onClick={chooseProject} aria-keyshortcuts={ariaKeys("Ctrl+O")}>
                   Open project
                 </Button>
               </div>
@@ -719,7 +720,7 @@ function SettingsButton() {
   const open = useEditor((s) => s.settings !== null);
   const openSettings = useEditor((s) => s.openSettings);
   return (
-    <IconButton label="Settings" aria-keyshortcuts="Control+Comma" aria-haspopup="dialog" aria-expanded={open} onClick={() => openSettings()}>
+    <IconButton label="Settings" aria-keyshortcuts={ariaKeys("Ctrl+Comma")} aria-haspopup="dialog" aria-expanded={open} onClick={() => openSettings()}>
       <Settings size={18} aria-hidden />
     </IconButton>
   );

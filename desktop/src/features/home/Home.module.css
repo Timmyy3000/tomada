@@ -98,3 +98,6 @@
 .spin { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+/* A Mac draws its window buttons over the top left corner (src-tauri/tauri.macos.conf.json). */
+:global(html[data-mac]) .top { padding-left: 80px; }

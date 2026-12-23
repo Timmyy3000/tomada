@@ -368,7 +368,8 @@ function Providers() {
 
 /** Whether a reference row matches a search, by its name or any of its keys ("ctrl+k" or "ctrl + k"). */
 export function matchesShortcut(s: Shortcut, query: string): boolean {
-  const q = query.trim().toLowerCase();
+  // "cmd+k" finds what is written with Ctrl here.
+  const q = query.trim().toLowerCase().replace(/\b(cmd|command)\b/, "ctrl");
   if (!q) return true;
   return s.action.toLowerCase().includes(q) || s.keys.some((k) => k.toLowerCase().includes(q) || spacedKey(k).toLowerCase().includes(q));
 }

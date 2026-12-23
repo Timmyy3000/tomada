@@ -5,6 +5,7 @@ import { devApp } from "../devApp";
 import { ProjectSettingsDialog } from "../features/home/ProjectSettingsDialog";
 import { draftOf, newSettings } from "../features/home/projectSettings";
 import { timelineCommands, type TimelineCommand } from "../features/timeline/commands";
+import { HISTORY_KEYS, isMac } from "../platform";
 import { useEditor, useEditorApi, type Theme } from "../state/store";
 import { toggleHistory } from "./layout/commands";
 import { isVisible } from "./layout/model";
@@ -108,7 +109,7 @@ export function ProjectMenu() {
         ...PANELS.filter(([id]) => id !== "history" || s.client.historyPage).map(([id, label]): Item => ({
           label,
           checked: shown(id),
-          ...(id === "history" ? { keys: "Ctrl+H" } : {}),
+          ...(id === "history" ? { keys: HISTORY_KEYS } : {}),
           run: () => {
             if (id === "history") return toggleHistory();
             const l = useLayout.getState();
@@ -165,6 +166,8 @@ export function ProjectMenu() {
   latest.current = { open, close, restore };
   // Alt pressed and let go on its own opens the menu, or closes it.
   useEffect(() => {
+    // On a Mac Option is no menu key.
+    if (isMac) return;
     let armed = false;
     const down = (e: globalThis.KeyboardEvent) => {
       armed = e.key === "Alt" && !e.repeat && !e.ctrlKey && !e.shiftKey && !e.metaKey;

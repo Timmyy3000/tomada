@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeftToLine, ArrowRightToLine, Blend, Captions, Film, Magnet, MousePointer2, Move3d, Scissors, Settings, SlidersVertical, WandSparkles, type LucideIcon } from "lucide-react";
 import { IconButton } from "../../components/Button";
+import { ariaKeys, keyLabel } from "../../platform";
 import { useEditor, useEditorApi, type RailTool } from "../../state/store";
 import { timelineCommands } from "../timeline/commands";
 import { useLayout } from "../../app/layout/store";
@@ -100,7 +101,7 @@ export function ToolRail() {
       {button("Trim end to playhead", ArrowRightToLine, "Trim end to playhead  W", { "aria-keyshortcuts": "W", onClick: () => void timelineCommands.trimEnd?.() })}
       <span className={styles.space} />
       {button("Audio mixer", SlidersVertical, mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer", { "aria-pressed": mixerOpen, onClick: () => api.getState().setMixerOpen(!mixerOpen) })}
-      {button("Settings", Settings, "Settings  Ctrl+,", { "aria-keyshortcuts": "Control+,", onClick: () => api.getState().openSettings() })}
+      {button("Settings", Settings, `Settings  ${keyLabel("Ctrl+,")}`, { "aria-keyshortcuts": ariaKeys("Ctrl+,"), onClick: () => api.getState().openSettings() })}
     </div>
   );
 }

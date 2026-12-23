@@ -5,6 +5,7 @@ import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
 import { Slider } from "../../components/Slider";
 import type { Frames } from "../../domain/types";
+import { keyLabel } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
 import { timelineCommands, type TimelineCommand } from "./commands";
 import { MAX_ROWS_PER_KIND, nextRow, rowKind, type RowKind } from "./editMath";
@@ -156,7 +157,7 @@ function RowHeight({ onFit }: { onFit: () => void }) {
       <div className={styles.rowHeight}>
         <Slider
           label="Row height"
-          title="Row height · Alt+scroll · double-click to fit"
+          title={`Row height · ${keyLabel("Alt+scroll")} · double-click to fit`}
           min={Math.log2(ROW_SCALE.min)}
           max={Math.log2(ROW_SCALE.max)}
           step={0.05}
@@ -180,7 +181,7 @@ function ZoomSlider() {
   return (
     <Slider
       label="Zoom"
-      title="Zoom · Ctrl+scroll"
+      title={`Zoom · ${keyLabel("Ctrl+scroll")}`}
       className={styles.zoom}
       max={Math.log2(MAX_ZOOM)}
       step={0.05}

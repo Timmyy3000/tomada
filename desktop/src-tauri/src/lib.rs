@@ -14,6 +14,8 @@
 mod dev_app;
 mod live;
 mod log;
+#[cfg(target_os = "macos")]
+mod mac;
 mod outside;
 mod projects;
 mod reveal;
@@ -142,7 +144,7 @@ fn files_on_disk(app: tauri::AppHandle, paths: Vec<std::path::PathBuf>) -> Vec<O
 }
 
 /// Free bytes for this user on the disk that holds `path`, a folder the app was given.
-/// ponytail: Windows only; elsewhere null, and the preview folder is held to its fixed size alone.
+/// ponytail: Windows and Macs only; elsewhere null, and the preview folder is held to its fixed size alone.
 #[tauri::command(async)]
 fn free_space_at(app: tauri::AppHandle, path: std::path::PathBuf) -> Result<Option<u64>, String> {
     use tauri_plugin_fs::FsExt;
@@ -152,7 +154,9 @@ fn free_space_at(app: tauri::AppHandle, path: std::path::PathBuf) -> Result<Opti
     let dir = path;
     #[cfg(windows)]
     return free_space(&dir).map(Some);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return mac::free_space(&dir).map(Some);
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = dir;
         Ok(None)
@@ -231,7 +235,10 @@ pub fn run() {
     for window in &mut context.config_mut().app.windows {
         window.additional_browser_args = Some(video.browser_arguments());
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(mac::menu).on_menu_event(mac::chosen);
+    builder
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -269,6 +276,8 @@ pub fn run() {
             #[cfg(feature = "dev-app")]
             projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
             projects::opened_from_system(app.handle(), &std::env::args().collect::<Vec<_>>(), std::env::current_dir().ok().as_deref());
+            #[cfg(target_os = "macos")]
+            mac::opened_early(app.handle());
             // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
             // capability's static default (Documents/Tomada, keep in sync) goes in it too.
             {
@@ -343,6 +352,10 @@ pub fn run() {
         .build(context)
         .expect("error while running Tomada")
         .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Opened { urls } = &event {
+                mac::opened(app, urls);
+            }
             if let RunEvent::Exit = event {
                 if let Some(s) = app.state::<Option<Arc<Session>>>().as_ref() {
                     s.remove();
