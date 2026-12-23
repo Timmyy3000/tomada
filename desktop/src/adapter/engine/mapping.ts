@@ -734,9 +734,10 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const added = [...plan.rows.values()].filter((r) => parseTrackId(r)?.stream === ref.stream).length;
       if (ref.track !== existing + added) throw unsupported("The engine can only add a track above the top picture track or below the last sound track.");
       plan.rows.set(op.track.id, op.track.ref);
-      // A row without a role of its own needs nothing said.
+      // A row that is as every new one needs nothing said.
       const role = op.track.role as AudioRole;
-      return ref.stream === "audio" && role !== "audio" && AUDIO_ROLES.includes(role) ? [{ op: "set_track", track: ref.track, role }] : [];
+      const own = { ...(role !== "audio" && AUDIO_ROLES.includes(role) ? { role } : {}), ...(op.track.muted ? { muted: true } : {}) };
+      return ref.stream === "audio" && Object.keys(own).length ? [{ op: "set_track", track: ref.track, ...own }] : [];
     }
 
     case "trim":

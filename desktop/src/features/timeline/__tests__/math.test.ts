@@ -399,6 +399,16 @@ describe("planned moves", () => {
     // No room for a new one: any free track is better than no move, and the readout names it.
     const full = moved(rows(...[3, 4, 5, 6, 7, 8].map((n) => sound(n, "music"))));
     expect(full.ok && full.tracks["c-interview-a"]).toBe("t-a2");
+    // Muted ones are passed over, and taken only when there is no other.
+    const mute = (seq: Sequence, ...refs: string[]): Sequence => ({ ...seq, tracks: seq.tracks.map((t) => (refs.includes(t.ref) ? { ...t, muted: true } : t)) });
+    const past = moved(mute(rows(sound(3, "dialogue"), sound(4, "dialogue")), "A3"));
+    expect(past.ok && past.tracks["c-interview-a"]).toBe("t-a4");
+    const eight = [3, 4, 5, 6, 7, 8].map((n) => sound(n, "music"));
+    const only = moved(mute(rows(...eight), "A2", "A3", "A4", "A5", "A6", "A7"));
+    expect(only.ok && only.tracks["c-interview-a"]).toBe("t-a8");
+    // Sound that is muted where it is stays so.
+    const silent = moved(mute(rows(sound(3, "dialogue")), "A1"));
+    expect(silent.ok && silent.placement.created.filter((r) => r.track.ref.startsWith("A")).map((r) => [r.track.role, r.track.muted])).toEqual([["dialogue", true]]);
     // Put on another role's track by hand, it goes there.
     const byHand = planMove(rows(), linked, 0, { clipId: "c-interview-a", target: "t-a2" });
     expect(byHand.ok && byHand.tracks["c-interview-a"]).toBe("t-a2");

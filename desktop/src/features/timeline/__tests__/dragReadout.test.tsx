@@ -21,5 +21,7 @@ it("names the track a moved picture's sound goes to, beside the time", () => {
     return said;
   };
   expect(readout(taken)).toMatch(/ · sound to A\d, a new track/);
+  const muted = { ...taken, sequence: { ...taken.sequence, tracks: taken.sequence.tracks.map((t) => (t.id === sound.trackId ? { ...t, muted: true } : t)) } };
+  expect(readout(muted)).toMatch(/ · sound to A\d, a new track, muted/);
   expect(readout(project)).not.toMatch(/sound to/);
 });
