@@ -250,6 +250,17 @@ fn each(state: &State, groups: &[&str], mut change: impl FnMut(&mut Layer) -> Re
     Ok(layers)
 }
 
+/// Move a layer in time.
+fn later(layer: &mut Layer, by: Time) -> Result<()> {
+    let (start, duration) = layer.time().unwrap_or((Time::ZERO, None));
+    let start = start.plus(by)?;
+    if start.is_negative() {
+        return Err(invalid(format!("layer {:?} would appear at {start} s, before the timeline starts", layer.id())));
+    }
+    staging::retime(layer, start, duration);
+    Ok(())
+}
+
 /// Seconds from `by` or `frames`, one of the two.
 pub(crate) fn step(state: &State, by: Option<Time>, frames: Option<i64>) -> Result<Option<Time>> {
     let need = || invalid("a group's layers are placed in time on a timeline, and this project has none. Create the project with frame_rate");
@@ -470,14 +481,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 if (dx, dy) != (0.0, 0.0) {
                     crate::state::shift_layer(layer, dx, dy);
                 }
-                let Some(by) = by else { return Ok(()) };
-                let (start, duration) = layer.time().unwrap_or((Time::ZERO, None));
-                let start = start.plus(by)?;
-                if start.is_negative() {
-                    return Err(invalid(format!("layer {:?} would appear at {start} s, before the timeline starts", layer.id())));
-                }
-                staging::retime(layer, start, duration);
-                Ok(())
+                by.map_or(Ok(()), |by| later(layer, by))
             })?;
             let mut groups = state.layer_groups.clone();
             for g in groups.iter_mut().filter(|g| all.iter().any(|a| within(&g.group, a))) {
@@ -499,6 +503,25 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 }
             });
             settle(state, layers, groups, tl)
+        }
+        Op::ShiftBeside { by, cues, layers, groups } => {
+            if by.is_zero() || cues.is_empty() && layers.is_empty() && groups.is_empty() {
+                return Err(invalid("shift_beside changes nothing"));
+            }
+            let mut now = state.layers.clone();
+            for layer in now.iter_mut().filter(|l| layers.iter().any(|id| id == l.id()) || of(l).is_some_and(|p| groups.iter().any(|g| within(p, g)))) {
+                later(layer, *by)?;
+                staging::check(layer)?;
+            }
+            let mut keyed = state.layer_groups.clone();
+            for g in keyed.iter_mut().filter(|g| groups.iter().any(|a| within(&g.group, a))) {
+                for k in g.keyframes.iter_mut().flat_map(|l| &mut l.keys) {
+                    k.at = k.at.plus(*by)?;
+                }
+                check(g)?;
+            }
+            let tl = footage::cues_moved(state, cues, groups, *by, live)?;
+            settle(state, now, keyed, tl)
         }
         Op::TrimGroup { group, edge, to, delta_frames } => {
             known(state, group)?;
