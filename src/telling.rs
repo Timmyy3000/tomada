@@ -138,6 +138,20 @@ pub fn with_every_digit(t: &Text) -> Text {
     t.number.as_ref().map_or_else(|| t.clone(), |n| with_number(t, &longest(n)))
 }
 
+/// The last frame of a layer is a little before its end, and a count that ends
+/// with the layer would stop short of its last number there: that frame shows
+/// it. Gives the frame's time, in seconds from the moment the layer appears,
+/// when the last key lies after it and no later than the end. `end` is when a
+/// layer without an end of its own leaves, on the timeline.
+pub(crate) fn arrives(t: &Text, time: Option<(Time, Option<Time>)>, end: Time, rate: Time) -> Result<Option<Time>> {
+    let Some(last) = keys(t).and_then(|k| k.last()).filter(|_| t.number.is_some()) else { return Ok(None) };
+    let (start, lasts) = time.unwrap_or((Time::ZERO, None));
+    let lasts = lasts.map_or_else(|| end.minus(start), Ok)?;
+    let frame = start.plus(lasts)?.times(rate)?.ceil() - 1;
+    let at = Time::int(frame).over(rate)?.minus(start)?;
+    Ok((!at.is_negative() && last.at > at && last.at <= lasts).then_some(at))
+}
+
 fn keys(t: &Text) -> Option<&[Keyframe]> {
     t.staging.keyframes.iter().find(|l| l.property == Animated::Number).map(|l| &l.keys[..])
 }
@@ -181,6 +195,8 @@ pub struct Telling {
     fonts: Vec<Font>,
     /// The motion, when it is on screen and the canvas it is for.
     rig: Option<(Motion, Span, Canvas, Time)>,
+    /// From when on it shows the number its keys end at.
+    arrives: Option<Time>,
     /// Each reading, laid out when a frame first shows it.
     kept: Mutex<HashMap<String, Arc<Version>>>,
 }
@@ -196,8 +212,8 @@ pub struct Reading {
 
 impl Telling {
     /// `None` for a layer that reads the same at every frame.
-    pub fn new(t: &Text, fonts: Vec<Font>, rig: Option<(Motion, Span, Canvas, Time)>) -> Option<Telling> {
-        (t.number.is_some() || !t.word_times.is_empty()).then(|| Telling { text: t.clone(), fonts, rig, kept: Default::default() })
+    pub fn new(t: &Text, fonts: Vec<Font>, rig: Option<(Motion, Span, Canvas, Time)>, arrives: Option<Time>) -> Option<Telling> {
+        (t.number.is_some() || !t.word_times.is_empty()).then(|| Telling { text: t.clone(), fonts, rig, arrives, kept: Default::default() })
     }
 
     /// How it reads `at` seconds after the layer appears.
@@ -206,6 +222,7 @@ impl Telling {
             None => String::new(),
             Some(n) => {
                 let value = match keys(&self.text) {
+                    Some([.., last]) if self.arrives.is_some_and(|from| at >= from) => last.value,
                     Some(keys) => value_at(keys, at)?,
                     None => KeyValue::Number(n.value),
                 };
