@@ -4345,7 +4345,8 @@ impl Workspace {
             }
             if !ahead.contains_key(&done) {
                 let short = |span: &AudioSpan| reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
-                let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i])).take(PARALLEL_SOUNDS).collect() } else { vec![] };
+                // Not one that is read already and waits for its turn: read again it would be from the cache.
+                let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i]) && !ahead.contains_key(i)).take(PARALLEL_SOUNDS).collect() } else { vec![] };
                 if self.mixing.is_some() {
                     // Two clips of one long file one after the other are read by one decoder.
                     let mut seen = HashSet::new();
