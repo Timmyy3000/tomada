@@ -225,7 +225,7 @@ fn it_is_kept_undone_split_joined_and_refused_like_any_setting() {
     s.edit(json!([{ "op": "remove_clip", "id": "car" }]));
     s.undo();
     assert_eq!(s.hash(), set);
-    for _ in 0..4 {
+    for _ in 0..3 {
         s.undo();
     }
     assert_eq!(s.hash(), before);

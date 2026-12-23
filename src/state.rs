@@ -2605,7 +2605,7 @@ mod tests {
             below_track: Some(2),
             hidden: true,
             locked: true,
-            group: Some("a/b".into()),
+            shutter: None, group: Some("a/b".into()),
             effects: vec![serde_json::from_str(r#"{ "id": "e", "effect": "blur", "radius": 3 }"#).unwrap()],
             keyframes: vec![crate::contract::Keyframes { property: Animated::Opacity, effect: None, param: None, keys: vec![Keyframe { at: Time::ZERO, value: KeyValue::Number(0.5), ease: Default::default() }] }],
         };
