@@ -65,6 +65,29 @@ describe("the live preview's engine", () => {
     expect(sizes({ width: 1080, height: 1920 }, { width: 300, height: 533 }).asked).toEqual({ width: 300, height: 534 });
   });
 
+  it("leaves its engine for the next project, unless something is wrong with it", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    e.live.close();
+    expect(e.last()).toMatchObject({ do: "close" });
+    expect(e.transport.close).toHaveBeenCalledWith(true);
+    const next = await open();
+    // The same engine would hear these: they go up from the last project's.
+    expect(next.lines[0]!.id).toBeGreaterThan(e.last().id);
+    next.say({ id: next.last().id, failed: { code: "gpu_lost", message: "" } });
+    next.live.close();
+    expect(next.transport.close).toHaveBeenCalledWith(false);
+    // Left while it opens: the open would come after the close.
+    const canvas = document.createElement("canvas");
+    const slow = { ...made().transport, open: () => new Promise<null>(() => {}) };
+    const live = new LiveEngine(canvas, async () => slow, () => {});
+    live.show(place);
+    await settled();
+    live.close();
+    expect(slow.close).toHaveBeenCalledWith(false);
+  });
+
   it("shows a frame once it is there, and keeps it until a newer right one is", async () => {
     const e = await open();
     expect(e.lines.map((l) => l.do)).toEqual(["open", "show"]);

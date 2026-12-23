@@ -12,9 +12,10 @@ export interface LiveTransport {
   send(line: string): Promise<void> | void;
   onLine(cb: (line: string) => void): unknown;
   onExit(cb: (code: number | null, stderrTail: string) => void): unknown;
-  close(): Promise<void> | void;
-  /** Send the `open` line `id`, with `bytes` of memory shared with this page: that memory, or null for a local connection. */
-  open(id: number, line: string, bytes: number): Promise<ArrayBuffer | null>;
+  /** `well`: it did what it was asked and let go of the project, so another may have it. */
+  close(well?: boolean): Promise<void> | void;
+  /** Send the `open` line `id`, for a project in `folder`, with `bytes` of memory shared with this page: that memory, or null for a local connection. */
+  open(id: number, line: string, bytes: number, folder?: string): Promise<ArrayBuffer | null>;
   /** That memory is not read any more. */
   release?(memory: ArrayBuffer): void;
 }
@@ -46,6 +47,9 @@ const LATE_MS = 4000;
 const MOST_STARTS = 3;
 const MOST_FAILURES = 3;
 
+/** The last id given to a request. An engine goes from project to project and only listens to ids that go up. */
+let ids = 0;
+
 const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 const fit = (w: number, h: number, scale: number) => ({ width: even(w * Math.min(1, scale)), height: even(h * Math.min(1, scale)) });
 
@@ -70,7 +74,8 @@ export class LiveEngine {
   private starting = false;
   private starts = 0;
   private failures = 0;
-  private ids = 0;
+  /** An `open` is on its way to the engine. */
+  private opening = false;
   private wanted: LivePlace | null = null;
   /** What is open: ready once the engine has said so and its frames have a way here. */
   private opened: { key: string; id: number; ready: boolean } | null = null;
@@ -140,7 +145,7 @@ export class LiveEngine {
     const was = this.wanted;
     this.wanted = place;
     if (!place) {
-      if (was && this.asked) this.send({ do: "rest", id: ++this.ids });
+      if (was && this.asked) this.send({ do: "rest", id: ++ids });
       this.asked = null;
       // Whatever is changed meanwhile, this picture is not shown again as if it were right.
       this.drop();
@@ -216,7 +221,10 @@ export class LiveEngine {
     this.canvas.removeEventListener("webglcontextrestored", this.restored);
     this.stream?.abort();
     this.letGo();
-    void this.engine?.close();
+    // An open still on its way would come after this, and one that failed may do so again: those engines end here.
+    const well = !this.opening && this.failures === 0;
+    if (well) this.send({ do: "close", id: ++ids });
+    void this.engine?.close(well);
     this.engine = null;
   }
 
@@ -250,7 +258,7 @@ export class LiveEngine {
       if (w.playing ? w.frame >= last.frame && w.frame <= last.frame + w.fps : w.frame === last.frame) return;
       if (!w.playing && !last.answered && this.now() - last.since < PATIENCE_MS) return;
     }
-    const id = ++this.ids;
+    const id = ++ids;
     this.asked = { id, key, play: w.playing, frame: w.frame, since: this.now(), answered: false };
     this.source.ask(id, w.frame);
     this.wake();
@@ -293,11 +301,13 @@ export class LiveEngine {
 
   private async open(key: string, project: string, size: { width: number; height: number }) {
     const engine = this.engine!;
-    const id = ++this.ids;
+    const id = ++ids;
     const mine = { key, id, ready: false };
     this.opened = mine;
     this.asked = null;
+    this.opening = true;
     const memory = await engine.open(id, JSON.stringify({ do: "open", id, project, ...size }), layout(size.width, size.height)?.bytes ?? 0).catch(() => null);
+    this.opening = false;
     if (this.opened !== mine || this.closed) return void (memory && engine.release?.(memory));
     if (memory) {
       this.use(new SharedFrames(memory), "shared memory");

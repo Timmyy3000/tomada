@@ -89,6 +89,22 @@ impl Workspace {
         self.small_plan = None;
     }
 
+    /// Work in the folder `root` from now on, with nothing kept of the one before but the graphics
+    /// card: starting that is most of the wait for a first picture. False when it is this folder already.
+    pub fn live_move(&mut self, root: &Path) -> Result<bool> {
+        let mut next = Workspace::without_cache(root)?;
+        if next.root.path() == self.root.path() {
+            return Ok(false);
+        }
+        self.live_rest();
+        next.renderer = self.renderer.take();
+        next.gpu_starting = self.gpu_starting.take();
+        next.gpu_fault = self.gpu_fault.take();
+        next.watch_live();
+        *self = next;
+        Ok(true)
+    }
+
     /// Read a revision of a project, the head without one.
     pub fn live_film(&mut self, project: &str, revision: Option<i64>) -> Result<Film> {
         let conn = self.open(project)?;

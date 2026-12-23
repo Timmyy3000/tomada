@@ -133,7 +133,12 @@ function Readout({ project, fps, drag, pickDrag, trimClip, trimAsset, reorder, s
     const start = dragged.start + plan.delta;
     const row = plan.tracks[dragged.id];
     const to = row && row !== dragged.trackId ? landsOn(plan.placement, row) : null;
-    const { says, detail } = to ? { says: `${to}, ${clock(start, fps)}`, detail: plan.delta ? byHow(plan.delta, fps) : undefined } : movedBy(start, plan.delta, fps);
+    // Its linked sound may land elsewhere, where it has another level: said, not only heard.
+    const partner = project.sequence.clips.find((c) => c.id !== dragged.id && !!c.linkId && c.linkId === dragged.linkId && !!plan.tracks[c.id]);
+    const partnerTo = partner && plan.placement.tracks.find((t) => t.id === plan.tracks[partner.id]);
+    const { says, detail: by } = to ? { says: `${to}, ${clock(start, fps)}`, detail: plan.delta ? byHow(plan.delta, fps) : undefined } : movedBy(start, plan.delta, fps);
+    const besides = partnerTo && `${rowKind(partnerTo)} to ${partnerTo.ref}${plan.placement.created.some((r) => r.track.id === partnerTo.id) ? ", a new track" : ""}`;
+    const detail = [by, besides].filter(Boolean).join(" · ") || undefined;
     return (
       <PointerReadout x={drag.x} y={drag.y} detail={detail}>
         {says}

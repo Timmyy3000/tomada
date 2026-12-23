@@ -2,9 +2,11 @@
 //! memory the two share. Only this side can make it and hand it to both. Where it can't, the engine serves the same
 //! frames over a local connection, and the page is told so.
 
-use crate::sidecar::Sidecars;
+use crate::sidecar::{home_folder, os_folders, work_folder, Sidecars};
 use serde_json::Value;
+use std::path::Path;
 use tauri::{State, WebviewWindow};
+use tauri_plugin_fs::FsExt;
 
 /// More than the page's ring ever takes (src/live/frames.ts, MOST_BYTES).
 const MOST_BYTES: u64 = 64 << 20;
@@ -12,11 +14,13 @@ const MOST_BYTES: u64 = 64 << 20;
 /// A live engine, and the number of its `open` line.
 type Opening = (u32, i64);
 
-/// `line` as the engine gets it: an `open`, with the memory if there is some. What the webview says of `shared` never counts.
-fn opening(line: &str, shared: Option<(u64, u64)>) -> Result<String, String> {
+/// `line` as the engine gets it: an `open` in the folder `root`, with the memory if there is some. What the webview says
+/// of either in the line itself never counts.
+fn opening(line: &str, root: &str, shared: Option<(u64, u64)>) -> Result<String, String> {
     let mut open: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
     let said = open.as_object_mut().filter(|o| o.get("do").and_then(Value::as_str) == Some("open")).ok_or("not an open line")?;
     said.remove("shared");
+    said.insert("root".into(), root.into());
     if let Some((handle, bytes)) = shared {
         said.insert("shared".into(), serde_json::json!({ "handle": handle, "bytes": bytes }));
     }
@@ -25,15 +29,18 @@ fn opening(line: &str, shared: Option<(u64, u64)>) -> Result<String, String> {
 
 /// Send the live engine `id` the `open` line, with `bytes` of memory it shares with this page. The page gets the memory
 /// in a `sharedbufferreceived` event whose data is `{"live": <the line's id>}`. False when there is none: the engine's
-/// answer then names a local connection.
+/// answer then names a local connection. The engine may come from a project in another folder: it works in `folder` from
+/// here on, which is checked as when one is started.
 #[tauri::command(async)]
-pub fn live_open(window: WebviewWindow, sidecars: State<'_, Sidecars>, id: u32, line: String, bytes: u64) -> Result<bool, String> {
-    opening(&line, None)?;
+pub fn live_open(window: WebviewWindow, sidecars: State<'_, Sidecars>, id: u32, folder: String, line: String, bytes: u64) -> Result<bool, String> {
+    let scope = window.fs_scope();
+    work_folder(Path::new(&folder), home_folder().as_deref(), &os_folders(), &|p| scope.is_allowed(p))?;
+    opening(&line, &folder, None)?;
     let request = serde_json::from_str::<Value>(&line).ok().and_then(|v| v["id"].as_i64()).ok_or("an open line needs an id")?;
     let pid = sidecars.pid(id).ok_or("that process has stopped")?;
     let shared = if bytes == 0 || bytes > MOST_BYTES { None } else { share(&window, (id, request), pid, bytes) };
     eprintln!("[tomada] live preview: frames through {}", if shared.is_some() { "shared memory" } else { "a local connection" });
-    sidecars.write(id, &opening(&line, shared.map(|handle| (handle, bytes)))?)?;
+    sidecars.write(id, &opening(&line, &folder, shared.map(|handle| (handle, bytes)))?)?;
     Ok(shared.is_some())
 }
 
@@ -115,11 +122,13 @@ mod tests {
     #[test]
     fn only_this_side_names_the_memory() {
         let line = r#"{"do":"open","id":1,"project":"a.toma","width":640,"height":360,"shared":{"handle":4,"bytes":9}}"#;
-        let said = |shared| serde_json::from_str::<Value>(&opening(line, shared).unwrap()).unwrap();
+        let said = |shared| serde_json::from_str::<Value>(&opening(line, "D:/films", shared).unwrap()).unwrap();
         assert!(said(None).get("shared").is_none());
         assert_eq!(said(Some((812, 4096)))["shared"], serde_json::json!({ "handle": 812, "bytes": 4096 }));
-        assert_eq!(said(None)["project"], "a.toma");
-        assert!(opening(r#"{"do":"play","id":1}"#, None).is_err());
-        assert!(opening("not json", None).is_err());
+        assert_eq!((&said(None)["project"], &said(None)["root"]), (&"a.toma".into(), &"D:/films".into()));
+        let elsewhere = opening(r#"{"do":"open","id":1,"project":"a.toma","root":"C:/"}"#, "D:/films", None).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&elsewhere).unwrap()["root"], "D:/films", "the webview names no folder in the line");
+        assert!(opening(r#"{"do":"play","id":1}"#, "D:/films", None).is_err());
+        assert!(opening("not json", "D:/films", None).is_err());
     }
 }

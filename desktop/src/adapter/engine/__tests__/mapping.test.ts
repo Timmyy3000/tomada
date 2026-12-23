@@ -335,6 +335,14 @@ describe("new rows from placement", () => {
     expect(ops).toEqual([{ op: "move_clip", id: "x", track: 1 }]);
   });
 
+  it("gives a sound row made for a voice its role, before the voice is on it", () => {
+    const c = ctx([clip("x-sound", "audio", 0, "0", "1")]);
+    const add = (role: "dialogue" | "audio") => ({ type: "addTrack", track: { ...row("t-a2", "A2"), role, initialRole: role }, index: 1 }) as const;
+    const ops = toEngineOps({ type: "batch", ops: [add("dialogue"), { type: "move", clipIds: ["x-sound"], delta: 0, tracks: { "x-sound": "t-a2" } }] }, c);
+    expect(ops).toEqual([{ op: "set_track", track: 1, role: "dialogue" }, { op: "move_clip", id: "x-sound", track: 1 }]);
+    expect(toEngineOps(add("audio"), c)).toEqual([]);
+  });
+
   it("refuses a row the engine can't number", () => {
     const c = ctx([clip("x", "video", 0, "0", "1")]);
     expect(() => toEngineOps({ type: "addTrack", track: row("t-v5", "V5"), index: 0 }, c)).toThrow(/only add a track/);

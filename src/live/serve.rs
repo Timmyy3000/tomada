@@ -50,6 +50,9 @@ struct Asked {
     /// The page's clock, when it comes in lines.
     at: i32,
     closed: bool,
+    /// The project was left, and what was its own is still to be let go of. Kept apart from
+    /// `next`, where whatever is asked after it would take its place.
+    left: bool,
     /// The connection the page reads frames from, once it has asked.
     stream: Option<TcpStream>,
     /// Counts the opens, so that a connection meant for one before is not used.
@@ -121,6 +124,14 @@ impl Desk {
             }
             Ask::Show { id, frame, .. } | Ask::Play { id, frame, .. } if id > asked.newest => (asked.newest, asked.at, asked.next) = (id, frame, Some(ask)),
             Ask::Rest { id } if id > asked.newest => (asked.newest, asked.next) = (id, Some(ask)),
+            Ask::Close { id } if id > asked.newest => {
+                if let Some(Ask::Open { shared: Some(shared), .. }) = asked.open.take() {
+                    drop(Handed(shared));
+                }
+                (asked.newest, asked.next, asked.left) = (id, None, true);
+                // Nobody reads there any more, so a write would wait for ever.
+                asked.hang_up();
+            }
             // An id that does not go up is older than what is wanted.
             _ => {}
         }
@@ -130,7 +141,7 @@ impl Desk {
     /// Whether something was asked that is not begun.
     fn waits(&self) -> bool {
         let asked = self.look();
-        asked.closed || asked.open.is_some() || asked.next.is_some()
+        asked.closed || asked.left || asked.open.is_some() || asked.next.is_some()
     }
 
     fn close(&self) {
@@ -397,6 +408,13 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
             if asked.closed {
                 return Ok(());
             }
+            if std::mem::take(&mut asked.left) {
+                drop(asked);
+                opened = None;
+                ws.live_rest();
+                ws.live_closed();
+                continue;
+            }
             match asked.open.take().or_else(|| asked.next.take()) {
                 Some(ask) => (ask, heard),
                 None => {
@@ -406,9 +424,21 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
             }
         };
         match ask {
-            Ask::Open { id, project, width, height, shared } => {
+            Ask::Open { id, project, width, height, shared, root } => {
                 // What was open is let go of first: its memory may be the app's to free.
                 let shared = shared.map(Handed);
+                if let Some(root) = root {
+                    // Another folder: nothing of the last one stays open.
+                    match ws.live_move(&root) {
+                        Ok(true) => opened = None,
+                        Ok(false) => {}
+                        Err(e) => {
+                            opened = None;
+                            say(id, failed(e))?;
+                            continue;
+                        }
+                    }
+                }
                 if opened.take().is_some_and(|before| before.project != project) {
                     ws.live_closed();
                 }
@@ -425,15 +455,19 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
             }
             Ask::Show { id, frame, revision, width, height } => match draw(ws, &desk, opened.as_mut(), id, frame, revision, (width, height), false, heard) {
                 Ok(_) => {}
+                Err(_) if desk.past(id) => {}
                 Err(e) => say(id, failed(e))?,
             },
             Ask::Play { id, frame, revision, width, height } => match draw(ws, &desk, opened.as_mut(), id, frame, revision, (width, height), true, heard) {
                 Ok(true) => say(id, Say::Ended {})?,
                 Ok(false) => {}
+                // What stopped it is that something else was asked: nobody waits for this answer.
+                Err(_) if desk.past(id) => {}
                 Err(e) => say(id, failed(e))?,
             },
             Ask::Rest { .. } => ws.live_rest(),
-            Ask::At { .. } => {}
+            // Neither is left here to be begun: see `Desk::take`.
+            Ask::At { .. } | Ask::Close { .. } => {}
         }
     }
 }
