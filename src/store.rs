@@ -1123,6 +1123,8 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
     let mut nothing = None;
+    // Something was said of an op that its stored form does not show.
+    let mut told = false;
     let mut held = crate::locks::Held::default();
     for (i, op) in ops.iter().enumerate() {
         let drawn;
@@ -1136,6 +1138,17 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             Some(made) => {
                 drawn = made;
                 &drawn
+            }
+            None => op,
+        };
+        let timed;
+        let op = match crate::staging::motion_within(&state, op).map_err(refused)? {
+            Some((made, note)) => {
+                if !note.is_empty() {
+                    (told, _) = (true, notes.push(format!("ops[{i}]: {note}")));
+                }
+                timed = made;
+                &timed
             }
             None => op,
         };
@@ -1181,7 +1194,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     sign(&tx)?;
     record_author(&tx, revision, author)?;
     record_step(&tx, revision, &crate::history::changes(&base.state, &state))?;
-    if left_out && batch_id.is_some() {
+    if (left_out || told) && batch_id.is_some() {
         keep_notes(&tx, revision, &notes)?;
     }
     keep(&tx, &base, revision, &ops_json, &state, &hash);

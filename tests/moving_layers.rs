@@ -386,9 +386,10 @@ fn a_layer_has_one_time_on_screen() {
     // Two frames later, everything is two frames later.
     s.edit(json!([{ "op": "set_layer", "layer": "v", "start": t(17) }]));
     assert!([16, 17, 26, 32, 47, 61, 62].map(|k| s.frame(k)) == before);
+    // What cannot be a delay is still refused.
     s.refused(
-        json!({ "op": "set_motion", "layer": "v", "motion": { "start": 1, "blur": { "base": 1 } } }),
-        "has its own time on screen",
+        json!({ "op": "set_motion", "layer": "v", "motion": { "start": -1, "blur": { "base": 1 } } }),
+        "must be between 0",
     );
     s.refused(json!({ "op": "set_layer", "layer": "v", "start": t(17) }), "changes nothing");
 
@@ -853,4 +854,52 @@ fn hundreds_of_scaled_circles_leave_nothing_between_them() {
         stray.len(),
         stray.iter().max()
     );
+}
+
+/// A motion given with times of its own to a layer that has one, as agents write it: understood, and said.
+#[test]
+fn a_motion_with_a_start_is_taken_on_the_layers_own_clock() {
+    let root = Root::new("own-start");
+    let mut s = Studio::new(&root, "black.mkv");
+    let svg = s.asset("line.svg");
+    s.edit(json!([{ "op": "add_vector", "id": "v", "svg": svg, "x": 110, "y": 80, "start": "1/2", "duration": "3/2" }]));
+    let grow = |from: &str, more: Value| {
+        let mut m = json!({ "trim": { "base": 0, "tracks": [{ "amount": 1, "start": from, "duration": "1/2", "ease": "linear" }] } });
+        m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!([{ "op": "set_motion", "layer": "v", "motion": m }])
+    };
+    let looks = [15, 20, 25, 30, 40, 59];
+    let told = |s: &mut Studio, ops: Value| {
+        let commit = s.edit(ops);
+        let motion = s.layer("v").motion().unwrap().clone();
+        assert_eq!((motion.start, motion.duration), (Time::ZERO, None));
+        (commit.notes.join(" "), looks.map(|k| s.frame(k)))
+    };
+    let (quiet, plain) = told(&mut s, grow("0", json!({})));
+    let (silent, late) = told(&mut s, grow("1/3", json!({})));
+    assert_eq!((quiet.as_str(), silent.as_str()), ("", ""));
+    // The layer's own start, and its own duration, are nothing new.
+    let (note, seen) = told(&mut s, grow("0", json!({ "start": "1/2", "duration": "3/2" })));
+    assert!(seen == plain && note.contains("the layer's own"), "{note}");
+    // Another start is a delay.
+    let (note, seen) = told(&mut s, grow("0", json!({ "start": "1/3" })));
+    assert!(seen == late && note.starts_with("ops[0]: the motion of layer \"v\"") && note.contains("1/3 s, was taken as a delay"), "{note}");
+    s.edit(grow("0", json!({})));
+    // Another duration cannot be: the layer stays as long as it did.
+    let (note, seen) = told(&mut s, grow("1/3", json!({ "duration": 1 })));
+    assert!(seen == late && note.contains("1 s, was left out") && note.contains("its own 3/2 s") && note.contains("set_layer"), "{note}");
+
+    // The same when the layer comes with it, and a retry says it again.
+    let mut op = json!({ "op": "add_vector", "id": "w", "svg": svg, "x": 110, "y": 20, "start": 1, "duration": 1 });
+    op["motion"] = grow("0", json!({ "start": "1/4" }))[0]["motion"].clone();
+    let ops: Vec<Op> = serde_json::from_value(json!([op])).unwrap();
+    let first = s.ws.edit_apply(P, s.head, &ops, Some("k"), None).unwrap();
+    let again = s.ws.edit_apply(P, s.head, &ops, Some("k"), None).unwrap();
+    assert!(first.notes.len() == 1 && first.notes[0].contains("delay"), "{:?}", first.notes);
+    assert!(again.retried && again.notes == first.notes);
+    s.ws.project_replay(P).unwrap();
+    // A layer without a time of its own takes the motion's, as before.
+    s.head = first.revision;
+    s.edit(json!([{ "op": "add_vector", "id": "x", "svg": svg, "x": 1, "y": 1 }, { "op": "set_motion", "layer": "x", "motion": { "start": 1, "duration": 1, "blur": { "base": 1 } } }]));
+    assert_eq!(s.layer("x").motion().unwrap().start, Time::int(1));
 }

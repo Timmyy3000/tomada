@@ -188,6 +188,49 @@ fn no_mask() -> Error {
     invalid("a layer has no mask to keyframe: its keys set position, scale, rotation, opacity and its effects")
 }
 
+/// A motion given with a time of its own to a layer that has one: the same
+/// motion on the clock of that layer, and what was done, in words. Its `start`
+/// is a delay after the layer appears, or, when it is the layer's own, nothing
+/// new. `None`: there is nothing to do.
+pub(crate) fn motion_within(state: &State, op: &Op) -> Result<Option<(Op, String)>> {
+    let (id, own, motion) = match op {
+        Op::SetMotion { layer, motion: Some(m) } => {
+            let Some(s) = state.layers.iter().find(|l| l.id() == layer).and_then(Layer::staging).filter(|s| s.timed()) else { return Ok(None) };
+            (layer.as_str(), (s.start, s.duration), m)
+        }
+        Op::AddText { id, start, duration, motion: Some(m), .. } | Op::AddVector { id, start, duration, motion: Some(m), .. } if !start.is_zero() || duration.is_some() => (id.as_deref().unwrap_or("new"), (*start, *duration), m),
+        _ => return Ok(None),
+    };
+    // What cannot be meant is refused as it is.
+    if (motion.start.is_zero() && motion.duration.is_none()) || motion.start.is_negative() {
+        return Ok(None);
+    }
+    let mut out = motion.clone();
+    let delay = if motion.start == own.0 { Time::ZERO } else { motion.start };
+    (out.start, out.duration) = (Time::ZERO, None);
+    let camera = out.camera.as_mut().map(|c| &mut c.scale);
+    let channels = [&mut out.depth, &mut out.opacity, &mut out.squash, &mut out.tracking, &mut out.trim, &mut out.blur].into_iter().flatten().chain(camera);
+    for track in channels.flat_map(|c| &mut c.tracks) {
+        track.start = track.start.plus(delay)?;
+    }
+    let mut said = Vec::new();
+    if !delay.is_zero() {
+        said.push(format!("its start, {delay} s, was taken as a delay after the layer appears and added to the start of each track"));
+    } else if !motion.start.is_zero() {
+        said.push("its start is the layer's own, so it changes nothing".to_string());
+    }
+    if let Some(d) = motion.duration.filter(|d| own.1 != Some(*d)) {
+        let stays = own.1.map_or("to the end of the timeline".to_string(), |own| format!("its own {own} s"));
+        said.push(format!("its duration, {d} s, was left out: the layer stays {stays}, which set_layer changes"));
+    }
+    let mut made = op.clone();
+    if let Op::SetMotion { motion, .. } | Op::AddText { motion, .. } | Op::AddVector { motion, .. } = &mut made {
+        *motion = Some(out);
+    }
+    let note = if said.is_empty() { String::new() } else { format!("the motion of layer {id:?}: {}", said.join("; ")) };
+    Ok(Some((made, note)))
+}
+
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
 pub(crate) fn check(layer: &Layer) -> Result<()> {
     let (id, Some(s)) = (layer.id(), layer.staging()) else { return Ok(()) };
