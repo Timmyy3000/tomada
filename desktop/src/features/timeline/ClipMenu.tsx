@@ -1,0 +1,141 @@
+import { useCallback, useRef, useState, type KeyboardEvent } from "react";
+import { ChevronRight } from "lucide-react";
+import { MenuItem, MenuSeparator } from "../../components/Menu";
+import { clipName } from "../../domain/clips";
+import { clipEnd } from "../../domain/edits";
+import { backwards, holds, percent } from "../../domain/speed";
+import { useEditor, useEditorApi } from "../../state/store";
+import { showInProperties } from "../properties/parts";
+import { timelineCommands } from "./commands";
+import { PlacedMenu, type MenuPlace } from "./PlacedMenu";
+import { holdAt, isAt, setSpeed, speedTarget, usePush } from "./speedEdits";
+import styles from "./TrackMenu.module.css";
+
+/** What is done to the selected clips, where they were clicked with the right button. */
+export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has the focus after. */ back: HTMLElement; onClose: () => void }) {
+  const api = useEditorApi();
+  const ids = useEditor((s) => s.selectedClipIds);
+  const project = useEditor((s) => s.project);
+  const frame = useEditor((s) => s.frame);
+  const row = useRef<HTMLDivElement>(null);
+  const [speeds, setSpeeds] = useState<(MenuPlace & { from: HTMLElement }) | null>(null);
+  const clip = speedTarget(api, ids);
+  const locked = project?.sequence.tracks.some((t) => t.locked && project.sequence.clips.some((c) => ids.includes(c.id) && c.trackId === t.id));
+  const run = (f: () => unknown) => () => {
+    onClose();
+    back.focus();
+    void f();
+  };
+  const openSpeeds = () => {
+    const from = row.current!.querySelector("button")!;
+    const r = from.getBoundingClientRect();
+    setSpeeds({ x: r.right + 11, y: r.top - 7, from });
+  };
+  const closeSpeeds = useCallback(() => {
+    setSpeeds(null);
+    row.current?.querySelector("button")?.focus();
+  }, []);
+  const name = clip && project ? clipName(project.media, clip, "Clip") : "";
+  const change = (to: number, turned: boolean) => run(() => setSpeed(api, clip!, name, to, turned, usePush.getState().push).then((why) => why && api.getState().notify(why)));
+  const still = clip && holds(clip) ? "This frame stands still. Its length is in Properties." : null;
+  const picture = clip && project?.sequence.tracks.find((t) => t.id === clip.trackId)?.ref.startsWith("V");
+  const why = locked ? "It’s on a locked track." : null;
+  return (
+    <>
+      <PlacedMenu
+        label="Clip"
+        at={at}
+        width={248}
+        first
+        onClose={onClose}
+        onKeyDown={(e: KeyboardEvent) => {
+          if (e.key !== "ArrowRight" || !row.current?.contains(document.activeElement)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          openSpeeds();
+        }}
+      >
+        <MenuItem keys="Ctrl+K" onClick={run(() => timelineCommands.split?.())}>
+          Split at playhead
+        </MenuItem>
+        <MenuItem keys="Q" onClick={run(() => timelineCommands.trimStart?.())}>
+          Trim start to playhead
+        </MenuItem>
+        <MenuItem keys="W" onClick={run(() => timelineCommands.trimEnd?.())}>
+          Trim end to playhead
+        </MenuItem>
+        {clip && !api.getState().unsupported("speed") && (
+          <>
+            <MenuSeparator />
+            <div ref={row} className={styles.roles}>
+              <MenuItem
+                aria-haspopup="menu"
+                aria-expanded={!!speeds}
+                reason={why}
+                detail={
+                  <span className={styles.more}>
+                    {holds(clip) ? "Held" : `${percent(clip)}%`}
+                    <ChevronRight size={14} aria-hidden />
+                  </span>
+                }
+                onClick={openSpeeds}
+              >
+                Speed
+              </MenuItem>
+            </div>
+          </>
+        )}
+        <MenuSeparator />
+        <MenuItem keys="Shift+Del" reason={why} onClick={run(() => timelineCommands.rippleDelete?.())}>
+          Delete, close the gap
+        </MenuItem>
+        <MenuItem keys="Del" danger reason={why} onClick={run(() => timelineCommands.delete?.())}>
+          Delete
+        </MenuItem>
+      </PlacedMenu>
+      {speeds && clip && (
+        <PlacedMenu
+          label="Speed"
+          at={speeds}
+          anchor={speeds.from}
+          width={208}
+          onClose={closeSpeeds}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowLeft") return;
+            e.preventDefault();
+            e.stopPropagation();
+            closeSpeeds();
+          }}
+        >
+          {(
+            [
+              [50, "Half speed"],
+              [100, "Normal speed"],
+              [200, "Double speed"],
+            ] as const
+          ).map(([to, label]) => (
+            <MenuItem key={to} radio checked={isAt(clip, to)} reason={still} onClick={change(to, backwards(clip))}>
+              {label}
+            </MenuItem>
+          ))}
+          <MenuItem icon={<></>} onClick={run(() => showInProperties("speed"))}>
+            Another speed…
+          </MenuItem>
+          <MenuSeparator />
+          <MenuItem checked={backwards(clip)} reason={still} onClick={change(percent(clip), !backwards(clip))}>
+            Play backwards
+          </MenuItem>
+          {picture && (
+            <MenuItem
+              icon={<></>}
+              reason={still ?? (frame > clip.start && frame < clipEnd(clip) ? null : "Move the playhead onto this clip first.")}
+              onClick={run(() => holdAt(api, clip, name).then((no) => no && api.getState().notify(no)))}
+            >
+              Hold this frame
+            </MenuItem>
+          )}
+        </PlacedMenu>
+      )}
+    </>
+  );
+}

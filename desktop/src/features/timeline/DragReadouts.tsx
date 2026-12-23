@@ -1,3 +1,4 @@
+import { backwards, room } from "../../domain/speed";
 import { useItemDrag } from "../../app/dnd/itemDrag";
 import { PointerReadout } from "../../components/PointerReadout";
 import { clipEnd } from "../../domain/edits";
@@ -110,11 +111,14 @@ function Readout({ project, fps, drag, pickDrag, trimClip, trimAsset, reorder, s
     const start = trimClip.start + (edge === "start" ? d : 0);
     const end = clipEnd(trimClip) + (edge === "end" ? d : 0);
     // Nothing left of the file on that side.
-    const spent = trimAsset && trimAsset.kind !== "image" && (edge === "start" ? d <= 0 && trimClip.sourceIn + d <= 0 : d >= 0 && trimClip.sourceIn + trimClip.duration + d >= source);
+    const free = room(trimClip, source);
+    const spent = trimAsset && (edge === "start" ? d <= 0 && -d >= free.start : d >= 0 && d >= free.end);
+    // Backwards, its end is where the file starts.
+    const first = (edge === "start") !== backwards(trimClip);
     const { says, detail } = trimmedTo(edge, start, end, d, fps);
     return (
-      <PointerReadout x={drag.x} y={drag.y} detail={spent ? clock(edge === "start" ? 0 : source, fps) : detail}>
-        {spent ? `${trimAsset.name} ${edge === "start" ? "starts" : "ends"} here` : says}
+      <PointerReadout x={drag.x} y={drag.y} detail={spent ? clock(first ? 0 : source, fps) : detail}>
+        {spent ? `${trimAsset.name} ${first ? "starts" : "ends"} here` : says}
       </PointerReadout>
     );
   }

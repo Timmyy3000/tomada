@@ -3,6 +3,7 @@ import { flagged, ownState, withGroups, within as inGroup } from "./layers";
 import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
+import { applyHold, applySpeed, holds, room, sourceAt, type HoldOp, type SpeedOp } from "./speed";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
 import type { CaptionStyle, CaptionTrack, Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
 import { applyCaptionOp } from "./captions";
@@ -95,6 +96,10 @@ export type EditOp =
   | { type: "moveTrack"; trackId: Id; to: Id }
   /** A picture and its sound belong together from here on, or each goes by itself. Neither moves. */
   | { type: "link"; clipIds: Id[]; linked: boolean }
+  /** What a clip plays of its file, with what it is linked with, in another time, or the other way. `push`: later clips move along. */
+  | SpeedOp
+  /** The frame at `at` stands still for so long: picture and sound behind it wait. */
+  | HoldOp
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -226,13 +231,13 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
         clips: seq.clips.map((c) => {
           if (c.id !== op.clipId || isLocked(seq, c.trackId)) return c;
           // An image goes on for as long as it is wanted, on either side.
-          const srcLen = c.still ? Infinity : assetDuration(c.assetId);
+          const free = room(c, assetDuration(c.assetId));
           if (op.edge === "start") {
             // Moving the in point: bounded by source start, timeline 0 and a 1-frame minimum.
-            const d = Math.min(Math.max(op.delta, c.still ? -c.start : -c.sourceIn, -c.start), c.duration - 1);
-            return withKeys({ ...c, start: c.start + d, sourceIn: c.still ? 0 : c.sourceIn + d, duration: c.duration - d }, shiftKeyframes(c, d));
+            const d = Math.min(Math.max(op.delta, -free.start, -c.start), c.duration - 1);
+            return withKeys({ ...c, start: c.start + d, sourceIn: c.still ? 0 : sourceAt(c, d), duration: c.duration - d }, shiftKeyframes(c, d));
           }
-          const d = Math.min(Math.max(op.delta, 1 - c.duration), srcLen - c.sourceIn - c.duration);
+          const d = Math.min(Math.max(op.delta, 1 - c.duration), free.end);
           return { ...c, duration: c.duration + d };
         }),
       };
@@ -265,7 +270,7 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
                 ...c,
                 id: fresh(`${c.id}~${op.at}`, taken),
                 start: op.at,
-                sourceIn: c.still ? 0 : c.sourceIn + left,
+                sourceIn: c.still ? 0 : sourceAt(c, left),
                 duration: c.duration - left,
                 ...(linkId ? { linkId } : {}),
               },
@@ -282,6 +287,13 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     }
     case "insert":
       return { ...seq, clips: [...seq.clips, { ...op.clip, id: op.id }] };
+    case "speed":
+      return applySpeed(seq, op);
+    case "hold": {
+      const c = seq.clips.find((x) => x.id === op.clipId);
+      if (!c || c.still || holds(c)) return seq;
+      return applyHold(applyOp(seq, { type: "split", clipIds: withLinked(seq, [c.id]), at: op.at }, assetDuration), op, `${c.id}~hold${op.at}`);
+    }
     case "link": {
       const linkId = `l-${op.clipIds.join("+")}`;
       return {

@@ -1,5 +1,6 @@
 import { clipEnd, clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
+import { sourceAt } from "../../domain/speed";
 import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
 import { trace } from "./trace";
@@ -17,7 +18,7 @@ const layerFor = (clip: Clip, asset: MediaAsset, frame: Frames, fps: number): La
   clip,
   asset,
   // Past its own ends a clip runs on in its source (a dissolve); before the file starts it holds the first frame.
-  time: Math.max(0, (frame - clip.start + clip.sourceIn) / fps),
+  time: Math.max(0, sourceAt(clip, frame - clip.start) / fps),
 });
 
 /** Picture layers preview decodes at once (each is a decoding element); the export composites them all. */

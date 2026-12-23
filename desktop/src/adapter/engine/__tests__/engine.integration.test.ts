@@ -864,6 +864,34 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect([now(v.id)!.start, now(s.id)!.start]).toEqual([7, 0]);
   });
 
+  it("plays a clip faster, backwards and as filmed again, and holds a frame of it (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("speed")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const on = (stream: "V" | "A") => project.sequence.clips.filter((c) => c.trackId.startsWith(stream)).sort((x, y) => x.start - y.start);
+    const facts = () => [...on("V"), ...on("A")].map((c) => [c.start, c.duration, c.sourceIn, c.speed]);
+    const v = on("V")[0]!;
+    await apply({ type: "split", clipIds: [v.id], at: 20 });
+    const was = facts();
+    const speed = (duration: number, backwards = false, push = true): EditOp => ({ type: "speed", clipId: v.id, duration, backwards, push });
+    await apply(speed(10));
+    expect([on("V")[0], on("A")[0]].map((c) => [c!.duration, c!.speed])).toEqual([[10, 2], [10, 2]]);
+    expect([on("V")[1]!.start, on("A")[1]!.start]).toEqual([10, 10]);
+    await expect(a.applyEdit(project.id, speed(30, false, false))).rejects.toMatchObject({ code: "invalid_op" });
+    await apply(speed(20, true));
+    expect(on("V")[0]).toMatchObject({ speed: -1, duration: 20, sourceIn: 20 });
+    // It is trimmed and cut by its own clock.
+    await apply({ type: "batch", ops: [v.id, on("A")[0]!.id].map((clipId) => ({ type: "trim", clipId, edge: "start", delta: 4 }) as const) });
+    expect(on("V")[0]).toMatchObject({ start: 4, sourceIn: 16, duration: 16 });
+    await a.undo(project.id);
+    await apply(speed(20));
+    expect(facts()).toEqual(was);
+    await apply({ type: "hold", clipId: v.id, at: 8, duration: 15 });
+    expect(on("V").map((c) => [c.start, c.duration, c.sourceIn, c.speed])).toEqual([[0, 8, 0, undefined], [8, 15, 8, 0], [23, 12, 8, undefined], [35, ...was[1]!.slice(1)]]);
+    expect(on("A").map((c) => c.start)).toEqual([0, 23, 35]);
+    expect(on("V")[2]!.linkId).toBe(on("A")[1]!.linkId);
+  });
+
   it("keeps the halves of a separated pair apart, and splits past a partner on a locked track (0.50.0)", async () => {
     await fresh();
     if (a.unsupported("link")) return;

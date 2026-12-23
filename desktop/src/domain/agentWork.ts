@@ -1,3 +1,4 @@
+import { sourceSpan } from "./speed";
 import { cuesOf } from "./captions";
 import { groupName, groupsOf, type Layer } from "./layers";
 import { framesText } from "./time";
@@ -172,7 +173,7 @@ export function joined(a: Mark | undefined, b: Mark): Mark {
 function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<string, Item>): void {
   const was = new Map(from.clips.map((c) => [c.id, c]));
   const is = new Map(to.clips.map((c) => [c.id, c]));
-  const ends = (c: Clip) => [c.sourceIn, c.sourceIn + c.duration] as const;
+  const ends = sourceSpan;
   /** A clip cut in pieces keeps its id on one of them: the others are of its file, from what it no longer shows. */
   const pieces = new Map<Id, Clip[]>();
   for (const c of to.clips) {

@@ -6,11 +6,13 @@ import { PropertyRow } from "../../components/Section";
 import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { effectName, effectsOf } from "../../domain/effects";
+import { holds, sourceAt, speedWords } from "../../domain/speed";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { isPictureClip } from "../effects/parts";
 import { factsOf } from "./AssetFacts";
 import { EffectsSection } from "./EffectsSection";
+import { SpeedSection } from "./SpeedSection";
 import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, pairFrom, Poster, seconds, tenths, Times, Why } from "./parts";
 import { TransformSection } from "./TransformSection";
 import styles from "./parts.module.css";
@@ -119,6 +121,11 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
         )}
       </Main>
       <Held by={locked}>
+        {asset && !clip.still && !clip.text && !api.getState().unsupported("speed") && (
+          <Fold id="speed" title="Speed" state={speedWords(clip) ?? "100%"}>
+            <SpeedSection project={project} clip={clip} name={name} picture={picture} disabled={!!locked} />
+          </Fold>
+        )}
         {picture && (
           <Fold id="effects" title="Effects" state={effects.map((e) => effectName(e) + (e.bypass ? ", off" : "")).join(", ") || "None"}>
             <EffectsSection clip={clip} name={name} locked={!!locked} />
@@ -128,7 +135,7 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
           <Times start={clip.start} end={clipEnd(clip)} fps={fps} disabled={!!locked} onTrim={trim}>
             {asset && (
               <Fact label="From">
-                <span title={clip.still ? factsOf(asset, fps) : `Used from ${clock(clip.sourceIn, fps)} to ${clock(clip.sourceIn + clip.duration, fps)}\n${factsOf(asset, fps)}`}>
+                <span title={clip.still || holds(clip) ? factsOf(asset, fps) : `Used from ${clock(clip.sourceIn, fps)} to ${clock(sourceAt(clip, clip.duration), fps)}\n${factsOf(asset, fps)}`}>
                   {clip.still ? asset.name : `${asset.name} at ${clock(clip.sourceIn, fps)}`}
                 </span>
               </Fact>

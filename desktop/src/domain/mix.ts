@@ -151,6 +151,8 @@ export function mixAt(seq: Sequence, media: MediaAsset[], frame: Frames): { voic
     if (!isSoundTrack(track)) continue;
     const gain = levelAt(seq, c, t);
     if (gain <= 0) continue;
+    // Only the engine plays sound at another speed; without it there is none, not the wrong one.
+    if (c.speed !== undefined) continue;
     voices.push({ clip: c, asset, time: (frame - c.start + c.sourceIn) / seq.fps, gain });
   }
   voices.sort((a, b) => b.gain - a.gain);

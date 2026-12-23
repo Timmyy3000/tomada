@@ -1,3 +1,4 @@
+import { room } from "../../domain/speed";
 import { clipName } from "../../domain/clips";
 import { applyEdit, clipEnd, type EditOp } from "../../domain/edits";
 import type { Clip, Frames, Id, MediaAsset, Sequence, Track } from "../../domain/types";
@@ -73,8 +74,9 @@ export function moveDelta(ctx: DragContext, clipIds: Id[], raw: Frames): { delta
 
 /** Bounds matching applyEdit's trim rules: an image has no end of its own. */
 export function clampTrim(clip: Clip, edge: "start" | "end", delta: Frames, assetDuration: Frames): Frames {
-  if (edge === "start") return Math.min(Math.max(delta, clip.still ? -clip.start : -clip.sourceIn, -clip.start), clip.duration - 1);
-  return Math.min(Math.max(delta, 1 - clip.duration), clip.still ? Infinity : assetDuration - clip.sourceIn - clip.duration);
+  const free = room(clip, assetDuration);
+  if (edge === "start") return Math.min(Math.max(delta, -free.start, -clip.start), clip.duration - 1);
+  return Math.min(Math.max(delta, 1 - clip.duration), free.end);
 }
 
 export function trimDelta(ctx: DragContext, clip: Clip, edge: "start" | "end", raw: Frames, assetDuration: Frames): { delta: Frames; snap: SnapTarget | null } {

@@ -129,6 +129,8 @@ The engine commits all of it or none of it, and one undo reverses it.
 | `move` | `move_clip` with `delta_frames` for each clip. Clips are ordered so that none lands on a clip that hasn't moved yet. `track` is set when a single clip changes track. |
 | `trim` | `trim_clip` with `edge` and `delta_frames`. |
 | `delete` | `remove_clip`. |
+| `speed` | `set_speed` with the exact fraction at which the clip lasts so many frames; `push` when later clips move along. Its sound follows the pitch: the engine keeps none yet. |
+| `hold` | `set_speed` 0 with `sound: "pause"`, so picture and sound behind the frame wait. |
 | `split` | `trim_clip` to the cut, plus `add_clip` for the right part, using exact times. A split pair stays a pair (`Y`, `Y-sound`). |
 | `track` | `set_track` for audio mute, role and level (`gain_db`), and `solo:false` only to clear a stored solo. Hidden, locked, colour and a new solo are held by the client. |
 | `master` | `set_master_gain`. |

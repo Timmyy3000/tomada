@@ -29,6 +29,7 @@
 .row:has([aria-haspopup="listbox"]) { padding-block: 1px; }
 .row:has([aria-haspopup="listbox"]) .label { padding-block: 8px; }
 .label { flex: none; width: 84px; padding: 6px 0; color: var(--color-text-muted); }
+.row[data-wide] > .label { flex: 0 1 auto; width: auto; }
 .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 6px; flex: 1; min-width: 0; min-height: 30px; }
 .controls input[type="range"] { margin-inline-end: 2px; }
 .keys { display: grid; place-items: center; flex: none; width: 18px; height: 30px; }

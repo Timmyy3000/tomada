@@ -62,6 +62,8 @@ export function waveTile(peaks: Peaks, pps: number, index: number): Float32Array
 export const Waveform = memo(function Waveform({
   asset,
   sourceIn,
+  pace = 1,
+  back = false,
   from: shownFrom = 0,
   to: shownTo = Infinity,
   width,
@@ -71,7 +73,11 @@ export const Waveform = memo(function Waveform({
   top,
 }: {
   asset: MediaAsset | undefined;
+  /** The earliest of the source it plays. */
   sourceIn: Frames;
+  /** How fast it goes through it, and whether from the end. */
+  pace?: number;
+  back?: boolean;
   /** The columns in view, px from the clip's left edge; all of them without. */
   from?: number;
   to?: number;
@@ -82,10 +88,11 @@ export const Waveform = memo(function Waveform({
   top: number;
 }) {
   const peaks = usePeaks(asset, fps);
-  const pps = ppf * fps;
-  const offset = sourceIn * ppf;
-  const from = Math.max(0, shownFrom);
-  const to = Math.min(width, shownTo);
+  const pps = (ppf * fps) / pace;
+  const offset = (sourceIn * ppf) / pace;
+  // Backwards it is drawn forwards and turned round.
+  const [left, right] = [Math.max(0, shownFrom), Math.min(width, shownTo)];
+  const [from, to] = back ? [width - right, width - left] : [left, right];
   const path = useMemo(() => {
     if (!peaks || to <= from) return null;
     const mid = (top + height - WAVE_PAD) / 2;
@@ -127,7 +134,7 @@ export const Waveform = memo(function Waveform({
   }, [peaks, pps, offset, from, to, top, height]);
   if (!peaks || width < 2) return null;
   return (
-    <svg className={styles.wave} width={width} height={height} aria-hidden data-wave="real">
+    <svg className={styles.wave} width={width} height={height} style={back ? { transform: "scaleX(-1)" } : undefined} aria-hidden data-wave="real">
       {path && <path d={path} />}
     </svg>
   );

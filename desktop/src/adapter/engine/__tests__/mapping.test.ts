@@ -861,6 +861,28 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(ops({ type: "move", clipIds: ["v"], delta: 30 }, pair(), { seq })).toEqual([{ op: "move_clip", id: "v", delta_frames: 30 }]);
   });
 
+  it("sends a speed as an exact fraction, with what the sound needs, and a held frame", () => {
+    // 60 frames of the file.
+    const speed = (duration: number, more: Partial<Extract<EditOp, { type: "speed" }>> = {}): EditOp => ({ type: "speed", clipId: "v", duration, backwards: false, push: true, ...more });
+    const set = (op: EditOp, clips = pair("l1")) => ops(op, clips).find((o) => o.op === "set_speed");
+    expect(ops(speed(30), pair("l1"))).toEqual([{ op: "set_speed", clip: "v", speed: "2", push: true, pitch: "follow" }]);
+    expect(set(speed(80, { push: false }))).toEqual({ op: "set_speed", clip: "v", speed: "3/4", pitch: "follow" });
+    expect(set(speed(60, { backwards: true }))).toMatchObject({ speed: "-1" });
+    expect(set(speed(30), pair("l1").slice(0, 1))).toEqual({ op: "set_speed", clip: "v", speed: "2", push: true });
+    // From the speed it has: of the file, not of what it lasts now.
+    const quick = pair("l1").map((c) => ({ ...c, duration: "1", speed: "-2" }));
+    expect(set(speed(60), quick)).toMatchObject({ speed: "1" });
+    expect(ops(speed(30, { backwards: true }), quick)).toEqual([]);
+    // A sound's odd length: near enough, in numbers the engine takes.
+    const odd = [{ ...clip("s", "audio", 0, "0", "2"), duration: "1234567/440003" }];
+    const [n, d] = (set({ ...speed(50), clipId: "s" } as EditOp, odd) as { speed: string }).speed.split("/").map(Number) as [number, number];
+    expect(Math.max(n, d)).toBeLessThanOrEqual(1_000_000);
+    expect(n / d).toBeCloseTo(1234567 / 440003 / (50 / 30), 3);
+    // A pair only its names tell of is put down as one first.
+    expect(ops({ type: "hold", clipId: "v", at: 15, duration: 45 }, pair())).toEqual([{ op: "link_clips", clips: ["v", "s"] }, { op: "set_speed", clip: "v", speed: "0", at: "1/2", duration: "3/2", sound: "pause", push: true }]);
+    expect(() => toEngineOps(speed(30), ctx(pair()))).toThrow("too old");
+  });
+
   it("links a picture put in with its sound from the start", () => {
     const base = { assetId: M, start: 30, sourceIn: 0, duration: 45, linkId: "l-1" };
     const out = ops({ type: "batch", ops: [{ type: "insert", id: "c", clip: { ...base, trackId: "V1" } }, { type: "insert", id: "d", clip: { ...base, trackId: "A1" } }] }, []);
