@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { MonitorX, Music, Play, Volume2, VolumeX } from "lucide-react";
+import { COMPUTER } from "../../platform";
 import { plainError } from "../../adapter/engine/errors";
 import type { Unplayable } from "../../adapter/playability";
 import { Button } from "../../components/Button";
@@ -142,7 +143,7 @@ export function FrameMessages({
           <MonitorX size={24} aria-hidden />
           {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
           <strong className={styles.cantTitle}>
-            {engineHasIt && trying ? `${cantShow.asset.name} can’t show this before you apply it` : `This PC can’t play ${cantShow.asset.name}${engineHasIt ? " on its own" : ""}`}
+            {engineHasIt && trying ? `${cantShow.asset.name} can’t show this before you apply it` : `This ${COMPUTER} can’t play ${cantShow.asset.name}${engineHasIt ? " on its own" : ""}`}
           </strong>
           {!(engineHasIt && trying) && <span>{cantShow.problem.reason}</span>}
           <span>{engineHasIt ? (trying ? "Apply it to see it here and in exports. You can undo it." : "It still plays on the timeline and in exports.") : cantShow.problem.fix}</span>

@@ -4,6 +4,8 @@
  * Keys are alternatives, primary first: ["Ctrl+Shift+Z", "Ctrl+Y"]. `tab` puts an entry in the Settings reference
  * (24D–G), which shows the primary and one alternate.
  */
+import { HISTORY_KEYS, isMac, keyLabel } from "../../platform";
+
 export type ReferenceTab = "Editing" | "Timeline" | "Playback" | "Tools";
 export type Shortcut = { action: string; keys: string[]; tab?: ReferenceTab };
 export type ShortcutGroup = { title: string; items: Shortcut[] };
@@ -28,7 +30,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { action: "Undo", keys: ["Ctrl+Z"], tab: "Editing" }, // EditorShell
       { action: "Redo", keys: ["Ctrl+Shift+Z", "Ctrl+Y"], tab: "Editing" },
-      { action: "History", keys: ["Ctrl+H"], tab: "Editing" },
+      { action: "History", keys: [HISTORY_KEYS], tab: "Editing" },
       { action: "Split at playhead", keys: ["Ctrl+K", "Ctrl+B"], tab: "Editing" },
       { action: "Split every track", keys: ["Ctrl+Shift+K", "Ctrl+Shift+B"], tab: "Editing" },
       { action: "Separate or link picture and sound", keys: ["Ctrl+L"], tab: "Editing" },
@@ -104,5 +106,5 @@ export function referenceRows(tab: ReferenceTab): Shortcut[] {
   return tab === "Tools" ? [...rows.filter((s) => s.keys[0] === "V" || s.keys[0] === "C"), ...rows.filter((s) => s.keys[0] !== "V" && s.keys[0] !== "C")] : rows;
 }
 
-/** A key as the reference writes it: "Ctrl+Shift+Z" → "Ctrl + Shift + Z" (a "+" key itself stays). */
-export const spacedKey = (key: string) => key.replace(/(?<=\S)\+(?=\S)/g, " + ");
+/** A key as the reference writes it: "Ctrl+Shift+Z" → "Ctrl + Shift + Z" (a "+" key itself stays), on a Mac "⇧⌘Z". */
+export const spacedKey = (key: string, mac = isMac) => (mac ? keyLabel(key, mac) : key.replace(/(?<=\S)\+(?=\S)/g, " + "));

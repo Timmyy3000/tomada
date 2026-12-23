@@ -48,6 +48,13 @@ impl Sidecars {
     pub fn new() -> Self {
         Self { next: Mutex::new(0), children: Mutex::new(HashMap::new()), agent_env: std::env::vars_os().collect() }
     }
+
+    fn agent_env(&self) -> Vec<(OsString, OsString)> {
+        #[cfg(target_os = "macos")]
+        return crate::mac::with_shell(&self.agent_env);
+        #[cfg(not(target_os = "macos"))]
+        self.agent_env.clone()
+    }
 }
 
 impl Sidecars {
@@ -213,7 +220,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                 .map_err(|e| e.to_string())?
                 .args([OsString::from("--root"), folder.into_os_string()])
                 .env_clear()
-                .envs(state.agent_env.iter().cloned())
+                .envs(state.agent_env())
         }
         _ => return Err(format!("unknown sidecar {kind}")),
     };

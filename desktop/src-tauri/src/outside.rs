@@ -140,7 +140,7 @@ fn place(path: &Path) -> Place {
             Prefix::Disk(d) | Prefix::VerbatimDisk(d) if path.has_root() => if mapped(d) { Place::Network } else { Place::Disk },
             _ => Place::Neither,
         },
-        Some(Component::RootDir) if cfg!(unix) => Place::Disk,
+        Some(Component::RootDir) if cfg!(unix) => if mounted(path) { Place::Network } else { Place::Disk },
         _ => Place::Neither,
     }
 }
@@ -159,6 +159,17 @@ fn mapped(drive: u8) -> bool {
 }
 #[cfg(not(windows))]
 fn mapped(_: u8) -> bool {
+    false
+}
+
+/// Whether a path is on a network folder that is mounted here.
+/// ponytail: asked on a Mac only; Linux has its list in /proc/self/mounts.
+#[cfg(target_os = "macos")]
+fn mounted(path: &Path) -> bool {
+    crate::mac::on_network(path)
+}
+#[cfg(not(target_os = "macos"))]
+fn mounted(_: &Path) -> bool {
     false
 }
 

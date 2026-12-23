@@ -54,3 +54,6 @@
 /* Each stack draws its own card; the column only lays them out. */
 .dock { grid-area: dock; min-height: 0; min-width: 0; }
 .dock[hidden] { display: none; }
+
+/* A Mac draws its window buttons over the top left corner (src-tauri/tauri.macos.conf.json). */
+:global(html[data-mac]) .top { padding-left: 80px; }

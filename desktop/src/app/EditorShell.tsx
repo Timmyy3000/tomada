@@ -7,6 +7,7 @@ import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
+import { ariaKeys, HISTORY_KEYS, isHistoryModifier, keyLabel } from "../platform";
 import { useEditor, useEditorApi } from "../state/store";
 import { ActionStatus } from "./ActionStatus";
 import { HomeMark } from "./HomeMark";
@@ -154,7 +155,7 @@ export function EditorShell() {
       } else if (mod && e.key.toLowerCase() === "y") {
         e.preventDefault();
         void s.redo();
-      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "h" && s.client.historyPage && s.project && s.screen === "editor") {
+      } else if (isHistoryModifier(e) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "h" && s.client.historyPage && s.project && s.screen === "editor") {
         e.preventDefault();
         if (!document.querySelector('[aria-modal="true"]')) toggleHistory();
       } else if (e.key === "Escape" && s.expanded) {
@@ -220,14 +221,14 @@ export function EditorShell() {
         <header className={styles.top} data-tauri-drag-region>
           <HomeMark onClick={() => s.goHome()} />
           <ProjectMenu />
-          <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  Ctrl+Z`} aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
+          <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  ${keyLabel("Ctrl+Z")}`} aria-keyshortcuts={ariaKeys("Ctrl+Z")} disabled={!canUndo} onClick={() => void api.getState().undo()}>
             <Undo2 size={17} />
           </IconButton>
-          <IconButton label="Redo" title="Redo  Ctrl+Shift+Z" aria-keyshortcuts="Control+Shift+Z Control+Y" disabled={!canRedo} onClick={() => void api.getState().redo()}>
+          <IconButton label="Redo" title={`Redo  ${keyLabel("Ctrl+Shift+Z")}`} aria-keyshortcuts={ariaKeys("Ctrl+Shift+Z Ctrl+Y")} disabled={!canRedo} onClick={() => void api.getState().redo()}>
             <Redo2 size={17} />
           </IconButton>
           {hasHistory && (
-            <IconButton id={HISTORY_BUTTON_ID} label="History" title="History  Ctrl+H" aria-keyshortcuts="Control+H" aria-expanded={isVisible(layout, "history")} onClick={toggleHistory}>
+            <IconButton id={HISTORY_BUTTON_ID} label="History" title={`History  ${keyLabel(HISTORY_KEYS)}`} aria-keyshortcuts={ariaKeys(HISTORY_KEYS)} aria-expanded={isVisible(layout, "history")} onClick={toggleHistory}>
               <History size={17} />
             </IconButton>
           )}
