@@ -337,7 +337,7 @@
         "start": {"$ref": "#/$defs/t"},
         "tracks": {"items": {"maximum": 63, "minimum": 0, "type": "integer"}, "type": "array", "description": "Audio tracks; default all"} } } },
   { "name": "audio_measure",
-    "description": "Integrated loudness (LUFS), true and sample peak of a range of the mix; absent for silence (loudness under 400 ms).",
+    "description": "Integrated loudness (LUFS), true and sample peak of a range of the mix, when it peaks and which clips do; absent for silence (loudness under 400 ms).",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal."} },

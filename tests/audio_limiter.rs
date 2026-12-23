@@ -150,3 +150,35 @@ fn an_agent_asks_for_it_over_mcp() {
     let alone = call("render_audio", json!({ "project": P, "output": "a.wav", "limiter": true }));
     assert!(alone["content"][0]["text"].as_str().unwrap().contains("limiter needs loudness_target"), "{alone}");
 }
+
+/// The two pops and the hum under them, as an agent would look for what is in the way.
+#[test]
+fn a_measurement_says_when_and_who() {
+    let root = Root::new("who");
+    let mut ws = project(&root);
+    let all = ws.audio_measure(P, &MixOptions::default()).unwrap();
+    let first = &all.peaks[0];
+    assert!((first.at.as_f64() - 2.004).abs() < 0.003, "{:?}", all.peaks);
+    assert!((first.true_peak_dbtp - all.levels.true_peak_dbtp.unwrap()).abs() < 0.006);
+    // The hum is more than 20 dB under the pop.
+    assert_eq!(first.clips.iter().map(|c| c.clip.as_str()).collect::<Vec<_>>(), ["voice"]);
+    assert!(all.peaks.windows(2).all(|w| w[0].true_peak_dbtp >= w[1].true_peak_dbtp));
+    assert!(all.quiet.is_empty() && all.more_quiet == 0);
+    assert_eq!(all.clips.iter().map(|c| c.clip.as_str()).collect::<Vec<_>>(), ["voice", "music"]);
+    assert_eq!((all.clips[0].at, all.clips[0].offset), (first.at, first.at));
+
+    // Moved, quieter and cut: the time is the timeline's, the offset the clip's, the level as heard.
+    let move_it = Op::MoveClip { id: "voice".into(), start: Some(Time::int(3)), delta_frames: None, track: None };
+    let edits = [move_it, Op::SetClipGain { clip: "voice".into(), gain_db: -6.0 }, Op::SetMasterGain { gain_db: -2.0 }, Op::RemoveClip { id: "music".into() }];
+    ws.edit_apply(P, 1, &edits, None, None).unwrap();
+    let part = ws.audio_measure(P, &MixOptions { start: Some(Time::int(1)), end: Some(Time::int(7)), ..MixOptions::default() }).unwrap();
+    let voice = &part.clips[0];
+    assert_eq!((voice.at, voice.offset), (first.at.plus(Time::int(3)).unwrap(), first.at));
+    assert!((voice.peak_dbfs - (all.clips[0].peak_dbfs - 8.0)).abs() < 0.02, "{voice:?}");
+    assert_eq!((part.quiet[0][0], part.quiet[0][1].as_f64() > 3.0), (Time::int(1), true), "{:?}", part.quiet);
+
+    // The limiter names the clip in each place it took down.
+    let made = mix(&mut ws, MixOptions { loudness_target: Some(-14.0), limiter: true, ..MixOptions::default() }).0;
+    let places = made.normalization.unwrap().limiter.unwrap().places;
+    assert!(!places.is_empty() && places.iter().all(|p| p.clips[0].clip == "voice"));
+}

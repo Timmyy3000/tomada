@@ -1192,6 +1192,9 @@ fn zero() -> Time {
 fn one_scale() -> f64 {
     1.0
 }
+fn is_zero_count(n: &usize) -> bool {
+    *n == 0
+}
 fn duck_attack() -> Time {
     Time::new(1, 5).expect("a fifth of a second")
 }
@@ -4044,6 +4047,23 @@ pub struct Loudness {
     pub end_sample: i64,
     pub master_gain_db: f64,
     pub levels: Levels,
+    /// The loudest moments, the loudest first: at most five, half a second or
+    /// more apart. The first is the true peak in `levels`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peaks: Vec<MixPeak>,
+    /// Stretches of half a second or more in which no sample is over
+    /// -40 dBFS, as `[start, end]` in timeline seconds: the longest ten, in order of time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quiet: Vec<[Time; 2]>,
+    /// Quiet stretches there are besides.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub more_quiet: usize,
+    /// Each clip's loudest moment in the range, the loudest first: at most twenty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<ClipLoudest>,
+    /// Clips with sound in the range besides.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub more_clips: usize,
     /// Tracks with a clip in this range that were left out because they are muted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent_tracks: Vec<u32>,
@@ -4080,6 +4100,43 @@ pub struct LimitedPlace {
     /// Timeline seconds, to the millisecond.
     pub at: Time,
     pub reduction_db: f64,
+    /// The clips that make up the peak, as in [`MixPeak`]: at their level
+    /// before the mix was brought to its loudness.
+    pub clips: Vec<ClipLevel>,
+}
+
+/// How high a clip is at one moment of a mix.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ClipLevel {
+    pub clip: String,
+    pub track: u32,
+    /// Its highest sample within about a millisecond, in dBFS, as it goes
+    /// into the mix: with its own levels, its track's and the mix's.
+    pub peak_dbfs: f64,
+}
+
+/// One of the loudest moments of a mix.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MixPeak {
+    /// Timeline seconds, to the millisecond.
+    pub at: Time,
+    pub true_peak_dbtp: f64,
+    /// What it is made of, the loudest first: at most four clips, and none
+    /// that is more than 20 dB under the loudest.
+    pub clips: Vec<ClipLevel>,
+}
+
+/// The loudest moment of one clip in a mix.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ClipLoudest {
+    pub clip: String,
+    pub track: u32,
+    /// Timeline seconds, to the millisecond.
+    pub at: Time,
+    /// The same moment in seconds from the clip's start.
+    pub offset: Time,
+    /// The sample there, in dBFS, as it goes into the mix.
+    pub peak_dbfs: f64,
 }
 
 /// How a mix was brought to a loudness target with one level for the whole programme.

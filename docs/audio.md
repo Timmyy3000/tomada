@@ -209,6 +209,19 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 - `true_peak_dbtp`: the highest level between samples, estimated at four times the sample rate.
 - `sample_peak_dbfs`: the highest sample.
 
+It also says when and who, from contract 0.50.0 on:
+
+```json
+"peaks": [{ "at": "7", "true_peak_dbtp": 7.52, "clips": [{ "clip": "hit", "track": 2, "peak_dbfs": 3.85 }, { "clip": "voice", "track": 0, "peak_dbfs": -14.51 }] }],
+"quiet": [["41/2", "43/2"]],
+"clips": [{ "clip": "hit", "track": 2, "at": "7", "offset": "0", "peak_dbfs": 3.85 }]
+```
+
+- `peaks`: the loudest moments, the loudest first, at most five and half a second or more apart. `clips` are what each is made of: the highest sample of each clip within about a millisecond, as it goes into the mix, for at most four clips and none more than 20 dB under the loudest. Clips can add up to more than any one of them, or cancel in part.
+- `quiet`: stretches of half a second or more with no sample over -40 dBFS, as `[start, end]`: the longest ten, in order of time, and `more_quiet` counts the rest.
+- `clips`: each clip's own loudest moment in the range, the loudest first, at most twenty, and `more_clips` counts the rest. `at` is on the timeline, `offset` on the clip, as `set_gain` takes it.
+- Times are exact seconds, taken down to the millisecond. Levels here are rounded to 0.01 dB. A clip's level is its highest sample there and not a true peak, so for a sharp sound, as here, it reads lower than the peak.
+
 `render_audio` with `loudness_target` measures the whole programme first, whatever range is asked for, and applies one level to all of it. If that level would put the true peak over `peak_ceiling` (default -1 dBTP), the level is set by the ceiling instead, `limited_by_ceiling` is true and the result is quieter than the target. `normalization` reports the measurement before and after. Nothing is compressed or limited unless `limiter` is asked for.
 
 `render_range` takes the same `loudness_target`, `peak_ceiling` and `limiter`, so the finished film has the sound `render_audio` gives, to the sample, for the whole film and for any part of it. The numbers are of the sound before it is encoded. AAC in an `.mp4` changes the samples and can put a peak a few tenths of a decibel over the ceiling: ask for `peak_ceiling` -1.5 or -2 where that matters.
@@ -226,15 +239,18 @@ One pop or one shout can hold a whole mix down, because one level has to keep ev
 ```json
 "limiter": {
   "reached": true,
-  "max_reduction_db": 7.94,
+  "max_reduction_db": 7.95,
   "limited_s": 0.33,
-  "places": [{ "at": "7", "reduction_db": 7.94 }, { "at": "7001/500", "reduction_db": 2.62 }]
+  "places": [
+    { "at": "7", "reduction_db": 7.95, "clips": [{ "clip": "hit", "track": 2, "peak_dbfs": 3.85 }, { "clip": "voice", "track": 0, "peak_dbfs": -14.51 }] },
+    { "at": "7001/500", "reduction_db": 2.65, "clips": [{ "clip": "voice", "track": 0, "peak_dbfs": 2.0 }] }
+  ]
 }
 ```
 
 - `reached`: the result is within 0.1 LU of the target.
 - `max_reduction_db`: how far the loudest moment was taken down. `limited_s`: how many seconds were taken down by 1 dB or more.
-- `places`: the moments taken down furthest in the whole programme, the worst first, at most five and half a second or more apart. `at` is in timeline seconds, to the millisecond.
+- `places`: the moments taken down furthest in the whole programme, the worst first, at most five and half a second or more apart. `at` is in timeline seconds, to the millisecond, and `clips` the clips that make up the peak, as in `audio_measure`, at their level before the mix was brought to its loudness.
 - `note`: only when the target is not reached. It says which moment is in the way and what to do about it.
 
 How it works:

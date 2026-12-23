@@ -28,7 +28,7 @@ use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, peaks, resample, shape, stall, store, svg, text, timing};
+use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, resample, shape, stall, store, svg, text, timing};
 
 mod effects;
 mod landed;
@@ -44,6 +44,9 @@ pub use live::Film;
 const MAX_RANGE_FRAMES: i64 = 216_000;
 /// Longest range one mix to a sound file or one measurement accepts: an hour at 48 kHz.
 const MAX_RANGE_SAMPLES: i64 = 172_800_000;
+/// Quiet stretches and clips `audio_measure` lists at most.
+const MOST_QUIET: usize = 10;
+const MOST_CLIPS: usize = 20;
 /// How long the cutout models stay loaded after their last use.
 const MODELS_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 /// A frame given to the card, or already drawn.
@@ -712,6 +715,8 @@ struct Mixed {
     /// The clips counted in `sources`, and those of them decoded for this mix.
     heard: Vec<String>,
     decoded_clips: Vec<String>,
+    /// How high each clip was, before the project's master level.
+    traces: Vec<listen::Trace>,
     /// False when some source's samples were started from a seek and may
     /// differ from a decode from the start (decision 0047).
     exact: bool,
@@ -4094,6 +4099,7 @@ impl Workspace {
         let track_of: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
         let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
         let track_db: HashMap<u32, f64> = tl.audio_tracks.iter().map(|t| (t.track, t.gain_db)).collect();
+        let starts: HashMap<&str, i64> = tl.clips.iter().filter(|c| c.stream == Stream::Audio).map(|c| Ok((c.id.as_str(), timeline::clip_timing(tl, c)?.first))).collect::<Result<_>>()?;
         // `tracks` narrows the mix; mute decides what is heard among them.
         let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
         let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
@@ -4122,7 +4128,7 @@ impl Workspace {
         // The sound of the spans ahead, decoded together.
         let mut ahead: HashMap<usize, (Vec<f32>, bool, bool)> = HashMap::new();
         let mut exact = true;
-        let (mut heard, mut decoded_clips) = (Vec::new(), Vec::new());
+        let (mut heard, mut decoded_clips, mut traces) = (Vec::new(), Vec::new(), Vec::new());
         for (done, span) in spans.iter().enumerate() {
             job.check()?;
             job.progress(done as f64 / spans.len() as f64, "mixing sound");
@@ -4191,6 +4197,7 @@ impl Workspace {
                 }
                 done = done.max(b.min(start + length));
             }
+            traces.push(listen::Trace::new(&span.clip, track_of[span.clip.as_str()], starts[span.clip.as_str()], &pcm, start, tl.audio_rate));
             let at = (start - first) as usize;
             for (i, frame) in pcm.chunks_exact(2).enumerate() {
                 let o = at + i;
@@ -4210,7 +4217,7 @@ impl Workspace {
             out.iter_mut().for_each(|v| *v = audio::scaled(*v, master));
         }
         let sources = AudioReuse { mode: self.mode(clean), reused, decoded };
-        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, exact })
+        Ok(Mixed { pcm: out, spans, gains, fades, ducks, silent_tracks, sources, heard, decoded_clips, traces, exact })
     }
 
     /// The revision a render reads: the one given, or the tip of the branch
@@ -4306,12 +4313,15 @@ impl Workspace {
             job.progress(1.0, "limiting the peaks");
             let made = limiter::limit(&whole.pcm, tl.audio_rate, (loudness, peak), target, ceiling, || job.check())?;
             (gain_db, whole.pcm) = (made.gain_db, made.pcm);
-            let at = |sample: usize| Time::new((whole_first + sample as i64) * 1000 / tl.audio_rate as i64, 1000).unwrap_or(Time::ZERO);
-            let places: Vec<LimitedPlace> = made.places.iter().map(|p| LimitedPlace { at: at(p.sample), reduction_db: p.reduction_db }).collect();
+            let at = |sample: usize| listen::time_of(whole_first + sample as i64, tl.audio_rate);
+            let master = audio::amplitude(tl.master_gain_db);
+            let who = |sample: usize| listen::who(&whole.traces, whole_first + sample as i64, tl.audio_rate, master);
+            let places: Vec<LimitedPlace> = made.places.iter().map(|p| LimitedPlace { at: at(p.sample), reduction_db: listen::tidy(p.reduction_db), clips: who(p.sample) }).collect();
             let note = made.stopped_at.map(|p| {
                 format!(
-                    "{target} LUFS is not reached: this is the loudest it gets before the limiter itself is heard. Louder, the sound at {} s would be taken down by more than {} dB, or by {} dB and more for 400 ms. Turn the sound down there with set_gain, or set_clip_gain for its whole clip, and render again; or take this one",
+                    "{target} LUFS is not reached: this is the loudest it gets before the limiter itself is heard. Louder, the sound at {} s{} would be taken down by more than {} dB, or by {} dB and more for 400 ms. Turn it down there with set_gain, or with set_clip_gain for its whole clip, and render again; or take this one",
                     at(p.sample),
+                    who(p.sample).first().map_or(String::new(), |c| format!(", mostly clip {:?},", c.clip)),
                     limiter::DEEPEST_DB,
                     limiter::SUSTAINED_DB
                 )
@@ -4447,7 +4457,22 @@ impl Workspace {
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
         let mixed = self.mix_fixed(tl, &library, first, end, options.tracks.as_deref(), master_gain_db, options.clean)?;
-        Ok(Loudness { revision, state_hash, audio_rate: tl.audio_rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, tl.audio_rate), silent_tracks: mixed.silent_tracks, sources: mixed.sources })
+        let (rate, factor) = (tl.audio_rate, audio::amplitude(tl.master_gain_db) * audio::amplitude(master_gain_db));
+        let peaks = listen::peaks(&mixed.pcm, rate).into_iter().filter_map(|(n, high)| {
+            let n = first + n as i64;
+            Some(MixPeak { at: listen::time_of(n, rate), true_peak_dbtp: listen::tidy(audio::decibels(high)?), clips: listen::who(&mixed.traces, n, rate, factor) })
+        });
+        let (peaks, mut quiet) = (peaks.collect(), listen::quiet(&mixed.pcm, first, rate));
+        let more_quiet = quiet.len().saturating_sub(MOST_QUIET);
+        if more_quiet > 0 {
+            quiet.sort_by_key(|q| std::cmp::Reverse(q[1].minus(q[0]).unwrap_or(Time::ZERO)));
+            quiet.truncate(MOST_QUIET);
+            quiet.sort();
+        }
+        let mut clips = listen::loudest(&mixed.traces, rate, factor);
+        let more_clips = clips.len().saturating_sub(MOST_CLIPS);
+        clips.truncate(MOST_CLIPS);
+        Ok(Loudness { revision, state_hash, audio_rate: rate, first_sample: first, end_sample: end, master_gain_db, levels: audio::levels(&mixed.pcm, rate), peaks, quiet, more_quiet, clips, more_clips, silent_tracks: mixed.silent_tracks, sources: mixed.sources })
     }
 
     /// Samples `start_sample .. start_sample + n_samples` of a pinned
