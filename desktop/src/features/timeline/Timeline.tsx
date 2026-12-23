@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import { linkWords } from "../../domain/pairs";
+import { heldBy } from "../../domain/layers";
+import { lanesOf, partIn, partNamed, partsOf } from "../../domain/parts";
+import { closedPart } from "./partEdits";
+import { PART_LANE, PartHandsContext, PartMenu, PartsRow, type PartHands } from "./PartsRow";
+import partStyles from "./PartsRow.module.css";
+import { usePartDrag } from "./usePartDrag";
 import { ClipMenu } from "./ClipMenu";
 import type { MenuPlace } from "./PlacedMenu";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
@@ -53,7 +59,9 @@ export function Timeline() {
 
 function TimelineBody({ project }: { project: Project }) {
   const api = useEditorApi();
-  const selected = useEditor((s) => s.selectedClipIds);
+  const selectedIds = useEditor((s) => s.selectedClipIds);
+  const selectedPart = useEditor((s) => s.selectedPart);
+  const openedPart = useEditor((s) => s.openedPart);
   const zoom = useEditor((s) => s.zoom);
   const tool = useEditor((s) => s.tool);
   const playing = useEditor((s) => s.playing);
@@ -72,12 +80,17 @@ function TimelineBody({ project }: { project: Project }) {
   const [trackMenu, setTrackMenu] = useState<Id | null>(null);
   const [clipMenu, setClipMenu] = useState<{ at: MenuPlace; back: HTMLElement } | null>(null);
   const closeClipMenu = useCallback(() => setClipMenu(null), []);
+  const [partMenu, setPartMenu] = useState<{ path: string; at: MenuPlace; back: HTMLElement } | null>(null);
+  const closePartMenu = useCallback(() => setPartMenu(null), []);
   const roleButtons = useRef(new Map<Id, HTMLButtonElement>());
 
   const seq = project.sequence;
   const fps = seq.fps;
   const duration = sequenceDuration(seq);
   const layerRows = useLayerRows(seq);
+  const parts = partsOf(seq);
+  const partLanes = useMemo(() => lanesOf(parts), [parts]);
+  const selected = useMemo(() => partNamed(seq, selectedPart)?.clips.map((c) => c.id) ?? selectedIds, [seq, selectedPart, selectedIds]);
   const rowScale = useEditor((s) => s.rowScale);
   // With the mixer open and more sound tracks than fit, slim rows: every level stays in view a while longer.
   const manySounds = useEditor((s) => s.mixerOpen) && seq.tracks.filter(isAudioTrack).length > FEW_SOUNDS;
@@ -201,7 +214,8 @@ function TimelineBody({ project }: { project: Project }) {
 
   const { range, setRange, pickDrag, setPickDrag, onRulerPointerDown, onPlayheadPointerDown } = useRulerDrag(api, fps, frameAtClient, setDrag);
   const { onGain } = useTimelineCommands(api, rootRef, ctx, range, setRange);
-  const { pickClip, onClipPointerDown, onTrimPointerDown } = useClipDrag(api, { ctx, frameAtClient, scaleRef, setDrag });
+  const onPart = usePartDrag(api, { ctx, scaleRef, setDrag });
+  const { pickClip, onClipPointerDown, onTrimPointerDown } = useClipDrag(api, { ctx, frameAtClient, scaleRef, setDrag, onPart });
   const { slot, rejectTrack, fileSlot, pending } = useTimelineDrop(api, { fps, frameAtClient, scaleRef, isGhost });
 
   // Picking: Esc anywhere cancels, before any other handler can clear the
@@ -234,7 +248,8 @@ function TimelineBody({ project }: { project: Project }) {
         start += drag.plan.delta;
         trackId = drag.plan.placement.rows[c.id] ?? trackId;
       } else start += drag.delta;
-    } else if (drag?.kind === "trim" && (drag.clipId === c.id || drag.partners.includes(c.id))) {
+    } else if (drag?.kind === "part" && partIn(seq, c.group)?.path === drag.path) start += drag.by;
+    else if (drag?.kind === "trim" && (drag.clipId === c.id || drag.partners.includes(c.id))) {
       const asset = project.media.find((m) => m.id === c.assetId);
       const d = clampTrim(c, drag.edge, drag.delta, asset?.duration ?? Number.MAX_SAFE_INTEGER);
       // Made longer it grows; made shorter it stays, and what goes is drawn over it (DragMarks).
@@ -262,6 +277,8 @@ function TimelineBody({ project }: { project: Project }) {
   const gap = mixer && !manySounds ? MIXER_GAP : ROW_GAP;
   const foldTop = RULER_HEIGHT;
   let y = RULER_HEIGHT + (mixer && pictures ? PICTURE_FOLD + PICTURE_FOLD_GAP : 0);
+  const partsTop = y;
+  if (!folded) y += partLanes.length * (PART_LANE + ROW_GAP);
   const ccTop = y;
   if (ccLane && !folded) y += CC_LANE + ROW_GAP;
   // Text and graphics: over every clip above the tracks, or under a video track just below its row, as they are drawn.
@@ -386,8 +403,14 @@ function TimelineBody({ project }: { project: Project }) {
     down: onClipPointerDown,
     trim: onTrimPointerDown,
     select: (c) => (api.getState().picking ? pickClip(c) : api.getState().selectClips(withLinked(seq, [c.id]))),
+    open: (c) => {
+      const path = closedPart(seq, api.getState().openedPart, c.group);
+      if (path !== null) partHands.current.open(path, () => api.getState().selectClips(withLinked(seq, [c.id])));
+    },
     menu: (e, c) => {
       const s = api.getState();
+      const path = closedPart(seq, s.openedPart, c.group);
+      if (path !== null) return partHands.current.menu(e, path);
       if (!s.selectedClipIds.includes(c.id)) s.selectClips(withLinked(seq, [c.id]));
       const r = e.currentTarget.getBoundingClientRect();
       // From the keyboard there is no pointer: the menu goes under the clip.
@@ -395,6 +418,23 @@ function TimelineBody({ project }: { project: Project }) {
     },
     gain: onGain,
   };
+  const partHands = useRef<PartHands>({ down: () => {}, menu: () => {}, open: () => {} });
+  partHands.current = {
+    down: onPart,
+    menu: (e, path) => {
+      api.getState().selectPart(path);
+      const r = e.currentTarget.getBoundingClientRect();
+      setPartMenu({ path, at: e.button === 2 ? { x: e.clientX, y: e.clientY } : { x: Math.max(r.left, 0), y: r.bottom + 4 }, back: e.currentTarget });
+    },
+    open: (path, then) => {
+      const s = api.getState();
+      s.openPart(path);
+      if (then) then();
+      else s.selectPart(null);
+    },
+  };
+  const partBy = drag?.kind === "part" ? { path: drag.path, by: drag.by } : null;
+  const opened = folded ? undefined : partNamed(seq, openedPart);
   const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
 
   return (
@@ -450,9 +490,13 @@ function TimelineBody({ project }: { project: Project }) {
           {mixer && loud && (
             <span className={mixerStyles.loudAt} style={{ left: heads + timeToX(loud.at, ppf), width: Math.max(4, timeToX(fps / 3, ppf)) }} aria-hidden />
           )}
-          {ccLane && !folded && <CaptionLane seq={seq} top={ccTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} />}
-          {!empty && !folded && <LayerRows of={layerRows.over} top={layersTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} />}
-          {!empty && layersBelow.map((b) => <LayerRows key={b.track} of={layerRows.below.get(b.track)!} top={b.top} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} />)}
+          {!folded && partLanes.map((lane, i) => <PartsRow key={i} parts={lane} top={partsTop + i * (PART_LANE + ROW_GAP)} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} by={partBy} hands={partHands} />)}
+          {opened && <span className={partStyles.area} style={{ left: heads + timeToX(opened.start, ppf), width: timeToX(opened.end - opened.start, ppf), top: partsTop, height: lastRowBottom - partsTop }} aria-hidden />}
+          <PartHandsContext value={partHands}>
+            {ccLane && !folded && <CaptionLane seq={seq} top={ccTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} by={partBy} />}
+            {!empty && !folded && <LayerRows of={layerRows.over} top={layersTop} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} by={partBy} />}
+            {!empty && layersBelow.map((b) => <LayerRows key={b.track} of={layerRows.below.get(b.track)!} top={b.top} ppf={ppf} width={scale.contentWidth} headerWidth={heads} fps={fps} view={view} by={partBy} />)}
+          </PartHandsContext>
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id);
@@ -576,8 +620,11 @@ function TimelineBody({ project }: { project: Project }) {
                       fps={fps}
                       height={h}
                       selected={selected.includes(c.id)}
+                      part={partIn(seq, c.group)?.path}
+                      closed={closedPart(seq, openedPart, c.group) !== null}
                       dimmed={dimmed}
-                      lifted={drag?.kind === "move" && !!drag.plan && drag.ids.includes(c.id)}
+                      away={heldBy(seq.layerGroups, c.group, "hidden") || (openedPart !== null && partIn(seq, c.group)?.path !== openedPart)}
+                      lifted={(drag?.kind === "move" && !!drag.plan && drag.ids.includes(c.id)) || (partBy !== null && partIn(seq, c.group)?.path === partBy.path)}
                       linked={linkedTo.get(c.id)}
                       silent={silent}
                       picking={!!picking}
@@ -603,6 +650,7 @@ function TimelineBody({ project }: { project: Project }) {
       </OverlayScroll>
       {!empty && <EdgeTab scroller={scrollerRef} heads={heads} ppf={ppf} fps={fps} />}
       {mixer && !empty && <MasterStrip seq={seq} width={heads} loud={loud} setLoud={setLoud} />}
+      {partMenu && !picking && <PartMenu path={partMenu.path} at={partMenu.at} back={partMenu.back} hands={partHands} onClose={closePartMenu} />}
       {clipMenu && !picking && <ClipMenu at={clipMenu.at} back={clipMenu.back} onClose={closeClipMenu} />}
       {(picking || tool === "razor") && <PointedClip mode={picking ? "pick" : "razor"} frameAt={frameAtClient} />}
     </div>

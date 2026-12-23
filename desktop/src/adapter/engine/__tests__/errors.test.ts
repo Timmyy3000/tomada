@@ -36,6 +36,24 @@ describe("engine errors in plain words", () => {
     out.forEach(noInternals);
   });
 
+  it("says why a group can't", () => {
+    const says = (m: string) => plainEngineError("invalid_op", `ops[0]: ${m}${FOOTER}`).text;
+    const out = [
+      says('clip "c1" of group "Boss fight" would be at 1/3 .. 5/3 s on video track 0, where clip "c2" is at 0 .. 2/3 s; nothing was moved. Move or trim that one first, or give push true to move what comes later along'),
+      says('clip "c1" is locked with its group "Boss fight"; unlock that first with set_group, or the group around it that is locked, in an op of its own'),
+      says('transition "t1" is on clip "c1", which is locked with its group "Boss fight"; unlock that first with set_group, or the group around it that is locked, in an op of its own'),
+      says('group "Boss fight" has captions in it or behind it, and the caption track is locked; unlock it with set_caption_track first'),
+      says('group "Boss fight" is locked; unlock it first with set_group, locked false, in an op of its own'),
+    ];
+    expect(out).toEqual([
+      "“Boss fight” can’t go there: another clip or caption is in the way, or the film begins.",
+      "The group “Boss fight” is locked. Unlock it first.",
+      "The group “Boss fight” is locked. Unlock it first.",
+      "“Boss fight” has captions in it, and the captions are locked. Unlock them first.",
+      "The group “Boss fight” is locked. Unlock it first.",
+    ]);
+  });
+
   it("strips the op index and the not-committed footer", () => {
     expect(cleanEngineMessage(`ops[12]: something odd happened${FOOTER}`)).toBe("Something odd happened.");
     expect(cleanEngineMessage(`ops[0]: no footer here`)).toBe("No footer here.");

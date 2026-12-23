@@ -906,6 +906,29 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(() => toEngineOps(speed(30), { ...ctx(pair()), keepsLinks: true })).toThrow("too old");
   });
 
+  it("sends a part of the film as the engine's groups, and never takes clips along with a text", () => {
+    const M1 = pair("l1").map((c) => ({ ...c, group: "fight" }));
+    const c = { ...ctx(M1), groupsClips: true };
+    expect(c.seq.clips.map((x) => x.group)).toEqual(["fight", "fight"]);
+    const op = (o: EditOp) => toEngineOps(o, c);
+    expect(op({ type: "group", path: "fight", clipIds: ["v", "s"], cueIds: ["c1"] })).toEqual([{ op: "group_range", group: "fight", clips: ["v", "s"], cues: ["c1"] }]);
+    expect(op({ type: "group", path: null, layerIds: ["t"] })).toEqual([{ op: "group_range", group: null, layers: ["t"] }]);
+    expect(op({ type: "renameGroup", path: "fight", to: null })).toEqual([{ op: "rename_group", group: "fight", to: null }]);
+    const hidden = { ...c, seq: { ...c.seq, layerGroups: [{ path: "fight", hidden: true as const }] } };
+    expect(toEngineOps({ type: "renameGroup", path: "fight", to: null }, hidden)).toEqual([{ op: "set_group", group: "fight", hidden: false }, { op: "rename_group", group: "fight", to: null }]);
+    expect(toEngineOps({ type: "renameGroup", path: "fight", to: "last" }, hidden)).toEqual([{ op: "rename_group", group: "fight", to: "last" }]);
+    expect(op({ type: "moveGroup", path: "fight", delta: -12 })).toEqual([{ op: "move_group", group: "fight", delta_frames: -12 }]);
+    expect(op({ type: "groupState", path: "fight", patch: { hidden: true } })).toEqual([{ op: "set_group", group: "fight", hidden: true }]);
+    expect(op({ type: "removeGroup", path: "fight" })).toEqual([{ op: "remove_group", group: "fight" }]);
+    // The title of the part, by the part's name: the clips in it stay, and keep their length.
+    const layer = { id: "t", kind: "text", words: "FIGHT", start: 0, end: 90, x: 0, y: 0, opacity: 100, group: "fight" } as const;
+    const withTitle = { ...c, seq: { ...c.seq, layers: [layer] }, state: { layers: [{ id: "t", kind: "text", text: "FIGHT", start: "0", duration: "3" }] } };
+    expect(toEngineOps({ type: "removeLayers", ids: ["t"], group: "fight" }, withTitle)).toEqual([{ op: "remove_layer", id: "t" }]);
+    expect(toEngineOps({ type: "layers", ids: ["t"], group: "fight", act: { do: "trim", edge: "end", by: 15 } }, withTitle).some((o) => o.op === "trim_group")).toBe(false);
+    expect(toEngineOps({ type: "layerState", ids: [], groups: ["fight"], patch: { hidden: true } }, { ...withTitle, keepsState: true })).toEqual([{ op: "set_layer", layer: "t", hidden: true }]);
+    expect(() => toEngineOps({ type: "group", path: "x", clipIds: ["v"] }, ctx(M1))).toThrow("too old");
+  });
+
   it("names a key between two frames by the engine's own time, and keeps where such a clip begins in its file", () => {
     const at = { property: "opacity" as const };
     const quick = { ...clip("v", "video", 0, "0", "1"), speed: "2", source_in: "1/60", keyframes: [{ property: "opacity" as const, keys: [{ at: "1/4", value: 1, ease: "linear" as const }, { at: "1/2", value: 0.5, ease: "linear" as const }] }] };

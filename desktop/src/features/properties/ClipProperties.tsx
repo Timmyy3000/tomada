@@ -12,6 +12,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { isPictureClip } from "../effects/parts";
 import { factsOf } from "./AssetFacts";
 import { EffectsSection } from "./EffectsSection";
+import { GroupRow } from "./GroupRow";
 import { SpeedSection } from "./SpeedSection";
 import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, pairFrom, Poster, seconds, tenths, Times, Why } from "./parts";
 import { TransformSection } from "./TransformSection";
@@ -119,6 +120,7 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
             </Button>
           </PropertyRow>
         )}
+        <GroupRow seq={project.sequence} group={clip.group} member={{ name, clipIds: ids }} disabled={!!locked} />
       </Main>
       <Held by={locked}>
         {asset && !clip.still && !clip.text && !api.getState().unsupported("speed") && (

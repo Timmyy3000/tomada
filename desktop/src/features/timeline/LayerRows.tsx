@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, memo, useCallback, useContext, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, Shapes, Type } from "lucide-react";
 import { PointerReadout } from "../../components/PointerReadout";
 import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
@@ -17,6 +17,7 @@ import { snapThresholdFrames, tallRow, timeToX, trimZoneWidth } from "./timeline
 import { track } from "./track";
 import { ROW_GAP } from "./useTrackReorder";
 import { inView, type Viewport } from "./viewport";
+import { PartHandsContext } from "./PartsRow";
 import styles from "./Timeline.module.css";
 import css from "./LayerRows.module.css";
 
@@ -112,7 +113,7 @@ interface Drag {
 }
 
 /** The bar as the hand has it now; one with nothing in the drag is the same object, so it doesn't render again. */
-function held(bar: LayerBar, drag: Drag | null): LayerBar {
+function held(bar: LayerBar, drag: Pick<Drag, "layers" | "by"> | null): LayerBar {
   if (!drag || !bar.layers.some((l) => drag.layers.has(l.id))) return bar;
   const now = bar.layers.map((l) => drag.layers.get(l.id) ?? l);
   return { ...bar, layers: now, start: Math.min(...now.map((l) => l.start)), end: Math.max(...now.map((l) => l.end)), ...(bar.colors ? { colors: bar.colors.map((c) => ({ ...c, at: c.at + drag.by })) } : {}) };
@@ -123,13 +124,15 @@ type Grip = "move" | "start" | "end";
 const sameIds = (bar: LayerBar, ids: readonly Id[]) => ids.length === bar.layers.length && bar.layers.every((l) => ids.includes(l.id));
 
 /** Text and graphics layers as rows of bars: groups that open, in drawing order, looking like title clips. */
-export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, ppf, width, headerWidth, fps, view }: { of: PlacedRows; top: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport }) {
+export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, ppf, width, headerWidth, fps, view, by }: { of: PlacedRows; top: number; ppf: number; width: number; headerWidth: number; fps: number; view: Viewport; /** The part in the hand, and how far it is. */ by?: { path: string; by: Frames } | null }) {
   const api = useEditorApi();
   const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
   const selectedBar = useEditor((s) => s.selectedLayerBar);
   /** With a group and the one thing in it both on screen, the one that was meant. */
-  const isSelected = (b: LayerBar) => sameIds(b, selected) && (selectedBar === null || b.key === selectedBar);
+  const selectedPart = useEditor((s) => s.selectedPart);
+  const openedPart = useEditor((s) => s.openedPart);
+  const isSelected = (b: LayerBar) => (sameIds(b, selected) && (selectedBar === null || b.key === selectedBar)) || (selectedPart !== null && b.layers[0]!.part === selectedPart);
   // While something is picked for the agent, the selection stays as it is, as for clips.
   const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
@@ -137,6 +140,12 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   /** When a group's own keys are, which move all of it, by its path. */
   const groupKeys = useMemo(() => new Map((stored ?? []).flatMap((g) => (g.keyframes?.length ? [[g.path, [...new Set(g.keyframes.flatMap((t) => t.keys.map((k) => k.at)))]] as const] : []))), [stored]);
   const [drag, setDrag] = useState<Drag | null>(null);
+  /** What is in the hand: a bar of these, or the part they are in. */
+  const inHand = useMemo(() => {
+    if (drag || !by) return drag;
+    const mine = rows.flatMap((r) => r.layers).filter((l) => l.part === by.path);
+    return { layers: new Map(mine.map((l) => [l.id, { ...l, start: l.start + by.by, end: l.end + by.by }])), by: by.by };
+  }, [drag, by, rows]);
   /** Let go: it stays where it is until the project says so too, and says nothing any more. */
   const [letGo, setLet] = useState(false);
   const grab = useCallback(
@@ -250,12 +259,14 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                 if (e.target === e.currentTarget && e.button === 0 && !picking) api.getState().selectClips([]);
               }}
             >
-              {inView(drag ? row.bars.map((b) => held(b, drag)) : row.bars, view, (b) => [timeToX(b.start, ppf), timeToX(b.end, ppf)], (b) => b.key === focused).map((bar) => (
+              {inView(inHand ? row.bars.map((b) => held(b, inHand)) : row.bars, view, (b) => [timeToX(b.start, ppf), timeToX(b.end, ppf)], (b) => b.key === focused).map((bar) => (
                 <Bar
                   key={bar.key}
                   bar={bar}
                   keys={bar.group === undefined ? undefined : groupKeys.get(bar.group)}
-                  by={drag && bar.layers.every((l) => drag.layers.has(l.id)) ? drag.by : 0}
+                  by={inHand && bar.layers.every((l) => inHand.layers.has(l.id)) ? inHand.by : 0}
+                  part={bar.layers[0]!.part}
+                  opened={openedPart}
                   ppf={ppf}
                   fps={fps}
                   headerWidth={headerWidth}
@@ -282,9 +293,12 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   );
 });
 
-const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; /** When the group's own keys are, and how far a hand has moved them. */ keys: readonly Frames[] | undefined; by: Frames; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
+const Bar = memo(function Bar({ bar, keys, by, part, opened, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; /** When the group's own keys are, and how far a hand has moved them. */ keys: readonly Frames[] | undefined; by: Frames; /** The part of the film it is in. */ part: string | undefined; /** The part that is open now. */ opened: string | null; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
   const onSelect = () => (picking ? api.getState().completePick(layersTarget(bar.label, bar.layers)) : api.getState().selectLayers(bar.layers.map((l) => l.id), bar.key));
+  const hands = useContext(PartHandsContext);
+  /** The part it is in, while that goes as one. */
+  const closed = part !== undefined && part !== opened && !picking ? part : null;
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
   const width = Math.max(3, timeToX(bar.end - bar.start, ppf) - 2);
   // A bar too short for both edges and a middle only moves; Properties trims it.
@@ -340,9 +354,12 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
       data-selected={selected || undefined}
       data-open={open || undefined}
       data-hidden={hidden === true || undefined}
+      data-part={part !== undefined || undefined}
+      data-away={(opened !== null && part !== opened) || undefined}
       onContextMenu={(e) => {
         e.preventDefault();
         if (picking) return;
+        if (closed !== null) return hands.current.menu(e, closed);
         onSelect();
         // From the keyboard there is no pointer: the menu goes under the bar.
         const r = e.currentTarget.getBoundingClientRect();
@@ -351,6 +368,7 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
+        if (closed !== null) return hands.current.down(e, closed);
         e.stopPropagation(); // the lane behind starts a marquee or clears the selection
         // The composer takes the keyboard back once something is picked: the bar doesn't.
         if (picking) e.preventDefault();
@@ -358,11 +376,12 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
         // Its edge zones trim it, the rest moves it.
         if (!picking) onGrab(e, bar, ((e.target as HTMLElement).dataset.edge as Grip | undefined) ?? "move");
       }}
-      onDoubleClick={onToggle}
+      onDoubleClick={closed !== null ? () => hands.current.open(closed, onSelect) : onToggle}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
-          onSelect();
+          if (closed !== null) api.getState().selectPart(closed);
+          else onSelect();
         } else if (onToggle && ((e.key === "ArrowRight" && !open) || (e.key === "ArrowLeft" && open))) {
           e.preventDefault();
           e.stopPropagation();
@@ -382,7 +401,7 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
             <span className={css.word} data-first={x < WORD_EDGE || undefined} style={{ left: x, width: Math.max(0, timeToX(next, ppf) - x) }}>
               {w}
             </span>
-            {!picking && <span className={css.arrival} style={{ left: Math.max(x, WORD_EDGE) }} data-word={i} data-held={held?.i === i || undefined} onPointerDown={(e) => grabWord(e, i)} aria-hidden />}
+            {!picking && closed === null && <span className={css.arrival} style={{ left: Math.max(x, WORD_EDGE) }} data-word={i} data-held={held?.i === i || undefined} onPointerDown={(e) => grabWord(e, i)} aria-hidden />}
           </Fragment>
         );
       })}
@@ -405,7 +424,7 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
       {keys?.map((at) => (
         <span key={at} className={styles.keyframe} style={{ left: timeToX(at + by - bar.start, ppf) }} data-group-key aria-hidden />
       ))}
-      {!picking && locked === false && zone > 0 && (
+      {!picking && closed === null && locked === false && zone > 0 && (
         <>
           <span className={styles.handle} style={{ width: zone }} data-edge="start" aria-hidden />
           <span className={styles.handle} style={{ width: zone }} data-edge="end" aria-hidden />

@@ -3,6 +3,7 @@ import { flagged, ownState, withGroups, within as inGroup } from "./layers";
 import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
+import { applyPartOp, layersOnly, layerTargets, markParts, type PartOp } from "./parts";
 import { applyHold, applySpeed, holds, room, sourceAt, type HoldOp, type SpeedOp } from "./speed";
 import { settleTransitions, transitionProblem, transitionsOf } from "./transitions";
 import type { CaptionStyle, CaptionTrack, Clip, Ease, Effect, KeyTarget, KeyValue, Transition, FrameSettings, Frames, Id, Sequence, Track } from "./types";
@@ -100,6 +101,8 @@ export type EditOp =
   | SpeedOp
   /** The frame at `at` stands still for so long: picture and sound behind it wait. */
   | HoldOp
+  /** A part of the film as one: made, named, moved, hidden, locked, taken apart or removed (domain/parts.ts). */
+  | PartOp
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -169,7 +172,7 @@ function mapClips(seq: Sequence, ids: Id[], f: (c: Clip) => Clip): Sequence {
 
 /** The sequence after one edit; transitions whose clips no longer meet go with it (settleTransitions). */
 export function applyEdit(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Frames): Sequence {
-  return settleTransitions(applyOp(seq, op, assetDuration));
+  return markParts(settleTransitions(applyOp(seq, op, assetDuration)));
 }
 
 function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Frames): Sequence {
@@ -187,19 +190,21 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
       return applyCaptionOp(seq, op);
     case "layers":
     {
-      const change = op.group === undefined ? null : groupChange(seq, op.group, op.act);
-      const layers = layersAfter(seq, op.ids, op.act, op.group);
-      return { ...seq, layers, ...(change && change !== "nothing" && seq.layerGroups ? { layerGroups: groupsAfter(seq.layerGroups, op.group!, change) } : {}) };
+      const group = layersOnly(seq, op.group);
+      const change = group === undefined ? null : groupChange(seq, group, op.act);
+      const layers = layersAfter(seq, op.ids, op.act, group);
+      return { ...seq, layers, ...(change && change !== "nothing" && seq.layerGroups ? { layerGroups: groupsAfter(seq.layerGroups, group!, change) } : {}) };
     }
     case "removeLayers": {
       const { layers, ...rest } = seq;
-      const left = layers?.filter((l) => !op.ids.includes(l.id) && !(op.group !== undefined && inGroup(l.group, op.group)));
-      const groups = op.group === undefined ? rest.layerGroups : rest.layerGroups?.filter((g) => !inGroup(g.path, op.group!));
+      const group = layersOnly(seq, op.group);
+      const left = layers?.filter((l) => !op.ids.includes(l.id) && !(group !== undefined && inGroup(l.group, group)));
+      const groups = group === undefined ? rest.layerGroups : rest.layerGroups?.filter((g) => !inGroup(g.path, group));
       return { ...rest, ...(groups ? { layerGroups: groups } : {}), ...(left?.length ? { layers: left } : {}) };
     }
     case "layerState": {
       if (!seq.layers) return seq;
-      const { onGroups, onLayers } = flagged(seq.layers, seq.layerGroups ?? [], op, op.patch);
+      const { onGroups, onLayers } = flagged(seq.layers, seq.layerGroups ?? [], layerTargets(seq, op), op.patch);
       const now = new Map((seq.layerGroups ?? []).map((g) => [g.path, g]));
       for (const [path, patch] of onGroups) {
         const { hidden, locked, ...rest } = { ...(now.get(path) ?? { path }), ...patch };
@@ -287,6 +292,12 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     }
     case "insert":
       return { ...seq, clips: [...seq.clips, { ...op.clip, id: op.id }] };
+    case "group":
+    case "renameGroup":
+    case "moveGroup":
+    case "groupState":
+    case "removeGroup":
+      return applyPartOp(seq, op);
     case "speed":
       return applySpeed(seq, op);
     case "hold": {

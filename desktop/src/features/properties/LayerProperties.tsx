@@ -18,6 +18,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
 import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
+import { GroupRow } from "./GroupRow";
 import { AroundFields, ColorField, WordsField } from "./TextFields";
 
 const COLOURS: [name: string, r: number, g: number, b: number][] = [
@@ -193,6 +194,8 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   /** Why a row can't change, once for all rows it is true of, and only where nothing above has said it. */
   const reasons = (...of: (string | false | null)[]) => !blocked && [...new Set(of)].map((why) => why && <Why key={why}>{why}</Why>);
 
+  const groupRow = <GroupRow seq={seq} group={last.part === undefined ? undefined : last.group} member={{ name, layerIds: ids, group: bar.group }} disabled={!!blocked} />;
+
   const positionRow = (
     <PropertyRow label="Position" title={noMove ?? undefined} keys={<KeysMark bar={bar} property="position" label="Position" />}>
       {(["x", "y"] as const).map((axis) => (
@@ -281,6 +284,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           {!wordy && opacityRow}
           {!wordy && scaleRow}
           {positionRow}
+          {groupRow}
           {reasons(...(wordy ? [noMove] : [noOpacity, noScale, noMove]))}
           {parent && (
             <PropertyRow label="Group">

@@ -6,6 +6,8 @@ import { sequenceDuration, withLinked, type EditOp } from "../../../domain/edits
 import { radiusTarget } from "../../../domain/properties";
 import type { LayerAct } from "../../../domain/layerEdits";
 import type { Clip, Project } from "../../../domain/types";
+import { partsOf } from "../../../domain/parts";
+import { plainError } from "../errors";
 import { captionTrack } from "../../../domain/captions";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
@@ -907,6 +909,43 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(keys()).toEqual([[0, 100], [8, 30]]);
     await apply({ type: "keyframe", clipId: id, target, at: 8, remove: true });
     expect(keys()).toEqual([[0, 100]]);
+  });
+
+  it("makes a part of the film, moves, names, hides and locks it, and takes it apart (0.52.0)", async () => {
+    await fresh();
+    if (a.unsupported("group")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const parts = () => partsOf(project.sequence);
+    const v = project.sequence.clips.find((c) => c.trackId === "V1")!;
+    await apply({ type: "split", clipIds: [v.id], at: 20 });
+    const later = project.sequence.clips.filter((c) => c.start === 20).map((c) => c.id);
+    await apply({ type: "group", path: "Boss fight", clipIds: later });
+    expect(parts().map((p) => [p.path, p.start, p.clips.length, p.count])).toEqual([["Boss fight", 20, 2, 1]]);
+    await apply({ type: "moveGroup", path: "Boss fight", delta: 30 });
+    expect(parts()[0]!.clips.map((c) => c.start)).toEqual([50, 50]);
+    // Something is in the way: refused, in plain words.
+    const refused = (op: EditOp) => a.applyEdit(project.id, op).then(() => "done", (e: unknown) => plainError(e).text);
+    expect(await refused({ type: "moveGroup", path: "Boss fight", delta: -40 })).toMatch(/in the way/);
+    await apply({ type: "renameGroup", path: "Boss fight", to: "Finale" });
+    await apply({ type: "groupState", path: "Finale", patch: { hidden: true } });
+    await apply({ type: "groupState", path: "Finale", patch: { locked: true } });
+    expect(parts()).toMatchObject([{ path: "Finale", hidden: true, locked: true }]);
+    expect(await refused({ type: "moveGroup", path: "Finale", delta: 3 })).toMatch(/The group “Finale” is locked/);
+    await apply({ type: "groupState", path: "Finale", patch: { locked: false } });
+    // Hidden it is named, and taken apart it shows again.
+    await apply({ type: "renameGroup", path: "Finale", to: "The end" });
+    expect(parts()).toMatchObject([{ path: "The end", hidden: true, locked: false }]);
+    await apply({ type: "renameGroup", path: "The end", to: null });
+    expect(parts()).toEqual([]);
+    expect(project.sequence.clips.filter((c) => later.includes(c.id)).map((c) => c.start)).toEqual([50, 50]);
+    // Captions sent again stay where they are.
+    await apply({ type: "setCaptions", captions: captionTrack([{ id: "q1", start: 0, end: 10, text: "One" }]) });
+    await apply({ type: "group", path: "Boss fight", clipIds: later, cueIds: ["q1"] });
+    const { captions } = project.sequence;
+    await apply({ type: "setCaptions", captions: { ...captions!, cues: captions!.cues.map((c) => ({ ...c, text: "Two" })) } });
+    expect(project.sequence.captions!.cues[0]).toMatchObject({ text: "Two", group: "Boss fight" });
+    await apply({ type: "removeGroup", path: "Boss fight" });
+    expect(project.sequence.clips.some((c) => later.includes(c.id))).toBe(false);
   });
 
   it("keeps the halves of a separated pair apart, and splits past a partner on a locked track (0.50.0)", async () => {

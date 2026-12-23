@@ -220,8 +220,8 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
       continue;
     }
     // A link to its sound can be made anew without anything being different.
-    const { keyframes: k0, levels: l0, sound: s0, linkId: _a, ...a } = old;
-    const { keyframes: k1, levels: l1, sound: s1, linkId: _b, ...b } = c;
+    const { keyframes: k0, levels: l0, sound: s0, linkId: _a, group: _in, ...a } = old;
+    const { keyframes: k1, levels: l1, sound: s1, linkId: _b, group: _now, ...b } = c;
     if (!same(a, b)) {
       work.marks.set(c.id, {});
       items.set(c.id, { did: "changed", ...clipSpan(c) });

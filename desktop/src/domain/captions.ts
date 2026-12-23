@@ -1,3 +1,4 @@
+import { heldBy } from "./layers";
 import type { EditOp } from "./edits";
 import type { CaptionStyle, CaptionTrack, Cue, Frames, Id, Sequence } from "./types";
 
@@ -19,8 +20,8 @@ export interface TimedWord {
 
 export const cuesOf = (seq: Sequence): Cue[] => seq.captions?.cues ?? [];
 
-/** The cue showing at a frame, if any. */
-export const cueAt = (seq: Sequence, frame: Frames): Cue | undefined => cuesOf(seq).find((c) => c.start <= frame && frame < c.end);
+/** The cue showing at a frame, if any: not one that is hidden with its group. */
+export const cueAt = (seq: Sequence, frame: Frames): Cue | undefined => cuesOf(seq).find((c) => c.start <= frame && frame < c.end && !heldBy(seq.layerGroups, c.group, "hidden"));
 
 /** A cue's style: its own fields over the track's. */
 export const styleOf = (track: CaptionTrack, cue?: Cue): CaptionStyle => ({ ...track.style, ...cue?.style });

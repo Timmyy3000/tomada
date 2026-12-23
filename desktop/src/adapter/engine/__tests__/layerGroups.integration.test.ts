@@ -72,7 +72,7 @@ describe.skipIf(!BIN || compareVersions(EXPECTED_ENGINE_CONTRACT, "0.44.0") < 0)
     await flag({ locked: true }, ["page"]);
     expect(now("locked")).toEqual([1, 2, 1, 0]);
     const why = (p: Promise<unknown>) => p.then(() => "taken", (e: unknown) => plainError(e).text);
-    expect(await why(client.applyEdit(id, { type: "removeLayers", ids: ["price"] }))).toBe("The group \"page/card\" is locked. Unlock it first.");
+    expect(await why(client.applyEdit(id, { type: "removeLayers", ids: ["price"] }))).toBe("The group “page/card” is locked. Unlock it first.");
     // Another client, as after a restart, reads the same.
     const again = new EngineClient(await spawn(), root, { mediaPresent: async () => true, now: () => 1 });
     seq = (await again.openProject(id)).sequence;

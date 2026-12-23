@@ -17,6 +17,8 @@ export interface EngineClip {
   duration: Time;
   /** Clips with the same one belong together; one no other clip has was separated on purpose (0.50.0). */
   link?: string;
+  /** The group it is in, a path as a layer's (0.52.0, docs/groups.md). */
+  group?: string;
   /** Audio only: level changes and fades, present when set. */
   gains?: EngineGain[];
   fade_in?: Time;
@@ -156,6 +158,8 @@ export interface EngineCue {
   text: string;
   heard?: string;
   style?: EngineCaptionStyle;
+  /** The group it is in, as a clip's (0.52.0). */
+  group?: string;
 }
 
 export interface EngineCaptions {
@@ -296,6 +300,10 @@ export type EngineOp =
   | { op: "move_group"; group: string; dx?: number; dy?: number; delta_frames?: number }
   | { op: "trim_group"; group: string; edge: "start" | "end"; to: Time }
   | { op: "remove_group"; group: string }
+  /** Puts these in a group, out of the one they were in; null only takes them out (0.52.0, docs/groups.md). */
+  | { op: "group_range"; group: string | null; clips?: string[]; cues?: string[]; layers?: string[] }
+  /** Null takes it apart: what was in it stays where it is. */
+  | { op: "rename_group"; group: string; to: string | null }
   | { op: "remove_layer"; id: string }
   | { op: "set_motion"; layer: string; motion: object | null }
   | { op: "set_keyframes"; layer: string; property: string; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase }[] }

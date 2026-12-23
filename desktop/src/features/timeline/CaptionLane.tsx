@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useContext, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Captions, Eye, EyeOff, Lock } from "lucide-react";
 import { MenuItem } from "../../components/Menu";
 import { PointerReadout } from "../../components/PointerReadout";
@@ -8,7 +8,10 @@ import type { Cue, Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { PieceLit } from "./AgentMarks";
 import { useLit } from "./agentWork";
+import { heldBy } from "../../domain/layers";
+import { partIn } from "../../domain/parts";
 import { byHow, clock } from "./names";
+import { PartHandsContext } from "./PartsRow";
 import { PlacedMenu, underHead, type MenuPlace } from "./PlacedMenu";
 import { timeToX } from "./timelineMath";
 import styles from "./Timeline.module.css";
@@ -23,8 +26,11 @@ type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: F
  * 18C/18E: the captions as a lane above the tracks. A click selects a cue and seeks to it; dragging an edge
  * moves that edge on whole frames, shows its time, and commits once on release. Neighbours and the sound stay put.
  */
-export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequence; top: number; ppf: number; width: number; headerWidth: number }) {
+export function CaptionLane({ seq, top, ppf, width, headerWidth, by = null }: { seq: Sequence; top: number; ppf: number; width: number; headerWidth: number; /** The part in the hand, and how far it is. */ by?: { path: string; by: Frames } | null }) {
   const api = useEditorApi();
+  const hands = useContext(PartHandsContext);
+  const selectedPart = useEditor((s) => s.selectedPart);
+  const openedPart = useEditor((s) => s.openedPart);
   const selected = useEditor((s) => s.selectedCueId);
   const picking = useEditor((s) => s.picking !== null);
   const [drag, setDrag] = useState<EdgeDrag | null>(null);
@@ -111,16 +117,22 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
       </div>
       <div className={styles.lane} style={{ left: headerWidth, width }} role="group" aria-label="Captions lane" data-dim={track.hidden || undefined}>
         {cues.map((c) => {
-          const start = drag?.id === c.id && drag.edge === "start" ? drag.at : c.start;
-          const end = drag?.id === c.id && drag.edge === "end" ? drag.at : c.end;
+          const part = partIn(seq, c.group)?.path;
+          const closed = part !== undefined && part !== openedPart && !picking ? part : null;
+          const carried = by && by.path === part ? by.by : 0;
+          const start = (drag?.id === c.id && drag.edge === "start" ? drag.at : c.start) + carried;
+          const end = (drag?.id === c.id && drag.edge === "end" ? drag.at : c.end) + carried;
+          const chosen = selected === c.id || (part !== undefined && part === selectedPart);
+          const away = heldBy(seq.layerGroups, c.group, "hidden") || (openedPart !== null && part !== openedPart);
           return (
-            <div key={c.id} data-cue={c.id} className={cc.cue} style={{ left: timeToX(start, ppf), width: Math.max(4, timeToX(end - start, ppf) - 2) }} data-selected={selected === c.id || undefined}>
-              <button type="button" className={cc.body} aria-label={`${picking ? "Pick caption" : "Caption"} ${formatCompact(c.start, fps)}, ${c.text}`} aria-pressed={selected === c.id} onClick={() => select(c)}>
+            <div key={c.id} data-cue={c.id} className={cc.cue} style={{ left: timeToX(start, ppf), width: Math.max(4, timeToX(end - start, ppf) - 2) }} data-selected={chosen || undefined} data-part={part !== undefined || undefined} data-away={away || undefined}>
+              <button type="button" className={cc.body} aria-label={`${picking ? "Pick caption" : "Caption"} ${formatCompact(c.start, fps)}, ${c.text}`} aria-pressed={chosen} onClick={() => (closed !== null ? api.getState().selectPart(closed) : select(c))} onPointerDown={closed !== null ? (e) => hands.current.down(e, closed) : undefined} onDoubleClick={closed !== null ? () => hands.current.open(closed, () => select(c)) : undefined} onContextMenu={closed !== null ? (e) => (e.preventDefault(), hands.current.menu(e, closed)) : undefined}>
                 <CueLit id={c.id} width={Math.max(4, timeToX(end - start, ppf) - 2)} ppf={ppf} />
                 <span>{c.text}</span>
               </button>
               {!track.locked &&
                 !picking &&
+                closed === null &&
                 (["start", "end"] as const).map((edge) => (
                   <span
                     key={edge}

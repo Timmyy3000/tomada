@@ -7,6 +7,7 @@ import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
 import { layerOps, SEPARATORS, type RawLayer } from "./layerOps";
+import { layersOnly, layerTargets } from "../../domain/parts";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
 import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
@@ -213,6 +214,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...(c.still ? { still: true as const } : {}),
       ...(c.speed !== undefined ? { speed: toNumber(parseTime(c.speed)) } : {}),
       ...(link ? { linkId: link } : {}),
+      ...(c.group !== undefined ? { group: c.group } : {}),
       ...placement(c),
       ...(c.clear ? { clear: true as const } : {}),
       // A mask, or an effect file, can leave parts of the picture see-through.
@@ -274,6 +276,7 @@ export function captionsFromEngine(c: EngineCaptions, fps: Rational): CaptionTra
       text: q.text,
       ...(q.heard !== undefined ? { heard: q.heard } : {}),
       ...(q.style && Object.keys(q.style).length ? { style: styleFromEngine(q.style) } : {}),
+      ...(q.group !== undefined ? { group: q.group } : {}),
     })),
     style: { ...DEFAULT_CAPTION_STYLE, ...styleFromEngine(c.style) },
     ...(c.hidden ? { hidden: true } : {}),
@@ -320,6 +323,7 @@ function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
       text: q.text,
       ...(q.heard !== undefined ? { heard: q.heard } : {}),
       ...cueStyle(q.style && styleToEngine(q.style, ctx)),
+      ...(q.group !== undefined ? { group: q.group } : {}),
     })),
     style: styleToEngine(plainly(t.style), ctx),
     ...(t.hidden ? { hidden: true } : {}),
@@ -590,6 +594,8 @@ export const LINKS = "This Tomada’s engine is too old to keep which clips belo
 
 export const CLIP_SPEED = "This Tomada’s engine is too old to change the speed of a clip. Update Tomada.";
 
+export const CLIP_GROUPS = "This Tomada’s engine is too old for groups with clips in them. Update Tomada.";
+
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
@@ -630,6 +636,8 @@ export interface EditContext {
   keepsLinks?: boolean;
   /** The engine has set_speed (0.51.0). */
   setsSpeed?: boolean;
+  /** Its groups can hold clips and captions (0.52.0). */
+  groupsClips?: boolean;
 }
 
 /** The audio tracks an engine timeline stores as soloed. */
@@ -799,6 +807,26 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       if (!ctx.keepsLinks) throw unsupported(LINKS);
       op.clipIds.forEach((id) => clipOf(ctx, id));
       return [{ op: "link_clips", clips: op.clipIds, ...(op.linked ? {} : { linked: false as const }) }];
+
+    case "group":
+      if (!ctx.groupsClips) throw unsupported(CLIP_GROUPS);
+      op.clipIds?.forEach((id) => clipOf(ctx, id));
+      return [{ op: "group_range", group: op.path, ...(op.clipIds?.length ? { clips: op.clipIds } : {}), ...(op.cueIds?.length ? { cues: op.cueIds } : {}), ...(op.layerIds?.length ? { layers: op.layerIds } : {}) }];
+    case "renameGroup":
+      if (!ctx.groupsClips) throw unsupported(CLIP_GROUPS);
+      if (op.to === op.path) return [];
+      return [
+        // The engine takes no hidden group apart: what is in it would show at once. That is what is asked for here.
+        ...(op.to === null && ctx.seq.layerGroups?.some((g) => g.path === op.path && g.hidden) ? [{ op: "set_group" as const, group: op.path, hidden: false }] : []),
+        { op: "rename_group", group: op.path, to: op.to },
+      ];
+    case "moveGroup":
+      if (!ctx.groupsClips) throw unsupported(CLIP_GROUPS);
+      return op.delta === 0 ? [] : [{ op: "move_group", group: op.path, delta_frames: op.delta }];
+    case "groupState":
+      return [{ op: "set_group", group: op.path, ...op.patch }];
+    case "removeGroup":
+      return [{ op: "remove_group", group: op.path }];
 
     case "speed": {
       if (!ctx.setsSpeed) throw unsupported(CLIP_SPEED);
@@ -1094,31 +1122,33 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       return [{ op: "set_caption_track", ...op.patch }];
 
     case "layers": {
-      const change = op.group === undefined ? null : groupChange(ctx.seq, op.group, op.act);
+      const whole = layersOnly(ctx.seq, op.group);
+      const change = whole === undefined ? null : groupChange(ctx.seq, whole, op.act);
       if (change === "nothing") return [];
       if (change) {
-        const group = op.group!;
+        const group = whole!;
         if ("by" in change) return [{ op: "move_group", group, delta_frames: change.by }];
         if ("edge" in change) return [{ op: "trim_group", group, edge: change.edge, to: framesToTime(change.to, ctx.fps) }];
         return [{ op: "move_group", group, dx: change.dx, dy: change.dy }];
       }
       const raw = new Map((Array.isArray(ctx.state?.layers) ? (ctx.state.layers as RawLayer[]) : []).map((l) => [l.id, l]));
-      return changesIn(ctx.seq, op.ids, op.act, op.group).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
+      return changesIn(ctx.seq, op.ids, op.act, whole).flatMap((c) => layerOps(c, raw.get(c.id), ctx.fps));
     }
     case "removeLayers":
-      if (op.group !== undefined) return [{ op: "remove_group", group: op.group }];
+      if (layersOnly(ctx.seq, op.group) !== undefined) return [{ op: "remove_group", group: op.group! }];
       return op.ids.map((id) => ({ op: "remove_layer" as const, id }));
 
     case "layerState": {
       if (!ctx.keepsState) throw unsupported(LAYER_STATE);
       // Shown or unlocked by itself it would still be hidden or locked with its group: that would seem to do nothing.
-      for (const l of (ctx.seq.layers ?? []).filter((l) => op.ids.includes(l.id)))
+      const targets = layerTargets(ctx.seq, op);
+      for (const l of (ctx.seq.layers ?? []).filter((l) => targets.ids.includes(l.id)))
         for (const k of ["hidden", "locked"] as const) {
           const held = l.held?.[k];
           if (op.patch[k] === false && held && !held.own) throw unsupported(`It’s ${k} with the group ${groupName(held.by)}. ${k === "hidden" ? "Show" : "Unlock"} the group instead.`);
         }
       // What is so already is left out: the engine refuses an edit that changes nothing.
-      const { onGroups, onLayers } = flagged(ctx.seq.layers ?? [], ctx.seq.layerGroups ?? [], op, op.patch);
+      const { onGroups, onLayers } = flagged(ctx.seq.layers ?? [], ctx.seq.layerGroups ?? [], targets, op.patch);
       // From the outermost group in: what is in a locked one can't be unlocked before it is.
       const groups = [...onGroups].sort(([a], [b]) => a.length - b.length).map(([group, patch]): EngineOp => ({ op: "set_group", group, ...patch }));
       return [...groups, ...[...onLayers].map(([layer, patch]): EngineOp => ({ op: "set_layer", layer, ...patch }))];

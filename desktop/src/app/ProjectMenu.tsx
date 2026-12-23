@@ -100,6 +100,12 @@ export function ProjectMenu() {
         { label: "Trim start to playhead", keys: "Q", ...timeline("trimStart") },
         { label: "Trim end to playhead", keys: "W", ...timeline("trimEnd") },
         { label: pairing && pairing.linked ? "Link picture and sound" : "Separate picture and sound", keys: "Ctrl+L", ...timeline("pair"), ...(pairing ? {} : { disabled: true }) },
+        ...(s.unsupported("group")
+          ? []
+          : [
+              { label: "Group", keys: "Ctrl+G", ...timeline("group"), ...(s.selectedClipIds.length > 1 ? {} : { disabled: true }) },
+              { label: "Ungroup", keys: "Ctrl+Shift+G", ...timeline("ungroup"), ...((s.selectedPart ?? s.openedPart) ? {} : { disabled: true }) },
+            ]),
         "separator",
         { label: "Delete, close the gap", keys: "Shift+Del", ...timeline("rippleDelete") },
         { label: "Delete", keys: "Del", danger: true, ...timeline("delete") },

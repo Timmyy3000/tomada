@@ -32,6 +32,8 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { action: "Split at playhead", keys: ["Ctrl+K", "Ctrl+B"], tab: "Editing" },
       { action: "Split every track", keys: ["Ctrl+Shift+K", "Ctrl+Shift+B"], tab: "Editing" },
       { action: "Separate or link picture and sound", keys: ["Ctrl+L"], tab: "Editing" },
+      { action: "Group clips", keys: ["Ctrl+G"], tab: "Editing" },
+      { action: "Take a group apart", keys: ["Ctrl+Shift+G"], tab: "Editing" },
       { action: "Delete, close the gap", keys: ["Shift+Delete", "Alt+Backspace"], tab: "Editing" },
       { action: "Trim start to playhead", keys: ["Q"], tab: "Editing" }, // Timeline ripple (13E)
       { action: "Trim end to playhead", keys: ["W"], tab: "Editing" },
@@ -55,6 +57,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { action: "Move the playhead", keys: ["Click the ruler"] },
       { action: "Add to the selection", keys: ["Shift+click", "Ctrl+click"] },
       { action: "Select one clip of a linked pair", keys: ["Alt+click"] },
+      { action: "Go inside a group", keys: ["Double-click it"] },
       { action: "Trim one clip of a linked pair", keys: ["Alt+drag an edge"] },
       { action: "Mark a range", keys: ["Shift+drag the ruler"] },
       { action: "Clear the range", keys: ["Esc"] },

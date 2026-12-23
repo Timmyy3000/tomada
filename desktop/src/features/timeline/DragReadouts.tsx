@@ -122,6 +122,14 @@ function Readout({ project, fps, drag, pickDrag, trimClip, trimAsset, reorder, s
       </PointerReadout>
     );
   }
+  if (drag?.kind === "part") {
+    const { says, detail } = movedBy(drag.start + drag.by, drag.by, fps);
+    return (
+      <PointerReadout x={drag.x} y={drag.y} detail={drag.stop ? `${drag.stop} is in the way` : detail} warn={!!drag.stop}>
+        {says}
+      </PointerReadout>
+    );
+  }
   if (drag?.kind === "move" && drag.plan) {
     const { plan } = drag;
     const dragged = project.sequence.clips.find((c) => c.id === drag.draggedId);

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
 import { pairPlan } from "../../domain/pairs";
+import { partNamed } from "../../domain/parts";
 import type { StoreApi } from "zustand";
 import { timelineCommands, type TimelineCommand } from "./commands";
 import type { EditOp } from "../../domain/edits";
@@ -10,6 +11,8 @@ import { moveDelta, moveLabel, planMove, ripplePlan, splitPlan, type DragContext
 import { shiftBy } from "../../domain/layerEdits";
 import { barsFor, groupsOf } from "../../domain/layers";
 import { namesOf, who } from "./names";
+import { chosenClips, groupChosen, movePart, removePart, takeApart } from "./partEdits";
+import { close } from "./PartsRow";
 import type { Span } from "./useRulerDrag";
 
 export const isTyping = (el: EventTarget | null) =>
@@ -27,7 +30,7 @@ export function useTimelineCommands(
   const split = useCallback(async () => {
     const s = api.getState();
     if (!s.project) return;
-    const plan = splitPlan(s.project.sequence, s.selectedClipIds, s.frame);
+    const plan = splitPlan(s.project.sequence, chosenClips(s), s.frame);
     if (plan.ids.length === 0) return s.notify(plan.reason ?? "Nothing to split.");
     const skipped = plan.skipped.length ? ` · skipped locked ${plan.skipped.map((t) => t.ref).join(" and ")}` : "";
     await s.edit(
@@ -56,7 +59,8 @@ export function useTimelineCommands(
     async (kind: RippleKind) => {
       const s = api.getState();
       if (!s.project || rippling.current) return;
-      const plan = ripplePlan(s.project.sequence, kind, s.frame, s.selectedClipIds, s.project.media);
+      if (kind === "delete" && s.selectedPart) return s.notify("A group can be deleted, but its gap stays. Press Delete, then move what follows.");
+      const plan = ripplePlan(s.project.sequence, kind, s.frame, chosenClips(s), s.project.media);
       if (!plan.ok) return s.notify(plan.reason);
       const names = who(namesOf(s.project, plan.ids));
       const [done, doing] =
@@ -85,11 +89,17 @@ export function useTimelineCommands(
     if (did && !plan.linked) s.selectClips([plan.ids[0]!]);
   }, [api]);
 
+  /** Ctrl+G and Ctrl+Shift+G: a part of the film that goes as one, or no more. */
+  const group = useCallback(() => groupChosen(api), [api]);
+  const ungroup = useCallback(() => takeApart(api), [api]);
+
   // 10D: a finished clip volume drag. Stable, so clips don't render again for it.
   const onGain = useCallback((op: EditOp, label: string) => void api.getState().edit(op, label), [api]);
   const remove = useCallback(async () => {
     const s = api.getState();
     if (!s.project) return;
+    const part = partNamed(s.project.sequence, s.selectedPart);
+    if (part) return removePart(api, part);
     // A selected caption (one selection at a time): Delete removes it and leaves a gap, unless its track is locked.
     const track = s.project.sequence.captions;
     const cue = s.selectedCueId ? track?.cues.find((c) => c.id === s.selectedCueId) : undefined;
@@ -118,6 +128,8 @@ export function useTimelineCommands(
   const nudge = useCallback(
     async (dir: number) => {
       const s = api.getState();
+      const part = s.project && partNamed(s.project.sequence, s.selectedPart);
+      if (part) return movePart(api, part, dir);
       const bar = s.selectedLayerIds.length ? barsFor(groupsOf(s.project?.sequence.layers ?? [], s.project?.sequence.fps ?? 30), s.selectedLayerIds, s.selectedLayerBar)?.at(-1) : undefined;
       if (bar && !bar.layers.some((l) => l.locked)) {
         const by = shiftBy(bar, dir);
@@ -161,6 +173,7 @@ export function useTimelineCommands(
         if (e.altKey) return;
         if (k === "k" || k === "b") run(e.shiftKey ? splitAll : split);
         else if (k === "l" && !e.shiftKey) run(pair);
+        else if (k === "g") run(e.shiftKey ? ungroup : group);
         else if (k === "a" && !e.shiftKey) run(() => s.project && s.selectClips(s.project.sequence.clips.map((c) => c.id)));
         else if (e.key === "=" || e.key === "+") run(() => s.setZoom(s.zoom * 2));
         else if (e.key === "-") run(() => s.setZoom(s.zoom / 2));
@@ -182,18 +195,19 @@ export function useTimelineCommands(
       else if (e.key === "\\") run(() => s.setZoom(1));
       else if (arrow) run(() => s.step(arrow));
       else if ((k === "i" || k === "o") && s.playTarget === "timeline") run(() => mark(k === "i" ? "in" : "out", s.frame));
+      else if (e.key === "Escape" && s.openedPart) run(() => close(api, s.openedPart!));
       else if (inside && e.key === "Escape" && range) setRange(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [api, split, splitAll, remove, nudge, ripple, range, pair]);
+  }, [api, split, splitAll, remove, nudge, ripple, range, pair, group, ungroup]);
 
   useEffect(() => {
-    Object.assign(timelineCommands, { split, splitAll, trimStart: () => ripple("start"), trimEnd: () => ripple("end"), rippleDelete: () => ripple("delete"), delete: remove, pair });
+    Object.assign(timelineCommands, { split, splitAll, trimStart: () => ripple("start"), trimEnd: () => ripple("end"), rippleDelete: () => ripple("delete"), delete: remove, pair, group, ungroup });
     return () => {
       for (const k of Object.keys(timelineCommands)) delete timelineCommands[k as TimelineCommand];
     };
-  }, [split, splitAll, ripple, remove, pair]);
+  }, [split, splitAll, ripple, remove, pair, group, ungroup]);
 
   /** I / O on the timeline: set the marked range's start or end at the playhead, keeping the other end. */
   const mark = (edge: "in" | "out", at: Frames) =>
