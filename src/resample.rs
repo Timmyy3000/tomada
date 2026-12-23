@@ -25,6 +25,8 @@ pub const ID: &str = "tomada-sinc 1";
 /// Source rates that can be resampled, in Hz.
 pub const RATES: (u32, u32) = (8000, 192_000);
 
+use std::sync::{Arc, Mutex, OnceLock};
+
 const ZEROS: i64 = 64;
 const BETA: f64 = 10.0;
 /// The cutoff as a fraction of the lower Nyquist frequency.
@@ -46,7 +48,7 @@ pub struct Resampler {
     d: i64,
     /// Source samples read to each side of an output sample.
     half: i64,
-    table: Vec<Option<Box<[f64]>>>,
+    table: Vec<OnceLock<Box<[f64]>>>,
     /// Between two of so many phases the weights are mixed, where there are too
     /// many to work each out: of a clip whose speed is any fraction.
     between: Option<i64>,
@@ -104,6 +106,10 @@ pub(crate) fn bessel_i0(x: f64) -> f64 {
     for n in 1..=64 {
         let f = half / n as f64;
         term *= f * f;
+        // The terms rise to about half of x and fall from there: from the first that adds nothing on, none does.
+        if sum + term == sum && f < 1.0 {
+            break;
+        }
         sum += term;
     }
     sum
@@ -117,7 +123,7 @@ impl Resampler {
         let (l, m) = (to / g, from / g);
         let d = l.max(m);
         let half = (ZEROS * d + l - 1) / l;
-        let table = if l <= TABLE { vec![None; l as usize] } else { Vec::new() };
+        let table = if l <= TABLE { vec![OnceLock::new(); l as usize] } else { Vec::new() };
         Resampler { l, m, d, half, table, between: None }
     }
 
@@ -131,7 +137,7 @@ impl Resampler {
         if !own && (r.l > TABLE || r.l * r.half > MOST) {
             // The wider the filter, the slower its weights change from phase to phase.
             let steps = (STEPS as i128 * r.l as i128 / r.d as i128).max(64) as i64;
-            (r.between, r.table) = (Some(steps), vec![None; steps as usize + 1]);
+            (r.between, r.table) = (Some(steps), vec![OnceLock::new(); steps as usize + 1]);
         }
         r
     }
@@ -185,55 +191,66 @@ impl Resampler {
         out.into_boxed_slice()
     }
 
-    /// [`phase`](Self::phase) from the two of `steps` phases it lies between.
-    fn mixed(&mut self, k: i64, steps: i64) -> Box<[f64]> {
-        let at = k as i128 * steps as i128;
-        let (i, part) = ((at / self.l as i128) as i64, (at % self.l as i128) as f64 / self.l as f64);
-        for i in [i, i + 1] {
-            if self.table[i as usize].is_none() {
-                self.table[i as usize] = Some(self.phase_of(i * self.l, steps));
-            }
-        }
-        let of = |i: i64| self.table[i as usize].as_deref().expect("just made");
-        of(i).iter().zip(of(i + 1)).map(|(a, b)| a + (b - a) * part).collect()
+    /// What a table has at `i`, worked out when it is first asked for.
+    fn kept(&self, i: i64, make: impl FnOnce() -> Box<[f64]>) -> &[f64] {
+        self.table[i as usize].get_or_init(make)
     }
 
     /// Resampled samples `first .. end` as interleaved stereo, from `source`:
     /// interleaved stereo source samples starting at source sample
     /// `source_first`, covering at least [`needs`](Self::needs). What is
     /// missing from it counts as silence.
-    pub fn run(&mut self, source: &[f32], source_first: i64, first: i64, end: i64) -> Vec<f32> {
-        let frames = (source.len() / 2) as i64;
+    pub fn run(&self, source: &[f32], source_first: i64, first: i64, end: i64) -> Vec<f32> {
         let mut out = Vec::with_capacity((end - first).max(0) as usize * 2);
         for n in first..end {
             let at = n as i128 * self.m as i128;
             let (i, k) = (at.div_euclid(self.l as i128) as i64, at.rem_euclid(self.l as i128) as i64);
-            let computed;
-            let weights: &[f64] = if let Some(steps) = self.between {
-                computed = self.mixed(k, steps);
-                &computed
-            } else if self.table.is_empty() {
-                computed = self.phase(k);
-                &computed
-            } else {
-                if self.table[k as usize].is_none() {
-                    self.table[k as usize] = Some(self.phase(k));
-                }
-                self.table[k as usize].as_deref().expect("just made")
-            };
             let base = i - self.half + 1 - source_first;
-            let (mut left, mut right) = (0.0f64, 0.0f64);
-            for (t, w) in weights.iter().enumerate() {
-                let s = base + t as i64;
-                if s >= 0 && s < frames {
-                    left += w * source[s as usize * 2] as f64;
-                    right += w * source[s as usize * 2 + 1] as f64;
-                }
-            }
-            out.extend([left as f32, right as f32]);
+            out.extend(if let Some(steps) = self.between {
+                // Between the two of so many phases it lies between.
+                let at = k as i128 * steps as i128;
+                let (i, part) = ((at / self.l as i128) as i64, (at % self.l as i128) as f64 / self.l as f64);
+                let of = |i: i64| self.kept(i, || self.phase_of(i * self.l, steps));
+                sum(source, base, of(i).iter().zip(of(i + 1)).map(|(a, b)| a + (b - a) * part))
+            } else if self.table.is_empty() {
+                sum(source, base, self.phase(k).iter().copied())
+            } else {
+                sum(source, base, self.kept(k, || self.phase(k)).iter().copied())
+            });
         }
         out
     }
+}
+
+/// The interleaved stereo samples from `base` on, each times its weight, added up.
+fn sum(source: &[f32], base: i64, weights: impl Iterator<Item = f64>) -> [f32; 2] {
+    let frames = (source.len() / 2) as i64;
+    let (mut left, mut right) = (0.0f64, 0.0f64);
+    for (s, w) in (base..).zip(weights) {
+        if s >= 0 && s < frames {
+            left += w * source[s as usize * 2] as f64;
+            right += w * source[s as usize * 2 + 1] as f64;
+        }
+    }
+    [left as f32, right as f32]
+}
+
+/// Rate pairs whose weights are kept: the clips of a film that are heard at once, and those just before.
+const KEPT: usize = 6;
+
+/// [`Resampler::paced`], the same one again while it is among those used last.
+/// A player asks for half a second at a time, and working the weights out can
+/// take longer than that sound.
+pub fn shared(from: i64, to: i64) -> Arc<Resampler> {
+    static LAST: Mutex<Vec<((i64, i64), Arc<Resampler>)>> = Mutex::new(Vec::new());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let at = last.iter().position(|(rates, _)| *rates == (from, to));
+    let one = at.map_or_else(|| ((from, to), Arc::new(Resampler::paced(from, to))), |at| last.remove(at));
+    last.push(one.clone());
+    if last.len() > KEPT {
+        last.remove(0);
+    }
+    one.1
 }
 
 #[cfg(test)]
@@ -270,7 +287,7 @@ mod tests {
     /// The worst error, in decibels below full scale, of a tone resampled
     /// between two rates, away from the start of the source.
     fn error_db(from: u32, to: u32, hz: f64) -> f64 {
-        let mut r = Resampler::new(from, to);
+        let r = Resampler::new(from, to);
         let (first, end) = (to as i64, to as i64 + 4096);
         let (a, b) = r.needs(first, end);
         let out = r.run(&tone(from, hz, a, b), a, first, end);
@@ -293,7 +310,7 @@ mod tests {
     #[test]
     fn a_tone_above_the_new_band_is_removed() {
         for (from, to, hz) in [(96_000, 48_000, 24_500.0), (96_000, 48_000, 40_000.0), (192_000, 44_100, 23_000.0), (48_000, 44_100, 22_500.0)] {
-            let mut r = Resampler::new(from, to);
+            let r = Resampler::new(from, to);
             let (first, end) = (to as i64, to as i64 + 4096);
             let (a, b) = r.needs(first, end);
             let out = r.run(&tone(from, hz, a, b), a, first, end);
@@ -304,7 +321,7 @@ mod tests {
 
     #[test]
     fn a_steady_level_stays_exactly_where_it_was() {
-        let mut r = Resampler::new(44_100, 48_000);
+        let r = Resampler::new(44_100, 48_000);
         let (a, b) = r.needs(10_000, 10_400);
         let out = r.run(&vec![0.5f32; (b - a) as usize * 2], a, 10_000, 10_400);
         assert!(out.iter().all(|x| (x - 0.5).abs() <= f32::EPSILON), "a constant comes out constant");
@@ -313,7 +330,7 @@ mod tests {
     #[test]
     fn any_range_equals_the_same_samples_of_the_whole() {
         let source = tone(44_100, 997.0, 0, 30_000);
-        let mut r = Resampler::new(44_100, 48_000);
+        let r = Resampler::new(44_100, 48_000);
         let whole = r.run(&source, 0, -200, 33_000);
         for (first, end) in [(-200, -100), (0, 1), (777, 2_048), (32_500, 33_000)] {
             let (a, b) = r.needs(first, end);
@@ -330,7 +347,7 @@ mod tests {
         for (num, den) in [(1001, 750), (7919, 100_003), (2, 1), (1, 2), (99_991, 1_000)] {
             let (from, to, speed) = (48_000 * num, 48_000 * den, num as f64 / den as f64);
             let hz = 0.6 * 24_000.0 / speed.max(1.0);
-            let mut r = Resampler::paced(from, to);
+            let r = Resampler::paced(from, to);
             let (first, end) = (6_000, 6_600);
             let (a, b) = r.needs(first, end);
             let out = r.run(&tone(48_000, hz, a, b), a, first, end);
