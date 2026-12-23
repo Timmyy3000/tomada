@@ -183,10 +183,10 @@ fn fs_apart(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let at = (floor(pos.xy) + (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(n)) * m.a.xy;
             let shown = between(two, at * grid + margin);
             let v = select(shown, 1.0 - shown, m.a.w > 0.5);
-            // Gone where a third of it shows: a dark sleeve just outside a tight matte is not smeared.
+            // Gone where a tenth of it shows: nothing of the person fills the place they leave.
             // Multiplied by its alpha, which counts as its weight: what is clear has no colour.
             let color = mixed(one, at * vec2<f32>(textureDimensions(one)));
-            sum = sum + color * (1.0 - smoothstep(0.0, 0.3, v));
+            sum = sum + color * (1.0 - smoothstep(0.0, 0.1, v));
         }
     }
     return sum / f32(n * n);
