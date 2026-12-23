@@ -17,7 +17,7 @@ const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video o
 Only converting a file, or reading its details, needs no project: ffmpeg is fine for that.\n\
 Paths are relative to the workspace root. When the person names a file or folder, start with that: app_session is only for the project they have open in the Tomada app, when they name none.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
-media_import video and sound files, asset_import fonts, SVGs and a background PNG. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. \
+media_import video and sound files, asset_import fonts, SVGs and a background PNG. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
 Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, 2 or \"3/2\"; a frame is 1/frame_rate.\n\
 LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are drawn again.\n\
 CUTS: add_clip places picture and sound as separate clips: add both to keep the sound. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
@@ -59,14 +59,14 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 }
 
 pub fn tools() -> Value {
-    let project = json!({ "type": "string", "description": "Project file path relative to the workspace root, ending in .toma" });
-    let revision = json!({ "type": "integer", "description": "Revision to read. Defaults to the head." });
+    let project = json!({ "type": "string", "description": "The project's .toma file" });
+    let revision = json!({ "type": "integer", "description": "Default: the head" });
     let expected = json!({ "type": "integer", "description": "The head revision this edit was planned against. The edit is refused if the head has moved." });
     let time = |what: &str| json!({ "type": ["string", "integer"], "description": format!("{what}. Seconds, 2 or \"3/2\"") });
     let branch = json!({ "type": "string", "description": "Branch to edit. Default main. Create others with branch_create." });
     let render_branch = json!({ "type": "string", "description": "Render the tip of this branch, read once when the call starts. Not with revision. Default: main's tip." });
-    let range_start = time("Start of the range, widened to a whole frame. Default 0");
-    let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
+    let range_start = time("Start, widened to a whole frame. Default 0");
+    let range_end = time("End (exclusive), widened to a whole frame. Default the end");
     let region = json!({ "type": "object", "description": "Part of the canvas to look at, in its pixels", "properties": { "x0": { "type": "integer" }, "y0": { "type": "integer" }, "x1": { "type": "integer" }, "y1": { "type": "integer" } }, "required": ["x0", "y0", "x1", "y1"] });
     let drawn_item = json!({ "type": "object" });
     let clean = json!({ "type": "boolean", "description": "Draw without the frame cache" });
@@ -74,7 +74,7 @@ pub fn tools() -> Value {
     let master = json!({ "type": "number", "minimum": -120, "maximum": 24, "description": "A fixed level for the whole mix, in decibels. Default 0." });
     let sound_clean = json!({ "type": "boolean", "description": "Decode every source for this mix: cached decoded sound is neither read nor written. Default false." });
     let title_fields = json!({
-        "text": { "type": "string", "description": "One line, 1 to 512 characters, drawn glyph by glyph with no shaping: no kerning, ligatures, combining accents, joining or right-to-left text. Use add_text for those." },
+        "text": { "type": "string", "description": "One line, 1 to 512 characters, with no kerning, accents, joining or right-to-left text: use add_text for those" },
         "font": { "type": "string", "description": "hash of an imported font asset" },
         "size_px": { "type": "number", "description": "Font size (em) in canvas pixels" },
         "x": { "type": "number", "description": "Anchor x in canvas pixels from the left" },
@@ -97,7 +97,7 @@ pub fn tools() -> Value {
         "size_px": { "type": "number", "description": "Font size (em) in canvas pixels" },
         "x": { "type": "number", "description": "Anchor x in canvas pixels from the left" },
         "y": { "type": "number", "description": "Baseline y in canvas pixels from the top" },
-        "align": { "enum": ["left", "center", "right"], "description": "Which point of the advance line sits at x, for any text direction. Default left. With left, editing the end of a left-to-right line moves nothing before the edit." },
+        "align": { "enum": ["left", "center", "right"], "description": "Which point of the line sits at x, in any direction. Default left" },
         "direction": { "enum": ["auto", "ltr", "rtl"], "description": "Base direction. Default auto: from the first strongly directional character." },
         "color": { "type": "string", "description": "#rrggbb. Default #ffffff." },
         "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
@@ -195,15 +195,15 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         let required: Vec<&str> = ["op", "property"].iter().chain(required).copied().collect();
         json!({ "type": "object", "description": description, "properties": p, "required": required, "additionalProperties": false })
     };
-    let layer_start = json!({ "type": ["string", "integer"], "description": "Timeline seconds at which the layer appears. Default 0. Its motion's clock and keys count from there. See set_layer" });
+    let layer_start = json!({ "type": ["string", "integer"], "description": "When the layer appears; its keys and motion count from there. Default 0" });
     let layer_duration = json!({ "type": ["string", "integer"], "description": "How long it stays. Default: to the end of the timeline" });
-    let layer_below = json!({ "type": "integer", "minimum": 0, "maximum": 63, "description": "Draw the layer below this video track and over every clip on the tracks under it. Default: over every clip. See set_layer" });
-    let motion_ref = json!({ "type": ["object", "null"], "description": "A motion, exactly as set_motion takes it (see set_motion for every channel). Often clearer to add the layer first and give it set_motion." });
+    let layer_below = json!({ "type": "integer", "minimum": 0, "maximum": 63, "description": "Draw it below this video track. Default: over every clip. See set_layer" });
+    let motion_ref = json!({ "type": ["object", "null"], "description": "As set_motion takes it" });
     let position = json!({ "type": "integer", "minimum": 0, "description": "Character offset in code points, not inside an accented letter" });
     let effect_params = json!({ "type": "object", "description": "Effect files only: values by param name: a number, \"#rrggbb\", { x, y }, true or false, or a choice. One left out has its default", "additionalProperties": true });
-    let group_name = json!({ "type": "string", "description": "A group to put it in, such as page, or page/card for one inside another. A group is there as soon as a layer names it; the group ops act on all its layers" });
+    let group_name = json!({ "type": "string", "description": "Its group, such as page, or page/card for one inside another. Naming it makes it" });
     let group_path = json!({ "type": "string" });
-    let ops = json!({
+    let mut ops = json!({
         "type": "array",
         "minItems": 1,
         "description": "Operations applied in order as one revision.",
@@ -211,10 +211,10 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Use an imported image as the still, stretched to the canvas. null clears it.",
               "properties": { "op": { "const": "set_background" }, "asset": { "type": ["string", "null"], "description": "hash of an imported image asset" } },
               "required": ["op", "asset"], "additionalProperties": false },
-            with(json!({ "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
-                         "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." } }),
+            with(json!({ "id": { "type": "string", "description": "Assigned when omitted" },
+                         "index": { "type": "integer", "minimum": 0, "description": "Paint order. Default top" } }),
                  "add_title", &["op", "text", "font", "size_px", "x", "y"]),
-            with(json!({ "id": { "type": "string", "description": "Layer to change. Only the fields given are changed." } }), "update_title", &["op", "id"]),
+            with(json!({ "id": { "type": "string", "description": "Layer to change." } }), "update_title", &["op", "id"]),
             { "type": "object", "properties": { "op": { "const": "remove_layer" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
             { "type": "object", "description": "Place one stream of an imported media file on the timeline. It occupies start .. start + duration (end exclusive) and plays the source from source_in. Picture and sound are separate clips. Sound must be mono or stereo; at another rate than the timeline's (8000 to 192000 Hz) it is resampled, and the clip then carries a resampler field: never send that field.",
               "properties": { "op": { "const": "add_clip" },
@@ -246,7 +246,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
               "properties": { "op": { "const": "set_clip_gain" }, "clip": { "type": "string", "description": "An audio clip" },
                 "gain_db": { "type": "number", "minimum": -120, "maximum": 24, "description": "Decibels. Negative is quieter; -6 is about half the amplitude" } },
               "required": ["op", "clip", "gain_db"], "additionalProperties": false },
-            { "type": "object", "description": "Fade an audio clip up from silence at its start (fade_in) and down to silence at its end (fade_out). Only the fields given change; 0 removes a fade. A fade is a straight line of amplitude inside the clip, and the two must fit in it. For a crossfade, overlap two clips on different tracks, one fading out under the other fading in.",
+            { "type": "object", "description": "Fade an audio clip up from silence at its start (fade_in) and down to silence at its end (fade_out). 0 removes a fade. A fade is a straight line of amplitude inside the clip, and the two must fit in it. For a crossfade, overlap two clips on different tracks, one fading out under the other fading in.",
               "properties": { "op": { "const": "set_fade" }, "clip": { "type": "string", "description": "An audio clip" },
                 "fade_in": time("Length of the fade at the start of the clip"), "fade_out": time("Length of the fade at the end of the clip") },
               "required": ["op", "clip"], "additionalProperties": false },
@@ -259,7 +259,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Heal a cut: make one clip of two. next must start where id ends, on the same track, from the same media, going on in the source where id stops, with no fade at the cut. The result keeps id, the fade in of id, the fade out of next and every level change; nothing seen or heard changes.",
               "properties": { "op": { "const": "join_clips" }, "id": { "type": "string", "description": "The earlier clip; its id is kept" }, "next": { "type": "string", "description": "The clip that follows it" } },
               "required": ["op", "id", "next"], "additionalProperties": false },
-            { "type": "object", "description": "Set what an audio track is for, mute it, or set its level; or hide a video track. Lock either. Only the fields given change. A role is a label and never changes the sound. A muted track is left out of every mix; a hidden one is left out of every picture and export and covers nothing, and the film keeps its length. A locked track refuses every edit to it and its clips; mute, hide and lock can always be changed. To hear some tracks alone, pass tracks to a render instead.",
+            { "type": "object", "description": "Set what an audio track is for, mute it, or set its level; or hide a video track. Lock either. A role is a label and never changes the sound. A muted track is left out of every mix; a hidden one is left out of every picture and export and covers nothing, and the film keeps its length. A locked track refuses every edit to it and its clips; mute, hide and lock can always be changed. To hear some tracks alone, pass tracks to a render instead.",
               "properties": { "op": { "const": "set_track" }, "stream": { "enum": ["audio", "video"], "description": "Which kind of track. Default audio" },
                 "track": { "type": "integer", "minimum": 0, "maximum": 63, "description": "It needs no clips." },
                 "role": { "enum": ["dialogue", "voiceover", "music", "effects", "audio"], "description": "Audio. audio is the default: nothing in particular." },
@@ -315,7 +315,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "delta_frames": { "type": "integer", "description": "Timeline frames to move by. Negative is earlier: -6 moves the clip six frames earlier." },
                 "track": { "type": "integer", "minimum": 0, "maximum": 63, "description": "The track to move to: a video track for a video clip, an audio track for an audio clip. Leave out to stay on the same track." } },
               "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Set where a video clip's picture is drawn and how strongly. Without a transform it sits centred at the size its framing gives, and a clip that covers the canvas hides the video tracks below. With one, the picture is scaled and turned about its centre, put x, y pixels from the centre of the canvas, and mixed over what is below by opacity. For picture in picture, put the inset on a higher track with a scale and a position. Only the canvas edge cuts it off. Only the fields given change, from x 0, y 0, scale 1, rotation 0, opacity 1, framing stretch.",
+            { "type": "object", "description": "Set where a video clip's picture is drawn and how strongly. Without a transform it sits centred at the size its framing gives, and a clip that covers the canvas hides the video tracks below. With one, the picture is scaled and turned about its centre, put x, y pixels from the centre of the canvas, and mixed over what is below by opacity. For picture in picture, put the inset on a higher track with a scale and a position. Only the canvas edge cuts it off. It starts from x 0, y 0, scale 1, rotation 0, opacity 1, framing stretch.",
               "properties": { "op": { "const": "set_transform" }, "clip": { "type": "string", "description": "A video clip" },
                 "x": { "type": "number", "minimum": -65536, "maximum": 65536, "description": "Canvas pixels the clip's centre is to the right of the canvas centre; negative is left" },
                 "y": { "type": "number", "minimum": -65536, "maximum": 65536, "description": "Canvas pixels the clip's centre is below the canvas centre; negative is up" },
@@ -329,11 +329,11 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "effect": { "type": "string", "description": "blur, or an effect file by name (the version stored last) or hash. The clip keeps that exact version" },
                 "radius": { "type": "number", "minimum": 0, "maximum": 100, "description": "blur only, required: canvas pixels at the clip's framed size (transform scale 1). 0 changes nothing" },
                 "params": effect_params,
-                "id": { "type": "string", "description": "New in the clip. Assigned when omitted" },
+                "id": { "type": "string", "description": "Assigned when omitted" },
                 "index": { "type": "integer", "minimum": 0, "description": "Place in the stack; default the end, which applies last" },
                 "bypass": { "type": "boolean", "description": "Keep it and skip it when drawing. Default false" } },
               "required": ["op", "effect"], "additionalProperties": false },
-            { "type": "object", "description": "Change an effect of a clip or layer: its radius or params, its version, its bypass or its place in the stack. Only the fields and params given change.",
+            { "type": "object", "description": "Change an effect of a clip or layer: its radius or params, its version, its bypass or its place in the stack.",
               "properties": { "op": { "const": "update_effect" }, "clip": { "type": "string" }, "layer": { "type": "string" }, "id": { "type": "string", "description": "The effect" },
                 "effect": { "type": "string", "description": "Take another version of the same effect file: its name for the one stored last, or a hash. Values and keys are kept" },
                 "radius": { "type": "number", "minimum": 0, "maximum": 100 },
@@ -365,9 +365,9 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "to": { "type": "string", "description": "The video clip after the cut, on the same track" },
                 "before": time("Seconds before the cut, on from"),
                 "after": time("Seconds after the cut, on to"),
-                "id": { "type": "string", "description": "New in the timeline. Assigned when omitted" } },
+                "id": { "type": "string", "description": "Assigned when omitted" } },
               "required": ["op", "transition", "from", "to", "before", "after"], "additionalProperties": false },
-            { "type": "object", "description": "Change one or both sides of a transition, or its params. Only the fields given change. The same refusals as add_transition.",
+            { "type": "object", "description": "Change one or both sides of a transition, or its params. The same refusals as add_transition.",
               "properties": { "op": { "const": "update_transition" }, "id": { "type": "string" },
                 "params": { "type": "object" },
                 "before": time("Seconds before the cut, on from"),
@@ -396,9 +396,9 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Add a caption cue on timeline time, and the caption track in the default style when there is none. Refused as set_captions is.",
               "properties": { "op": { "const": "add_cue" }, "start": time("Shown from"), "end": time("Shown until, not including"),
                 "text": { "type": "string", "description": "Line breaks (\\n) are kept; long lines wrap at 90% of the canvas width" },
-                "id": { "type": "string", "description": "New in the track. Assigned when omitted" } },
+                "id": { "type": "string", "description": "Assigned when omitted" } },
               "required": ["op", "start", "end", "text"], "additionalProperties": false },
-            { "type": "object", "description": "Change a cue's times or text. Only the fields given change. The same refusals as add_cue.",
+            { "type": "object", "description": "Change a cue's times or text. The same refusals as add_cue.",
               "properties": { "op": { "const": "update_cue" }, "id": { "type": "string" }, "start": time("Shown from"), "end": time("Shown until, not including"), "text": { "type": "string" } },
               "required": ["op", "id"], "additionalProperties": false },
             { "type": "object", "description": "Remove a cue; it leaves a gap. Refused while locked.",
@@ -431,12 +431,12 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "delta_frames": { "type": "integer", "description": "Timeline frames to move the edge by. Negative is earlier." } },
               "required": ["op", "id", "edge"], "additionalProperties": false },
             { "type": "object", "properties": { "op": { "const": "remove_clip" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
-            with_text(json!({ "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
-                              "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." },
+            with_text(json!({ "id": { "type": "string", "description": "Assigned when omitted" },
+                              "index": { "type": "integer", "minimum": 0, "description": "Paint order. Default top" },
                               "start": layer_start, "duration": layer_duration, "below_track": layer_below, "group": group_name, "motion": motion_ref }),
                  "add_text", "Add one line of shaped text: bidirectional order, joining scripts, ligatures, kerning and accents, with font fallback.",
                  &["op", "text", "font", "size_px", "x", "y"]),
-            with_text(json!({ "id": layer_id("Text layer to change. Only the fields given are changed.") }),
+            with_text(json!({ "id": layer_id("Text layer to change.") }),
                  "update_text", "Change a text layer. A new text is applied as the smallest replacement between old and new, and named ranges follow as for edit_text; if that would cut through a range the edit is refused unless ranges is given too.",
                  &["op", "id"]),
             { "type": "object", "description": "Replace characters start..end of a text layer (end exclusive). start == end inserts; an empty text deletes. Ranges before the span keep their numbers, ranges after it shift by the change in length, a range containing the span grows or shrinks. Refused if it would cut through a range or empty one.",
@@ -449,8 +449,8 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
               "required": ["op", "layer", "range"], "additionalProperties": false },
             { "type": "object", "description": "Place an imported SVG (svg), or a shape of your own (path with fill). Its paths become selectable by id: the path's own id attribute, or path-N by document order; a shape's is path.",
               "properties": { "op": { "const": "add_vector" },
-                "id": { "type": "string", "description": "Optional layer id. Assigned and returned when omitted." },
-                "index": { "type": "integer", "minimum": 0, "description": "Paint order position. Top when omitted." },
+                "id": { "type": "string", "description": "Assigned when omitted" },
+                "index": { "type": "integer", "minimum": 0, "description": "Paint order. Default top" },
                 "svg": { "type": "string", "description": "hash of an imported SVG asset" },
                 "path": { "type": "string", "description": "Instead of svg: SVG path data in canvas pixels. A bar is M0 0H400V80H0Z, a circle M200 100A50 50 0 1 1 100 100A50 50 0 1 1 200 100Z" },
                 "fill": { "type": "string", "description": "Of path: #rrggbb. Default white" },
@@ -463,7 +463,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                                "required": ["path"], "additionalProperties": false } },
                 "start": layer_start, "duration": layer_duration, "below_track": layer_below, "group": group_name, "motion": motion_ref },
               "required": ["op"], "additionalProperties": false },
-            { "type": "object", "description": "Set when a text or vector layer is on screen, which clips it is drawn below, and the point it scales and turns about; hide or lock it. Only the fields given change. A layer without start and duration is there for the whole timeline. Its keys and its motion's clock count from its start, so changing start moves everything it does. If its motion had a start or duration, they become the layer's; from then on leave them out of the motion.",
+            { "type": "object", "description": "Set when a text or vector layer is on screen, which clips it is drawn below, and the point it scales and turns about; hide or lock it. A layer without start and duration is there for the whole timeline. Its keys and its motion's clock count from its start, so changing start moves everything it does. If its motion had a start or duration, they become the layer's; from then on leave them out of the motion.",
               "properties": { "op": { "const": "set_layer" }, "layer": layer_id("Text or vector layer"),
                 "start": time("When it appears on the timeline"),
                 "duration": { "type": ["string", "integer", "null"], "description": "How long it stays (end exclusive), in exact seconds. null: to the end of the timeline" },
@@ -474,7 +474,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "anchor": { "type": ["object", "null"], "description": "Fractions of the layer's line_box in layer_inspect: { x: 0, y: 0 } is its top left corner, { x: 0.5, y: 1 } the middle of its bottom edge. null or { x: 0.5, y: 0.5 }: its middle, the default",
                     "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "additionalProperties": false } },
               "required": ["op", "layer"], "additionalProperties": false },
-            { "type": "object", "description": "Treat every layer of a group as one: hide it, lock it, or move, scale, turn and fade it with keyframes, on top of what each layer does itself and drawn afresh at every size, so words stay sharp in a push. A camera over a page is a group of the page's layers with scale and position keys. Only the fields given change.",
+            { "type": "object", "description": "Treat every layer of a group as one: hide it, lock it, or move, scale, turn and fade it with keyframes, on top of what each layer does itself and drawn afresh at every size, so words stay sharp in a push. A camera over a page is a group of the page's layers with scale and position keys.",
               "properties": { "op": { "const": "set_group" }, "group": group_path, "hidden": { "type": "boolean" }, "locked": { "type": "boolean" },
                 "anchor": { "type": ["object", "null"], "description": "The point it scales and turns about, in canvas pixels from the middle of the canvas (x right, y down). null: the middle", "properties": { "x": { "type": "number" }, "y": { "type": "number" } } },
                 "keyframes": { "type": "array", "description": "One entry for each property to set; it replaces that property's keys, and an empty keys clears them. at is in timeline seconds. position is how far the group is moved, { x, y } in pixels, 0, 0 at rest; scale and opacity rest at 1, rotation at 0; opacity multiplies each layer's",
@@ -494,7 +494,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
             { "type": "object", "description": "Give a text or vector layer a motion, replace the one it has, or remove it with null. The whole motion is replaced: read it from project_status with detail=full, change it and send it back. Needs a project created with frame_rate.",
               "properties": { "op": { "const": "set_motion" }, "layer": layer_id("Text or vector layer"), "motion": motion },
               "required": ["op", "layer", "motion"], "additionalProperties": false },
-            { "type": "object", "description": "Move, scale or fade a vector layer. Only the fields given are changed.",
+            { "type": "object", "description": "Move, scale or fade a vector layer.",
               "properties": { "op": { "const": "update_vector" }, "id": layer_id("Vector layer"), "x": { "type": "number" }, "y": { "type": "number" },
                 "scale": { "type": "number", "exclusiveMinimum": 0 }, "opacity": { "type": "number", "minimum": 0, "maximum": 1 } },
               "required": ["op", "id"], "additionalProperties": false },
@@ -506,6 +506,11 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
               "required": ["op", "layer", "path"], "additionalProperties": false }
         ] }
     });
+    // Said of every operation, that it takes no other field would be two thousand bytes. The engine
+    // refuses one that is not there by its name.
+    for op in ops["items"]["oneOf"].as_array_mut().into_iter().flatten() {
+        op.as_object_mut().map(|o| o.remove("additionalProperties"));
+    }
     json!([
         tool("project_create", "Create an empty project with a fixed canvas size. Give frame_rate to get a timeline for video and audio clips. Fails if the file exists. Returns revision 0.",
             json!({ "project": project, "width": { "type": "integer", "minimum": 16, "maximum": 4096 }, "height": { "type": "integer", "minimum": 16, "maximum": 4096 },
@@ -1015,6 +1020,20 @@ mod tests {
         }
         for word in ["set_mask", "add_effect", "set_duck", "loudness", "add_cue", "set_group"] {
             assert!(INSTRUCTIONS.contains(word), "{word} is told of");
+        }
+    }
+
+    /// The schema leaves this out of each operation, so the engine has to say it.
+    #[test]
+    fn no_operation_takes_a_field_it_does_not_have() {
+        let listed = tools();
+        let edit = listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap();
+        for op in edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
+            let name = &op["properties"]["op"]["const"];
+            let args = json!({ "project": "p", "expected_revision": 0, "ops": [{ "op": name, "colour_of_it": 1 }] });
+            let e = serde_json::from_value::<Request>(json!({ "tool": "edit_apply", "args": args.clone() })).unwrap_err();
+            let said = misfit("edit_apply", &args, &e);
+            assert!(said.contains("unknown field `colour_of_it`"), "{said}");
         }
     }
 
