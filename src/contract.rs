@@ -507,7 +507,8 @@ pub struct Clip {
     pub gains: Vec<Gain>,
     /// Audio clips: the level of the whole clip in decibels, however it is
     /// later trimmed, cut or moved. 0, which is never stored, leaves every
-    /// sample as it is. See [`Op::SetClipGain`].
+    /// sample as it is. Not used while the clip has keys of
+    /// [`Animated::Gain`]. See [`Op::SetClipGain`].
     #[serde(default, skip_serializing_if = "is_zero_db")]
     pub gain_db: f64,
     /// Audio clips: how long the clip takes to come up from silence at its
@@ -535,8 +536,7 @@ pub struct Clip {
     /// framing sizes it, before the transform. See [`Effect`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
-    /// Video clips: properties that take their values from keys, one lane
-    /// each, in the order of [`Animated`] and then of the effect stack. See
+    /// Properties that take their values from keys, one lane each, in the order of [`Animated`] and then of the effect stack. See
     /// [`Keyframes`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
@@ -551,7 +551,7 @@ pub struct Clip {
 
 pub use crate::mask::Mask;
 
-/// A property of a video clip, or of a text or vector layer, that keys can set.
+/// A property of a clip, or of a text or vector layer, that keys can set.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Animated {
@@ -566,6 +566,10 @@ pub enum Animated {
     Mask,
     /// The number in a text layer. See [`TextNumber`].
     Number,
+    /// The level of an audio clip, in decibels between [`GAIN_DB`]: what
+    /// [`Clip::gain_db`] is without keys. Between two keys it moves in
+    /// decibels, and every sample takes the level at its own time.
+    Gain,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0

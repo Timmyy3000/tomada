@@ -23,6 +23,10 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
         before.layers.iter().find(|b| b.id() == l.id()).is_none_or(|b| unmet(b).is_none()).then(|| format!("layer {:?}: {why}", l.id()))
     });
     out.extend(few(unheard.collect()));
+    let clips = |s: &'_ State| s.timeline.iter().flat_map(|t| t.clips.clone()).collect::<Vec<_>>();
+    let old = clips(before);
+    let overruled = clips(after).into_iter().filter(|c| find(&c.keyframes, Animated::Gain).is_some() && old.iter().any(|b| b.id == c.id && b.gain_db != c.gain_db));
+    out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so gain_db is not heard: change the keys, or clear them with clear_keyframes", c.id)).collect()));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }

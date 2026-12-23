@@ -46,6 +46,24 @@ What does not change: every sample of that clip outside the interval, and every 
 - A clip with a level shows `gain_db` in `timeline_inspect` and full `project_status`. It is an edit like any other and undoes exactly.
 - A project with a clip level needs contract 0.16.0. An older engine reports `newer_format`.
 
+## A level that moves: keys
+
+```json
+{ "op": "set_keyframes", "clip": "music-1", "property": "gain", "keys": [
+  { "at": 0, "value": -24 }, { "at": 4, "value": -9, "ease": "smooth" }, { "at": 10, "value": -9 }, { "at": "21/2", "value": -18 } ] }
+```
+
+- An audio clip's level can take its values from keys, as the picture's properties do: `set_keyframe`, `move_keyframe`, `remove_keyframe`, `clear_keyframes` and `set_keyframes` with `property: "gain"`. A value is in decibels, from -120 to 24. `at` is seconds from the clip's start. From contract 0.50.0 on.
+- The level is held before the first key and after the last. Between two keys it moves in decibels, with the later key's `ease`, so a steady move sounds steady. An ease that runs past its key, such as `spring`, stays between -120 and 24 dB.
+- Every sample takes the level at its own instant, `sample / rate`. A key may lie between two samples.
+- While a clip has keys, the level of `set_clip_gain` is not used, and a commit that changes it says so in `notes`. It comes back when the last key is removed.
+- Fades, level changes and ducks work on top as before: all the factors of a sample are multiplied, and the sample is rounded once.
+- Keys belong to the clip. `move_clip` takes them along, `trim_clip` keeps each on its sound, and `split_clip` leaves both halves every key, so no sample changes; `join_clips` puts them back together. Keys outside the clip still shape the level inside it.
+- Playback (`render_pcm_window`), previews and every export mix through one function, so the app plays the samples the export holds.
+- The level is worked out with addition, multiplication and division alone, so it is the same bits on every machine.
+
+A word that is too loud is still a job for `set_gain`, and a clean start or end for `set_fade`. Keys are for a level that goes somewhere: a slow build, or a voice that drifts away from the microphone.
+
 ## Fades
 
 ```json
@@ -88,7 +106,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - `set_master_gain` is the master fader, stored in the project. The sum of the heard tracks is multiplied by it once, and the result rounded once. `project_status` carries it as `timeline.master_gain_db` when it is not 0.
 - Both are edits like any other and undo exactly. `timeline_inspect` shows a track's level on the track as `gain_db`, when it is not 0.
 - Both reach every mix: `render_audio`, `audio_measure`, `render_range`, `render_compare`, and a mix narrowed with `tracks`, where a track keeps its level. A `loudness_target` measures the mix with them and then sets its own level on top.
-- The whole chain for one output sample, in 64-bit floats with one rounding per step: each clip sample is scaled once by ((fade in × fade out) × level change × (clip level × track level)) × duck; the clips are summed in timeline order; the sum is scaled once by the master level; and `render_audio`'s own `master_gain_db` or loudness level, when there is one, scales that once more. A factor of exactly 1 is skipped, so a project with no levels sounds bit for bit as it did before levels existed.
+- The whole chain for one output sample, in 64-bit floats with one rounding per step: each clip sample is scaled once by ((fade in × fade out) × level change × (clip level × track level)) × duck, where the clip level is that of its keys at that sample when it has any; the clips are summed in timeline order; the sum is scaled once by the master level; and `render_audio`'s own `master_gain_db` or loudness level, when there is one, scales that once more. A factor of exactly 1 is skipped, so a project with no levels sounds bit for bit as it did before levels existed.
 - A project with a track level or a master level needs contract 0.18.0. An older engine reports `newer_format` rather than play it wrongly.
 
 ### Solo is for listening, not stored
@@ -270,10 +288,10 @@ How it works:
 
 ## Limits
 
-- Levels of clips and of parts of clips, linear fades, mute by track, and ducking by where clips are placed. No fade curves, buses, equalisers or compressors, and no limiter but the one for the finished mix. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
+- Levels of clips, of parts of clips and by keys, linear fades, mute by track, and ducking by where clips are placed. No fade curves, buses, equalisers or compressors, and no limiter but the one for the finished mix. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
 - A clip's sound must be mono or stereo. Mono is copied to both sides at full level. A file with more channels, such as 5.1, is refused when a clip of its sound is placed: there is no downmix, so make a stereo copy and import that. Its picture can still be used.
 - Sources between 8 and 192 kHz are resampled; others are refused unless they are at the timeline's rate. The resampler is one fixed filter with no quality setting, and it rings for about 1.5 ms either side of a click, as any filter this sharp does. A pair of rates with no small ratio between them, such as 47,999 to 48,000 Hz, is slow to resample: about a second for each second of sound, once, until the cache holds it.
-- Level changes, clip and track levels, the master level, fades, roles, mute and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
+- Level changes, clip and track levels, level keys, the master level, fades, roles, mute and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
 - A duck cannot be driven by one selected clip. It answers to every clip on tracks with the roles it names. Ducking the tracks marked music under a single chosen voice clip, and saying so when no track is marked music, is planned and not built.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.

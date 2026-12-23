@@ -4100,6 +4100,13 @@ impl Workspace {
         let clip_db: HashMap<&str, f64> = tl.clips.iter().map(|c| (c.id.as_str(), c.gain_db)).collect();
         let track_db: HashMap<u32, f64> = tl.audio_tracks.iter().map(|t| (t.track, t.gain_db)).collect();
         let starts: HashMap<&str, i64> = tl.clips.iter().filter(|c| c.stream == Stream::Audio).map(|c| Ok((c.id.as_str(), timeline::clip_timing(tl, c)?.first))).collect::<Result<_>>()?;
+        // The clips whose level follows keys, and what each sample of them is multiplied by.
+        let mut envelopes: HashMap<&str, audio::Envelope> = HashMap::new();
+        for c in tl.clips.iter().filter(|c| c.stream == Stream::Audio) {
+            if let Some(lane) = c.keyframes.iter().find(|l| l.property == Animated::Gain) {
+                envelopes.extend(audio::Envelope::new(&lane.keys, c.start, tl.audio_rate)?.map(|e| (c.id.as_str(), e)));
+            }
+        }
         // `tracks` narrows the mix; mute decides what is heard among them.
         let unheard: Vec<u32> = timeline::tracks(tl).into_iter().filter(|t| !t.heard).map(|t| t.track).collect();
         let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
@@ -4166,8 +4173,10 @@ impl Workspace {
             let fade = fades.iter().find(|f| f.clip == span.clip).map(|f| audio::Fades { first: f.first_sample, end: f.end_sample, fade_in: f.fade_in_samples, fade_out: f.fade_out_samples });
             let mut stretches: Vec<(i64, i64)> = shapes.iter().map(|s| (s.first, s.end)).collect();
             // The clip's own level and its track's reach every sample of it.
-            let whole = audio::amplitude(clip_db[span.clip.as_str()]) * audio::amplitude(track_db.get(&track_of[span.clip.as_str()]).copied().unwrap_or(0.0));
-            if whole != 1.0 {
+            let keyed = envelopes.get(span.clip.as_str()).map(|e| e.factors(start, start + length));
+            let own = if keyed.is_some() { 1.0 } else { audio::amplitude(clip_db[span.clip.as_str()]) };
+            let whole = own * audio::amplitude(track_db.get(&track_of[span.clip.as_str()]).copied().unwrap_or(0.0));
+            if whole != 1.0 || keyed.is_some() {
                 stretches.push((start, start + length));
             }
             stretches.extend(fade.iter().flat_map(|f| f.touched()));
@@ -4190,7 +4199,7 @@ impl Workspace {
             let mut done = start;
             for (a, b) in stretches {
                 for n in a.max(done)..b.min(start + length) {
-                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n)) * whole * down.get((n - start) as usize).copied().unwrap_or(1.0);
+                    let level = fade.map_or(1.0, |f| f.at(n)) * shapes.iter().find(|s| s.first <= n && n < s.end).map_or(1.0, |s| s.at(n)) * keyed.as_ref().map_or(whole, |k| k[(n - start) as usize] * whole) * down.get((n - start) as usize).copied().unwrap_or(1.0);
                     let at = (n - start) as usize * 2;
                     pcm[at] = audio::scaled(pcm[at], level);
                     pcm[at + 1] = audio::scaled(pcm[at + 1], level);

@@ -4,6 +4,9 @@
 
 - Ask your agent for a film at -14 LUFS and get it, even when a few loud moments stand in the way. A limiter takes down only those moments, and the reply says where they are and by how much.
 - When a mix is too loud, your agent now sees which sound is to blame and when.
+- A sound's level can follow keyframes: ask your agent for a slow build, or for music that sinks away.
+
+**Keep a copy of your project.** 0.4.1 can't open a project once a sound has level keyframes.
 
 ## 0.4.1 (23 December 2026)
 

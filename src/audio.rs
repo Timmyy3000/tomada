@@ -4,7 +4,7 @@
 //! Everything here is a pure function of its samples, so a preview of a few
 //! samples and a render of the whole programme agree sample for sample.
 
-use crate::contract::{Levels, Time};
+use crate::contract::{KeyEase, KeyValue, Keyframe, Levels, Result, Time, GAIN_DB};
 
 /// Decibels to an amplitude factor.
 pub fn amplitude(db: f64) -> f64 {
@@ -106,6 +106,54 @@ impl Duck {
     /// The samples the duck changes: `first - attack .. end + recovery`.
     pub fn touched(&self) -> (i64, i64) {
         (self.first - self.attack, self.end + self.recovery)
+    }
+}
+
+/// A clip's level keys resolved to output samples. A key can fall between
+/// samples; each sample takes the level at its own instant, worked out from
+/// its index alone and with `+ - * /`, so it is the same bits in any range,
+/// on both sides of a cut and on every machine.
+pub struct Envelope {
+    /// Where each key is, in samples of the timeline, its decibels and its easing.
+    keys: Vec<(f64, f64, KeyEase)>,
+}
+
+impl Envelope {
+    /// Of a clip that starts at `start`. `None` when there are no keys.
+    pub fn new(keys: &[Keyframe], start: Time, rate: u32) -> Result<Option<Envelope>> {
+        let keys = keys.iter().filter_map(|k| if let KeyValue::Number(db) = k.value { Some((k, db)) } else { None });
+        let keys = keys.map(|(k, db)| Ok((start.plus(k.at)?.times(Time::int(rate as i64))?.as_f64(), db, k.ease))).collect::<Result<Vec<_>>>()?;
+        Ok((!keys.is_empty()).then_some(Envelope { keys }))
+    }
+
+    /// The level of sample `n` in decibels: held before the first key and
+    /// after the last. An easing that runs past a key stays in [`GAIN_DB`].
+    pub fn db(&self, n: i64) -> f64 {
+        let n = n as f64;
+        let after = self.keys.partition_point(|k| k.0 <= n);
+        if after == 0 {
+            return self.keys[0].1;
+        }
+        let (at, from, _) = self.keys[after - 1];
+        let Some(&(until, to, ease)) = self.keys.get(after) else { return from };
+        if from == to && matches!(ease, KeyEase::Linear) {
+            return from;
+        }
+        (from + (to - from) * ease.weight((n - at) / (until - at))).clamp(GAIN_DB.0, GAIN_DB.1)
+    }
+
+    /// What samples `first .. end` are multiplied by.
+    pub fn factors(&self, first: i64, end: i64) -> Vec<f64> {
+        let mut last = (f64::NAN, 1.0);
+        (first..end)
+            .map(|n| {
+                let db = self.db(n);
+                if db != last.0 {
+                    last = (db, crate::limiter::amplitude(db));
+                }
+                last.1
+            })
+            .collect()
     }
 }
 
@@ -474,5 +522,24 @@ mod tests {
         assert_eq!(ramp_samples(Time::new(1, 100).unwrap(), 48000), 480);
         let bytes = wav(&[0.5, -0.5, 0.25, 0.0], 48000);
         assert_eq!((bytes.len(), &bytes[..4], &bytes[WAV_HEADER..WAV_HEADER + 4]), (WAV_HEADER + 16, &b"RIFF"[..], &0.5f32.to_le_bytes()[..]));
+    }
+
+    #[test]
+    fn a_level_moves_in_decibels_from_key_to_key() {
+        let t = |n, d| Time::new(n, d).unwrap();
+        let key = |at, db, ease| Keyframe { at, value: KeyValue::Number(db), ease };
+        let keys = [key(t(1, 100), -20.0, KeyEase::Linear), key(t(3, 100), 0.0, KeyEase::Linear), key(t(5, 100), -120.0, KeyEase::Spring)];
+        let e = Envelope::new(&keys, Time::int(2), 1000).unwrap().unwrap();
+        assert_eq!([2000, 2010, 2015, 2020, 2030, 2050, 9000].map(|n| e.db(n)), [-20.0, -20.0, -15.0, -10.0, 0.0, -120.0, -120.0]);
+        assert!((2030..2050).all(|n| (GAIN_DB.0..=GAIN_DB.1).contains(&e.db(n))));
+        let all = e.factors(2000, 2060);
+        assert!((all[20] - amplitude(-10.0)).abs() < 1e-15 && all[30] == 1.0);
+        assert_eq!(all[17..41], e.factors(2017, 2041));
+        // Bits, not tolerances: the same on every machine.
+        assert_eq!([all[13], all[37]].map(f64::to_bits), [4594257223138223322, 4517329193108106638]);
+        // A key between samples is where it is, not on one of them.
+        let between = Envelope::new(&[key(Time::ZERO, 0.0, KeyEase::Linear), key(t(3, 2000), -3.0, KeyEase::Linear)], Time::ZERO, 1000).unwrap().unwrap();
+        assert_eq!([0, 1, 2].map(|n| between.db(n)), [0.0, -2.0, -3.0]);
+        assert!(Envelope::new(&[], Time::ZERO, 1000).unwrap().is_none());
     }
 }
