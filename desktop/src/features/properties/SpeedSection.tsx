@@ -29,7 +29,7 @@ export function SpeedSection({ project, clip, name, picture, disabled }: { proje
   const [wait, setWait] = useState(holdTime);
   const say = (why: string | null) => void (why && api.getState().notify(why));
 
-  const later = laterThan(seq, groupOf(seq, clip), clipEnd(clip)).length > 0 && (
+  const later = laterThan(seq, groupOf(seq, clip)).length > 0 && (
     <PropertyRow label="Later clips">
       <Select
         label="Later clips"

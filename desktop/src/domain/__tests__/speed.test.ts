@@ -66,6 +66,17 @@ describe("the speed of a clip", () => {
     expect(backwards({ ...short, speed: -2 })).toBe(true);
   });
 
+  it("keeps a later sound that begins before its picture so, and closes up as far as the longest needs", () => {
+    // The sound of the next clip begins under this one's picture (a J cut), on another track.
+    const early = seq([clip("v", "V1", 0, 60), clip("w", "V1", 60, 30, { linkId: "k" }), clip("t", "A1", 50, 40, { linkId: "k" })]);
+    const at = after(to(90), early);
+    expect([at("w").start, at("t").start]).toEqual([90, 80]);
+    // Its own sound goes on for longer than its picture: what is behind either moves by one time.
+    const long = seq([clip("v", "V1", 0, 60, { linkId: "l" }), clip("s", "A1", 0, 80, { linkId: "l" }), clip("w", "V1", 90, 30), clip("t", "A1", 90, 30)]);
+    const then = after(to(30), long);
+    expect([then("s").duration, then("w").start, then("t").start]).toEqual([40, 60, 60]);
+  });
+
   it("says what is in the way", () => {
     expect(speedProblem(seq(), to(90))).toBeNull();
     expect(speedProblem(seq(), to(90, { push: false }))).toBe("That is 1.00 s longer than there is room for. Let the later clips move along.");

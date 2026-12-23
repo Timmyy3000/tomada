@@ -34,7 +34,7 @@ export async function setLength(api: Api, clip: Clip, name: string, frames: Fram
   const seq = s.project?.sequence;
   if (!seq) return null;
   const by = frames - clip.duration;
-  const later = push ? laterThan(seq, groupOf(seq, clip), clipEnd(clip)).map((c) => c.id) : [];
+  const later = push ? laterThan(seq, groupOf(seq, clip)).map((c) => c.id) : [];
   const trim: EditOp = { type: "trim", clipId: clip.id, edge: "end", delta: by };
   const move: EditOp[] = later.length ? [{ type: "move", clipIds: later, delta: by }] : [];
   const next = Math.min(...seq.clips.filter((c) => c.trackId === clip.trackId && c.start >= clipEnd(clip)).map((c) => c.start));

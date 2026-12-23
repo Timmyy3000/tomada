@@ -50,6 +50,9 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Clip "[^"]*", which is linked to "[^"]*":/, say: () => "The clip it’s linked to can’t follow. Separate the two to change only this one." },
   // set_speed (0.50.0).
   { re: /^(?:Clip|A hold of clip) "[^"]*".* needs \S+ s more room before clip/i, say: () => "The next clip is in the way. Let the later clips move along." },
+  { re: /^Clip "[^"]*"(?:, which is linked to "[^"]*",)? has to move along to/i, say: () => "The later clips can’t all move along: another clip is in the way of one of them, or of its sound. Move or trim that one first." },
+  { re: /^Clip "[^"]*" would be at .* to stay in step, where clip/i, say: () => "Its picture or sound would land on another clip. Move or trim that one first." },
+  { re: /^The hold cuts the sound of clip/i, say: () => "The sound fades in or out at this frame. Hold another frame, or shorten the fade first." },
   { re: /^the blurs of clip "[^"]*" add up to/i, say: () => "This clip’s blur is already at its limit." },
   { re: /^clip "[^"]*" has no effect "[^"]*"/i, say: () => "That effect isn’t on this clip any more." },
   { re: /^clip "[^"]*" already has an effect with id/i, say: () => "That effect is already on this clip." },

@@ -56,12 +56,19 @@ export type HoldOp = { type: "hold"; clipId: Id; at: Frames; duration: Frames };
 const end = (c: Clip) => c.start + c.duration;
 /** It and what it is linked with. */
 export const groupOf = (seq: Sequence, c: Clip) => (c.linkId === undefined ? [c] : [c, ...seq.clips.filter((o) => o.linkId === c.linkId && o.id !== c.id)]);
-/** What starts at `from` or later on their tracks, with what that is linked with there. */
-export function laterThan(seq: Sequence, group: readonly Clip[], from: Frames): Clip[] {
-  const later = (c: Clip) => c.start >= from && !group.some((g) => g.id === c.id);
-  const on = seq.clips.filter((c) => later(c) && group.some((g) => g.trackId === c.trackId));
+/** Where the last of them on a track ends. */
+const lastEnd = (clips: readonly Clip[], trackId: Id) => Math.max(...clips.filter((c) => c.trackId === trackId).map(end));
+/** What comes after them on their tracks (at `from` or later), with all that is linked with, wherever it begins: so a sound that begins before its picture still does. */
+export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames): Clip[] {
+  const others = seq.clips.filter((c) => !group.some((g) => g.id === c.id));
+  const on = others.filter((c) => group.some((g) => g.trackId === c.trackId) && c.start >= (from ?? lastEnd(group, c.trackId)));
   const links = new Set(on.flatMap((c) => c.linkId ?? []));
-  return seq.clips.filter((c) => on.includes(c) || (c.linkId !== undefined && links.has(c.linkId) && later(c)));
+  return others.filter((c) => on.includes(c) || (c.linkId !== undefined && links.has(c.linkId)));
+}
+/** How far later clips go when `group` is `made`: as much as the track needs that needs most. */
+function needed(seq: Sequence, group: readonly Clip[], made: readonly Clip[]): Frames {
+  const tracks = [...new Set(group.map((c) => c.trackId))].filter((t) => seq.clips.some((c) => c.trackId === t && !group.some((g) => g.id === c.id) && c.start >= lastEnd(group, t)));
+  return tracks.length ? Math.max(...tracks.map((t) => lastEnd(made, t) - lastEnd(group, t))) : 0;
 }
 
 /** The clip and those it is linked with, at their new speed. */
@@ -89,10 +96,9 @@ function atSpeed(seq: Sequence, c: Clip, op: SpeedOp): Clip[] {
 export function speedProblem(seq: Sequence, op: SpeedOp): string | null {
   const c = seq.clips.find((x) => x.id === op.clipId);
   if (!c) return "That clip isn’t in the project any more.";
-  const by = op.duration - c.duration;
   const group = groupOf(seq, c);
   if (op.push) {
-    const held = by === 0 ? undefined : laterThan(seq, group, end(c)).map((l) => seq.tracks.find((t) => t.id === l.trackId)).find((t) => t?.locked);
+    const held = needed(seq, group, atSpeed(seq, c, op)) === 0 ? undefined : laterThan(seq, group).map((l) => seq.tracks.find((t) => t.id === l.trackId)).find((t) => t?.locked);
     return held ? `${held.ref} is locked, so its later clips can’t move along. Unlock it, or let them stay.` : null;
   }
   for (const now of atSpeed(seq, c, op)) {
@@ -106,9 +112,11 @@ export function speedProblem(seq: Sequence, op: SpeedOp): string | null {
 export function applySpeed(seq: Sequence, op: SpeedOp): Sequence {
   const c = seq.clips.find((x) => x.id === op.clipId);
   if (!c || c.still || holds(c)) return seq;
-  const made = new Map(atSpeed(seq, c, op).map((p) => [p.id, p]));
-  const by = made.get(c.id)!.duration - c.duration;
-  if (op.push) for (const l of laterThan(seq, groupOf(seq, c), end(c))) made.set(l.id, { ...l, start: l.start + by });
+  const group = groupOf(seq, c);
+  const now = atSpeed(seq, c, op);
+  const made = new Map(now.map((p) => [p.id, p]));
+  const by = needed(seq, group, now);
+  if (op.push) for (const l of laterThan(seq, group)) made.set(l.id, { ...l, start: l.start + by });
   return { ...seq, clips: seq.clips.map((x) => made.get(x.id) ?? x) };
 }
 
