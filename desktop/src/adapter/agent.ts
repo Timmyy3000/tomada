@@ -1,6 +1,7 @@
 import type { ProviderEvent, ProviderId, ProviderModel } from "../../agent-host/events";
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
+import { modelName } from "../../agent-host/modelName";
 import type { AgentConnection, AgentModel, ChatMessage } from "../domain/types";
 import type { AgentSendResult } from "./client";
 import type { LineTransport } from "./engine/transport";
@@ -32,15 +33,18 @@ const modelId = (provider: ProviderId, model: string | null) => `${provider}:${m
 /** What a provider offers before its list has come, or without one: whatever the user's own install is set to. */
 const ownDefault = (provider: ProviderId): AgentModel => ({ id: modelId(provider, null), label: `${PROVIDER_LABEL[provider]} default`, provider: PROVIDER_LABEL[provider], efforts: [], isDefault: true });
 
-const offered = (provider: ProviderId, m: ProviderModel): AgentModel => ({
-  id: modelId(provider, m.model),
-  label: m.name,
-  provider: PROVIDER_LABEL[provider],
-  efforts: m.efforts,
-  ...(m.detail ? { detail: m.detail } : {}),
-  ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
-  ...(m.isDefault ? { isDefault: true as const } : {}),
-});
+function offered(provider: ProviderId, m: ProviderModel): AgentModel {
+  const exact = m.detail ?? m.model;
+  return {
+    id: modelId(provider, m.model),
+    label: modelName(m.name, exact),
+    provider: PROVIDER_LABEL[provider],
+    efforts: m.efforts,
+    ...(exact ? { detail: exact } : {}),
+    ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+    ...(m.isDefault ? { isDefault: true as const } : {}),
+  };
+}
 
 /** "claude:claude-opus-5-6" → provider claude and that model; "codex:default" has no model of its own. */
 function parseModel(id: string): { provider: ProviderId; model?: string } | null {

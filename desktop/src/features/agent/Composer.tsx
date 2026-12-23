@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
-import { ArrowUp, AtSign, MousePointerClick, Plus } from "lucide-react";
+import { ArrowUp, AtSign, Gauge, MousePointerClick, Plus } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { Chip } from "../../components/Chip";
 import { Popover } from "../../components/Popover";
@@ -7,9 +7,11 @@ import { Tabs } from "../../components/Tabs";
 import { useDropZone } from "../../app/dnd/itemDrag";
 import type { AgentModel, ReferenceTarget } from "../../domain/types";
 import { agentWorking } from "../../domain/agent";
+import { modelName, shortModelName } from "../../../agent-host/modelName";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { chipText, clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { Menu, MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
+import { ClaudeMark, CodexMark } from "../settings/providerMarks";
 import { RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -101,7 +103,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
     }
     pickStart.current = { at: token.start, seen: next };
     setHighlight(0);
-    setAnnouncement("Picking on the timeline. Click a clip or drag a range. Esc to cancel.");
+    setAnnouncement("Picking on the timeline. Click anything on it, or drag a range. Esc to cancel.");
     api.getState().startPick();
     draftRef.current?.focus();
   };
@@ -434,8 +436,17 @@ function Thumb({ src }: { src: string }) {
   return <img src={src} alt="" onError={() => setFailed(true)} />;
 }
 
-/** The name on the button: the model's own, or the exact model where the name doesn't say which version it is. */
-const exactName = (m: AgentModel) => (m.detail && !m.isDefault && !/\d/.test(m.label) ? m.detail : m.label);
+/** The model a provider's default is now, where its label doesn't say. */
+const standsFor = (m: AgentModel) => {
+  const name = m.isDefault && m.detail ? modelName(m.detail) : m.label;
+  return name === m.label ? undefined : name;
+};
+
+/** Whose model it is: always beside its name, which doesn't say. */
+function MakerMark({ model }: { model: AgentModel }) {
+  const Mark = model.provider === "Codex" ? CodexMark : ClaudeMark;
+  return <Mark size={14} />;
+}
 
 /** An effort level as shown; the provider's own word goes to it. */
 const effortLabel = (level: string) => (level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.slice(1));
@@ -459,7 +470,7 @@ function ModelAndEffort() {
   if (!models?.length) return null;
   const current = models.find((m) => m.id === modelId);
   const providers = [...new Set(models.map((m) => m.provider))];
-  const name = current ? exactName(current) : null;
+  const name = current && (standsFor(current) ?? current.label);
   // A provider that doesn't say what it runs the model at: leaving it alone is a choice too.
   const levels = current?.efforts.length ? (current.defaultEffort ? current.efforts : [OWN, ...current.efforts]) : [];
   const shown = effort === null ? "Default" : effortLabel(effort);
@@ -482,10 +493,11 @@ function ModelAndEffort() {
             aria-haspopup="dialog"
             aria-expanded={open === "model"}
             aria-label={`Model: ${name ?? "None"}`}
-            title={name ?? undefined}
+            title={current?.detail ?? name}
             onClick={() => toggle("model")}
           >
-            {name ?? "Choose model"}
+            {current && <MakerMark model={current} />}
+            <span className={styles.ellipsis}>{name ? shortModelName(name) : "Choose model"}</span>
           </button>
           {levels.length > 0 && (
             <button
@@ -497,6 +509,7 @@ function ModelAndEffort() {
               aria-label={`Effort: ${shown}`}
               onClick={() => toggle("effort")}
             >
+              <Gauge size={14} aria-hidden />
               {effort === null ? "Effort" : shown}
             </button>
           )}
@@ -513,20 +526,26 @@ function ModelAndEffort() {
               return (
                 <div key={provider} role="group" aria-labelledby={`${baseId}-${i}`}>
                   <MenuHeading id={`${baseId}-${i}`}>{provider}</MenuHeading>
-                  {rows.map((m) => (
-                    <MenuItem
-                      key={m.id}
-                      radio
-                      checked={m.id === modelId}
-                      detail={m.detail}
-                      onClick={() => {
-                        api.getState().setModel(m.id);
-                        close();
-                      }}
-                    >
-                      {m.label}
-                    </MenuItem>
-                  ))}
+                  {rows.map((m) => {
+                    const now = standsFor(m);
+                    return (
+                      <MenuItem
+                        key={m.id}
+                        radio
+                        checked={m.id === modelId}
+                        icon={<MakerMark model={m} />}
+                        detail={now && shortModelName(now)}
+                        aria-label={now ? `${m.label}, ${now}` : m.label}
+                        title={m.detail}
+                        onClick={() => {
+                          api.getState().setModel(m.id);
+                          close();
+                        }}
+                      >
+                        {shortModelName(m.label)}
+                      </MenuItem>
+                    );
+                  })}
                   {(list === "loading" || list === "failed") && (
                     <p className={styles.menuNote} role="status">
                       {list === "loading" ? "Loading models…" : "Couldn’t get the model list."}

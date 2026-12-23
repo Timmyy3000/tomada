@@ -5,6 +5,7 @@ import { PointerReadout } from "../../components/PointerReadout";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Id, Keyframe, KeyTarget, KeyValue, Sequence, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { clipTarget } from "../agent/references";
 import { clock } from "../timeline/names";
 import { MAX_ZOOM } from "../timeline/timelineMath";
 import timeline from "../timeline/Timeline.module.css";
@@ -73,11 +74,21 @@ export const KeyLanesToggle = memo(function KeyLanesToggle({ seq, track }: { seq
 
 /** The open lanes, drawn under the track's row: `top` is the row's height. */
 export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, headerWidth }: { seq: Sequence; track: Track; top: number; ppf: number; width: number; headerWidth: number }) {
+  const api = useEditorApi();
   const open = useEditor((s) => s.keyLanes.includes(track.id));
   const selected = useEditor((s) => s.selectedKey);
   if (!open) return null;
   const lanes = lanesOf(seq, track);
   const clips = onTrack(seq, track);
+  // While something is picked for the agent, a clip's keyframes stand for the clip: none of them takes the press itself.
+  const pick = (e: PointerEvent<HTMLElement>) => {
+    const s = api.getState();
+    if (!s.picking || e.button !== 0) return;
+    e.preventDefault();
+    const at = (e.clientX - e.currentTarget.getBoundingClientRect().left) / ppf;
+    const clip = clips.find((c) => c.start <= at && at < c.start + c.duration);
+    if (clip) s.completePick(clipTarget(s.project!, clip));
+  };
   return (
     <div
       className={styles.lanes}
@@ -105,7 +116,7 @@ export const KeyLanes = memo(function KeyLanes({ seq, track, top, ppf, width, he
             <span className={styles.label} style={{ width: headerWidth }} title={lane.short && lane.label}>
               {lane.short ?? lane.label}
             </span>
-            <div className={styles.track} style={{ left: headerWidth, width }}>
+            <div className={styles.track} style={{ left: headerWidth, width }} onPointerDown={pick}>
               {clips.map((c) => (
                 <ClipKeys key={c.id} clip={c} lane={lane} ppf={ppf} fps={seq.fps} locked={!!track.locked} selectedAt={picked && selected!.clipId === c.id ? selected!.at : null} />
               ))}

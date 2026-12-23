@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as Reac
 import { ChevronRight, Shapes, Type } from "lucide-react";
 import { PointerReadout } from "../../components/PointerReadout";
 import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
-import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
+import { groupsOf, layersTarget, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -194,7 +194,8 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         const y = top + down;
         if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
         const Icon = row.layers.every((l) => l.kind === "text") ? Type : Shapes;
-        const name = row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`;
+        const first = row.bars[0]!.label;
+        const name = row.bars.length === 1 ? first : `all ${row.bars.length} on this row`;
         // Its arrow opens every group on it, and closes them once all are open.
         const groups = row.bars.filter((b) => b.items);
         const shut = groups.filter((b) => !open.includes(b.key));
@@ -203,7 +204,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         return (
           <div key={row.key} className={styles.row} style={{ top: y, height }} data-layer-row={row.inside ? "inside" : "own"}>
             {/* Neither the zoom nor the scroll changes it, so they don't draw it again. */}
-            <Keep deps={[row, open, height, headerWidth, lit, menu]}>
+            <Keep deps={[row, open, height, headerWidth, lit, menu, picking]}>
               {() => (
                 <div className={styles.header} style={{ height, width: headerWidth }} data-head data-inside={row.inside ? "" : undefined} data-on={lit || undefined}>
                   {group && (
@@ -214,11 +215,11 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                   <button
                     type="button"
                     className={styles.kind}
-                    aria-label={`Row of ${name}`}
-                    aria-haspopup="menu"
-                    aria-expanded={menu?.key === row.key}
-                    title={`${name}. Click for its menu.`}
-                    onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget })}
+                    aria-label={`${picking ? "Pick row" : "Row"} of ${name}`}
+                    aria-haspopup={picking ? undefined : "menu"}
+                    aria-expanded={picking ? undefined : menu?.key === row.key}
+                    title={picking ? `Pick ${name}` : `${name}. Click for its menu.`}
+                    onClick={(e) => (picking ? api.getState().completePick(layersTarget(row.bars.length === 1 ? first : `${first} and ${row.bars.length - 1} more`, row.layers)) : setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget }))}
                   >
                     <Icon size={row.inside ? 13 : 15} aria-hidden />
                   </button>
@@ -267,14 +268,14 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
 
 const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
-  const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id));
+  const onSelect = () => (picking ? api.getState().completePick(layersTarget(bar.label, bar.layers)) : api.getState().selectLayers(bar.layers.map((l) => l.id)));
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
   const width = Math.max(3, timeToX(bar.end - bar.start, ppf) - 2);
   // A bar too short for both edges and a middle only moves; Properties trims it.
   const zone = trimZoneWidth(width);
   const many = bar.layers.length > 1 && !bar.colors;
   const [hidden, locked] = [stateOf(bar.layers, "hidden"), stateOf(bar.layers, "locked")];
-  const what = `${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}`;
+  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}`;
   return (
     <div
       className={css.bar}
@@ -286,6 +287,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       aria-label={what}
       title={width < COUNT_MIN ? bar.label : undefined}
       data-layer-bar={bar.key}
+      data-name={bar.label}
       data-layers={bar.layers.map((l) => l.id).join(" ")}
       data-tone={bar.layers.every((l) => l.kind === "text") ? "text" : undefined}
       data-selected={selected || undefined}
@@ -303,6 +305,8 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.stopPropagation(); // the lane behind starts a marquee or clears the selection
+        // The composer takes the keyboard back once something is picked: the bar doesn't.
+        if (picking) e.preventDefault();
         onSelect();
         // Its edge zones trim it, the rest moves it.
         if (!picking) onGrab(e, bar, ((e.target as HTMLElement).dataset.edge as Grip | undefined) ?? "move");

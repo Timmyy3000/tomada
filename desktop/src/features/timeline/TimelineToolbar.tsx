@@ -49,7 +49,7 @@ export function TimelineToolbar({
       <div className={styles.toolbar} data-pick>
         <MousePointerClick size={16} aria-hidden />
         <span className={styles.pickHint} role="status">
-          Pick a clip, or drag a range
+          Pick anything, or drag a range
         </span>
         <Button variant="quiet" title="Cancel  Esc" onClick={() => api.getState().cancelPick()}>
           Cancel

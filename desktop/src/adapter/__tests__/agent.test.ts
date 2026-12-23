@@ -48,7 +48,7 @@ describe("the app's link to the agent host", () => {
     const { link, claude, exit } = setup([[{ text: "one" }], [{ text: "two" }]], { claude: true, codex: true }, list);
     expect(await link.models("C:/work/cut.toma", "claude")).toEqual([
       { id: "claude:default", label: "Default", provider: "Claude Code", detail: "claude-x", efforts: ["low"], isDefault: true },
-      { id: "claude:us.claude-x-v1:0", label: "X", provider: "Claude Code", efforts: ["low", "max"], defaultEffort: "max" },
+      { id: "claude:us.claude-x-v1:0", label: "Claude X", provider: "Claude Code", detail: "us.claude-x-v1:0", efforts: ["low", "max"], defaultEffort: "max" },
     ]);
     expect(await link.models("C:/work/cut.toma", "codex")).toBeNull();
     // Another model mid-chat keeps the conversation.
@@ -143,6 +143,9 @@ describe("the app's link to the agent host", () => {
   it("sends what the user pointed at with the words", () => {
     const project = '\n\n(Open project: "intro/cut.toma", the `project` argument of the tomada tools.)';
     expect(promptOf(message("Cut this"), "intro/cut.toma")).toBe(`Cut this${project}`);
+    // A group: every layer in it, by its id, what it says and when.
+    const group = { kind: "layers", label: "We are", start: 30, end: 100, layers: [{ id: "line-we-1", words: "We", start: 30, end: 100 }, { id: "line-are-2", words: "are", start: 45, end: 100 }] } as const;
+    expect(promptOf(message("Cut this", [{ id: "r", target: { ...group, layers: [...group.layers] } }]), "intro/cut.toma")).toContain(`\n- ${JSON.stringify(group)}\n`);
     expect(promptOf(message("Cut this", [{ id: "r", target: { kind: "range", start: 330, end: 420, label: "0:11-0:14" } }]), "intro/cut.toma")).toBe(
       `Cut this\n\nThe user pointed at these (Tomada ids, times in frames):\n- {"kind":"range","start":330,"end":420,"label":"0:11-0:14"}${project}`,
     );

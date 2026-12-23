@@ -24,6 +24,7 @@ type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: F
 export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequence; top: number; ppf: number; width: number; headerWidth: number }) {
   const api = useEditorApi();
   const selected = useEditor((s) => s.selectedCueId);
+  const picking = useEditor((s) => s.picking !== null);
   const [drag, setDrag] = useState<EdgeDrag | null>(null);
   const [menu, setMenu] = useState<{ at: MenuPlace; anchor: HTMLElement } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
@@ -47,6 +48,7 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
     void api.getState().edit({ type: "captionTrack", patch: { [key]: on } }, label, undo);
   };
   const select = (c: Cue) => {
+    if (picking) return api.getState().completePick({ kind: "captions", cueId: c.id, label: c.text, start: c.start, end: c.end });
     api.getState().selectCue(c.id);
     api.getState().seek(c.start);
   };
@@ -74,11 +76,14 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
         <button
           type="button"
           className={styles.kind}
-          aria-label="Captions row"
-          title="Captions. Click for its menu."
-          aria-haspopup="menu"
-          aria-expanded={!!menu}
-          onClick={(e) => setMenu(menu ? null : { at: underHead(e.currentTarget), anchor: e.currentTarget })}
+          aria-label={picking ? "Pick all captions" : "Captions row"}
+          title={picking ? "Pick all captions" : "Captions. Click for its menu."}
+          aria-haspopup={picking ? undefined : "menu"}
+          aria-expanded={picking ? undefined : !!menu}
+          onClick={(e) => {
+            if (picking) return api.getState().completePick({ kind: "captions", label: "Captions", start: cues[0]?.start ?? 0, end: cues.at(-1)?.end ?? 0 });
+            setMenu(menu ? null : { at: underHead(e.currentTarget), anchor: e.currentTarget });
+          }}
         >
           <Captions size={15} aria-hidden />
         </button>
@@ -107,11 +112,12 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
           const start = drag?.id === c.id && drag.edge === "start" ? drag.at : c.start;
           const end = drag?.id === c.id && drag.edge === "end" ? drag.at : c.end;
           return (
-            <div key={c.id} className={cc.cue} style={{ left: timeToX(start, ppf), width: Math.max(4, timeToX(end - start, ppf) - 2) }} data-selected={selected === c.id || undefined}>
-              <button type="button" className={cc.body} aria-label={`Caption ${formatCompact(c.start, fps)}, ${c.text}`} aria-pressed={selected === c.id} onClick={() => select(c)}>
+            <div key={c.id} data-cue={c.id} className={cc.cue} style={{ left: timeToX(start, ppf), width: Math.max(4, timeToX(end - start, ppf) - 2) }} data-selected={selected === c.id || undefined}>
+              <button type="button" className={cc.body} aria-label={`${picking ? "Pick caption" : "Caption"} ${formatCompact(c.start, fps)}, ${c.text}`} aria-pressed={selected === c.id} onClick={() => select(c)}>
                 {c.text}
               </button>
               {!track.locked &&
+                !picking &&
                 (["start", "end"] as const).map((edge) => (
                   <span
                     key={edge}
