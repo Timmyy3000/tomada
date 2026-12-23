@@ -95,10 +95,14 @@ def main():
     ap.add_argument("--server", required=True, type=pathlib.Path)
     ap.add_argument("--root", required=True, type=pathlib.Path)
     ap.add_argument("--shot", help="only this one, such as page")
+    ap.add_argument("--media", type=pathlib.Path, help="this clip under the shots, not one made here: to compare two systems")
     args = ap.parse_args()
     args.root.mkdir(parents=True)
     root = args.root.resolve()
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "under.mp4")], check=True)
+    if args.media:
+        shutil.copy(args.media, root / "under.mp4")
+    else:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(root / "under.mp4")], check=True)
     (root / "card.svg").write_text(CARD)
     (root / "icon.svg").write_text(ICON)
     shutil.copy(FONT, root / "font.otf")
