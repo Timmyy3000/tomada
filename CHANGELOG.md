@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.1 (23 December 2026)
+
+You can point your agent at more of the timeline, and Space plays again after you type.
+
+- While you pick something for your agent, choose a group, a word, a graphic, a caption or a whole row, not only a clip.
+- Press the playhead, the timeline or the viewer to leave a text field. Space then plays, and what you typed stays.
+- The moving mark is back in the Agent panel while your agent works.
+- Models show their maker's icon and a normal name, such as Opus 5.6.
+- If your screen flickers or goes black while a film plays, update your graphics driver first. **Play video without the graphics card** in **Settings > General** may help too.
+- Tomada keeps a small log on your PC of what the preview and the engine did. It never holds file names or words from your projects.
+
+Read the [release notes](docs/releases/v0.3.1.md) for how to update and the known limits.
+
 ## 0.3.0 (23 December 2026)
 
 Tomada has a new look, from the icon on your desktop to the clips on the timeline. Your 0.2.0 projects open as before. While Tomada is in alpha, what we release is called Nightly.
