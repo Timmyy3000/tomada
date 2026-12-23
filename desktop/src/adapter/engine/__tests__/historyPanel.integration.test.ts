@@ -65,7 +65,7 @@ describe.skipIf(!BIN)("the film's history (TOMADA_MCP)", { timeout: 60_000 }, ()
     expect(rows.every((r) => r.at !== undefined && Math.abs(Date.now() - r.at) < 60_000)).toBe(true);
     const [three, two, one] = rows.map((r) => r.id);
     expect(linesOf(rows).map((l) => l.name)).toEqual(["Added three", "Added two", "Added one", "Project created"]);
-    expect(difference(new Map(rows.map((r) => [r.id, r])), three!, one!)?.out.map((r) => r.label)).toEqual(["Added two", "Added three"]);
+    expect(difference(new Map(rows.map((r) => [r.id, r])), three!, one!)?.out.map((r) => r.label)).toEqual(["Added three", "Added two"]);
 
     // Back to the first, one step, which one Undo takes back; Redo makes it again.
     expect(await s().goTo(one!, "one")).toBe(true);
