@@ -40,4 +40,10 @@ A group's keys count in seconds of the timeline and a clip's from the clip's own
 - Of an animated PNG the first picture is shown; an animated WebP is refused. Colour profiles are not applied.
 - The file stays where it is, as a video does, and `project_export` copies it along.
 
+## Known limits
+
+- An effect on a small logo is drawn at the size the logo fits the canvas at and scaled down after that, so its edges can look jagged. Blur alone too. Without effects a small logo is smooth.
+- An effect that changes over time starts again after a picture is split, or trimmed at its start.
+- A matte video cannot mask a picture; a shape can.
+
 A project with a picture in it needs contract 0.48.0. An older engine answers `newer_format`.
