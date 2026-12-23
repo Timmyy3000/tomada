@@ -3,7 +3,6 @@ import { AgentLink, type ProviderEvent } from "./agent";
 import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
-import { devApp } from "../devApp";
 import { ENGINE_BUILD } from "./host/engineVersion";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
@@ -11,6 +10,7 @@ import { spawnAgentHost, spawnEngine, spawnLiveEngine } from "./host/tauriTransp
 import type { LineTransport } from "./engine/transport";
 import { LiveEngines } from "../live/ahead";
 import type { LiveTransport } from "../live/engine";
+import { livePreviewOn, onLivePreview } from "../live/setting";
 import type { TomadaClient } from "./client";
 import { withProjectsAnywhere } from "./projects";
 
@@ -97,7 +97,7 @@ export class DesktopEngineClient extends EngineClient {
   /** The live preview's engine starts once this one is there, so that the first picture of a project doesn't wait for it. */
   override async connect(): ReturnType<EngineClient["connect"]> {
     const info = await super.connect();
-    if (this.startLive) LIVE_ENGINES.ready(this.startLive);
+    if (this.startLive && livePreviewOn()) LIVE_ENGINES.ready(this.startLive);
     return info;
   }
 
@@ -259,9 +259,11 @@ export class DesktopEngineClient extends EngineClient {
 
 /** The whole app's: folders that are open share them. */
 const LIVE_ENGINES = new LiveEngines();
+// Turned off, none waits either. The viewer closes the one it has.
+onLivePreview(() => livePreviewOn() || LIVE_ENGINES.drop());
 
-/** The live preview's engine for a folder. ponytail: on in Tomada Dev only, until it has proven itself there. */
-const live = (folder: string) => (devApp ? () => spawnLiveEngine(folder) : undefined);
+/** The live preview's engine for a folder. */
+const live = (folder: string) => () => spawnLiveEngine(folder);
 
 /**
  * Start the engine for the default workspace, check its contract, and return

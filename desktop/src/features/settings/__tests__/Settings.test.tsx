@@ -8,9 +8,10 @@ import { ThemeSync } from "../../../app/App";
 import { SettingsHost, matchesShortcut } from "../SettingsDialog";
 import { REFERENCE_TABS, referenceRows, SHORTCUT_GROUPS, spacedKey } from "../../shortcuts/shortcuts";
 import { SWATCHES } from "../palettes";
+import { livePreviewOn, reloadLivePreview } from "../../../live/setting";
 
-const video = vi.hoisted(() => ({ setting: null as { saved: boolean; now: boolean } | null, set: vi.fn(async () => {}) }));
-vi.mock("../../../adapter/host/host", async (real) => ({ ...(await real<object>()), videoSetting: async () => video.setting, setVideoSetting: video.set }));
+const video = vi.hoisted(() => ({ setting: null as { saved: boolean; now: boolean } | null, set: vi.fn(async () => {}), desktop: false }));
+vi.mock("../../../adapter/host/host", async (real) => ({ ...(await real<object>()), isTauri: () => video.desktop, videoSetting: async () => video.setting, setVideoSetting: video.set }));
 
 let store: ReturnType<typeof createEditorStore>;
 function mount() {
@@ -30,6 +31,8 @@ const openWithKeys = () => fireEvent.keyDown(document.body, { key: ",", ctrlKey:
 beforeEach(() => {
   localStorage.clear();
   video.setting = null;
+  video.desktop = false;
+  reloadLivePreview();
 });
 afterEach(() => {
   document.documentElement.removeAttribute("data-theme");
@@ -47,6 +50,18 @@ describe("Settings (24)", () => {
     const { bundle } = JSON.parse(readFileSync("src-tauri/tauri.release.conf.json", "utf8")) as { bundle: { icon: string[]; resources: Record<string, string> } };
     expect(bundle.icon).toEqual(["icons/nightly/icon.ico"]);
     expect(bundle.resources["icons/nightly/project.ico"]).toBe("project.ico");
+  });
+
+  it("has the live preview on until it is turned off, which is kept", async () => {
+    video.desktop = true;
+    const user = mount();
+    openWithKeys();
+    const choice = within(dialog()).getByRole("switch", { name: "Live preview" });
+    expect(choice).toHaveAttribute("aria-checked", "true");
+    await user.click(choice);
+    expect(choice).toHaveAttribute("aria-checked", "false");
+    reloadLivePreview();
+    expect(livePreviewOn()).toBe(false);
   });
 
   it("offers video without the graphics card where there is that choice, for the next start", async () => {

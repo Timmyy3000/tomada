@@ -3,6 +3,7 @@ import type { Frames, Project } from "../domain/types";
 import { sequenceDuration } from "../domain/edits";
 import { useEditor, useEditorApi } from "../state/store";
 import { LiveEngine } from "./engine";
+import { useLivePreviewOn } from "./setting";
 import styles from "./live.module.css";
 
 /** A viewer being resized asks for its new size once it stands still (ms). */
@@ -28,7 +29,8 @@ export interface LivePicture {
 export function useLivePicture(project: Project, frame: Frames, playing: boolean, on: boolean): LivePicture {
   const api = useEditorApi();
   const client = useEditor((s) => s.client);
-  const start = !!client.liveEngine;
+  const wantsLive = useLivePreviewOn();
+  const start = !!client.liveEngine && wantsLive;
   const canvas = useRef<HTMLCanvasElement>(null);
   const live = useRef<LiveEngine | null>(null);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
@@ -99,7 +101,7 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
   /** The project whose live picture is still on the canvas, until the viewer's own has taken over. */
   const behind = useRef<string | null>(null);
   if (covers) behind.current = project.id;
-  else if (behind.current !== project.id || live.current?.blank) behind.current = null;
+  else if (!start || behind.current !== project.id || live.current?.blank) behind.current = null;
   return {
     covers,
     retry,
