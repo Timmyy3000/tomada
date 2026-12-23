@@ -2869,6 +2869,9 @@ pub struct Restored {
     pub changes: Option<Changes>,
     /// True when this `batch_id` was already committed and nothing new was written.
     pub retried: bool,
+    /// Says so when there was nothing to change: `revision` is then the one there was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// How many things of one kind a step added, removed and changed.

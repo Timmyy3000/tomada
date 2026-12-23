@@ -102,7 +102,7 @@
         ] } },
         "project": {"type": "string"} } } },
   { "name": "edit_undo",
-    "description": "Undo the newest not-yet-undone batch as a new revision. With to: restore the state of that revision as one new edit; later work stays in history.",
+    "description": "Undo the newest not-yet-undone batch as a new revision. With to: restore the state of that revision as one new edit; later work stays in history. Already there: nothing changes, notes says so.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "expected_revision"],
       "properties": {
         "batch_id": {"type": "string", "description": "With to: retry key"},

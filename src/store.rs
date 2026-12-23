@@ -525,7 +525,8 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
 /// Make everything as it was at revision `to`, as one new edit at the tip of
 /// `branch`: undo takes it back, and nothing that came after `to` is lost.
 /// What is stored is what differs, not a copy. `batch_id` is a retry key as
-/// in [`commit`], and like there it is kept with the revision.
+/// in [`commit`], and like there it is kept with the revision. When all is
+/// like that already nothing is stored, and the revision is the one there was.
 pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batch_id: Option<&str>, author: Option<&str>) -> Result<Restored> {
     if batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
         return Err(Error::new(Code::InvalidRequest, "batch_id is limited to 1..200 bytes"));
@@ -540,7 +541,7 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
                 return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
             }
             let changes = noted(&tx, revision, revision).remove(&revision).and_then(|n| n.1);
-            return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true });
+            return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true, notes: Vec::new() });
         }
     }
     let head = tip(&tx, branch)?;
@@ -554,7 +555,8 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
     }
     let then = rebuild_from(&tx, Some(to), true, &all, &marks)?;
     let (Some(there), Some(back)) = (crate::history::between(&base.state, &then.state), crate::history::between(&then.state, &base.state)) else {
-        return Err(Error::new(Code::InvalidOp, format!("everything is as it was at revision {to} already: this changes nothing")));
+        let notes = vec![format!("everything is as it was at revision {to} already: nothing changed, and there is no new revision")];
+        return Ok(Restored { revision: head, restored_revision: to, state_hash: base.hash, changes: Some(Changes::default()), retried: false, notes });
     };
     let ops = vec![Op::RestoreState { revision: to, patch: Box::new(there) }];
     let inverse = vec![Op::RestoreState { revision: head, patch: Box::new(back) }];
@@ -579,7 +581,7 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
     record_step(&tx, revision, &changes)?;
     keep(&tx, &base, revision, &ops_json, &state, &then.hash);
     tx.commit().map_err(db)?;
-    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes: Some(changes), retried: false })
+    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes: Some(changes), retried: false, notes: Vec::new() })
 }
 
 /// A hash of what decides a revision's state as it is stored.
