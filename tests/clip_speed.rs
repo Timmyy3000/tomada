@@ -216,7 +216,7 @@ fn later_clips_are_in_the_way_or_move_along() {
     // Moved all at once, the cut is still one, and its dissolve stays.
     let state = s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].clone();
     assert_eq!(state["timeline"]["transitions"].as_array().unwrap().len(), 1);
-    assert!(done["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("1 captions from 2 s on stay")), "{}", done["notes"]);
+    assert!(done["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("1 captions, the first at 5 s")), "{}", done["notes"]);
     s.undo();
     assert_eq!(s.hash(), before);
 }
