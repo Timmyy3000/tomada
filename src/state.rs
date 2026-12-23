@@ -561,6 +561,10 @@ fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
 /// A transform is kept only when it changes something, on a video clip,
 /// within the limits. `NONE` is never stored: the clip has no transform.
 fn valid_transform(clip: &Clip) -> Result<()> {
+    crate::shutter::valid(clip.shutter)?;
+    if clip.shutter.is_some() && clip.stream != Stream::Video {
+        return Err(invalid(format!("clip {:?} is an audio clip; motion blur needs a video clip", clip.id)));
+    }
     match clip.framing {
         None => {}
         Some(_) if clip.stream != Stream::Video => return Err(invalid(format!("clip {:?} is an audio clip; framing needs a video clip", clip.id))),
@@ -1255,6 +1259,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
     if let Some(done) = groups::apply(state, op, check)? {
         return Ok(done);
     }
+    if let Some(done) = crate::shutter::apply(state, op)? {
+        return Ok(done);
+    }
     match op {
         Op::AddTransition { transition, from, to, before, after, hash, params, id } => {
             let id = id.clone().unwrap_or_else(|| format!("tr-{rev}-{index_in_batch}"));
@@ -1650,7 +1657,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, group: None };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, shutter: None, group: None };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1937,6 +1944,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
                 return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
+            }
+            if a.shutter != b.shutter {
+                return Err(apart("their motion blur differs; give both the same with set_shutter first".into()));
             }
             if a.effects != b.effects {
                 return Err(apart("their effects differ; give both the same effects first".into()));
@@ -2469,7 +2479,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && c.group.is_none() {
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && c.shutter.is_none() && c.group.is_none() {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: Some(c.track), start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still, clear: c.clear, sound: None, link: c.link }
             } else {
                 Op::RestoreClip { clip: c }
@@ -2529,6 +2539,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), set_gain_op(clip, g)))
         }
         Op::SetMask { .. } | Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("mask::apply and staging::apply answer these first"),
+        Op::SetShutter { .. } => unreachable!("shutter::apply answers it first"),
         Op::SetGroup { .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. } | Op::RenameGroup { .. } | Op::RemoveGroup { .. } | Op::GroupRange { .. } | Op::RestoreLayers { .. } => unreachable!("groups::apply answers these first"),
         Op::RestoreState { .. } => unreachable!("apply_whole answers it"),
     }

@@ -37,6 +37,9 @@ pub struct Pipes {
     before_layout: BindGroupLayout,
     /// For five textures.
     edge_layout: BindGroupLayout,
+    shader: wgpu::ShaderModule,
+    /// By what they are drawn onto, each without a soft background and with one.
+    moving: [std::cell::OnceCell<RenderPipeline>; 6],
 }
 
 /// Which pipeline a pass uses: one here, or the renderer's blur.
@@ -103,6 +106,46 @@ pub struct Pass {
 
 /// Makes a one-byte-a-pixel texture: its label, size and pixels.
 pub type Upload<'a> = dyn Fn(&str, u32, u32, &[u8]) -> Held + 'a;
+
+/// What a picture that moves is drawn onto, premultiplied.
+#[derive(Clone, Copy, Debug)]
+pub enum Onto {
+    /// Over what is there.
+    Picture,
+    /// Added to the other one of a dissolve.
+    Added,
+    /// Alone, for a transition.
+    Alone,
+}
+
+impl Onto {
+    pub fn pipeline(self, device: &wgpu::Device, layout: &BindGroupLayout, shader: &wgpu::ShaderModule, vertex: &str, entry: &str) -> RenderPipeline {
+        let part = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+        use wgpu::BlendFactor::{One, OneMinusSrcAlpha, Zero};
+        let (format, blend) = match self {
+            Onto::Picture => (TextureFormat::Rgba8Unorm, Some(wgpu::BlendState { color: part(One, OneMinusSrcAlpha), alpha: part(Zero, One) })),
+            Onto::Added => (TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: part(One, One), alpha: part(One, One) })),
+            Onto::Alone => (TextureFormat::Rgba16Float, None),
+        };
+        let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(entry), bind_group_layouts: &[layout], push_constant_ranges: &[] });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&whole),
+            vertex: wgpu::VertexState { module: shader, entry_point: Some(vertex), compilation_options: Default::default(), buffers: &[] },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview: None,
+            cache: None,
+        })
+    }
+}
 
 /// What a frame lends the passes: its textures and buffers.
 pub struct Lent<'a> {
@@ -240,7 +283,18 @@ impl Pipes {
             before_solo,
             before_layout,
             edge_layout,
+            shader,
+            moving: Default::default(),
         }
+    }
+
+    /// For a masked picture its keys move while the shutter is open, before its soft background or not.
+    /// Made when one is first drawn, as few films have any.
+    pub fn moving(&self, device: &wgpu::Device, before: bool, onto: Onto) -> &RenderPipeline {
+        self.moving[onto as usize * 2 + before as usize].get_or_init(|| {
+            let (layout, entry) = if before { (&self.before_layout, "fs_before_moving") } else { (&self.layout, "fs_masked_moving") };
+            onto.pipeline(device, layout, &self.shader, "vs", entry)
+        })
     }
 
     /// `blur`: the renderer's, of four channels and of one.

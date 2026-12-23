@@ -33,6 +33,10 @@ pub struct LayerGroup {
     /// the rotation 0 and the opacity 1. The opacity multiplies each layer's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
+    /// How long the shutter is open for the layers in it that say nothing
+    /// themselves, in degrees of a frame. See [`Op::SetShutter`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<u32>,
 }
 
 /// A layer and its place in the paint order.
@@ -175,6 +179,20 @@ fn put(groups: &mut Vec<LayerGroup>, after: LayerGroup) {
     }
 }
 
+/// Open the shutter so long for what is in a group, and say how long it was.
+pub(crate) fn set_shutter(state: &mut State, group: &str, shutter: Option<u32>) -> Result<Option<u32>> {
+    known(state, group)?;
+    let old = state.layer_groups.iter().find(|g| g.group == group).cloned().unwrap_or(LayerGroup { group: group.to_string(), ..Default::default() });
+    put(&mut state.layer_groups, LayerGroup { shutter, ..old.clone() });
+    few(&state.layer_groups)?;
+    Ok(old.shutter)
+}
+
+/// How long the shutter is open for a layer: as it says itself, or the innermost group round it that does.
+pub(crate) fn shutter(state: &State, layer: &Layer) -> Option<u32> {
+    layer.staging().and_then(|s| s.shutter).or_else(|| around(state, of(layer)).filter_map(|g| g.shutter).last())
+}
+
 fn few(groups: &[LayerGroup]) -> Result<()> {
     if groups.len() > MAX_GROUPS {
         return Err(invalid(format!("at most {MAX_GROUPS} groups can have something set on them")));
@@ -185,6 +203,7 @@ fn few(groups: &[LayerGroup]) -> Result<()> {
 /// The rules of what is set on a group, whatever made it.
 fn check(g: &LayerGroup) -> Result<()> {
     valid(&g.group)?;
+    crate::shutter::valid(g.shutter)?;
     if g.anchor
         .is_some_and(|a| ![a.x, a.y].iter().all(|v| v.is_finite() && v.abs() <= staging::MAX_COORDINATE))
     {
@@ -757,6 +776,7 @@ pub(crate) fn edits(op: &Op) -> Option<&str> {
     match op {
         Op::SetGroup { group, anchor, keyframes, .. } if anchor.is_some() || !keyframes.is_empty() => Some(group),
         Op::MoveGroup { group, .. } | Op::TrimGroup { group, .. } | Op::RenameGroup { group, .. } | Op::RemoveGroup { group } => Some(group),
+        Op::SetShutter { group, .. } => group.as_deref(),
         _ => None,
     }
 }
