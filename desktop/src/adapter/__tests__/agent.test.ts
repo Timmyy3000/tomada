@@ -48,7 +48,7 @@ describe("the app's link to the agent host", () => {
     const { link, claude, exit } = setup([[{ text: "one" }], [{ text: "two" }]], { claude: true, codex: true }, list);
     expect(await link.models("C:/work/cut.toma", "claude")).toEqual([
       { id: "claude:default", label: "Default", provider: "Claude Code", detail: "claude-x", efforts: ["low"], isDefault: true },
-      { id: "claude:us.claude-x-v1:0", label: "X", provider: "Claude Code", efforts: ["low", "max"], defaultEffort: "max" },
+      { id: "claude:us.claude-x-v1:0", label: "Claude X", provider: "Claude Code", detail: "us.claude-x-v1:0", efforts: ["low", "max"], defaultEffort: "max" },
     ]);
     expect(await link.models("C:/work/cut.toma", "codex")).toBeNull();
     // Another model mid-chat keeps the conversation.

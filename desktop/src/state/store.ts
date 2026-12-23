@@ -6,6 +6,7 @@ import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { ProviderEvent } from "../../agent-host/events";
+import { modelName } from "../../agent-host/modelName";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
@@ -77,6 +78,9 @@ function savedProviders(): AgentProviders {
 }
 /** The provider a model id belongs to ("claude:opus", "codex:default"). */
 export const providerOf = (modelId: string | null): AgentProviderId | null => (modelId?.startsWith("claude") ? "claude" : modelId?.startsWith("codex") ? "codex" : null);
+/** The exact model an id names: "claude-opus-5-6" of "claude:claude-opus-5-6". None for a provider's own default. */
+const exactModel = (modelId: string): string | undefined => (/:default$/.test(modelId) ? undefined : /^\w+:(.+)$/.exec(modelId)?.[1]);
+
 /** The model and effort the user chose, kept across launches. `label` names it until its provider's list has come. */
 export const MODEL_KEY = "tomada.agentModel";
 interface ModelChoice {
@@ -87,7 +91,8 @@ interface ModelChoice {
 function savedModel(): ModelChoice | null {
   try {
     const m = JSON.parse(saved(MODEL_KEY) ?? "null") as Partial<ModelChoice> | null;
-    return m && typeof m.id === "string" && typeof m.label === "string" && providerOf(m.id) ? { id: m.id, label: m.label, effort: typeof m.effort === "string" ? m.effort : null } : null;
+    // Named anew: an older version kept the provider's own spelling.
+    return m && typeof m.id === "string" && typeof m.label === "string" && providerOf(m.id) ? { id: m.id, label: modelName(m.label, exactModel(m.id)), effort: typeof m.effort === "string" ? m.effort : null } : null;
   } catch {
     return null;
   }
@@ -108,7 +113,7 @@ export function agentView(all: AgentConnection, providers: AgentProviders, catal
     const p = providerOf(own.id);
     if (!p) return [own];
     if (!providers[p].connected) return [];
-    const kept = choice && choice.id !== own.id && providerOf(choice.id) === p ? [{ id: choice.id, label: choice.label, provider: own.provider, efforts: [] }] : [];
+    const kept = choice && choice.id !== own.id && providerOf(choice.id) === p ? [{ id: choice.id, label: choice.label, provider: own.provider, efforts: [], ...(exactModel(choice.id) ? { detail: exactModel(choice.id)! } : {}) }] : [];
     return catalog[p] ?? [own, ...kept];
   });
   return { ...all, status: models.length ? "connected" : "disconnected", models };

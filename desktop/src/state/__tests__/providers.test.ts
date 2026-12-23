@@ -85,7 +85,7 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
 
     const next = await setup();
     expect(next.store.getState()).toMatchObject({ modelId: "claude:claude-opus-5-6", effort: "max" });
-    expect(next.store.getState().connection?.models.find((m) => m.id === "claude:claude-opus-5-6")?.label).toBe("Opus");
+    expect(next.store.getState().connection?.models.find((m) => m.id === "claude:claude-opus-5-6")?.label).toBe("Claude Opus 5.6");
     await send(next.store, "go");
     expect(next.client.sent).toEqual(["claude:claude-opus-5-6"]);
     await settled();
@@ -106,7 +106,7 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     const { store } = await setup();
     await settled();
     expect(store.getState()).toMatchObject({ modelId: "codex:gpt-b", effort: "max" });
-    expect(store.getState().toast?.text).toBe("GPT-Old is no longer offered by Codex. Now using its default, GPT-B.");
+    expect(store.getState().toast?.text).toBe("GPT Old is no longer offered by Codex. Now using its default, GPT-B.");
     // Said once.
     const again = await setup();
     await settled();
@@ -148,7 +148,7 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     const { store } = await setup(client);
     await settled();
     expect(store.getState()).toMatchObject({ modelId: "codex:gpt-a", modelLists: { codex: "failed" }, toast: null });
-    expect(store.getState().connection?.models.map((m) => m.label)).toEqual(["Codex default", "GPT-A"]);
+    expect(store.getState().connection?.models.map((m) => m.label)).toEqual(["Codex default", "GPT A"]);
     client.lists.codex = CODEX;
     store.getState().loadModels();
     await settled();

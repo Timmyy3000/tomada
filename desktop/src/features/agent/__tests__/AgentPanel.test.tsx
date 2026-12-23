@@ -102,7 +102,7 @@ describe("Agent panel", () => {
     await user.click(screen.getByRole("menuitemradio", { name: /Claude Sonnet/ }));
     expect(store.getState().modelId).toBe("claude-sonnet");
     expect(screen.queryByRole("menu", { name: "Model" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /^Model:/ })).toHaveTextContent("Claude Sonnet");
+    expect(screen.getByRole("button", { name: "Model: Claude Sonnet" })).toHaveTextContent(/^Sonnet$/);
 
     await user.click(screen.getByRole("button", { name: /^Model:/ }));
     await user.click(screen.getByRole("menuitemradio", { name: /Fast local model/ }));
@@ -111,7 +111,7 @@ describe("Agent panel", () => {
 
   it("groups the exact models by provider, moves through them by keyboard, and names the exact one chosen", async () => {
     const { store, user } = await setup();
-    const many = Array.from({ length: 12 }, (_, i) => ({ id: `codex:gpt-${i}`, label: `GPT-${i}`, provider: "Codex", efforts: ["low", "xhigh"], defaultEffort: "low" }));
+    const many = Array.from({ length: 12 }, (_, i) => ({ id: `codex:gpt-${i}`, label: `GPT ${i}`, provider: "Codex", efforts: ["low", "xhigh"], defaultEffort: "low" }));
     act(() =>
       store.setState({
         connection: {
@@ -119,7 +119,7 @@ describe("Agent panel", () => {
           installed: { claude: true, codex: true },
           models: [
             { id: "claude:default", label: "Default", detail: "claude-opus-5-6", provider: "Claude Code", efforts: [], isDefault: true },
-            { id: "claude:claude-opus-5-6", label: "Opus", detail: "claude-opus-5-6", provider: "Claude Code", efforts: ["low", "xhigh"] },
+            { id: "claude:claude-opus-5-6", label: "Claude Opus 5.6", detail: "claude-opus-5-6", provider: "Claude Code", efforts: ["low", "xhigh"] },
             ...many,
           ],
         },
@@ -129,19 +129,24 @@ describe("Agent panel", () => {
       }),
     );
     const button = () => screen.getByRole("button", { name: /^Model:/ });
-    expect(button()).toHaveTextContent("Default");
+    expect(button()).toHaveTextContent(/^Opus 5\.6$/); // what the default is now
     expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
     await user.click(button());
     const claude = screen.getByRole("group", { name: "Claude Code" });
-    expect(within(claude).getAllByRole("menuitemradio").map((r) => r.textContent)).toEqual(["Defaultclaude-opus-5-6", "Opusclaude-opus-5-6"]);
+    expect(within(claude).getAllByRole("menuitemradio").map((r) => r.textContent)).toEqual(["DefaultOpus 5.6", "Opus 5.6"]);
+    // The maker is its mark, there on every row; a screen reader hears the whole name.
+    for (const row of screen.getAllByRole("menuitemradio")) expect(row.querySelector("svg")).toBeInTheDocument();
+    expect(within(claude).getByRole("menuitemradio", { name: "Claude Opus 5.6" })).toHaveAttribute("title", "claude-opus-5-6");
     expect(within(claude).getByRole("status")).toHaveTextContent("Couldn’t get the model list.");
     expect(within(screen.getByRole("group", { name: "Codex" })).getAllByRole("menuitemradio")).toHaveLength(12);
     // Across the groups: End is the last model of the last provider, and Down from it comes round to the first.
     await user.keyboard("{End}");
-    expect(screen.getByRole("menuitemradio", { name: "GPT-11" })).toHaveFocus();
+    expect(screen.getByRole("menuitemradio", { name: "GPT 11" })).toHaveFocus();
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(store.getState().modelId).toBe("claude:claude-opus-5-6");
-    expect(button()).toHaveTextContent("claude-opus-5-6"); // "Opus" alone doesn't say which
+    expect(button()).toHaveTextContent(/^Opus 5\.6$/);
+    expect(button()).toHaveAccessibleName("Model: Claude Opus 5.6");
+    expect(button()).toHaveAttribute("title", "claude-opus-5-6"); // the exact one, to read
     // Claude doesn't say what it runs at, so its own default can be chosen again.
     await user.click(screen.getByRole("button", { name: "Effort: Default" }));
     const efforts = within(screen.getByRole("radiogroup", { name: "Effort" })).getAllByRole("radio");

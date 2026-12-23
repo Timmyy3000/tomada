@@ -378,7 +378,7 @@ export interface AgentModel {
   id: string;
   label: string;
   provider: string;
-  /** The exact model behind a label that doesn't say it ("Opus" → "claude-opus-5-6"). */
+  /** The exact model behind the label, as its provider names it: "claude-opus-5-6" for "Claude Opus 5.6". */
   detail?: string;
   /** Effort levels as the provider names them; none when the model has no effort. */
   efforts: string[];

@@ -170,6 +170,9 @@
 /* Picking on the timeline: the @ button is the only indicator in the composer. */
 .tools .toolActive, .tools .toolActive:hover { background: var(--color-selected); color: var(--color-accent); }
 .textTool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex: 0 1 auto;
   min-width: 0;
   max-width: 180px;
@@ -187,6 +190,7 @@
 }
 /* The effort is short: a long model name gives way first. */
 .textTool + .textTool { flex: none; }
+.textTool > svg { flex: none; }
 .textTool:hover, .textTool[aria-expanded="true"] { background: var(--color-hover); color: var(--color-text); }
 .send {
   display: inline-flex;
