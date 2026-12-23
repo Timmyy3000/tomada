@@ -3658,8 +3658,8 @@ impl Workspace {
                 let mask = match (&tl.clips[clip].mask, placed.mask) {
                     (Some(m), Some(values)) => {
                         let fit = mask::Fit::new(placed.width, placed.height, &values, m.matte.is_none());
-                        Some(match (scene.masks.get(&clip), shapes.get(&clip)) {
-                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert },
+                        let image = match (scene.masks.get(&clip), shapes.get(&clip)) {
+                            (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: mask::Edge::default() },
                             (Some(laid), _) => {
                                 let image = laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert);
                                 shapes.insert(clip, (values, fit, image.alpha.clone()));
@@ -3684,9 +3684,10 @@ impl Workspace {
                                         Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert }
+                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert, edge: mask::Edge::default() }
                             }
-                        })
+                        };
+                        Some(mask::Image { edge: mask::Edge::new(m, &values), ..image })
                     }
                     _ => None,
                 };

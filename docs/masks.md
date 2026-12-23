@@ -2,14 +2,24 @@
 
 A mask decides which part of a video clip's picture shows. What it hides lets the tracks below show, and the layers between them. `set_mask` gives a clip one, replaces it, or with `null` removes it.
 
-## One person sharp, words behind, the rest soft
+## One person sharp, the rest soft
 
-Put the same clip on two tracks, at one `start` and `source_in`. Blur the lower one, mask the upper one, and put the words between:
+One clip and one call. `matte_make` gives the mask; add how soft the rest is:
+
+```json
+{ "op": "set_mask", "clip": "talk", "mask": { "matte": "<matte hash>", "background_blur": 30 } }
+```
+
+The person takes no part in the blur, so nothing of them is smeared round them. For a focus pull, set keys on `background_blur`; at 0 the picture is as it was filmed.
+
+## With words behind them
+
+Put the same clip on two tracks, at one `start` and `source_in`, with the same matte. The lower shows only the soft background, the upper only the person, and the words go between:
 
 ```json
 { "project": "promo.toma", "expected_revision": 3, "ops": [
   { "op": "add_clip", "id": "soft",  "media": "<hash>", "stream": "video", "track": 0, "start": 0, "source_in": 4, "duration": 5 },
-  { "op": "add_effect", "clip": "soft", "effect": "blur", "radius": 30 },
+  { "op": "set_mask", "clip": "soft", "mask": { "matte": "<matte hash>", "background_blur": 30, "background_only": true } },
   { "op": "add_clip", "id": "sharp", "media": "<hash>", "stream": "video", "track": 1, "start": 0, "source_in": 4, "duration": 5 },
   { "op": "set_mask", "clip": "sharp", "mask": { "matte": "<matte hash>" } },
   { "op": "add_text", "id": "words", "text": "BEHIND", "font": "<hash>", "size_px": 400, "x": 960, "y": 680, "align": "center", "below_track": 1 } ] }
@@ -34,6 +44,8 @@ And for any of them:
 | `invert` | Show what would be hidden and hide what would show. |
 | `grow` | Move the edge outward by up to 100 pixels, or inward when negative. Corners grow round. |
 | `feather` | Soften the edge by up to 100 pixels, half to each side: a Gaussian with σ = feather / 3, after `grow`. |
+| `background_blur` | Show the rest after all, blurred by this radius (0 to 100 pixels, σ = radius / 3) as if what the mask shows were not there: the gap is filled from around it. |
+| `background_only` | With `background_blur`: show only that background, for things that go in front of it and behind the person. |
 
 `set_mask` replaces the whole mask. To change one field, send the others again.
 
@@ -43,7 +55,7 @@ And for any of them:
 
 ## Where it applies
 
-After the clip's framing and its whole effect stack, effect files included, and before its transform. A blurred clip has a crisp mask; what an effect file made see-through stays so inside it; a masked clip scales, turns and moves with its mask. `feather` and `grow` are pixels at transform scale 1. A clip with a mask never hides the tracks below by itself.
+After the clip's framing and its whole effect stack, effect files included, and before its transform. A blurred clip has a crisp mask; what an effect file made see-through stays so inside it; a masked clip scales, turns and moves with its mask. `feather` and `grow` are pixels at transform scale 1. A clip with a mask never hides the tracks below by itself, except where `background_blur` shows the whole picture.
 
 ## Keyframes
 
@@ -60,6 +72,7 @@ The keyframe operations take `"property": "mask"` with a `param`:
 | `scale` | 0 to 100, or `{ "x", "y" }`; 1 is the size it is given at | shape |
 | `rotation` | degrees clockwise | shape |
 | `feather`, `grow` | stand for the fields | any |
+| `background_blur` | stands for the field, which the mask must have | any |
 
 Scale and rotation are about the shape's middle: of the viewBox, or of the path's outline. As for every key of a clip, times are seconds on the clip, and trims and cuts keep each key on its picture. A new mask keeps the keys of the one it replaces; removing the mask removes them.
 
@@ -69,4 +82,4 @@ The outline itself has no keys. For something that changes shape, such as a pers
 
 - A mask is worked out at the size the clip's framing gives, so a transform that enlarges the clip enlarges its edge. The picture keeps the source's full detail.
 - Clips whose masks differ are not joined. A cuts-only export lists each mask as dropped.
-- Contract 0.40.0. An older engine answers `newer_format` for a project with a mask.
+- Contract 0.40.0; `background_blur` and `background_only` 0.50.0. An older engine answers `newer_format` for a project with what it does not know.

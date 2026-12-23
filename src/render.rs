@@ -111,6 +111,11 @@ impl Lies {
 }
 
 impl Plate<'_> {
+    /// What its mask hides shows softly.
+    fn softens(&self) -> bool {
+        self.mask.is_some_and(|m| m.edge.background.is_some())
+    }
+
     /// The pixels of a `w` x `h` canvas that `part` of it can reach, as x, y,
     /// width and height: the box round it as it lies there, and a pixel more
     /// for its soft edge. `None`: it lies off the canvas.
@@ -1086,7 +1091,15 @@ impl Renderer {
                 if let Some(mask) = plate.mask {
                     let shown = self.masks.plan(mask, &lent, &mut mask_passes);
                     let grid = [mask.fit.width as f64 / plate.width, mask.fit.height as f64 / plate.height, mask.fit.margin as f64, mask.invert as u8 as f64].map(|v| v as f32);
-                    let uniform = buffer("masked plate", bytemuck::cast_slice(&[&data[..], &grid[..]].concat()), wgpu::BufferUsages::UNIFORM);
+                    let edge = mask.edge;
+                    let soft = edge.background.map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
+                    // From nothing to a pixel and a half the soft background comes in, so a focus pull starts at the picture itself.
+                    let behind = [soft.map_or(0.0, |s| (s / 1.5).min(1.0)), edge.background_only as u8 as f64, 0.0, 0.0].map(|v| v as f32);
+                    let uniform = buffer("masked plate", bytemuck::cast_slice(&[&data[..], &grid[..], &behind[..]].concat()), wgpu::BufferUsages::UNIFORM);
+                    if let Some(sigma) = soft {
+                        let behind = self.masks.behind(mask, &src, &shown, (fw, fh), sigma, &lent, &mut mask_passes);
+                        return (self.masks.bind_before(device, &uniform, [&src, &shown, &behind]), part);
+                    }
                     return (self.masks.bind(device, &uniform, &src, &shown), part);
                 }
                 let uniform = buffer("plate", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM);
@@ -1307,6 +1320,7 @@ impl Renderer {
         mark(&mut enc, "card: masks");
         // What effect files leave has an alpha of its own, premultiplied; a mask applies to either.
         let plate_pipe = |plate: &Plate, added: bool| match (plate.mask.is_some(), plate.steps.is_empty() && !plate.clear, added) {
+            _ if plate.softens() => if added { &self.masks.before_added } else { &self.masks.before },
             (false, true, false) => &self.plate_pipe,
             (false, false, false) => &self.alpha_pipe,
             (true, true, false) => &self.masks.plate,
@@ -1371,6 +1385,7 @@ impl Renderer {
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("transition"), color_attachments: &[attach(target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
                 let Some(i) = plate.filter(|i| scissor(&mut p, *i)) else { continue };
                 p.set_pipeline(match (plates[i].mask.is_some(), plates[i].steps.is_empty() && !plates[i].clear) {
+                    _ if plates[i].softens() => &self.masks.before_solo,
                     (false, true) => &self.solo.plate,
                     (false, false) => &self.solo.alpha,
                     (true, true) => &self.masks.solo,

@@ -103,6 +103,7 @@ struct Plate {
     sizes: vec4<f32>,
     look: vec4<f32>,
     grid: vec4<f32>, // grid pixels per picture pixel; the margin; 1 to invert
+    behind: vec4<f32>, // how much of the soft background shows; 1 for it alone
 };
 @group(0) @binding(0) var<uniform> plate: Plate;
 
@@ -112,6 +113,20 @@ struct Seen {
     color: vec4<f32>,
     cover: f32,
 };
+
+// Texture `t` at `at`, in its own pixels, its four nearest texels mixed.
+fn mixed(t: texture_2d<f32>, at: vec2<f32>) -> vec4<f32> {
+    let hi = vec2<f32>(textureDimensions(t)) - vec2<f32>(1.0, 1.0);
+    let s = clamp(at - vec2<f32>(0.5, 0.5), vec2<f32>(0.0, 0.0), hi);
+    let i = floor(s);
+    let f = s - i;
+    let j = min(i + vec2<f32>(1.0, 1.0), hi);
+    let a = textureLoad(t, vec2<i32>(i), 0);
+    let b = textureLoad(t, vec2<i32>(vec2<f32>(j.x, i.y)), 0);
+    let c = textureLoad(t, vec2<i32>(vec2<f32>(i.x, j.y)), 0);
+    let e = textureLoad(t, vec2<i32>(j), 0);
+    return mix(mix(a, b, f.x), mix(c, e, f.x), f.y);
+}
 
 fn seen(pos: vec2<f32>) -> Seen {
     let d = pos - plate.centres.xy;
@@ -146,4 +161,72 @@ fn fs_masked(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_masked_alpha(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let s = seen(pos.xy);
     return s.color * s.cover;
+}
+
+// ---------- the background without what the mask shows ----------
+
+// The picture on a grid of the target's size, faded out where the mask shows:
+// a.xy one over the target's size, a.z the margin, a.w 1 to invert, b.x how many
+// samples across each pixel is the mean of.
+@fragment
+fn fs_apart(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let margin = vec2<f32>(m.a.z, m.a.z);
+    let grid = vec2<f32>(textureDimensions(two)) - 2.0 * margin;
+    let n = i32(m.b.x);
+    var sum = vec4<f32>(0.0);
+    for (var y = 0; y < n; y = y + 1) {
+        for (var x = 0; x < n; x = x + 1) {
+            let at = (floor(pos.xy) + (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(n)) * m.a.xy;
+            let shown = between(two, at * grid + margin);
+            let v = select(shown, 1.0 - shown, m.a.w > 0.5);
+            // Gone where a third of it shows: a dark sleeve just outside a tight matte is not smeared.
+            let color = mixed(one, at * vec2<f32>(textureDimensions(one)));
+            sum = sum + vec4<f32>(color.rgb, 1.0) * (1.0 - smoothstep(0.0, 0.3, v));
+        }
+    }
+    return sum / f32(n * n);
+}
+
+// The mean of a.x by a.x pixels.
+@fragment
+fn fs_small(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = i32(m.a.x);
+    let size = vec2<i32>(textureDimensions(one));
+    let corner = vec2<i32>(pos.xy) * n;
+    var sum = vec4<f32>(0.0);
+    for (var y = 0; y < n; y = y + 1) {
+        for (var x = 0; x < n; x = x + 1) {
+            sum = sum + textureLoad(one, min(corner + vec2<i32>(x, y), size - vec2<i32>(1, 1)), 0);
+        }
+    }
+    return sum / f32(n * n);
+}
+
+// What was blurred, made whole again; deep in the gap, where nothing reached,
+// from the wide blur of the small picture `two`, a.x times smaller.
+@fragment
+fn fs_fill(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let s = textureLoad(one, vec2<i32>(pos.xy), 0) + mixed(two, pos.xy / m.a.x) * 0.01;
+    return vec4<f32>(s.rgb / max(s.a, 0.000001), 1.0);
+}
+
+// A picture before its own background, which was made soft. Premultiplied.
+@group(0) @binding(3) var three: texture_2d<f32>;
+
+@fragment
+fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let d = pos.xy - plate.centres.xy;
+    let q = vec2<f32>(plate.back.x * d.x + plate.back.y * d.y, plate.back.z * d.x + plate.back.w * d.y) + plate.centres.zw;
+    let inside = min(min(q.x, plate.sizes.z - q.x), min(q.y, plate.sizes.w - q.y)) * plate.look.x;
+    let cover = clamp(inside + 0.5, 0.0, 1.0);
+    if (cover <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let shown = between(two, q * plate.grid.xy + vec2<f32>(plate.grid.z, plate.grid.z));
+    let a = clamp(select(shown, 1.0 - shown, plate.grid.w > 0.5), 0.0, 1.0);
+    let part = q / plate.sizes.zw;
+    let as_it_is = mixed(one, part * plate.sizes.xy);
+    let behind = mixed(three, part * vec2<f32>(textureDimensions(three))) * as_it_is.a;
+    let made = select(mix(behind, as_it_is, a), behind, plate.behind.y > 0.5);
+    return mix(as_it_is, made, plate.behind.x) * (cover * plate.look.y);
 }

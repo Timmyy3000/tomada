@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A soft background without the person in it.** `background_blur` on a mask shows what it hides after all, blurred as if the person were not there: no dark glow round them. One clip, one matte, one number, which takes keys for a focus pull. With `background_only` it goes under words that stand behind the person. See [masks](docs/masks.md).
+
 ## 0.4.1 (23 December 2026)
 
 See what your agent changes as it works on your film.
