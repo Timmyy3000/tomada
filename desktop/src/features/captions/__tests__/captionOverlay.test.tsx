@@ -22,6 +22,18 @@ describe("Viewer caption (18C, 18F)", () => {
     expect(text.style.fontWeight).toBe("600");
   });
 
+  it("draws the outline outside the letters, in project pixels, and none without a width", () => {
+    const outlined = { ...track, style: { ...track.style, color: "#ffd400", outlineColor: "#cc0000", outline: 9.6 }, cues: [track.cues[0]!, { ...track.cues[1]!, style: { outline: 0 } }] };
+    const text = () => screen.getByTestId("viewer-caption").firstElementChild as HTMLElement;
+    const { rerender } = render(<CaptionOverlay seq={seq(outlined)} frame={12} />);
+    expect(text().style.color).toBe("rgb(255, 212, 0)");
+    expect(text()).toHaveAttribute("data-outlined");
+    expect(text().style.getPropertyValue("-webkit-text-stroke")).toMatch(/^calc\(1cqw\) (#cc0000|rgb\(204, 0, 0\))$/);
+    rerender(<CaptionOverlay seq={seq(outlined)} frame={45} />);
+    expect(text()).not.toHaveAttribute("data-outlined");
+    expect(text().style.color).toBe("rgb(255, 212, 0)");
+  });
+
   it("uses a cue's own style over the track's, and nothing between cues or when hidden", () => {
     const { rerender } = render(<CaptionOverlay seq={seq(track)} frame={45} />);
     expect(screen.getByTestId("viewer-caption")).toHaveAttribute("data-position", "top");

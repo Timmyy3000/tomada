@@ -253,7 +253,8 @@ const BUNDLED_FONT = DEFAULT_CAPTION_STYLE.font;
 
 /** An engine style as the app's fields; the bundled font is the app's "DM Sans", an imported one stays its hash. */
 function styleFromEngine(s: EngineCaptionStyle | undefined): Partial<CaptionStyle> {
-  return Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined)) as Partial<CaptionStyle>;
+  const { outline_color: outlineColor, outline_width: outline, ...rest } = s ?? {};
+  return Object.fromEntries(Object.entries({ ...rest, outlineColor, outline }).filter(([, v]) => v !== undefined)) as Partial<CaptionStyle>;
 }
 
 /**
@@ -283,14 +284,25 @@ export function captionsFromEngine(c: EngineCaptions, fps: Rational): CaptionTra
  * imported into the project (a media hash), as the engine draws nothing else.
  */
 function styleToEngine(s: Partial<CaptionStyle>, ctx: EditContext): EngineCaptionStyle {
-  const { font, ...rest } = s;
+  const { font, outlineColor, outline, ...rest } = s;
   if (font !== undefined && font !== BUNDLED_FONT && !ctx.media.has(font)) throw unsupported(CAPTION_FONT);
-  return { ...rest, ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
+  return { ...rest, ...(outlineColor === undefined ? {} : { outline_color: outlineColor }), ...(outline === undefined ? {} : { outline_width: outline }), ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
 }
 
 export const CAPTION_FONT_CUE = "One caption can’t use DM Sans while all captions use an imported font. Set DM Sans for all captions instead.";
 
+export const CAPTION_LOOK = "This Tomada’s engine is too old for a colour or an outline of captions. Update Tomada.";
+
 export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other fonts need importing, which isn’t built yet.";
+
+/** What 0.50.0 added to a style. */
+const LOOK = [["color", "color"], ["outlineColor", "outline_color"], ["outline", "outline_width"]] as const;
+/** The track's style without what of that is as it begins: an older engine refuses a project that says it. */
+function plainly(style: CaptionStyle): Partial<CaptionStyle> {
+  const out: Partial<CaptionStyle> = { ...style };
+  for (const [key] of LOOK) if (style[key] === DEFAULT_CAPTION_STYLE[key]) delete out[key];
+  return out;
+}
 
 /** A cue's style, left out when it has no field: the engine refuses an empty one. */
 const cueStyle = (s: EngineCaptionStyle | undefined) => (s && Object.keys(s).length ? { style: s } : {});
@@ -306,7 +318,7 @@ function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
       ...(q.heard !== undefined ? { heard: q.heard } : {}),
       ...cueStyle(q.style && styleToEngine(q.style, ctx)),
     })),
-    style: styleToEngine(t.style, ctx),
+    style: styleToEngine(plainly(t.style), ctx),
     ...(t.hidden ? { hidden: true } : {}),
     ...(t.locked ? { locked: true } : {}),
     ...(source && source.stream === "audio" && t.source ? { source: { track: source.track, stamp: t.source.stamp } } : {}),
@@ -1007,6 +1019,8 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
         const own = op.cueId ? (track?.cues.find((c) => c.id === op.cueId)?.style?.font ?? BUNDLED_FONT) : trackFont;
         if (own !== BUNDLED_FONT) fields.font = null;
       }
+      // As every track begins: cleared, a project without colours or outlines stays one that an older Tomada opens.
+      if (!op.cueId) for (const [app, engine] of LOOK) if (op.patch[app] === DEFAULT_CAPTION_STYLE[app]) fields[engine] = null;
       return Object.keys(fields).length ? [{ op: "set_caption_style", ...cue, ...fields }] : [];
     }
 

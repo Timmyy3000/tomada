@@ -76,7 +76,8 @@ export function CaptionOverlay({ seq, frame }: { seq: Sequence; frame: Frames })
         ref={ref}
         className={styles.text}
         data-background={s.background}
-        style={{ fontFamily: `"${s.font}", var(--font-sans)`, fontWeight: s.weight, fontSize: px(s.size) }}
+        data-outlined={s.outline > 0 || undefined}
+        style={{ fontFamily: `"${s.font}", var(--font-sans)`, fontWeight: s.weight, fontSize: px(s.size), color: s.color, ...(s.outline ? { WebkitTextStroke: `${px(2 * s.outline)} ${s.outlineColor}`, "--cap-outline": px(s.outline) } : {}) } as CSSProperties}
       >
         {cue.text}
       </span>

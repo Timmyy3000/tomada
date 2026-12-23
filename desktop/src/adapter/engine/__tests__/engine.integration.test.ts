@@ -6,6 +6,7 @@ import { sequenceDuration, withLinked, type EditOp } from "../../../domain/edits
 import { radiusTarget } from "../../../domain/properties";
 import type { LayerAct } from "../../../domain/layerEdits";
 import type { Project } from "../../../domain/types";
+import { captionTrack } from "../../../domain/captions";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
@@ -733,7 +734,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await fresh();
     const run = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
     const read = async () => (await a.openProject(project.id)).sequence.captions;
-    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" } as const;
+    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 } as const;
     await run({
       type: "setCaptions",
       captions: {
@@ -846,6 +847,28 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const { sequence } = await a.applyEdit(project.id, { type: "delete", clipIds: ["aA"] });
     expect(sequence.clips.map((c) => c.id)).toContain("vA");
     expect(sequence.clips.find((c) => c.id === "vA")!.linkId).toBeUndefined();
+  });
+
+  it("gives captions a colour and an outline, all or one, and takes them away again (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("captionLook")) return; // the pinned engine is older
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const track = () => project.sequence.captions!;
+    const cues = [{ id: "q1", start: 0, end: 15, text: "One" }, { id: "q2", start: 15, end: 30, text: "Two" }];
+    await apply({ type: "setCaptions", captions: captionTrack(cues) });
+    await apply({ type: "captionStyle", patch: { color: "#ffd400" } });
+    await apply({ type: "captionStyle", patch: { outlineColor: "#cc0000", outline: 6 } });
+    await apply({ type: "captionStyle", cueId: "q2", patch: { outline: 0 } });
+    expect(track().style).toMatchObject({ color: "#ffd400", outlineColor: "#cc0000", outline: 6 });
+    expect(track().cues.map((c) => c.style)).toEqual([undefined, { outline: 0 }]);
+    await apply({ type: "captionStyle", cueId: "q2", patch: null });
+    expect(track().cues[1]!.style).toBeUndefined();
+    await apply({ type: "captionStyle", patch: { outline: 0 } });
+    await apply({ type: "captionStyle", patch: { color: "#ffffff" } });
+    expect(track().style).toMatchObject({ color: "#ffffff", outline: 0 });
+    await a.undo(project.id);
+    project = await a.openProject(project.id);
+    expect(track().style.color).toBe("#ffd400");
   });
 
   it("keeps a text's number and its words' times through every edit by hand (0.49.0)", async () => {

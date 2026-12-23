@@ -1,3 +1,5 @@
+import { DEFAULT_CAPTION_STYLE } from "../../../domain/captions";
+import type { CaptionStyle } from "../../../domain/types";
 import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
@@ -211,7 +213,7 @@ describe("UI edits -> engine ops", () => {
 
   it("maps caption edits to the 0.35.0 ops, frames as exact seconds, the bundled font left out (18)", () => {
     const c = ctx([], { captions: { cues: [{ id: "q1", start: "1", end: "2", text: "Hi." }] } });
-    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" } as const;
+    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 } as const;
     expect(
       toEngineOps(
         {
@@ -257,8 +259,24 @@ describe("UI edits -> engine ops", () => {
     }
   });
 
+  it("maps a caption's colour and outline, and leaves no trace of them where they are as every track begins (0.50.0)", () => {
+    const cue = { id: "q1", start: "1", end: "2", text: "Hi." };
+    const c = ctx([], { captions: { cues: [{ ...cue, style: { outline_width: 0 } }], style: { color: "#ffd400", outline_width: 8 } } });
+    expect(c.seq.captions!.style).toMatchObject({ color: "#ffd400", outlineColor: "#000000", outline: 8 });
+    expect(c.seq.captions!.cues[0]!.style).toEqual({ outline: 0 });
+    const style = (patch: Partial<CaptionStyle>, cueId?: string) => toEngineOps({ type: "captionStyle", ...(cueId ? { cueId } : {}), patch }, c);
+    expect(style({ outlineColor: "#cc0000", outline: 4 })).toEqual([{ op: "set_caption_style", outline_color: "#cc0000", outline_width: 4 }]);
+    // Back to white or to no outline: the track's is cleared, one caption's says so over the track's.
+    expect(style({ color: "#ffffff" })).toEqual([{ op: "set_caption_style", color: null }]);
+    expect(style({ outline: 0 })).toEqual([{ op: "set_caption_style", outline_width: null }]);
+    expect(style({ color: "#ffffff" }, "q1")).toEqual([{ op: "set_caption_style", cue: "q1", color: "#ffffff" }]);
+    const whole = (look: Partial<CaptionStyle>) => (toEngineOps({ type: "setCaptions", captions: { ...c.seq.captions!, style: { ...DEFAULT_CAPTION_STYLE, ...look }, cues: [] } }, c)[0] as { captions: { style: object } }).captions.style;
+    expect(whole({})).toEqual({ weight: 600, size: 72, position: "bottom", background: "none" });
+    expect(whole({ outline: 6 })).toEqual({ weight: 600, size: 72, position: "bottom", background: "none", outline_width: 6 });
+  });
+
   it("leaves out a cue style with no field left in set_captions, which the engine refuses", () => {
-    const captions = { id: "cc", style: { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" }, cues: [{ id: "q1", start: 0, end: 30, text: "Hi.", style: { font: "DM Sans" } }] } as const;
+    const captions = { id: "cc", style: { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 }, cues: [{ id: "q1", start: 0, end: 30, text: "Hi.", style: { font: "DM Sans" } }] } as const;
     const [op] = toEngineOps({ type: "setCaptions", captions: { ...captions, cues: [...captions.cues] } }, ctx([]));
     expect(op).toMatchObject({ op: "set_captions" });
     expect((op as { captions: { cues: object[] } }).captions.cues).toEqual([{ id: "q1", start: "0", end: "1", text: "Hi." }]);
@@ -282,7 +300,7 @@ describe("UI edits -> engine ops", () => {
         { id: "q1", start: 30, end: 74, text: "Welcome back.", heard: "Welcome back" },
         { id: "q2", start: 76, end: 120, text: "Two", style: { position: "top", font: M } },
       ],
-      style: { font: "DM Sans", weight: 600, size: 64, position: "bottom", background: "box" },
+      style: { font: "DM Sans", weight: 600, size: 64, position: "bottom", background: "box", color: "#ffffff", outlineColor: "#000000", outline: 0 },
       hidden: true,
       source: { trackId: "A1", stamp: "s" },
     });

@@ -135,10 +135,14 @@ export interface EngineCaptionStyle {
   size?: number;
   position?: "bottom" | "middle" | "top";
   background?: "none" | "box";
+  /** #rrggbb, and how far the outline reaches past the letters, in pixels (0.50.0). */
+  color?: string;
+  outline_color?: string;
+  outline_width?: number;
 }
 
-/** set_caption_style's fields: null clears one, so the next level shows (0.36.1). The app only clears the font. */
-export type EngineCaptionStylePatch = Omit<EngineCaptionStyle, "font"> & { font?: string | null };
+/** set_caption_style's fields: null clears one, so the next level shows (0.36.1). */
+export type EngineCaptionStylePatch = { [K in keyof EngineCaptionStyle]?: EngineCaptionStyle[K] | null };
 
 /** One cue: exact timeline seconds, start inclusive, end exclusive. */
 export interface EngineCue {
