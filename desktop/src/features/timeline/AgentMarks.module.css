@@ -72,8 +72,8 @@
 .trace > span { overflow: hidden; text-overflow: ellipsis; }
 .cut { position: absolute; z-index: 2; width: 5px; border-radius: 3px; background: var(--color-agent-edge); box-shadow: 0 0 0 1px var(--color-agent-rim); pointer-events: none; animation: leave 3.2s linear both; }
 
-/* Many pieces at once while the film plays: one quiet stretch over all rows, with a line at its top. */
-.stretch { position: absolute; z-index: 1; bottom: 8px; border-radius: var(--radius-clip); background: color-mix(in srgb, var(--color-text) 9%, transparent); box-shadow: inset 0 2px 0 color-mix(in srgb, var(--color-text) 75%, transparent); pointer-events: none; }
+/* Many pieces at once while the film plays: one white stretch a row, over its pieces and under the heads. */
+.stretch { position: absolute; z-index: 2; border-radius: var(--radius-clip); background: color-mix(in srgb, var(--color-agent) 34%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 22%, transparent), inset 0 0 0 2px var(--color-agent-edge); pointer-events: none; }
 
 /*
  * While the film plays nothing of this moves. Each animation is worked out again with every frame, and a frame of the

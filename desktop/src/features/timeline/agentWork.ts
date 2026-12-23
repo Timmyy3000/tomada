@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { dragging } from "../../app/externalChanges";
-import { joined, workOf, type Mark, type Trace } from "../../domain/agentWork";
+import { joined, workOf, type Mark, type Trace, type Work } from "../../domain/agentWork";
 import { PERSON, whoOf } from "../../domain/history";
 import type { BroughtStep } from "../../adapter/client";
 import type { Frames, Project } from "../../domain/types";
@@ -21,7 +21,7 @@ export const TRACE_MS = 3200;
 export const QUIET_MS = 20_000;
 /** More than this at once is white without a shimmer: each one that moves costs the graphics card a layer. */
 const MOST = 60;
-/** While the film plays, more than this at once is one lit stretch. */
+/** While the film plays, more than this at once is one lit stretch a row. */
 const FEW = 12;
 /** And it is worked out when the page has a moment, or after this long (ms). */
 const LATE_MS = 500;
@@ -53,6 +53,13 @@ export interface PlacedTrace extends Trace {
 /** What the one who made a change calls itself; null for several, undefined when that isn't known. */
 type By = string | null | undefined;
 
+export interface Stretch {
+  top: number;
+  height: number;
+  start: Frames;
+  end: Frames;
+}
+
 interface AgentWork {
   by: By;
   /** The newest first. */
@@ -64,8 +71,8 @@ interface AgentWork {
   quiet: boolean;
   marks: ReadonlyMap<string, Lit>;
   traces: readonly PlacedTrace[];
-  /** Where many pieces changed at once while the film played. */
-  stretch: { n: number; span: [Frames, Frames] } | null;
+  /** Where many pieces changed at once while the film played: one a row, of the newest step only. */
+  stretches: readonly Stretch[];
   /** Everything it touched, for Show them. */
   touched: ReadonlyMap<string, Mark>;
   /** The timeline goes where it works. */
@@ -74,7 +81,7 @@ interface AgentWork {
   going: { ids: ReadonlySet<string>; span?: Step["span"] } | null;
 }
 
-const NOTHING = { by: undefined, steps: [], count: 0, last: 0, quiet: false, marks: new Map(), traces: [], stretch: null, touched: new Map(), going: null } satisfies Partial<AgentWork>;
+const NOTHING = { by: undefined, steps: [], count: 0, last: 0, quiet: false, marks: new Map(), traces: [], stretches: [], touched: new Map(), going: null } satisfies Partial<AgentWork>;
 export const useAgentWork = create<AgentWork>()(() => ({ ...NOTHING, following: false }));
 const { getState: get, setState: set } = useAgentWork;
 
@@ -137,20 +144,43 @@ function light(all: ReadonlyMap<string, Mark>, step: number): void {
   }, LIT_MS);
 }
 
-/** Where the traces' pieces are drawn, before the timeline shows the change. Reads no layout: rows are placed by their style. */
-function placed(traces: readonly Trace[], step: number): PlacedTrace[] {
-  if (!traces.length) return [];
-  const rows = new Map<string, HTMLElement | null>();
+/** The row each piece is on, by its id: where it is and how tall. Reads no layout: rows are placed by their style. */
+function rowsNow(): Map<string, { top: number; height: number }> {
+  const rows = new Map<string, { top: number; height: number }>();
+  const at = new Map<HTMLElement, { top: number; height: number }>();
   for (const el of document.querySelectorAll<HTMLElement>("[data-timeline-content] :is([data-clip-id], [data-layers], [data-cue])")) {
     const row = el.closest<HTMLElement>("[data-track-id], [data-layer-row], [data-captions]");
+    if (!row) continue;
+    const place = at.get(row) ?? { top: parseFloat(row.style.top), height: parseFloat(row.style.height) };
+    at.set(row, place);
     // An open group is on its own row and its contents on theirs: the innermost is where the piece itself is.
-    for (const id of (el.dataset.clipId ?? el.dataset.cue ?? el.dataset.layers!).split(" ")) rows.set(id, row);
+    for (const id of (el.dataset.clipId ?? el.dataset.cue ?? el.dataset.layers!).split(" ")) rows.set(id, place);
   }
+  return rows;
+}
+
+/** Where many pieces are, as one stretch a row. */
+function stretched(work: Work): Stretch[] {
+  const rows = rowsNow();
+  const out = new Map<object, Stretch>();
+  for (const id of work.marks.keys()) {
+    const [row, at] = [rows.get(id), work.spans!.get(id)!];
+    if (!row) continue;
+    const had = out.get(row);
+    out.set(row, { ...row, start: Math.min(at.start, had?.start ?? Infinity), end: Math.max(at.end, had?.end ?? 0) });
+  }
+  return [...out.values()];
+}
+
+/** Where the traces' pieces are drawn, before the timeline shows the change. */
+function placed(traces: readonly Trace[], step: number): PlacedTrace[] {
+  if (!traces.length) return [];
+  const rows = rowsNow();
   const out = new Map<string, PlacedTrace>();
   for (const t of traces) {
     const row = rows.get(t.of);
     if (!row) continue;
-    const [top, height] = [parseFloat(row.style.top), parseFloat(row.style.height)];
+    const { top, height } = row;
     // The words of one line that all moved leave one outline, not one each on top of the others.
     const near = [...out.values()].find((o) => o.top === top && !o.cut && !t.cut && t.start <= o.end && t.end >= o.start);
     if (near) {
@@ -167,7 +197,7 @@ function placed(traces: readonly Trace[], step: number): PlacedTrace[] {
 /** Forgets it all: the line was closed, the person went on editing, or another project is open. */
 export function forgetAgentWork(): void {
   clearTimeout(quiet);
-  if (get().steps.length || get().marks.size || get().traces.length || get().stretch) set(NOTHING);
+  if (get().steps.length || get().marks.size || get().traces.length || get().stretches.length) set(NOTHING);
 }
 
 /** The line was closed: the timeline follows nobody. */
@@ -211,13 +241,16 @@ function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: 
     count: s.count + 1,
     last: Date.now(),
     quiet: false,
+    // The rows can be others now.
+    stretches: [],
     traces: late ? s.traces : [...s.traces, ...placed(work.traces, step)],
     touched: together(s.touched, work.ids.map((id) => [id, work.marks.get(id) ?? {}] as const)),
     ...(s.following && still && work.span ? { going: { ids: new Set(work.ids), span: work.span } } : {}),
   });
   if (late && work.marks.size > FEW) {
-    set({ stretch: { n: step, span: work.reach! } });
-    setTimeout(() => get().stretch?.n === step && set({ stretch: null }), LIT_MS);
+    const stretches = stretched(work);
+    set({ stretches });
+    setTimeout(() => get().stretches === stretches && set({ stretches: [] }), LIT_MS);
   } else light(work.marks, step);
   if (work.traces.length && !late) setTimeout(() => set((x) => ({ traces: x.traces.filter((t) => t.n !== step) })), TRACE_MS);
   clearTimeout(quiet);

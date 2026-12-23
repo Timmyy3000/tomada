@@ -101,13 +101,15 @@ export function BarLit({ bar, width, ppf }: { bar: LayerBar; width: number; ppf:
 /** Where something was, or was cut, on the rows of the timeline. */
 export const AgentTraces = memo(function AgentTraces({ heads, ppf }: { heads: number; ppf: number }) {
   const traces = useAgentWork((s) => s.traces);
-  const stretch = useAgentWork((s) => s.stretch);
+  const stretches = useAgentWork((s) => s.stretches);
   return (
     <>
       {traces.map((t) => (
         <Trace key={t.key} of={t} heads={heads} left={heads + timeToX(t.start, ppf)} width={timeToX(t.end - t.start, ppf) - 2} />
       ))}
-      {stretch && <span className={css.stretch} style={{ left: heads + timeToX(stretch.span[0], ppf), top: RULER_HEIGHT, width: Math.max(2, timeToX(stretch.span[1] - stretch.span[0], ppf) - 2) }} data-agent-lit="stretch" aria-hidden />}
+      {stretches.map((s) => (
+        <span key={s.top} className={css.stretch} style={{ left: heads + timeToX(s.start, ppf), top: s.top, width: Math.max(2, timeToX(s.end - s.start, ppf) - 2), height: s.height }} data-agent-lit="stretch" aria-hidden />
+      ))}
     </>
   );
 });

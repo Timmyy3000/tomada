@@ -33,8 +33,8 @@ export interface Work {
   says: string;
   /** Everything it touched, also what only became shorter. */
   ids: string[];
-  /** From the first to the last of all it touched. */
-  reach?: [Frames, Frames];
+  /** When each of those is. */
+  spans?: ReadonlyMap<string, { start: Frames; end: Frames }>;
   /** Where in the film. Absent for what is nowhere in it, as its settings. */
   span?: [Frames, Frames];
 }
@@ -299,7 +299,7 @@ export function workOf(from: Sequence, now: Sequence, media: readonly MediaAsset
     return says ? { ...work, says } : null;
   }
   work.ids = [...items.keys()];
-  work.reach = [...items.values()].reduce<[Frames, Frames]>(([a, b], i) => [Math.min(a, i.start), Math.max(b, i.end)], [Infinity, -Infinity]);
+  work.spans = items;
   const [before, after] = [thingsOf(from, media), thingsOf(now, media)];
   // Its name stays with what was taken out: nothing else says what it was.
   for (const [id, item] of items) if (item.did === "took") work.traces.push({ of: id, start: item.start, end: item.end, name: before.get(id)!.part?.get(id) ?? before.get(id)!.name });

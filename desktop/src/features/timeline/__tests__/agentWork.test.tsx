@@ -339,11 +339,15 @@ describe("an agent at work on the timeline", () => {
       expect(line()!.closest("[data-film-plays]")).toBeNull();
     });
 
-    it("shows many at once as one stretch, and each of them when asked for again", async () => {
+    it("shows many at once as one stretch on their row, and each of them when asked for again", async () => {
       const { agent } = await playing();
       await agent((seq) => void seq.clips.push(...Array.from({ length: 30 }, (_, i) => ({ ...seq.clips.find((c) => c.id === "c-title")!, id: `n${i}`, start: 1000 + i * 10, duration: 8 }))));
       later();
-      expect([...document.querySelectorAll<HTMLElement>("[data-agent-lit]")].map((el) => el.dataset.agentLit)).toEqual(["stretch"]);
+      const shown = [...document.querySelectorAll<HTMLElement>("[data-agent-lit]")];
+      expect(shown.map((el) => el.dataset.agentLit)).toEqual(["stretch"]);
+      // Only on the row they are on: nothing else changed.
+      const row = document.querySelector('[data-clip-id="n0"]')!.closest<HTMLElement>("[data-track-id]")!;
+      expect([shown[0]!.style.top, shown[0]!.style.height]).toEqual([row.style.top, row.style.height]);
       act(() => void vi.advanceTimersByTime(LIT_MS));
       expect(document.querySelector("[data-agent-lit]")).toBeNull();
       act(() => void vi.advanceTimersByTime(QUIET_MS));
