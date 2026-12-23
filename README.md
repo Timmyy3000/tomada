@@ -28,6 +28,16 @@ You can edit by hand, or ask an agent to do it. The agent uses your own Claude C
 
 There’s no macOS or Linux app yet.
 
+## Use it from your agent, without the app
+
+On Windows and Linux, 64-bit, one command connects Tomada to Claude Code or Codex. It shows the change first, and `--undo` takes it back:
+
+```sh
+npx tomada setup
+```
+
+It needs Node 20 or newer. The [package's page](https://www.npmjs.com/package/tomada) says what it downloads and changes. It doesn't run on a Mac yet.
+
 ## Try the engine locally
 
 The example generates its own footage and drives the engine over the Model Context Protocol (MCP). You can run it without an AI account or your own media.
