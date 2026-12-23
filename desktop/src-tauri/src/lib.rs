@@ -345,6 +345,7 @@ pub fn run() {
             dev_app::dev_projects,
             reveal::reveal_path,
             reveal::play_video,
+            reveal::open_release_page,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill,

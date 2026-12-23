@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Gear, useGearLabel } from "../settings/Gear";
 import { Check, CircleAlert, Clapperboard, Ellipsis, Film, FolderOpen, FolderSearch, ListX, LoaderCircle, Play, Plus, Search, Settings, TriangleAlert, Upload, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Chip } from "../../components/Chip";
@@ -720,8 +721,10 @@ function SettingsButton() {
   const open = useEditor((s) => s.settings !== null);
   const openSettings = useEditor((s) => s.openSettings);
   return (
-    <IconButton label="Settings" aria-keyshortcuts={ariaKeys("Ctrl+Comma")} aria-haspopup="dialog" aria-expanded={open} onClick={() => openSettings()}>
-      <Settings size={18} aria-hidden />
+    <IconButton label={useGearLabel()} aria-keyshortcuts={ariaKeys("Ctrl+Comma")} aria-haspopup="dialog" aria-expanded={open} onClick={() => openSettings()}>
+      <Gear>
+        <Settings size={18} aria-hidden />
+      </Gear>
     </IconButton>
   );
 }
