@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, Info, MessageSquare, MessagesSquare, Pencil, Plus, Scissors, Search } from "lucide-react";
+import { COMPUTER } from "../../platform";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { PROVIDER_LABEL } from "../../adapter/agent";
@@ -274,7 +275,7 @@ function ConnectAgent() {
   return (
     <div className={styles.start}>
       <h3 className={styles.startTitle}>Connect an agent</h3>
-      <p className={styles.startText}>Tomada works with an agent on this PC, signed in with your own account. Install one of these, then connect it in Settings.</p>
+      <p className={styles.startText}>Tomada works with an agent on this {COMPUTER}, signed in with your own account. Install one of these, then connect it in Settings.</p>
       <ul className={styles.agents}>
         {(["claude", "codex"] as const).map((id) => (
           <li key={id}>

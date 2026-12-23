@@ -13,6 +13,9 @@ export const isHistoryModifier = (e: Pick<KeyboardEvent, "ctrlKey" | "metaKey">,
 /** Who couldn't open a file or show it. */
 export const SYSTEM = isMac ? "Your Mac" : "Windows";
 
+/** The computer Tomada runs on. */
+export const COMPUTER = isMac ? "Mac" : "PC";
+
 const SIGNS: Record<string, string> = { Control: "⌃", Alt: "⌥", Shift: "⇧", Ctrl: "⌘" };
 const NAMES: Record<string, string> = { Delete: "⌦", Del: "⌦", Backspace: "⌫" };
 

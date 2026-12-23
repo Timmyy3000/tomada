@@ -1,5 +1,6 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
 import { Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
+import { COMPUTER } from "../../platform";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -178,7 +179,7 @@ function About() {
       {isTauri() && (
         <section>
           <Button onClick={() => void openLogFolder().then(() => setProblem(null), (e: Error) => setProblem(e.message))}>Open log folder</Button>
-          <p className={styles.help}>The log stays on this PC. It says what the preview and the engine did and when, never the names of your files or words from your projects.</p>
+          <p className={styles.help}>The log stays on this {COMPUTER}. It says what the preview and the engine did and when, never the names of your files or words from your projects.</p>
           {problem && (
             <p role="alert" className={styles.problem}>
               {problem}
