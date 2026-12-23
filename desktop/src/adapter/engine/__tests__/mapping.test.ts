@@ -808,6 +808,27 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(ops(move(["v"]), pair("l1").slice(0, 1))).toEqual([{ op: "move_clip", id: "v", delta_frames: 30 }]);
   });
 
+  it("changes one of a pair where the app means one: Alt on an edge, Alt+click and Delete, a track that goes", () => {
+    // As useClipDrag sends an edge dragged with Alt.
+    const edge: EditOp = { type: "batch", ops: [{ type: "trim", clipId: "s", edge: "end", delta: -5 }] };
+    expect(ops(edge, pair("l1"))).toEqual([{ op: "trim_clip", id: "s", edge: "end", delta_frames: -5, alone: true }]);
+    expect(ops({ type: "delete", clipIds: ["v"] }, pair("l1"))).toEqual([{ op: "remove_clip", id: "v", alone: true }]);
+    // Only to another track: its partner stays where it is.
+    const up = [...pair("l1"), clip("w", "video", 1, "5", "1")];
+    expect(ops({ type: "move", clipIds: ["v", "s"], delta: 0, tracks: { v: "V2" } }, up)).toEqual([{ op: "move_clip", id: "v", track: 1, alone: true }]);
+    // The upper track goes with what is on it; the sounds of its clips are on another one, and stay.
+    const upper = [clip("w", "video", 0, "0", "1"), linked(clip("v", "video", 1, "0", "2"), "l1"), linked(clip("v2", "video", 1, "4", "1"), "l2"), linked(clip("s", "audio", 0, "0", "2"), "l1"), linked(clip("s2", "audio", 0, "4", "1"), "l2")];
+    expect(ops({ type: "removeTrack", trackId: "V2" }, upper)).toEqual([{ op: "remove_clip", id: "v", alone: true }, { op: "remove_clip", id: "v2", alone: true }]);
+    // A pair only its names tell of: the engine takes nothing along.
+    expect(ops({ type: "delete", clipIds: ["v"] }, pair())).toEqual([{ op: "remove_clip", id: "v" }]);
+  });
+
+  it("means some of several linked clips, not the rest", () => {
+    const three = [...pair("l1"), linked(clip("mic", "audio", 1, "0", "2"), "l1")];
+    expect(ops({ type: "move", clipIds: ["v", "s"], delta: 3 }, three).map((o) => (o as { alone?: true }).alone)).toEqual([true, true]);
+    expect(ops({ type: "move", clipIds: ["v", "s", "mic"], delta: 3 }, three).some((o) => "alone" in o)).toBe(false);
+  });
+
   it("splits both at one moment, and leaves a partner that isn't under the cut to the engine", () => {
     const split = (clips: EngineClip[]) => ops({ type: "split", clipIds: ["v"], at: 30 }, clips);
     expect(split(pair("l1")).map((o) => o.op)).toEqual(["split_clip", "split_clip"]);
