@@ -16,12 +16,14 @@ export type CodexProcess = LineIO & { kill(): void };
  * Codex features that reach past the workspace. Checked against codex 0.179 app-server and each model its picker
  * listed: with these off, a turn asked to read C:/Windows/win.ini, through sub-agents too, has no way to. unified_exec
  * isn't here because 0.179 keeps it on whatever the config says; with shell_tool off it runs nothing, and a command
- * that starts anyway stops the turn (see CodexSession).
+ * that starts anyway stops the turn (see CodexSession). 0.178 and 0.180 offer each of the 15 models they know the same
+ * tools as 0.179, word for word, and refuse the same when a model calls for more, in the JavaScript tool and in
+ * sub-agents too. Codex's web search, which runs at OpenAI, stays on in all three.
  */
 export const LOCKED_FEATURES = ["shell_tool", "code_mode_host", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals", "tool_suggest", "web_search_cached"];
 
 /** Codex releases (major.minor) the lock was checked on, against every model the picker listed. Any other is refused. */
-export const VERIFIED_CODEX = ["0.179"];
+export const VERIFIED_CODEX = ["0.178", "0.179", "0.180"];
 
 const UNSUPPORTED = "This Codex version isn't supported yet.";
 

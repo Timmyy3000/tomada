@@ -90,13 +90,15 @@ describe("Codex through codex app-server", () => {
     const on = fakeCodex(LOCKED_FEATURES.map((name) => ({ name, enabled: name === "view_image" })));
     await expect(new CodexProvider(() => on.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("Tomada couldn't turn off: view_image.");
 
-    for (const version of ["1.0.0", "0.180.0", "0.178.3"]) {
+    for (const version of ["1.0.0", "0.181.0", "0.177.3"]) {
       const next = fakeCodex(undefined, `codex/${version} (Windows)`);
-      await expect(new CodexProvider(() => next.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow(`This Codex version isn't supported yet. Tomada was checked with Codex 0.179; this is ${version}.`);
+      await expect(new CodexProvider(() => next.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow(`This Codex version isn't supported yet. Tomada was checked with Codex 0.178, 0.179, 0.180; this is ${version}.`);
       expect(next.sent.some((m) => m.method === "thread/start")).toBe(false);
     }
-    const patch = fakeCodex(undefined, "codex/0.179.4 (Windows)");
-    await expect(new CodexProvider(() => patch.proc).open({ cwd: "C:/work", mcp: null })).resolves.toBeTruthy();
+    for (const version of ["0.178.0", "0.179.4", "0.180.0"]) {
+      const checked = fakeCodex(undefined, `codex/${version} (Windows)`);
+      await expect(new CodexProvider(() => checked.proc).open({ cwd: "C:/work", mcp: null })).resolves.toBeTruthy();
+    }
     expect(codexVersion("tomada/0.181.2 (Windows 10.0.26300; x86_64) xterm")).toBe("0.181.2");
   });
 
