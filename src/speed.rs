@@ -324,9 +324,8 @@ impl Making<'_> {
         partners(self.tl, self.clip).next().is_some()
     }
 
-    fn step(&mut self, op: Op, of: &Clip) {
-        let partner = (of.id != self.clip.id).then(|| (of.id.clone(), self.clip.id.clone()));
-        self.steps.push(Step { op, partner });
+    fn step(&mut self, op: Op) {
+        self.steps.push(Step { op, partner: None });
     }
 
     /// The clip that holds what `self.clip` shows at `at`, for `lasts` seconds from there.
@@ -358,7 +357,7 @@ impl Making<'_> {
             return Err(invalid(format!("the hold cuts the sound of clip {:?} at {at} s, and {:?} {fade}: hold another frame or for another duration, or shorten the fade with set_fade first", self.clip.id, of.id)));
         }
         let links = self.linked().then_some(links);
-        self.step(Op::SplitClip { id: name, at: Some(at), frame: None, new_id: Some(id), source_in: None, alone: false, links }, of);
+        self.step(Op::SplitClip { id: name, at: Some(at), frame: None, new_id: Some(id), source_in: None, alone: false, links });
         Ok(())
     }
 
@@ -377,7 +376,7 @@ impl Making<'_> {
                 let next = self.tl.clips.iter().filter(|o| (o.stream, o.track) == (p.stream, p.track) && o.start >= until).map(|o| o.start).min();
                 let to = [file, next].into_iter().flatten().fold(back, Time::min);
                 if level && to > until {
-                    self.step(Op::TrimClip { id: p.id.clone(), edge: Edge::End, to: Some(to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: true }, p);
+                    self.step(Op::TrimClip { id: p.id.clone(), edge: Edge::End, to: Some(to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: true });
                 }
                 continue;
             }
@@ -393,7 +392,7 @@ impl Making<'_> {
             } else if p.start >= at && !(inside(back) && back < until) {
                 // Whole, it goes with the part of the picture it begins under.
                 let with = if p.start >= back { last.clone() } else { held.clone() };
-                self.step(Op::LinkClips { clips: vec![p.id.clone()], linked: None, links: Some(vec![with]) }, p);
+                self.step(Op::LinkClips { clips: vec![p.id.clone()], linked: None, links: Some(vec![with]) });
             }
         }
         if back < until {
@@ -401,9 +400,9 @@ impl Making<'_> {
             self.cut(c, c.id.clone(), back, id, [first, last])?;
         }
         if at == c.start {
-            self.step(Op::RemoveClip { id: c.id.clone(), alone: true }, c);
+            self.step(Op::RemoveClip { id: c.id.clone(), alone: true });
         } else if at < until {
-            self.step(Op::TrimClip { id: c.id.clone(), edge: Edge::End, to: Some(at), delta_frames: None, restore: None, shortens: false, source_in: None, alone: true }, c);
+            self.step(Op::TrimClip { id: c.id.clone(), edge: Edge::End, to: Some(at), delta_frames: None, restore: None, shortens: false, source_in: None, alone: true });
         }
         hold.link = held;
         // Only a hold that goes past the clip's end needs room.
@@ -411,7 +410,7 @@ impl Making<'_> {
             let by = back.minus(if at == until { at } else { until })?;
             self.make_room(&hold, until, by, Vec::new(), push)?;
         }
-        self.steps.push(Step { op: Op::RestoreClip { clip: hold }, partner: None });
+        self.step(Op::RestoreClip { clip: hold });
         Ok(())
     }
 
@@ -436,7 +435,7 @@ impl Making<'_> {
         debug_assert!(!ends || !behind.contains(&c.id));
         self.make_room(&hold, at, hold.duration, behind, push)?;
         hold.link = None;
-        self.steps.push(Step { op: Op::RestoreClip { clip: hold }, partner: None });
+        self.step(Op::RestoreClip { clip: hold });
         Ok(())
     }
 
@@ -466,7 +465,7 @@ impl Making<'_> {
             }
         }
         if !behind.is_empty() {
-            self.steps.push(Step { op: Op::ShiftClips { clips: behind, by }, partner: None });
+            self.step(Op::ShiftClips { clips: behind, by });
         }
         Ok(())
     }
