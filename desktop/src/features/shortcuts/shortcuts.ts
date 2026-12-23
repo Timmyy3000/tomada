@@ -33,6 +33,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { action: "History", keys: [HISTORY_KEYS], tab: "Editing" },
       { action: "Split at playhead", keys: ["Ctrl+K", "Ctrl+B"], tab: "Editing" },
       { action: "Split every track", keys: ["Ctrl+Shift+K", "Ctrl+Shift+B"], tab: "Editing" },
+      { action: "Separate or link picture and sound", keys: ["Ctrl+L"], tab: "Editing" },
       { action: "Delete, close the gap", keys: ["Shift+Delete", "Alt+Backspace"], tab: "Editing" },
       { action: "Trim start to playhead", keys: ["Q"], tab: "Editing" }, // Timeline ripple (13E)
       { action: "Trim end to playhead", keys: ["W"], tab: "Editing" },

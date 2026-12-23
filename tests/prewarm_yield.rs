@@ -49,7 +49,7 @@ fn build(ws: &mut Workspace) -> i64 {
     let mut ops = Vec::new();
     for i in 0..4u32 {
         let media = ws.media_import(P, &format!("s{i}.m4a")).unwrap().hash;
-        ops.push(Op::AddClip { id: Some(format!("a{i}")), media, stream: Stream::Audio, track: i, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(60), gains: vec![], resampler: None, framing: None, still: false });
+        ops.push(Op::AddClip { id: Some(format!("a{i}")), media, stream: Stream::Audio, track: Some(i), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(60), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None });
     }
     ws.edit_apply(P, 0, &ops, None, None).unwrap().revision
 }

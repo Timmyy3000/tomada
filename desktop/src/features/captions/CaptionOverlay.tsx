@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type CSSProperties } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { cueAt, styleOf } from "../../domain/captions";
 import type { Frames, Sequence } from "../../domain/types";
 import styles from "./CaptionOverlay.module.css";
@@ -31,12 +31,52 @@ function fitToWidestLine(el: HTMLElement) {
   el.style.width = "";
   const range = document.createRange?.();
   if (!range?.getClientRects) return;
-  range.selectNodeContents(el);
+  range.selectNodeContents(el.firstChild ?? el);
   const widths = lineWidths(Array.from(range.getClientRects()));
   if (widths.length < 2) return;
   const widest = Math.max(...widths);
   // A hair over, so rounding to layout units never makes the widest line wrap.
   el.style.width = `${widest + 0.05}px`;
+}
+
+/** A line of an outlined caption: its words, and where they begin, px from the caption's left and top. */
+export interface DrawnLine {
+  text: string;
+  x: number;
+  /** Its baseline. */
+  y: number;
+}
+
+/**
+ * The lines the browser broke the caption into. An outline is drawn of all of them before the letters of any: a stroke of
+ * the text itself goes line by line, over the letters of the line above, and with spikes where the engine's is round.
+ */
+function linesOf(el: HTMLElement): DrawnLine[] {
+  const words = el.firstChild;
+  const range = document.createRange?.();
+  if (!(words instanceof Text) || !range?.getClientRects) return [];
+  const box = el.getBoundingClientRect();
+  const css = getComputedStyle(el);
+  const tall = parseFloat(css.lineHeight);
+  const pen = document.createElement("canvas").getContext("2d");
+  if (pen) pen.font = css.font;
+  const m = pen?.measureText("x");
+  const down = tall / 2 + (m ? (m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2 : 0);
+  const lines: (DrawnLine & { row: number })[] = [];
+  for (let i = 0; i < words.length; i++) {
+    range.setStart(words, i);
+    range.setEnd(words, i + 1);
+    const r = range.getClientRects()[0];
+    const char = words.data[i]!;
+    let line = lines.at(-1);
+    if (r && /\S/.test(char)) {
+      const row = Math.round(((r.top + r.bottom) / 2 - box.top) / tall - 0.5);
+      if (line?.row !== row) lines.push((line = { row, text: "", x: Infinity, y: row * tall + down }));
+      line.x = Math.min(line.x, r.left - box.left);
+    }
+    if (line) line.text += char;
+  }
+  return lines.map(({ text, x, y }) => ({ text: text.trimEnd(), x, y }));
 }
 
 /**
@@ -48,27 +88,38 @@ export function CaptionOverlay({ seq, frame }: { seq: Sequence; frame: Frames })
   const cue = track && !track.hidden ? cueAt(seq, frame) : undefined;
   const s = track && cue ? styleOf(track, cue) : undefined;
   const ref = useRef<HTMLSpanElement>(null);
+  const outlined = !!s?.outline;
+  const [lines, setLines] = useState<DrawnLine[]>([]);
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    fitToWidestLine(el);
+    const measure = () => {
+      fitToWidestLine(el);
+      setLines((was) => (outlined ? linesOf(el) : was.length ? [] : was));
+    };
+    measure();
     // The frame box scales with the viewer, and the text with it: fit again when it does.
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => fitToWidestLine(el));
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     if (el.parentElement) ro?.observe(el.parentElement);
     // A face loads when it is first used (Bold, or another alphabet's file), after this measured its stand-in: fit
     // again once the faces this text needs are in.
     let live = true;
     void document.fonts
       ?.load(`${s?.weight} 72px "${s?.font}", "DM Sans"`, el.textContent ?? "")
-      .then(() => live && fitToWidestLine(el), () => {});
+      .then(() => live && measure(), () => {});
     return () => {
       live = false;
       ro?.disconnect();
     };
-  }, [cue?.text, s?.font, s?.weight, s?.size, s?.background, seq.frame.width]);
+  }, [cue?.text, s?.font, s?.weight, s?.size, s?.background, outlined, seq.frame.width]);
 
   if (!track || !cue || !s) return null;
+  const letters = lines.map((l, i) => (
+    <text key={i} x={l.x} y={l.y}>
+      {l.text}
+    </text>
+  ));
   const px = (n: number) => `calc(${n / seq.frame.width} * 100cqw)`;
   return (
     <div className={styles.place} data-position={s.position} style={{ "--cap-pad": px(seq.frame.height * 0.08) } as CSSProperties} data-testid="viewer-caption">
@@ -76,9 +127,18 @@ export function CaptionOverlay({ seq, frame }: { seq: Sequence; frame: Frames })
         ref={ref}
         className={styles.text}
         data-background={s.background}
-        style={{ fontFamily: `"${s.font}", var(--font-sans)`, fontWeight: s.weight, fontSize: px(s.size) }}
+        data-outlined={(outlined && lines.length > 0) || undefined}
+        style={{ fontFamily: `"${s.font}", var(--font-sans)`, fontWeight: s.weight, fontSize: px(s.size), color: s.color, ...(outlined ? { "--cap-outline": px(s.outline) } : {}) } as CSSProperties}
       >
         {cue.text}
+        {outlined && lines.length > 0 && (
+          <svg className={styles.drawn} aria-hidden>
+            <g className={styles.outline} fill={s.outlineColor} stroke={s.outlineColor}>
+              {letters}
+            </g>
+            <g fill={s.color}>{letters}</g>
+          </svg>
+        )}
       </span>
     </div>
   );

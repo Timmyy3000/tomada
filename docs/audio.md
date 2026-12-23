@@ -46,6 +46,24 @@ What does not change: every sample of that clip outside the interval, and every 
 - A clip with a level shows `gain_db` in `timeline_inspect` and full `project_status`. It is an edit like any other and undoes exactly.
 - A project with a clip level needs contract 0.16.0. An older engine reports `newer_format`.
 
+## A level that moves: keys
+
+```json
+{ "op": "set_keyframes", "clip": "music-1", "property": "gain", "keys": [
+  { "at": 0, "value": -24 }, { "at": 4, "value": -9, "ease": "smooth" }, { "at": 10, "value": -9 }, { "at": "21/2", "value": -18 } ] }
+```
+
+- An audio clip's level can take its values from keys, as the picture's properties do: `set_keyframe`, `move_keyframe`, `remove_keyframe`, `clear_keyframes` and `set_keyframes` with `property: "gain"`. A value is in decibels, from -120 to 24. `at` is seconds from the clip's start. From contract 0.50.0 on.
+- The level is held before the first key and after the last. Between two keys it moves in decibels, with the later key's `ease`, so a steady move sounds steady. An ease that runs past its key, such as `spring`, stays between -120 and 24 dB.
+- Every sample takes the level at its own instant, `sample / rate`. A key may lie between two samples.
+- While a clip has keys, the level of `set_clip_gain` is not used. A commit that puts the first key on a clip with a level, or changes the level under its keys, says so in `notes`. It comes back when the last key is removed.
+- Fades, level changes and ducks work on top as before: all the factors of a sample are multiplied, and the sample is rounded once.
+- Keys belong to the clip. `move_clip` takes them along, `trim_clip` keeps each on its sound, and `split_clip` leaves both halves every key, so no sample changes; `join_clips` puts them back together. Keys outside the clip still shape the level inside it.
+- Playback (`render_pcm_window`), previews and every export mix through one function, so the app plays the samples the export holds.
+- The level is worked out with addition, multiplication and division alone, so it is the same bits on every machine.
+
+A word that is too loud is still a job for `set_gain`, and a clean start or end for `set_fade`. Keys are for a level that goes somewhere: a slow build, or a voice that drifts away from the microphone.
+
 ## Fades
 
 ```json
@@ -88,7 +106,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - `set_master_gain` is the master fader, stored in the project. The sum of the heard tracks is multiplied by it once, and the result rounded once. `project_status` carries it as `timeline.master_gain_db` when it is not 0.
 - Both are edits like any other and undo exactly. `timeline_inspect` shows a track's level on the track as `gain_db`, when it is not 0.
 - Both reach every mix: `render_audio`, `audio_measure`, `render_range`, `render_compare`, and a mix narrowed with `tracks`, where a track keeps its level. A `loudness_target` measures the mix with them and then sets its own level on top.
-- The whole chain for one output sample, in 64-bit floats with one rounding per step: each clip sample is scaled once by ((fade in × fade out) × level change × (clip level × track level)) × duck; the clips are summed in timeline order; the sum is scaled once by the master level; and `render_audio`'s own `master_gain_db` or loudness level, when there is one, scales that once more. A factor of exactly 1 is skipped, so a project with no levels sounds bit for bit as it did before levels existed.
+- The whole chain for one output sample, in 64-bit floats with one rounding per step: each clip sample is scaled once by ((fade in × fade out) × level change × (clip level × track level)) × duck, where the clip level is that of its keys at that sample when it has any; the clips are summed in timeline order; the sum is scaled once by the master level; and `render_audio`'s own `master_gain_db` or loudness level, when there is one, scales that once more. A factor of exactly 1 is skipped, so a project with no levels sounds bit for bit as it did before levels existed.
 - A project with a track level or a master level needs contract 0.18.0. An older engine reports `newer_format` rather than play it wrongly.
 
 ### Solo is for listening, not stored
@@ -150,7 +168,7 @@ A project with a resampled clip needs contract 0.13.0. An engine at 0.12.0 repor
 - `start` and `end` name the first sample at or after each instant. Nothing is widened to frames.
 - `tracks` mixes only some tracks.
 - `master_gain_db` is one fixed level for this render, default 0, on top of the project's own master level. At a fixed level, any range is the same samples as that range of a longer render, and the same range of two revisions can be compared sample for sample.
-- Every sample is a function of the timeline and its own position. Nothing carries from one sample to the next, so there is no history, lookahead or tail to account for yet. That will change when filters or compressors arrive.
+- Every sample is a function of the timeline and its own position. Nothing carries from one sample to the next, so there is no history, lookahead or tail to account for. The limiter of a finished mix looks ahead and holds on; it works on the whole programme at once.
 
 To preview an edit, render the edited interval with a little on each side.
 
@@ -209,7 +227,62 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 - `true_peak_dbtp`: the highest level between samples, estimated at four times the sample rate.
 - `sample_peak_dbfs`: the highest sample.
 
-`render_audio` with `loudness_target` measures the whole programme first, whatever range is asked for, and applies one level to all of it. If that level would put the true peak over `peak_ceiling` (default -1 dBTP), the level is set by the ceiling instead, `limited_by_ceiling` is true and the result is quieter than the target. `normalization` reports the measurement before and after. Nothing is compressed or limited.
+It also says when and who, from contract 0.50.0 on:
+
+```json
+"peaks": [{ "at": "7", "true_peak_dbtp": 7.52, "clips": [{ "clip": "hit", "track": 2, "peak_dbfs": 3.85 }, { "clip": "voice", "track": 0, "peak_dbfs": -14.51 }] }],
+"quiet": [["41/2", "43/2"]],
+"clips": [{ "clip": "hit", "track": 2, "at": "7", "offset": "0", "peak_dbfs": 3.85 }]
+```
+
+- `peaks`: the loudest moments, the loudest first, at most five and half a second or more apart. `clips` are what each is made of: the highest sample of each clip within about a millisecond, as it goes into the mix, for at most four clips and none more than 20 dB under the loudest. Clips can add up to more than any one of them, or cancel in part.
+- `quiet`: stretches of half a second or more with no sample over -40 dBFS, as `[start, end]`: the longest ten, in order of time, and `more_quiet` counts the rest.
+- `clips`: each clip's own loudest moment in the range, the loudest first, at most twenty, and `more_clips` counts the rest. `at` is on the timeline, `offset` on the clip, as `set_gain` takes it.
+- Times are exact seconds, taken down to the millisecond. Levels here are rounded to 0.01 dB. A clip's level is its highest sample there and not a true peak, so for a sharp sound, as here, it reads lower than the peak.
+
+`render_audio` with `loudness_target` measures the whole programme first, whatever range is asked for, and applies one level to all of it. If that level would put the true peak over `peak_ceiling` (default -1 dBTP), the level is set by the ceiling instead, `limited_by_ceiling` is true and the result is quieter than the target. `normalization` reports the measurement before and after. Nothing is compressed or limited unless `limiter` is asked for.
+
+`render_range` takes the same `loudness_target`, `peak_ceiling` and `limiter`, so the finished film has the sound `render_audio` gives, to the sample, for the whole film and for any part of it. The numbers are of the sound before it is encoded. `warnings` says so for an `.mp4`: AAC changes the samples and can put a peak a few tenths of a decibel over the ceiling: ask for `peak_ceiling` -1.5 or -2 where that matters.
+
+### The limiter: a few loud moments in the way
+
+```json
+{ "project": "cut.toma", "output": "film.mp4", "loudness_target": -14, "limiter": true }
+```
+
+One pop or one shout can hold a whole mix down, because one level has to keep every peak under the ceiling. With `limiter: true` the level goes to where the target needs it, and only the moments that would pass the ceiling are taken down.
+
+`normalization` then holds, beside the measurement before and after:
+
+```json
+"limiter": {
+  "reached": true,
+  "max_reduction_db": 7.95,
+  "limited_s": 0.33,
+  "places": [
+    { "at": "7", "reduction_db": 7.95, "clips": [{ "clip": "hit", "track": 2, "peak_dbfs": 3.85 }, { "clip": "voice", "track": 0, "peak_dbfs": -14.51 }] },
+    { "at": "7001/500", "reduction_db": 2.65, "clips": [{ "clip": "voice", "track": 0, "peak_dbfs": 2.0 }] }
+  ]
+}
+```
+
+- `reached`: the result is within 0.1 LU of the target.
+- `max_reduction_db`: how far the loudest moment was taken down. `limited_s`: how many seconds were taken down by 1 dB or more.
+- `places`: the moments taken down furthest in the whole programme, the worst first, at most five and half a second or more apart. `at` is in timeline seconds, to the millisecond, and `clips` the clips that make up the peak, as in `audio_measure`, at their level before the mix was brought to its loudness.
+- `note`: only when the target is not reached. It says how many LU are missing, which moment is in the way and what to do about it. Without `limiter` the note is in `normalization` itself.
+
+How it works:
+
+- Peaks are read at four points per sample, as `true_peak_dbtp` is. The level goes down over the 5 ms before a peak, in a smooth curve, and is all the way down when the peak comes. It is held for 10 ms and then comes back, quickly at first: after a peak 8 dB over it takes about 0.4 s to be all the way back. Both sides of the stereo picture move together.
+- A sample with no such peak near it is the mix at one level, rounded once.
+- The true peak of what was made is measured, and the peaks are held a hair lower until it is at or under `peak_ceiling`.
+- It takes a moment down by at most about 12 dB, and by at most about 4 dB on average over 400 ms; the last pass, which makes sure of the ceiling, can go a little over. Past that the limiter would be heard itself: a hole after a pop, or a voice pressed flat. When the target needs more, the result is the loudest mix that keeps to both, `reached` is false and `limited_by_ceiling` is true. These two bounds are a judgement, and have not been checked by ear on many kinds of sound.
+- The whole programme is mixed and limited whatever range is asked for, so a range has the same samples as that range of the whole. At one level the limiter gives the same samples on every machine, since it uses no maths library. The level itself is searched for by measuring loudness, which does use one: it is rounded to a hundredth of a decibel, so machines almost always agree on it, and a rare one can land a hundredth beside.
+- It is an option of the call and not part of the project. `render_pcm_window`, and so the app's playback, plays the mix without it.
+
+A clip that holds a sample which is infinite or not a number has no loudness, and neither has a mix with it: `loudness_target` and `audio_measure` refuse it and name the clip and the time.
+
+A long mix is measured and limited in blocks, so an hour takes no more memory than a minute. It waits meanwhile in a scratch file beside the output (for `audio_measure`, in the system's folder for temporary files), 8 bytes a sample: 1.4 GB for an hour at 48 kHz. A range of `render_audio` and `audio_measure` can be 518,400,000 samples long, 3 hours at 48 kHz.
 
 ### How far to trust the numbers
 
@@ -219,10 +292,10 @@ Loudness is a separate step for the finished programme. It is not part of a prev
 
 ## Limits
 
-- Levels of clips and of parts of clips, linear fades, mute by track, and ducking by where clips are placed. No fade curves, buses, equalisers, compressors or limiters. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
+- Levels of clips, of parts of clips and by keys, linear fades, mute by track, and ducking by where clips are placed. No fade curves, buses, equalisers or compressors, and no limiter but the one for the finished mix. Ducking does not follow the level of the voice: there is no detector, so it cannot tell a pause from a word inside one clip, and it reports nothing about sources that are already mixed.
 - A clip's sound must be mono or stereo. Mono is copied to both sides at full level. A file with more channels, such as 5.1, is refused when a clip of its sound is placed: there is no downmix, so make a stereo copy and import that. Its picture can still be used.
 - Sources between 8 and 192 kHz are resampled; others are refused unless they are at the timeline's rate. The resampler is one fixed filter with no quality setting, and it rings for about 1.5 ms either side of a click, as any filter this sharp does. A pair of rates with no small ratio between them, such as 47,999 to 48,000 Hz, is slow to resample: about a second for each second of sound, once, until the cache holds it.
-- Level changes, clip and track levels, the master level, fades, roles, mute and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
+- Level changes, clip and track levels, level keys, the master level, fades, roles, mute and ducks are not written to the OpenTimelineIO export; the export report lists them as dropped, and every exported track plays. A track note carries both names, such as `audio track 5 (A2)`: the project's track number and the track's name in the exported file.
 - A duck cannot be driven by one selected clip. It answers to every clip on tracks with the roles it names. Ducking the tracks marked music under a single chosen voice clip, and saying so when no track is marked music, is planned and not built.
 - A piece of sound that is not in the cache is decoded from the start of its file, one FFmpeg process per clip. A preview that misses the cache is slow: a third of a second to two seconds per file in our measurements.
 - The whole mix is held in memory. A mix or a measurement is limited to one hour at 48 kHz.

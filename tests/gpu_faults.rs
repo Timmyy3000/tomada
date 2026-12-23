@@ -43,7 +43,7 @@ impl Drop for Root {
 fn build(ws: &mut Workspace) -> (i64, i64) {
     ws.project_create_timeline(P, 160, 90, Time::int(30), Some(48000)).unwrap();
     let media = ws.media_import(P, "clip.mp4").unwrap().hash;
-    let clip = Op::AddClip { id: Some("one".into()), media, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false };
+    let clip = Op::AddClip { id: Some("one".into()), media, stream: Stream::Video, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
     let a = ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision;
     let cue: Op = serde_json::from_value(json!({ "op": "add_cue", "id": "c", "start": "0", "end": "2", "text": "Hello" })).unwrap();
     (a, ws.edit_apply(P, a, &[cue], None, None).unwrap().revision)

@@ -1,0 +1,72 @@
+# Tomada
+
+Tomada is a local video editor that agents can use. This package connects it to Claude Code, Codex or any other [MCP](https://modelcontextprotocol.io) client. Your agent cuts, places titles, mixes sound, looks at frames and exports a video, and you can undo every edit. Projects, footage and rendering stay on your computer.
+
+It's an early alpha, for **Windows and Linux, 64-bit**. **It doesn't run on a Mac yet;** a Mac version is being worked on.
+
+```sh
+npx tomada setup
+```
+
+That connects it to your agent. Then open the agent in a folder with a video and ask: "Use Tomada to cut the first two seconds and show me a frame."
+
+`bunx tomada` works the same way.
+
+## The commands
+
+| Command | What it does |
+|---|---|
+| `npx tomada setup` | Connects Tomada to Claude Code and Codex, whichever you have. It shows the change and asks first. |
+| `npx tomada app` | Windows only: downloads the desktop app, checks it, installs it and opens it. It asks first. |
+| `npx tomada` | Starts the MCP server. Your agent does this by itself. It works in the folder it's started in, and in the desktop app's project folders if you use the app. `--root <folder>` names another. |
+
+`npx tomada ffmpeg` says which FFmpeg is used and offers a download if you need one. `npx tomada help` lists everything.
+
+For another MCP client:
+
+```json
+{ "mcpServers": { "tomada": { "command": "npx", "args": ["-y", "tomada"] } } }
+```
+
+## What you need
+
+- Windows 10 or 11, or Linux with glibc 2.28 or newer (not Alpine)
+- Node 20 or newer
+- A graphics driver: DirectX 12 on Windows, Vulkan on Linux. A server without a graphics card can use Mesa's software driver (`mesa-vulkan-drivers`), but it's slow.
+
+## What it downloads
+
+Installing the package runs no scripts. These come later, and only if you agree:
+
+- **FFmpeg 9.0.2**, if your system has none that will do: 115 MB on Windows, 67 MB on Linux. It comes from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [Martin Riedl's build server](https://ffmpeg.martin-riedl.de), and is checked against a hash in this package. It's a separate program under the GNU GPL 3.
+- **The desktop app**, from [Tomada's releases on GitHub](https://github.com/Timmyy3000/tomada/releases), checked the same way.
+- **For cutouts,** if you ask your agent to cut out a person or thing: the models and ONNX Runtime, the program that runs them, together about 140 MB. They come from Hugging Face, GitHub and PyPI, and each file is checked against its hash. They go to `%LOCALAPPDATA%\Tomada\models` on Windows and `~/.local/share/tomada/models` on Linux.
+
+Tomada sends no usage data. Your agent sends its provider what it reads and sees, as it always does.
+
+## What it changes, and how to undo it
+
+`setup` adds one MCP server called `tomada` to your user settings: `~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex. Everything else in them stays. If you already had a server called `tomada`, it asks before replacing it.
+
+```sh
+npx tomada setup --undo
+```
+
+This removes the server again, or puts back the one that was there. If you changed the entry since, it's left alone. Before it replaces an entry, `setup` checks that it can put it back exactly, and refuses if it can't. Claude Code lets an earlier entry be put back only from an ordinary terminal, not by an agent.
+
+FFmpeg and the notes for undo are in `%LOCALAPPDATA%\Tomada\npm` on Windows and `~/.local/share/tomada/npm` on Linux. Delete that folder after the undo to remove them, and the `models` folder named above to remove what cutouts downloaded. The desktop app is removed under **Settings > Apps**. In the folders you work in, Tomada keeps finished frames in `.tomada-cache`, which you can delete at any time.
+
+`setup` keeps to the version you ran it with. To update, run `npx tomada@latest setup`.
+
+## Known limits
+
+- The Windows programs aren't signed yet. Where Smart App Control is on, Windows blocks them.
+- There's no desktop app for Linux.
+- Projects made with a newer version may not open in an older one.
+- On a computer without a graphics card, rendering is slow.
+
+## Problems
+
+Please [open an issue](https://github.com/Timmyy3000/tomada/issues/new?template=bug_report.yml) with your system, the output of `npx tomada --version`, and what you or your agent did.
+
+[Source and documentation](https://github.com/Timmyy3000/tomada). Tomada is under the MIT License. The licenses of the libraries inside the engine are in its package, in the folder `licenses`.

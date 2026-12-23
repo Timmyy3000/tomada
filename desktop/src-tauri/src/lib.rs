@@ -22,6 +22,7 @@ mod reveal;
 mod scraps;
 mod session;
 mod sidecar;
+mod usage;
 mod video;
 
 use session::{Project, Session};
@@ -258,6 +259,7 @@ pub fn run() {
         .manage(sidecar::Sidecars::new())
         .manage(outside::Listed::default())
         .manage(outside::Looks::default())
+        .manage(usage::Meter::default())
         .setup(|app| {
             log::start(app.handle());
             #[cfg(target_os = "macos")]
@@ -350,7 +352,9 @@ pub fn run() {
             sidecar::sidecar_write,
             sidecar::sidecar_kill,
             live::live_open,
-            live::live_release
+            live::live_release,
+            usage::usage,
+            usage::usage_done
         ])
         .build(context)
         .expect("error while running Tomada")

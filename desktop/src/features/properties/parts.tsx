@@ -9,8 +9,9 @@ import { Menu } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
 import { Section } from "../../components/Section";
 import { framesText } from "../../domain/time";
-import type { Clip, Frames, Project } from "../../domain/types";
+import type { Clip, Frames, Id, Project } from "../../domain/types";
 import { usePoster } from "../media/posters";
+import { timelineCommands } from "../timeline/commands";
 import styles from "./parts.module.css";
 
 /** 0:57.30, to a hundredth: every frame says another time. */
@@ -24,6 +25,12 @@ export function tenths(f: Frames, fps: number): string {
   return `${Math.floor(all / 600)}:${((all % 600) / 10).toFixed(1).padStart(4, "0")}`;
 }
 export const seconds = (f: Frames, fps: number) => `${(f / fps).toFixed(2)} s`;
+
+/** Separates or links what is selected, from a button that goes with it: its clip then has the focus, where the timeline's keys work. */
+export async function pairFrom(button: HTMLElement, clip: Id) {
+  await timelineCommands.pair?.();
+  if (!button.isConnected) document.querySelector<HTMLElement>(`[data-clip-id="${CSS.escape(clip)}"]`)?.focus({ preventScroll: true });
+}
 
 /** What is selected: its picture or icon, its name, what it is and when, and at the right what is done to all of it. */
 export function Head({ picture, name, detail, more, children }: { picture: ReactNode; name: string; detail: string; /** Said on pointing at `detail`. */ more?: string; children?: ReactNode }) {
