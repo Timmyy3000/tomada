@@ -33,7 +33,7 @@ impl Drop for Dir {
 }
 
 fn clip(id: &str, media: &str, start: i64) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 0, start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: Some(0), start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None }
 }
 
 /// The hash of each frame, drawn alone.

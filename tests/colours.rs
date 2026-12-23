@@ -76,7 +76,7 @@ fn project(ws: &mut Workspace, files: &[String], (w, h): (u32, u32)) {
     let ops: Vec<Op> = files
         .iter()
         .enumerate()
-        .map(|(i, file)| Op::AddClip { id: Some(format!("c{i}")), media: ws.media_import(P, file).unwrap().hash, stream: Stream::Video, track: 0, start: Time::new(i as i64, 2).unwrap(), source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false })
+        .map(|(i, file)| Op::AddClip { id: Some(format!("c{i}")), media: ws.media_import(P, file).unwrap().hash, stream: Stream::Video, track: Some(0), start: Time::new(i as i64, 2).unwrap(), source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None })
         .collect();
     ws.edit_apply(P, 0, &ops, None, None).unwrap();
 }

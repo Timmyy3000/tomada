@@ -42,7 +42,7 @@ impl Drop for Root {
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None }
 }
 
 fn blur(clip: &str, id: Option<&str>, radius: f64) -> Op {
@@ -104,7 +104,7 @@ fn a_blur_is_a_gaussian_of_radius_over_three_at_the_framed_size() {
     assert!(rgb.iter().zip(&plain).all(|(a, b)| a.abs_diff(*b) <= 1), "a flat picture blurred is the same picture");
 
     // At half scale the blur is half as wide on the canvas: σ 5 about the step's new place.
-    let small = ws.edit_apply(P, flat_blurred.revision, &[Op::RemoveClip { id: "flat".into() }, Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    let small = ws.edit_apply(P, flat_blurred.revision, &[Op::RemoveClip { id: "flat".into(), alone: false }, Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None }], None, None).unwrap();
     let rgb = pixels(&mut ws, small.revision);
     // The picture spans x 32 .. 96 and its step is at 64, as the full-size step is.
     let row = (H / 2) * W;
@@ -171,14 +171,14 @@ fn the_stack_is_ordered_kept_by_id_undone_and_refused_when_wrong() {
     assert_eq!(effects(&mut ws, "v")[2].id, "mid");
 
     // A split keeps the stack on both halves; they join back only while it is the same.
-    let split = ws.edit_apply(P, back.revision, &[Op::SplitClip { id: "v".into(), at: Some(Time::int(1)), frame: None, new_id: Some("v2".into()), source_in: None }], None, None).unwrap();
+    let split = ws.edit_apply(P, back.revision, &[Op::SplitClip { id: "v".into(), at: Some(Time::int(1)), frame: None, new_id: Some("v2".into()), source_in: None, alone: false, links: None }], None, None).unwrap();
     assert_eq!(effects(&mut ws, "v2"), effects(&mut ws, "v"));
     let apart = ws.edit_apply(P, split.revision, &[Op::RemoveEffect { clip: Some("v2".into()), layer: None, id: "mid".into() }], None, None).unwrap();
-    let refused = ws.edit_apply(P, apart.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into() }], None, None).unwrap_err();
+    let refused = ws.edit_apply(P, apart.revision, &[Op::JoinClips { id: "v".into(), next: "v2".into(), alone: false, link: None }], None, None).unwrap_err();
     assert!(refused.message.contains("effects differ"), "{refused:?}");
 
     // Removing a clip with effects and undoing it puts them back.
-    let gone = ws.edit_apply(P, apart.revision, &[Op::RemoveClip { id: "v".into() }], None, None).unwrap();
+    let gone = ws.edit_apply(P, apart.revision, &[Op::RemoveClip { id: "v".into(), alone: false }], None, None).unwrap();
     ws.edit_undo(P, gone.revision).unwrap();
     assert_eq!(effects(&mut ws, "v").len(), 3);
     // Blurs add up to at most radius 192, bypassed ones counted: 100, 100, 100 and 92 is 197, with 80 it is 191.

@@ -31,7 +31,7 @@ impl Drop for Root {
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None }
 }
 
 fn tracks(ws: &mut Workspace, stream: Stream) -> Vec<(String, u32)> {

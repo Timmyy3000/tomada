@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Picture and sound as one.** `add_clip` with `sound` places a file's picture and its sound, linked: moving, trimming, splitting, joining or removing one does it to both, in one step. `alone` changes one, `link_clips` links and separates. See [linked clips](docs/linked-clips.md).
+- Contract 0.50.0. A project with linked clips answers `newer_format` in an older engine.
+
 ## 0.4.1 (23 December 2026)
 
 See what your agent changes as it works on your film.

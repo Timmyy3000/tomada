@@ -53,7 +53,7 @@ fn cue(id: &str, start: Time, end: Time, text: &str) -> Op {
 fn made(ws: &mut Workspace) -> i64 {
     ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
     let blue = ws.media_import(P, "blue.mkv").unwrap().hash;
-    let clip = Op::AddClip { id: Some("v".into()), media: blue, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(4), gains: vec![], resampler: None, framing: None, still: false };
+    let clip = Op::AddClip { id: Some("v".into()), media: blue, stream: Stream::Video, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(4), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None };
     ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision
 }
 

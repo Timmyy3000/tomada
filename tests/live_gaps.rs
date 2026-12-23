@@ -60,7 +60,7 @@ impl Root {
         let mut ops = Vec::new();
         for (i, (track, start, source_in, duration, scale)) in clips.iter().enumerate() {
             let id = format!("c{i}");
-            ops.push(Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: Stream::Video, track: *track, start: *start, source_in: *source_in, duration: *duration, gains: vec![], resampler: None, framing: None, still: false });
+            ops.push(Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: Stream::Video, track: Some(*track), start: *start, source_in: *source_in, duration: *duration, gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None });
             if *scale != 1.0 {
                 ops.push(Op::SetTransform { clip: id, x: Some(i as f64 * 40.0 - 120.0), y: Some(i as f64 * 20.0 - 60.0), scale: Some(*scale), rotation: None, opacity: None, framing: Some(Framing::Fit) });
             }

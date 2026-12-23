@@ -45,7 +45,7 @@ fn state(ws: &mut Workspace) -> (i64, String) {
 
 /// A clip placed without an id, so the engine names it.
 fn place(media: &str, track: u32, start: Time) -> Op {
-    Op::AddClip { id: None, media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration: Time::int(3), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: None, media: media.into(), stream: Stream::Audio, track: Some(track), start, source_in: Time::ZERO, duration: Time::int(3), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None }
 }
 
 /// What a branch says undo and redo would do: whether each can, and the label of the edit it would act on.
@@ -85,7 +85,7 @@ fn three_edits(ws: &mut Workspace) -> [tomada::Commit; 3] {
         .edit_apply(
             P,
             2,
-            &[Op::SplitClip { id: "clip-1-0".into(), at: Some(t(5, 2)), frame: None, new_id: None, source_in: None }, Op::MoveClip { id: "clip-3-0".into(), start: None, delta_frames: Some(30), track: None }],
+            &[Op::SplitClip { id: "clip-1-0".into(), at: Some(t(5, 2)), frame: None, new_id: None, source_in: None, alone: false, links: None }, Op::MoveClip { id: "clip-3-0".into(), start: None, delta_frames: Some(30), track: None, alone: false }],
             Some("cut-and-move"),
             Some("Open a gap"),
         )

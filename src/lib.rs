@@ -29,6 +29,7 @@ pub mod groups;
 pub mod history;
 pub mod image;
 pub mod live;
+mod links;
 mod locks;
 pub mod mask;
 mod mask_pass;

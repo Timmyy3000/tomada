@@ -69,10 +69,10 @@ fn mute_leaves_a_track_out_and_a_role_changes_nothing() {
     let mut ops = Vec::new();
     for track in 0..3u32 {
         let hash = ws.media_import(P, &format!("{track}.wav")).unwrap().hash;
-        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false });
+        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None });
     }
     let picture = ws.media_import(P, "picture.mkv").unwrap().hash;
-    ops.push(Op::AddClip { id: Some("picture".into()), media: picture, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false });
+    ops.push(Op::AddClip { id: Some("picture".into()), media: picture, stream: Stream::Video, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None });
     let mut head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
     // A project that sets nothing on its tracks stores nothing about them.
     let plain = ws.project_status(P, None).unwrap();
@@ -174,7 +174,7 @@ fn mute_leaves_a_track_out_and_a_role_changes_nothing() {
 
     // A muted track far up, with its one clip after everything else, and a role on a track with no clip.
     let tone = ws.media_import(P, "0.wav").unwrap().hash;
-    let late = Op::AddClip { id: Some("late".into()), media: tone, stream: Stream::Audio, track: 7, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false };
+    let late = Op::AddClip { id: Some("late".into()), media: tone, stream: Stream::Audio, track: Some(7), start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None };
     let sparse = ws.edit_apply(P, back.revision, &[late, set(7, None, Some(true), None), set(1, None, Some(false), None), set(2, None, Some(true), None), set(30, Some(Role::Effects), None, None)], None, None).unwrap();
     // silent_tracks is about the range asked for, with a loudness target or without.
     let half = |start: i64| (Some(Time::new(start * 2, 2).unwrap()), Some(Time::new(start * 2 + 1, 2).unwrap()));
@@ -213,7 +213,7 @@ fn a_solo_in_the_app_previews_alone_and_exports_every_unmuted_track() {
     let mut ops = Vec::new();
     for track in [interview, music, effects] {
         let hash = ws.media_import(P, &format!("{track}.wav")).unwrap().hash;
-        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false });
+        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None });
     }
     let placed = ws.edit_apply(P, 0, &ops, None, None).unwrap();
     let alone = mix(&mut ws, MixOptions { tracks: Some(vec![interview]), ..MixOptions::default() }).1;
@@ -257,7 +257,7 @@ fn a_solo_an_older_engine_stored_changes_nothing() {
     let mut ops = Vec::new();
     for track in 0..2u32 {
         let hash = ws.media_import(P, &format!("{track}.wav")).unwrap().hash;
-        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false });
+        ops.push(Op::AddClip { id: Some(format!("tone-{track}")), media: hash, stream: Stream::Audio, track: Some(track), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, sound: None, link: None });
     }
     let placed = ws.edit_apply(P, 0, &ops, None, None).unwrap();
     let (both, all) = mix(&mut ws, MixOptions::default());
