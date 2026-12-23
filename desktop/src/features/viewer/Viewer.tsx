@@ -25,6 +25,7 @@ import { posterCache } from "../media/posters";
 import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
+import { leaveField } from "../../app/spaceKey";
 import { ControlBar, SourceHeader, SourceRangeBar } from "./ViewerControls";
 import { FrameMessages, StageLabels } from "./ViewerMessages";
 import { addFromSource, markAt } from "./sourceMarks";
@@ -647,6 +648,7 @@ function ViewerBody({ project }: { project: Project }) {
       aria-keyshortcuts="ArrowLeft ArrowRight J K L F"
       data-audio-route={isSource ? undefined : scheduled ? "scheduled" : "elements"}
       onKeyDown={onRootKey}
+      onPointerDownCapture={(e) => !api.getState().picking && leaveField(e)}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.stage) rootRef.current?.focus();
       }}

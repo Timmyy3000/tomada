@@ -10,6 +10,16 @@ export function isEditable(el: EventTarget | null): boolean {
 }
 
 /**
+ * A press on the timeline or in the viewer leaves the text field that was being written in, so that Space plays. The
+ * browser doesn't do it there: those presses are drags of their own. What was typed is kept or saved as on any other
+ * leaving. A press in a text field is left alone.
+ */
+export function leaveField(e: { target: EventTarget | null }): void {
+  const at = document.activeElement;
+  if (at instanceof HTMLElement && isEditable(at) && !isEditable(e.target) && !at.contains(e.target as Node)) at.blur();
+}
+
+/**
  * Whether the focused element sits in a popup that uses Space itself: an open
  * menu (Space checks a radio item) or a popover dialog (Space presses its
  * buttons). Both are short-lived and opened on purpose, so they keep the

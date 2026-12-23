@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
 import { useItemDrag } from "../../app/dnd/itemDrag";
+import { leaveField } from "../../app/spaceKey";
 import { useEditor, useEditorApi } from "../../state/store";
 import { clampTrim, rowKind, type DragContext } from "./editMath";
 import { DEFAULT_PANEL_WIDTH, MAX_ZOOM, RULER_HEIGHT, scrollForZoom, snapThresholdFrames, timelineScale, timeToX, mixerHeads, TRACK_AREA_LEFT, TRACK_AREA_RIGHT_INSET, xToTime, scrollTo, fitRows, tallRow } from "./timelineMath";
@@ -372,7 +373,7 @@ function TimelineBody({ project }: { project: Project }) {
   const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
 
   return (
-    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool}>
+    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool} onPointerDownCapture={(e) => !api.getState().picking && leaveField(e)}>
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
       <Keep deps={[!!picking, mixer, mixer && seq, loud, empty, fps, duration, fit, closest]}>
         {() => mixer && !picking ? <MixerBar seq={seq} loud={loud} setLoud={setLoud} /> : <TimelineToolbar picking={!!picking} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
