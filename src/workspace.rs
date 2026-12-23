@@ -28,7 +28,7 @@ use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, stall, store, svg, text, timing};
+use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, peaks, resample, shape, stall, store, svg, text, timing};
 
 mod effects;
 mod landed;
@@ -484,6 +484,9 @@ pub struct MixOptions {
     pub master_gain_db: Option<f64>,
     pub loudness_target: Option<f64>,
     pub peak_ceiling: Option<f64>,
+    /// With `loudness_target`: take down the peaks that would go over the
+    /// ceiling, rather than hold the whole mix under it. See [`Limiting`].
+    pub limiter: bool,
     pub overwrite: bool,
     pub clean: bool,
 }
@@ -4262,6 +4265,96 @@ impl Workspace {
         Ok(db)
     }
 
+    /// What a request asks of the loudness, before anything is mixed.
+    fn loudness_asked(options: &MixOptions) -> Result<()> {
+        if options.loudness_target.is_some() && options.master_gain_db.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "give master_gain_db for a fixed level or loudness_target for a measured one, not both"));
+        }
+        if options.peak_ceiling.is_some() && options.loudness_target.is_none() {
+            return Err(Error::new(Code::InvalidRequest, "peak_ceiling needs loudness_target"));
+        }
+        if options.limiter && options.loudness_target.is_none() {
+            return Err(Error::new(Code::InvalidRequest, "limiter needs loudness_target, such as -14: it takes down the peaks that stand between the mix and that loudness"));
+        }
+        let (target, ceiling) = (options.loudness_target.unwrap_or(-14.0), options.peak_ceiling.unwrap_or(-1.0));
+        if !target.is_finite() || !(-70.0..=0.0).contains(&target) || !ceiling.is_finite() || !(-60.0..=0.0).contains(&ceiling) {
+            return Err(Error::new(Code::InvalidRequest, "loudness_target must be between -70 and 0 LUFS and peak_ceiling between -60 and 0 dBTP"));
+        }
+        Ok(())
+    }
+
+    /// Samples `first .. end` of a mix as `options` ask for it, with the
+    /// level it was given: a fixed one, or what brings the whole programme
+    /// to a loudness, whichever part is wanted.
+    fn mastered(&mut self, tl: &Timeline, library: &Library, state: &State, options: &MixOptions, (first, end): (i64, i64)) -> Result<(Mixed, f64, Option<Normalization>)> {
+        let tracks = options.tracks.as_deref();
+        let Some(target) = options.loudness_target else {
+            let master_gain_db = Self::master(options)?;
+            return Ok((self.mix_fixed(tl, library, first, end, tracks, master_gain_db, options.clean)?, master_gain_db, None));
+        };
+        let ceiling = options.peak_ceiling.unwrap_or(-1.0);
+        let (whole_first, whole_end) = Self::sample_range(state, None, None)?;
+        let mut whole = self.mix(tl, library, whole_first, whole_end, tracks, options.clean)?;
+        let measured = audio::levels(&whole.pcm, tl.audio_rate);
+        let (Some(loudness), Some(peak)) = (measured.integrated_lufs, measured.true_peak_dbtp) else {
+            return Err(Error::new(Code::InvalidRequest, "the programme is silent or shorter than 400 ms, so it has no loudness to bring to a target; use master_gain_db"));
+        };
+        let mut gain_db = target - loudness;
+        let over = peak + gain_db > ceiling;
+        let (result, limited_by_ceiling, limiter) = if options.limiter && over {
+            let job = self.job.clone();
+            job.progress(1.0, "limiting the peaks");
+            let made = limiter::limit(&whole.pcm, tl.audio_rate, (loudness, peak), target, ceiling, || job.check())?;
+            (gain_db, whole.pcm) = (made.gain_db, made.pcm);
+            let at = |sample: usize| Time::new((whole_first + sample as i64) * 1000 / tl.audio_rate as i64, 1000).unwrap_or(Time::ZERO);
+            let places: Vec<LimitedPlace> = made.places.iter().map(|p| LimitedPlace { at: at(p.sample), reduction_db: p.reduction_db }).collect();
+            let note = made.stopped_at.map(|p| {
+                format!(
+                    "{target} LUFS is not reached: this is the loudest it gets before the limiter itself is heard. Louder, the sound at {} s would be taken down by more than {} dB, or by {} dB and more for 400 ms. Turn the sound down there with set_gain, or set_clip_gain for its whole clip, and render again; or take this one",
+                    at(p.sample),
+                    limiter::DEEPEST_DB,
+                    limiter::SUSTAINED_DB
+                )
+            });
+            let limiting = Limiting { reached: made.reached, max_reduction_db: places.first().map_or(0.0, |p| p.reduction_db), limited_s: made.seconds, places, note };
+            (made.result, !made.reached, Some(limiting))
+        } else {
+            if over {
+                gain_db = ceiling - peak;
+            }
+            // The level is applied to 32-bit samples, so the peak can land a
+            // hair over the ceiling. Measure what was made and step down until it does not.
+            let result = loop {
+                let factor = audio::amplitude(gain_db);
+                let levelled: Vec<f32> = whole.pcm.iter().map(|v| audio::scaled(*v, factor)).collect();
+                let result = audio::levels(&levelled, tl.audio_rate);
+                match result.true_peak_dbtp {
+                    Some(over) if over > ceiling => gain_db -= (over - ceiling).max(1e-6),
+                    _ => {
+                        whole.pcm = levelled;
+                        break result;
+                    }
+                }
+            };
+            (result, over, options.limiter.then(|| Limiting { reached: true, max_reduction_db: 0.0, limited_s: 0.0, places: Vec::new(), note: None }))
+        };
+        // The end of a range of frames can lie past the last sample: silence.
+        let (a, b) = (first.clamp(whole_first, whole_end), end.clamp(whole_first, whole_end));
+        whole.pcm = whole.pcm[(a - whole_first) as usize * 2..(b - whole_first) as usize * 2].to_vec();
+        whole.pcm.resize((end - first) as usize * 2, 0.0);
+        // The whole programme was mixed; what is reported is the range that was asked for.
+        let (heard, unheard): (Vec<AudioSpan>, Vec<AudioSpan>) = timeline::audio_spans(tl, library, first, end)?.into_iter().partition(|s| whole.spans.iter().any(|w| w.clip == s.clip));
+        whole.spans = heard;
+        let track_of = |clip: &str| tl.clips.iter().find(|c| c.id == clip).map(|c| c.track);
+        whole.silent_tracks = unheard.iter().filter_map(|s| track_of(&s.clip)).filter(|t| options.tracks.as_ref().is_none_or(|named| named.contains(t))).collect();
+        whole.silent_tracks.sort();
+        whole.silent_tracks.dedup();
+        whole.gains.retain(|g| g.first_sample < end && g.end_sample > first);
+        whole.fades.retain(|f| f.first_sample < end && f.end_sample > first);
+        whole.ducks.retain(|d| d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first);
+        Ok((whole, gain_db, Some(Normalization { target_lufs: target, peak_ceiling_dbtp: ceiling, measured, gain_db, limited_by_ceiling, result, limiter })))
+    }
+
     /// The files no output of a project may replace: the project itself and
     /// every source file it links. Where each is now is looked up only when an
     /// output would replace something, in one order so that two lists compare.
@@ -4301,68 +4394,15 @@ impl Workspace {
         if !Path::new(output).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
             return Err(Error::new(Code::InvalidRequest, "output must end in .wav"));
         }
-        if options.loudness_target.is_some() && options.master_gain_db.is_some() {
-            return Err(Error::new(Code::InvalidRequest, "give master_gain_db for a fixed level or loudness_target for a measured one, not both"));
-        }
-        if options.peak_ceiling.is_some() && options.loudness_target.is_none() {
-            return Err(Error::new(Code::InvalidRequest, "peak_ceiling needs loudness_target"));
-        }
+        Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
-        let tracks = options.tracks.as_deref();
         let pending = self.root.begin(output, "wav", options.overwrite, &self.kept(&conn, project)?)?;
         self.job.stage(0.0, 0.9);
-        let (mixed, master_gain_db, normalization) = match options.loudness_target {
-            None => {
-                let master_gain_db = Self::master(options)?;
-                (self.mix_fixed(tl, &library, first, end, tracks, master_gain_db, options.clean)?, master_gain_db, None)
-            }
-            Some(target) => {
-                let ceiling = options.peak_ceiling.unwrap_or(-1.0);
-                if !target.is_finite() || !(-70.0..=0.0).contains(&target) || !ceiling.is_finite() || !(-60.0..=0.0).contains(&ceiling) {
-                    return Err(Error::new(Code::InvalidRequest, "loudness_target must be between -70 and 0 LUFS and peak_ceiling between -60 and 0 dBTP"));
-                }
-                let (whole_first, whole_end) = Self::sample_range(&state, None, None)?;
-                let mut whole = self.mix(tl, &library, whole_first, whole_end, tracks, options.clean)?;
-                let measured = audio::levels(&whole.pcm, tl.audio_rate);
-                let (Some(loudness), Some(peak)) = (measured.integrated_lufs, measured.true_peak_dbtp) else {
-                    return Err(Error::new(Code::InvalidRequest, "the programme is silent or shorter than 400 ms, so it has no loudness to bring to a target; use master_gain_db"));
-                };
-                let mut gain_db = target - loudness;
-                let limited_by_ceiling = peak + gain_db > ceiling;
-                if limited_by_ceiling {
-                    gain_db = ceiling - peak;
-                }
-                // The level is applied to 32-bit samples, so the peak can land a
-                // hair over the ceiling. Measure what was made and step down until it does not.
-                let result = loop {
-                    let factor = audio::amplitude(gain_db);
-                    let levelled: Vec<f32> = whole.pcm.iter().map(|v| audio::scaled(*v, factor)).collect();
-                    let result = audio::levels(&levelled, tl.audio_rate);
-                    match result.true_peak_dbtp {
-                        Some(over) if over > ceiling => gain_db -= (over - ceiling).max(1e-6),
-                        _ => break result,
-                    }
-                };
-                whole.pcm = whole.pcm[(first - whole_first) as usize * 2..(end - whole_first) as usize * 2].to_vec();
-                // The whole programme was mixed; what is reported is the range that was asked for.
-                let (heard, unheard): (Vec<AudioSpan>, Vec<AudioSpan>) = timeline::audio_spans(tl, &library, first, end)?.into_iter().partition(|s| whole.spans.iter().any(|w| w.clip == s.clip));
-                whole.spans = heard;
-                let track_of = |clip: &str| tl.clips.iter().find(|c| c.id == clip).map(|c| c.track);
-                whole.silent_tracks = unheard.iter().filter_map(|s| track_of(&s.clip)).filter(|t| options.tracks.as_ref().is_none_or(|named| named.contains(t))).collect();
-                whole.silent_tracks.sort();
-                whole.silent_tracks.dedup();
-                whole.gains.retain(|g| g.first_sample < end && g.end_sample > first);
-                whole.fades.retain(|f| f.first_sample < end && f.end_sample > first);
-                whole.ducks.retain(|d| d.first_sample - d.attack_samples < end && d.end_sample + d.recovery_samples > first);
-                let factor = audio::amplitude(gain_db);
-                whole.pcm.iter_mut().for_each(|v| *v = audio::scaled(*v, factor));
-                (whole, gain_db, Some(Normalization { target_lufs: target, peak_ceiling_dbtp: ceiling, measured, gain_db, limited_by_ceiling, result }))
-            }
-        };
+        let (mixed, master_gain_db, normalization) = self.mastered(tl, &library, &state, options, (first, end))?;
         let sample_peak = mixed.pcm.iter().fold(0f64, |m, v| m.max((*v as f64).abs()));
         self.job.stage(0.9, 1.0);
         self.job.progress(0.0, "writing the file");
@@ -4397,8 +4437,8 @@ impl Workspace {
     /// Measure the loudness and peaks of a range of a revision's mix at a
     /// fixed level. Writes nothing.
     pub fn audio_measure(&mut self, project: &str, options: &MixOptions) -> Result<Loudness> {
-        if options.loudness_target.is_some() || options.peak_ceiling.is_some() {
-            return Err(Error::new(Code::InvalidRequest, "audio_measure measures at a fixed level; loudness_target and peak_ceiling belong to render_audio"));
+        if options.loudness_target.is_some() || options.peak_ceiling.is_some() || options.limiter {
+            return Err(Error::new(Code::InvalidRequest, "audio_measure measures at a fixed level; loudness_target, peak_ceiling and limiter belong to render_audio and render_range"));
         }
         let master_gain_db = Self::master(options)?;
         let conn = self.open(project)?;
@@ -4603,33 +4643,40 @@ impl Workspace {
     /// hashed here; `.mp4` is for viewing.
     #[allow(clippy::too_many_arguments)]
     pub fn render_range(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool) -> Result<RangeRender> {
-        self.render_range_as(project, output, revision, start, end, overwrite, frame_hashes, false)
+        self.render_range_as(project, output, frame_hashes, &MixOptions { revision, start, end, overwrite, ..MixOptions::default() })
     }
 
     /// [`Workspace::render_range`] with every frame drawn from the project
     /// alone: the frame cache is neither read nor written.
     #[allow(clippy::too_many_arguments)]
     pub fn render_range_clean(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool) -> Result<RangeRender> {
-        self.render_range_as(project, output, revision, start, end, overwrite, frame_hashes, true)
+        self.render_range_as(project, output, frame_hashes, &MixOptions { revision, start, end, overwrite, clean: true, ..MixOptions::default() })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_range_as(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
+    /// [`Workspace::render_range`] with its sound mixed as `options` ask: at
+    /// `master_gain_db`, or brought to a `loudness_target`, with the samples
+    /// [`Workspace::render_audio`] gives for the same range. `tracks` is not taken.
+    pub fn render_range_as(&mut self, project: &str, output: &str, frame_hashes: bool, options: &MixOptions) -> Result<RangeRender> {
+        let (start, end) = (options.start, options.end);
         // The whole film is an export. A part may be a preview somebody waits for.
         let _gives_way = if start.is_none() && end.is_none() { GivesWay::start() } else { None };
-        let out = self.render_range_staged(project, output, revision, start, end, overwrite, frame_hashes, clean);
+        let out = self.render_range_staged(project, output, frame_hashes, options);
         self.job.stage(0.0, 1.0);
         out
     }
 
     /// Every staged call puts the stage back to the whole call when it ends, failed or not.
-    #[allow(clippy::too_many_arguments)]
-    fn render_range_staged(&mut self, project: &str, output: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>, overwrite: bool, frame_hashes: bool, clean: bool) -> Result<RangeRender> {
+    fn render_range_staged(&mut self, project: &str, output: &str, frame_hashes: bool, options: &MixOptions) -> Result<RangeRender> {
+        let &MixOptions { revision, start, end, overwrite, clean, .. } = options;
         let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("mkv") => Format::Mkv,
             Some("mp4") => Format::Mp4,
             _ => return Err(Error::new(Code::InvalidRequest, "output must end in .mkv (lossless, for checking) or .mp4 (H.264 and AAC, for viewing)")),
         };
+        if options.tracks.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "a render with picture has every heard track; mute the others with set_track"));
+        }
+        Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
         let tl = timeline::of(&state)?;
@@ -4646,7 +4693,8 @@ impl Workspace {
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
-        let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
+        let (mixed, _, normalization) = self.mastered(tl, &library, &state, &MixOptions { clean: true, ..options.clone() }, (first_sample, end_sample))?;
+        let Mixed { pcm, spans: audio, silent_tracks, .. } = mixed;
         let pcm = pcm_bytes(&pcm);
         std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
 
@@ -4711,6 +4759,7 @@ impl Workspace {
             audio_sha256: sha256_hex(&pcm),
             frame_hashes: each,
             file_sha256,
+            normalization,
             silent_tracks,
             warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).collect(),
             video,
@@ -5717,9 +5766,9 @@ impl Workspace {
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean } => {
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_range_as(&project, &output, revision, start, end, overwrite, frame_hashes, clean)?)
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
@@ -5753,9 +5802,9 @@ impl Workspace {
             Request::AssetRead { project, asset } => out(self.asset_read(&project, &asset)?),
             Request::LayerInspect { project, layer: Some(layer), revision, range, path, frame } => out(self.inspect(&project, &layer, revision, range.as_deref(), path.as_deref(), frame)?),
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
-            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean } => {
+            Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, overwrite, clean })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)

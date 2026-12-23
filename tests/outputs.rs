@@ -101,7 +101,7 @@ fn no_output_replaces_the_project_or_its_sources() {
             refused(ws.timeline_export(P, output, None, overwrite, false).map(|_| ()), output, "the project file");
         }
         // The same refusal through the one entry point the MCP service uses.
-        let request = Request::RenderAudio { project: P.into(), output: "voice.wav".into(), revision: None, branch: None, start: None, end: None, tracks: None, master_gain_db: None, loudness_target: None, peak_ceiling: None, overwrite, clean: false };
+        let request = Request::RenderAudio { project: P.into(), output: "voice.wav".into(), revision: None, branch: None, start: None, end: None, tracks: None, master_gain_db: None, loudness_target: None, peak_ceiling: None, limiter: false, overwrite, clean: false };
         refused(ws.execute(request).map(|_| ()), "render_audio by request", "a source file this project links");
     }
     // Nothing was written, replaced or left behind, and the project still renders from its sources.

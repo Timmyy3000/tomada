@@ -254,8 +254,11 @@
         "clean": {"type": "boolean", "description": "Skip the frame cache"},
         "end": {"$ref": "#/$defs/t", "description": "Exclusive; default timeline end"},
         "frame_hashes": {"type": "boolean", "description": "One hash per frame"},
+        "limiter": {"type": "boolean"},
+        "loudness_target": {"type": "number", "description": "These as in render_audio"},
         "output": {"type": "string", "description": "Directory must exist"},
         "overwrite": {"type": "boolean"},
+        "peak_ceiling": {"type": "number"},
         "project": {"type": "string"},
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"} } } },
@@ -315,7 +318,7 @@
       "properties": {
  } } },
   { "name": "render_audio",
-    "description": "Mix sound to a 32-bit float stereo .wav. No compression or limiting.",
+    "description": "Mix sound to a 32-bit float stereo .wav.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "output"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal."} },
@@ -323,6 +326,7 @@
         "branch": {"type": "string", "description": "Its tip; not with revision"},
         "clean": {"type": "boolean", "description": "Skip the sound cache"},
         "end": {"$ref": "#/$defs/t"},
+        "limiter": {"type": "boolean", "description": "With loudness_target: take down only the peaks over the ceiling"},
         "loudness_target": {"maximum": 0, "minimum": -70, "type": "number", "description": "LUFS for the whole programme, e.g. -14; not with master_gain_db"},
         "master_gain_db": {"maximum": 24, "minimum": -120, "type": "number"},
         "output": {"type": "string"},

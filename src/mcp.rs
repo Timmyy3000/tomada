@@ -31,7 +31,7 @@ set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on
 GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer). What moves together takes its keys once, on the group with set_group, not on every layer: so does a camera over a page.\n\
 EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. For a new look, effect_read template, then effect_create and effect_test.\n\
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
-At the end, audio_measure gives loudness and render_audio with loudness_target sets it.\n\
+At the end, audio_measure gives loudness, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
 CAPTIONS: add_cue and set_caption_style burn them in; captions_export writes .srt or .vtt.\n\
 VERSIONS: edit_undo and edit_redo; edit_undo with to goes back to a step of history_list. branch_create tries an alternative beside the original, and render_compare compares two. \
 timeline_export hands a cut to another editor.";

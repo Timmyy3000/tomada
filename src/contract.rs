@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.49.0";
+pub const CONTRACT_VERSION: &str = "0.50.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2464,6 +2464,13 @@ pub enum Request {
         /// Draw every frame from the project alone, neither reading nor filling the frame cache.
         #[serde(default)]
         clean: bool,
+        /// As for [`Request::RenderAudio`]: the sound is the same samples.
+        #[serde(default)]
+        loudness_target: Option<f64>,
+        #[serde(default)]
+        peak_ceiling: Option<f64>,
+        #[serde(default)]
+        limiter: bool,
     },
     /// Render a range twice, once reusing cached frames and once from the
     /// project alone, and compare the two frame by frame.
@@ -2558,6 +2565,10 @@ pub enum Request {
         /// in dBTP. Default -1. The level is lowered when the target would pass it.
         #[serde(default)]
         peak_ceiling: Option<f64>,
+        /// With `loudness_target`: take down only the peaks that would pass
+        /// the ceiling, so that the rest reaches the target. See [`Limiting`].
+        #[serde(default)]
+        limiter: bool,
         #[serde(default)]
         overwrite: bool,
         /// Decode every source for this mix, neither reading nor filling the cache.
@@ -4039,6 +4050,38 @@ pub struct Loudness {
     pub sources: AudioReuse,
 }
 
+/// What the true-peak limiter did to a mix. Each peak that would pass the
+/// ceiling is taken down with a look-ahead of 5 ms, held for 10 ms and let go
+/// over about a tenth of a second, both sides of the stereo picture together.
+/// Samples away from the peaks are the source at one level.
+///
+/// It takes a moment down by at most 12 dB, and by at most 4 dB on average
+/// over 400 ms: past that it is heard itself. When the target needs more,
+/// the result is the loudest that keeps to it, `reached` is false and `note`
+/// says which moment is in the way.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Limiting {
+    /// The result is within 0.1 LU of the target.
+    pub reached: bool,
+    /// How far the loudest moment was taken down, in decibels. 0 when level alone was enough.
+    pub max_reduction_db: f64,
+    /// Seconds that were taken down by 1 dB or more.
+    pub limited_s: f64,
+    /// The moments of the whole programme taken down furthest, the worst
+    /// first: at most five, half a second or more apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<LimitedPlace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LimitedPlace {
+    /// Timeline seconds, to the millisecond.
+    pub at: Time,
+    pub reduction_db: f64,
+}
+
 /// How a mix was brought to a loudness target with one level for the whole programme.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Normalization {
@@ -4051,8 +4094,11 @@ pub struct Normalization {
     /// True when reaching the target would have passed the ceiling, so the
     /// level was set by the ceiling and the result is quieter than the target.
     pub limited_by_ceiling: bool,
-    /// The whole programme measured again after the level was applied.
+    /// The whole programme measured again after the level and the limiter.
     pub result: Levels,
+    /// Present when `limiter` was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiting>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -4199,6 +4245,9 @@ pub struct RangeRender {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_hashes: Option<Vec<String>>,
     pub file_sha256: String,
+    /// Present with `loudness_target`: the sound before it is encoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization: Option<Normalization>,
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
     /// Audio tracks with a clip in this range that are not in the sound
