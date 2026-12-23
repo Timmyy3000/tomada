@@ -205,7 +205,10 @@ fn nothing_is_replaced_and_a_cancel_leaves_nothing() {
     std::fs::create_dir(root.0.join("taken")).unwrap();
     assert_eq!(ws.project_export(P, "taken").unwrap_err().code, Code::UnsafePath);
     assert_eq!(ws.project_export(P, "../out").unwrap_err().code, Code::UnsafePath);
-    assert_eq!(ws.project_export(P, "no/such/parent").unwrap_err().code, Code::UnsafePath);
+    let missing = ws.project_export(P, "no/such/parent").unwrap_err();
+    assert!(missing.code == Code::NotFound && missing.message.contains("the folder \"no/such\" does not exist"), "{missing:?}");
+    // Outside the roots it stays refused, whether anything is there or not.
+    assert_eq!(ws.project_export(P, "../no/such/parent").unwrap_err().code, Code::UnsafePath);
     for name in ["CON", "ends in a dot.", "ab:c"] {
         assert_eq!(ws.project_export(P, name).unwrap_err().code, Code::InvalidRequest, "{name}");
     }

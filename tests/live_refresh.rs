@@ -255,7 +255,8 @@ fn an_app_is_told_when_an_agent_edits() {
     let root = Root::new("servers");
     let (mut app, mut agent) = (Mcp::start(&root.0, "Tomada desktop"), Mcp::start(&root.0, "an agent"));
     let names: Vec<String> = app.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names[names.len() - 3..], ["project_watch", "project_unwatch", "timeline_diff"]);
+    // For apps, which call them by name: they are not in the list an agent reads.
+    assert!(!names.is_empty() && ["project_watch", "project_unwatch", "timeline_diff"].iter().all(|t| !names.iter().any(|n| n == t)));
 
     app.call("project_create", json!({ "project": P, "width": 64, "height": 36, "frame_rate": 30 }));
     let watching = app.call("project_watch", json!({ "project": P }));

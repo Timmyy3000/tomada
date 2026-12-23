@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.48.0";
+pub const CONTRACT_VERSION: &str = "0.49.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -200,8 +200,31 @@ pub struct Text {
     /// whole timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    /// A number in the text, where it says `{number}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<TextNumber>,
+    /// When each word appears, in seconds from the moment the layer does: one
+    /// for each word in the order they are read. The line is laid out whole, so
+    /// nothing moves. Words past the last time appear with it. Empty: all are
+    /// there from the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub word_times: Vec<Time>,
     #[serde(flatten)]
     pub staging: Staging,
+}
+
+/// A number that stands in a text and can count, with keys of property
+/// `number`. Its digits all take the same room, so that what is beside it
+/// stands still.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TextNumber {
+    /// Digits after the point, 0 to 6.
+    #[serde(default)]
+    pub decimals: u32,
+    /// What it is without keys.
+    #[serde(default)]
+    pub value: f64,
 }
 
 // ------------------------------------------------------------------ motion
@@ -523,6 +546,8 @@ pub enum Animated {
     Effect,
     /// A parameter of the clip's mask, named by `param`.
     Mask,
+    /// The number in a text layer. See [`TextNumber`].
+    Number,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -1890,6 +1915,14 @@ pub enum Op {
         /// unreadable stored inverse is reported as newer.) Leave out.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shortens: bool,
+        /// Set by the engine when it trims the start of a picture: its
+        /// `source_in` from then on. A picture has a clock of its own, which
+        /// effects that read the time go by; it may be below 0 where the
+        /// picture was drawn out to before it began. Without it, as engines
+        /// older than contract 0.49.0 stored such a trim, the clock starts
+        /// again at 0. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_in: Option<Time>,
     },
     /// Cuts a clip in two at a time on the timeline. Nothing that is seen or
     /// heard changes: the two clips together play exactly what the one
@@ -1925,6 +1958,10 @@ pub enum Op {
         frame: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new_id: Option<String>,
+        /// Set by the engine when it cuts a picture: the `source_in` of the
+        /// second clip, as for [`Op::TrimClip`]. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_in: Option<Time>,
     },
     /// Makes one clip of two that a cut separates: `next` must start where
     /// `id` ends, on the same track, from the same media, and go on in the
@@ -1976,6 +2013,12 @@ pub enum Op {
         tracking_px: f64,
         #[serde(default)]
         ranges: Vec<TextRange>,
+        /// See [`Text::number`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<TextNumber>,
+        /// See [`Text::word_times`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        word_times: Vec<Time>,
         /// The same as a `set_motion` right after.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motion: Option<Motion>,
@@ -2021,6 +2064,12 @@ pub enum Op {
         tracking_px: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ranges: Option<Vec<TextRange>>,
+        /// `null` takes it away.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        number: Option<Option<TextNumber>>,
+        /// An empty list takes them away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        word_times: Option<Vec<Time>>,
     },
     /// Replaces characters `start .. end` of a text layer with `text`
     /// (`start == end` inserts, an empty `text` deletes). Ranges before the
@@ -2218,7 +2267,7 @@ pub enum Request {
         points: Vec<MatteTouch>,
         /// The user has agreed to download the models.
         #[serde(default)]
-        download: bool,
+        download: Agreed,
     },
     /// The quiet stretches of a media file's sound, from its peak levels.
     MediaSilences {
@@ -2585,7 +2634,12 @@ pub enum Request {
     },
 }
 
-/// MCP tool names, one per [`Request`] variant, in listing order.
+/// Tools an app calls by name and an agent has no use for: served like the
+/// others, and left out of `tools/list`.
+pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff"];
+
+/// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
+/// are all but [`FOR_APPS`], are listed in this order.
 pub const TOOLS: &[&str] = &[
     "project_create",
     "project_status",
@@ -2815,6 +2869,9 @@ pub struct Restored {
     pub changes: Option<Changes>,
     /// True when this `batch_id` was already committed and nothing new was written.
     pub retried: bool,
+    /// Says so when there was nothing to change: `revision` is then the one there was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// How many things of one kind a step added, removed and changed.
@@ -3740,7 +3797,24 @@ pub struct MatteOrder {
     pub end: Option<Time>,
     pub person: Option<MattePoint>,
     pub points: Vec<MatteTouch>,
-    pub download: bool,
+    pub download: Agreed,
+}
+
+/// What the user agreed to download.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Agreed {
+    /// Whatever this engine said last. Nothing before it said anything.
+    Said(bool),
+    /// The size as a refusal gave it, such as "140 MB". Whoever can name it
+    /// was told it, by this engine or an earlier one.
+    To(String),
+}
+
+impl Default for Agreed {
+    fn default() -> Self {
+        Agreed::Said(false)
+    }
 }
 
 /// Somebody the models found, and a point on them to ask for them by.

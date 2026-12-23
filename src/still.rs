@@ -188,7 +188,7 @@ fn decode(file: &Path, demuxer: &str, video: &VideoInfo, (w, h): (u32, u32), mut
             }
         }
         let (at, here, next) = share(y, tall, fh);
-        let mut add = |sums: &mut Vec<[u64; 4]>, by: u64| sums.iter_mut().zip(&across).for_each(|(sum, row)| (0..4).for_each(|i| sum[i] += row[i] * by));
+        let add = |sums: &mut Vec<[u64; 4]>, by: u64| sums.iter_mut().zip(&across).for_each(|(sum, row)| (0..4).for_each(|i| sum[i] += row[i] * by));
         add(&mut sums, here);
         // The last that lies in this row of the picture.
         if (y + 1) * tall >= (at + 1) * fh {

@@ -1,0 +1,127 @@
+//! What an edit did that its author may not have meant, a short line each:
+//! told once, by the edit that brought it about.
+
+use crate::contract::{Animated, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time};
+use crate::{groups, pose, timeline};
+
+/// Most layers named for one reason. The rest are counted.
+const MOST: usize = 3;
+
+/// The notes on an edit that made `after` of `before`.
+pub fn of(before: &State, after: &State) -> Vec<String> {
+    let mut out = few(after.layers.iter().filter(|l| lane(l, Animated::Position).is_some()).filter_map(|l| misplaced(before, l)).collect());
+    let total = |s: &State| timeline::frames(s).unwrap_or(0);
+    let (was, now) = (total(before), total(after));
+    let unseen = after.layers.iter().filter_map(|l| {
+        let why = never_seen(after, l, now)?;
+        let old = before.layers.iter().find(|b| b.id() == l.id());
+        old.is_none_or(|b| never_seen(before, b, was).is_none()).then(|| format!("layer {:?} is never visible: {why}", l.id()))
+    });
+    out.extend(few(unseen.collect()));
+    if black_end(before).is_none() {
+        out.extend(black_end(after));
+    }
+    out
+}
+
+fn few(mut notes: Vec<String>) -> Vec<String> {
+    let more = notes.len().saturating_sub(MOST);
+    notes.truncate(MOST);
+    if let Some(last) = notes.last_mut().filter(|_| more > 0) {
+        last.push_str(&format!(" (so it is with {more} more)"));
+    }
+    notes
+}
+
+fn lane(layer: &Layer, property: Animated) -> Option<&[Keyframe]> {
+    find(&layer.staging()?.keyframes, property)
+}
+
+fn find(lanes: &[Keyframes], property: Animated) -> Option<&[Keyframe]> {
+    lanes.iter().find(|l| l.property == property).map(|l| &l.keys[..])
+}
+
+/// A layer whose first position keys leave the place it was given: they are
+/// in the units of its `x` and `y`, and were perhaps meant as steps from there.
+fn misplaced(before: &State, layer: &Layer) -> Option<String> {
+    if before.layers.iter().any(|b| b.id() == layer.id() && lane(b, Animated::Position).is_some()) {
+        return None;
+    }
+    let (x, y, _) = rest(layer)?;
+    let mut away = lane(layer, Animated::Position)?.iter().filter_map(|k| match k.value {
+        KeyValue::Point { x: to_x, y: to_y } => Some((to_x - x).hypot(to_y - y)),
+        _ => None,
+    });
+    let first = away.next()?;
+    if first < 0.5 || away.any(|d| d < 0.5) {
+        return None;
+    }
+    let short = |v: f64| (v * 10.0).round() / 10.0;
+    Some(format!(
+        "layer {:?} stood at x {}, y {} and its first position key puts it {} px from there: a position is the layer's own x and y, not a step",
+        layer.id(),
+        short(x),
+        short(y),
+        short(first)
+    ))
+}
+
+/// Where a layer is without keys, and its opacity.
+fn rest(layer: &Layer) -> Option<(f64, f64, f64)> {
+    match layer {
+        Layer::Title(_) => None,
+        Layer::Text(t) => Some((t.x, t.y, t.opacity)),
+        Layer::Vector(v) => Some((v.x, v.y, v.opacity)),
+    }
+}
+
+/// Why no frame of `total` shows a layer that nobody hid.
+fn never_seen(state: &State, layer: &Layer, total: i64) -> Option<String> {
+    let (_, _, opacity) = rest(layer)?;
+    let rate = state.timeline.as_ref()?.frame_rate;
+    if groups::hidden(state, layer) {
+        return None;
+    }
+    let (first, end) = pose::span(layer, rate).ok()?.map_or((0, None), |s| (s.first, s.end));
+    // Without an end of its own a layer goes on to the end of the timeline, once there is one.
+    let end = end.or((total > 0).then_some(total));
+    if end.is_some_and(|end| end <= first) {
+        let start = layer.time().map_or(Time::ZERO, |t| t.0);
+        return Some(format!("it starts at {start} s, and there is no frame for it from there on"));
+    }
+    let (from, to) = (Time::int(first).over(rate).ok()?, end.map(|e| Time::int(e - 1).over(rate)).transpose().ok()?);
+    if let Some(g) = groups::around(state, groups::of(layer)).find(|g| find(&g.keyframes, Animated::Opacity).is_some_and(|keys| zero(keys, from, to))) {
+        return Some(format!("the opacity keys of group {:?} are at 0 all the time it is on screen, from {from} s on (the last key holds)", g.group));
+    }
+    let start = layer.time().map_or(Time::ZERO, |t| t.0);
+    match lane(layer, Animated::Opacity) {
+        Some(keys) => zero(keys, from.minus(start).ok()?, to.map(|t| t.minus(start)).transpose().ok()?).then(|| "its opacity keys are at 0 all the time it is on screen".to_string()),
+        None => (opacity <= 0.0 && layer.motion().is_none()).then(|| "its opacity is 0".to_string()),
+    }
+}
+
+/// Whether keys come to 0 all the way `from .. to`: every key that has a part in it is 0.
+fn zero(keys: &[Keyframe], from: Time, to: Option<Time>) -> bool {
+    let first = keys.partition_point(|k| k.at <= from).saturating_sub(1);
+    let last = to.and_then(|to| keys.iter().position(|k| k.at >= to)).unwrap_or(keys.len().saturating_sub(1)).max(first);
+    keys.get(first..=last).is_some_and(|part| part.iter().all(|k| matches!(k.value, KeyValue::Number(v) if v <= 0.0)))
+}
+
+/// Sound that goes on after the last picture, over black.
+fn black_end(state: &State) -> Option<String> {
+    let tl = state.timeline.as_ref().filter(|_| state.background.is_none())?;
+    let shown = |l: &&Layer| !groups::hidden(state, l);
+    // One without an end is there for as long as the sound is.
+    if state.layers.iter().filter(shown).any(|l| l.time().is_none_or(|(_, duration)| duration.is_none())) {
+        return None;
+    }
+    let dark = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
+    let ends = |stream: Stream| tl.clips.iter().filter(move |c| c.stream == stream).filter_map(|c| Some((c.start.plus(c.duration).ok()?, c)));
+    let layers = state.layers.iter().filter(shown).filter_map(|l| l.time().and_then(|(start, d)| start.plus(d?).ok()));
+    let picture = ends(Stream::Video).filter(|(_, c)| !dark(c.track)).map(|e| e.0).chain(layers).max()?;
+    let (sound, clip) = ends(Stream::Audio).max_by_key(|e| e.0)?;
+    let frame = |t: Time| timeline::frame_at_or_after(tl, t).ok();
+    let black = frame(sound)? - frame(picture)?;
+    let frames = if black == 1 { "the last frame is" } else { "the last frames are" };
+    (black > 0).then(|| format!("the sound of clip {:?} ends at {sound} s and the last picture at {picture} s: {frames} black ({black})", clip.id))
+}

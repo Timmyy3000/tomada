@@ -525,7 +525,8 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
 /// Make everything as it was at revision `to`, as one new edit at the tip of
 /// `branch`: undo takes it back, and nothing that came after `to` is lost.
 /// What is stored is what differs, not a copy. `batch_id` is a retry key as
-/// in [`commit`], and like there it is kept with the revision.
+/// in [`commit`], and like there it is kept with the revision. When all is
+/// like that already nothing is stored, and the revision is the one there was.
 pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batch_id: Option<&str>, author: Option<&str>) -> Result<Restored> {
     if batch_id.is_some_and(|b| b.is_empty() || b.len() > 200) {
         return Err(Error::new(Code::InvalidRequest, "batch_id is limited to 1..200 bytes"));
@@ -540,7 +541,7 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
                 return Err(Error::new(Code::BatchConflict, format!("batch_id {batch_id:?} was already committed as revision {revision} with different content")));
             }
             let changes = noted(&tx, revision, revision).remove(&revision).and_then(|n| n.1);
-            return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true });
+            return Ok(Restored { revision, restored_revision: to, state_hash, changes, retried: true, notes: Vec::new() });
         }
     }
     let head = tip(&tx, branch)?;
@@ -554,7 +555,8 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
     }
     let then = rebuild_from(&tx, Some(to), true, &all, &marks)?;
     let (Some(there), Some(back)) = (crate::history::between(&base.state, &then.state), crate::history::between(&then.state, &base.state)) else {
-        return Err(Error::new(Code::InvalidOp, format!("everything is as it was at revision {to} already: this changes nothing")));
+        let notes = vec![format!("everything is as it was at revision {to} already: nothing changed, and there is no new revision")];
+        return Ok(Restored { revision: head, restored_revision: to, state_hash: base.hash, changes: Some(Changes::default()), retried: false, notes });
     };
     let ops = vec![Op::RestoreState { revision: to, patch: Box::new(there) }];
     let inverse = vec![Op::RestoreState { revision: head, patch: Box::new(back) }];
@@ -579,7 +581,7 @@ pub fn restore(conn: &mut Connection, branch: &str, expected: i64, to: i64, batc
     record_step(&tx, revision, &changes)?;
     keep(&tx, &base, revision, &ops_json, &state, &then.hash);
     tx.commit().map_err(db)?;
-    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes: Some(changes), retried: false })
+    Ok(Restored { revision, restored_revision: to, state_hash: then.hash, changes: Some(changes), retried: false, notes: Vec::new() })
 }
 
 /// A hash of what decides a revision's state as it is stored.
@@ -997,6 +999,7 @@ impl AssetCheck for Check<'_> {
         Ok(k.map(|k| kind_of(&k)))
     }
     fn shape_text(&self, t: &Text) -> Result<()> {
+        let t = &crate::telling::with_every_digit(t);
         let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| asset_bytes(self.0, hash)).collect::<Result<Vec<_>>>()?;
         let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
         let line = shape::layout(&fonts, t)?;
@@ -1123,6 +1126,8 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
     let mut nothing = None;
+    // Something was said of an op that its stored form does not show.
+    let mut told = false;
     let mut held = crate::locks::Held::default();
     for (i, op) in ops.iter().enumerate() {
         let drawn;
@@ -1136,6 +1141,17 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             Some(made) => {
                 drawn = made;
                 &drawn
+            }
+            None => op,
+        };
+        let timed;
+        let op = match crate::staging::motion_within(&state, op).map_err(refused)? {
+            Some((made, note)) => {
+                if !note.is_empty() {
+                    (told, _) = (true, notes.push(format!("ops[{i}]: {note}")));
+                }
+                timed = made;
+                &timed
             }
             None => op,
         };
@@ -1165,6 +1181,9 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     }
     held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
+    let said = crate::notes::of(&base.state, &state);
+    told |= !said.is_empty();
+    notes.extend(said);
     // A batch that changes nothing at all makes no revision, and nothing to undo.
     if let Some(e) = nothing.filter(|_| stored.is_empty()) {
         return Err(e);
@@ -1181,7 +1200,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     sign(&tx)?;
     record_author(&tx, revision, author)?;
     record_step(&tx, revision, &crate::history::changes(&base.state, &state))?;
-    if left_out && batch_id.is_some() {
+    if (left_out || told) && batch_id.is_some() {
         keep_notes(&tx, revision, &notes)?;
     }
     keep(&tx, &base, revision, &ops_json, &state, &hash);

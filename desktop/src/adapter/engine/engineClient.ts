@@ -959,6 +959,8 @@ export class EngineClient implements TomadaClient {
       if (e instanceof EngineError && e.code === "invalid_op" && /\bchanges nothing\b/.test(e.message)) return null;
       throw e;
     }
+    // From 0.49.0 on that is no refusal: the revision is the one there was.
+    if (r.revision === p.head) return null;
     const rows = this.visits.get(p.rel)?.rows ?? new Map<number, Row>();
     const then = filmAt(rows, revision).edits;
     const tookOut = [...filmAt(rows, p.head).edits].some((e) => !then.has(e) && rows.get(e)?.restores === undefined);

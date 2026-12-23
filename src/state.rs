@@ -309,7 +309,9 @@ fn validate_text(t: &Text, check: Option<&dyn AssetCheck>) -> Result<()> {
         }
     }
     rig::check_ranges(t)?;
+    crate::telling::check(t)?;
     if let Some(check) = check {
+        crate::telling::check_new(t)?;
         let bounds = shape::boundaries(&t.text);
         for r in &t.ranges {
             for edge in [r.start, r.end] {
@@ -434,6 +436,8 @@ fn staged(state: &State, start: Time, duration: Option<Time>, below_track: Optio
 
 fn add_text_op(t: &Text, index: usize) -> Op {
     Op::AddText {
+        number: t.number,
+        word_times: t.word_times.clone(),
         id: Some(t.id.clone()),
         index: Some(index),
         text: t.text.clone(),
@@ -470,9 +474,19 @@ fn find_clip(tl: &Timeline, id: &str) -> Result<usize> {
     tl.clips.iter().position(|c| c.id == id).ok_or_else(|| invalid(format!("no clip with id {id:?}")))
 }
 
+/// The source time of a clip `by` seconds after its start, where a trim or a
+/// cut begins it. A picture's own clock goes on too, `live`; replayed, it is
+/// what was `stored`, and older engines, which stored nothing, began it again.
+fn clock_at(was: &Clip, by: Time, stored: Option<Time>, live: bool) -> Result<Time> {
+    match was.still && !live {
+        true => Ok(stored.unwrap_or(Time::ZERO)),
+        false => was.source_in.plus(by),
+    }
+}
+
 /// Structural rules, then the canonical order. Pure: replay runs it too.
 fn place_clip(tl: &mut Timeline, clip: Clip) -> Result<()> {
-    if clip.start.is_negative() || clip.source_in.is_negative() {
+    if clip.start.is_negative() || clip.source_in.is_negative() && !clip.still {
         return Err(invalid("start and source_in must not be negative"));
     }
     if !clip.duration.is_positive() {
@@ -608,6 +622,7 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Mask, _) => return Err(invalid("a mask lane needs param")),
+        (Animated::Number, _) => return Err(invalid("a clip has no number to count: keys of property number are for a text layer with number")),
     })
 }
 
@@ -773,8 +788,8 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
         Stream::Video => {
             let v = media.video.as_ref().ok_or_else(|| invalid(format!("{:?} has no video stream", media.name)))?;
             if v.still.is_some() {
-                // The same picture at every time: as long as it is wanted, from no place in particular.
-                (clip.still, clip.source_in) = (true, Time::ZERO);
+                // The same picture at every time: as long as it is wanted.
+                clip.still = true;
                 return Ok(());
             }
             ("video", v.end)
@@ -798,6 +813,9 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
             ("audio", a.end)
         }
     };
+    if clip.source_in >= end {
+        return Err(invalid(format!("source_in is {} s and the {what} of {:?} ends at {end} s ({:.6}): it must begin before that", clip.source_in, media.name, end.as_f64())));
+    }
     if source_end > end {
         return Err(invalid(format!(
             "source_in + duration is {source_end} s but the {what} of {:?} ends at {end} s ({:.6}); shorten the clip to at most {} s",
@@ -1275,7 +1293,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), inverse))
         }
-        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, motion, start, duration, below_track, group } => {
+        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times, motion, start, duration, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "text", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Text)?;
             let mut t = Text {
@@ -1294,6 +1312,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 tracking_px: *tracking_px,
                 ranges: ranges.clone(),
                 motion: motion.clone(),
+                number: *number,
+                word_times: word_times.clone(),
                 staging: staged(state, *start, *duration, *below_track, group)?,
             };
             sort_ranges(&mut t.ranges);
@@ -1304,7 +1324,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             state.layers.insert(index, layer);
             Ok((stored, Op::RemoveLayer { id }))
         }
-        Op::UpdateText { id, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges } => {
+        Op::UpdateText { id, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times } => {
             let (i, old) = find_text(state, id)?;
             let mut new = old.clone();
             macro_rules! set {
@@ -1316,6 +1336,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 };
             }
             let mut inverse = Op::UpdateText {
+                number: set!(number, |v: &Option<crate::contract::TextNumber>| *v),
+                word_times: set!(word_times, |v: &Vec<Time>| v.clone()),
                 id: id.clone(),
                 text: None,
                 font: set!(font, |v: &String| v.clone()),
@@ -1358,7 +1380,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid("update_text changes nothing"));
             }
             validate_text(&new, check)?;
-            state.layers[i] = Layer::Text(new);
+            let new = Layer::Text(new);
+            staging::check(&new)?;
+            state.layers[i] = new;
             Ok((stored, inverse))
         }
         Op::EditText { id, start, end, text } => {
@@ -1384,7 +1408,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             validate_text(&new, check)?;
             let ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());
             let inverse =
-                Op::UpdateText { id: id.clone(), text: Some(old.text), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges };
+                Op::UpdateText { number: None, word_times: None, id: id.clone(), text: Some(old.text), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges };
             state.layers[i] = Layer::Text(new);
             Ok((op.clone(), inverse))
         }
@@ -1544,6 +1568,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let gains = clip.gains.clone();
             if let Some(check) = check {
                 check_media(tl, &mut clip, check)?;
+                // From no place in particular: its own clock starts with it.
+                if clip.still {
+                    clip.source_in = Time::ZERO;
+                }
                 // A photo or a logo keeps its shape unless it is asked to fill or stretch.
                 if clip.still && framing.is_none() {
                     clip.framing = Some(Framing::Fit);
@@ -1585,10 +1613,15 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let op = |(start, on): (Time, u32)| Op::MoveClip { id: id.clone(), start: Some(start), delta_frames: None, track: track.map(|_| on) };
             Ok((op(new), op(old)))
         }
-        Op::TrimClip { id, edge, to, delta_frames, restore, shortens: _ } => {
+        Op::TrimClip { id, edge, to, delta_frames, restore, shortens: _, source_in } => {
             let tl = timeline(state)?;
             let i = find_clip(tl, id)?;
             let was = tl.clips[i].clone();
+            if check.is_some() && source_in.is_some() {
+                return Err(invalid("source_in is set by the engine when it trims a picture; leave it out"));
+            }
+            // What puts the clock of a picture back.
+            let clock = (was.still && *edge == Edge::Start).then_some(was.source_in);
             if let Some(clip) = restore {
                 // The stored inverse of a trim that shortened what the clip held: put it back whole.
                 if check.is_some() {
@@ -1603,7 +1636,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     return Err(e);
                 }
                 let back = if *edge == Edge::Start { was.start } else { was.start.plus(was.duration)? };
-                return Ok((op.clone(), Op::TrimClip { id: id.clone(), edge: *edge, to: Some(back), delta_frames: None, restore: None, shortens: false }));
+                return Ok((op.clone(), Op::TrimClip { id: id.clone(), edge: *edge, to: Some(back), delta_frames: None, restore: None, shortens: false, source_in: clock }));
             }
             let (start, end) = (was.start, was.start.plus(was.duration)?);
             let old = if *edge == Edge::Start { start } else { end };
@@ -1626,9 +1659,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     }
                     let by = new.minus(start)?;
                     clip.start = new;
-                    clip.source_in = if was.still { Time::ZERO } else { was.source_in.plus(by)? };
+                    clip.source_in = clock_at(&was, by, *source_in, check.is_some())?;
                     clip.duration = was.duration.minus(by)?;
-                    if clip.source_in.is_negative() {
+                    if clip.source_in.is_negative() && !was.still {
                         return Err(invalid(format!(
                             "clip {id:?} plays its source from {} s, so its start can go back no further than {} s on the timeline; {new} s is before the source begins",
                             was.source_in,
@@ -1693,12 +1726,13 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let now = &tl.clips[find_clip(tl, id)?];
             let shortened = now.gains.len() != was.gains.len() || now.gains.iter().zip(&was.gains).any(|(a, b)| (a.duration, a.ramp) != (b.duration, b.ramp)) || (now.fade_in, now.fade_out) != (was.fade_in, was.fade_out);
             let restore = shortened.then(|| Box::new(was.clone()));
+            let goes_on = if check.is_some() { clock.map(|_| now.source_in) } else { *source_in };
             Ok((
-                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(new), delta_frames: None, restore: None, shortens: shortened },
-                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(old), delta_frames: None, restore, shortens: false },
+                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(new), delta_frames: None, restore: None, shortens: shortened, source_in: goes_on },
+                Op::TrimClip { id: id.clone(), edge: *edge, to: Some(old), delta_frames: None, restore, shortens: false, source_in: clock.filter(|c| goes_on.is_some() || !c.is_zero()) },
             ))
         }
-        Op::SplitClip { id, at, frame, new_id } => {
+        Op::SplitClip { id, at, frame, new_id, source_in } => {
             let tl = timeline(state)?;
             let i = find_clip(tl, id)?;
             let was = tl.clips[i].clone();
@@ -1707,6 +1741,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 (None, Some(frame)) => Time::int(*frame).over(tl.frame_rate)?,
                 _ => return Err(invalid("split_clip needs exactly one of at and frame")),
             };
+            if check.is_some() && source_in.is_some() {
+                return Err(invalid("source_in is set by the engine when it cuts a picture; leave it out"));
+            }
             let end = was.start.plus(was.duration)?;
             if at <= was.start || at >= end {
                 return Err(invalid(format!("clip {id:?} covers {} .. {end} s; a cut at {at} s is not inside it", was.start)));
@@ -1727,7 +1764,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid(format!("a cut at {at} s is inside the fade out of clip {id:?}, which begins at {} s; cut before it, or shorten it with set_fade first", end.minus(was.fade_out)?)));
             }
             let mut first = Clip { duration: by, fade_out: Time::ZERO, gains: Vec::new(), ..was.clone() };
-            let mut second = Clip { id: new_id.clone(), start: at, source_in: if was.still { Time::ZERO } else { was.source_in.plus(by)? }, duration: was.duration.minus(by)?, fade_in: Time::ZERO, gains: Vec::new(), ..was.clone() };
+            let mut second = Clip { id: new_id.clone(), start: at, source_in: clock_at(&was, by, *source_in, check.is_some())?, duration: was.duration.minus(by)?, fade_in: Time::ZERO, gains: Vec::new(), ..was.clone() };
             for g in &was.gains {
                 let until = g.offset.plus(g.duration)?;
                 if until <= by {
@@ -1746,6 +1783,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             place_gains(&mut first)?;
             place_gains(&mut second)?;
+            let goes_on = if check.is_some() { was.still.then_some(second.source_in) } else { *source_in };
             // Both halves keep every key, each on its own picture.
             shift_keys(&mut second, Time::ZERO.minus(by)?)?;
             let before = tl.clips.clone();
@@ -1758,7 +1796,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             for t in tl.transitions.iter_mut().filter(|t| t.from == *id) {
                 t.from = new_id.clone();
             }
-            Ok((Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(new_id.clone()) }, Op::JoinClips { id: id.clone(), next: new_id }))
+            Ok((Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(new_id.clone()), source_in: goes_on }, Op::JoinClips { id: id.clone(), next: new_id }))
         }
         Op::JoinClips { id, next } => {
             let tl = timeline(state)?;
@@ -1777,6 +1815,11 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if a.media != b.media || !(a.still && b.still) && b.source_in != a.source_in.plus(a.duration)? {
                 return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_in.plus(a.duration)?)));
+            }
+            // An older history replays as it was written.
+            let by_clock = a.effects.iter().any(|e| e.effect != crate::contract::EffectKind::Blur) || a.mask.as_ref().is_some_and(|m| m.on_picture);
+            if check.is_some() && a.still && by_clock && b.source_in != a.source_in.plus(a.duration)? {
+                return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by it")));
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
                 return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
@@ -1835,7 +1878,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             for t in tl.transitions.iter_mut().filter(|t| t.from == *next) {
                 t.from = id.clone();
             }
-            Ok((op.clone(), Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(next.clone()) }))
+            Ok((op.clone(), Op::SplitClip { id: id.clone(), at: Some(at), frame: None, new_id: Some(next.clone()), source_in: (b.still && !b.source_in.is_zero()).then_some(b.source_in) }))
         }
         Op::SetTrack { stream, track, role, muted, gain_db, solo, hidden, locked } => {
             let tl = timeline(state)?;
@@ -2102,6 +2145,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if let Some(check) = check {
                 clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
                 check_media(tl, &mut clip, check)?;
+                mask::settle(&mut clip);
             }
             let id = clip.id.clone();
             place_clip(tl, clip.clone())?;
@@ -2300,9 +2344,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             let mut new = keys.iter().map(|k| Ok(Keyframe { value: valid_key_value(*property, lane.2, k.value)?, ..*k })).collect::<Result<Vec<_>>>()?;
             new.sort_by(|a, b| a.at.cmp(&b.at));
-            if new.windows(2).any(|w| w[0].at == w[1].at) {
-                return Err(invalid("two keys at one time"));
-            }
+            staging::apart(*property, &new)?;
             let before = match find_lane(c, &lane) {
                 Some(l) => c.keyframes.remove(l).keys,
                 None => Vec::new(),
@@ -2467,6 +2509,8 @@ mod tests {
                 tracking_px: 4.0,
                 ranges: vec![TextRange { id: "r".into(), start: 0, end: 2 }],
                 motion: motion(),
+                number: None,
+                word_times: vec![Time::ZERO, Time::int(1)],
                 staging: staging(),
             }),
             Layer::Vector(Vector {
@@ -2618,7 +2662,7 @@ mod tests {
     fn text_and_vector_ops_are_undone_by_their_inverses() {
         let r = |id: &str, start, end| TextRange { id: id.into(), start, end };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![] };
-        let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText {
+        let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText { number: None, word_times: None, 
             id: "t".into(),
             text: text.map(str::to_string),
             font: None,
@@ -2635,7 +2679,7 @@ mod tests {
         };
         let path = |d: Option<Option<&str>>, fill: Option<Option<&str>>, opacity| Op::UpdatePath { layer: "v".into(), path: "p".into(), d: d.map(|v| v.map(str::to_string)), fill: fill.map(|v| v.map(str::to_string)), opacity };
         let ops = [
-            Op::AddText {
+            Op::AddText { number: None, word_times: Vec::new(), 
                 id: Some("t".into()),
                 index: None,
                 text: "one two".into(),
@@ -2704,6 +2748,33 @@ mod tests {
         let cleared: Op = serde_json::from_str(r#"{"op":"update_path","layer":"v","path":"p","d":null}"#).unwrap();
         assert_eq!(cleared, path(Some(None), None, None));
         assert_eq!(serde_json::to_string(&cleared).unwrap(), r#"{"op":"update_path","layer":"v","path":"p","d":null}"#);
+    }
+
+    /// 0.4.0 began a picture's clock again at each cut and said nothing of it.
+    #[test]
+    fn a_picture_cut_by_an_older_engine_keeps_its_clock_as_it_was() {
+        let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(timeline), layer_groups: Vec::new() };
+        let clocks = |s: &State| s.timeline.as_ref().unwrap().clips.iter().map(|c| c.source_in).collect::<Vec<_>>();
+        let mut undo = Vec::new();
+        for op in [
+            r#"{"op":"add_clip","id":"p","media":"m","stream":"video","track":0,"start":"2","source_in":"0","duration":"4","still":true}"#,
+            r#"{"op":"split_clip","id":"p","at":"4","new_id":"q"}"#,
+            r#"{"op":"trim_clip","id":"q","edge":"start","to":"5"}"#,
+            r#"{"op":"trim_clip","id":"p","edge":"start","to":"1"}"#,
+        ] {
+            let op: Op = serde_json::from_str(op).unwrap();
+            let before = state_hash(&s);
+            let (stored, inverse) = apply(&mut s, &op, 1, 0, None).unwrap();
+            assert_eq!(stored, op);
+            assert!(!serde_json::to_string(&inverse).unwrap().contains("source_in"), "an older engine can undo it: {inverse:?}");
+            undo.push((inverse, before));
+        }
+        assert_eq!(clocks(&s), [Time::ZERO; 2]);
+        for (inverse, before) in undo.into_iter().rev() {
+            apply(&mut s, &inverse, 2, 0, None).unwrap();
+            assert_eq!(state_hash(&s), before);
+        }
     }
 
     #[test]

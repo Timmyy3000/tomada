@@ -159,12 +159,12 @@ fn a_picture_is_cut_and_trimmed_like_a_clip_without_an_end() {
     // Outward at both ends, far past what a source would have.
     s.edit(json!([{ "op": "trim_clip", "id": "p", "edge": "start", "to": 0 }, { "op": "trim_clip", "id": "p", "edge": "end", "to": 90 }]));
     let c = &s.clips()[0];
-    assert_eq!((&c["start"], &c["duration"], &c["source_in"], &c["still"]), (&json!("0"), &json!("90"), &json!("0"), &json!(true)));
+    assert_eq!((&c["start"], &c["duration"], &c["source_in"], &c["still"]), (&json!("0"), &json!("90"), &json!("-2"), &json!(true)));
     assert_eq!(c["keyframes"][0]["keys"][0]["at"], json!("2"), "keys stay where they were in time");
     // In two and whole again, and undone to the start.
     let whole = s.clips();
     s.edit(json!([{ "op": "split_clip", "id": "p", "at": 30, "new_id": "q" }]));
-    assert_eq!(s.clips()[1]["source_in"], json!("0"));
+    assert_eq!((&s.clips()[0]["source_in"], &s.clips()[1]["source_in"]), (&json!("-2"), &json!("28")), "its own clock goes on");
     s.edit(json!([{ "op": "trim_clip", "id": "q", "edge": "start", "to": 31 }, { "op": "trim_clip", "id": "q", "edge": "start", "to": 30 }]));
     s.edit(json!([{ "op": "join_clips", "id": "p", "next": "q" }]));
     assert_eq!(s.clips(), whole);
@@ -194,6 +194,95 @@ fn a_picture_is_cut_and_trimmed_like_a_clip_without_an_end() {
         let said = s.refused(json!([op]));
         assert!(said.contains(why), "{said}");
     }
+}
+
+#[test]
+fn an_effect_goes_on_through_a_split_or_a_trim() {
+    let mut s = Studio::new("clock");
+    let green = s.import("green.png");
+    let clock = "/* tomada effect\n{ \"name\": \"clock\", \"version\": \"1\", \"description\": \"d\", \"use_when\": \"u\", \"fails_when\": \"f\",\n\"kind\": \"filter\", \"inputs\": [\"picture\", \"time\"], \"params\": [] }\n*/\nfn effect(uv: vec2f) -> vec4f { return vec4f(vec3f((time + 2.0) / 8.0), sample(uv).a); }\n";
+    s.call("effect_create", json!({ "source": clock })).unwrap();
+    s.edit(json!([clip("p", &green, 0, 2, 4), { "op": "add_effect", "clip": "p", "effect": "clock" }]));
+    let shown = |s: &mut Studio| -> Vec<Vec<u8>> { [60, 86, 90, 120, 124, 179].map(|k| s.frame(k)).to_vec() };
+    let whole = shown(&mut s);
+    assert!(whole.windows(2).all(|w| w[0] != w[1]), "it changes");
+    let first = s.clips();
+    s.edit(json!([{ "op": "split_clip", "id": "p", "at": 3, "new_id": "q" }, { "op": "split_clip", "id": "q", "at": 4, "new_id": "r" }]));
+    assert!(shown(&mut s) == whole, "in three");
+    // Outward, where there was nothing, the clock runs back; what was there stays.
+    s.edit(json!([{ "op": "trim_clip", "id": "p", "edge": "start", "to": 1 }, { "op": "trim_clip", "id": "r", "edge": "start", "to": 5 }, { "op": "trim_clip", "id": "r", "edge": "start", "to": 4 }]));
+    assert!(shown(&mut s) == whole, "trimmed");
+    assert!(s.frame(30) != s.frame(59));
+    // One that does not go on from the other is not made one with it unseen.
+    let apart = s.refused(json!([{ "op": "remove_clip", "id": "q" }, { "op": "move_clip", "id": "r", "start": 3 }, { "op": "join_clips", "id": "p", "next": "r" }]));
+    assert!(apart.contains("does not go on in time"), "{apart}");
+    for op in [json!({ "op": "split_clip", "id": "p", "at": 2, "source_in": 9 }), json!({ "op": "trim_clip", "id": "p", "edge": "start", "to": 2, "source_in": 9 })] {
+        assert!(s.refused(json!([op])).contains("set by the engine"));
+    }
+    // Every step back and forth, and from the log alone.
+    let last = s.clips();
+    for _ in 0..2 {
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    }
+    assert_eq!(s.clips(), first);
+    for _ in 0..2 {
+        s.head = s.call("edit_redo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    }
+    assert_eq!(s.clips(), last);
+    s.call("project_replay", json!({})).unwrap();
+}
+
+#[test]
+fn a_matte_plays_on_a_picture() {
+    let mut s = Studio::new("matte");
+    // White up to x = 4n + 4 in its frame n, for two seconds.
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=320x180:r=30:d=2,format=gray,geq=lum='255*lt(X,4*N+4)'", "-c:v", "ffv1", "wipe.mkv"]);
+    let (blue, green, wipe) = (s.import("blue.mkv"), s.import("green.png"), s.import("wipe.mkv"));
+    s.edit(json!([clip("v", &blue, 0, 0, 4), clip("p", &green, 1, 1, 3), { "op": "set_mask", "clip": "p", "mask": { "matte": wipe } }]));
+    let edge = |rgb: &[u8]| (0..W).filter(|x| near(at(rgb, *x, 90), [0, 255, 0], 2)).count();
+    let right = |s: &mut Studio, what: &str| {
+        for k in [31i64, 45, 30, 59, 60, 89, 90, 119] {
+            // Past its end the matte holds its last frame.
+            assert_eq!(edge(&s.frame(k)), 4 * (k as usize - 30).min(59) + 4, "{what}, frame {k}");
+        }
+    };
+    right(&mut s, "whole");
+    assert_eq!(s.clips()[1]["mask"]["on_picture"], json!(true), "an older engine calls the project newer");
+    let said = s.ws.timeline_inspect(P, None, None, None).unwrap().warnings;
+    assert!(said.iter().all(|w| !w.contains("matte")), "{said:?}");
+    // A film of it, on one decoder, and frames apart from each other.
+    let clean = s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap().frame_hashes.unwrap();
+    let warm = s.ws.render_range(P, "r.mkv", None, None, None, false, true).unwrap().frame_hashes.unwrap();
+    assert_eq!(clean, warm);
+    for k in [30i64, 47, 90] {
+        assert_eq!(tomada::state::sha256_hex(&s.frame(k)), clean[k as usize], "frame {k} of the film");
+    }
+    s.call("render_sheet", json!({ "output": "s.png", "frames": [31, 50, 80, 110] })).unwrap();
+    // Cut, trimmed and put together again, each part goes on where it was.
+    let before = s.head;
+    s.edit(json!([{ "op": "split_clip", "id": "p", "at": 2, "new_id": "q" }, { "op": "trim_clip", "id": "q", "edge": "start", "to": "5/2" }, { "op": "trim_clip", "id": "q", "edge": "start", "to": 2 }]));
+    right(&mut s, "cut");
+    let done = s.call("render_compare", json!({ "a": before, "b": s.head })).unwrap();
+    assert_eq!((&done["differing_frames"], &done["affected_frames"]), (&json!([]), &json!([])), "{done}");
+    s.edit(json!([{ "op": "join_clips", "id": "p", "next": "q" }]));
+    right(&mut s, "joined");
+    let apart = s.refused(json!([{ "op": "split_clip", "id": "p", "at": 2, "new_id": "q" }, { "op": "trim_clip", "id": "q", "edge": "start", "to": 3 }, { "op": "move_clip", "id": "q", "start": 2 }, { "op": "join_clips", "id": "p", "next": "q" }]));
+    assert!(apart.contains("does not go on in time"), "{apart}");
+    // From another place in it, and off again with a shape.
+    s.edit(json!([{ "op": "set_mask", "clip": "p", "mask": { "matte": wipe, "matte_start": "-1/3" } }]));
+    assert_eq!(edge(&s.frame(35)), 4 * 15 + 4);
+    // The live preview has a decoder for the matte alone.
+    let film = s.ws.live_film(P, None).unwrap();
+    for k in [35i64, 36, 50] {
+        let live = s.ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        // Three bytes a pixel from the cache, four from the card.
+        let rgb: Vec<u8> = live.chunks_exact(live.len() / (W * H)).flat_map(|p| p[..3].to_vec()).collect();
+        assert_eq!(edge(&rgb), 4 * (k as usize - 20) + 4, "live frame {k}");
+    }
+    s.ws.live_rest();
+    s.edit(json!([{ "op": "set_mask", "clip": "p", "mask": { "path": "M0 0H100V180H0Z" } }]));
+    assert_eq!((edge(&s.frame(35)), s.clips()[1]["mask"].get("on_picture")), (100, None));
+    s.call("project_replay", json!({})).unwrap();
 }
 
 #[test]
@@ -356,6 +445,31 @@ fn a_photo_moves_with_the_words_of_its_card() {
     }
 }
 
+/// Rings finer than a pixel of the canvas: passed over they flicker, taken together they are grey.
+#[test]
+fn a_small_logo_with_an_effect_is_as_smooth_as_without() {
+    let mut s = Studio::new("small");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=white:s=1440x1440:d=1,format=rgba,geq=r=255:g=255:b=255:a='255*lt(mod(hypot(X-720,Y-720),24),12)*lt(hypot(X-720,Y-720),700)'", "-frames:v", "1", "rings.png"]);
+    let (blue, rings) = (s.import("blue.mkv"), s.import("rings.png"));
+    let film = |s: &mut Studio, scale: f64, rotation: f64, effect: Value| {
+        let mut ops = vec![json!({ "op": "remove_clip", "id": "l" }), clip("l", &rings, 1, 0, 1), json!({ "op": "set_transform", "clip": "l", "scale": scale, "x": 60.3, "y": -20.6, "rotation": rotation })];
+        ops.extend(Some(effect).filter(|e| !e.is_null()));
+        s.edit(json!(ops));
+        s.frame(3)
+    };
+    s.edit(json!([clip("v", &blue, 0, 0, 1), clip("l", &rings, 1, 0, 1)]));
+    let looks = [json!({ "op": "add_effect", "clip": "l", "effect": "colour_adjust", "params": { "saturation": 0 } }), json!({ "op": "add_effect", "clip": "l", "effect": "blur", "radius": 0.5 })];
+    // On average half of what it was, and less, when every second pixel or more was passed over.
+    for (scale, rotation, most) in [(0.12, 0.0, 0.05), (0.25, 30.0, 0.05), (0.3, 0.0, 0.8), (0.45, 45.0, 2.0)] {
+        let bare = film(&mut s, scale, rotation, Value::Null);
+        for look in &looks {
+            let with = film(&mut s, scale, rotation, look.clone());
+            let off = bare.iter().zip(&with).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / bare.len() as f64;
+            assert!(off <= most, "{scale} {rotation} {}: {off:.3} on average", look["effect"]);
+        }
+    }
+}
+
 /// A transition by an effect file between a clear picture and another shows what is below where both are clear.
 #[test]
 fn a_clear_picture_stays_clear_in_a_block_wipe() {
@@ -415,7 +529,7 @@ fn each_pixel_counts_for_what_of_it_shows() {
 
 #[test]
 fn half_a_picture_is_refused_and_more_than_one_is_not() {
-    let mut s = Studio::new("cut");
+    let mut s = Studio::new("half");
     ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "3", "whole.jpg"]);
     ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "-c:v", "libwebp", "whole.webp"]);
     ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "whole.png"]);
@@ -432,10 +546,6 @@ fn half_a_picture_is_refused_and_more_than_one_is_not() {
         std::fs::write(s.root.0.join(name), [&whole[..], more].concat()).unwrap();
         s.import(name);
     }
-    let (green, blue) = (s.import("green.png"), s.import("blue.mkv"));
-    s.edit(json!([clip("p", &green, 0, 0, 1)]));
-    let said = s.refused(json!([{ "op": "set_mask", "clip": "p", "mask": { "matte": blue } }]));
-    assert!(said.contains("holds still") && said.contains("svg or path"), "{said}");
 }
 
 /// A live preview of a film with photos: they take no decoder, are read once and beside it, and a soft frame does not wait.

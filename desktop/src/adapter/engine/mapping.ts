@@ -191,7 +191,8 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       trackId: trackId(c.stream, c.track),
       assetId: c.media,
       start: span.start,
-      sourceIn: frameAt(parseTime(c.source_in), fps),
+      // A picture's is a clock for its effects (0.49.0), not a place in a file.
+      sourceIn: c.still ? 0 : frameAt(parseTime(c.source_in), fps),
       duration: span.duration,
       ...(c.still ? { still: true as const } : {}),
       ...(link ? { linkId: link } : {}),
