@@ -18,6 +18,11 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
         old.is_none_or(|b| never_seen(before, b, was).is_none()).then(|| format!("layer {:?} is never visible: {why}", l.id()))
     });
     out.extend(few(unseen.collect()));
+    let unheard = after.layers.iter().filter_map(|l| {
+        let why = unmet(l)?;
+        before.layers.iter().find(|b| b.id() == l.id()).is_none_or(|b| unmet(b).is_none()).then(|| format!("layer {:?}: {why}", l.id()))
+    });
+    out.extend(few(unheard.collect()));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
@@ -98,6 +103,18 @@ fn never_seen(state: &State, layer: &Layer, total: i64) -> Option<String> {
         Some(keys) => zero(keys, from.minus(start).ok()?, to.map(|t| t.minus(start)).transpose().ok()?).then(|| "its opacity keys are at 0 all the time it is on screen".to_string()),
         None => (opacity <= 0.0 && layer.motion().is_none()).then(|| "its opacity is 0".to_string()),
     }
+}
+
+/// A time of a word that nothing comes of.
+fn unmet(layer: &Layer) -> Option<String> {
+    let Layer::Text(t) = layer else { return None };
+    let words = crate::telling::count_words(&t.text);
+    if t.word_times.len() > words {
+        return Some(format!("word_times has {} times and the text {words} words", t.word_times.len()));
+    }
+    let end = layer.time()?.1?;
+    let late = t.word_times.iter().position(|at| *at >= end)?;
+    Some(format!("word {} comes at {} s, and the layer ends {end} s after it appears", late + 1, t.word_times[late]))
 }
 
 /// Whether keys come to 0 all the way `from .. to`: every key that has a part in it is 0.

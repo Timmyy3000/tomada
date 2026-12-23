@@ -225,6 +225,24 @@ pub struct TextNumber {
     /// What it is without keys.
     #[serde(default)]
     pub value: f64,
+    /// What stands between its thousands. Absent: nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separator: Option<Separator>,
+}
+
+/// What stands between groups of three digits. The decimals come after a
+/// point, or after a comma when the point stands here.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Separator {
+    /// `1,250.5`
+    #[serde(rename = ",")]
+    Comma,
+    /// `1.250,5`
+    #[serde(rename = ".")]
+    Point,
+    /// `1 250.5`, with a no-break space: it stays one word.
+    #[serde(rename = " ")]
+    Space,
 }
 
 // ------------------------------------------------------------------ motion
@@ -3253,7 +3271,9 @@ pub struct PixelRect {
 /// and its combining marks are one cluster with several glyphs.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ClusterInspection {
-    /// Characters `start .. end` of the layer's text.
+    /// Characters `start .. end` of the layer's text as it is stored, for
+    /// `edit_text` and `set_range`: what a number shows is all at the
+    /// placeholder's.
     pub start: u32,
     pub end: u32,
     pub text: String,
@@ -3806,8 +3826,8 @@ pub struct MatteOrder {
 pub enum Agreed {
     /// Whatever this engine said last. Nothing before it said anything.
     Said(bool),
-    /// The size as a refusal gave it, such as "140 MB". Whoever can name it
-    /// was told it, by this engine or an earlier one.
+    /// The phrase a refusal gave, which is in no document. Whoever can repeat
+    /// it was told what they agree to, by this engine or an earlier one.
     To(String),
 }
 

@@ -142,6 +142,83 @@ fn a_number_counts_with_ordinary_keys() {
     assert!(at.iter().all(|x| (x - at[0]).abs() < 0.01), "{at:?}");
 }
 
+/// 999 to 1,000 and a number below nothing, written three ways.
+#[test]
+fn thousands_are_set_apart() {
+    let mut s = Studio::new("thousands");
+    let plain = |s: &mut Studio, text: &str| {
+        s.edit(json!([s.text("p", text, json!({ "number": { "value": 0 } }))]));
+        let seen = s.call("layer_inspect", json!({ "layer": "p" })).unwrap();
+        s.undo("edit_undo");
+        seen["text"].as_str().unwrap().to_string()
+    };
+    assert_eq!(plain(&mut s, "{number} films"), "0 films");
+    for (separator, below, at) in [(json!(","), "-1,250.5 films", "1,000.0 films"), (json!("."), "-1.250,5 films", "1.000,0 films"), (json!(" "), "-1\u{a0}250.5 films", "1\u{a0}000.0 films"), (Value::Null, "-1250.5 films", "1000.0 films")] {
+        s.edit(json!([s.text("n", "{number} films", json!({ "number": { "decimals": 1, "separator": separator }, "word_times": [0, 1] })),
+            { "op": "set_keyframes", "layer": "n", "property": "number", "keys": [{ "at": 0, "value": -1250.5 }, { "at": 1, "value": 999 }, { "at": 2, "value": 1000 }] }]));
+        let read = |s: &mut Studio, frame: i64| s.call("layer_inspect", json!({ "layer": "n", "frame": frame })).unwrap()["text"].as_str().unwrap().to_string();
+        assert_eq!((read(&mut s, 30).as_str(), read(&mut s, 60).as_str(), read(&mut s, 90).as_str()), (below, if separator == json!(".") { "999,0 films" } else { "999.0 films" }, at));
+        // The number is one word however it is written: the second comes at its own time.
+        let films = s.frame(59);
+        assert!(films != s.frame(65), "{separator}");
+        s.call("project_replay", json!({})).unwrap();
+        s.undo("edit_undo");
+    }
+    // The longest there is has room to be laid out in.
+    s.edit(json!([s.text("n", &format!("{}{{number}}", "a".repeat(480)), json!({ "number": { "decimals": 6, "separator": "," } }))]));
+    let op = s.text("m", &format!("{}{{number}}", "a".repeat(495)), json!({ "number": { "decimals": 6, "separator": "," } }));
+    assert!(s.try_edit(json!([op])).unwrap_err().message.contains("1 to 512 characters"));
+}
+
+/// Places in the reply are those an edit takes, though the number reads shorter or longer.
+#[test]
+fn an_inspection_counts_as_an_edit_does() {
+    let mut s = Studio::new("places");
+    s.edit(json!([s.text("n", "up {number} new bars", json!({ "number": { "value": 1250, "separator": "," }, "ranges": [{ "id": "new", "start": 12, "end": 15 }, { "id": "count", "start": 3, "end": 11 }] }))]));
+    let stored = "up {number} new bars";
+    for args in [json!({ "layer": "n" }), json!({ "layer": "n", "frame": 40 })] {
+        let seen = s.call("layer_inspect", args).unwrap();
+        assert_eq!(seen["text"], json!("up 1,250 new bars"));
+        for c in seen["shaping"]["clusters"].as_array().unwrap() {
+            let (from, to) = (c["start"].as_u64().unwrap() as usize, c["end"].as_u64().unwrap() as usize);
+            let text = c["text"].as_str().unwrap();
+            assert!(&stored[from..to] == text || (from, to) == (3, 11) && "1,250".contains(text), "{c}");
+        }
+        for r in seen["ranges"].as_array().into_iter().flatten() {
+            let want = if r["id"] == json!("new") { (12, 15) } else { (3, 11) };
+            assert_eq!((r["start"].as_u64().unwrap(), r["end"].as_u64().unwrap()), want, "{r}");
+        }
+    }
+    let seen = s.call("layer_inspect", json!({ "layer": "n" })).unwrap();
+    let place = |letter: &str| seen["shaping"]["clusters"].as_array().unwrap().iter().find(|c| c["text"] == json!(letter)).unwrap()["start"].as_u64().unwrap();
+    s.edit(json!([{ "op": "edit_text", "id": "n", "start": place("b"), "end": place("s") + 1, "text": "songs" }]));
+    assert_eq!(s.call("layer_inspect", json!({ "layer": "n" })).unwrap()["text"], json!("up 1,250 new songs"));
+}
+
+/// What a camera zooms on is there at every number.
+#[test]
+fn a_camera_looks_beside_a_number_not_at_it() {
+    let mut s = Studio::new("camera");
+    let look = |target: Value| json!({ "camera": { "target": target, "scale": { "base": 1, "tracks": [{ "amount": 3, "start": 0, "duration": 2, "ease": "linear" }] } } });
+    let ranges = json!([{ "id": "digits", "start": 0, "end": 8 }, { "id": "sign", "start": 9, "end": 10 }]);
+    let count = json!({ "op": "set_keyframes", "layer": "n", "property": "number", "keys": [{ "at": 0, "value": 100 }, { "at": 2, "value": 0 }] });
+    for target in [json!({ "cluster": 4 }), json!({ "text": "1" }), json!({ "text": "-" }), json!({ "range": "digits" })] {
+        let op = s.text("n", "{number} %", json!({ "number": {}, "ranges": ranges, "motion": look(target.clone()) }));
+        let e = s.try_edit(json!([op])).unwrap_err();
+        assert!(e.code == Code::InvalidOp && e.message.contains("the number changes"), "{target}: {}", e.message);
+    }
+    // Not by the back door either: the camera is there first, and then the number.
+    s.edit(json!([s.text("n", "100 %", json!({ "motion": look(json!({ "cluster": 1 })) }))]));
+    let e = s.try_edit(json!([{ "op": "update_text", "id": "n", "text": "{number} %", "number": {} }])).unwrap_err();
+    assert!(e.message.contains("the number changes"), "{}", e.message);
+    s.undo("edit_undo");
+    for target in [json!({ "text": "%" }), json!({ "range": "sign" })] {
+        s.edit(json!([s.text("n", "{number} %", json!({ "number": {}, "ranges": ranges, "motion": look(target) })), count]));
+        s.ws.render_range(P, "zoom.mkv", None, Some(Time::int(1)), Some(Time::int(4)), true, true).unwrap();
+        s.undo("edit_undo");
+    }
+}
+
 #[test]
 fn words_come_on_the_beat_in_one_line() {
     let mut s = Studio::new("words");

@@ -5517,13 +5517,15 @@ impl Workspace {
                     Some(frame) => drawn.told(frame)?,
                     None => None,
                 };
-                let rest = crate::telling::at_rest(t);
+                let (as_stored, rest) = (t, crate::telling::at_rest(t));
                 let (line, t) = told.as_ref().map_or((line, &rest), |r| (&r.version.line, &r.version.text));
                 let rig = match (&told, &drawn.rig) {
                     (Some(told), _) => told.version.rig.as_ref(),
                     (None, Some(Rig::Text(rig))) => Some(rig),
                     _ => None,
                 };
+                // Places are those of the stored text, which is what an edit counts in.
+                let place = |start: u32, end: u32| crate::telling::stored(as_stored, t, start, end);
                 let shown = |i: usize| told.as_ref().and_then(|r| r.shown.as_ref()?.get(i).copied()).unwrap_or(1.0);
                 seen.text = t.text.clone();
                 seen.outline_bounds = line.outline_bounds;
@@ -5532,13 +5534,14 @@ impl Workspace {
                 seen.shaping = Some(ShapingInspection {
                     direction: if line.rtl_base { Direction::Rtl } else { Direction::Ltr },
                     width: line.width,
-                    runs: line.runs.iter().map(|r| RunInspection { start: r.start, end: r.end, script: r.script.clone(), rtl: r.rtl, font: font(r.font) }).collect(),
+                    runs: line.runs.iter().map(|r| (r, place(r.start, r.end))).map(|(r, (start, end))| RunInspection { start, end, script: r.script.clone(), rtl: r.rtl, font: font(r.font) }).collect(),
                     clusters: line
                         .clusters
                         .iter()
-                        .map(|c| ClusterInspection {
-                            start: c.start,
-                            end: c.end,
+                        .map(|c| (c, place(c.start, c.end)))
+                        .map(|(c, (start, end))| ClusterInspection {
+                            start,
+                            end,
                             text: shape::slice(&t.text, c.start, c.end),
                             glyphs: line.glyphs[c.glyphs.clone()].iter().map(|g| g.name.clone()).collect(),
                             font: font(c.font),
@@ -5574,7 +5577,8 @@ impl Workspace {
                             .iter()
                             .zip(&line.clusters)
                             .enumerate()
-                            .map(|(i, (g, c))| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity * shown(i), squash: g.squash, perspective: g.perspective, outline_bounds: g.ink.map(carried) })
+                            .map(|(i, (g, c))| (i, g, c, place(c.start, c.end)))
+                            .map(|(i, g, c, (start, end))| ClusterMotion { start, end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity * shown(i), squash: g.squash, perspective: g.perspective, outline_bounds: g.ink.map(carried) })
                             .collect(),
                         paths: Vec::new(),
                         blur_px: pose.blur,
@@ -5589,10 +5593,11 @@ impl Workspace {
                     let span = shape::span(line, &t.text, r.start, r.end);
                     let glyphs: Vec<usize> = span.clusters.iter().flat_map(|c| line.clusters[*c].glyphs.clone()).collect();
                     let ink = if measure_all || range.is_some() { Some(self.ink(canvas, drawn.mask(Some(&glyphs)), 0.0)?) } else { None };
+                    let (start, end) = as_stored.ranges.iter().find(|s| s.id == r.id).map_or((r.start, r.end), |s| (s.start, s.end));
                     seen.ranges.push(RangeInspection {
                         id: r.id.clone(),
-                        start: r.start,
-                        end: r.end,
+                        start,
+                        end,
                         text: shape::slice(&t.text, r.start, r.end),
                         rects: span.rects,
                         whole_clusters: span.whole_clusters,
