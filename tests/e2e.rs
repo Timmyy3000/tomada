@@ -142,7 +142,8 @@ fn mcp_story_survives_restart_and_replays_through_the_sdk() {
     let tools = listed["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names[..11], ["project_create", "project_status", "asset_import", "edit_apply", "edit_undo", "edit_redo", "history_list", "render_png", "render_sheet", "layer_inspect", "project_replay"]);
-    assert_eq!(names, tomada::TOOLS);
+    let shown: Vec<&str> = tomada::TOOLS.iter().copied().filter(|t| !tomada::contract::FOR_APPS.contains(t)).collect();
+    assert_eq!(names, shown);
     for t in tools {
         assert!(t["description"].as_str().unwrap().len() > 20);
         assert_eq!(t["inputSchema"]["type"], "object");
@@ -260,7 +261,8 @@ fn mcp_story_survives_restart_and_replays_through_the_sdk() {
         bad.extend([("link.png".to_string(), true), (format!("up/{}", outside.file_name().unwrap().to_str().unwrap()), true), ("twin.png".to_string(), true)]);
     }
     for (output, overwrite) in &bad {
-        mcp.refused("render_png", json!({ "project": p, "output": output, "overwrite": overwrite }), "unsafe_path");
+        let code = if output.starts_with("missing-dir") { "not_found" } else { "unsafe_path" };
+        mcp.refused("render_png", json!({ "project": p, "output": output, "overwrite": overwrite }), code);
     }
     assert!(!outside.exists());
     assert_eq!(std::fs::read(root.path().join("still.png")).unwrap(), still_before, "a symlink's target is never written through");

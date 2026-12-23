@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.1 (23 December 2026)
+
+See what your agent changes as it works on your film.
+
+- Edits light up on the timeline. Point at the edit count in chat to see them again.
+- Turn on **Follow** to move along the timeline with your agent.
+- Playback starts sooner after you open a film.
+- Ask for a number that counts up or words that appear on the beat, all in one text layer. Change the numbers in **Properties** and drag each word to its moment on the timeline.
+- Drag a clip and see which track its sound will land on. A voice stays with other voices.
+- Split or trim a picture clip and its effect keeps going. You can also mask it with a video.
+- Photos no longer flash black when you scrub or play with **Live preview** off.
+
+**Keep a copy of your project.** 0.4.0 can't open a project once you add a counting number or timed words, split a picture clip, trim its start or mask it with a video.
+
+Read the [release notes](docs/releases/v0.4.1.md) for how to update and the known limits.
+
 ## 0.4.0 (23 December 2026)
 
 Start anywhere in a film and see the text, graphics and effects play straight away.

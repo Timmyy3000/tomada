@@ -46,7 +46,7 @@ fn effect(uv: vec2f) -> vec4f {
 
 | Field | |
 | --- | --- |
-| `name` | 1 to 48 of `a-z 0-9 _`, starting with a letter. Tomada's own names, such as `blur` and `glow`, are taken. |
+| `name` | 1 to 48 of `a-z 0-9 _`, starting with a letter. Tomada's own names are taken, also those of effects it does not have yet, such as `film_grain`. The refusal lists them. |
 | `version` | 1 to 32 characters, such as `1.0.0`. It is for people; the hash of the file is what a project goes by. |
 | `description`, `use_when`, `fails_when` | What it does, when to reach for it and when not to. 1 to 600 characters each. |
 | `derived_from` | Optional: what it was made from. |

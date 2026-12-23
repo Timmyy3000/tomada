@@ -18,7 +18,7 @@ One `edit_apply` adds the card where it should end up, says when it is there, an
     { "at": 0, "value": 0, "ease": "linear" }, { "at": "1/5", "value": 1, "ease": "linear" } ] } ] }
 ```
 
-- Place the layer where it should come to rest. Its position keys are in the same units as its `x` and `y`, so the last key repeats them.
+- Place the layer where it should come to rest. Its position keys are in the same units as its `x` and `y`, so the last key repeats them. They are not steps from there: a shape drawn from a `path` has its top left corner as `x` and `y`, which the reply of `add_vector` gives. When no key is at the layer's place, the reply's `notes` say how far the first one is from it.
 - `ease` belongs to the key the value is moving into. The first key's is stored and unused.
 - `layer_inspect` with `frame` returns `pose`: the position, scale, rotation and opacity at that frame, and where the ink lands.
 
@@ -40,7 +40,7 @@ A counter that ticks from 001 to 003 is three text layers in one place, one afte
 - A layer without either is there for the whole timeline, as before.
 - It is on screen for output frames `ceil(start × rate) .. ceil((start + duration) × rate)`, the rule clips follow.
 - Key times, and the clock of its motion, count from the moment the layer appears. Changing `start` moves everything the layer does.
-- A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on a motion that has a `start` or `duration` is refused.
+- A layer has one time on screen. A motion can still carry `start` and `duration`, and the layer then follows those. `set_layer` with `start` or `duration` makes that time the layer's own; from then on the motion's clock is the layer's. A motion given with a `start` all the same begins that long after the layer appears, a `start` that is the layer's own changes nothing, and a `duration` of its own is left out; `notes` in the reply say which it was.
 - The timeline ends with its last clip or its last layer that has a duration of its own, whichever is later. A film can be graphics alone. A layer without a duration, or with one only in its motion, does not make the timeline longer.
 
 ## Between the clips

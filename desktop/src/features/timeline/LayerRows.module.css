@@ -30,6 +30,13 @@
 /* A word's earlier colour, for as long as it has it. */
 .color { position: absolute; bottom: 0; height: 3px; }
 
+/* Words that arrive one by one, each from where it does; its line is there to drag it by. */
+.word { position: absolute; box-sizing: border-box; padding: 0 var(--space-4) 0 var(--space-8); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+.arrival { position: absolute; z-index: 1; top: 0; bottom: 0; width: 11px; margin-left: -5.5px; cursor: ew-resize; touch-action: none; }
+.arrival::before { content: ""; position: absolute; top: 5px; bottom: 5px; left: 4.5px; width: 2px; border-radius: 1px; background: currentColor; opacity: 0.55; }
+.arrival:is(:hover, [data-held])::before { top: 2px; bottom: 2px; opacity: 1; }
+.word[data-first] { padding-left: 16px; }
+
 /* No box of its own: rows are placed in the timeline's content, like the tracks'. */
 .rows { display: contents; }
 [data-inside] { background: none; }

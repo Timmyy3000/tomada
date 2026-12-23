@@ -7,6 +7,7 @@ import { Slider } from "../../components/Slider";
 import type { Frames } from "../../domain/types";
 import { keyLabel } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
+import { AgentLine } from "./AgentMarks";
 import { timelineCommands, type TimelineCommand } from "./commands";
 import { MAX_ROWS_PER_KIND, nextRow, rowKind, type RowKind } from "./editMath";
 import { clock } from "./names";
@@ -72,6 +73,7 @@ export function TimelineToolbar({
         <PlayheadTimecode fps={fps} duration={duration} />
       </span>
       {playTarget === "source" && <span className={styles.note}>Viewer is on Source</span>}
+      <AgentLine fps={fps} />
       <span className={styles.flex} />
       <AddTrack />
       <RowHeight onFit={onFitRows} />

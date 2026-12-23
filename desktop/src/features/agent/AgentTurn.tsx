@@ -100,7 +100,7 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
   const waiting = a.asks.some((q) => !q.answer);
   const landed = a.status === "done" && a.edits > 0;
   const says = open && !waiting ? "Working" : workingLabel(a, message.text !== "");
-  const again = useChanged(message.id, a);
+  const again = useChanged(a);
   const line = (
     <>
       {working ? <ThinkingOrb state="composing" size={20} paused={waiting || fewerAnimations()} aria-hidden /> : landed && <Check size={15} aria-hidden />}

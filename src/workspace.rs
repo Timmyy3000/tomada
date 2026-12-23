@@ -20,6 +20,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::picture::Look;
+use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Side};
@@ -1107,6 +1108,10 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             }
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
+        // Beside a motion too: where a count arrives is not in what is stored of the layer.
+        if let Some(told) = layer.told(frame)? {
+            field(&mut h, "reads", &told.name);
+        }
         if let Some(looks) = layer.looks(Some(frame), &scene.files)? {
             for step in &looks.steps {
                 field(&mut h, "layer effect", &step.identity());
@@ -1237,6 +1242,8 @@ struct Drawn {
     color: [f32; 4],
     /// Present when the layer has a motion and the project a timeline.
     rig: Option<Rig>,
+    /// What its text comes to over time, on a timeline, when that changes.
+    telling: Option<Telling>,
     /// When the layer is on screen. `None`: at every frame.
     span: Option<rig::Span>,
     /// How the layer lies as a whole at a frame. Present on a timeline.
@@ -1310,6 +1317,17 @@ impl Drawn {
         self.poser.as_ref().filter(|p| p.keyed()).map(|p| p.at(frame)).transpose()
     }
 
+    /// What the layer's text reads at an output frame, when it changes with time.
+    fn told(&self, frame: i64) -> Result<Option<Reading>> {
+        let (Some(telling), Some(poser)) = (&self.telling, &self.poser) else { return Ok(None) };
+        telling.at(poser.seconds(frame)?).map(Some)
+    }
+
+    /// Whether the layer is not the same at every frame it is on screen.
+    fn changes(&self) -> bool {
+        self.rig.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed())
+    }
+
     /// What the layer's effects do at an output frame, or at rest. `None`: it
     /// has none, or is not on screen.
     fn looks(&self, frame: Option<i64>, files: &look::Files) -> Result<Option<Looks>> {
@@ -1368,7 +1386,8 @@ impl Drawn {
             return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
         }
         let keyed = self.pose(frame)?;
-        if self.rig.is_none() && keyed.is_none() {
+        let told = self.told(frame)?;
+        if self.rig.is_none() && keyed.is_none() && told.is_none() {
             return Ok(None);
         }
         if keyed.is_some_and(|p| p.flat()) {
@@ -1379,20 +1398,40 @@ impl Drawn {
         // A layer its keys have back where it rests is drawn as at rest, to the bit.
         let keyed = keyed.filter(|p| !p.at_rest());
         let [r, g, b, _] = self.color;
-        Ok(Some(match (&self.rig, &self.laid) {
-            (None, Laid::Text(line)) => {
-                let shapes = line.glyphs.iter().map(|g| match &keyed {
-                    Some(p) => svg::shape_through(&g.outline, svg::compose(p.map(), [g.scale, 0.0, 0.0, -g.scale, g.origin.0, g.origin.1]), view(None)),
-                    None => g.shape.clone(),
-                });
-                Posed { made: vec![Made { shapes: shapes.collect(), color: [r, g, b, alpha as f32], even_odd: false }], blur: 0.0 }
-            }
-            (Some(Rig::Text(rig)), Laid::Text(line)) => {
+        let shown = told.as_ref().and_then(|t| t.shown.as_deref());
+        // The line as it reads now, and the motion made for it.
+        let laid = match (&told, &self.laid, &self.rig) {
+            (Some(told), _, _) => (told.version.rig.as_ref(), Some(&told.version.line)),
+            (None, Laid::Text(line), Some(Rig::Text(rig))) => (Some(rig), Some(line)),
+            (None, Laid::Text(line), _) => (None, Some(line)),
+            _ => (None, None),
+        };
+        if let (None, Some(line)) = laid {
+            let shape = |g: &shape::Glyph| match &keyed {
+                Some(p) => svg::shape_through(&g.outline, svg::compose(p.map(), [g.scale, 0.0, 0.0, -g.scale, g.origin.0, g.origin.1]), view(None)),
+                None => g.shape.clone(),
+            };
+            let made = match shown {
+                None => vec![Made { shapes: line.glyphs.iter().map(shape).collect(), color: [r, g, b, alpha as f32], even_odd: false }],
+                // Each letter as strongly as its word shows; what does not show yet is not there.
+                Some(shown) => line
+                    .clusters
+                    .iter()
+                    .zip(shown)
+                    .filter(|(_, v)| **v > 0.0)
+                    .map(|(c, v)| Made { shapes: line.glyphs[c.glyphs.clone()].iter().map(shape).collect(), color: [r, g, b, (alpha * v) as f32], even_odd: false })
+                    .collect(),
+            };
+            return Ok(Some(Posed { made, blur: 0.0 }));
+        }
+        Ok(Some(match (laid.0, &self.rig, &self.laid) {
+            (Some(rig), _, Laid::Text(_)) => {
+                let line = laid.1.expect("a text has a line");
                 let pose = rig.pose(&self.id, frame)?;
-                let made = rig.shapes(line, &pose, keyed.map(|p| p.map()), whole).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
+                let made = rig.shapes(line, &pose, keyed.map(|p| p.map()), whole, shown).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
                 Posed { made, blur: pose.blur.unwrap_or(0.0) }
             }
-            (rig, Laid::Vector(_, paths)) => {
+            (_, rig, Laid::Vector(_, paths)) => {
                 let trims = match rig {
                     Some(Rig::Paths(rig)) => Some((rig, rig.pose(&self.id, frame)?)),
                     _ => None,
@@ -1453,7 +1492,7 @@ impl Drawn {
 
 impl Scene {
     fn moving(&self) -> bool {
-        self.layers.iter().any(|l| l.span.is_some() || l.stack.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
+        self.layers.iter().any(|l| l.span.is_some() || l.stack.is_some() || l.changes())
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
@@ -2888,7 +2927,17 @@ impl Workspace {
     /// frame rate. The assets it names are named by their content.
     fn laid_key(layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
         let moved: Vec<_> = groups::around(state, groups::of(layer)).filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, &g.keyframes)).collect();
-        serde_json::to_vec(&(state.canvas, rate, moved, order::pictured(layer))).expect("a layer serialises")
+        // Of a count to the end of the timeline, where that is.
+        let arrives = Self::arrives(layer, state, rate).ok().flatten();
+        serde_json::to_vec(&(state.canvas, rate, moved, order::pictured(layer), arrives)).expect("a layer serialises")
+    }
+
+    /// From when on a counting layer shows its last number: see [`crate::telling::arrives`].
+    fn arrives(layer: &Layer, state: &State, rate: Option<Time>) -> Result<Option<Time>> {
+        match (layer, rate) {
+            (Layer::Text(t), Some(rate)) if t.number.is_some() => crate::telling::arrives(t, layer.time(), timeline::duration(state)?, rate),
+            _ => Ok(None),
+        }
     }
 
     /// [`Workspace::lay`], with `assets` to read the embedded files it needs.
@@ -2900,15 +2949,18 @@ impl Workspace {
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stack: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, telling: None, span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| assets.font(hash)).collect::<Result<Vec<_>>>()?;
-                let line = shape::layout_with(&fonts, t)?;
+                let rest = crate::telling::at_rest(t);
+                let line = shape::layout_with(&fonts, &rest)?;
                 let rig = match (&t.motion, rate.zip(span)) {
-                    (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, t, m, span, canvas, rate)?)),
+                    (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, &rest, m, span, canvas, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stack: None, stored: json }
+                let arrives = Self::arrives(layer, state, rate)?;
+                let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate)), arrives));
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, telling, span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&assets.bytes(&v.svg)?)?;
@@ -2917,7 +2969,7 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Paths(PathRig::new(&paths, m, span, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, telling: None, span, poser: None, stack: None, stored: json }
             }
         };
         let bounds = drawn.line_box(layer);
@@ -3004,7 +3056,7 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
@@ -3193,7 +3245,7 @@ impl Workspace {
                 scene.masks.insert(clip, laid);
             }
         }
-        let matte_of = |clip: usize, source: i64| -> Result<Option<i64>> { Ok(mask::matte_frame(&tl.clips[clip], library, source)?.map(|(_, frame)| frame)) };
+        let matte_of = |clip: usize, source: i64, offset: usize| -> Result<Option<i64>> { Ok(mask::matte_frame(tl, clip, library, source, first + offset as i64)?.map(|(_, frame)| frame)) };
         // How each clip of the range lies on the canvas: once for a clip
         // without keys, at each frame for one with them.
         let mut places: HashMap<(usize, i64), Placed> = HashMap::new();
@@ -3288,7 +3340,7 @@ impl Workspace {
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
+                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame, offset)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
                 keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
@@ -3436,7 +3488,7 @@ impl Workspace {
                     if !stills.contains(clip) {
                         wanted.push((&files[clip], *source));
                     }
-                    if let Some(frame) = matte_of(*clip, *source)? {
+                    if let Some(frame) = matte_of(*clip, *source, offset)? {
                         wanted.push((&mattes[clip], frame));
                     }
                 }
@@ -3464,12 +3516,18 @@ impl Workspace {
                 timing::add("decode: read a picture", clock);
                 pictured.insert(*clip, (size, made));
             }
-            // One may have a matte all the same: the frame of it that belongs to the picture's one.
+            // One may have a matte all the same, which plays by the picture's own clock.
             for (clip, source) in stack.iter().copied().filter(|(clip, _)| stills.contains(clip)) {
-                let Some(frame) = matte_of(clip, source)? else { continue };
+                let Some(frame) = matte_of(clip, source, offset)? else { continue };
                 let of = &mattes[&clip];
                 if !held.contains_key(&(of.media.clone(), frame)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(frame)) {
-                    matte_readers.insert(clip, self.reader(of, &library[&of.media], frame, frame, preview, None)?);
+                    // To the last frame of the run that is not expected from the cache, as for a video.
+                    let run = stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).take_while(|(_, s)| s.iter().any(|(c, _)| *c == clip)).filter(|(i, _)| !expected[offset + i]);
+                    let mut frames = run.map(|(i, _)| matte_of(clip, source, offset + i)).collect::<Result<Vec<_>>>()?.into_iter().flatten().chain([frame]).collect::<Vec<_>>();
+                    frames.sort_unstable();
+                    frames.dedup();
+                    let among = these.filter(|_| !preview).map(|_| &frames[..]);
+                    matte_readers.insert(clip, self.reader(of, &library[&of.media], frame, *frames.last().expect("the frame itself"), preview, among)?);
                 }
             }
             for (nth, (clip, source)) in stack.iter().copied().enumerate().filter(|(_, (clip, _))| !stills.contains(clip)) {
@@ -3512,10 +3570,10 @@ impl Workspace {
                             Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(rgb)) })) }
                         }));
                     }
-                    if let Some(first) = matte_of(clip, source)? {
+                    if let Some(first) = matte_of(clip, source, offset)? {
                         if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
                             let of = &mattes[&clip];
-                            let frames = rising(run().map(|f| matte_of(clip, f)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
+                            let frames = rising(run().map(|f| matte_of(clip, f, offset)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
                             let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
                             matte_ahead.remove(&clip);
                             matte_ahead.insert(clip, Ahead::new(reader, frames, waiting, |_, rgb| Arc::new(mask::brightness(rgb, 3))));
@@ -3528,12 +3586,12 @@ impl Workspace {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview, None)?);
                 }
-                if let Some(first) = matte_of(clip, source)? {
+                if let Some(first) = matte_of(clip, source, offset)? {
                     let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
                     let mut before = stack[..nth].iter().filter(|(c, _)| live && mattes.get(c) == mattes.get(&clip));
-                    let twice = before.any(|(c, s)| matches!(matte_of(*c, *s), Ok(Some(frame)) if frame == first));
+                    let twice = before.any(|(c, s)| matches!(matte_of(*c, *s, offset), Ok(Some(frame)) if frame == first));
                     if !twice && !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
-                        let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
+                        let last = matte_of(clip, run().max().unwrap_or(source), offset)?.unwrap_or(first).max(first);
                         matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview, None)?);
                     }
                 }
@@ -3608,7 +3666,7 @@ impl Workspace {
                                 image
                             }
                             (None, _) => {
-                                let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
+                                let frame = matte_of(clip, source, offset)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
                                 let mut size = (mattes[&clip].width, mattes[&clip].height);
                                 let before = kept_mattes.iter().find(|(of, f, _)| live && *f == frame && Some(of) == m.matte.as_ref()).map(|(_, _, made)| made.clone());
                                 let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame)).or(before.as_ref())) {
@@ -4479,7 +4537,8 @@ impl Workspace {
             }
         }
         for (c, m) in tl.clips.iter().filter_map(|c| Some((c, c.mask.as_ref()?))) {
-            let Some(video) = m.matte.as_ref().and_then(|hash| library.get(hash)?.info.video.as_ref()) else { continue };
+            // Of a picture, past its ends too, that is as wanted.
+            let Some(video) = m.matte.as_ref().filter(|_| !c.still).and_then(|hash| library.get(hash)?.info.video.as_ref()) else { continue };
             // On the source's clock; a matte holds its first and last frame past its ends.
             let (from, until) = (video.start.plus(m.matte_start)?, video.end.plus(m.matte_start)?);
             let Some(source) = library.get(&c.media) else { continue };
@@ -4776,7 +4835,7 @@ impl Workspace {
             s.iter()
                 .map(|(clip, frame)| {
                     let c = &tl.clips[*clip];
-                    let exact = (!c.keyframes.is_empty() || look::has_looks(c)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
                     // And what a transition by an effect file makes of it.
@@ -5175,8 +5234,8 @@ impl Workspace {
             Some(models) => (make(models, &|f, doing| job.progress(f, doing))?, models.device()),
             None => {
                 stages.stage(0.0, 0.2);
-                let dir = cutout::models::ready(order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
-                stages.stage(if order.download { 0.2 } else { 0.0 }, 0.99);
+                let dir = cutout::models::ready(&order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
+                stages.stage(if order.download != Agreed::default() { 0.2 } else { 0.0 }, 0.99);
                 let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let mut models = Some(held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?);
                 let on_card = models.as_ref().is_some_and(|m| m.on_card());
@@ -5464,6 +5523,21 @@ impl Workspace {
                 seen.line_box = layout.line_box;
             }
             (Laid::Text(line), Layer::Text(t)) => {
+                // As it reads at the frame asked for, or at rest.
+                let told = match asked {
+                    Some(frame) => drawn.told(frame)?,
+                    None => None,
+                };
+                let (as_stored, rest) = (t, crate::telling::at_rest(t));
+                let (line, t) = told.as_ref().map_or((line, &rest), |r| (&r.version.line, &r.version.text));
+                let rig = match (&told, &drawn.rig) {
+                    (Some(told), _) => told.version.rig.as_ref(),
+                    (None, Some(Rig::Text(rig))) => Some(rig),
+                    _ => None,
+                };
+                // Places are those of the stored text, which is what an edit counts in.
+                let place = |start: u32, end: u32| crate::telling::stored(as_stored, t, start, end);
+                let shown = |i: usize| told.as_ref().and_then(|r| r.shown.as_ref()?.get(i).copied()).unwrap_or(1.0);
                 seen.text = t.text.clone();
                 seen.outline_bounds = line.outline_bounds;
                 seen.line_box = line.line_box;
@@ -5471,13 +5545,14 @@ impl Workspace {
                 seen.shaping = Some(ShapingInspection {
                     direction: if line.rtl_base { Direction::Rtl } else { Direction::Ltr },
                     width: line.width,
-                    runs: line.runs.iter().map(|r| RunInspection { start: r.start, end: r.end, script: r.script.clone(), rtl: r.rtl, font: font(r.font) }).collect(),
+                    runs: line.runs.iter().map(|r| (r, place(r.start, r.end))).map(|(r, (start, end))| RunInspection { start, end, script: r.script.clone(), rtl: r.rtl, font: font(r.font) }).collect(),
                     clusters: line
                         .clusters
                         .iter()
-                        .map(|c| ClusterInspection {
-                            start: c.start,
-                            end: c.end,
+                        .map(|c| (c, place(c.start, c.end)))
+                        .map(|(c, (start, end))| ClusterInspection {
+                            start,
+                            end,
                             text: shape::slice(&t.text, c.start, c.end),
                             glyphs: line.glyphs[c.glyphs.clone()].iter().map(|g| g.name.clone()).collect(),
                             font: font(c.font),
@@ -5494,7 +5569,7 @@ impl Workspace {
                     }
                 }
                 let measure_all = t.ranges.len() <= MAX_MEASURED_PARTS;
-                if let Some(Rig::Text(rig)) = drawn.rig.as_ref().filter(|_| posed) {
+                if let Some(rig) = rig.filter(|_| posed) {
                     let pose = rig.pose(layer, frame)?;
                     seen.outline_bounds = pose.frame.glyphs.iter().filter_map(|g| g.ink).filter(|_| pose.visible).map(carried).fold(None, union);
                     seen.motion = Some(MotionInspection {
@@ -5512,14 +5587,16 @@ impl Workspace {
                             .glyphs
                             .iter()
                             .zip(&line.clusters)
-                            .map(|(g, c)| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity, squash: g.squash, perspective: g.perspective, outline_bounds: g.ink.map(carried) })
+                            .enumerate()
+                            .map(|(i, (g, c))| (i, g, c, place(c.start, c.end)))
+                            .map(|(i, g, c, (start, end))| ClusterMotion { start, end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity * shown(i), squash: g.squash, perspective: g.perspective, outline_bounds: g.ink.map(carried) })
                             .collect(),
                         paths: Vec::new(),
                         blur_px: pose.blur,
                         fingerprint: format!("{:016x}", rig::with_blur(pose.frame.fingerprint(), pose.blur)),
                     });
                 }
-                if let (None, Some(posed)) = (&drawn.rig, &made) {
+                if let (None, Some(posed)) = (rig, &made) {
                     seen.outline_bounds = posed.bounds();
                 }
                 // Named ranges are measured on the resting line.
@@ -5527,10 +5604,11 @@ impl Workspace {
                     let span = shape::span(line, &t.text, r.start, r.end);
                     let glyphs: Vec<usize> = span.clusters.iter().flat_map(|c| line.clusters[*c].glyphs.clone()).collect();
                     let ink = if measure_all || range.is_some() { Some(self.ink(canvas, drawn.mask(Some(&glyphs)), 0.0)?) } else { None };
+                    let (start, end) = as_stored.ranges.iter().find(|s| s.id == r.id).map_or((r.start, r.end), |s| (s.start, s.end));
                     seen.ranges.push(RangeInspection {
                         id: r.id.clone(),
-                        start: r.start,
-                        end: r.end,
+                        start,
+                        end,
                         text: shape::slice(&t.text, r.start, r.end),
                         rects: span.rects,
                         whole_clusters: span.whole_clusters,

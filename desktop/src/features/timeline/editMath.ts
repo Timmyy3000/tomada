@@ -129,9 +129,14 @@ export function trimLabel(name: string, edge: "start" | "end", delta: Frames, fp
  * For each clip, in order:
  *   1. the explicit target row, if it is free over the clip's range;
  *   2. otherwise the nearest free row of the same kind, searching up from the
- *      target for picture (V2, V3…) and down for sound (A2, A3…);
+ *      target for picture (V2, V3…) and down for sound (A2, A3…), then the
+ *      other way for sound. Sound sent on from its target only goes to rows of
+ *      the target's role: a voice among the music takes on the music's level
+ *      and ducking. And only to those that are muted or not as the target is;
  *   3. otherwise a new row (above the top picture row, or below the last sound
- *      row) with the default role, up to MAX_ROWS_PER_KIND rows of that kind.
+ *      row) with the default role, or the target's and its mute for sound, up to
+ *      MAX_ROWS_PER_KIND rows of that kind. At that limit sound takes any free row,
+ *      one muted as the target is before others.
  * Locked rows are never a target. A picture and its linked sound are placed
  * independently by the same rule. Clips touching at an edge do not overlap.
  */
@@ -168,13 +173,12 @@ export type Placement =
   | { ok: false; reason: string };
 
 /** The next row of `kind`: "V3" above the top picture row, "A2" below the last sound row. */
-export function nextRow(tracks: Track[], kind: RowKind): NewRow {
+export function nextRow(tracks: Track[], kind: RowKind, role: Track["role"] = kind === "picture" ? "video" : "audio"): NewRow {
   const letter = kind === "picture" ? "V" : "A";
   const n = Math.max(0, ...tracks.filter((t) => rowKind(t) === kind).map((t) => Number(/^[VA](\d+)$/.exec(t.ref)?.[1] ?? 0))) + 1;
   const taken = new Set(tracks.map((t) => t.id));
   let id = `t-${letter.toLowerCase()}${n}`;
   for (let k = 2; taken.has(id); k++) id = `t-${letter.toLowerCase()}${n}-${k}`;
-  const role = kind === "picture" ? "video" : "audio";
   const track: Track = { id, ref: `${letter}${n}`, role, initialRole: role, hidden: false, muted: false, locked: false, soloed: false, color: null };
   let index: number;
   if (kind === "picture") {
@@ -200,8 +204,8 @@ export function planPlacement(seq: Sequence, items: PlaceItem[], exclude: Id[] =
     const fits = (t: Track) => rowKind(t) === item.kind;
     const free = (t: Track) => !t.locked && !busy.some((b) => b.trackId === t.id && overlaps(b, item.start, item.end));
     let chosen: Track | undefined;
+    let from: Track | undefined;
     if (item.target !== "new") {
-      let from: Track | undefined;
       if (item.target !== undefined) {
         from = tracks.find((t) => t.id === item.target);
         if (!from) return { ok: false, reason: "That track no longer exists." };
@@ -214,13 +218,16 @@ export function planPlacement(seq: Sequence, items: PlaceItem[], exclude: Id[] =
       }
       if (from && free(from)) chosen = from;
       else if (from) {
-        const step = item.kind === "picture" ? -1 : 1;
-        for (let i = tracks.indexOf(from) + step; i >= 0 && i < tracks.length; i += step) {
-          const t = tracks[i]!;
-          if (fits(t) && free(t)) {
-            chosen = t;
-            break;
-          }
+        const at = tracks.indexOf(from);
+        const [above, below] = [tracks.slice(0, at).reverse(), tracks.slice(at + 1)];
+        const role = item.kind === "sound" && item.target !== undefined ? from.role : null;
+        // Neither silenced by the move, nor heard again.
+        const same = from.muted;
+        const near = item.kind === "picture" ? above : role === null ? below : [...below, ...above].filter((t) => t.role === role && t.muted === same);
+        chosen = near.find((t) => fits(t) && free(t));
+        if (!chosen && role !== null && tracks.filter(fits).length >= MAX_ROWS_PER_KIND) {
+          const any = [...below, ...above].filter((t) => fits(t) && free(t));
+          chosen = any.find((t) => t.muted === same) ?? any[0];
         }
       }
     }
@@ -228,7 +235,9 @@ export function planPlacement(seq: Sequence, items: PlaceItem[], exclude: Id[] =
       if (tracks.filter(fits).length >= MAX_ROWS_PER_KIND) {
         return { ok: false, reason: `No free ${kindLabel(item.kind)} track there, and ${MAX_ROWS_PER_KIND} ${kindLabel(item.kind)} tracks is the limit.` };
       }
-      const row = nextRow(tracks, item.kind);
+      const as = item.kind === "sound" && item.target !== undefined ? from : undefined;
+      const next = nextRow(tracks, item.kind, as?.role);
+      const row = as?.muted ? { ...next, track: { ...next.track, muted: true } } : next;
       tracks.splice(row.index, 0, row.track);
       created.push(row);
       chosen = row.track;

@@ -53,11 +53,11 @@ function engine(diff: Partial<TimelineDiff> = {}) {
     }
     return undefined;
   };
-  const revision = (revision: number, own = false) =>
+  const revision = (revision: number, own = false, author: string | null = "an agent", previous = revision - 1) =>
     t.emit({
       jsonrpc: "2.0",
       method: "notifications/tomada/revision",
-      params: { project: "p.toma", branch: "main", revision, state_hash: String(revision), previous_revision: revision - 1, can_undo: true, can_redo: false, undo_label: "Agent's", redo_label: null, author: "an agent", own },
+      params: { project: "p.toma", branch: "main", revision, state_hash: String(revision), previous_revision: previous, can_undo: true, can_redo: false, undo_label: "Agent's", redo_label: null, ...(author === null ? {} : { author }), own },
     });
   return { t, calls, fail, revision, setWatchRevision: (r: number) => (watchRevision = r) };
 }
@@ -92,6 +92,38 @@ describe("live refresh (project_watch)", () => {
     expect(project.sequence.clips.map((c) => c.id)).not.toContain("b");
     expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false, undoLabel: "Agent's" });
     expect(await client.changedElsewhere("p.toma")).toBe(false);
+  });
+
+  it("says who made what it brought, and only when that is known of every step", async () => {
+    const brought = async (tell: (e: Awaited<ReturnType<typeof watched>>) => void) => {
+      const e = await watched();
+      tell(e);
+      await e.client.openProject("p.toma");
+      return e.client.broughtBy("p.toma");
+    };
+    expect(await brought((e) => (e.revision(2, false, "claude-code"), e.revision(3, false, "codex")))).toEqual([{ revision: 3, author: "codex" }, { revision: 2, author: "claude-code" }]);
+    // This app's own in between is no one else's.
+    expect(await brought((e) => (e.revision(2, true, "tomada-desktop"), e.revision(3, false, "codex")))).toEqual([{ revision: 3, author: "codex" }]);
+    // Two commits in one notice, which names one maker; and one that names nobody.
+    expect(await brought((e) => e.revision(3, false, "codex", 1))).toBeUndefined();
+    expect(await brought((e) => (e.revision(2, false, null), e.revision(3, false, "codex")))).toBeUndefined();
+    // Asked on a timer, without notices.
+    const e = await watched();
+    e.stop();
+    await e.client.openProject("p.toma");
+    expect(e.client.broughtBy("p.toma")).toBeUndefined();
+  });
+
+  it("doesn't give a step that came after the read to the one before", async () => {
+    const { client, calls, revision } = await watched();
+    revision(2, false, "claude-code");
+    revision(3, false, "claude-code");
+    const reading = client.openProject("p.toma");
+    while (!calls.includes("timeline_diff")) await Promise.resolve();
+    revision(4, false, "codex");
+    await reading;
+    expect(client.broughtBy("p.toma")?.map((s) => s.author)).toEqual(["claude-code", "claude-code"]);
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
   });
 
   it("skips its own commits and notices it has already applied", async () => {

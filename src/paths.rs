@@ -372,7 +372,7 @@ impl Root {
         let last = path.chars().next_back().is_some_and(|c| c == '/' || (cfg!(windows) && c == '\\'));
         let name = names.pop().filter(|_| !last && !path.ends_with("/.") && !path.ends_with("/..")).ok_or_else(|| refuse(format!("{path:?} does not name a file")))?;
         let parent = allowed.follow_links(from, names, path, false)?;
-        let dir = fs::canonicalize(parent).map_err(|_| refuse(format!("the directory of {path:?} does not exist")))?;
+        let dir = fs::canonicalize(parent).map_err(|_| missing_folder(path))?;
         if !allowed.holds(&dir) {
             return Err(refuse(format!("{path:?} is outside the workspace root")));
         }
@@ -509,6 +509,13 @@ impl Root {
         pending.check()?;
         Ok(pending)
     }
+}
+
+/// Judged as allowed already: nothing is wrong with the path but what is there.
+fn missing_folder(path: &str) -> Error {
+    let folder = path.trim_end_matches(|c| c != '/' && !(cfg!(windows) && c == '\\'));
+    let folder = if folder.len() > 1 { &folder[..folder.len() - 1] } else { folder };
+    Error::new(Code::NotFound, format!("the folder {folder:?} does not exist, so {path:?} cannot be in it. Make the folder first, or give a path in one that exists"))
 }
 
 /// True when the first bytes of a file look like the type its extension claims.

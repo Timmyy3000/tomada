@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { Button } from "../../components/Button";
 import type { Frames, Id, Sequence, Track } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
+import { AgentLine } from "../timeline/AgentMarks";
 import { clock } from "../timeline/names";
 import { isAudioTrack } from "../timeline/trackStyle";
 import timeline from "../timeline/Timeline.module.css";
@@ -68,6 +69,7 @@ export function MixerBar({ seq, loud, setLoud }: { seq: Sequence; loud: Loud | n
   return (
     <div className={timeline.toolbar} role="toolbar" aria-label="Audio mixer" data-mixer>
       <h2 className={styles.title}>Mixer</h2>
+      <AgentLine fps={seq.fps} />
       <span className={styles.says} role="status" data-count={(many && !loud && !alone.length) || undefined}>
         {loud
           ? `Too loud at ${clock(loud.at, seq.fps)}, by ${loud.by.toFixed(1)} dB. It will crackle.`

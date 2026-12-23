@@ -682,7 +682,8 @@ fn an_agent_reads_what_an_edit_cost() {
     let mut mcp = Mcp::start(root.path(), &[]);
     let listed = mcp.request("tools/list", json!({}));
     let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, tomada::TOOLS);
+    let shown: Vec<&str> = tomada::TOOLS.iter().copied().filter(|t| !tomada::contract::FOR_APPS.contains(t)).collect();
+    assert_eq!(names, shown);
     for tool in ["render_verify", "cache_status", "cache_clear"] {
         assert!(names.contains(&tool));
     }

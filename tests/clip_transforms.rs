@@ -178,7 +178,7 @@ fn a_transform_places_the_picture_over_the_tracks_below() {
 
     // With no clip below, the canvas is black round the inset.
     let alone = {
-        let short = ws.edit_apply(P, head, &[Op::TrimClip { id: "under".into(), edge: Edge::End, to: Some(t(1, 10)), delta_frames: None, restore: None, shortens: false }, set("top", 0.0, 0.0, 0.5, 0.0, 1.0)], None, None).unwrap();
+        let short = ws.edit_apply(P, head, &[Op::TrimClip { id: "under".into(), edge: Edge::End, to: Some(t(1, 10)), delta_frames: None, restore: None, shortens: false, source_in: None }, set("top", 0.0, 0.0, 0.5, 0.0, 1.0)], None, None).unwrap();
         let rgb = frame(&mut ws, K);
         head = ws.edit_undo(P, short.revision).unwrap().revision;
         rgb
@@ -238,7 +238,7 @@ fn a_transform_is_one_undoable_edit_that_stays_with_the_clip() {
         .edit_apply(
             P,
             placed.revision,
-            &[Op::MoveClip { id: "top".into(), start: Some(t(1, 2)), delta_frames: None, track: Some(3) }, Op::TrimClip { id: "top".into(), edge: Edge::End, to: None, delta_frames: Some(-6), restore: None, shortens: false }],
+            &[Op::MoveClip { id: "top".into(), start: Some(t(1, 2)), delta_frames: None, track: Some(3) }, Op::TrimClip { id: "top".into(), edge: Edge::End, to: None, delta_frames: Some(-6), restore: None, shortens: false, source_in: None }],
             None,
             None,
         )
@@ -475,7 +475,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     assert!(sound_free.code == Code::InvalidOp && sound_free.message.contains("framing needs a video clip"), "{}", sound_free.message);
 
     // Two halves of a cut keep the framing; they join again only while they are drawn alike.
-    let cut = ws.edit_apply(P, head.get(), &[Op::SplitClip { id: "wide".into(), at: Some(t(1, 2)), frame: None, new_id: Some("wide-b".into()) }], None, None).unwrap();
+    let cut = ws.edit_apply(P, head.get(), &[Op::SplitClip { id: "wide".into(), at: Some(t(1, 2)), frame: None, new_id: Some("wide-b".into()), source_in: None }], None, None).unwrap();
     assert_eq!((clip(&mut ws, "wide").framing, clip(&mut ws, "wide-b").framing), (Some(Framing::Fit), Some(Framing::Fit)));
     assert_eq!(frame(&mut ws, K), titled);
     let e = ws.edit_apply(P, cut.revision, &[part("wide-b", Part { framing: Some(Framing::Fill), ..Part::default() }), Op::JoinClips { id: "wide".into(), next: "wide-b".into() }], None, None).unwrap_err();

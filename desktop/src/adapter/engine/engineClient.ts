@@ -3,6 +3,7 @@ import { stackOf } from "./frameStack";
 import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
 import { batchId, filmAt, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
+import type { BroughtStep } from "../client";
 import { note } from "../host/note";
 import { hash as nameOf } from "../../domain/hash";
 import { PreviewStore, type PreviewFolder } from "./previewStore";
@@ -24,6 +25,12 @@ import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host
 /** The only engine contract this client speaks. */
 /** The contract this app speaks: the one in engine-pin.json, so the pin is the only place to change it. */
 export const ENGINE_CONTRACT: string = EXPECTED_ENGINE_CONTRACT;
+
+/**
+ * What the engine tells whoever made an edit that they may not have meant (0.49.0, src/notes.rs): in ids and pixels, for
+ * someone who doesn't see the film. The person does, and nothing was changed besides, which is what Details lists.
+ */
+const FOR_AGENTS = /^(layer "|the sound of clip ")/;
 
 /** Exports go in this folder of the workspace. */
 export const EXPORTS_DIR = "exports";
@@ -186,6 +193,8 @@ interface Watch {
   live: boolean;
   /** The newest revision notice not yet applied. */
   notice?: RevisionNotice | undefined;
+  /** The notices since the head last handed out, this app's own too: they say who made each step. */
+  seen: RevisionNotice[];
   media: MediaNotice[];
   /** Read everything again (the tip moved before the watch began). */
   reload: boolean;
@@ -699,6 +708,9 @@ export class EngineClient implements TomadaClient {
     const was = this.open.get(id);
     const left = was && { head: was.head, hash: was.hash };
     const project = await this.read(id, options);
+    const [w, head] = [this.watches.get(id), this.open.get(id)?.head ?? 0];
+    this.brought.set(id, this.madeBy(w, left?.head ?? head, head));
+    if (w) w.seen = w.seen.filter((n) => n.revision > head);
     if (id !== this.shown) this.opened(id, left);
     return project;
   }
@@ -866,7 +878,8 @@ export class EngineClient implements TomadaClient {
     const fps = p.seq.fps;
     await this.refresh(projectId, p, moves);
     const r = await this.result(p, fps);
-    if (commit.notes?.length) r.notes = commit.notes;
+    const notes = commit.notes?.filter((n) => !FOR_AGENTS.test(n));
+    if (notes?.length) r.notes = notes;
     return r;
   }
 
@@ -953,6 +966,8 @@ export class EngineClient implements TomadaClient {
       if (e instanceof EngineError && e.code === "invalid_op" && /\bchanges nothing\b/.test(e.message)) return null;
       throw e;
     }
+    // From 0.49.0 on that is no refusal: the revision is the one there was.
+    if (r.revision === p.head) return null;
     const rows = this.visits.get(p.rel)?.rows ?? new Map<number, Row>();
     const then = filmAt(rows, revision).edits;
     const tookOut = [...filmAt(rows, p.head).edits].some((e) => !then.has(e) && rows.get(e)?.restores === undefined);
@@ -1147,6 +1162,27 @@ export class EngineClient implements TomadaClient {
     if (w?.live) return w.reload || w.media.length > 0 || (w.notice !== undefined && w.notice.revision > p.head);
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
     return status.head_revision !== p.head;
+  }
+
+  broughtBy(projectId: Id): BroughtStep[] | undefined {
+    return this.brought.get(projectId);
+  }
+
+  private readonly brought = new Map<Id, BroughtStep[] | undefined>();
+  /** Who made the steps after `from` up to `to`, from the notices of them. Known only when those leave no gap. */
+  private madeBy(w: Watch | undefined, from: number, to: number): BroughtStep[] | undefined {
+    if (!w?.live) return undefined;
+    const steps: BroughtStep[] = [];
+    let at = to;
+    while (at > from) {
+      const n = w.seen.find((s) => s.revision === at);
+      // Commits that came close together are one notice, which names only the newest's maker.
+      // ponytail: said as not known; history_list would tell, for one more read.
+      if (!n || n.previous_revision !== at - 1 || (!n.own && !n.author)) return undefined;
+      if (!n.own) steps.push({ revision: at, author: n.author! });
+      at = n.previous_revision;
+    }
+    return steps;
   }
 
   /* ------------------------------------------------------------ export */
@@ -1407,7 +1443,7 @@ export class EngineClient implements TomadaClient {
    * Windows an open file can't be renamed or moved.
    */
   watchChanges(projectId: Id, changed: () => void, ended: () => void): () => void {
-    const w: Watch = { changed, ended, live: false, media: [], reload: false };
+    const w: Watch = { changed, ended, live: false, media: [], reload: false, seen: [] };
     this.watches.set(projectId, w);
     const mine = () => this.watches.get(projectId) === w;
     const p = this.open.get(projectId);
@@ -1448,6 +1484,7 @@ export class EngineClient implements TomadaClient {
     if (!w || id === undefined) return;
     if (method === "notifications/tomada/revision") {
       const n = params as RevisionNotice;
+      w.seen.push(n);
       if (n.own) return; // this app's own edit, applied when it was made
       w.notice = n;
     } else if (method === "notifications/tomada/media") {

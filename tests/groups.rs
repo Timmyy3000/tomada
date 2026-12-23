@@ -408,7 +408,7 @@ fn a_group_is_moved_by_keys_of_its_own() {
         ),
         (
             json!({ "op": "set_group", "group": "page", "keyframes": [{ "property": "scale", "keys": [{ "at": 1, "value": 1 }, { "at": 1, "value": 2 }] }] }),
-            "never two at one time",
+            "two scale keys at one time, 1 s",
         ),
         (json!({ "op": "set_group", "group": "page" }), "needs hidden"),
         (

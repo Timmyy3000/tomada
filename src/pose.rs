@@ -66,7 +66,7 @@ impl Poser {
         Poser {
             // Those of its effects are not about how it lies.
             lanes: staging
-                .map(|s| s.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect())
+                .map(|s| s.keyframes.iter().filter(|l| !matches!(l.property, Animated::Effect | Animated::Number)).cloned().collect())
                 .unwrap_or_default(),
             start: layer.time().map_or(Time::ZERO, |(start, _)| start),
             rate,
