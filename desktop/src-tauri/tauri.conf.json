@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Tomada",
   "version": "0.5.0",
-  "identifier": "dev.tomada.desktop",
+  "identifier": "dev.tomada.check",
   "build": {
     "devUrl": "http://127.0.0.1:5173",
     "frontendDist": "../dist",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Tomada",
+        "title": "Tomada check",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,

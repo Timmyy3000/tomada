@@ -3,7 +3,7 @@
   "app": {
     "windows": [
       {
-        "title": "Tomada",
+        "title": "Tomada check",
         "width": 1440,
         "height": 900,
         "minWidth": 1100,
