@@ -372,6 +372,17 @@ pub fn run() {
 mod tests {
     use super::media_file;
 
+    /// The app's own pictures lie in .tomada-preview. Elsewhere than on Windows a scope leaves such names out unless told.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_page_may_read_the_preview_folder() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let base: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let scope = &conf["app"]["security"]["assetProtocol"]["scope"];
+        assert_eq!(scope["allow"], base["app"]["security"]["assetProtocol"]["scope"]);
+        assert_eq!((&scope["requireLiteralLeadingDot"], &conf["plugins"]["fs"]["requireLiteralLeadingDot"]), (&false.into(), &false.into()));
+    }
+
     #[cfg(windows)]
     #[test]
     fn reads_the_disks_free_space() {
