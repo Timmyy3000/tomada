@@ -1200,10 +1200,10 @@ impl FrameReader {
     /// [`FrameReader::open`] for the frames `wanted` alone, in rising order,
     /// the first and the last of them included. The ones between are decoded
     /// and go no further, which is most of what a frame costs.
-    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>) -> Result<FrameReader> {
+    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>, threads: Option<u32>) -> Result<FrameReader> {
         let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Err(err("no source frame was asked for")) };
         let among = wanted.iter().map(|f| Some((*f, *index.pts.get(*f as usize)?))).collect::<Option<Vec<_>>>().ok_or_else(|| err(format!("source frame {last} is not in the file")))?;
-        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads: None, clear: clear.map(String::from) };
+        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads, clear: clear.map(String::from) };
         FrameReader::start(run, (width, height), index.seek(*first, *last).as_ref())
     }
 
@@ -1900,12 +1900,12 @@ mod probe_tests {
             }).unwrap_or_else(|e| panic!("{wanted:?}: {e}"));
             assert_eq!(n, 3, "{wanted:?}");
             // A reader for these alone gives them, passing one by, and no other.
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
             for f in [wanted[0], wanted[2]] {
                 assert!(some.reaches(f) && some.frame(f).unwrap() == &of[f as usize][..], "{wanted:?}: {f}");
             }
             assert!(!some.reaches(wanted[1]) && some.frame(wanted[2] + 1).is_err());
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
             assert!(!some.reaches(wanted[0] + 1) && some.frame(wanted[0] + 1).is_err(), "{wanted:?}: one between them");
         }
         // However many there are, FFmpeg takes them.

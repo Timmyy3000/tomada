@@ -673,6 +673,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             stall::stage("opening clips ahead");
             // A clip that cannot be opened is told by the frame that needs it.
             let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
+            let _ = ws.live_copies(&to.film, i64::from(k));
             looked = Some(k);
         }
         k += 1;

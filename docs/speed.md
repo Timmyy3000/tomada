@@ -23,9 +23,9 @@
 { "op": "set_speed", "clip": "talk", "speed": -1 }
 ```
 
-Below 0 the clip goes from the end of what it plays to the beginning: at -1 every frame and every sample in the opposite order, at -2 twice as fast. `source_in` in the state is then where it starts, at the end. At -1 the sound needs no `pitch`. Keys and level changes stay on their moment, so they come in the opposite order too; fades stay at the clip's start and end. Speed 1 makes it the clip it was.
+Below 0 the clip goes from the end of what it plays to the beginning: at -1 every sample in the opposite order and the frames the other way round, at -2 twice as fast. In a file whose times are rounded, as to thousandths of a second in MKV and WebM, one frame may show a moment longer or shorter than it did forwards. `source_in` in the state is then where it starts, at the end. At -1 the sound needs no `pitch`. Keys and level changes stay on their moment, so they come in the opposite order too; fades stay at the clip's start and end. Speed 1 makes it the clip it was. The easings `back` and `spring` are not played in reverse: they run past the key they now come to. A `cubic_bezier` that would lie outside what one may be the other way round is refused.
 
-Files are read forwards, so a stretch of frames is read at once and shown from its end. In a file with few key frames that means going through parts of it several times: an export takes longer, and a live preview may leave frames out.
+Files are read forwards, so a stretch of frames is read at once and shown from its end. In a file with few key frames that means going through parts of it several times: an export takes longer. A live preview shows such a clip from small copies while it plays, softer than it is, and sharp when it stops.
 
 ## Frames
 

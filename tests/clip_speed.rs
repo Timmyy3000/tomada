@@ -785,3 +785,142 @@ fn a_long_fast_clip_is_read_in_parts() {
         assert!(window.iter().zip(&sound[first as usize..]).all(|(a, b)| a.0.to_bits() == b.to_bits()), "from {first}");
     }
 }
+
+/// A file of six seconds like the other, whose sound is a frame shorter than its picture, as that of most is.
+fn short_sound(s: &mut Studio) -> Value {
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=160x90:r=30:d=6,format=gbrp,geq=r='mod(N,120)*2':g='N+1':b=0", "-f", "lavfi", "-i", "aevalsrc='t/8':s=48000:d=5.96", "-c:v", "ffv1", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "short.mov"]);
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }]));
+    s.call("media_import", json!({ "path": "short.mov" })).unwrap()["hash"].clone()
+}
+
+#[test]
+fn a_sound_a_little_short_leaves_no_gap_in_the_picture() {
+    let mut s = Studio::new("short");
+    let short = short_sound(&mut s);
+    s.edit(json!([{ "op": "add_clip", "id": "a", "media": short, "stream": "video", "track": 0, "start": 0, "source_in": 1, "duration": 5, "sound": 0 },
+        { "op": "add_clip", "id": "b", "media": short, "stream": "video", "track": 0, "start": 5, "source_in": 1, "duration": 1, "sound": 0 },
+        { "op": "add_transition", "id": "t", "transition": "dissolve", "from": "a", "to": "b", "before": "1/6", "after": 0 }]));
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    assert!(near(places(&mut s)["a-sound"].1, 4.96), "{:?}", places(&mut s));
+    let mut by_sound = pushed(json!(2));
+    by_sound["clip"] = json!("a-sound");
+    for (op, cut) in [(pushed(json!(2)), 2.5), (by_sound, 2.5), (pushed(json!(-1)), 5.0), (pushed(json!("1/2")), 10.0)] {
+        s.edit(json!([op]));
+        let at = places(&mut s);
+        assert!(at["a"].1 == cut && at["b"].0 == cut && at["b-sound"].0 == cut, "{op}: {at:?}");
+        let state = s.call("project_status", json!({ "detail": "full" })).unwrap()["state"].clone();
+        assert_eq!(state["timeline"]["transitions"].as_array().map_or(0, Vec::len), 1, "{op}");
+        for k in [-1, 0] {
+            let rgb = s.ws.render_frame_pixels_clean(P, None, (cut * 30.0) as i64 + k).unwrap().1;
+            assert!(rgb[(H / 2 * W + W / 2) * 3 + 1] > 0, "{op}: black at the cut");
+        }
+        s.undo();
+    }
+}
+
+#[test]
+fn the_start_of_a_backwards_pair_is_trimmed_in_and_out() {
+    let mut s = Studio::new("back-start");
+    let short = short_sound(&mut s);
+    s.edit(json!([{ "op": "add_clip", "id": "a", "media": short, "stream": "video", "track": 0, "start": 2, "duration": 6, "sound": 0 }, { "op": "set_speed", "clip": "a", "speed": -1 }]));
+    let (whole, at) = (s.hash(), places(&mut s));
+    assert!(at["a"] == (2.0, 8.0) && (at["a-sound"].0 - 2.04).abs() < 1e-9 && at["a-sound"].1 == 8.0, "{at:?}");
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "start", "to": 4 }]));
+    assert_eq!((places(&mut s)["a"].0, places(&mut s)["a-sound"].0), (4.0, 4.0));
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "start", "to": 2 }]));
+    assert_eq!(s.hash(), whole);
+}
+
+#[test]
+fn a_curve_there_and_back_is_the_same_curve() {
+    let mut s = Studio::new("curve");
+    let keys = |ease: Value| json!({ "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": 2, "value": 1, "ease": ease }, { "at": 4, "value": 0.5, "ease": "ease_out" }] });
+    s.edit(json!([keys(json!({ "cubic_bezier": [0.3, 0.1, 0.7, 1.35] }))]));
+    let before = s.hash();
+    for speed in [-1, 1] {
+        s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": speed }]));
+    }
+    assert_eq!(s.hash(), before);
+    s.edit(json!([keys(json!({ "cubic_bezier": [0.3, -9.5, 0.7, 1] }))]));
+    s.refused(json!({ "op": "set_speed", "clip": "a", "speed": -1 }), "y1 and y2 from -9 to 10");
+}
+
+#[test]
+fn sound_deep_in_a_file_goes_backwards_without_reading_it_all_each_time() {
+    let mut s = Studio::new("back-deep");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "aevalsrc='t/128':s=48000:d=120", "-c:a", "pcm_f32le", "deep.wav"]);
+    let deep = s.call("media_import", json!({ "path": "deep.wav" })).unwrap()["hash"].clone();
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "a", "media": deep, "stream": "audio", "track": 0, "start": 0, "duration": 120 }]));
+    for (speed, times) in [("-1", 1.0), ("-3/2", 1.5)] {
+        s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": speed, "pitch": "follow" }]));
+        let started = s.ws.sound_decoders_started();
+        for second in 5..75 {
+            let window = s.samples(second * 48_000, 48_000);
+            for i in [0, 1, 23_456, 47_999] {
+                // At -1 the sample before the place, and with a pitch what is at it.
+                let from = 120.0 - (second as f64 + i as f64 / 48_000.0) * times;
+                assert!((f64::from(window[i].0) * 128.0 - from).abs() < 1e-3, "{speed}, {second} s and {i}: {} and {from}", window[i].0 * 128.0);
+            }
+        }
+        let started = s.ws.sound_decoders_started() - started;
+        assert!(started <= 4, "{started} decoders at {speed}");
+    }
+}
+
+#[test]
+fn a_live_preview_goes_backwards_from_small_copies() {
+    let mut s = Studio::new("back-live");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=6,format=gray,geq=lum='16+N'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-g", "300", "-keyint_min", "300", "-sc_threshold", "0", "-bf", "3", "-pix_fmt", "yuv420p", "long.mp4"]);
+    let long = s.call("media_import", json!({ "path": "long.mp4" })).unwrap()["hash"].clone();
+    // A matte of its own goes backwards with it: bright times bright, over black.
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "l", "media": long, "stream": "video", "track": 0, "start": 0, "duration": 6 },
+        { "op": "set_mask", "clip": "l", "mask": { "matte": long } }, { "op": "set_speed", "clip": "l", "speed": -1 }]));
+    let level = |rgb: &[u8], bytes: usize| rgb[(H / 2 * W + W / 2) * bytes];
+    let sharp: Vec<u8> = (0..60).map(|k| level(&s.ws.render_frame_pixels_clean(P, None, k * 3).unwrap().1, 3)).collect();
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.watch_live();
+    // It opens no decoder that nobody would read on from.
+    let started = s.ws.frame_decoders_started();
+    s.ws.live_ahead(&film, 10, || false).unwrap();
+    assert!(!s.ws.live_leap(&film, 60).unwrap());
+    assert_eq!((s.ws.frame_decoders_started(), s.ws.live_held().0), (started, 0));
+    // The copies are made while it plays as well.
+    s.ws.live_playing(true);
+    s.ws.live_copies(&film, 0).unwrap();
+    let begun = std::time::Instant::now();
+    while s.ws.live_copied().0 < 180 {
+        assert!(begun.elapsed().as_secs() < 60, "{:?}", s.ws.live_copied());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for (k, sharp) in (0..).step_by(3).zip(&sharp) {
+        let live = s.ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        assert!(level(&live, 4).abs_diff(*sharp) <= 4, "frame {k}: {} and {sharp}", level(&live, 4));
+    }
+    assert_eq!(s.ws.frame_decoders_started(), started, "nothing was read from the file");
+    // Stopped, it is sharp again.
+    s.ws.live_playing(false);
+    let live = s.ws.live_frame(&film, 90, (W as u32, H as u32)).unwrap();
+    assert!(level(&live, 4).abs_diff(sharp[30]) <= 1 && s.ws.frame_decoders_started() > started);
+    s.ws.live_rest();
+}
+
+#[test]
+fn sound_read_in_parts_has_no_seam_whatever_the_rate_and_speed() {
+    let mut s = Studio::new("parts");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "aevalsrc='0.4*sin(t*700)+t/200':s=44100:d=60", "-c:a", "pcm_f32le", "long.wav"]);
+    let long = s.call("media_import", json!({ "path": "long.wav" })).unwrap()["hash"].clone();
+    for (n, speed) in ["7/3", "-7/3", "1000/997"].into_iter().enumerate() {
+        let id = format!("s{n}");
+        s.edit(json!([{ "op": "remove_clip", "id": if n == 0 { "a".into() } else { format!("s{}", n - 1) } }, { "op": "add_clip", "id": id, "media": long, "stream": "audio", "track": 0, "start": 0, "duration": 60 },
+            { "op": "set_speed", "clip": id, "speed": speed, "pitch": "follow" }]));
+        let name = format!("{id}.mkv");
+        s.ws.render_range_clean(P, &name, None, None, None, false, true).unwrap();
+        let sound = ffmpeg(&s.root.0, &["-i", &name, "-map", "0:a:0", "-f", "f32le", "-c:a", "pcm_f32le", "-"]);
+        let sound: Vec<f32> = sound.chunks_exact(8).map(|b| f32::from_le_bytes(b[..4].try_into().unwrap())).collect();
+        // A part is 1048576 samples of the source; these windows lie over where they meet, and elsewhere.
+        for first in [100_000, 256_000, 465_000, 730_000, 954_000, 1_120_000] {
+            let window = s.samples(first, 48_000);
+            assert!(window.iter().zip(&sound[first as usize..]).all(|(a, b)| a.0.to_bits() == b.to_bits()), "at {speed} from {first}");
+        }
+    }
+}

@@ -163,20 +163,24 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
     let mut with: Vec<(&Clip, &Clip)> = Vec::new();
     let mut later_by = None;
     if push {
-        // What comes after them on their tracks goes along, all by the same: as much as the track needs that needs most.
+        // What comes after them on their tracks goes along, all by the same: as the end of the picture does, so that
+        // a cut stays one, or further where a sound that is longer needs it.
+        let (shown, now) = group.iter().zip(&made).find(|(p, _)| p.stream == Stream::Video).unwrap_or((&group[0], &made[0]));
+        let mut by = end(now)?.minus(end(shown)?)?;
         let mut later: Vec<&Clip> = Vec::new();
         for on in group.iter().map(|p| place(p)) {
             let last = |of: &mut dyn Iterator<Item = &Clip>| of.filter(|p| place(p) == on).try_fold(Time::ZERO, |last, p| Ok::<_, Error>(last.max(end(p)?)));
             let was = last(&mut group.iter().copied())?;
-            let by = last(&mut made.iter())?.minus(was)?;
+            let now = last(&mut made.iter())?;
             for o in tl.clips.iter().filter(|o| place(o) == on && o.start >= was) {
-                later_by = later_by.max(Some(by));
+                by = by.max(now.minus(o.start)?);
                 if !later.iter().any(|l| l.id == o.id) {
                     later.push(o);
                 }
             }
         }
         with = along(tl, later);
+        later_by = Some(by);
     }
     let stay: Vec<&Clip> = tl.clips.iter().filter(|o| !group.iter().any(|p| p.id == o.id) && !with.iter().any(|(p, _)| p.id == o.id)).collect();
     for now in &made {
@@ -247,7 +251,8 @@ fn mirrored(p: &Clip, c: &Clip) -> Result<Clip> {
         }
         // The way into a key is now the way out of it, into the one that was before.
         lane.keys.reverse();
-        let eases: Vec<KeyEase> = lane.keys.iter().map(|k| turned(k.ease)).collect();
+        let eases = lane.keys.iter().map(|k| turned(k.ease)).collect::<Option<Vec<KeyEase>>>();
+        let eases = eases.ok_or_else(|| invalid(format!("clip {:?} has a key whose cubic_bezier would go further than 10 the other way round, and cannot go backwards with it: give it y1 and y2 from -9 to 10 first", p.id)))?;
         let n = eases.len();
         (0..n).for_each(|i| lane.keys[i].ease = eases[(i + n - 1) % n]);
     }
@@ -255,14 +260,18 @@ fn mirrored(p: &Clip, c: &Clip) -> Result<Clip> {
 }
 
 /// The same curve gone the other way. One that runs past its end and settles
-/// there cannot be: it does so at the key it now comes to.
-fn turned(ease: KeyEase) -> KeyEase {
-    match ease {
+/// there cannot be: it does so at the key it now comes to. `None`: a curve
+/// that would be out of what one may be.
+fn turned(ease: KeyEase) -> Option<KeyEase> {
+    // Rounded, so that a second time it is what it was.
+    let from_one = |v: f64| ((1.0 - v) * 1e12).round() / 1e12 + 0.0;
+    let made = match ease {
         KeyEase::EaseIn => KeyEase::EaseOut,
         KeyEase::EaseOut => KeyEase::EaseIn,
-        KeyEase::CubicBezier(x1, y1, x2, y2) => KeyEase::CubicBezier(1.0 - x2, 1.0 - y2, 1.0 - x1, 1.0 - y1),
+        KeyEase::CubicBezier(x1, y1, x2, y2) => KeyEase::CubicBezier(from_one(x2), from_one(y2), from_one(x1), from_one(y1)),
         same => same,
-    }
+    };
+    crate::easing::valid_ease(made).is_ok().then_some(made)
 }
 
 /// A clip `by` times as fast, with all that has a place in it, about the timeline time `about`.
