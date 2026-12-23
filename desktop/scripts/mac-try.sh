@@ -7,12 +7,17 @@ dmg=$1 shots=$2; mkdir -p "$shots"
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 app=/Applications/Tomada.app log=~/Library/Logs/dev.tomada.desktop/tomada.log
 n=0 bad=0
+# A question of the system that nobody answers must not hold everything up: a time limit, and a picture of it.
+limited() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; local e=$?; [ $e = 142 ] && { echo "no answer in $s s: $*" | cut -c1-160; shot "stuck"; }; return $e; }
+osascript() { limited 25 /usr/bin/osascript "$@"; }
+cliclick() { limited 25 "$(type -P cliclick)" "$@"; }
+displayplacer() { limited 25 "$(type -P displayplacer)" "$@"; }
 shot() { n=$((n + 1)); screencapture -x "$shots/$(printf %02d $n)-$1.png" && echo "picture $n: $1"; }
 keys() { osascript -e "tell application \"System Events\" to $1" || echo "keys refused: $1"; }
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; bad=$((bad + 1)); fi; }
 running() { pgrep -fl "$app/Contents/MacOS"; }
 swiftc -o "$RUNNER_TEMP/ax" "$repo/desktop/scripts/mac-ax.swift" || echo "no ax"
-ax() { "$RUNNER_TEMP/ax" tomada-desktop "$@"; }
+ax() { limited 40 "$RUNNER_TEMP/ax" tomada-desktop "$@"; }
 begin() { open "$@"; for _ in $(seq 40); do running | grep -q desktop && break; sleep 0.5; done; sleep 10; }
 quit() { keys 'keystroke "q" using command down'; for _ in $(seq 20); do running > /dev/null || break; sleep 0.5; done; }
 
@@ -54,7 +59,7 @@ echo "PATH an app gets: $(launchctl getenv PATH || true)"
 
 echo "== 2. a film"
 mkdir -p ~/Documents/Tomada
-python3 "$repo/desktop/scripts/mac-film.py" "$app" ~/Documents/Tomada/trial; ls ~/Documents/Tomada/trial
+limited 120 python3 "$repo/desktop/scripts/mac-film.py" "$app" ~/Documents/Tomada/trial; ls ~/Documents/Tomada/trial
 begin "$app"; shot home; ax dump | head -60
 osascript -e 'tell application "System Events" to get {name of windows, description of windows} of (every process whose background only is false)' 2>&1 | head -5
 begin ~/Documents/Tomada/trial/"First film.toma"; shot film-open; ax dump | head -150 > "$shots/ax-editor.txt"
