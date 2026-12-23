@@ -1,30 +1,34 @@
-import { useItemDrag, type DragItem } from "./itemDrag";
+import { Chip } from "../../components/Chip";
+import { PointerReadout } from "../../components/PointerReadout";
+import { TargetIcon } from "../../features/agent/shared";
+import { useEditor } from "../../state/store";
+import { useItemDrag } from "./itemDrag";
 import styles from "./DragGhost.module.css";
 
-const titleOf = (item: DragItem) => (item.kind === "asset" ? item.label : item.kind === "reference" ? item.target.label : "");
-
 /**
- * The card that follows the pointer during a drag inside the app. It says why a
- * drop would be refused right where the user is looking. OS file drags draw
- * their own cursor, so they show nothing here.
+ * What follows the pointer during a drag inside the app: a file's picture, or the chip a reference will be. Why a drop
+ * would be refused stands beside it, right where the person is looking. OS file drags draw their own cursor, so they
+ * show nothing here.
  */
 export function DragGhost() {
   const { item, source, x, y, verdict } = useItemDrag();
-  if (!item || source !== "pointer") return null;
-  const refused = verdict && !verdict.ok ? verdict.reason : null;
+  const project = useEditor((s) => s.project);
+  if (!item || source !== "pointer" || item.kind === "files") return null;
+  const picture = item.kind === "asset" ? item.thumbnailUrl : undefined;
   return (
-    <div
-      className={styles.ghost}
-      style={{ transform: `translate(${x + 14}px, ${y + 14}px)` }}
-      data-refused={refused ? "" : undefined}
-      data-testid="drag-ghost"
-      aria-hidden
-    >
-      {item.kind === "asset" && item.thumbnailUrl && <img src={item.thumbnailUrl} alt="" draggable={false} />}
-      <div className={styles.text}>
-        <strong>{titleOf(item)}</strong>
-        {refused ? <span className={styles.reason}>{refused}</span> : item.kind === "asset" && item.meta && <span>{item.meta}</span>}
+    <>
+      <div className={styles.ghost} data-picture={picture ? "" : undefined} style={{ transform: picture ? `translate(${x + 4}px, ${y + 6}px)` : `translate(calc(${x + 14}px - 100%), ${y - 20}px)` }} data-testid="drag-ghost" aria-hidden>
+        {picture ? (
+          <img src={picture} alt="" draggable={false} />
+        ) : (
+          <Chip icon={item.kind === "reference" ? <TargetIcon target={item.target} project={project} size={14} /> : undefined}>{item.kind === "reference" ? item.target.label : item.label}</Chip>
+        )}
       </div>
-    </div>
+      {verdict && !verdict.ok && (
+        <PointerReadout x={picture ? x + 38 : x} y={y} warn>
+          {verdict.reason}
+        </PointerReadout>
+      )}
+    </>
   );
 }

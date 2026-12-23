@@ -1,13 +1,23 @@
 .anchor { position: relative; display: inline-flex; }
 /* Placed by Popover.tsx: fixed to the window, left/top set from the trigger. */
 .popover {
+  /* What stands in a menu is told apart from it, and pointed at; its small text is the readable grey. */
+  --color-popover: var(--color-menu);
+  --control-fill: var(--color-menu-control);
+  --control-hover: var(--color-pressed);
+  --control-hint: var(--color-text-muted);
   position: fixed;
   top: 0;
   left: 0;
-  z-index: 50;
-  padding: var(--space-4);
-  border-radius: var(--radius-control);
-  background: var(--color-raised);
+  z-index: var(--layer-popover);
+  padding: 6px;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-popover);
+  background: var(--color-popover);
   color: var(--color-text);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25), 0 0 0 1px var(--color-rule);
+  box-shadow: var(--shadow-popover);
 }
+/* It grows out of what opened it. From the keyboard it is there at once, and it always closes at once. */
+.popover { transition: opacity 120ms var(--ease-out), transform 120ms var(--ease-out); }
+@starting-style { .popover { opacity: 0; transform: scale(0.97); } }
+:global(:root[data-input="keyboard"]) .popover { transition: none; }

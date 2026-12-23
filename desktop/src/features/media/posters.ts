@@ -62,7 +62,7 @@ function drawPoster(url: string): Promise<string> {
     // The asset protocol (http://asset.localhost on Windows) is another origin. Tauri 2 answers it with
     // Access-Control-Allow-Origin set to the window's origin, so a CORS request keeps the canvas readable.
     if (crossOrigin(url)) v.crossOrigin = "anonymous";
-    v.onerror = () => finish(new Error("Can't decode"));
+    v.onerror = () => finish(new Error("Can’t decode"));
     v.onloadedmetadata = () => {
       if (!v.videoWidth || !v.videoHeight) finish(new Error("No picture"));
     };

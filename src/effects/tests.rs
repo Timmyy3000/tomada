@@ -44,7 +44,15 @@ fn line_endings_do_not_change_the_hash() {
 #[test]
 fn built_in_files_keep_their_hashes() {
     let held: Vec<(&str, &str)> = builtin::all().iter().map(|f| (f.manifest.name.as_str(), &f.hash[..16])).collect();
-    assert_eq!(held, [("colour_adjust", "4f33a3e99f9bcd97")]);
+    assert_eq!(
+        held,
+        [
+            ("colour_adjust", "6e44a9b8695bedcd"),
+            ("glow", "64df6ac2b02a3a33"),
+            ("soft_shadow", "3c285cffc5bbf174"),
+            ("block_wipe", "76fe5281cc0f52cc")
+        ]
+    );
 }
 
 /// Every error names the author's own line, whatever Tomada adds below.
@@ -381,12 +389,21 @@ fn a_manifest_says_what_is_wrong_with_it() {
         File::parse(&format!("{}{effect}", HEAD.replace(from, to)))
     };
     for (from, to, code, says) in [
+        ("\"params\"", "\"soft\": 500, \"params\"", Code::InvalidEffect, "soft is a number"),
+        ("\"params\"", "\"soft\": \"amounts\", \"params\"", Code::InvalidEffect, "soft is a number"),
+        ("\"params\"", "\"past_edge\": true, \"params\"", Code::InvalidEffect, "past_edge needs reach"),
+        (
+            "\"filter\", \"inputs\": [\"picture\"]",
+            "\"transition\", \"inputs\": [\"picture\", \"time\"]",
+            Code::InvalidEffect,
+            "it reads progress",
+        ),
+        ("\"filter\"", "\"transition\", \"reach\": 3", Code::InvalidEffect, "are for filters"),
         ("\"mine\"", "\"Mine\"", Code::InvalidEffect, "a-z"),
         ("\"mine\"", "\"glow\"", Code::InvalidEffect, "Tomada's own"),
         ("\"version\": \"1\"", "\"version\": \"\"", Code::InvalidEffect, "version"),
         ("\"use_when\": \"u\"", "\"use_when\": \" \"", Code::InvalidEffect, "use_when"),
         ("\"fails_when\": \"f\",", "", Code::InvalidEffect, "fails_when"),
-        ("\"filter\"", "\"transition\"", Code::Unsupported, "transition"),
         ("\"filter\"", "\"generator\"", Code::Unsupported, "generator"),
         ("[\"picture\"]", "[\"picture\", \"backdrop\"]", Code::Unsupported, "backdrop"),
         ("[\"picture\"]", "[\"time\"]", Code::InvalidEffect, "reads a picture"),
@@ -459,7 +476,7 @@ fn a_budget_ends_a_loop_the_checks_never_saw() {
     let mut draw = |code: &str, turns: u32| {
         let file = File::parse_on_a_budget(&format!("{HEAD}{code}"), turns).unwrap_or_else(|e| panic!("{code}: {e}"));
         let look = Look::new(std::sync::Arc::new(file), &EffectParams::new(), 0.0, "x");
-        renderer.look_raw(&picture, &look, &Place::whole(32, 18)).unwrap().pixels
+        renderer.look_raw(&picture, None, &look, &Place::whole(32, 18)).unwrap().pixels
     };
     let end = "return sample(uv);\n}\n";
     for (code, why) in [
@@ -468,6 +485,9 @@ fn a_budget_ends_a_loop_the_checks_never_saw() {
         (format!("fn effect(uv: vec2f) -> vec4f {{ for (var i = 0; i < 10; i++) {{ i = 0; continue; }}\n{end}"), "always going on"),
         (format!("fn turned(v: f32) -> f32 {{ var x = v; loop {{ x = fract(x + 0.1); if (x > 2.0) {{ break; }} }} return x; }}\nfn effect(uv: vec2f) -> vec4f {{ let x = turned(uv.x);\n{end}"), "in a function it calls"),
         (format!("fn effect(uv: vec2f) -> vec4f {{ loop {{ loop {{ if (uv.x > 3.0) {{ break; }} }} if (uv.x > 3.0) {{ break; }} }}\n{end}"), "one inside another"),
+        // Ends a compiler can count to, far beyond the budget: it must not take them for the only ones.
+        (format!("fn effect(uv: vec2f) -> vec4f {{ var c = 0.0; for (var i = 0; i < 100000; i++) {{ c += 0.1; }} if (c < 0.0) {{ return vec4f(c); }}\n{end}"), "a count that is too far"),
+        (format!("fn effect(uv: vec2f) -> vec4f {{ var i = 0; var c = 0.0; loop {{ i++; c += 0.1; if (i == 1000000) {{ break; }} }} if (c < 0.0) {{ return vec4f(c); }}\n{end}"), "a count to one value"),
     ] {
         let pixels = draw(&code, 5000);
         assert!(pixels.iter().all(|p| *p == [1.0, 0.0, 1.0, check::SPENT]), "{why}: {:?}", pixels[0]);
@@ -478,6 +498,172 @@ fn a_budget_ends_a_loop_the_checks_never_saw() {
     // What passes the checks has room to spare, with every loop at its longest, in loops and functions.
     let nested = "fn inner(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var i = 0; i < 9; i++) { for (var j = 8; j >= 0; j--) { c += vec4f(1.0 / 324.0); } } return c; }\nfn effect(uv: vec2f) -> vec4f { var c = vec4f(0.0); for (var k = 0; k < 4; k++) { c += inner(uv); } c += blur(uv, 3.0) * 0.0; return c; }\n";
     let look = Look::new(std::sync::Arc::new(with(nested).unwrap()), &EffectParams::new(), 0.0, "x");
-    let pixels = renderer.look_raw(&picture, &look, &Place::whole(32, 18)).unwrap();
+    let pixels = renderer.look_raw(&picture, None, &look, &Place::whole(32, 18)).unwrap();
     assert!(pixels.pixels.iter().all(|p| (p[0] - 1.0).abs() < 0.001));
+}
+
+/// Noise that belongs to a layer stays on it while the ink grows, as a counter
+/// does, and with it the part of the canvas that is drawn.
+#[test]
+fn a_pixel_of_a_layer_is_the_same_in_any_window() {
+    use crate::contract::Rect;
+    use crate::effects::look::{Look, Place, Step};
+    use crate::render::{Group, Looks, Paint, Renderer};
+    use crate::text::Shape;
+    let code = format!(
+        "{}fn effect(uv: vec2f) -> vec4f {{\n    let c = sample(uv);\n    return vec4f(random(uv * size), random(uv * size * 3.1), blur(uv, 3.0).a, 1.0) * c.a;\n}}\n",
+        HEAD.replacen("\"params\"", "\"reach\": 5, \"params\"", 1)
+    );
+    let file = std::sync::Arc::new(File::parse(&code).unwrap());
+    let shape = |x0: f64, y0: f64, x1: f64, y1: f64| Shape {
+        segs: vec![[x1, y0, x1, y1], [x0, y1, x0, y0]],
+        bounds: Rect { x0, y0, x1, y1 },
+    };
+    let ink = shape(700.0, 300.0, 760.0, 340.0);
+    let others = [
+        shape(790.0, 300.0, 800.0, 340.0),
+        shape(613.0, 291.0, 620.0, 340.0),
+        shape(3.0, 11.0, 9.0, 340.0),
+    ];
+    let mut renderer = Renderer::new().unwrap();
+    for map in [[1.0, 0.0, 0.0, 1.0, 613.37, 271.913], [1.31, 0.42, -0.42, 1.31, 655.123, 201.77]] {
+        let mut draw = |more: Option<&Shape>| {
+            let look = Look::new(file.clone(), &EffectParams::new(), 0.0, "x");
+            let place = Place::layer(
+                Rect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 180.0,
+                    y1: 60.0,
+                },
+                map,
+            );
+            let looks = Some(Looks {
+                steps: vec![Step::Look(look)],
+                place,
+                fade: 1.0,
+            });
+            let paints = [Some(&ink), more]
+                .into_iter()
+                .flatten()
+                .map(|s| Paint {
+                    shapes: vec![s],
+                    color: [1.0; 4],
+                    even_odd: false,
+                })
+                .collect();
+            let rgb = renderer
+                .render(
+                    1000,
+                    400,
+                    None,
+                    &[],
+                    &[Group {
+                        paints,
+                        blur: 0.0,
+                        over: 0,
+                        looks,
+                    }],
+                )
+                .unwrap();
+            (300..340)
+                .flat_map(|y| rgb[(y * 1000 + 700) * 3..(y * 1000 + 757) * 3].to_vec())
+                .collect::<Vec<u8>>()
+        };
+        let alone = draw(None);
+        assert!(alone.chunks_exact(3).collect::<std::collections::HashSet<_>>().len() > 1000, "noise");
+        for (i, other) in others.iter().enumerate() {
+            let with = draw(Some(other));
+            let changed = alone.iter().zip(&with).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 0, "with {i}, {map:?}");
+        }
+    }
+}
+
+/// Only a loop that can be seen to end at a glance goes without the count.
+/// Each of the others misses by one thing.
+#[test]
+fn a_loop_goes_uncounted_only_when_it_plainly_ends() {
+    let counted = |code: &str| {
+        let file = File::parse_on_a_budget(&format!("{HEAD}{code}"), 100).unwrap_or_else(|e| panic!("{code}: {e}"));
+        file.counted
+    };
+    let body = |code: &str| {
+        format!("const END = 9;\nfn bump(p: ptr<function, i32>) {{ *p = 0; }}\nvar<private> g: i32;\nfn effect(uv: vec2f) -> vec4f {{ var x = 0.0; let n = i32(params.amount * 9.0);\n{code}\nreturn sample(uv) + x * 0.0; }}\n")
+    };
+    for fits in [
+        "for (var i = 0; i < 9; i++) { x += 0.1; }",
+        "for (var i = 0u; i <= 9u; i += 3u) { if (x > 0.5) { continue; } x += f32(i); }",
+        "for (var i = 9; i > 0; i--) { x += 0.1; if (x > params.amount) { break; } }",
+        "for (var i = -9; i < END; i += 2) { x += f32(i) * 0.1; }",
+        "for (var i = 2147483640; i < 2147483647; i++) { x += 0.1; }",
+        "for (var j = 0; j < 9; j++) { for (var i = 0; i < 9; i++) { x += f32(i * j); } }",
+        "for (var i = 0; i < 1024; i++) { x += 0.1; }",
+        "x = blur(uv, 3.0).a;",
+        "var w = array<f32, 3>(0.1, 0.2, 0.3); for (var i = 0; i < 3; i++) { x += w[i]; }",
+    ] {
+        assert_eq!(counted(&body(fits)), 0, "{fits}");
+    }
+    for (misses, why) in [
+        ("for (var i = 0.0; i < 9.0; i += 1.0) { x += 0.1; }", "not a whole number"),
+        ("for (var i = n; i < 9; i++) { x += 0.1; }", "a start worked out"),
+        ("var i = 0; i = n; for (; i < 9; i++) { x += 0.1; }", "a start stored that is worked out"),
+        ("var i = 0; i = 1; x = 0.2; for (; i < 9; i++) { x += 0.1; }", "a start stored earlier"),
+        ("for (var i = 0; i < n; i++) { x += 0.1; }", "an end worked out"),
+        ("for (var i = 0; i < 9; i += n) { x += 0.1; }", "a step worked out"),
+        ("for (var i = 0; i < 9; i += 0) { x += 0.1; }", "no step"),
+        ("for (var i = 0; i < 9; i += -1) { x += 0.1; }", "a step below 0"),
+        ("for (var i = 0; i < 9; i--) { x += 0.1; }", "away from the end"),
+        ("for (var i = 9; i > 0; i++) { x += 0.1; }", "away from an end below"),
+        ("for (var i = 0; i != 9; i += 2) { x += 0.1; }", "an end it can step over"),
+        ("for (var i = 0; i < 9; i *= 2) { x += 0.1; }", "a step that is no step"),
+        ("for (var i = 0; i < 9; i = 1 - i) { x += 0.1; }", "taken from a constant"),
+        ("for (var i = 0; i <= 2147483647; i += 1048576000) { x += 0.1; }", "wraps past the largest"),
+        ("for (var i = 9u; i >= 0u; i--) { x += 0.1; }", "wraps below 0"),
+        ("for (var i = 0; i < 1025; i++) { x += 0.1; }", "too many turns"),
+        ("for (var i = 0; i < 9 || x < 5.0; i++) { x += 0.1; }", "another way to go on"),
+        ("for (var i = 0; i < 9 && x < 5.0; i++) { x += 0.1; }", "more in the condition"),
+        ("var i = 0; let go = i < 9; for (; go; i++) { x += 0.1; }", "a condition worked out once"),
+        ("var i = 0; let was = i; for (; was < 9; i++) { x += 0.1; }", "read before the loop"),
+        (
+            "var i = 0; let was = i; for (; i < 9; i = was + 1) { x += 0.1; }",
+            "stepped from a read before the loop",
+        ),
+        ("for (var i = 0; i < 9; i++) { i = 0; }", "stored to in the body"),
+        ("for (var i = 0; i < 9; i++) { if (x > 5.0) { i -= 1; } }", "stored to in a branch"),
+        (
+            "for (var i = 0; i < 9; i++) { for (var j = 0; j < 9; j++) { i = 0; } }",
+            "stored to in a loop inside",
+        ),
+        ("for (var i = 0; i < 9; i++) { let p = &i; *p = 0; }", "stored to through a pointer"),
+        ("for (var i = 0; i < 9; i++) { bump(&i); }", "handed on as a pointer"),
+        ("var j = 0; for (var i = 0; i < 9; j++) { x += 0.1; }", "another one is stepped"),
+        ("g = 0; for (; g < 9; g++) { x += 0.1; }", "a variable others can reach"),
+        ("var v = vec2i(0, 0); for (; v.x < 9; v.x++) { x += 0.1; }", "part of a variable"),
+        ("var i = 0; loop { if (i >= 9) { break; } i++; }", "another shape"),
+        (
+            "var i = 0; loop { if (i < 9) {} else { break; } x += 0.1; continuing { i++; x += 0.1; } }",
+            "more than the step at the end",
+        ),
+        (
+            "var i = 0; loop { x += 0.1; if (i < 9) {} else { break; } continuing { i++; } }",
+            "something before the condition",
+        ),
+        ("var i = 0; while (i < 9) { i++; }", "a while"),
+        (
+            "var i = 0; loop { if (i < 9) {} else { break; } continuing { i++; break if x > 5.0; } }",
+            "two ends",
+        ),
+        ("for (var i = 0; ; i++) { x += 0.1; if (i > 9) { break; } }", "no condition"),
+    ] {
+        assert_eq!(counted(&body(misses)), 1, "{why}: {misses}");
+    }
+    // Its turns still count for the loop round it.
+    let nest = |turns: u32| {
+        body(&format!(
+            "for (var j = 0.0; j < 100.0; j += 1.0) {{ for (var i = 0; i < {turns}; i++) {{ x += 0.1; }} }}"
+        ))
+    };
+    let (few, many) = (with(&nest(5)).unwrap(), with(&nest(50)).unwrap());
+    assert!(few.counted == 1 && many.counted == 1 && many.turns > few.turns * 5 && many.work > few.work * 5);
 }

@@ -46,15 +46,15 @@ const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A
  */
 const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   // Effect refusals (0.29), all invalid_op.
-  { re: /^the blurs of clip "[^"]*" add up to/i, say: () => "This clip's blur is already at its limit." },
-  { re: /^clip "[^"]*" has no effect "[^"]*"/i, say: () => "That effect isn't on this clip any more." },
+  { re: /^the blurs of clip "[^"]*" add up to/i, say: () => "This clip’s blur is already at its limit." },
+  { re: /^clip "[^"]*" has no effect "[^"]*"/i, say: () => "That effect isn’t on this clip any more." },
   { re: /^clip "[^"]*" already has an effect with id/i, say: () => "That effect is already on this clip." },
   { re: /^clip "[^"]*" is an audio clip; effects need a video clip/i, say: () => "Effects go on picture clips, not sound." },
   { re: /^a clip holds at most (\d+) effects/i, say: ([n]) => `A clip holds at most ${n} effects.` },
   { re: /^a blur radius must be from/i, say: () => "A blur radius is 0 to 100 px." },
   {
     re: /^"(.+)" has (\d+) audio channels/i,
-    say: ([name, n]) => `${name} can't be added yet: its sound has ${n} channels, and only mono and stereo sound is supported.`,
+    say: ([name, n]) => `${name} can’t be added yet: its sound has ${n} channels, and only mono and stereo sound is supported.`,
   },
   { re: /^"(.+)" has no audio stream/i, say: ([name]) => `${name} has no sound.` },
   { re: /^"(.+)" has no video stream/i, say: ([name]) => `${name} has no picture.` },
@@ -69,23 +69,23 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     say: ([name]) => `That runs past the end of ${name}.`,
   },
   { re: /^Clip "[^"]*" would start at .* before the start of the timeline/i, say: () => "That would start before the beginning of the timeline." },
-  { re: /^Media "[^"]*" is not imported/i, say: () => "That media isn't in this project any more. Import it again." },
-  { re: /^Clip "[^"]*" uses media \S+ which is not imported/i, say: () => "A clip uses media that isn't in this project any more. Import it again." },
-  { re: /^No clip with id /i, say: () => "That clip isn't in the project any more." },
+  { re: /^Media "[^"]*" is not imported/i, say: () => "That media isn’t in this project any more. Import it again." },
+  { re: /^Clip "[^"]*" uses media \S+ which is not imported/i, say: () => "A clip uses media that isn’t in this project any more. Import it again." },
+  { re: /^No clip with id /i, say: () => "That clip isn’t in the project any more." },
   { re: /^A clip with id "[^"]*" already exists/i, say: () => "A clip with that id is already there. Try again." },
   { re: /^Track must be between 0 and (\d+)/i, say: ([max]) => `There can be at most ${Number(max) + 1} tracks of each kind.` },
   { re: /^\w+ changes nothing/i, say: () => "Nothing to change there." },
   { re: /^Start and source_in must not be negative/i, say: () => "That would start before the beginning of the timeline." },
   { re: /^Duration must be greater than zero/i, say: () => "A clip needs to be at least one frame long." },
-  { re: /^This project has no timeline/i, say: () => "This project has no video timeline, so clips can't be placed in it." },
+  { re: /^This project has no timeline/i, say: () => "This project has no video timeline, so clips can’t be placed in it." },
   // Sound edits: level changes (set_gain) and fades.
-  { re: /^Trimming the .* would cut into level change /i, say: () => "Couldn't trim: this clip has a volume change there." },
-  { re: /^Clip "[^"]*" would be .* less than its fades need/i, say: () => "Couldn't trim: the clip would be shorter than its fades." },
-  { re: /^A cut at .* is inside the fade /i, say: () => "Couldn't split there: it's inside a fade." },
-  { re: /^A cut at .* crosses level change /i, say: () => "Couldn't split there: it's inside a volume change." },
-  { re: /^Clips "[^"]*" and "[^"]*" cannot be joined: (.*)$/i, say: ([why]) => `Couldn't join: ${joinReason(why!)}` },
-  { re: /^(?:Font|Svg|Background) .* is not an imported /i, say: () => "That file isn't in this project any more. Import it again." },
-  { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn't change that text: it would break a styled part of it." },
+  { re: /^Trimming the .* would cut into level change /i, say: () => "Couldn’t trim: this clip has a volume change there." },
+  { re: /^Clip "[^"]*" would be .* less than its fades need/i, say: () => "Couldn’t trim: the clip would be shorter than its fades." },
+  { re: /^A cut at .* is inside the fade /i, say: () => "Couldn’t split there: it’s inside a fade." },
+  { re: /^A cut at .* crosses level change /i, say: () => "Couldn’t split there: it’s inside a volume change." },
+  { re: /^Clips "[^"]*" and "[^"]*" cannot be joined: (.*)$/i, say: ([why]) => `Couldn’t join: ${joinReason(why!)}` },
+  { re: /^(?:Font|Svg|Background) .* is not an imported /i, say: () => "That file isn’t in this project any more. Import it again." },
+  { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn’t change that text: it would break a styled part of it." },
   // Hide and lock (0.41).
   { re: /^(Video|Audio) track (\d+) is locked; unlock it/i, say: ([stream, n]) => `${trackName(stream!, n!)} is locked. Unlock it first.` },
   { re: /^Layer "[^"]*" is locked; unlock it/i, say: () => "That text or graphic is locked. Unlock it first." },
@@ -93,7 +93,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     // Any refusal of a file by what it holds: "…. The engine reads MP4, … and OGG files, and … under one of those names,
     // by what they hold and not by their name, …". The kinds are the engine's to word (src/media.rs READS).
     re: /\bThe engine reads (.+?), by what /i,
-    say: ([kinds]) => `Tomada can't read this file as video or sound: it's damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`,
+    say: ([kinds]) => `Tomada can’t read this file as video or sound: it’s damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`,
   },
   // Export (render_range).
   {
@@ -103,22 +103,22 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   // An Editable project copy (project_export).
   {
     re: /^"(?:.*\/)?([^"/]+)" already exists; choose a new name/i,
-    say: ([name]) => `There's already something called ${name} there. Choose another folder name.`,
+    say: ([name]) => `There’s already something called ${name} there. Choose another folder name.`,
   },
   {
     re: /^A folder named "(.+)" cannot be opened on every system; "(.+)" can/i,
-    say: ([name, other]) => `Windows can't have a folder called ${name}. Try ${other}.`,
+    say: ([name, other]) => `Windows can’t have a folder called ${name}. Try ${other}.`,
   },
   {
     re: /^This needs (\d+) MB free on the disk and it has (\d+) MB/i,
-    say: ([need, free]) => `There isn't enough free space. It needs ${megabytes(need!)} and the disk has ${megabytes(free!)}.`,
+    say: ([need, free]) => `There isn’t enough free space. It needs ${megabytes(need!)} and the disk has ${megabytes(free!)}.`,
   },
-  { re: /^The directory of "(?:(.*)\/)?[^"/]+" does not exist/i, say: ([dir]) => `The ${dir ? `${dir} ` : ""}folder doesn't exist in the workspace.` },
+  { re: /^The directory of "(?:(.*)\/)?[^"/]+" does not exist/i, say: ([dir]) => `The ${dir ? `${dir} ` : ""}folder doesn’t exist in the workspace.` },
   {
     re: /^A render is limited to (\d+) frames/i,
     say: ([n]) => `The timeline is too long to export in one go. The limit is ${Number(n).toLocaleString("en-US")} frames.`,
   },
-  { re: /^An \.mp4 needs even canvas dimensions/i, say: () => "MP4 needs an even frame width and height, and this project's frame size is odd." },
+  { re: /^An \.mp4 needs even canvas dimensions/i, say: () => "MP4 needs an even frame width and height, and this project’s frame size is odd." },
   {
     // "the file at "media/x.mp4" has changed since it was imported (sha256 is now …)"
     re: /^The file at "(?:.*\/)?([^"/]+)" has changed since it was imported/i,
@@ -127,21 +127,21 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   {
     // "<wanted> is not at "media/x.mp4"; restore the file, or import it from where it is now with media_import"
     re: /is not at "(?:.*\/)?([^"/]+)"; restore the file/i,
-    say: ([name]) => `${name} isn't where it was imported from. Put it back, or import it again from its new place.`,
+    say: ([name]) => `${name} isn’t where it was imported from. Put it back, or import it again from its new place.`,
   },
 ];
 
 /** Why two clips can't be joined, from the reason after "cannot be joined:". */
 function joinReason(why: string): string {
-  if (/same clip/i.test(why)) return "that's the same clip.";
+  if (/same clip/i.test(why)) return "that’s the same clip.";
   if (/not on the same track/i.test(why)) return "the clips are on different tracks.";
-  if (/the second must start where the first ends/i.test(why)) return "the second clip doesn't start where the first ends.";
-  if (/does not go on from there/i.test(why)) return "the second clip doesn't carry on from the first in the same media.";
+  if (/the second must start where the first ends/i.test(why)) return "the second clip doesn’t start where the first ends.";
+  if (/does not go on from there/i.test(why)) return "the second clip doesn’t carry on from the first in the same media.";
   if (/pictures are not drawn alike/i.test(why)) return "the clips are placed or framed differently.";
-  if (/fade at the cut/i.test(why)) return "there's a fade where they meet.";
+  if (/fade at the cut/i.test(why)) return "there’s a fade where they meet.";
   if (/levels differ/i.test(why)) return "the clips have different volumes.";
-  if (/level change with id/i.test(why)) return "both clips have a volume change that can't be merged.";
-  return "these clips can't be joined.";
+  if (/level change with id/i.test(why)) return "both clips have a volume change that can’t be merged.";
+  return "these clips can’t be joined.";
 }
 
 /**
@@ -154,19 +154,19 @@ const namesOp = (text: string) => OP_NAME.test(text.replace(/"[^"]*"/g, ""));
 
 /** Codes whose message is never shown as is: one fixed sentence each. */
 const FIXED: Partial<Record<EngineErrorCode, string>> = {
-  stale_revision: "This project changed elsewhere. Showing the latest version; your change wasn't applied.",
+  stale_revision: "This project changed elsewhere. Showing the latest version; your change wasn’t applied.",
   batch_conflict: "That change clashed with one already saved, so nothing was changed. Try again.",
-  nothing_to_undo: "There's nothing left to undo.",
-  corrupt: "This project file looks damaged, so Tomada won't change it.",
-  io: "Tomada couldn't read or write a file. Check there's free space and that the folder can be written to.",
-  render: "Tomada couldn't draw that frame.",
-  protocol: "Tomada couldn't understand the engine's answer. Try again, and restart Tomada if it keeps happening.",
+  nothing_to_undo: "There’s nothing left to undo.",
+  corrupt: "This project file looks damaged, so Tomada won’t change it.",
+  io: "Tomada couldn’t read or write a file. Check there’s free space and that the folder can be written to.",
+  render: "Tomada couldn’t draw that frame.",
+  protocol: "Tomada couldn’t understand the engine’s answer. Try again, and restart Tomada if it keeps happening.",
   timeout: "The engine is taking too long to answer. The change may still go through, so check the timeline before trying again.",
   engine_exited: "The engine stopped. Choose Restart engine to keep editing.",
-  unsafe_path: "That file is outside the project's workspace folder, so Tomada won't use it.",
-  media: "Tomada couldn't read or write a media file.",
+  unsafe_path: "That file is outside the project’s workspace folder, so Tomada won’t use it.",
+  media: "Tomada couldn’t read or write a media file.",
   effect_not_allowed: "This project uses effects made on another computer. Show a clip that uses one in the viewer and choose Allow effects, then try again.",
-  no_space: "There isn't enough free space on the disk.",
+  no_space: "There isn’t enough free space on the disk.",
 };
 
 /**
@@ -195,9 +195,9 @@ export function plainEngineError(code: string, message: string): PlainError {
     }
     break;
   }
-  text ??= FIXED[code as EngineErrorCode] ?? (cleaned || "That didn't work.");
+  text ??= FIXED[code as EngineErrorCode] ?? (cleaned || "That didn’t work.");
   // Only the engine's own text can name an op: rule sentences carry unquoted file names (DJI_0001.MP4).
-  if (!ruled && namesOp(text)) text = "Tomada couldn't make that change.";
+  if (!ruled && namesOp(text)) text = "Tomada couldn’t make that change.";
   return text === raw.trim() || !raw.trim() ? { text } : { text, detail: raw };
 }
 
@@ -207,5 +207,5 @@ export function plainError(e: unknown): PlainError {
   const message = typeof err.message === "string" ? err.message : typeof e === "string" ? e : "";
   if (err.own === true && message.trim()) return { text: message.trim(), own: true };
   if (typeof err.code === "string") return plainEngineError(err.code, message);
-  return { text: message.trim() || "That didn't work." };
+  return { text: message.trim() || "That didn’t work." };
 }

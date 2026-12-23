@@ -1,9 +1,9 @@
 //! How an effect is stored on a clip: what an edit asks for made whole and
 //! checked, so that replay needs to look nothing up.
 
-use super::file::Manifest;
+use super::file::{Kind, Manifest};
 use super::types::{EffectKind, EffectParam, EffectParams, ParamValue};
-use crate::contract::{Code, Effect, Error, KeyValue, Keyframes, Op, Result, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR};
+use crate::contract::{Code, Effect, Error, KeyValue, Keyframes, Op, Result, Transition, TransitionKind, BLUR_RADIUS, MAX_EFFECTS, MAX_STACKED_BLUR};
 use crate::state::AssetCheck;
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -61,6 +61,85 @@ fn filled(m: &Manifest, held: &EffectParams, given: &EffectParams) -> Result<Eff
         .collect()
 }
 
+/// A transition is made of both pictures of a cut, and a filter of one.
+fn is_filter(m: &Manifest) -> Result<()> {
+    if m.kind == Kind::Transition {
+        return Err(invalid(format!("{:?} is a transition: put it on a cut with add_transition", m.name)));
+    }
+    Ok(())
+}
+
+/// What `add_transition` stores of the effect it names.
+pub fn transition(
+    kind: TransitionKind,
+    hash: Option<&String>,
+    params: Option<&EffectParams>,
+    check: Option<&dyn AssetCheck>,
+) -> Result<(TransitionKind, Option<String>, EffectParams)> {
+    let none = EffectParams::new();
+    let given = params.unwrap_or(&none);
+    let TransitionKind::File(name) = kind else {
+        if hash.is_some() || !given.is_empty() {
+            return Err(invalid("a dissolve has no hash or params"));
+        }
+        return Ok((kind, None, none));
+    };
+    let Some(check) = check else {
+        return Ok((kind, hash.cloned(), given.clone()));
+    };
+    let (hash, m) = named(EffectKind::File(name), hash, check)?;
+    if m.kind != Kind::Transition {
+        return Err(invalid(format!(
+            "{:?} is no transition but a filter: put it on a clip or a layer with add_effect. effect_list shows the kind of each",
+            m.name
+        )));
+    }
+    let EffectKind::File(name) = file_kind(&m)? else {
+        return Err(invalid("blur is no transition"));
+    };
+    Ok((TransitionKind::File(name), Some(hash), filled(&m, &none, given)?))
+}
+
+/// The values `update_transition` leaves.
+pub fn transition_params(was: &Transition, given: &EffectParams, check: Option<&dyn AssetCheck>) -> Result<EffectParams> {
+    let TransitionKind::File(name) = was.transition else {
+        return Err(invalid("a dissolve has no params"));
+    };
+    let Some(check) = check else { return Ok(given.clone()) };
+    let (_, m) = named(EffectKind::File(name), was.hash.as_ref(), check)?;
+    filled(&m, &was.params, given)
+}
+
+/// What a stored transition must be, without its file.
+pub fn valid_transition(t: &Transition) -> Result<()> {
+    if t.transition == TransitionKind::Dissolve {
+        return if t.hash.is_none() && t.params.is_empty() {
+            Ok(())
+        } else {
+            Err(invalid("a dissolve has no hash or params"))
+        };
+    }
+    if !t.hash.as_deref().is_some_and(is_hash) {
+        return Err(invalid(format!("transition {:?} names no version of {:?}", t.id, t.transition.as_str())));
+    }
+    if !t.params.values().all(finite) {
+        return Err(invalid(format!("transition {:?} has a value that is not a number", t.id)));
+    }
+    Ok(())
+}
+
+fn is_hash(h: &str) -> bool {
+    h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn finite(v: &ParamValue) -> bool {
+    match v {
+        ParamValue::Number(v) => v.is_finite(),
+        ParamValue::Point { x, y } => x.is_finite() && y.is_finite(),
+        _ => true,
+    }
+}
+
 /// The effect `add_effect` stores.
 pub fn added(id: String, asked: &Asked, check: Option<&dyn AssetCheck>) -> Result<Effect> {
     let none = EffectParams::new();
@@ -95,6 +174,7 @@ pub fn added(id: String, asked: &Asked, check: Option<&dyn AssetCheck>) -> Resul
         });
     };
     let (hash, m) = named(kind, asked.hash, check)?;
+    is_filter(&m)?;
     Ok(Effect {
         id,
         effect: file_kind(&m)?,
@@ -157,6 +237,7 @@ pub fn updated(before: &Effect, asked: &Asked, check: Option<&dyn AssetCheck>) -
         (None, None) => named(before.effect, before.hash.as_ref(), check)?,
         (kind, hash) => named(kind.unwrap_or(before.effect), hash, check)?,
     };
+    is_filter(&m)?;
     if m.name != before.effect.as_str() {
         return Err(another(&m.name));
     }
@@ -237,18 +318,9 @@ fn well_formed(all: &[Keyframes], e: &Effect) -> Result<()> {
     if e.radius.is_some() {
         return Err(invalid("radius belongs to blur; the values of an effect file are its params"));
     }
-    if !e
-        .hash
-        .as_ref()
-        .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    {
+    if !e.hash.as_deref().is_some_and(is_hash) {
         return Err(invalid(format!("effect {:?} names no version of {:?}", e.id, e.effect.as_str())));
     }
-    let finite = |v: &ParamValue| match v {
-        ParamValue::Number(v) => v.is_finite(),
-        ParamValue::Point { x, y } => x.is_finite() && y.is_finite(),
-        _ => true,
-    };
     if !e.params.values().all(finite) {
         return Err(invalid(format!("effect {:?} has a value that is not a number", e.id)));
     }

@@ -15,6 +15,12 @@ filter = '''
 '''
 threads-required = "num-test-threads"
 
+# These also print the longest gap and the memory taken, which are worth reading when they pass.
+[[profile.default.overrides]]
+filter = 'binary(live_gaps) | binary(live_memory)'
+threads-required = "num-test-threads"
+success-output = "immediate"
+
 [profile.ci]
 fail-fast = false
 # No retries: a test that fails by chance is to be seen.

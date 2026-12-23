@@ -52,7 +52,7 @@ describe("effect files (docs/effect-files.md)", () => {
     expect(maxRadius(clip.effects!, "b")).toBe(100);
   });
 
-  it("show in Properties under their own name, with an eye and a bin and no radius", async () => {
+  it("show in Properties under their own name, with a switch and a bin and no radius", async () => {
     const { store } = await setup(true);
     const edit = vi.fn(async () => true);
     store.setState({ edit });
@@ -61,7 +61,7 @@ describe("effect files (docs/effect-files.md)", () => {
     expect(screen.getByText("Film look")).toBeInTheDocument();
     expect(screen.queryByText("Blur")).toBeNull();
     expect(screen.queryByRole("slider")).toBeNull();
-    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Turn Film look off for Street" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("switch", { name: "Film look on Street" }));
     expect(edit).toHaveBeenCalledWith({ type: "updateEffect", clipId: clip.id, id: "d", patch: { bypass: true } }, "Turned Film look off for Street", "Turn Film look off for Street");
   });
 
@@ -78,10 +78,10 @@ describe("effect files (docs/effect-files.md)", () => {
 
   it("say so on the spot when the permission couldn't be saved", async () => {
     const { client, store } = await setup();
-    client.allowEffects = async () => Promise.reject(EngineError.own("io", "Tomada couldn't save that these effects are allowed."));
+    client.allowEffects = async () => Promise.reject(EngineError.own("io", "Tomada couldn’t save that these effects are allowed."));
     render(<StoreContext.Provider value={store}><Viewer /></StoreContext.Provider>);
     await userEvent.setup({ delay: null }).click(await screen.findByRole("button", { name: "Allow effects" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("couldn't save that these effects are allowed");
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn’t save that these effects are allowed");
     expect(screen.getByRole("button", { name: "Allow effects" })).toBeEnabled();
   });
 });

@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { Capability } from "../../../adapter/client";
@@ -31,35 +31,47 @@ async function setup(locked = false, client: FixtureClient = new FixtureClient()
   return { store, user, pick, captions: () => store.getState().project!.sequence.captions! };
 }
 
+const size = () => screen.getByRole("textbox", { name: "Size in pixels" });
+
 describe("Properties → Caption style (18F)", () => {
   it("shows the style of all captions for a selected cue, which takes over from a clip", async () => {
     const { store } = await setup();
     expect(store.getState().selectedClipIds).toEqual([]);
-    expect(screen.getByRole("heading", { name: "Caption style" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Caption 2 of 2" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "All captions" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("button", { name: /^Font/ })).toHaveTextContent("DM Sans");
     expect(screen.getByRole("button", { name: /^Weight/ })).toHaveTextContent("Semibold");
-    expect(screen.getByRole("button", { name: /^Size/ })).toHaveTextContent("72 px");
-    expect(screen.getByRole("button", { name: /^Position/ })).toHaveTextContent("Bottom centre");
-    expect(screen.getByRole("button", { name: /^Background/ })).toHaveTextContent("None");
-    expect(screen.getByRole("button", { name: "Reset the style of all captions" })).toBeDisabled();
+    expect(size()).toHaveValue("72");
+    expect(screen.getByRole("button", { name: /^Position/ })).toHaveTextContent("Bottom");
+    expect(screen.getByRole("button", { name: /^Behind it/ })).toHaveTextContent("Nothing");
+    expect(screen.getByRole("button", { name: "Reset style of all captions" })).toBeDisabled();
   });
 
   it("changes all captions or only this one, and each Reset clears only its scope", async () => {
     const { user, pick, captions } = await setup();
-    await pick("Size", "64 px");
-    expect(captions().style.size).toBe(64);
-    await user.click(screen.getByRole("radio", { name: "This caption" }));
-    await pick("Position", "Top centre");
+    await user.clear(size());
+    await user.type(size(), "64{Enter}");
+    await waitFor(() => expect(captions().style.size).toBe(64));
+    await user.click(screen.getByRole("radio", { name: "Only this one" }));
+    await pick("Position", "Top");
     expect(captions().cues[1]!.style).toEqual({ position: "top" });
     expect(captions().style.position).toBe("bottom");
-    expect(screen.getByRole("button", { name: /^Size/ })).toHaveTextContent("64 px");
-    await user.click(screen.getByRole("button", { name: "Reset the style of the caption at 0:12" }));
+    expect(size()).toHaveValue("64");
+    await user.click(screen.getByRole("button", { name: "Reset style of the caption at 0:12" }));
     expect(captions().cues[1]!.style).toBeUndefined();
     expect(captions().style.size).toBe(64);
     await user.click(screen.getByRole("radio", { name: "All captions" }));
-    await user.click(screen.getByRole("button", { name: "Reset the style of all captions" }));
+    await user.click(screen.getByRole("button", { name: "Reset style of all captions" }));
     expect(captions().style).toEqual(DEFAULT_CAPTION_STYLE);
+  });
+
+  it("saves a size typed for all captions for all, also when one of them is chosen before it is saved", async () => {
+    const { user, captions } = await setup();
+    await user.clear(size());
+    await user.type(size(), "90");
+    await user.click(screen.getByRole("radio", { name: "Only this one" }));
+    await waitFor(() => expect(captions().style.size).toBe(90));
+    expect(captions().cues[1]!.style).toBeUndefined();
   });
 
   it("offers only DM Sans where the engine can't draw another font, and says why (0.35)", async () => {
@@ -75,8 +87,11 @@ describe("Properties → Caption style (18F)", () => {
   });
 
   it("can't change a locked track's style, and says why", async () => {
-    await setup(true);
-    expect(screen.getByRole("button", { name: /^Size/ })).toBeDisabled();
-    expect(screen.getByRole("region", { name: "Caption style" })).toHaveAttribute("title", "The captions track is locked.");
+    const { user, captions } = await setup(true);
+    expect(size()).toBeDisabled();
+    expect(screen.getByText("The captions track is locked.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(captions().locked).toBe(false);
+    expect(size()).toBeEnabled();
   });
 });

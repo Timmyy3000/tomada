@@ -57,18 +57,18 @@ describe("files dropped from the OS on the timeline", () => {
 
   it("places nothing and says why when no file was imported", async () => {
     const client = new DropClient();
-    client.imports = async () => ({ imported: [], rejected: [{ name: "notes.txt", reason: "Tomada can't open .txt files." }] });
+    client.imports = async () => ({ imported: [], rejected: [{ name: "notes.txt", reason: "Tomada can’t open .txt files." }] });
     const { store } = await setup(client);
     const before = store.getState().project!.sequence;
     expect(await store.getState().dropFilesOnTimeline(["C:\\notes.txt"], 0)).toBeNull();
     expect(store.getState().project!.sequence).toBe(before);
-    expect(store.getState().toast?.text).toBe("Nothing placed: notes.txt wasn't imported. Tomada can't open .txt files.");
+    expect(store.getState().toast?.text).toBe("Nothing placed: notes.txt wasn’t imported. Tomada can’t open .txt files.");
   });
 
   it("says plainly that only the desktop app imports dropped paths", async () => {
     const { store } = await setup(new FixtureClient() as DropClient);
     expect(await store.getState().dropFilesOnTimeline(["/x/a.mp4"], 0)).toBeNull();
-    expect(store.getState().toast?.text).toBe("Nothing placed: a.mp4 wasn't imported. Dropped files can only be imported in the desktop app.");
+    expect(store.getState().toast?.text).toBe("Nothing placed: a.mp4 wasn’t imported. Dropped files can only be imported in the desktop app.");
   });
 });
 

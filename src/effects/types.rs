@@ -196,6 +196,9 @@ pub struct EffectUse {
     pub clip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
+    /// The transition, which `id` names too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<String>,
     pub id: String,
     pub hash: String,
 }
@@ -286,6 +289,14 @@ pub struct EffectCell {
     pub endless_pixels: u64,
     /// Pixels with a value outside 0 to 1, which drawing cuts off.
     pub clipped_pixels: u64,
+    /// Pixels it drew farther from the ink than the file's `reach`, which a
+    /// frame leaves out.
+    #[serde(default, skip_serializing_if = "no_pixels")]
+    pub cut_pixels: u64,
+    /// Pixels that change when the picture is missing farther away than the
+    /// file's `reach`, as it can be in a frame.
+    #[serde(default, skip_serializing_if = "no_pixels")]
+    pub misread_pixels: u64,
 }
 
 fn no_pixels(n: &u64) -> bool {

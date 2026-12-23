@@ -211,7 +211,7 @@ export class DesktopEngineClient extends EngineClient {
   /** Copy the file of media this app can't read (outside the workspace) into its media folder and relink it there. */
   async copyMediaIn(projectId: string, assetId: string): Promise<MediaAsset> {
     const from = await this.mediaFile(projectId, assetId);
-    if (!from) throw new EngineError("not_found", "That media isn't in this project any more.");
+    if (!from) throw new EngineError("not_found", "That media isn’t in this project any more.");
     const rel = await this.os.ensureInWorkspace(this.workspace, from);
     return this.relinkMedia(projectId, assetId, this.os.resolveInWorkspace(this.workspace, rel));
   }
@@ -232,7 +232,7 @@ export class DesktopEngineClient extends EngineClient {
       try {
         paths.push(this.os.resolveInWorkspace(this.workspace, await this.os.ensureInWorkspace(this.workspace, p)));
       } catch (e) {
-        rejected.push({ name: baseName(p), reason: `Couldn't copy it into the workspace: ${messageOf(e)}` });
+        rejected.push({ name: baseName(p), reason: `Couldn’t copy it into the workspace: ${messageOf(e)}` });
       }
     }
     const result = paths.length ? await this.importPaths(projectId, paths) : { imported: [], rejected: [] };

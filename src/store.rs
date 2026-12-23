@@ -1032,7 +1032,7 @@ impl AssetCheck for Check<'_> {
                 return Ok(Some((file.hash.clone(), file.manifest.clone())));
             }
         }
-        row.map(|r| Ok((r.hash, crate::effects::file::stored_manifest(&r.source)?))).transpose()
+        row.map(|r| Ok((r.hash, crate::effects::file::stored_manifest(&r.source).map_err(|e| effects::unread(self.0, e))?))).transpose()
     }
     fn missing_glyphs(&self, font: &str, text: &str) -> Result<Vec<char>> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)

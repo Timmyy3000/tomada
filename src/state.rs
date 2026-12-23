@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition};
+use crate::contract::{AssetKind, Captions, CaptionStyle, CaptionStyleField, Cue, CueStyle, Clip, Code, Error, Gain, Layer, LayerKind, MediaInfo, Motion, Op, PathEdit, Result, State, Stream, Text, TextKind, TextRange, Time, Timeline, Title, Vector, VectorKind, GAIN_DB, MAX_GAINS, AudioTrack, Duck, Edge, Role, MAX_DUCK_RAMP, Transform, MAX_OFFSET, MAX_ROTATION, MAX_SCALE, MIN_SCALE, Framing, Canvas, LayerPlace, ClipResampler, Animated, EffectParam, KeyValue, Keyframe, Keyframes, MAX_KEYS, Transition, TransitionKind};
 use crate::effects::file::Manifest;
 use crate::effects::stored;
 use crate::motion::rig;
@@ -908,6 +908,7 @@ fn valid_transitions(tl: &Timeline) -> Result<()> {
         if tl.transitions[..i].iter().any(|u| u.id == t.id) {
             return Err(invalid(format!("a transition with id {:?} already exists", t.id)));
         }
+        stored::valid_transition(t)?;
         let (_, from, to) = cut_of(tl, t).ok_or_else(|| invalid(format!("clips {:?} and {:?} do not meet at a cut: a transition needs two video clips on one track, the first ending exactly where the second starts", t.from, t.to)))?;
         if tl.transitions[..i].iter().any(|u| u.from == t.from || u.to == t.to) {
             return Err(invalid(format!("the cut between {:?} and {:?} already has a transition", t.from, t.to)));
@@ -1122,6 +1123,12 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
     Ok((stored, Op::SetCaptions { captions: before }))
 }
 
+/// The op that puts a transition there, whole.
+fn add_transition(t: Transition) -> Op {
+    let params = (t.transition != TransitionKind::Dissolve).then_some(t.params);
+    Op::AddTransition { transition: t.transition, from: t.from, to: t.to, before: t.before, after: t.after, hash: t.hash, params, id: Some(t.id) }
+}
+
 fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     if let Some(done) = mask::apply(state, op, check)? {
         return Ok(done);
@@ -1133,34 +1140,39 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
         return Ok(done);
     }
     match op {
-        Op::AddTransition { transition, from, to, before, after, id } => {
-            let tl = timeline(state)?;
+        Op::AddTransition { transition, from, to, before, after, hash, params, id } => {
             let id = id.clone().unwrap_or_else(|| format!("tr-{rev}-{index_in_batch}"));
-            tl.transitions.push(Transition { id: id.clone(), transition: *transition, from: from.clone(), to: to.clone(), before: *before, after: *after });
+            let (transition, hash, params) = stored::transition(*transition, hash.as_ref(), params.as_ref(), check)?;
+            let new = Transition { id: id.clone(), transition, from: from.clone(), to: to.clone(), before: *before, after: *after, hash, params };
+            let tl = timeline(state)?;
+            tl.transitions.push(new.clone());
             sort_transitions(tl);
             valid_transitions(tl)?;
-            Ok((Op::AddTransition { transition: *transition, from: from.clone(), to: to.clone(), before: *before, after: *after, id: Some(id.clone()) }, Op::RemoveTransition { id }))
+            Ok((add_transition(new), Op::RemoveTransition { id }))
         }
-        Op::UpdateTransition { id, before, after } => {
+        Op::UpdateTransition { id, before, after, params } => {
             let tl = timeline(state)?;
             let i = find_transition(tl, id)?;
-            if before.is_none() && after.is_none() {
-                return Err(invalid("update_transition needs before or after"));
+            if before.is_none() && after.is_none() && params.is_none() {
+                return Err(invalid("update_transition needs before, after or params"));
             }
             let was = tl.transitions[i].clone();
-            let now = Transition { before: before.unwrap_or(was.before), after: after.unwrap_or(was.after), ..was.clone() };
+            let mut now = Transition { before: before.unwrap_or(was.before), after: after.unwrap_or(was.after), ..was.clone() };
+            if let Some(given) = params {
+                now.params = stored::transition_params(&was, given, check)?;
+            }
             if now == was {
                 return Err(invalid("update_transition changes nothing"));
             }
             tl.transitions[i] = now.clone();
             valid_transitions(tl)?;
-            let whole = |t: &Transition| Op::UpdateTransition { id: id.clone(), before: Some(t.before), after: Some(t.after) };
+            let whole = |t: &Transition| Op::UpdateTransition { id: id.clone(), before: Some(t.before), after: Some(t.after), params: params.as_ref().map(|_| t.params.clone()) };
             Ok((whole(&now), whole(&was)))
         }
         Op::RemoveTransition { id } => {
             let tl = timeline(state)?;
             let t = tl.transitions.remove(find_transition(tl, id)?);
-            Ok((op.clone(), Op::AddTransition { transition: t.transition, from: t.from, to: t.to, before: t.before, after: t.after, id: Some(t.id) }))
+            Ok((op.clone(), add_transition(t)))
         }
         Op::SetCaptions { .. } | Op::AddCue { .. } | Op::UpdateCue { .. } | Op::RemoveCue { .. } | Op::SetCaptionStyle { .. } | Op::SetCaptionTrack { .. } => caption_op(state, op, rev, index_in_batch, check),
         Op::RestoreTransitions { transitions, then } => {

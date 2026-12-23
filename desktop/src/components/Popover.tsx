@@ -6,7 +6,7 @@ import styles from "./Popover.module.css";
  * A popover attached to the control that opens it. Escape or an outside click
  * closes it and returns focus to the trigger. It renders at the body with fixed positioning,
  * opens on its preferred side, flips to the other side when that has more room, and shifts to
- * stay inside the window.
+ * stay inside the window. A dialog that opens closes it, unless the popover belongs to that dialog.
  */
 export function Popover({
   open,
@@ -15,6 +15,8 @@ export function Popover({
   children,
   placement = "above",
   align = "start",
+  offset = 0,
+  gap = GAP,
   label,
 }: {
   open: boolean;
@@ -23,6 +25,10 @@ export function Popover({
   children: ReactNode;
   placement?: "above" | "below";
   align?: "start" | "end";
+  /** Moved along from where `align` puts it, in px to the right: a menu of a row of buttons that hangs from the row. */
+  offset?: number;
+  /** From the button, in px, where it isn't the usual 5. */
+  gap?: number | undefined;
   label: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -36,15 +42,17 @@ export function Popover({
       const vh = window.innerHeight;
       const w = el.offsetWidth;
       const h = el.offsetHeight;
-      const below = anchor.bottom + GAP;
-      const above = anchor.top - GAP - h;
+      const below = anchor.bottom + gap;
+      const above = anchor.top - gap - h;
       const roomBelow = vh - anchor.bottom;
       const roomAbove = anchor.top;
       const flip = placement === "below" ? below + h > vh - EDGE && roomAbove > roomBelow : above < EDGE && roomBelow > roomAbove;
       const top = (placement === "below") !== flip ? below : above;
-      const left = align === "end" ? anchor.right - w : anchor.left;
+      const left = (align === "end" ? anchor.right - w : anchor.left) + offset;
       el.style.left = `${left + shift(left, left + w, vw)}px`;
       el.style.top = `${top + shift(top, top + h, vh)}px`;
+      // Its motion begins at the trigger.
+      el.style.transformOrigin = `${(anchor.left + anchor.right) / 2 - parseFloat(el.style.left)}px ${top === below ? 0 : h}px`;
       if (flip) el.dataset.flipped = "";
       else delete el.dataset.flipped;
     };
@@ -60,7 +68,7 @@ export function Popover({
       window.removeEventListener("scroll", place, true);
       grown?.disconnect();
     };
-  }, [open, placement, align]);
+  }, [open, placement, align, offset, gap]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
@@ -74,9 +82,14 @@ export function Popover({
         ref.current?.querySelector<HTMLElement>("[data-popover-trigger]")?.focus();
       }
     };
+    const onDialog = (e: Event) => {
+      if (!(e.target as Node).contains(ref.current)) onClose();
+    };
+    document.addEventListener(DIALOG_OPENED, onDialog);
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey, true);
     return () => {
+      document.removeEventListener(DIALOG_OPENED, onDialog);
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey, true);
     };
@@ -96,10 +109,13 @@ export function Popover({
   );
 }
 
+/** What a DialogFrame sends from its box when it opens. */
+export const DIALOG_OPENED = "tomada:dialog-opened";
+
 /** Distance kept from the window edges. */
 const EDGE = 8;
 /** Space between the trigger and the popover (--space-4). */
-const GAP = 4;
+const GAP = 5;
 
 /** How far to move a span [start, end] so it fits inside [EDGE, size - EDGE]; the start wins when it cannot fit. */
 function shift(start: number, end: number, size: number): number {

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -36,11 +36,12 @@ describe("an agent turn in the panel", () => {
     expect(ask).toHaveTextContent("Allowed");
 
     expect(await screen.findByText("1 edit on the timeline")).toBeInTheDocument();
-    expect(screen.getByText("Moving the screen recording to 00:12. Moved the demo 4 seconds earlier. Captions and music are unchanged.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
     expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Read the timeline", "Edit the timeline"]);
     // Progress before a tool and the answer after it are separate paragraphs.
-    expect(screen.getByText(/Moving the screen recording/).textContent).toBe("Moving the screen recording to 00:12.\n\nMoved the demo 4 seconds earlier. Captions and music are unchanged.");
+    const first = screen.getByText("Moving the screen recording to 00:12.");
+    expect(first.tagName).toBe("P");
+    expect(first.nextElementSibling).toBe(screen.getByText("Moved the demo 4 seconds earlier. Captions and music are unchanged."));
   });
 
   it("answers only the running turn's question, though a new session's ids start again", async () => {
@@ -73,8 +74,41 @@ describe("an agent turn in the panel", () => {
     const { user } = await setup();
     const ask = await screen.findByRole("group", { name: "Read a file outside the workspace" });
     await user.click(screen.getByRole("button", { name: "Stop" }));
-    expect(await screen.findByText("Stopped")).toBeInTheDocument();
+    expect(await screen.findByText("You stopped it here.")).toBeInTheDocument();
     expect(ask).toHaveTextContent("Declined");
     expect(screen.queryByText("1 edit on the timeline")).not.toBeInTheDocument();
+  });
+
+  it("offers to try again only after a turn that changed nothing, and sends the same request", async () => {
+    const failed = { type: "turn.done", turnId: "t", status: "failed", error: "Lost." } as const;
+    const step = (name: string) => ({ type: "tool.started", turnId: "t", toolId: name, name, server: "tomada" }) as const;
+    const landed = { type: "edit.landed", turnId: "t", toolId: "e", tool: "edit_apply", revision: 2 } as const;
+    for (const [did, again] of [
+      [[], true],
+      [[step("timeline_inspect")], true],
+      [[step("edit_apply")], false], // cut off: it may have landed
+      [[step("timeline_inspect"), landed], false],
+      [[step("shell")], false],
+    ] as const) {
+      const store = createEditorStore(new FixtureClient({ agentTurn: [...did, failed], transcribeTick: 1 }));
+      await store.getState().openProject("p-walkthrough");
+      const { unmount } = render(
+        <StoreContext.Provider value={store}>
+          <AgentPanel />
+        </StoreContext.Provider>,
+      );
+      await act(async () => {
+        store.getState().setDraft("Cut it");
+        await store.getState().send();
+      });
+      expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t finish. Lost.");
+      const button = screen.queryByRole("button", { name: "Try again" });
+      expect(button !== null).toBe(again);
+      if (button) {
+        await userEvent.click(button);
+        expect(store.getState().chats[0]!.messages.filter((m) => m.role === "user").map((m) => m.text)).toEqual(["Cut it", "Cut it"]);
+      }
+      unmount();
+    }
   });
 });

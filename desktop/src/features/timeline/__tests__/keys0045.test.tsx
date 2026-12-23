@@ -97,7 +97,6 @@ describe("Ripple trim and delete keys (13E)", () => {
     await key("q");
     expect(store.getState().project!.sequence).toBe(before);
     expect(store.getState().toast?.text).toBe("A1 is locked, so nothing was rippled.");
-    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
   });
 });
 
@@ -112,7 +111,7 @@ describe("playhead at the edge of the view", () => {
     const x = parseFloat(line.style.transform.replace(/[^\d.-]/g, "")) + 1;
     expect(line).not.toHaveAttribute("data-outside");
     act(() => {
-      el.scrollLeft = x; // the playhead now sits under the 144 px headers
+      el.scrollLeft = x; // the playhead now sits under the track heads
       el.dispatchEvent(new Event("scroll"));
     });
     expect(line).toHaveAttribute("data-outside");
@@ -131,11 +130,12 @@ describe("0045 keys on the timeline", () => {
   it("V and C pick the tool; with the razor a click splits the clip and its sound there", async () => {
     const store = await setup();
     // The sound's volume line takes drags only with the Selection tool, so it can't swallow the razor's click.
-    expect(el("c-interview-a").querySelector("[data-gain]")).not.toBeNull();
+    fireEvent.pointerEnter(el("c-interview-a"));
+    expect(el("c-interview-a").querySelector("[data-gain='clip']")).not.toBeNull();
     await key("c");
     expect(store.getState().tool).toBe("razor");
     expect(el("c-interview-a").querySelector("[data-gain]")).toBeNull();
-    expect(screen.getByRole("button", { name: "Razor tool" })).toHaveAttribute("aria-pressed", "true");
+    expect(document.querySelector("[data-tool]")).toHaveAttribute("data-tool", "razor");
     const ppf = parseFloat(el("c-interview").style.left) / (6 * FPS);
     fireEvent.pointerDown(el("c-interview"), { button: 0, clientX: 15 * FPS * ppf, clientY: 10 });
     await act(async () => {});

@@ -12,7 +12,10 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
     onDragDropEvent: async (cb: (e: { payload: unknown }) => void) => {
       deliver = cb;
-      return () => (deliver = null);
+      // As Tauri's: it takes away its own listener, never one registered after it (StrictMode mounts Home's twice).
+      return () => {
+        if (deliver === cb) deliver = null;
+      };
     },
   }),
 }));

@@ -49,6 +49,18 @@ export function computePeaks(channels: ArrayLike<number>[], sampleRate: number, 
   return { rate: sampleRate / per, peak };
 }
 
+/** The loudest of each BLOCK buckets, made once per sound: a wide look then reads a few of these, not every bucket. */
+const BLOCK = 32;
+const blocks = new WeakMap<Peaks, Int16Array>();
+function blocksOf(p: Peaks): Int16Array {
+  let b = blocks.get(p);
+  if (b) return b;
+  b = new Int16Array(Math.ceil(p.peak.length / BLOCK));
+  for (let i = 0; i < p.peak.length; i++) if (p.peak[i]! > b[(i / BLOCK) | 0]!) b[(i / BLOCK) | 0] = p.peak[i]!;
+  blocks.set(p, b);
+  return b;
+}
+
 /**
  * Height (0..1) of the loudest sample between two source times, or 0 for
  * silence and for times past the end of the sound.
@@ -60,7 +72,13 @@ export function levelAt(p: Peaks, fromSec: number, toSec: number): number {
   const a = Math.max(0, Math.floor(from * p.rate));
   const b = Math.min(p.peak.length, Math.max(a + 1, Math.ceil((toSec - (p.start ?? 0)) * p.rate)));
   let v = 0;
-  for (let i = a; i < b; i++) if (p.peak[i]! > v) v = p.peak[i]!;
+  let i = a;
+  if (b - a > 2 * BLOCK) {
+    const whole = blocksOf(p);
+    for (; i % BLOCK; i++) if (p.peak[i]! > v) v = p.peak[i]!;
+    for (; i + BLOCK <= b; i += BLOCK) if (whole[i / BLOCK]! > v) v = whole[i / BLOCK]!;
+  }
+  for (; i < b; i++) if (p.peak[i]! > v) v = p.peak[i]!;
   return v / FULL;
 }
 

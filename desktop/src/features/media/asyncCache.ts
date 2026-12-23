@@ -122,7 +122,7 @@ export function asyncCache<T>(
     notify();
   };
 
-  /** For tests and the dev conformance page: a finished value, without the work. */
+  /** For tests: a finished value, without the work. */
   const prime = (key: string, value: T) => {
     entries.set(key, { state: "ready", value });
     notify();

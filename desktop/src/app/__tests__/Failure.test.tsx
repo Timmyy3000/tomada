@@ -21,7 +21,7 @@ it("keeps a failure in one panel inside that panel, and draws it again on reques
   show(client, { project: { ...project, media: [...project.media, bad] } });
   const failed = document.querySelector<HTMLElement>("[data-panel-failed]")!;
   expect(document.querySelectorAll("[data-panel-failed]")).toHaveLength(1);
-  expect(failed).toHaveTextContent("Media stopped working");
+  expect(failed).toHaveTextContent("Media stopped");
   // The others go on.
   expect(document.querySelector("[data-clip-id]")).not.toBeNull();
   expect(screen.getByRole("menubar", { name: "Editor" })).toBeInTheDocument();
@@ -39,11 +39,11 @@ it("shows what happened instead of a blank window, and brings the project back",
   // Something the editor's own frame can't draw.
   show(client, { project: { ...project, name: {} as string }, playing: true });
   const alert = await screen.findByRole("alert");
-  expect(within(alert).getByRole("heading")).toHaveTextContent("Tomada ran into a problem");
-  await user().click(within(alert).getByRole("button", { name: "Bring the project back" }));
+  expect(within(alert).getByRole("heading")).toHaveTextContent(/couldn’t be shown$/);
+  await user().click(within(alert).getByRole("button", { name: "Open it again" }));
   expect(opened).toHaveBeenCalledWith("p-walkthrough", { quick: true });
   expect(await screen.findByRole("menubar", { name: "Editor" })).toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Tomada ran into a problem" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: /couldn’t be shown$/ })).toBeNull();
 });
 
 it("starts the app again when the app itself fails", async () => {
@@ -68,8 +68,8 @@ it("goes to the projects from there, and says why when the project can't be brou
   const project = await client.openProject("p-walkthrough");
   show(client, { project: { ...project, name: {} as string } });
   client.openProject = async () => Promise.reject(new Error("The disk is gone."));
-  await user().click(await screen.findByRole("button", { name: "Bring the project back" }));
-  expect(await screen.findByText(/didn't open again/)).toBeInTheDocument();
+  await user().click(await screen.findByRole("button", { name: "Open it again" }));
+  expect(await screen.findByText(/didn’t open again/)).toBeInTheDocument();
   expect(screen.queryByRole("menubar", { name: "Editor" })).toBeNull();
 });
 

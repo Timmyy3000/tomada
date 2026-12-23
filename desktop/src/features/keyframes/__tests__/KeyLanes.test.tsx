@@ -5,7 +5,7 @@ import { FixtureClient } from "../../../adapter/fixtureClient";
 import { keyframesOf, radiusTarget } from "../../../domain/properties";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { Timeline } from "../../timeline/Timeline";
-import { KeyLanes } from "../KeyLanes";
+import { crowds, KeyLanes, LANE_HEIGHT } from "../KeyLanes";
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -41,12 +41,12 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     await user.click(screen.getByRole("button", { name: "Show keyframes on V2" }));
     const lanes = screen.getByRole("group", { name: "Keyframes on V2" });
     expect(within(lanes).getByText("Scale")).toBeInTheDocument();
-    expect(within(lanes).getByText("Blur · Radius")).toBeInTheDocument();
+    expect(within(lanes).getByText("Blur")).toBeInTheDocument();
     // Only animated properties: no Position, Rotation or Opacity lane.
     expect(within(lanes).queryByText("Position")).toBeNull();
     expect(within(lanes).getAllByRole("slider")).toHaveLength(4);
     // The rows below make room for the two lanes.
-    expect(top("t-v1")).toBe(v1 + 72);
+    expect(top("t-v1")).toBe(v1 + 2 * LANE_HEIGHT);
     expect(screen.getByRole("button", { name: "Hide keyframes on V2" })).toHaveAttribute("aria-expanded", "true");
   });
 
@@ -60,7 +60,8 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     expect(store.getState().selectedKey).toEqual({ clipId: "c-product", target: { property: "scale" }, at: 120 });
     expect(store.getState().selectedClipIds).toEqual(["c-product"]);
     expect(store.getState().frame).toBe(480);
-    expect(screen.getByText("0:16 · 38%")).toBeInTheDocument();
+    expect(k).toHaveAttribute("aria-valuetext", "0:16, 38%");
+    expect(k).toHaveAttribute("data-selected");
   });
 
   it("retimes a key by dragging, keeping its value, as one edit: 0:16 → 0:15, Blur keys unchanged (60722)", async () => {
@@ -73,6 +74,8 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     fireEvent.pointerDown(k, { button: 0, pointerId: 1, clientX: 500 });
     fireEvent.pointerMove(k, { pointerId: 1, clientX: 500 - 30 * ppf });
     expect(k).toHaveAttribute("aria-valuetext", "0:15, 38%");
+    // Said by the pointer, to the frame, while it moves.
+    expect(screen.getByRole("status")).toHaveTextContent("0:15.0038%");
     expect(keyframesOf(product(store), { property: "scale" })[1]?.at).toBe(120);
     fireEvent.pointerUp(k, { pointerId: 1, clientX: 500 - 30 * ppf });
     await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })).toEqual([
@@ -102,7 +105,7 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     await act(() => store.getState().edit({ type: "moveKeyframe", clipId: "c-product", target: { property: "scale" }, from: 8, to: 7 }, "x"));
     await act(() => store.getState().edit({ type: "moveKeyframe", clipId: "c-product", target: { property: "scale" }, from: 120, to: 8 }, "x"));
     fireEvent.keyDown(screen.getAllByRole("slider", { name: "Scale keyframe at 0:12" })[0]!, { key: "ArrowRight" });
-    expect(store.getState().toast?.text).toBe("There's already a Scale keyframe at 0:12.");
+    expect(store.getState().toast?.text).toBe("There’s already a Scale keyframe at 0:12.");
   });
 
   it("keeps showing a key a trim left outside the clip, dimmed, so it can be moved back", async () => {
@@ -244,6 +247,24 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     await waitFor(() => expect(document.activeElement).toHaveAttribute("aria-valuenow", "130"));
     fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
     await waitFor(() => expect(scale()).toEqual([120, 131]));
+  });
+
+  it("shows keys too close together as one band, which zooms in to them; the one in hand stays", async () => {
+    expect(crowds([0, 5, 10, 15, 60, 65, 70], 1)).toEqual([[0, 3]]); // three are few enough to draw
+    expect(crowds([0, 5, 10, 15], 2)).toEqual([]);
+    const { store, user } = await setup();
+    await animate(store);
+    act(() => store.getState().toggleKeyLanes("t-v2"));
+    for (const at of [125, 130, 135, 140]) await act(() => store.getState().edit({ type: "keyframe", clipId: "c-product", target: { property: "scale" }, at, set: { value: 40 } }, "x"));
+    const band = screen.getByRole("button", { name: "5 Scale keyframes from 0:16 to 0:16. Zoom in to see each one" });
+    expect(screen.getAllByRole("slider", { name: /^Scale/ })).toHaveLength(1);
+    act(() => store.getState().selectKey({ clipId: "c-product", target: { property: "scale" }, at: 130 }));
+    expect(screen.getAllByRole("slider", { name: /^Scale/ })).toHaveLength(2);
+    act(() => band.focus());
+    await user.keyboard("{Enter}");
+    expect(store.getState().frame).toBe(480);
+    expect(screen.queryByRole("button", { name: /Scale keyframes from/ })).toBeNull();
+    expect(screen.getAllByRole("slider", { name: /^Scale/ })).toHaveLength(6);
   });
 
   it("is memoised, so playback ticks don't redraw the lanes", () => {

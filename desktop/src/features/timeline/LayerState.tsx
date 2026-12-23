@@ -1,11 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { memo } from "react";
 import { Eye, EyeOff, Lock } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { stateOf, type Layer } from "../../domain/layers";
 import type { Id } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { focusMenu, onMenuKeyDown } from "../agent/shared";
+import { MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
+import { PlacedMenu, type MenuPlace } from "./PlacedMenu";
 import styles from "./Timeline.module.css";
 
 type Key = "hidden" | "locked";
@@ -33,7 +33,7 @@ export function useLayerState(name: string, layers: readonly Layer[], group?: { 
   return { blocked, hidden: one("hidden"), locked: one("locked") };
 }
 
-/** The two buttons, as a track's header has them. */
+/** The two buttons, side by side as Properties has them. */
 export const LayerSwitches = memo(function LayerSwitches({ name, layers, group, className }: { name: string; layers: readonly Layer[]; group?: { label: string; layers: readonly Layer[] } | undefined; className?: string | undefined }) {
   const { blocked, hidden, locked } = useLayerState(name, layers, group);
   return (
@@ -48,63 +48,48 @@ export const LayerSwitches = memo(function LayerSwitches({ name, layers, group, 
   );
 });
 
-/** A bar's right-click menu: hide or lock just that group, word or drawing, where its row holds others too. */
-export function LayerMenu({ name, layers, at, onClose }: { name: string; layers: readonly Layer[]; at: { x: number; y: number }; onClose: () => void }) {
+/** A row's one switch: its lock while it is locked, else its eye. The other is in the row's menu. */
+export const HeadSwitch = memo(function HeadSwitch({ name, layers, group }: { name: string; layers: readonly Layer[]; group?: { label: string; layers: readonly Layer[] } | undefined }) {
+  const { blocked, hidden, locked } = useLayerState(name, layers, group);
+  const by = locked.now === true ? locked : hidden;
+  return (
+    <button type="button" className={styles.state} data-slot="state" aria-label={by.label} title={by.title} aria-pressed={by.now} aria-disabled={!!blocked || undefined} onClick={by.toggle}>
+      {locked.now === true ? <Lock size={15} aria-hidden /> : hidden.now === true ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
+    </button>
+  );
+});
+
+/** What opens a group, or all groups of a row. */
+export interface GroupToggle {
+  open: boolean;
+  toggle: () => void;
+}
+
+/** The menu of a bar or a row: open its group, hide it, lock it. */
+export function LayerMenu({ name, layers, group, at, anchor, back, onClose }: { name: string; layers: readonly Layer[]; group?: GroupToggle | undefined; at: MenuPlace; anchor?: HTMLElement | null; /** The bar or button it belongs to: focus goes back there. */ back: HTMLElement; onClose: () => void }) {
   const state = useLayerState(name, layers);
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ left: at.x, top: at.y });
-  useLayoutEffect(() => {
-    const { offsetWidth: w, offsetHeight: h } = ref.current!;
-    setPos({ left: Math.max(8, Math.min(at.x, window.innerWidth - w - 8)), top: Math.max(8, Math.min(at.y, window.innerHeight - h - 8)) });
-  }, [at.x, at.y]);
-  useEffect(() => {
-    const from = document.activeElement as HTMLElement | null;
-    focusMenu(ref.current);
-    const onDown = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && onClose();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-      from?.focus();
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [onClose]);
-  return createPortal(
-    <div ref={ref} role="menu" aria-label={name} className={styles.trackMenu} style={pos} onKeyDown={onMenuKeyDown} onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-      <div className={`${styles.menuHeading} ${styles.menuName}`}>{name}</div>
-      {(["hidden", "locked"] as const).map((key) => {
-        const Icon = key === "locked" ? Lock : state.hidden.now === true ? EyeOff : Eye;
-        return (
-          <button
-            key={key}
-            type="button"
-            role="menuitem"
-            className={styles.roleRow}
-            aria-disabled={!!state.blocked || undefined}
-            aria-describedby={state.blocked ? "layer-menu-why" : undefined}
-            onClick={() => {
-              if (state.blocked) return;
-              state[key].toggle();
-              onClose();
-            }}
-          >
-            <Icon size={16} aria-hidden />
-            <span className={styles.flex}>{state[key].verb}</span>
-          </button>
-        );
-      })}
-      {state.blocked && (
-        <p id="layer-menu-why" className={styles.menuWhy}>
-          {state.blocked}
-        </p>
+  const run = (f: () => void) => () => {
+    onClose();
+    back.focus();
+    f();
+  };
+  return (
+    <PlacedMenu label={name} at={at} anchor={anchor ?? null} width={236} onClose={onClose}>
+      <MenuHeading>{name}</MenuHeading>
+      {group && (
+        <>
+          <MenuItem keys={group.open ? "Left" : "Right"} onClick={run(group.toggle)}>
+            {group.open ? "Close group" : "Open group"}
+          </MenuItem>
+          <MenuSeparator />
+        </>
       )}
-    </div>,
-    document.body,
+      <MenuItem reason={state.blocked} onClick={run(state.hidden.toggle)}>
+        {state.hidden.verb}
+      </MenuItem>
+      <MenuItem reason={state.blocked} onClick={run(state.locked.toggle)}>
+        {state.locked.verb}
+      </MenuItem>
+    </PlacedMenu>
   );
 }

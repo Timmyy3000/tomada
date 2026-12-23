@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -21,32 +21,47 @@ const clip = (store: Awaited<ReturnType<typeof setup>>["store"], id: string) => 
 // Shared checkout runs several suites at once; keep slow machines from timing out.
 vi.setConfig({ testTimeout: 20_000 });
 
+const open = (user: ReturnType<typeof userEvent.setup>, section: string) => user.click(screen.getByRole("button", { name: new RegExp(`^${section}`) }));
+
 describe("Properties panel", () => {
-  it("prompts when nothing is selected", async () => {
-    await setup();
-    expect(screen.getByText("Select a clip to see its properties.")).toBeInTheDocument();
+  it("shows what is under the playhead when nothing is selected, to select it, and the film's settings", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().seek(400));
+    expect(screen.getByRole("heading", { name: "Under the playhead" })).toBeInTheDocument();
+    expect(screen.getByText("0:13.33, nothing selected")).toBeInTheDocument();
+    // The interview's sound goes with its picture.
+    expect(within(screen.getByRole("list", { name: "Under the playhead" })).getAllByRole("button").map((b) => b.textContent)).toEqual(["product.mp4Video", "interview-b.mp4Video", "warm-loop.m4aMusic"]);
+    expect(screen.getByText("1920 × 1080")).toBeInTheDocument();
+    expect(screen.getByText("30 fps")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "More for the film" }));
+    await user.click(screen.getByRole("menuitem", { name: "Project settings" }));
+    expect(store.getState().settings).toBe("project");
+    await user.click(screen.getByRole("button", { name: /^interview-b/ }));
+    expect(store.getState().selectedClipIds.sort()).toEqual(["c-interview", "c-interview-a"]);
   });
 
   it("extends the end by one frame through the store", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-beach"]));
+    await open(user, "Time");
     await user.click(screen.getByRole("button", { name: "End +1 frame" }));
     await waitFor(() => expect(clip(store, "c-beach").duration).toBe(241), { timeout: 5000 });
-    expect(screen.getByTestId("clip-duration")).toHaveTextContent("00:00:08:01");
+    expect(screen.getByTestId("clip-duration")).toHaveTextContent("8.03 s");
     expect(store.getState().canUndo).toBe(true);
   });
 
   it("trims the end by one frame from the keyboard", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-product"]));
+    await open(user, "Time");
     expect(screen.getByRole("heading", { name: "product.mp4" })).toHaveClass("selectable");
     expect(screen.getByTestId("clip-duration").closest("dd")).toHaveClass("selectable");
-    expect(screen.getByTestId("clip-duration")).toHaveTextContent("00:00:08:00");
+    expect(screen.getByTestId("clip-duration")).toHaveTextContent("8.00 s");
 
     // product.mp4 uses its whole 8 s source, so +1 at the end is bounded; shorten first, then extend.
     await user.click(screen.getByRole("button", { name: "End −1 frame" }));
     await waitFor(() => expect(clip(store, "c-product").duration).toBe(239), { timeout: 5000 });
-    expect(screen.getByTestId("clip-duration")).toHaveTextContent("00:00:07:29");
+    expect(screen.getByTestId("clip-duration")).toHaveTextContent("7.97 s");
     await user.click(screen.getByRole("button", { name: "End +1 frame" }));
     await waitFor(() => expect(clip(store, "c-product").duration).toBe(240), { timeout: 5000 });
   });
@@ -54,22 +69,27 @@ describe("Properties panel", () => {
   it("trims the start of a clip with source handle", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-beach"]));
+    await open(user, "Time");
     await user.click(screen.getByRole("button", { name: "Start −1 frame" }));
     await waitFor(() => expect(clip(store, "c-beach").duration).toBe(241), { timeout: 5000 });
     expect(clip(store, "c-beach").start).toBe(719);
   });
 
   it("summarises several clips and shows asset usage", async () => {
-    const { store } = await setup();
+    const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-street", "c-beach"]));
-    expect(screen.getByRole("heading", { name: "2 clips selected" })).toBeInTheDocument();
-    expect(screen.getAllByText("00:00:32:00")).toHaveLength(2); // To and total span (0:00 to 0:32)
+    expect(screen.getByRole("heading", { name: "2 clips" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Selected" })).getAllByRole("button")).toHaveLength(2);
+    await open(user, "Time");
+    expect(screen.getByText("0:32.00")).toBeInTheDocument();
+    expect(screen.getByText("Total span").nextElementSibling).toHaveTextContent("32.00 s");
 
     act(() => {
       store.getState().selectClips([]);
       store.getState().selectAsset("m-interview");
     });
-    expect(screen.getByText("Used once on the timeline")).toBeInTheDocument();
+    const uses = within(screen.getByRole("list", { name: "On the timeline" })).getAllByRole("button");
+    expect(uses.map((b) => b.textContent)).toEqual(["V10:06.0"]);
     expect(screen.getByText("1280 × 720")).toBeInTheDocument();
   });
 
@@ -77,15 +97,15 @@ describe("Properties panel", () => {
     const { store } = await setup();
     act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
     expect(screen.getByRole("heading", { name: "interview-b.mp4" })).toBeInTheDocument();
-    // A picture says what it is and where it sits (60334); a sound clip keeps just its track.
-    expect(screen.getByText("Video · V1 · 0:06.0 – 0:24.0 · linked to its sound")).toBeInTheDocument();
+    expect(screen.getByText("Video, 0:06.0 to 0:24.0")).toHaveAttribute("title", "Video on V1 and its sound on A1, 0:06.00 to 0:24.00");
     act(() => store.getState().selectClips(["c-music"]));
-    expect(screen.getByText(/^A\d$/)).toBeInTheDocument();
+    expect(screen.getByText(/^Music, /)).toHaveAttribute("title", expect.stringMatching(/^Music on A\d, /));
   });
 
   it("trims a linked picture and sound together", async () => {
     const { store, user } = await setup();
     act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
+    await open(user, "Time");
     const before = [clip(store, "c-interview").duration, clip(store, "c-interview-a").duration];
     await user.click(screen.getByRole("button", { name: "End −1 frame" }));
     await waitFor(() => expect(clip(store, "c-interview").duration).toBe(before[0]! - 1), { timeout: 5000 });
@@ -96,9 +116,41 @@ describe("Properties panel", () => {
   });
 
   it("holds a linked pair when either track is locked", async () => {
-    const { store } = await setup();
+    const { store, user } = await setup();
     await act(() => store.getState().edit({ type: "track", trackId: "t-a1", patch: { locked: true } }, "Locked A1"));
     act(() => store.getState().selectClips(["c-interview", "c-interview-a"]));
+    await open(user, "Time");
     expect(screen.getByRole("button", { name: "End −1 frame" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "End −1 frame" })).toBeEnabled());
+  });
+
+  it("keeps the section one is in when an effect comes from elsewhere, and opens Effects for a key of one", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    await open(user, "Time");
+    await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    expect(screen.getByRole("button", { name: "End +1 frame" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Blur radius in pixels" })).toBeNull();
+    const target = { property: "effect", effect: "b1", param: "radius" } as const;
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target, at: 0, set: { value: 5, ease: "linear" } }, "Key")));
+    act(() => store.getState().selectKey({ clipId: "c-product", target, at: 0 }));
+    expect(screen.getByRole("textbox", { name: "Blur radius in pixels" })).toBeInTheDocument();
+  });
+
+  it("opens one section at a time, saves what was typed in the one that closes, and leaves the next clip's open", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    await open(user, "Effects");
+    const radius = screen.getByRole("textbox", { name: "Blur radius in pixels" });
+    await user.clear(radius);
+    await user.type(radius, "9");
+    await open(user, "Time");
+    expect(screen.queryByRole("textbox", { name: "Blur radius in pixels" })).toBeNull();
+    await waitFor(() => expect(clip(store, "c-product").effects?.[0]?.radius).toBe(9));
+    expect(screen.getByRole("button", { name: /^Time/ })).toHaveFocus();
+    act(() => store.getState().selectClips(["c-beach"]));
+    expect(screen.getByRole("button", { name: "End +1 frame" })).toBeInTheDocument();
   });
 });

@@ -106,6 +106,9 @@ export function withPrepared(seq: Sequence, media: MediaAsset[], stretches: Stre
   return { seq: { ...seq, tracks: [TRACK, ...seq.tracks], clips: [...seq.clips, ...clips] }, media: [...media, ...assets] };
 }
 
+/** How long a paused picture stands before it is kept for Home. */
+const KEEP_AFTER_MS = 400;
+
 export interface ShownPicture {
   /** The project's picture side, prepared stretches included. */
   seq: Sequence;
@@ -168,6 +171,18 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   useEffect(() => {
     if (playing) queue.retry();
   }, [queue, playing]);
+
+  // Home's picture of the project: this one, once it has stood a moment. Leaving or closing then waits for nothing.
+  const stood = stillKey === null ? undefined : queue.stills.get(stillKey);
+  useEffect(() => {
+    if (!stood || !client.keepPicture) return;
+    const stop = new AbortController();
+    const timer = setTimeout(() => void client.keepPicture!(project.id, stood, frame, stop.signal).catch(() => {}), KEEP_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      stop.abort();
+    };
+  }, [client, project.id, stood]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const picture = useMemo(() => (active ? withPrepared(seq, project.media, active.stretches, queue.ready) : { seq, media: project.media }), [active, seq, project.media, queue, drawn]);
   const retry = useCallback(() => queue.retry(), [queue]);

@@ -66,6 +66,15 @@ pub fn find(conn: &Connection, asked: &str) -> Result<Option<Row>> {
     row.map(sound).transpose()
 }
 
+/// An effect in a project that this engine cannot read. Where a newer engine
+/// has written to the project, that is the reason and not the file.
+pub fn unread(conn: &Connection, e: Error) -> Error {
+    if matches!(e.code, Code::InvalidEffect | Code::Unsupported) && super::written_by_newer(conn).is_some() {
+        return super::newer(conn, format!("an effect file in it is of a kind this engine does not know ({})", e.message));
+    }
+    e
+}
+
 fn sound(row: Row) -> Result<Row> {
     if sha256_hex(row.source.as_bytes()) != row.hash {
         return Err(corrupt(format!("the stored effect {:?} ({}) does not match its hash", row.name, row.hash)));
@@ -107,6 +116,7 @@ pub fn keep(conn: &mut Connection, file: &File) -> Result<bool> {
     if held > MAX_FILES {
         return Err(Error::new(Code::InvalidRequest, format!("a project holds at most {MAX_FILES} effect files")));
     }
+    super::sign(&tx)?;
     tx.commit().map_err(db)?;
     Ok(already)
 }

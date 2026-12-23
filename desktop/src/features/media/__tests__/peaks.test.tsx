@@ -100,43 +100,40 @@ describe("peaks", () => {
     vi.restoreAllMocks();
   });
 
-  it("the 10D envelope follows the real sound edge to edge: full scale fills its band from the first pixel, silence is flat", async () => {
+  it("the bars follow the real sound edge to edge: full scale fills its band from the first one, silence is a line of dots", async () => {
     // One second at full scale, then one second of silence, decoded at 1000 Hz.
     const rate = 1000;
     const samples = Float32Array.from({ length: 2 * rate }, (_, i) => (i < rate ? (i % 2 ? 1 : -1) : 0));
     decoded = { sampleRate: rate, numberOfChannels: 1, duration: 2, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
-    // 10 px a frame at 30 fps: 300 px a second. The band runs from 16 to 44, its middle at 30.
+    // 10 px a frame at 30 fps: 300 px a second. The band runs from 16 to 41, its middle at 28.5.
     const { container } = render(<Waveform asset={asset()} sourceIn={0} width={600} ppf={10} fps={30} height={44} top={16} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
-    const all = points(container);
-    const top = all.slice(0, all.length / 2);
+    const top = points(container);
     // Sound that starts at the cut shows at the cut: no forced zero, no side gap.
-    expect(top[0]).toEqual([0, 18]);
-    expect(top.at(-1)).toEqual([600, 30]);
-    expect(top.filter(([x]) => x < 299).every(([, y]) => y === 18)).toBe(true);
-    expect(top.filter(([x]) => x > 301).every(([, y]) => y === 30)).toBe(true);
+    expect(top[0]).toEqual([1.5, 17]);
+    expect(top.at(-1)).toEqual([598.5, 27.7]);
+    expect(top.filter(([x]) => x < 299).every(([, y]) => y === 17)).toBe(true);
+    expect(top.filter(([x]) => x > 301).every(([, y]) => y === 27.7)).toBe(true);
     vi.restoreAllMocks();
   });
 
-  it("draws one point per pixel, so the gap between two words stays open at 40 px a second", async () => {
-    // Two words of 300 ms with a 50 ms gap (2 px at 40 px/s), from the 8 kHz decode.
+  it("draws a bar every 3 px, so the gap between two words stays open at 40 px a second", async () => {
+    // Two words of 300 ms with a 150 ms gap (6 px at 40 px/s), from the 8 kHz decode.
     const rate = 8000;
-    const samples = Float32Array.from({ length: 0.65 * rate }, (_, i) => (i < 0.3 * rate || i >= 0.35 * rate ? 0.5 : 0));
-    decoded = { sampleRate: rate, numberOfChannels: 1, duration: 0.65, getChannelData: () => samples };
+    const samples = Float32Array.from({ length: 0.75 * rate }, (_, i) => (i < 0.3 * rate || i >= 0.45 * rate ? 0.5 : 0));
+    decoded = { sampleRate: rate, numberOfChannels: 1, duration: 0.75, getChannelData: () => samples };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(new ArrayBuffer(8)));
     // 40 px a second at 25 fps: 1.6 px a frame.
-    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={34} ppf={1.6} fps={25} height={36} top={2} />);
+    const { container } = render(<Waveform asset={asset()} sourceIn={0} width={30} ppf={1.6} fps={25} height={36} top={2} />);
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
-    const all = points(container);
-    const top = all.slice(0, all.length / 2);
-    // A point at each pixel centre from 0.5 to 33.5, reaching the clip's edges at 0 and 34.
-    expect(top.map(([x]) => x)).toEqual([0, ...Array.from({ length: 34 }, (_, i) => 0.5 + i), 34]);
-    // Pixels 12 and 13 (300 to 350 ms) are the gap: they pinch to the middle, the words either side do not.
+    const top = points(container);
+    expect(top.map(([x]) => x)).toEqual(Array.from({ length: 10 }, (_, i) => 1.5 + 3 * i));
+    // The bars at 13.5 and 16.5 (300 to 450 ms) are the gap: dots, with the words tall on either side.
     const y = new Map(top);
-    expect([y.get(12.5), y.get(13.5)]).toEqual([19, 19]);
-    expect(y.get(11.5)).toBeLessThan(10);
-    expect(y.get(14.5)).toBeLessThan(10);
+    expect([y.get(13.5), y.get(16.5)]).toEqual([16.7, 16.7]);
+    expect(y.get(10.5)).toBeLessThan(10);
+    expect(y.get(19.5)).toBeLessThan(10);
     vi.restoreAllMocks();
   });
 
@@ -155,16 +152,17 @@ describe("peaks", () => {
     const { container, rerender } = render(wave(0, 1200));
     await waitFor(() => expect(container.querySelector("svg[data-wave=real] path")).not.toBeNull());
     const xs = () => points(container).map(([x]) => x);
-    expect([Math.min(...xs()), Math.max(...xs())]).toEqual([0, 1200]);
+    expect([Math.min(...xs()), Math.max(...xs())]).toEqual([1.5, 1198.5]);
     rerender(wave(2600, 4200));
-    expect([Math.min(...xs()), Math.max(...xs())]).toEqual([2600, 4200]);
+    expect(Math.min(...xs()) - 2600).toBeLessThan(3);
+    expect(4200 - Math.max(...xs())).toBeLessThan(3);
     vi.restoreAllMocks();
   });
 });
 
-/** The path's points, out along the top then back along the bottom. */
+/** The top of each bar. */
 const points = (container: HTMLElement) =>
-  [...container.querySelector("path")!.getAttribute("d")!.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as [number, number]);
+  [...container.querySelector("path")!.getAttribute("d")!.matchAll(/M(-?[\d.]+) (-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])] as [number, number]);
 
 describe("asyncCache", () => {
   it("waveforms get 10 s plus 1 s a minute, at most 60 s; each key's own limit applies", async () => {
@@ -217,4 +215,18 @@ describe("asyncCache", () => {
     expect(work).toHaveBeenCalledTimes(2);
     expect(most).toBe(1);
   });
+});
+
+it("levelAt finds the loudest however wide it looks, as a look at every bucket would", () => {
+  let seed = 7;
+  const peak = Int16Array.from({ length: 5000 }, () => (seed = (seed * 16807) % 2147483647) % 32768);
+  const p: Peaks = { rate: 1000, peak, start: 0.25 };
+  for (let n = 0; n < 400; n++) {
+    const from = ((n * 37) % 5300) / 1000;
+    const to = from + ((n * 91) % 1500) / 1000;
+    let most = 0;
+    const [a, b] = [Math.max(0, Math.floor((from - 0.25) * 1000)), Math.ceil((to - 0.25) * 1000)];
+    if (to > 0.25) for (let i = a; i < Math.min(5000, Math.max(a + 1, b)); i++) most = Math.max(most, peak[i]!);
+    expect(levelAt(p, from, to)).toBe(most / 32767);
+  }
 });

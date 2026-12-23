@@ -12,7 +12,7 @@ it("puts only the files in view on the page, and goes to one far away when it is
   const store = createEditorStore(new FixtureClient());
   await store.getState().openProject("p-walkthrough");
   const p = store.getState().project!;
-  const media = Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: i }));
+  const media = Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: -i }));
   store.setState({ project: { ...p, media } });
   render(
     <StoreContext.Provider value={store}>
@@ -54,7 +54,7 @@ it("settles wherever the list is scrolled to, with rows of any height, and alway
   const store = createEditorStore(new FixtureClient());
   await store.getState().openProject("p-walkthrough");
   const p = store.getState().project!;
-  store.setState({ project: { ...p, media: Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: i })) } });
+  store.setState({ project: { ...p, media: Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: -i })) } });
   render(
     <StoreContext.Provider value={store}>
       <MediaPanel />
@@ -81,7 +81,7 @@ it("doesn't go round in circles where drawing a row more moves the list by less 
   const store = createEditorStore(new FixtureClient());
   await store.getState().openProject("p-walkthrough");
   const p = store.getState().project!;
-  store.setState({ project: { ...p, media: Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: i })) } });
+  store.setState({ project: { ...p, media: Array.from({ length: 1000 }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: -i })) } });
   render(
     <StoreContext.Provider value={store}>
       <MediaPanel />
@@ -146,7 +146,7 @@ describe("a long list that changes under the person", () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     const p = store.getState().project!;
-    store.setState({ project: { ...p, media: Array.from({ length: files }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: i })) } });
+    store.setState({ project: { ...p, media: Array.from({ length: files }, (_, i) => ({ ...p.media[0]!, id: `m${i}`, name: `file ${i}.mp4`, addedAt: -i })) } });
     // Where Media's Import and view buttons go when it is docked.
     useHeaderSlots.setState({ slots: { media: document.body.appendChild(document.createElement("div")) } });
     render(
@@ -168,7 +168,7 @@ describe("a long list that changes under the person", () => {
       const was = seen();
       expect(was).toMatchObject({ full: true });
       expect(was.first).toBeGreaterThan(50);
-      for (const tool of ["effects", "text"] as const) {
+      for (const tool of ["effects", "captions"] as const) {
         act(() => store.setState({ railTool: tool }));
         expect(screen.queryByRole("listbox")).toBeNull();
         act(() => store.setState({ railTool: "media" }));

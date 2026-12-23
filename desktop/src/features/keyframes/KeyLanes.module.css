@@ -1,81 +1,48 @@
-/* 17G/H (60522, 60612): the disclosure in the track header, and one lane per animated property under the row. */
-.toggle {
-  position: absolute;
-  left: 22px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: pointer;
-}
-.toggle:hover { background: var(--color-pressed); color: var(--color-text); }
-.toggle { --focus-ring-offset: 1px; }
-
+/* 17G/H: one lane per animated property under the row, each 24 px with 4 over it. */
 .lanes { position: absolute; left: 0; right: 0; }
-.lane { position: relative; height: 36px; }
+.lane { position: relative; height: 24px; margin-top: 4px; }
 .label {
   position: sticky;
   left: 0;
   z-index: 3;
-  display: flex;
-  align-items: center;
+  display: block;
   height: 100%;
-  padding-left: 48px;
-  background: var(--color-hover);
-  color: var(--color-text-muted);
-  font-size: var(--type-meta-size);
+  padding-right: 6px;
+  overflow: hidden;
+  background: var(--color-panel);
+  color: var(--color-text-dim);
+  font-size: 11px;
+  line-height: 24px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.lane[data-picked] .label { color: var(--color-accent); }
-.track { position: absolute; top: 4px; bottom: 4px; border-radius: var(--radius-control); }
-.lane[data-picked] .track { background: var(--color-selected); }
-/* Time, not a value graph: a faint line over the clip, a solid one between its first and last key. */
-.base, .span { position: absolute; top: 50%; height: 2px; margin-top: -1px; border-radius: 1px; pointer-events: none; }
-.base { background: var(--color-rule); }
-.span { background: var(--color-text-muted); }
-.lane[data-picked] .span { background: var(--color-accent); }
-.keyWrap { position: absolute; top: 50%; width: 0; height: 0; }
+.lane[data-picked] .label { color: var(--color-text); }
+.track { position: absolute; top: 0; bottom: 0; }
+/* Time, not a value graph: a faint bed as long as the clip with a line through it. */
+.base { position: absolute; top: 0; bottom: 0; border-radius: 5px; background: color-mix(in srgb, var(--color-text) 4%, transparent); pointer-events: none; }
+.base::after { content: ""; position: absolute; left: 4px; right: 4px; top: 11.5px; height: 1px; background: color-mix(in srgb, var(--color-text) 17%, transparent); }
+/* Many keys close together: one band, until the zoom tells them apart. */
+.band { --focus-ring-offset: 1px; position: absolute; top: 8px; height: 8px; padding: 0; border: 0; border-radius: 4px; background: color-mix(in srgb, var(--color-accent) 45%, transparent); cursor: zoom-in; }
+.band:hover { background: color-mix(in srgb, var(--color-accent) 65%, transparent); }
+.keyWrap { position: absolute; top: 12px; width: 0; height: 0; }
 .key {
+  --focus-ring-offset: 2px;
   position: absolute;
-  left: -6px;
-  top: -6px;
-  width: 12px;
-  height: 12px;
+  left: -4.5px;
+  top: -4.5px;
+  width: 9px;
+  height: 9px;
   transform: rotate(45deg);
-  border-radius: 1px;
-  background: var(--color-text-muted);
+  border-radius: 1.5px;
+  background: var(--clip-key);
   cursor: ew-resize;
   touch-action: none;
 }
-/* A 24 px hit area around the 12 px diamond. */
-.key::before { content: ""; position: absolute; inset: -4px; }
-.key[data-selected] { background: var(--color-accent); box-shadow: 0 0 0 2px var(--color-panel); }
+.key[data-end="first"] { left: 3px; }
+.key[data-end="last"] { left: -12px; }
+/* A 20 px hit area around the 9 px diamond. */
+.key::before { content: ""; position: absolute; inset: -5.5px; }
+.key[data-selected] { background: var(--color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 25%, transparent); }
 .key[aria-disabled] { cursor: default; }
 .key[data-outside] { opacity: 0.5; }
-.key { --focus-ring-offset: 2px; }
-.tip {
-  position: absolute;
-  bottom: 14px;
-  left: 0;
-  transform: translateX(-50%);
-  z-index: 4;
-  padding: 3px 8px;
-  border-radius: var(--radius-tag);
-  background: var(--color-text);
-  color: var(--color-panel);
-  font-size: var(--type-meta-size);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .toggle { transition: background-color 120ms ease; }
-}

@@ -2,7 +2,7 @@
 
 An effect file is a look written in WGSL with a manifest of its parameters. An agent writes one, stores it in the project, sees it on a sheet, puts it on a clip and changes it, all without a new build of the engine. New in contract 0.39.0.
 
-This version draws filters of one full-size pass, on video clips and on text and vector layers. Transitions, generators, several passes and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
+This version draws filters, on video clips and on text and vector layers, and transitions between two clips. Generators, several passes of code and reading the backdrop have their place in the format and are refused with `unsupported` until the engine draws them.
 
 ## From nothing to a look
 
@@ -50,9 +50,12 @@ fn effect(uv: vec2f) -> vec4f {
 | `version` | 1 to 32 characters, such as `1.0.0`. It is for people; the hash of the file is what a project goes by. |
 | `description`, `use_when`, `fails_when` | What it does, when to reach for it and when not to. 1 to 600 characters each. |
 | `derived_from` | Optional: what it was made from. |
-| `kind` | `filter`. |
+| `kind` | `filter`, or `transition`: see [Transitions](#transitions). |
 | `inputs` | `picture`, and `time` or `seed` if the code reads them. Only what is listed is there. |
 | `params` | Up to 16. See below. |
+| `reach` | Optional: how far from the ink the effect draws, so that only that much of a frame is worked out. See [Reach](#reach). |
+| `soft` | Optional: the radius of a blurred copy of the picture, 0 to 192, or the name of a `number` param that stays within that. The code reads it with `soft(uv)`. |
+| `past_edge` | Optional, `true` with a `reach`: on a clip, the picture is empty past its edge and the effect can draw there, as a shadow does. |
 | `passes` | Optional. One pass, `{ "function": "effect" }`, is the default. |
 
 | Param `type` | Besides `name` and `label` | In the code | Keys |
@@ -75,7 +78,8 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 | `seed` | A number from 0 up to 1, when `inputs` lists it: different for each use of the effect, by its id. |
 | `sample(uv)` | The picture there, between its nearest pixels. Past the edge of a clip, the edge. Round a layer, whatever ink is there, or nothing. |
 | `load(at: vec2i)` | One exact pixel. |
-| `blur(uv, radius)` | The picture softened over `radius` pixels, from 32 samples. Smooth to about 16; for more, put the `blur` effect before this one in the stack. |
+| `blur(uv, radius)` | The picture softened over `radius` pixels, from 32 samples. Smooth to about 16; for more, use `soft`. |
+| `soft(uv)` | When the manifest has `soft`: the picture blurred by the engine's own Gaussian, smooth at any radius, and quick. It is the same blur as the `blur` effect of that radius. Give `reach` as well, at least that radius. On a layer it grows with the layer's scale, up to 192 canvas pixels; past that it stays as wide while the rest grows. `effect_test` with `layer` warns of it. |
 | `noise(p)`, `random(p)` | Smooth and rough noise, 0 to 1, always the same for the same `p`. |
 | `luma(rgb)` | How light a colour looks. |
 | `to_linear(rgb)`, `to_srgb(rgb)` | For adding light as light adds up. |
@@ -83,13 +87,13 @@ Write one function that takes `uv: vec2f` and returns `vec4f`. It is called for 
 
 Helper functions, constants, structs and private variables of your own are fine. Names with `tomada_` in them are Tomada's.
 
-Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does: an effect cannot draw past its rectangle.
+Alpha below 1 lets the tracks below show, also under a clip that would otherwise hide them. On a clip the picture ends where the clip's does, unless the manifest says `past_edge`: from that effect on, the stack sees the picture with nothing round it, and draws as far past its edge as the reaches add up to. Not on a clip with a mask, which is laid on after the effects.
 
-**Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, the condition and the step read `i` itself and not a copy made before the loop, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused.
+**Loops** count with constants: `for (var i = 0; i < 32; i++)`. The start, the end and the step are constants, nothing else changes `i`, the condition and the step read `i` itself and not a copy made before the loop, and a loop takes at most 1024 turns. To stop at a parameter, leave early: `if (f32(i) > params.radius) { break; }`. `while`, `loop` and an end that is not a constant are refused. Count with whole numbers and give the condition nothing but `i` and its end: such a loop costs nothing extra, where any other counts its turns as it runs, which can make a short loop several times slower.
 
 **Work**: counting every loop at its longest and every value by its size, 16 bytes to an operation, one pixel may take 200,000 operations. To index an array held by `let` or `const` with a number worked out in the code copies all of it each time, and doing so twice to one value is refused: put it in a `var` first. `effect_create` returns the count as `work`. One `sample` is about 175, so 64 of them come to about 11,000.
 
-**Not allowed**: `@size` and `@align` that change a struct's layout, bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, and more than 64 KB of variables held at once. The file is at most 64 KB.
+**Not allowed**: `@size` and `@align` that change a struct's layout, bindings, storage, workgroup memory, entry points, overrides, any one variable over 16 KB, more than 64 KB of variables held at once, and an expression or blocks more than 256 deep in each other: give parts of a very long sum names with `let`. The file is at most 64 KB.
 
 An error names the line in your file: ``line 14: no definition in scope for identifier: `smaple` ``.
 
@@ -104,11 +108,52 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 
 - **The picture is the layer's own box**: the line box of text, the viewBox of a vector. `uv` runs over it and `size` is its size at rest. It moves, scales and turns with the layer's keyframes, and lengths in `size` pixels with it, so a shadow turns with its word. The ink itself is drawn at full sharpness first.
 - **It is empty round the ink.** Keep the alpha of `sample(uv)`, or the whole frame is painted. `effect_test` with `layer` shows this and warns of it.
-- **An effect can draw outside the ink and the box**, as a glow and a shadow do, anywhere on the canvas. Ink up to 64 pixels off the canvas can still be read.
+- **An effect can draw outside the ink and the box**, as a glow and a shadow do, anywhere on the canvas unless its [reach](#reach) says less, also while the layer has no ink yet. Ink up to 64 pixels off the canvas can still be read, or as far as its reach.
 - The layer's motion, its blur included, comes before its effects. Its opacity comes after them, so a layer fades with its glow; letters that fade one by one by motion do so before.
 - `time` counts from the moment the layer appears.
 - A `blur` spreads past the ink, where on a clip it keeps to the picture.
 - Titles (`add_title`) take no effects, and a layer needs a timeline to have them. `layer_inspect` measures the ink without them.
+
+## Reach
+
+Without `reach`, an effect on a layer is worked out for every pixel of the canvas, however small the layer is. Most effects draw only on the ink or a little way round it. One that says how far is drawn only there:
+
+```jsonc
+"reach": 0                  // only on the ink, as a change of colour does
+"reach": 24                 // up to 24 pixels from it, to any side
+"reach": "spread"           // as far as the param spread is now, keys included; a number or a point
+"reach": ["spread", 10]     // these added up: a blur of spread, moved by 10
+```
+
+- It is a distance in `size` pixels, 0 to 1024 for each number, and grows with the layer's scale. It is followed however long that gets. It says both how far from the ink the effect draws and how far from a pixel it reads. For a shadow, add its offset to the radius of its `blur`.
+- **What lies farther out is cut off.** Frames draw the effect in the box round the ink, that much larger. `effect_test` cuts at the same place: it counts what was lost as `cut_pixels`, says `cut off` under the picture and warns. For this it also draws a file with `reach` on two marks with nothing round them, at its defaults and with each number and point at both ends; `layer` tries it on a real layer.
+- **What lies farther away than `reach` can be missing**, near an edge of the canvas. `effect_test` draws the middle of the picture a second time with the rest gone, counts the pixels that change as `misread_pixels`, says `reads too far` and warns.
+- Leave it out for an effect that paints where there is no ink, such as a plate behind words. Without `reach` the effect is drawn for as long as the layer is on screen, also before its first letter has appeared. With it, it is drawn round the ink there is, and the plate would grow with the letters.
+- On a clip there is ink everywhere. There `reach` only saves work where a clip is larger than the canvas, or partly outside it.
+
+## Transitions
+
+```wgsl
+/* tomada effect
+{ "name": "push", "version": "1.0.0", "description": "The next picture pushes this one out to the left.",
+  "use_when": "Moving on to the next step of the same thing.", "fails_when": "In quiet scenes.",
+  "kind": "transition", "inputs": ["picture"] }
+*/
+fn effect(uv: vec2f) -> vec4f {
+    if (uv.x < 1.0 - progress) { return before(uv + vec2f(progress, 0.0)); }
+    return after(uv - vec2f(1.0 - progress, 0.0));
+}
+```
+
+```jsonc
+{ "op": "add_transition", "transition": "push", "from": "a", "to": "b", "before": "1/4", "after": "1/4" }
+{ "op": "update_transition", "id": "tr-5-0", "params": { "blocks": 12 } }   // when it has params
+```
+
+- `before(uv)` is the frame with the clip going out, `after(uv)` the one with the clip coming in: each clip as it lies on the canvas, with its effects, mask and transform. Where a clip does not cover the canvas its frame is empty, and what is below shows.
+- `progress` runs from 0 to 1 and is worked out for every output frame, so a movement is as smooth as the film. There is no `time`; `seed` is different for each transition.
+- **Return `before(uv)` at 0 and `after(uv)` at 1**, or the film jumps. `effect_test` draws a transition between two test pictures at five points, tries each param half way, and warns of a jump at either end, also with each param at its lowest and highest and with each choice.
+- Which cut, how long and what an edit does to it is as for a dissolve: see [transitions](effects-keyframes-transitions.md).
 
 ## Built in
 
@@ -116,8 +161,11 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 | --- | --- |
 | `blur` | A Gaussian, drawn by the engine itself. |
 | `colour_adjust` | `exposure` in stops, `temperature` and `tint` for white balance, `contrast` and `saturation` as multiples. At its defaults it changes nothing. For skin that is too red, take `tint` a little below 0, `temperature` too if it is also orange, then `saturation` a little below 1. |
+| `glow` | Light round words and graphics, or from the bright parts of footage. `radius`, `strength`, `tint`, and `threshold`: 0 lets all of it glow, about 0.6 only highlights. |
+| `soft_shadow` | A shadow behind words and graphics, and behind a clip that is smaller than the frame. `radius`, `offset` with `x` and `y`, `opacity` and `color`; in white, with no offset, a light edge round dark words. |
+| `block_wipe` | A transition: the next picture opens through a grid of blocks. `blocks` across the frame, `direction` (`right`, `left`, `down`, `up`, `outward`), `scatter` for how far from in order, and `overlap` for how long each takes. |
 
-`colour_adjust` is an effect file like any other: `effect_read` returns it, to learn from or to copy under another name. It needs no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. It is always allowed.
+All but `blur` are effect files like any other: `effect_read` returns one, to learn from or to copy under another name. They need no `effect_create`; the first use copies that exact version into the project, and later engines keep drawing it. They are always allowed.
 
 ## Seeing it
 
@@ -125,10 +173,16 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 
 | In the reply | |
 | --- | --- |
-| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels`, `clipped_pixels` and, only when there are some, `endless_pixels`. |
+| `cells` | For every picture: `mean_change` in levels of 255, `blank`, `invalid_pixels`, `clipped_pixels` and, only when there are some, `endless_pixels`, `cut_pixels`, those drawn past the file's `reach`, and `misread_pixels`, those that need what lies past it. |
 | `ms_per_1080p_frame` | The time the card takes to draw it once at 1920 × 1080, without upload and readback. |
 | `order_independent` | Pictures drawn again in the opposite order were the same, bit for bit. |
 | `warnings` | What to look at first: values that are not numbers, a blank picture, a parameter that changes nothing. Empty when nothing stood out. |
+
+## What it costs
+
+- The time goes with the pixels an effect is drawn on and the samples it takes for each. On layers, `reach` decides the first.
+- A layer that stands still is drawn once. While its shapes, its effects and their values stay as they are, the finished layer is laid over each new frame of video, faded or not. A clean render does the same, starting from nothing. An effect that lists `time` is different in every frame, and so is a layer that moves.
+- Effects in a stack share two textures, and so do the layers of a frame, so more of them take more time and hardly more memory. Finished layers are kept up to 128 MB, which is seven that fill a 1080p canvas or one at 4K; past that, one that stands still is drawn again.
 
 ## In a project
 
@@ -137,13 +191,14 @@ An error names the line in your file: ``line 14: no definition in scope for iden
 - Effects apply in the order of the stack, blurs included. On a clip they draw on the picture at its framed size; then comes the clip's mask, then its transform.
 - `effect_list` shows the built-in ones, the `.wgsl` files in the workspace's `effects` folder (`library`) and those in the project, with who uses them. `effect_read` returns a file's text. To use a library file, give its path to `effect_create`.
 - The frame cache takes in the file's hash, its values, and the time and seed when it reads them. A moved clip still finds its frames.
-- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, and one older than 0.42.0 for an effect on a layer.
+- `project_export` carries the files along. An engine older than 0.39.0 answers `newer_format` for a project that uses one, one older than 0.42.0 for an effect on a layer, and one older than 0.47.0 for a transition other than `dissolve`.
+- Tomada 0.2.0 does not know `reach`, `soft` and `past_edge`. It opens a project whose clips or layers use a file with one of them, `glow`, `soft_shadow` and the newer `colour_adjust` among them, but answers `invalid_effect` when it draws it. The file is sound: a newer Tomada draws it.
 
 ## Safety
 
 - **Nothing endless is stored.** Every loop's bound is worked out from the checked code, not from its text, and checked again when a project is opened somewhere else.
-- **And none runs on.** Every loop also counts down a budget as it runs, twice what the check allows it, and stops when that is spent. An effect that passed never gets near it. Should one get past the check, its pixels are magenta, and `effect_test` reports them as `endless_pixels`.
-- **A text is read apart first.** A few words can make the reader of WGSL ask for more memory than there is. The engine's program starts itself as a short-lived helper to read each new text, with 256 MB, 10 seconds and a small stack; what ends the helper is refused as `invalid_effect`, also for the files of the library that `effect_list` looks at. A program that uses the engine as a Rust library reads texts itself, unless it calls `effects::apart::check_with`.
+- **And none runs on.** Every loop also counts down a budget as it runs, twice what the check allows it, and stops when that is spent. Only a loop that ends at a glance goes without: a whole number from a constant to a constant by a constant step, which nothing else in the code can change. An effect that passed never gets near it. Should one get past the check, its pixels are magenta. The render's `warnings` name the effect, each time, and such a frame is not kept in the cache; `effect_test` counts them as `endless_pixels`. (On a card whose fragment shaders cannot write to a buffer, only `effect_test` says so.)
+- **A text is read apart first.** A few words can make the reader of WGSL ask for more memory than there is. The engine's program starts itself as a short-lived helper to read each new text, with 256 MB, 10 seconds and a small stack. What ends the helper is refused as `invalid_effect`, with which of the three it was, and is not tried again until the engine starts anew. That goes also for the files of the library that `effect_list` looks at. A program that uses the engine as a Rust library reads texts itself, unless it calls `effects::apart::check_with`.
 - **A time limit.** A frame with effect files may take 5 seconds on a graphics card and 60 on a processor. It is drawn on a thread of its own; past the limit the call fails with `effect_failed`, the engine starts a new renderer for the next one, and the project and every other frame are as they were.
 - **Not twice.** An effect that ran out of time, or was being drawn when the card stopped (`gpu_lost`), is not drawn again until `effect_test` has drawn it or the engine starts anew.
 - **Projects from another computer**, someone else's or your own. An effect file runs only on a computer where it was made with `effect_create` or allowed by the person, in the app or through `effect_allow`. Until then a render that needs it fails with `effect_not_allowed`, also when the frame is in the cache; the project can be read and edited, and the effect bypassed. What is allowed is kept by hash in `allowed-effects.txt` in the per-user Tomada folder, not in the project.

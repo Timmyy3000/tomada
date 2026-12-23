@@ -37,7 +37,7 @@ const STILLS = 8;
 /** What a stretch takes to draw until one has been timed, and what the viewer needs to load it (ms). */
 const FIRST_GUESS_MS = 1500;
 const LOAD_MS = 250;
-export const NO_ROOM = "There isn't enough free disk space for it.";
+export const NO_ROOM = "There isn’t enough free disk space for it.";
 
 /**
  * The preview engine's work, one job at a time: the frame at a paused playhead first, then the stretches just ahead of

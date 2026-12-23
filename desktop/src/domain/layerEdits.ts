@@ -276,7 +276,7 @@ export function barNow(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[]
 /** `act` on the layers `ids` as they are in `seq`. Throws when none of them is there any more. */
 export function changesIn(seq: Pick<Sequence, "layers" | "fps">, ids: readonly Id[], act: LayerAct): LayerChange[] {
   const bar = barNow(seq, ids);
-  if (!bar) throw new Error("It isn't in the project any more.");
+  if (!bar) throw new Error("It isn’t in the project any more.");
   const why = carriedReason(bar, act.do);
   if (why) throw new Error(why);
   return changesTo(bar, act);

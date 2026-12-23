@@ -209,6 +209,50 @@ pub struct Manifest {
     pub params: Vec<Param>,
     #[serde(default = "passes")]
     pub passes: Vec<Pass>,
+    /// How far from the ink it draws, and reads what it draws from. Absent:
+    /// anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+    /// How far a softened copy of the picture is blurred, a number or the
+    /// name of one of the params. The code reads it with `soft(uv)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft: Option<Reach>,
+    /// On a clip: the picture is empty past its edge, and the effect draws
+    /// there, as far as its reach.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub past_edge: bool,
+}
+
+/// A distance in the picture's own pixels.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Reach {
+    Pixels(f64),
+    /// As far as this parameter's value, a number or the larger side of a point.
+    Param(String),
+    /// These added up.
+    Sum(Vec<Reach>),
+}
+
+impl Reach {
+    pub fn pixels(&self, of: impl Fn(&str) -> f64 + Copy) -> f64 {
+        match self {
+            Reach::Pixels(v) => *v,
+            Reach::Param(name) => of(name),
+            Reach::Sum(all) => all.iter().map(|r| r.pixels(of)).sum(),
+        }
+    }
+
+    fn valid(&self, m: &Manifest) -> Result<()> {
+        match self {
+            Reach::Pixels(v) if (0.0..=1024.0).contains(v) => Ok(()),
+            Reach::Pixels(v) => Err(wrong(format!("reach is 0 to 1024 pixels, not {v}"))),
+            Reach::Param(name) if matches!(m.param(name), Some(Param::Number { .. } | Param::Point { .. })) => Ok(()),
+            Reach::Param(name) => Err(wrong(format!("reach names {name:?}, which is no number or point among the params"))),
+            Reach::Sum(all) if !all.is_empty() && all.len() <= 8 && all.iter().all(|r| !matches!(r, Reach::Sum(_))) => all.iter().try_for_each(|r| r.valid(m)),
+            Reach::Sum(_) => Err(wrong("a list in reach is 1 to 8 numbers and names of params")),
+        }
+    }
 }
 
 impl Manifest {
@@ -231,6 +275,11 @@ pub struct File {
     pub module: wgpu::naga::Module,
     /// The most work one pixel can take. See [`super::MAX_WORK`].
     pub work: u64,
+    /// The turns its loops may take together as they run, which the shader is
+    /// given with the values.
+    pub turns: u32,
+    /// How many of its loops count them. Those that plainly end do not.
+    pub counted: usize,
 }
 
 pub fn wrong(msg: impl Into<String>) -> Error {
@@ -246,6 +295,9 @@ pub fn at_line(source: &str, line: usize, what: &str) -> Error {
         format!("line {line}: {what}\n  {line} | {text}")
     })
 }
+
+/// The largest radius of a softened copy, in the picture's own pixels.
+pub const MAX_SOFT: f64 = 192.0;
 
 /// Names of effects the engine has or will have, and of the example.
 const RESERVED: &[&str] = &[
@@ -323,18 +375,25 @@ impl File {
             manifest,
             module: checked.module,
             work: checked.work,
+            turns: checked.turns,
+            counted: checked.counted,
         })
     }
 }
 
-/// Every guard, unless the test of what the time limit does when a loop never
-/// ends has asked for none.
+/// Every guard. Two tests ask for less, of a build that is never shipped: one
+/// of what the time limit does when a loop has no end, and one of what is said
+/// when a loop runs out of turns.
 fn asked_guard() -> Guard {
-    if std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_some() {
-        Guard::None
-    } else {
-        Guard::Whole
+    if cfg!(debug_assertions) {
+        if std::env::var_os("TOMADA_TEST_UNBOUNDED_EFFECTS").is_some() {
+            return Guard::None;
+        }
+        if let Some(turns) = std::env::var("TOMADA_TEST_EFFECT_TURNS").ok().and_then(|v| v.parse().ok()) {
+            return Guard::Budget(turns);
+        }
     }
+    Guard::Whole
 }
 
 /// The manifest of a stored file, without looking at its code: enough to
@@ -404,14 +463,21 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
     let unsupported = |what: &str| Err(Error::new(Code::Unsupported, format!("this engine cannot draw {what} yet")));
     match m.kind {
         Kind::Filter => {}
-        Kind::Transition => return unsupported("effect files of kind \"transition\""),
+        Kind::Transition => {
+            if m.takes(Input::Time) {
+                return Err(wrong("a transition has no time; it reads progress, which runs from 0 to 1"));
+            }
+            if m.reach.is_some() || m.soft.is_some() || m.past_edge {
+                return Err(wrong("reach, soft and past_edge are for filters; a transition reads two whole frames"));
+            }
+        }
         Kind::Generator => return unsupported("effect files of kind \"generator\""),
     }
     if m.takes(Input::Backdrop) {
         return unsupported("an effect that reads the backdrop");
     }
     if !m.takes(Input::Picture) {
-        return Err(wrong("a filter reads a picture: put \"picture\" in inputs"));
+        return Err(wrong("an effect reads a picture: put \"picture\" in inputs"));
     }
     if m.inputs.iter().enumerate().any(|(i, input)| m.inputs[..i].contains(input)) {
         return Err(wrong("inputs names one thing twice"));
@@ -462,6 +528,20 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
             }
         }
         p.valid(&p.default()).map_err(|e| wrong(format!("the default of param {name:?}: {e}")))?;
+    }
+    m.reach.iter().try_for_each(|r| r.valid(m))?;
+    match &m.soft {
+        None => {}
+        Some(Reach::Pixels(v)) if (0.0..=MAX_SOFT).contains(v) => {}
+        Some(Reach::Param(name)) if matches!(m.param(name), Some(Param::Number { min, max, .. }) if *min >= 0.0 && *max <= MAX_SOFT) => {}
+        Some(_) => {
+            return Err(wrong(format!(
+                "soft is a number from 0 to {MAX_SOFT}, or the name of a number param that stays within that"
+            )))
+        }
+    }
+    if m.past_edge && m.reach.is_none() {
+        return Err(wrong("past_edge needs reach, to know how far past the edge there is to draw"));
     }
     Ok(())
 }

@@ -1,18 +1,21 @@
-import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Captions, Eye, EyeOff, Lock } from "lucide-react";
-import { IconButton } from "../../components/Button";
+import { MenuItem } from "../../components/Menu";
+import { PointerReadout } from "../../components/PointerReadout";
 import { clampCueEdge, cuesOf, formatTenths } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { Cue, Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { byHow, clock } from "./names";
+import { PlacedMenu, underHead, type MenuPlace } from "./PlacedMenu";
 import { timeToX } from "./timelineMath";
 import styles from "./Timeline.module.css";
 import cc from "./CaptionLane.module.css";
 
-/** The CC lane's height (18 desktop.md: 26 px, cue radius 6, selected outline 2). */
-export const CC_LANE = 26;
+/** The captions row's height. */
+export const CC_LANE = 24;
 
-type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: Frames };
+type EdgeDrag = { id: Id; edge: "start" | "end"; x0: number; from: Frames; at: Frames; x: number; y: number };
 
 /**
  * 18C/18E: the captions as a lane above the tracks. A click selects a cue and seeks to it; dragging an edge
@@ -22,7 +25,11 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
   const api = useEditorApi();
   const selected = useEditor((s) => s.selectedCueId);
   const [drag, setDrag] = useState<EdgeDrag | null>(null);
+  const [menu, setMenu] = useState<{ at: MenuPlace; anchor: HTMLElement } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const track = seq.captions!;
+  const State = track.locked ? Lock : track.hidden ? EyeOff : Eye;
+  const verb = track.locked ? "Unlock" : track.hidden ? "Show" : "Hide";
   const cues = cuesOf(seq);
   const fps = seq.fps;
 
@@ -48,11 +55,11 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    setDrag({ id: c.id, edge, x0: e.clientX, from: c[edge], at: c[edge] });
+    setDrag({ id: c.id, edge, x0: e.clientX, from: c[edge], at: c[edge], x: e.clientX, y: e.clientY });
   };
   const move = (e: ReactPointerEvent) => {
     if (!drag) return;
-    setDrag({ ...drag, at: clampCueEdge(cues, drag.id, drag.edge, drag.from + (e.clientX - drag.x0) / ppf) });
+    setDrag({ ...drag, x: e.clientX, y: e.clientY, at: clampCueEdge(cues, drag.id, drag.edge, drag.from + (e.clientX - drag.x0) / ppf) });
   };
   const drop = () => {
     if (!drag) return;
@@ -63,26 +70,39 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
 
   return (
     <div className={styles.row} style={{ top, height: CC_LANE }} data-captions="" data-locked={track.locked || undefined}>
-      <div className={styles.header} style={{ height: CC_LANE, width: headerWidth }}>
-        <span className={cc.icon} title="Captions" aria-hidden>
-          <Captions size={16} />
-        </span>
-        <IconButton label={track.hidden ? "Show captions" : "Hide captions"} aria-pressed={!!track.hidden} muted className={styles.trackBtn} data-slot="state" onClick={() => toggle("hidden")}>
-          {track.hidden ? <EyeOff size={16} /> : <Eye size={16} />}
-        </IconButton>
-        <IconButton
-          label={track.locked ? "Unlock captions" : "Lock captions"}
-          title={track.locked ? "Unlock captions" : "Lock captions so edits skip them"}
-          aria-pressed={!!track.locked}
-          muted
-          className={styles.trackBtn}
-          data-slot="lock"
-          onClick={() => toggle("locked")}
+      <div className={styles.header} style={{ height: CC_LANE, width: headerWidth }} data-head>
+        <button
+          type="button"
+          className={styles.kind}
+          aria-label="Captions row"
+          title="Captions. Click for its menu."
+          aria-haspopup="menu"
+          aria-expanded={!!menu}
+          onClick={(e) => setMenu(menu ? null : { at: underHead(e.currentTarget), anchor: e.currentTarget })}
         >
-          <Lock size={15} strokeWidth={track.locked ? 2.75 : 2} />
-        </IconButton>
+          <Captions size={15} aria-hidden />
+        </button>
+        <button type="button" className={styles.state} data-slot="state" aria-label={`${verb} captions`} title={`${verb} captions`} aria-pressed={!!(track.locked || track.hidden)} onClick={() => toggle(track.locked ? "locked" : "hidden")}>
+          <State size={15} aria-hidden />
+        </button>
+        {menu && (
+          <PlacedMenu label="Captions row" at={menu.at} anchor={menu.anchor} width={236} onClose={closeMenu}>
+            {(["hidden", "locked"] as const).map((key) => (
+              <MenuItem
+                key={key}
+                onClick={() => {
+                  closeMenu();
+                  menu.anchor.focus();
+                  toggle(key);
+                }}
+              >
+                {key === "hidden" ? (track.hidden ? "Show" : "Hide") : track.locked ? "Unlock" : "Lock"}
+              </MenuItem>
+            ))}
+          </PlacedMenu>
+        )}
       </div>
-      <div className={`${styles.lane} ${cc.lane}`} style={{ left: headerWidth, width }} role="group" aria-label="Captions lane" data-hidden={track.hidden || undefined}>
+      <div className={styles.lane} style={{ left: headerWidth, width }} role="group" aria-label="Captions lane" data-dim={track.hidden || undefined}>
         {cues.map((c) => {
           const start = drag?.id === c.id && drag.edge === "start" ? drag.at : c.start;
           const end = drag?.id === c.id && drag.edge === "end" ? drag.at : c.end;
@@ -107,10 +127,11 @@ export function CaptionLane({ seq, top, ppf, width, headerWidth }: { seq: Sequen
             </div>
           );
         })}
+        {drag && <span className={cc.line} style={{ left: timeToX(drag.at, ppf) }} aria-hidden />}
         {drag && (
-          <span className={cc.readout} style={{ left: timeToX(drag.at, ppf) }} role="status">
-            {formatTenths(drag.at, fps)}
-          </span>
+          <PointerReadout x={drag.x} y={drag.y} detail={drag.at === drag.from ? undefined : byHow(drag.at - drag.from, fps)}>
+            {drag.edge === "start" ? "Starts" : "Ends"} {clock(drag.at, fps)}
+          </PointerReadout>
         )}
       </div>
     </div>

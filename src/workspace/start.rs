@@ -80,7 +80,7 @@ impl Workspace {
         out["bundled_fonts"] = json!(["DM Sans", "Noto Sans"].map(|name| format!("{name} 400, 500, 600 or 700")));
         let effects = self.effect_list(Some(project))?.effects;
         let usable = effects.iter().filter(|e| e.problem.is_none());
-        out["effects"] = usable.map(|e| tidy(json!({ "name": e.name, "use_when": e.use_when, "file": e.path, "not_allowed": e.allowed == Some(false) }))).collect();
+        out["effects"] = usable.map(|e| tidy(json!({ "name": e.name, "use_when": e.use_when, "transition": e.kind == Some(crate::effects::file::Kind::Transition), "file": e.path, "not_allowed": e.allowed == Some(false) }))).collect();
         out["hint"] = json!("Edit with expected_revision = head_revision. assets has the hashes edits take; a bundled font needs asset_import first. detail=full has every setting, effect_list every effect's params.");
         Ok(out)
     }

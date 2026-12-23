@@ -72,7 +72,7 @@ With the background clip on track 0 and the other clip on track 1, the order is 
 - For a vector layer, `scale` 1 is its own `scale`, not one pixel per viewBox unit.
 - For a fixed rotation or stretch, give the property one key.
 - A new or moved key must be from 0 to the layer's duration, when it has one. A key left outside by a later change of duration is kept.
-- `effect` is for clips. A layer's blur is a channel of its motion.
+- `effect` sets a value of an effect on the layer, as on a clip: see [effect files](effect-files.md#on-words-and-graphics). The motion has a blur channel of its own.
 - Outlines are drawn again at every size, so a small layer scaled up stays sharp.
 - A layer holds at most 4,096 keys. Titles (`add_title`) take no time and no keys; use `add_text`.
 

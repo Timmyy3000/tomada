@@ -35,7 +35,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     expect(field("Position X in pixels")).toHaveValue("520");
     expect(field("Position Y in pixels")).toHaveValue("0");
     expect(field("Scale in percent")).toHaveValue("38");
-    expect(screen.getByTestId("scale-pixels")).toHaveTextContent("730 × 410 px");
+    expect(screen.getByTitle("730 × 410 px")).toContainElement(field("Scale in percent"));
     expect(field("Rotation in degrees")).toHaveValue("0");
     expect(screen.getByRole("slider", { name: "Opacity" })).toHaveValue("100");
   });
@@ -53,7 +53,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     act(() => store.getState().seek(366));
     await user.click(screen.getByRole("button", { name: "Add a Scale keyframe at 0:12" }));
     await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })).toEqual([{ at: 6, value: 38, ease: "linear" }]));
-    expect(screen.getByRole("group", { name: "Scale keyframe at 0:12" })).toHaveTextContent("Keyframe 1 of 1");
+    expect(screen.getByRole("group", { name: "Scale keyframe at 0:12" })).toHaveTextContent("Key 1 of 1");
     // 0:16: a second key, then a typed value lands on it.
     act(() => store.getState().seek(480));
     await user.click(screen.getByRole("button", { name: "Add a Scale keyframe at 0:16" }));
@@ -61,8 +61,8 @@ describe("Transform and keyframes in Properties (17F)", () => {
     await waitFor(() => expect(keyframesOf(product(store), { property: "scale" }).map((k) => k.value)).toEqual([38, 45]));
     expect(product(store).transform?.scale).toBe(38);
     const card = screen.getByRole("group", { name: "Scale keyframe at 0:16" });
-    expect(card).toHaveTextContent("Keyframe 2 of 2");
-    // The strip fills from the first key to the selected one, with the playhead's flag above (60334).
+    expect(card).toHaveTextContent("Key 2 of 2");
+    // The strip fills from the key before to the selected one, with the playhead over it.
     const pct = (el: HTMLElement, side: "left" | "width") => parseFloat(el.style[side].replace("calc(", ""));
     const fill = card.querySelector<HTMLElement>('[class*="keyFill"]')!;
     expect(pct(fill, "left")).toBeCloseTo((6 / 239) * 100, 3);
@@ -97,13 +97,14 @@ describe("Transform and keyframes in Properties (17F)", () => {
   it("keys a Blur radius, and a typed radius then sets the key at the playhead", async () => {
     const { store, user } = await setup();
     await act(() => store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "fx1", effect: "blur", radius: 12 } }, "x"));
+    await user.click(screen.getByRole("button", { name: /^Effects/ }));
     act(() => store.getState().seek(390));
     await user.click(screen.getByRole("button", { name: "Add a Blur radius keyframe at 0:13" }));
     await waitFor(() => expect(keyframesOf(product(store), radiusTarget("fx1"))).toEqual([{ at: 30, value: 12, ease: "linear" }]));
     await type(user, "Blur radius in pixels", "30");
     await waitFor(() => expect(keyframesOf(product(store), radiusTarget("fx1"))[0]?.value).toBe(30));
     expect(product(store).effects?.[0]?.radius).toBe(12);
-    expect(screen.getByRole("group", { name: "Blur radius keyframe at 0:13" })).toHaveTextContent("Keyframe 1 of 1");
+    expect(screen.getByRole("group", { name: "Blur radius keyframe at 0:13" })).toHaveTextContent("Key 1 of 1");
   });
 
   it("can't key off the clip, and says why when the track is locked", async () => {
@@ -128,6 +129,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     await waitFor(() => expect(keyframesOf(product(store), scale)).toEqual([{ at: 2, value: 150, ease: "linear" }]));
     // The blur's radius too.
     await act(async () => void (await store.getState().edit({ type: "addEffect", clipId: "c-product", effect: { id: "b1", effect: "blur", radius: 5 } }, "Blur")));
+    await user.click(screen.getByRole("button", { name: /^Effects/ }));
     await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: radiusTarget("b1"), at: 26, set: { value: 5, ease: "linear" } }, "Key")));
     await user.clear(field("Blur radius in pixels"));
     await user.type(field("Blur radius in pixels"), "9");
@@ -162,8 +164,29 @@ describe("Transform and keyframes in Properties (17F)", () => {
     const edits = vi.spyOn(store.getState().client, "applyEdit");
     const p = store.getState().project!;
     await act(async () => store.setState({ project: { ...p, id: "another", sequence: { ...p.sequence, clips: [] } } }));
-    await waitFor(() => expect(store.getState().toast?.text).toBe("“70” wasn't saved. Its project was closed first."));
+    await waitFor(() => expect(store.getState().toast?.text).toBe("“70” wasn’t saved. Its project was closed first."));
     expect(edits).not.toHaveBeenCalled();
+  });
+
+  it("names an easing only the agent sets, and changes it to one of the four", async () => {
+    const { store, user } = await setup();
+    const scale = { property: "scale" } as const;
+    await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: scale, at: 0, set: { value: 100, ease: "spring" } }, "Key")));
+    act(() => store.getState().selectKey({ clipId: "c-product", target: scale, at: 0 }));
+    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Linear", "Smooth", "Ease out", "Ease in", "Spring"]);
+    expect(screen.getByRole("radio", { name: "Spring" })).toHaveAttribute("aria-checked", "true");
+    await user.click(screen.getByRole("radio", { name: "Smooth" }));
+    await waitFor(() => expect(keyframesOf(product(store), scale)[0]?.ease).toBe("smooth"));
+    expect(screen.queryByRole("radio", { name: "Spring" })).toBeNull();
+  });
+
+  it("resets the transform from the head's menu", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("button", { name: "More for product.mp4" }));
+    await user.click(screen.getByRole("menuitem", { name: "Reset transform" }));
+    await waitFor(() => expect(product(store).transform).toBeUndefined());
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("button", { name: "More for product.mp4" })).toHaveFocus();
   });
 
   it("saves what is typed, and waits for it, when the app closes", async () => {

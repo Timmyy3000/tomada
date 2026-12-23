@@ -31,6 +31,11 @@ impl Frames {
         Frames { most, bytes: 0, clock: 0, kept: HashMap::new() }
     }
 
+    /// Keep at most so many bytes from the next frame on.
+    pub fn limit(&mut self, most: usize) {
+        self.most = most;
+    }
+
     pub fn get(&mut self, media: &str, frame: i64) -> Option<Arc<Rgba>> {
         self.clock += 1;
         let (picture, used) = self.kept.get_mut(&(media.to_string(), frame))?;
@@ -64,7 +69,7 @@ impl Frames {
     /// Turn every frame into its negative. For tests.
     pub(crate) fn spoil(&mut self) {
         for (picture, _) in self.kept.values_mut() {
-            Arc::make_mut(picture).data.iter_mut().for_each(|v| *v = !*v);
+            Arc::make_mut(&mut Arc::make_mut(picture).data).iter_mut().for_each(|v| *v = !*v);
         }
     }
 
@@ -80,7 +85,7 @@ mod tests {
 
     #[test]
     fn the_frame_used_longest_ago_goes_first() {
-        let picture = |side: u32| Arc::new(Rgba { width: side, height: side, data: vec![0; (side * side * 4) as usize] });
+        let picture = |side: u32| Arc::new(Rgba { width: side, height: side, data: Arc::new(vec![0; (side * side * 4) as usize]) });
         let mut frames = Frames::new(3 * 400);
         for frame in 0..3 {
             frames.put("a", frame, &picture(10));

@@ -81,7 +81,7 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
     expect(await put(app, "music", 0, media)).toBe(true);
     expect(await put(app, "more", 200, media)).toBe(true);
     expect(await app.s().bringBack()).toBe(false);
-    expect(app.s().toast?.text).toMatch(/^It doesn't fit with what you changed since\./);
+    expect(app.s().toast?.text).toMatch(/^It doesn’t fit with what you changed since\./);
     // One undo isn't enough: it says so again, and doesn't make that edit again.
     await app.s().undo();
     expect(await app.s().bringBack()).toBe(false);
@@ -157,7 +157,7 @@ describe.skipIf(!BIN)("what is undone can always come back (TOMADA_MCP)", { time
         if (did) continue;
         const why = app.s().toast?.text ?? "";
         log.push(`refused: ${why}`);
-        expect(why, where()).toMatch(/^It doesn't fit/);
+        expect(why, where()).toMatch(/^It doesn’t fit/);
         // As it says: undo it, or delete it.
         if (++refusals <= 2 && (await app.s().undo())) continue;
         const inTheWay = [...present(app)].filter((x) => missing().some((m) => slot.get(m) === slot.get(x)));

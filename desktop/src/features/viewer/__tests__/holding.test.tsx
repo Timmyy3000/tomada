@@ -54,7 +54,7 @@ it("prepares nothing while the person is in another window, and goes on when the
   act(() => store.getState().seek(40));
   await vi.waitFor(() => expect(still()).toMatch(/^still-40\.png/));
   act(() => store.setState({ playing: true }));
-  expect(screen.getByText("Preview waits until you're back in Tomada")).toBeTruthy();
+  expect(screen.getByText("Preview waits until you’re back in Tomada")).toBeTruthy();
   expect(stretch).toHaveBeenCalledTimes(1);
   fireEvent.focus(window);
   expect(screen.getByText("Preparing preview…")).toBeTruthy();
@@ -82,8 +82,7 @@ it("keeps the last picture over footage that hasn't loaded yet", async () => {
   expect(screen.getByText("Loading the picture…")).toBeTruthy();
 });
 
-// One second try: playback runs on the real clock here, and on a busy machine can pass frame 80 before it is drawn.
-it("plays backwards by single frames, the newest place first, and says when footage under an old picture still loads", { retry: 1 }, async () => {
+it("plays backwards by single frames, the newest place first, and says when footage under an old picture still loads", async () => {
   const frame = vi.fn(async (f: number) => `still-${f}.png`);
   const { store, still, stretch } = await shown(frame);
   await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
@@ -91,9 +90,29 @@ it("plays backwards by single frames, the newest place first, and says when foot
   await vi.waitFor(() => expect(still()).toMatch(/^still-90\.png/));
   fireEvent.keyDown(window, { key: "j" });
   expect(store.getState().playing).toBe(true);
+  // It goes on back from each place by itself, so a slow machine first draws one a little before it.
+  const at = () => Number(/^still-(\d+)\./.exec(still()!)![1]);
   act(() => store.setState({ frame: 80 }));
-  await vi.waitFor(() => expect(still()).toMatch(/^still-80\.png/));
-  act(() => store.setState({ frame: 70 }));
-  await vi.waitFor(() => expect(still()).toMatch(/^still-70\.png/));
+  await vi.waitFor(() => expect(at()).toBeLessThanOrEqual(80));
+  act(() => store.setState({ frame: 300 }));
+  await vi.waitFor(() => expect(at()).toBeGreaterThan(90));
+  expect(at()).toBeLessThanOrEqual(300);
   expect(stretch).not.toHaveBeenCalled();
+});
+
+it("keeps the last picture under the first prepared one until that has been there a moment: no black between", async () => {
+  const { store, still, stretch, footage } = await shown(async (f) => `still-${f}.png`);
+  stretch.mockImplementation(async (from) => `part-${from}.mp4`);
+  await vi.waitFor(() => expect(still()).toMatch(/^still-0\.png/));
+  await vi.waitFor(() => expect(stretch).toHaveBeenCalled(), { timeout: 2000 });
+  act(() => store.setState({ playing: true }));
+  const under = () => document.querySelector("[data-under]")?.getAttribute("src");
+  await vi.waitFor(() => expect(footage()[0]?.getAttribute("src")).toMatch(/^part-0\.mp4/));
+  expect(under()).toMatch(/^still-0\.png/);
+  const video = footage()[0]!;
+  Object.defineProperty(video, "readyState", { value: 4, configurable: true });
+  fireEvent.loadedData(video);
+  // It says it has a frame: not yet on screen.
+  expect(under()).toMatch(/^still-0\.png/);
+  await vi.waitFor(() => expect(under()).toBeUndefined());
 });

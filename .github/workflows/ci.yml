@@ -1,6 +1,6 @@
 name: CI
 
-# One job builds the engine's test programs and several run them; the app is tested beside them. "CI passed" at the end
+# Several jobs share the engine's tests; the app is tested beside them. "CI passed" at the end
 # is the one answer. What it runs, and how to run the same here: docs/development.md.
 on:
   push:
@@ -22,6 +22,8 @@ env:
   CARGO_INCREMENTAL: 0
   # A panic names its file and line without it, and it makes the test programs three times as large.
   CARGO_PROFILE_DEV_DEBUG: 0
+  # The unit tests that need ffmpeg or a graphics driver.
+  NEEDS_TOOLS: test(/^(cutout::tests|media::probe_tests|render::tests)::/) | test(=effects::tests::a_budget_ends_a_loop_the_checks_never_saw) | test(=effects::tests::a_pixel_of_a_layer_is_the_same_in_any_window)
 
 jobs:
   # What this commit needs (scripts/ci_plan.py).
@@ -36,135 +38,162 @@ jobs:
       desktop: ${{ steps.plan.outputs.desktop }}
     steps:
       # Every commit, for the last one that passed; of the files only what is checked out.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - run: python3 -m unittest scripts/test_ci.py
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci_plan.py plan
+      # A fault here doesn't keep the other jobs from starting: one run is to show all there are.
+      - name: The scripts of CI and of the release
+        run: python3 -m unittest scripts/test_ci.py scripts/test_installer_plan.py scripts/test_draft_release.py
+      - name: One version everywhere
+        if: ${{ !cancelled() }}
+        run: python3 scripts/installer_plan.py --version
 
-  # The tests inside the engine's own source. Built apart from tests/, because this is a second build of the whole
-  # engine; they need no other program.
-  engine-unit:
+  # The tests inside the engine's own source that need neither ffmpeg nor a graphics driver: a second or two, right after
+  # the build, so that a small slip is known within two minutes. A new test counts as one of these; when it needs either,
+  # add it to NEEDS_TOOLS above.
+  engine-quick:
     needs: plan
-    if: needs.plan.outputs.engine == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.engine == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      built: ${{ steps.build.outcome == 'success' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/media-tools
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/nextest
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         with:
           toolchain: 1.91.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: engine-tests
-          # engine-build saves it.
+          # The first of engine-tests saves it.
           save-if: false
-      - run: cargo nextest run --locked --lib --profile ci
-      - name: List them, for the count at the end
-        run: cargo nextest list --locked --lib --message-format json > list-unit.json
-      - uses: actions/upload-artifact@v4
+      - name: Build
+        id: build
+        run: |
+          cargo nextest archive --locked --lib --archive-file unit.tar.zst
+          cargo nextest list --locked --lib --message-format json > list-unit.json
+      - run: cargo nextest run --locked --lib --profile ci -E "not ($NEEDS_TOOLS)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: engine-unit
+          path: unit.tar.zst
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: engine-results-unit
+          name: engine-results-quick
           path: |
             list-unit.json
             target/nextest/ci/junit.xml
           overwrite: true
 
-  engine-build:
-    needs: plan
-    if: needs.plan.outputs.engine == 'true'
+  # The other tests of that same program.
+  engine-unit:
+    needs: [plan, engine-quick]
+    if: ${{ !cancelled() && needs.engine-quick.outputs.built == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/nextest
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          toolchain: 1.91.1
-      # The dependencies, which take two minutes to build.
-      - uses: Swatinem/rust-cache@v2
+          name: engine-unit
+          path: ${{ runner.temp }}/unit
+      - run: |
+          cargo-nextest nextest run --profile ci --archive-file "$RUNNER_TEMP/unit/unit.tar.zst" \
+            --extract-to . --extract-overwrite --workspace-remap . -E "$NEEDS_TOOLS"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
         with:
-          shared-key: engine-tests
-      # All that `cargo test` builds, the unit tests aside.
-      - run: cargo nextest archive --locked --bins --examples --test '*' --archive-file tests.tar.zst
-      - name: Share the tests out
-        run: |
-          cargo nextest list --archive-file tests.tar.zst --message-format json > list-integration.json
-          python3 scripts/ci_shards.py split --list list-integration.json --shards 6 --out shards
-      - uses: actions/upload-artifact@v4
-        with:
-          name: engine-tests
-          path: |
-            tests.tar.zst
-            shards/
-          compression-level: 0
-          retention-days: 3
+          name: engine-results-unit
+          path: target/nextest/ci/junit.xml
           overwrite: true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: engine-results-list
-          path: list-integration.json
-          overwrite: true
-      # nextest doesn't run these.
-      - run: cargo test --locked --doc
 
+  # The tests in tests/. Each job builds the engine and its own share of the files, and runs them: passing the programs
+  # on from one job that builds them all took longer, because the others had to wait for it.
   engine-tests:
-    needs: engine-build
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.engine == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        job: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/nextest
-      - uses: actions/download-artifact@v4
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         with:
-          name: engine-tests
-          path: ${{ runner.temp }}/engine
-      # Unpacked where they were built: the tests know the engine's program by its full path.
-      - run: |
-          cargo-nextest nextest run --profile ci --archive-file "$RUNNER_TEMP/engine/tests.tar.zst" \
-            --extract-to . --extract-overwrite --workspace-remap . -E "$(cat "$RUNNER_TEMP/engine/shards/shard-${{ matrix.shard }}.txt")"
-      - uses: actions/upload-artifact@v4
+          toolchain: 1.91.1
+      # The dependencies, which take two minutes to build.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: engine-tests
+          save-if: ${{ matrix.job == 1 }}
+      # What `cargo test` builds beside the test files goes to the first job.
+      - name: This job's share
+        run: |
+          echo "SHARE=$(python3 scripts/ci_shards.py share --job ${{ matrix.job }} --jobs ${{ strategy.job-total }}) ${{ matrix.job == 1 && '--bins --examples' || '' }}" >> "$GITHUB_ENV"
+      - run: cargo nextest run --locked $SHARE --profile ci
+      - name: List them, for the count at the end
+        if: ${{ !cancelled() }}
+        run: cargo nextest list --locked $SHARE --message-format json > list-${{ matrix.job }}.json
+      # nextest doesn't run these.
+      - if: ${{ !cancelled() && matrix.job == 1 }}
+        run: cargo test --locked --doc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: engine-results-${{ matrix.shard }}
-          path: target/nextest/ci/junit.xml
+          name: engine-results-${{ matrix.job }}
+          path: |
+            list-${{ matrix.job }}.json
+            target/nextest/ci/junit.xml
           overwrite: true
 
   # The app without the engine.
   desktop:
     needs: plan
-    if: needs.plan.outputs.desktop == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.desktop == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/desktop-packages
+        id: packages
       - run: bunx tsc -p tsconfig.json --noEmit
+      # Each goes on after a fault in the one before, as long as there are packages.
       - run: bunx tsc -p agent-host --noEmit
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       # A test that is known to fail by chance may have one second try, written on the test itself. It is listed here.
-      - run: |
+      - if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        run: |
           set -o pipefail
           bunx vitest run | tee /tmp/vitest.log
           grep -F '(retry x' /tmp/vitest.log | sed 's/^ */::warning title=Passed on its second try::/' || true
       - run: bunx vite build
+        id: build
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
       # Dev-only hooks (window.__tomadaClient for captures) must never ship in a release build.
       - name: no dev hooks in the build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         # Source maps keep the original source text, so check only the code that runs.
         run: "! grep -rl --include=*.js __tomadaClient dist"
 
@@ -173,34 +202,34 @@ jobs:
   # the cache.
   desktop-engine:
     needs: plan
-    if: needs.plan.outputs.desktop == 'true'
+    if: ${{ !cancelled() && needs.plan.outputs.desktop == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
       run:
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/media-tools
       - uses: ./.github/actions/desktop-packages
       - name: Restore the engine
         id: engine-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine/tomada-mcp
           key: tomada-mcp-${{ runner.os }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
       # The engine of the last release, for what it says to a project saved by this one.
       - name: Restore the last release's engine
         id: old-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/tomada-engine-old/tomada-mcp
           key: tomada-mcp-${{ runner.os }}-cd84e43c9bfb4eb359dd5a913c7d823e7a029009
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         if: steps.engine-cache.outputs.cache-hit != 'true' || steps.old-cache.outputs.cache-hit != 'true'
         with:
           toolchain: 1.91.1
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: steps.engine-cache.outputs.cache-hit != 'true'
         with:
           shared-key: engine-release
@@ -211,7 +240,7 @@ jobs:
           cargo build --locked --release --bin tomada-mcp
           mkdir -p ~/tomada-engine
           cp target/release/tomada-mcp ~/tomada-engine/
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.old-cache.outputs.cache-hit != 'true'
         with:
           ref: cd84e43c9bfb4eb359dd5a913c7d823e7a029009
@@ -242,23 +271,23 @@ jobs:
   # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
   passed:
     name: CI passed
-    needs: [plan, engine-unit, engine-build, engine-tests, desktop, desktop-engine]
+    needs: [plan, engine-quick, engine-unit, engine-tests, desktop, desktop-engine]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Every part passed
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: python3 scripts/ci_plan.py answer
-      - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.engine == 'true'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: ${{ !cancelled() && needs.plan.outputs.engine == 'true' }}
         with:
           pattern: engine-results-*
           path: results
       - name: Every engine test ran once
-        if: needs.plan.outputs.engine == 'true'
-        run: python3 scripts/ci_shards.py verify --list results/*/list-*.json --junit $(find results -name junit.xml)
+        if: ${{ !cancelled() && needs.plan.outputs.engine == 'true' }}
+        run: python3 scripts/ci_shards.py verify --list $(find results -name 'list-*.json') --junit $(find results -name junit.xml)

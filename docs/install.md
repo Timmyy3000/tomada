@@ -1,7 +1,7 @@
 # Installing Tomada on Windows (alpha)
 
 Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
-Windows 11, 64-bit: about 124 MB to download and 390 MB installed. Windows 10 should work but hasn't been tested.
+Windows 11, 64-bit: about 157 MB to download and 390 MB installed. Windows 10 should work but hasn't been tested.
 
 `SHA256SUMS.txt` beside it holds the installer's SHA-256. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
@@ -61,7 +61,7 @@ projects folder is used where it is.
 ## Connecting the agent
 
 The agent uses your own Claude Code or Codex. Tomada doesn't install either one. Install one and sign in to it, then open
-**Settings > Providers** in Tomada and select **Connect** beside it.
+**Settings > Agent** in Tomada and select **Connect** beside it.
 
 ## Uninstalling
 
@@ -79,9 +79,13 @@ records and models stay either way.
 
 ## How the installer is built
 
-GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`). The same build can be run
-by hand or by changing what goes into it; its installer is the `tomada-windows-installer` artifact of that run.
+GitHub Actions builds it with the **Installer** workflow (`.github/workflows/installer.yml`): on every push to `main` and
+`release/**`, on other branches when what goes into it changes, and by hand. The installer is the
+`tomada-windows-installer` artifact of that run.
 
 To release a version, set it in `desktop/src-tauri/tauri.conf.json`, `desktop/src-tauri/Cargo.toml` and
-`desktop/package.json`, write `docs/releases/v<version>.md`, and push the tag `v<version>`. The workflow then puts the
-installer and `SHA256SUMS.txt` on a **draft** release. It never publishes one, and never changes one that is published.
+`desktop/package.json`, write `docs/releases/v<version>.md`, push a `release/**` branch, and when its Installer run is
+green push the tag `v<version>` on the same commit. The workflow then puts that run's installer and `SHA256SUMS.txt` on a
+**draft** release: the same file that was built and can be tried before the tag. If that commit has no green run on a
+release branch, the tag builds the installer itself. It never publishes a release, and never changes one that is
+published.

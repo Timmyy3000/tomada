@@ -1,8 +1,9 @@
-import type { Id, Project, RecentProject } from "../domain/types";
+import type { Frames, Id, Project, RecentProject } from "../domain/types";
 import type { NewProject, TomadaClient } from "./client";
 import type { DesktopEngineClient } from "./desktop";
 import type { Host } from "./host/host";
 import { joinNative } from "./host/paths";
+import { KeptPictures, laterFrame } from "./keptPictures";
 
 /*
  * Projects in any folder. The workspace has the client it always had, and its projects keep their ids (paths from the
@@ -44,6 +45,9 @@ class Projects {
   private readonly seen = new Map<string, Pick<RecentProject, "duration" | "fps">>();
   /** Engines that stopped by themselves and are not started again yet. */
   private readonly dead = new Set<DesktopEngineClient>();
+  private readonly pictures = new KeptPictures();
+  /** Puts back the pictures of projects removed from Recent in this run. */
+  private readonly takenOff = new Map<string, () => Promise<void>>();
   private shown: Id | null = null;
   private uses = 0;
 
@@ -185,14 +189,41 @@ class Projects {
         const [folder, name] = split(c.path);
         return { id: c.path, name: name.replace(/\.toma$/i, ""), folder, path: c.path, modifiedAt: c.opened, openedAt: c.opened, duration: 0, fps: 0, ...this.seen.get(keyOf(c.path)), missing: !c.present };
       });
-    return [...here, ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
+    const all = [...here, ...elsewhere].sort((a, b) => b.openedAt - a.openedAt);
+    return Promise.all(
+      all.map(async (r) => {
+        const thumbnailUrl = await this.pictures.url(this.pictureKey(r.id)).catch(() => undefined);
+        return thumbnailUrl ? { ...r, thumbnailUrl } : r;
+      }),
+    );
+  }
+
+  private pictureKey(id: Id): string {
+    return keyOf(isElsewhere(id) ? id : joinNative(this.workspace, id));
+  }
+
+  /** Home's picture of a project: `url` is the engine's picture of `frame`, where the playhead stands. */
+  async keepPicture(id: Id, url: string, frame: Frames, signal: AbortSignal): Promise<void> {
+    const at = isElsewhere(id) ? this.at(id) : { folder: { client: this.base }, id };
+    const project = at?.folder.client.enginePicture(at.id);
+    if (!at || !project) return;
+    const { fps, total } = at.folder.client.lengthOf(at.id) ?? { fps: 30, total: 0 };
+    const later = async (seconds: number) => {
+      const next = laterFrame(frame, seconds, fps, total);
+      return next === null ? null : `${await project.frame(next, "home-picture", signal)}?${id}-${next}`;
+    };
+    await this.pictures.keep(this.pictureKey(id), url, later, signal);
   }
   // One in a folder inside the workspace can be in both lists.
   async removeRecent(id: Id): Promise<void> {
+    const key = this.pictureKey(id);
+    const back = await this.pictures.remove(key).catch(() => null);
+    if (back) this.takenOff.set(key, back);
     if (!isElsewhere(id)) await this.base.removeRecent(id);
     if (isElsewhere(id) || /[\\/]/.test(id)) await this.host.forgetProject(isElsewhere(id) ? id : joinNative(this.workspace, id));
   }
   async restoreRecent(recent: RecentProject): Promise<void> {
+    await this.takenOff.get(this.pictureKey(recent.id))?.().catch(() => {});
     if (!isElsewhere(recent.id)) await this.base.restoreRecent(recent);
     if (isElsewhere(recent.id) || /[\\/]/.test(recent.id)) await this.host.restoreProject(isElsewhere(recent.id) ? recent.id : joinNative(this.workspace, recent.id));
   }

@@ -1,4 +1,4 @@
-//! `tomada-mcp [--root <dir>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <dir>] [--cache-max-bytes <n>]`:
+//! `tomada-mcp [--live] [--root <dir>]... [--file <file>]... [--file-list <file>] [--no-app] [--no-cache | --cache-dir <dir>] [--cache-max-bytes <n>]`:
 //! MCP server on stdio. Logs go to stderr.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -19,7 +19,7 @@ impl Counted {
     fn take(&self, bytes: usize) {
         let most = MOST.load(Ordering::Relaxed);
         if most > 0 && HELD.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) > most {
-            leave(3);
+            leave(apart::TOO_MUCH);
         }
     }
 
@@ -67,6 +67,7 @@ const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--file
                       else in its folder can be reached. May be given more than once.
   --file-list         Let the server read the files this JSON file names, as it stands at each call:
                       {\"version\": 1, \"files\": [\"<absolute file>\", ...]}. It need not exist yet.
+  --live              Serve a live preview to the Tomada app instead of MCP: see docs/live-preview.md.
   --no-app            Do not look at the Tomada app's records. Without it, the folder of each project open
                       in a running app also counts as a root, and app_session lists those projects.
   --no-cache          Draw every frame of every render from the project alone.
@@ -84,7 +85,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut roots: Vec<std::path::PathBuf> = Vec::new();
     let (mut files, mut list): (Vec<std::path::PathBuf>, Option<std::path::PathBuf>) = (Vec::new(), None);
-    let mut app = true;
+    let (mut app, mut live) = (true, false);
     let (mut cache, mut config) = (true, CacheConfig::default());
     let usage = || -> ! {
         eprintln!("{USAGE}");
@@ -94,6 +95,7 @@ fn main() {
         match arg.as_str() {
             "--no-cache" => cache = false,
             "--no-app" => app = false,
+            "--live" => (live, cache) = (true, false),
             "--root" => roots.push(args.next().unwrap_or_else(|| usage()).into()),
             "--file" => files.push(args.next().unwrap_or_else(|| usage()).into()),
             "--file-list" => list = Some(args.next().unwrap_or_else(|| usage()).into()),
@@ -142,7 +144,8 @@ fn main() {
         Some(path) => eprintln!("[tomada] frame cache: {path} (limit {} bytes, {} bytes in {} frames)", status.max_bytes, status.bytes, status.entries),
         None => eprintln!("[tomada] frame cache: off"),
     }
-    let served = tomada::mcp::serve(&mut workspace, std::io::BufReader::new(std::io::stdin()), std::io::stdout());
+    let input = std::io::BufReader::new(std::io::stdin());
+    let served = if live { tomada::live::serve(&mut workspace, input, std::io::stdout()) } else { tomada::mcp::serve(&mut workspace, input, std::io::stdout()) };
     if workspace.gpu_abandoned() {
         // The card is still busy with an effect that took too long, and the
         // driver would wait for it on the way out. Every file is closed or
