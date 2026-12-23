@@ -91,7 +91,11 @@ impl Live {
 
     /// Open the film and connect as the page does.
     fn open(&mut self, id: i32) -> Value {
-        self.say(json!({ "do": "open", "id": id, "project": P, "width": W, "height": H }));
+        self.open_with(json!({ "do": "open", "id": id, "project": P, "width": W, "height": H }))
+    }
+
+    fn open_with(&mut self, line: Value) -> Value {
+        self.say(line);
         let said = self.hear();
         let address = said["opened"]["stream"].as_str().unwrap_or_else(|| panic!("{said}"));
         let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
@@ -269,6 +273,39 @@ fn what_cannot_be_done_is_answered_and_the_engine_goes_on() {
     live.open(9);
     live.say(show(10, 3, W));
     assert_eq!(live.frame().frame, 3);
+}
+
+/// One engine serves project after project, in whichever folder: the card is started once, and nothing of a project that was left stays open.
+#[test]
+fn an_engine_goes_on_in_another_folder() {
+    let (one, two) = (Root::new("folder-one"), Root::new("folder-two"));
+    let (_, first) = build(&one);
+    let (plain, _) = build(&two);
+    let mut live = Live::start(&one);
+    live.open(1);
+    live.say(json!({ "do": "play", "id": 2, "frame": 0, "revision": first, "width": W, "height": H }));
+    assert_eq!(live.frame().request, 2);
+    live.say(json!({ "do": "close", "id": 3 }));
+    // What was shown before is not shown again without opening it.
+    live.say(json!({ "do": "show", "id": 4, "frame": 0, "revision": first, "width": W, "height": H }));
+    let said = live.hear();
+    assert_eq!((&said["id"], &said["failed"]["code"]), (&json!(4), &json!("invalid_request")), "{said}");
+    // Windows removes no folder with an open file in it.
+    std::fs::remove_dir_all(&one.0).unwrap();
+    live.open_with(json!({ "do": "open", "id": 5, "project": P, "width": W, "height": H, "root": two.0 }));
+    live.say(json!({ "do": "show", "id": 6, "frame": 40, "revision": plain, "width": W, "height": H }));
+    let got = live.frame();
+    assert_eq!((got.request, got.frame), (6, 40));
+    let mut ws = Workspace::without_cache(&two.0).unwrap();
+    assert!(rgb(&got.pixels) == ws.render_frame_pixels(P, Some(plain), 40).unwrap().1, "the other folder's picture");
+    live.say(json!({ "do": "open", "id": 7, "project": P, "width": W, "height": H, "root": one.0 }));
+    let said = live.hear();
+    assert!(said["failed"].is_object(), "{said}");
+
+    // The card goes along, started or still starting.
+    ws.start_gpu_early();
+    assert!(ws.live_move(&std::env::temp_dir()).unwrap() && ws.gpu_started());
+    assert!(!ws.live_move(&std::env::temp_dir()).unwrap());
 }
 
 /// The first look at a new place comes from small copies: the very frame that was asked for, only softer.

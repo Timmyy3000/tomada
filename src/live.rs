@@ -9,6 +9,7 @@ mod serve;
 
 pub use serve::serve;
 
+use std::path::PathBuf;
 use std::sync::atomic::{fence, AtomicI32, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -173,8 +174,8 @@ impl Ring {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Ask {
-    /// Open a project, for frames up to a size. Answered with `opened`.
-    Open { id: i32, project: String, width: u32, height: u32, #[serde(default)] shared: Option<Shared> },
+    /// Open a project, for frames up to a size. Answered with `opened`. With `root`, in that folder from now on.
+    Open { id: i32, project: String, width: u32, height: u32, #[serde(default)] shared: Option<Shared>, #[serde(default)] root: Option<PathBuf> },
     /// One frame, sharp as soon as it can be; a smaller one may come before.
     Show { id: i32, frame: i32, revision: i64, width: u32, height: u32 },
     /// Frames from here on, each once, until something else is asked.
@@ -183,6 +184,8 @@ pub enum Ask {
     At { frame: i32 },
     /// Nothing is watched: let go of the clips and of the card's memory.
     Rest { id: i32 },
+    /// The project is left: let go of everything that is its own. The card stays ready for the next.
+    Close { id: i32 },
 }
 
 /// Memory the app made and gave this process access to.
@@ -311,11 +314,12 @@ mod tests {
         let ask = |s: &str| serde_json::from_str::<Ask>(s).unwrap();
         assert_eq!(
             ask(r#"{"do":"open","id":1,"project":"film.toma","width":1280,"height":720,"shared":{"handle":812,"bytes":29491776}}"#),
-            Ask::Open { id: 1, project: "film.toma".into(), width: 1280, height: 720, shared: Some(Shared { handle: 812, bytes: 29_491_776 }) }
+            Ask::Open { id: 1, project: "film.toma".into(), width: 1280, height: 720, shared: Some(Shared { handle: 812, bytes: 29_491_776 }), root: None }
         );
         assert_eq!(ask(r#"{"do":"play","id":2,"frame":120,"revision":41,"width":960,"height":540}"#), Ask::Play { id: 2, frame: 120, revision: 41, width: 960, height: 540 });
         assert_eq!(ask(r#"{"do":"at","frame":130}"#), Ask::At { frame: 130 });
         assert_eq!(ask(r#"{"do":"rest","id":3}"#), Ask::Rest { id: 3 });
+        assert_eq!(ask(r#"{"do":"close","id":4}"#), Ask::Close { id: 4 });
         let say = |id, say| serde_json::to_string(&Answer { id, say }).unwrap();
         assert_eq!(say(1, Say::Opened { frames: 2196, frame_rate: Time::int(30), stream: None }), r#"{"id":1,"opened":{"frames":2196,"frame_rate":"30"}}"#);
         assert_eq!(say(2, Say::Ended {}), r#"{"id":2,"ended":{}}"#);

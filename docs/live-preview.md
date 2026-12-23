@@ -2,7 +2,7 @@
 
 The engine draws the film while it plays and hands each frame to the app's page, with no file between. This page describes the channel they use.
 
-The app starts an engine of its own for it, `tomada-mcp --live --root <folder> --no-app`, and keeps it running while a project is open: the graphics card is then ready before the first frame is asked for. It speaks no MCP and writes no files.
+The app starts an engine of its own for it, `tomada-mcp --live --root <folder> --no-app`, and keeps it running from project to project: the graphics card, which takes about a second to start, is then ready before the first frame is asked for. Between two projects one engine at the most waits. It speaks no MCP and writes no files.
 
 - Engine: [src/live.rs](../src/live.rs) is the channel, [src/live/serve.rs](../src/live/serve.rs) the process
 - Page: [desktop/src/live/frames.ts](../desktop/src/live/frames.ts) takes frames, [view.ts](../desktop/src/live/view.ts) draws them into a canvas
@@ -60,14 +60,16 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 {"do":"show","id":2,"frame":120,"revision":41,"width":960,"height":540}
 {"do":"play","id":3,"frame":120,"revision":41,"width":960,"height":540}
 {"do":"rest","id":4}
+{"do":"close","id":5}
 ```
 
 | Line | Meaning |
 |---|---|
-| `open` | A project, and the largest frame that will be asked for. Without `shared` the answer names a local connection |
+| `open` | A project, and the largest frame that will be asked for. With `root`, a folder, the engine works in that one from now on and in no other; the app's native side adds it, never the page. Without `shared` the answer names a local connection |
 | `show` | One frame: paused, or under the hand while scrubbing. A soft one may come first, then the sharp one |
 | `play` | Frames from here on. Of the first, a soft one may come before the sharp one. The page moves `at` by the sound; the engine draws ahead of it. When the clock runs ahead of the picture, the engine leaves frames out until it has caught up, and some of those it hands over meanwhile are late |
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
+| `close` | The project is left. The engine lets go of all that was its own and stays, with the card ready, for the next `open` |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
 
 When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It opens clips ahead up to 8 in all, the nearest first. While the film plays every clip in the picture has a decoder that stays open to the end of its file, as far as there is memory for them. Clips beyond that share decoders that start anew for each frame, which is slow.
