@@ -18,6 +18,7 @@ mod reveal;
 mod scraps;
 mod session;
 mod sidecar;
+mod video;
 
 use session::{Project, Session};
 use std::sync::Arc;
@@ -216,10 +217,14 @@ fn set_big_icon(window: &tauri::WebviewWindow) {
 }
 
 pub fn run() {
-    let context = tauri::generate_context!();
+    let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
     // Before anything reads the environment or opens a window.
     #[cfg(feature = "dev-app")]
     dev_app::separate(&context.config().identifier);
+    let video = video::Video::load(&context.config().identifier);
+    for window in &mut context.config_mut().app.windows {
+        window.additional_browser_args = Some(video.browser_arguments());
+    }
     tauri::Builder::default()
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -229,6 +234,8 @@ pub fn run() {
             }
             projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
         }))
+        .plugin(video.tell_page())
+        .manage(video)
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
@@ -300,6 +307,8 @@ pub fn run() {
             scraps::remove_scrap,
             show_workspace,
             free_space_at,
+            video::video_setting,
+            video::set_video_setting,
             projects::pick_project,
             projects::open_chosen_project,
             projects::recent_projects,

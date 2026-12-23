@@ -120,6 +120,10 @@ export const revealPath = (path: string): Promise<void> => invoke("reveal_path",
 /** Play an MP4 of the workspace in the default player; anything else is refused. */
 export const playVideo = (path: string): Promise<void> => invoke("play_video", { path });
 
+/** Playing video without the graphics card: chosen for the next start, and what this run plays with. Null where there is no such choice. */
+export const videoSetting = (): Promise<{ saved: boolean; now: boolean } | null> => (isTauri() ? ask<{ saved: boolean; now: boolean } | null>("video_setting").catch(() => null) : Promise.resolve(null));
+export const setVideoSetting = (withoutCard: boolean): Promise<void> => ask("set_video_setting", { withoutCard });
+
 /** Show the workspace folder in Explorer. */
 export const showWorkspace = (): Promise<void> => invoke("show_workspace");
 
