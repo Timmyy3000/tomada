@@ -31,11 +31,16 @@ afterEach(() => {
 });
 
 describe("Settings (24)", () => {
-  it("shows the version the installer carries", () => {
-    mount();
+  it("shows the version the installer carries, under About", async () => {
+    const user = mount();
     openWithKeys();
+    await user.click(within(dialog()).getByRole("button", { name: "About" }));
     const { version } = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")) as { version: string };
-    expect(within(dialog()).getByText(`Tomada ${version}`)).toBeVisible();
+    expect(within(dialog()).getByText(`Tomada Nightly ${version}`)).toBeVisible();
+    // What it says it is, is what the installer packs.
+    const { bundle } = JSON.parse(readFileSync("src-tauri/tauri.release.conf.json", "utf8")) as { bundle: { icon: string[]; resources: Record<string, string> } };
+    expect(bundle.icon).toEqual(["icons/nightly/icon.ico"]);
+    expect(bundle.resources["icons/nightly/project.ico"]).toBe("project.ico");
   });
 
   it("opens with Ctrl+, on General, and Escape closes it with focus back where it was", () => {
@@ -76,6 +81,8 @@ describe("Settings (24)", () => {
   it("Appearance and Colour theme apply at once and are kept apart across launches (24A)", async () => {
     const user = mount();
     openWithKeys();
+    await user.click(within(dialog()).getByRole("radio", { name: "Light" }));
+    expect(document.documentElement).toHaveAttribute("data-theme", "light");
     await user.click(within(dialog()).getByRole("radio", { name: "Dark" }));
     expect(store.getState().theme).toBe("dark");
     expect(document.documentElement).toHaveAttribute("data-theme", "dark");
@@ -85,12 +92,12 @@ describe("Settings (24)", () => {
     expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
     // Swatches show the palette in the appearance now in use.
     const swatch = within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
-    expect(swatch.style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+    expect(swatch.style.background).toBe("rgb(17, 29, 38)"); // ocean's dark ground, #111d26
     await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
     expect(localStorage.getItem(PALETTE_KEY)).toBe("ocean");
     const again = createEditorStore(new FixtureClient());
     expect([again.getState().theme, again.getState().palette]).toEqual(["system", "ocean"]);
-    await user.click(within(dialog()).getByRole("radio", { name: "Default" }));
+    await user.click(within(dialog()).getByRole("radio", { name: "Neutral" }));
     expect(document.documentElement).not.toHaveAttribute("data-palette");
   });
 
@@ -111,21 +118,37 @@ describe("Settings (24)", () => {
       openWithKeys();
       await user.click(within(dialog()).getByRole("radio", { name: "Follow system" }));
       const swatch = () => within(dialog()).getByRole("radio", { name: "Ocean" }).nextElementSibling as HTMLElement;
-      expect(swatch().style.background).toBe("rgb(246, 251, 253)"); // ocean's light panel, #f6fbfd
+      expect(swatch().style.background).toBe("rgb(234, 242, 246)"); // ocean's light ground, #eaf2f6
       dark = true;
       act(() => listeners.forEach((cb) => cb()));
-      expect(swatch().style.background).toBe("rgb(24, 38, 49)"); // ocean's dark panel, #182631
+      expect(swatch().style.background).toBe("rgb(17, 29, 38)"); // ocean's dark ground, #111d26
     } finally {
       window.matchMedia = was;
     }
   });
 
-  it("swatches mirror palettes.css", () => {
-    const css = readFileSync("src/styles/palettes.css", "utf8");
+  it("a new install starts dark and Neutral; what was chosen before stays, Follow system too", () => {
+    const now = () => {
+      const s = createEditorStore(new FixtureClient()).getState();
+      return [s.theme, s.palette];
+    };
+    localStorage.clear();
+    expect(now()).toEqual(["dark", "default"]);
+    localStorage.setItem(THEME_KEY, "system");
+    localStorage.setItem(PALETTE_KEY, "default"); // 0.2.0's Default
+    expect(now()).toEqual(["system", "default"]);
+    localStorage.setItem(THEME_KEY, "light");
+    localStorage.setItem(PALETTE_KEY, "slate");
+    expect(now()).toEqual(["light", "slate"]);
+  });
+
+  it("swatches mirror tokens.css and palettes.css", () => {
     for (const [name, modes] of Object.entries(SWATCHES)) {
-      if (name === "default") continue;
-      const light = css.slice(css.indexOf(`:root[data-palette="${name}"] {`));
-      const dark = css.slice(css.indexOf(`:root[data-palette="${name}"][data-theme="dark"] {`));
+      const css = readFileSync(`src/styles/${name === "default" ? "tokens" : "palettes"}.css`, "utf8");
+      // Slate is what every other palette stands on.
+      const of = name === "default" ? "" : name === "slate" ? "[data-palette]" : `[data-palette="${name}"]`;
+      const light = css.slice(css.indexOf(name === "default" ? ':root[data-theme="light"] {' : `:root${of} {`));
+      const dark = css.slice(css.indexOf(`:root${of}[data-theme="dark"] {`));
       for (const [block, [panel, hover, accent]] of [
         [light, modes.light],
         [dark, modes.dark],
@@ -148,7 +171,7 @@ describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
   it("shows the registry by category with primary and alternate keys, using UX's labels", async () => {
     const user = await openShortcuts();
     expect(within(dialog()).getByRole("tab", { name: "Editing" })).toHaveAttribute("aria-selected", "true");
-    expect(rowOf("Split all eligible tracks")).toHaveTextContent("Ctrl + Shift + KCtrl + Shift + B");
+    expect(rowOf("Split every track")).toHaveTextContent("Ctrl + Shift + KCtrl + Shift + B");
     expect(rowOf("Delete selection")).toHaveTextContent("DeleteBackspace");
     await user.click(within(dialog()).getByRole("tab", { name: "Timeline" }));
     expect(rowOf("Toggle snapping")).toHaveTextContent("S");
@@ -189,7 +212,7 @@ describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
     expect(within(dialog()).getByRole("rowheader", { name: "Play or pause" })).toBeInTheDocument();
     await user.clear(search);
     await user.type(search, "ctrl + shift + k");
-    expect(within(dialog()).getAllByRole("rowheader").map((r) => r.textContent)).toEqual(["Split all eligible tracks"]);
+    expect(within(dialog()).getAllByRole("rowheader").map((r) => r.textContent)).toEqual(["Split every track"]);
     fireEvent.keyDown(search, { key: "Escape" });
     expect(search).toHaveValue("");
     expect(dialog()).toBeInTheDocument();
@@ -220,6 +243,69 @@ describe("Settings → Keyboard shortcuts (24D–G, 24N–O)", () => {
   });
 });
 
+describe("Settings > Project", () => {
+  const openProject = async () => {
+    const user = mount();
+    await act(async () => {
+      await store.getState().openProject("p-walkthrough");
+      store.getState().openSettings("project");
+    });
+    return user;
+  };
+
+  it("is there only with a project open", () => {
+    mount();
+    openWithKeys();
+    expect(within(dialog()).queryByRole("button", { name: "Project" })).toBeNull();
+  });
+
+  it("saves what was changed and closes; Save changes waits for a change", async () => {
+    const user = await openProject();
+    expect(within(dialog()).getByRole("button", { name: "Project" })).toHaveAttribute("aria-current", "page");
+    const save = within(dialog()).getByRole("button", { name: "Save changes" });
+    expect(save).toBeDisabled();
+    await user.clear(within(dialog()).getByLabelText("Name"));
+    await user.type(within(dialog()).getByLabelText("Name"), "Renamed cut");
+    await user.click(save);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().project?.name).toBe("Renamed cut");
+  });
+
+  it("starts over for another project, and never saves one's name into the other", async () => {
+    const user = await openProject();
+    await user.type(within(dialog()).getByLabelText("Name"), " two");
+    await act(async () => void (await store.getState().openProject("p-launch")));
+    expect(within(dialog()).getByLabelText("Name")).toHaveValue("Launch teaser");
+    expect(within(dialog()).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    expect(store.getState().project?.name).toBe("Launch teaser");
+  });
+
+  it("refuses a save whose turn comes after another project has opened", async () => {
+    mount();
+    await act(async () => void (await store.getState().openProject("p-walkthrough")));
+    const next = store.getState().project!;
+    const save = store.getState().saveSettings({ title: "Typed for the first" });
+    store.setState({ project: { ...next, id: "p-other", name: "Other" } });
+    await expect(save).rejects.toThrow("Another project is open now. Nothing was saved.");
+    expect(store.getState().project?.name).toBe("Other");
+  });
+
+  it("asks before closing drops what was typed, also from another page", async () => {
+    const user = await openProject();
+    await user.type(within(dialog()).getByLabelText("Name"), " two");
+    await user.click(within(dialog()).getByRole("button", { name: "General" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Close" }));
+    const question = screen.getByRole("alertdialog", { name: "Discard changes?" });
+    await user.click(within(question).getByRole("button", { name: "Keep editing" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Project" }));
+    expect(within(dialog()).getByLabelText("Name")).toHaveValue("First walkthrough two");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().project?.name).toBe("First walkthrough");
+  });
+});
+
 describe("Settings > Providers (24B, C, M)", () => {
   const openProviders = (installed: { claude: boolean; codex: boolean }) => {
     const user = mount();
@@ -231,10 +317,10 @@ describe("Settings > Providers (24B, C, M)", () => {
   };
   const row = (name: string) => screen.getByText(name, { selector: "span" }).closest("li")!;
 
-  it("is under AI, names Claude Code, and offers no Connect for a provider that isn't installed (24M)", async () => {
+  it("is the Agent page, names Claude Code, and offers no Connect for a provider that isn't installed (24M)", async () => {
     const user = openProviders({ claude: true, codex: false });
-    await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
-    expect(within(dialog()).getByRole("heading", { name: "Providers" })).toBeInTheDocument();
+    await user.click(within(dialog()).getByRole("button", { name: "Agent" }));
+    expect(within(dialog()).getByRole("heading", { name: "Agent" })).toBeInTheDocument();
     expect(screen.getByText("Connect a provider here. Choose its model in the Agent panel.")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Install Codex from OpenAI")).toBeInTheDocument();
@@ -246,7 +332,7 @@ describe("Settings > Providers (24B, C, M)", () => {
 
   it("connects and disconnects for Tomada only, and keeps the choice (24B)", async () => {
     const user = openProviders({ claude: true, codex: true });
-    await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Agent" }));
     await user.click(screen.getByRole("button", { name: "Connect Codex" }));
     expect(within(row("Codex")).getByText("Connected")).toBeInTheDocument();
     const disconnect = screen.getByRole("button", { name: "Disconnect Codex" });
@@ -260,7 +346,7 @@ describe("Settings > Providers (24B, C, M)", () => {
   it("says to sign in with the provider's CLI when it isn't signed in, with nothing to press (24C)", async () => {
     const user = openProviders({ claude: true, codex: true });
     act(() => store.setState({ agentProviders: { claude: { connected: true, signedOut: true }, codex: { connected: true, signedOut: true } } }));
-    await user.click(within(dialog()).getByRole("button", { name: "Providers" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Agent" }));
     for (const name of ["Codex", "Claude Code"]) {
       expect(within(row(name)).getByText("Not signed in")).toBeInTheDocument();
       expect(within(row(name)).getByText(`Sign in with the ${name} CLI`)).toBeInTheDocument();

@@ -15,7 +15,7 @@
 
 pub mod apart;
 pub mod builtin;
-mod check;
+pub(crate) mod check;
 pub mod file;
 pub mod look;
 pub mod stored;
@@ -41,6 +41,9 @@ pub const MAX_STEPS: u64 = 1024;
 /// samples of the picture. At 1080p that is a fraction of a second on a small
 /// graphics card.
 pub const MAX_WORK: u64 = 200_000;
+/// How deep an expression, and how deep blocks, may lie in each other. What
+/// writes the code out for a card goes down into them on the stack.
+pub const MAX_NESTED: usize = 256;
 /// Bytes of variables one pixel may hold at once.
 pub const MAX_HELD_BYTES: u64 = 64 * 1024;
 /// Largest value of one type, such as an array.

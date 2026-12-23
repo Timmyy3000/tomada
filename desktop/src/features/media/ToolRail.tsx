@@ -1,7 +1,9 @@
+import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
-import { Ellipsis, Film, Music, Type, WandSparkles, type LucideIcon } from "lucide-react";
+import { ArrowLeftToLine, ArrowRightToLine, Blend, Captions, Film, Magnet, MousePointer2, Move3d, Scissors, Settings, SlidersVertical, WandSparkles, type LucideIcon } from "lucide-react";
 import { IconButton } from "../../components/Button";
 import { useEditor, useEditorApi, type RailTool } from "../../state/store";
+import { timelineCommands } from "../timeline/commands";
 import { useLayout } from "../../app/layout/store";
 import { isVisible, locate, shownStacks } from "../../app/layout/model";
 import { COLUMN_ID, stackId } from "../../app/layout/ids";
@@ -22,11 +24,10 @@ export function useMediaOpen() {
  * the column Media is docked in.
  */
 function useMediaControls() {
-  const railTool = useEditor((s) => s.railTool);
   return useLayout(({ layout }) => {
     const at = locate(layout, "media");
     if (!at) return COLUMN_ID.left;
-    return shownStacks(layout[at.side], railTool).includes(at.stackIndex) ? stackId(at.side, at.stackIndex) : COLUMN_ID[at.side];
+    return shownStacks(layout[at.side]).includes(at.stackIndex) ? stackId(at.side, at.stackIndex) : COLUMN_ID[at.side];
   });
 }
 
@@ -36,49 +37,70 @@ export const mediaSide = () => locate(useLayout.getState().layout, "media")?.sid
 export const setMediaCollapsed = (collapsed: boolean) =>
   collapsed ? useLayout.getState().setCollapsed(mediaSide(), true) : useLayout.getState().focusPanel("media");
 
-const TOOLS: { id: RailTool; label: string; Icon: LucideIcon }[] = [
+export const TOOLS: { id: RailTool; label: string; Icon: LucideIcon }[] = [
   { id: "media", label: "Media", Icon: Film },
-  { id: "audio", label: "Audio", Icon: Music },
-  { id: "text", label: "Text", Icon: Type },
+  { id: "captions", label: "Captions", Icon: Captions },
   { id: "effects", label: "Effects", Icon: WandSparkles },
-  { id: "more", label: "More", Icon: Ellipsis },
+  { id: "transitions", label: "Transitions", Icon: Blend },
+  { id: "motion", label: "Motion", Icon: Move3d },
 ];
 
 /**
- * Left tool rail. Only Media has a panel so far; the others just hide it.
- * Media is a disclosure: it collapses the open panel, or opens it and moves focus into it.
+ * The tool rail: what the left panels show, the timeline's tools, and at its foot the mixer and Settings.
+ * A library tool opens its panel, or closes it when it is the one showing; Media also takes the focus into it.
  */
 export function ToolRail() {
   const api = useEditorApi();
   const railTool = useEditor((s) => s.railTool);
-  const mediaOpen = useMediaOpen();
+  const tool = useEditor((s) => s.tool);
+  const snapping = useEditor((s) => s.snapping);
+  const mixerOpen = useEditor((s) => s.mixerOpen);
+  const noSplit = useEditor((s) => s.unsupported("split"));
+  const visible = useLayout((s) => isVisible(s.layout, "media"));
   const mediaControls = useMediaControls();
-  const toggleMedia = () => {
+  const press = (id: RailTool, byKeyboard: boolean) => {
     const s = api.getState();
-    if (s.railTool === "media" && isVisible(useLayout.getState().layout, "media")) {
+    if (s.railTool === id && isVisible(useLayout.getState().layout, "media")) {
       setMediaCollapsed(true);
       return;
     }
     // Commit first so the panel is visible before focus moves into it.
     flushSync(() => {
-      s.setRailTool("media");
+      s.setRailTool(id);
       setMediaCollapsed(false);
     });
-    (document.getElementById(`collapse-${mediaSide()}`) ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
+    if (id === "media" && byKeyboard) (document.getElementById("tab-media") ?? document.getElementById(MEDIA_COLLAPSE_ID))?.focus();
   };
+  const button = (label: string, Icon: LucideIcon, title: string, props: Partial<ComponentProps<typeof IconButton>>) => (
+    <IconButton label={label} title={title} className={styles.tool} {...props}>
+      <Icon size={18} strokeWidth={1.7} aria-hidden />
+    </IconButton>
+  );
   return (
-    <div className={styles.rail}>
-      {TOOLS.map(({ id, label, Icon }) =>
-        id === "media" ? (
-          <IconButton key={id} id={RAIL_MEDIA_ID} label={label} aria-expanded={mediaOpen} aria-controls={mediaControls} className={styles.disclosure} onClick={toggleMedia}>
-            <Icon size={18} aria-hidden />
-          </IconButton>
-        ) : (
-          <IconButton key={id} label={label} aria-pressed={railTool === id} muted={id === "more" && railTool !== id} onClick={() => api.getState().setRailTool(id)}>
-            <Icon size={18} aria-hidden />
-          </IconButton>
-        ),
-      )}
+    <div
+      className={styles.rail}
+      onClick={(e) => {
+        // The timeline's keys (V, S, Q …) work while nothing in particular has the focus: a click leaves none behind.
+        // Reached by keyboard it stays, or goes into Media with the panel it opens.
+        const at = document.activeElement as HTMLElement | null;
+        if (e.detail > 0 && e.currentTarget.contains(at)) at!.blur();
+      }}
+    >
+      {TOOLS.map(({ id, label, Icon }) => (
+        <IconButton key={id} {...(id === "media" ? { id: RAIL_MEDIA_ID } : {})} label={label} aria-expanded={railTool === id && visible} aria-controls={mediaControls} className={styles.tool} onClick={(e) => press(id, e.detail === 0)}>
+          <Icon size={19} strokeWidth={1.7} aria-hidden />
+        </IconButton>
+      ))}
+      <span className={styles.gap} />
+      {button("Selection tool", MousePointer2, "Selection tool  V", { "aria-keyshortcuts": "V", "aria-pressed": tool === "select", onClick: () => api.getState().setTool("select") })}
+      {button("Razor tool", Scissors, noSplit ?? "Razor tool: click a clip to split it  C", { "aria-keyshortcuts": "C", "aria-pressed": tool === "razor", disabled: noSplit !== null, onClick: () => api.getState().setTool("razor") })}
+      {button("Snapping", Magnet, "Snap to edges and playhead  S", { "aria-keyshortcuts": "S", "aria-pressed": snapping, className: `${styles.tool} ${styles.snap}`, onClick: () => api.getState().toggleSnapping() })}
+      {/* Where there is nothing to trim they say why, as Q and W do. */}
+      {button("Trim start to playhead", ArrowLeftToLine, "Trim start to playhead  Q", { "aria-keyshortcuts": "Q", onClick: () => void timelineCommands.trimStart?.() })}
+      {button("Trim end to playhead", ArrowRightToLine, "Trim end to playhead  W", { "aria-keyshortcuts": "W", onClick: () => void timelineCommands.trimEnd?.() })}
+      <span className={styles.space} />
+      {button("Audio mixer", SlidersVertical, mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer", { "aria-pressed": mixerOpen, onClick: () => api.getState().setMixerOpen(!mixerOpen) })}
+      {button("Settings", Settings, "Settings  Ctrl+,", { "aria-keyshortcuts": "Control+,", onClick: () => api.getState().openSettings() })}
     </div>
   );
 }

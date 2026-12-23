@@ -8,6 +8,7 @@
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::contract::{Code, Error, MediaInfo, Result, Still, Time, VideoInfo};
 use crate::image::Rgba;
@@ -180,7 +181,7 @@ fn decode(file: &Path, demuxer: &str, video: &VideoInfo, (w, h): (u32, u32), mut
     })?;
     close(at, rows, &mut sums);
     if turned == 1 {
-        return Ok(Rgba { width: w, height: h, data: lying });
+        return Ok(Rgba { width: w, height: h, data: Arc::new(lying) });
     }
     let (sh, w, h) = (sh as usize, w as usize, h as usize);
     let mut data = Vec::with_capacity(w * h * 4);
@@ -199,7 +200,7 @@ fn decode(file: &Path, demuxer: &str, video: &VideoInfo, (w, h): (u32, u32), mut
             data.extend_from_slice(&lying[(fy * sw + fx) * 4..][..4]);
         }
     }
-    Ok(Rgba { width: w as u32, height: h as u32, data })
+    Ok(Rgba { width: w as u32, height: h as u32, data: Arc::new(data) })
 }
 
 #[cfg(test)]

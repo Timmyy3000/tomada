@@ -1,14 +1,132 @@
 /*
- * Colour themes (24A): a palette tints the five chrome surfaces and the six interaction tokens, per appearance.
- * Default is tokens.css unchanged. The viewer well, footage, track roles and status colours never change.
+ * Colour themes. Neutral is tokens.css, with no data-palette. Every other palette stands on Slate, the default until
+ * 0.3.0: the first three blocks, which are Slate itself, and all the others change are its six chrome surfaces and
+ * six interaction tokens. Footage, clip and track colours stay.
  * <html data-palette> is set by ThemeSync; SWATCHES in features/settings/palettes.ts mirrors panel/hover/accent.
  */
+
+:root[data-palette] {
+  --color-canvas: #fafaf8;
+  --color-panel: #f4f4f1;
+  --color-raised: #ffffff;
+  --color-hover: #edeeeb;
+  --color-pressed: #dadbd8;
+  --color-selected: #e8edff;
+  --color-rule: #e4e5e3;
+  --color-control-border: #767b85;
+  --color-text: #191a1e;
+  --color-text-muted: #585e69;
+  --color-accent: #324de4;
+  --color-accent-hover: #273bcd;
+  --color-accent-pressed: #202fa8;
+  --color-on-accent: #ffffff;
+  --color-focus: #3548cc;
+  --color-warning: #884600;
+  --color-error: #bd2938;
+  --color-playhead: #d43330;
+  --meter-ok: #388261;
+  --color-tab: var(--color-raised);
+  --color-switch-off: var(--color-control-border);
+  --color-field: var(--color-hover);
+  --color-text-soft: var(--color-text);
+  --color-text-dim: var(--color-text-muted);
+  --color-on-selected: var(--color-accent);
+  --color-primary: var(--color-text);
+  --color-primary-hover: color-mix(in srgb, var(--color-text) 88%, var(--color-canvas));
+  --color-primary-pressed: color-mix(in srgb, var(--color-text) 76%, var(--color-canvas));
+  --color-on-primary: var(--color-canvas);
+  --color-error-bg: color-mix(in srgb, var(--color-error) 9%, var(--color-panel));
+  --color-popover: var(--color-raised);
+  --color-menu: var(--color-popover);
+  --color-menu-control: var(--color-control);
+  --color-dialog: var(--color-panel);
+  --color-composer: var(--color-raised);
+  --color-control: var(--color-pressed);
+  --color-bubble: var(--color-hover);
+  --color-track: var(--color-pressed);
+  --color-fill: var(--color-text-muted);
+  --color-knob: var(--color-text);
+  --color-ring: var(--color-text);
+  --color-key: var(--color-control-border);
+  --color-icon-off: color-mix(in srgb, var(--color-text-muted) 55%, transparent);
+  --color-text-off: color-mix(in srgb, var(--color-text-muted) 65%, transparent);
+  --color-send-off: var(--color-pressed);
+  --color-on-send-off: var(--color-text-muted);
+  --color-fader: var(--color-text);
+  --color-fader-rail: var(--color-pressed);
+  --clip-bed: color-mix(in srgb, var(--color-text) 4%, var(--color-panel));
+  --clip-graphic: var(--color-hover);
+  --clip-selected: color-mix(in srgb, var(--color-accent) 30%, var(--color-panel));
+  --clip-selected-ink: var(--color-text);
+  --clip-key: var(--color-text-muted);
+  /* The viewer's own, the same in light and dark. */
+  --color-viewer: #151619;
+  --color-viewer-label: #fafaf8;
+  --color-viewer-muted: #bfc1c8;
+  --color-viewer-focus: #a8beff;
+  --color-viewer-playhead: #ff918a;
+  --color-well-raised: #24262b;
+  --color-well-rule: #34363d;
+  --color-well-text-muted: #b4b7c2;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette]:not([data-theme="light"]) {
+    --color-canvas: #151619;
+    --color-panel: #1c1d21;
+    --color-raised: #24262b;
+    --color-hover: #2c2e34;
+    --color-pressed: #383a42;
+    --color-selected: #262f50;
+    --color-rule: #34363d;
+    --color-control-border: #818595;
+    --color-text: #f5f5f6;
+    --color-text-muted: #b4b7c2;
+    --color-accent: #a5baff;
+    --color-accent-hover: #bccbff;
+    --color-accent-pressed: #8faaff;
+    --color-on-accent: #111a36;
+    --color-focus: #c1d0ff;
+    --color-warning: #ffcb83;
+    --color-error: #ff9b9b;
+    --color-playhead: #ff918a;
+    --meter-ok: #6eba8e;
+    --color-tab: var(--color-pressed);
+    --color-switch-off: var(--color-pressed);
+    --clip-bed: var(--color-canvas); /* the clips keep their colours: a lighter row would swallow them */
+  }
+}
+:root[data-palette][data-theme="dark"] {
+  --color-canvas: #151619;
+  --color-panel: #1c1d21;
+  --color-raised: #24262b;
+  --color-hover: #2c2e34;
+  --color-pressed: #383a42;
+  --color-selected: #262f50;
+  --color-rule: #34363d;
+  --color-control-border: #818595;
+  --color-text: #f5f5f6;
+  --color-text-muted: #b4b7c2;
+  --color-accent: #a5baff;
+  --color-accent-hover: #bccbff;
+  --color-accent-pressed: #8faaff;
+  --color-on-accent: #111a36;
+  --color-focus: #c1d0ff;
+  --color-warning: #ffcb83;
+  --color-error: #ff9b9b;
+  --color-playhead: #ff918a;
+  --meter-ok: #6eba8e;
+  --color-tab: var(--color-pressed);
+  --color-switch-off: var(--color-pressed);
+  --clip-bed: var(--color-canvas); /* the clips keep their colours: a lighter row would swallow them */
+}
 
 :root[data-palette="ocean"] {
   --color-canvas: #eaf2f6;
   --color-panel: #f6fbfd;
   --color-raised: #fcfeff;
   --color-hover: #e0edf3;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #c7d9e3;
   --color-accent: #005c82;
   --color-accent-hover: #004d70;
@@ -23,6 +141,8 @@
     --color-panel: #182631;
     --color-raised: #203440;
     --color-hover: #274354;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #385566;
     --color-accent: #69c7f2;
     --color-accent-hover: #8ad7fa;
@@ -37,6 +157,8 @@
   --color-panel: #182631;
   --color-raised: #203440;
   --color-hover: #274354;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #385566;
   --color-accent: #69c7f2;
   --color-accent-hover: #8ad7fa;
@@ -51,6 +173,8 @@
   --color-panel: #f6fbf8;
   --color-raised: #fcfefd;
   --color-hover: #e1eee6;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #c9dcd1;
   --color-accent: #146042;
   --color-accent-hover: #0c5035;
@@ -65,6 +189,8 @@
     --color-panel: #1b2925;
     --color-raised: #243831;
     --color-hover: #30483f;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #415b51;
     --color-accent: #8ddbb2;
     --color-accent-hover: #a5e7c4;
@@ -79,6 +205,8 @@
   --color-panel: #1b2925;
   --color-raised: #243831;
   --color-hover: #30483f;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #415b51;
   --color-accent: #8ddbb2;
   --color-accent-hover: #a5e7c4;
@@ -93,6 +221,8 @@
   --color-panel: #fbf8fd;
   --color-raised: #fefcff;
   --color-hover: #eee5f3;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #dccfe4;
   --color-accent: #733c88;
   --color-accent-hover: #603172;
@@ -107,6 +237,8 @@
     --color-panel: #2b2231;
     --color-raised: #392b40;
     --color-hover: #4a3651;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #60476a;
     --color-accent: #d7a5f0;
     --color-accent-hover: #e4bef8;
@@ -121,6 +253,8 @@
   --color-panel: #2b2231;
   --color-raised: #392b40;
   --color-hover: #4a3651;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #60476a;
   --color-accent: #d7a5f0;
   --color-accent-hover: #e4bef8;
@@ -135,6 +269,8 @@
   --color-panel: #fdf9f6;
   --color-raised: #fffdfc;
   --color-hover: #f4e7de;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #e5d3c7;
   --color-accent: #913f18;
   --color-accent-hover: #7b3312;
@@ -149,6 +285,8 @@
     --color-panel: #302622;
     --color-raised: #40302a;
     --color-hover: #503a32;
+    --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+    --color-control: var(--color-hover);
     --color-rule: #664c41;
     --color-accent: #fbb78d;
     --color-accent-hover: #ffcca8;
@@ -163,6 +301,8 @@
   --color-panel: #302622;
   --color-raised: #40302a;
   --color-hover: #503a32;
+  --color-pressed: color-mix(in srgb, var(--color-text) 10%, var(--color-hover));
+  --color-control: var(--color-hover);
   --color-rule: #664c41;
   --color-accent: #fbb78d;
   --color-accent-hover: #ffcca8;

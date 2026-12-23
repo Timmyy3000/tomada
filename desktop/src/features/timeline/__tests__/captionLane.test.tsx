@@ -1,10 +1,13 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, configure, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack, clampCueEdge, formatTenths } from "../../../domain/captions";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { CaptionLane } from "../CaptionLane";
+
+// As the app runs: React calls an updater twice, the second time after the event it came from is over.
+configure({ reactStrictMode: true });
 
 // 30 fps, one pixel per frame: a 15 px drag is half a second.
 async function setup(locked = false) {
@@ -16,7 +19,7 @@ async function setup(locked = false) {
     { id: "q3", start: 480, end: 600, text: "Let it steep for a minute." },
   ]);
   await act(() => store.getState().edit({ type: "setCaptions", captions: { ...track, locked } }, "x"));
-  const lane = () => <CaptionLane seq={store.getState().project!.sequence} top={26} ppf={1} width={960} headerWidth={144} />;
+  const lane = () => <CaptionLane seq={store.getState().project!.sequence} top={26} ppf={1} width={960} headerWidth={76} />;
   const view = render(<StoreContext.Provider value={store}>{lane()}</StoreContext.Provider>);
   store.subscribe(() => view.rerender(<StoreContext.Provider value={store}>{lane()}</StoreContext.Provider>));
   return { store, view, user: userEvent.setup({ delay: null }) };
@@ -39,9 +42,9 @@ describe("CC lane (18C, 18E)", () => {
     const h = edge(view, 1, "end");
     fireEvent.pointerDown(h, { button: 0, clientX: 100, pointerId: 1 });
     fireEvent.pointerMove(h, { clientX: 90.4, pointerId: 1 });
-    expect(screen.getByRole("status")).toHaveTextContent("0:15.6");
+    expect(screen.getByRole("status")).toHaveTextContent("Ends 0:15.20");
     fireEvent.pointerMove(h, { clientX: 85, pointerId: 1 });
-    expect(screen.getByRole("status")).toHaveTextContent("0:15.5");
+    expect(screen.getByRole("status")).toHaveTextContent("Ends 0:15.15");
     expect(cue(store, "q2").end).toBe(480);
     fireEvent.pointerUp(h, { clientX: 85, pointerId: 1 });
     await act(async () => {});
@@ -77,6 +80,11 @@ describe("CC lane (18C, 18E)", () => {
     await user.click(screen.getByRole("button", { name: "Unlock captions" }));
     expect(store.getState().project!.sequence.captions!.locked).toBe(false);
     expect(view.container.querySelectorAll("[data-edge]")).toHaveLength(6);
+    await user.click(screen.getByRole("button", { name: "Captions row" }));
+    await user.click(screen.getByRole("menuitem", { name: "Lock" }));
+    expect(screen.getByRole("button", { name: "Captions row" })).toHaveFocus();
+    expect(store.getState().project!.sequence.captions!.locked).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Unlock captions" }));
     await user.click(screen.getByRole("button", { name: "Hide captions" }));
     expect(store.getState().project!.sequence.captions!.hidden).toBe(true);
     expect(screen.getByRole("button", { name: "Show captions" })).toHaveAttribute("aria-pressed", "true");

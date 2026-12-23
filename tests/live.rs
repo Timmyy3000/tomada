@@ -1,0 +1,603 @@
+//! The live preview: what it shows is the engine's own still, at any size,
+//! however it is asked for. Needs ffmpeg and a graphics adapter.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{json, Value};
+use tomada::{Op, Stream, Time, Workspace};
+
+const P: &str = "film.toma";
+const W: u32 = 160;
+const H: u32 = 90;
+
+struct Root(PathBuf);
+
+impl Root {
+    fn new(name: &str) -> Root {
+        let dir = std::env::temp_dir().join(format!("tomada-live-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (file, source) in [("one.mp4", "testsrc2=size=320x180:rate=30:duration=3"), ("two.mp4", "smptebars=size=160x90:rate=30:duration=3")] {
+            let status = Command::new("ffmpeg")
+                .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+                .arg(dir.join(file))
+                .status()
+                .expect("run ffmpeg");
+            assert!(status.success());
+        }
+        Root(dir.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A clip that is made smaller, one of the canvas's own size after a second,
+/// and words over both. Returns the revisions before and after the words.
+fn build(root: &Root) -> (i64, i64) {
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let mut clip = |id: &str, file: &str, start: i64| Op::AddClip { id: Some(id.into()), media: ws.media_import(P, file).unwrap().hash, stream: Stream::Video, track: 0, start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false };
+    let clips = [clip("a", "one.mp4", 0), clip("b", "two.mp4", 1)];
+    let plain = ws.edit_apply(P, 0, &clips, None, None).unwrap().revision;
+    let cue: Op = serde_json::from_value(json!({ "op": "add_cue", "id": "c", "start": "1/2", "end": "3/2", "text": "Hello" })).unwrap();
+    (plain, ws.edit_apply(P, plain, &[cue], None, None).unwrap().revision)
+}
+
+/// A live engine and the page's end of its connection.
+struct Live {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    stream: Option<TcpStream>,
+}
+
+struct Got {
+    request: i32,
+    frame: i32,
+    size: (i32, i32),
+    pixels: Vec<u8>,
+}
+
+impl Live {
+    fn start(root: &Root) -> Live {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
+            .args(["--live", "--no-app", "--root"])
+            .arg(&root.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (input, output) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
+        Live { child, input, output, stream: None }
+    }
+
+    fn say(&mut self, line: Value) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn hear(&mut self) -> Value {
+        let mut line = String::new();
+        assert!(self.output.read_line(&mut line).unwrap() > 0, "the engine ended");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Open the film and connect as the page does.
+    fn open(&mut self, id: i32) -> Value {
+        self.say(json!({ "do": "open", "id": id, "project": P, "width": W, "height": H }));
+        let said = self.hear();
+        let address = said["opened"]["stream"].as_str().unwrap_or_else(|| panic!("{said}"));
+        let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        // Somebody who does not know the address gets nothing, and does not use it up.
+        let mut other = TcpStream::connect(host).unwrap();
+        other.write_all(b"GET /guess HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut refused = String::new();
+        other.read_to_string(&mut refused).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 404"), "{refused}");
+        let mut stream = TcpStream::connect(host).unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let (mut head, mut byte) = (Vec::new(), [0]);
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 200"));
+        self.stream = Some(stream);
+        said
+    }
+
+    /// The next sharp frame. A soft one may come before it, for the same place.
+    fn frame(&mut self) -> Got {
+        let (first, soft) = self.any_frame();
+        if !soft {
+            return first;
+        }
+        let (next, soft) = self.any_frame();
+        assert!(!soft || next.request > first.request, "one soft frame at the most for a request");
+        assert!(next.request > first.request || next.frame >= first.frame);
+        if soft { self.frame() } else { next }
+    }
+
+    fn any_frame(&mut self) -> (Got, bool) {
+        let stream = self.stream.as_mut().unwrap();
+        let mut head = [0; 64];
+        stream.read_exact(&mut head).unwrap();
+        assert_eq!(&head[..4], b"TMLV");
+        let int = |i: usize| i32::from_le_bytes(head[i * 4..][..4].try_into().unwrap());
+        let mut pixels = vec![0; (int(4) * int(5) * 4) as usize];
+        stream.read_exact(&mut pixels).unwrap();
+        (Got { request: int(1), frame: int(2), size: (int(4), int(5)), pixels }, int(6) != 1)
+    }
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        let _ = self.child.wait();
+    }
+}
+
+fn rgb(rgba: &[u8]) -> Vec<u8> {
+    assert!(rgba.chunks_exact(4).all(|p| p[3] == 255), "the picture is opaque");
+    rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+}
+
+/// The still, each pixel the mean of the four it covers.
+fn half(still: &[u8]) -> Vec<f64> {
+    let (w, h) = (W as usize, H as usize);
+    let at = |x: usize, y: usize, c: usize| f64::from(still[(y * w + x) * 3 + c]);
+    let mut out = Vec::new();
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            out.extend((0..3).map(|c| (at(2 * x, 2 * y, c) + at(2 * x + 1, 2 * y, c) + at(2 * x, 2 * y + 1, c) + at(2 * x + 1, 2 * y + 1, c)) / 4.0));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_live_frame_is_the_engines_own_still() {
+    let root = Root::new("still");
+    let (plain, words) = build(&root);
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    let mut still = |revision: i64, frame: i32| stills.render_frame_pixels_clean(P, Some(revision), i64::from(frame)).unwrap().1;
+    let mut live = Live::start(&root);
+    let said = live.open(1);
+    assert_eq!((&said["id"], &said["opened"]["frames"], &said["opened"]["frame_rate"]), (&json!(1), &json!(60), &json!("30")));
+
+    // Anywhere, in any order, at each revision and at two sizes.
+    let mut id = 1;
+    for (revision, frame) in [(words, 0), (words, 20), (plain, 20), (words, 21), (words, 45), (words, 29), (words, 30), (plain, 59), (words, 0)] {
+        for (w, h) in [(W, H), (W / 2, H / 2)] {
+            id += 1;
+            live.say(json!({ "do": "show", "id": id, "frame": frame, "revision": revision, "width": w, "height": h }));
+            let got = live.frame();
+            assert_eq!((got.request, got.frame, got.size), (id, frame, (w as i32, h as i32)));
+            let (seen, right) = (rgb(&got.pixels), still(revision, frame));
+            if w == W {
+                assert!(seen == right, "frame {frame} of revision {revision}");
+            } else {
+                let worst = seen.iter().zip(half(&right)).map(|(a, b)| (f64::from(*a) - b).abs()).fold(0.0, f64::max);
+                assert!(worst <= 1.0, "frame {frame} of revision {revision} at half its size is off by {worst}");
+            }
+        }
+    }
+    assert!(still(plain, 20) != still(words, 20), "the words show");
+
+    // Played over the cut from one clip to the other, to the end.
+    id += 1;
+    live.say(json!({ "do": "play", "id": id, "frame": 10, "revision": words, "width": W, "height": H }));
+    for frame in 10..60 {
+        let got = live.frame();
+        assert_eq!((got.request, got.frame), (id, frame));
+        assert!(rgb(&got.pixels) == still(words, frame), "frame {frame} while playing");
+    }
+    assert_eq!(live.hear(), json!({ "id": id, "ended": {} }));
+
+    // Nothing of it was written beside the project.
+    let mut names: Vec<_> = std::fs::read_dir(&root.0).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["film.toma", "one.mp4", "two.mp4"]);
+}
+
+#[test]
+fn only_the_newest_request_counts() {
+    let root = Root::new("newest");
+    let (_, head) = build(&root);
+    let mut live = Live::start(&root);
+    live.open(1);
+    let ask = |what: &str, id: i32, frame: i32| json!({ "do": what, "id": id, "frame": frame, "revision": head, "width": W, "height": H });
+    // The clock runs ahead: what it has passed is left out, and the order stays.
+    live.say(ask("play", 2, 0));
+    assert_eq!(live.frame().frame, 0);
+    live.say(json!({ "do": "at", "frame": 40 }));
+    let mut last = 0;
+    while last < 59 {
+        let got = live.frame();
+        assert!(got.request == 2 && got.frame > last);
+        last = got.frame;
+    }
+    assert_eq!(live.hear()["id"], 2);
+    // A hand that drags over the film: the last place is what comes last, and nothing older after it.
+    for id in 3..40 {
+        live.say(ask("show", id, id));
+    }
+    let mut request = 2;
+    while request < 39 {
+        let got = live.frame();
+        assert!(got.request > request && got.frame == got.request);
+        request = got.request;
+    }
+    // An id that is not newer changes nothing; resting and waking does not either.
+    live.say(ask("show", 38, 5));
+    live.say(json!({ "do": "rest", "id": 40 }));
+    live.say(ask("show", 41, 7));
+    let got = live.frame();
+    assert_eq!((got.request, got.frame), (41, 7));
+}
+
+#[test]
+fn what_cannot_be_done_is_answered_and_the_engine_goes_on() {
+    let root = Root::new("wrong");
+    let (_, head) = build(&root);
+    let mut live = Live::start(&root);
+    let show = |id: i32, frame: i32, w: u32| json!({ "do": "show", "id": id, "frame": frame, "revision": head, "width": w, "height": H });
+    let refused = |live: &mut Live, line: Value, code: &str| {
+        let id = line["id"].clone();
+        live.say(line);
+        let said = live.hear();
+        assert_eq!((&said["id"], &said["failed"]["code"]), (&id, &json!(code)), "{said}");
+    };
+    refused(&mut live, show(1, 0, W), "invalid_request");
+    refused(&mut live, json!({ "do": "open", "id": 2, "project": "none.toma", "width": W, "height": H }), "not_found");
+    refused(&mut live, json!({ "do": "open", "id": 3, "project": P, "width": 7680, "height": 4320 }), "invalid_request");
+    refused(&mut live, json!({ "do": "dance", "id": 4 }), "invalid_request");
+    live.open(5);
+    refused(&mut live, show(6, 0, W + 1), "invalid_request");
+    refused(&mut live, show(7, 60, W), "invalid_request");
+    live.say(show(8, 59, W));
+    assert_eq!(live.frame().frame, 59);
+    // Opened again, as after the page was loaded anew.
+    live.open(9);
+    live.say(show(10, 3, W));
+    assert_eq!(live.frame().frame, 3);
+}
+
+/// The first look at a new place comes from small copies: the very frame that was asked for, only softer.
+#[test]
+fn a_soft_frame_is_the_same_frame() {
+    let root = Root::new("soft");
+    let (_, head) = build(&root);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    ws.live_prepare(&film);
+    assert!(ws.live_soft(&film, 7, (W, H)).unwrap().is_none(), "no copies yet");
+    ws.live_copies(&film, 7).unwrap();
+    let began = std::time::Instant::now();
+    while ws.live_copied().0 < 180 {
+        assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let off = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / a.len() as f64;
+    for frame in [7, 24, 38, 55] {
+        let soft = ws.live_soft(&film, frame, (W, H)).unwrap().expect("copied");
+        let own = off(&soft, &ws.live_frame(&film, frame, (W, H)).unwrap());
+        assert!(own < 5.0, "frame {frame} is off by {own}");
+        // The colour bars of the second clip stand still.
+        if frame < 30 {
+            for other in [frame - 2, frame + 2] {
+                let theirs = off(&soft, &ws.live_frame(&film, other, (W, H)).unwrap());
+                assert!(own < theirs, "frame {frame} looks more like {other}: {own} and {theirs}");
+            }
+        }
+    }
+    // Where the sharp one is as quick, there is no soft one.
+    ws.live_frame(&film, 12, (W, H)).unwrap();
+    assert!(ws.live_soft(&film, 12, (W, H)).unwrap().is_none() && ws.live_soft(&film, 13, (W, H)).unwrap().is_none());
+    // Asked for again, nothing is copied twice.
+    ws.live_copies(&film, 50).unwrap();
+    ws.live_rest();
+    assert_eq!(ws.live_copied().0, 180);
+}
+
+/// Many short clips of long files: those that have ended make room, so the next is open before every cut.
+#[test]
+fn every_clip_of_a_quick_edit_is_open_before_its_cut() {
+    let root = Root::new("cuts");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let media = ["one.mp4", "two.mp4"].map(|f| ws.media_import(P, f).unwrap().hash);
+    // Two thirds of a second each, from places that go to and fro in the two files.
+    let length = Time::new(2, 3).unwrap();
+    let clips: Vec<Op> = (0..15i64)
+        .map(|i| Op::AddClip { id: Some(format!("c{i}")), media: media[i as usize % 2].clone(), stream: Stream::Video, track: 0, start: Time::new(2 * i, 3).unwrap(), source_in: Time::new((i * 7) % 20, 10).unwrap(), duration: length, gains: vec![], resampler: None, framing: None, still: false })
+        .collect();
+    let head = ws.edit_apply(P, 0, &clips, None, None).unwrap().revision;
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    for frame in 0..300 {
+        let opened = ws.frame_decoders_started();
+        ws.live_frame(&film, frame, (W, H)).unwrap();
+        assert!(frame == 0 || ws.frame_decoders_started() == opened, "frame {frame} waited for a decoder");
+        if frame % 10 == 0 {
+            ws.live_ahead(&film, frame, || false).unwrap();
+        }
+        assert!(ws.live_held().0 <= 8);
+    }
+}
+
+/// The next clip is open before its first frame is due, and resting lets go of everything.
+#[test]
+fn clips_are_opened_ahead_and_let_go_of() {
+    let root = Root::new("ahead");
+    let (_, head) = build(&root);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    let first = ws.live_frame(&film, 5, (W, H)).unwrap();
+    assert_eq!(ws.live_held().0, 1);
+    ws.live_ahead(&film, 5, || true).unwrap();
+    assert_eq!(ws.live_held().0, 1, "told to stop");
+    for _ in 0..2 {
+        ws.live_ahead(&film, 5, || false).unwrap();
+        assert_eq!(ws.live_held().0, 2, "the clip in the picture and the one after it, once");
+    }
+    assert!(ws.live_held().1 > 0);
+    ws.live_rest();
+    assert_eq!(ws.live_held(), (0, 0));
+    assert!(ws.live_frame(&film, 5, (W, H)).unwrap() == first);
+}
+
+/// A film of clips of one long file, each drawn while it plays and compared with the engine's own still at `checked`.
+/// How many decoders were started for all of it.
+fn decoders_while_playing(name: &str, ops: impl Fn(&str) -> Vec<Op>, frames: i64, checked: &[i64]) -> u64 {
+    let root = Root::new(name);
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=13", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p"])
+        .arg(root.0.join("long.mp4"))
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success());
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let media = ws.media_import(P, "long.mp4").unwrap().hash;
+    let head = ws.edit_apply(P, 0, &ops(&media), None, None).unwrap().revision;
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    ws.live_playing(true);
+    let film = ws.live_film(P, Some(head)).unwrap();
+    for frame in 0..frames {
+        let seen = ws.live_frame(&film, frame, (W, H)).unwrap();
+        if checked.contains(&frame) {
+            let still = stills.render_frame_pixels_clean(P, Some(head), frame).unwrap().1;
+            assert!(rgb(&seen) == still[..], "frame {frame} of {name}");
+        }
+        if frame % 10 == 0 {
+            ws.live_ahead(&film, frame, || false).unwrap();
+        }
+    }
+    ws.frame_decoders_started()
+}
+
+fn placed(id: usize, media: &str, track: u32, source_in: i64, seconds: i64, scale: f64) -> [Op; 2] {
+    let id = format!("c{id}");
+    let clip = Op::AddClip { id: Some(id.clone()), media: media.into(), stream: Stream::Video, track, start: Time::ZERO, source_in: Time::int(source_in), duration: Time::int(seconds), gains: vec![], resampler: None, framing: None, still: false };
+    [clip, Op::SetTransform { clip: id, x: Some(track as f64 * 9.0 - 20.0), y: None, scale: Some(scale), rotation: None, opacity: None, framing: None }]
+}
+
+#[test]
+fn one_decoder_lasts_for_a_long_clip() {
+    let started = decoders_while_playing("lasts", |media| placed(0, media, 0, 1, 12, 0.9).to_vec(), 330, &[0, 239, 240, 241, 242, 329]);
+    assert_eq!(started, 1);
+}
+
+#[test]
+fn six_pictures_at_once_keep_six_decoders() {
+    let started = decoders_while_playing("six", |media| (0..6).flat_map(|i| placed(i, media, i as u32, 2 * i as i64, 3, 0.4)).collect(), 60, &[0, 1, 30, 59]);
+    assert_eq!(started, 6);
+}
+
+/// A picture over its own larger copy is read once for both.
+#[test]
+fn the_same_frame_twice_is_read_once() {
+    let started = decoders_while_playing("twice", |media| [placed(0, media, 0, 1, 3, 0.9), placed(1, media, 1, 1, 3, 0.4)].concat(), 60, &[0, 1, 30, 59]);
+    assert_eq!(started, 1);
+}
+
+/// More pictures than decoders are kept for: the others share some, which are counted too.
+#[test]
+fn a_frame_of_very_many_pictures_is_still_drawn() {
+    let started = decoders_while_playing("many", |media| (0..20).flat_map(|i| placed(i, media, i as u32, i as i64 % 10, 3, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect(), 12, &[0, 5, 11]);
+    assert!(started > 16, "{started}");
+}
+
+/// A clip that starts a little later in its file than the others from the same second.
+fn shifted(op: Op, by: usize) -> Op {
+    match op {
+        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing, still } => {
+            let source_in = source_in.plus(Time::new(by as i64, 30).unwrap()).unwrap();
+            Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing, still }
+        }
+        op => op,
+    }
+}
+
+/// Somebody who connects and says nothing, or says it slowly, does not keep the page waiting.
+#[test]
+fn a_silent_connection_holds_nobody_up() {
+    let root = Root::new("silent");
+    build(&root);
+    let mut live = Live::start(&root);
+    live.say(json!({ "do": "open", "id": 1, "project": P, "width": W, "height": H }));
+    let said = live.hear();
+    let address = said["opened"]["stream"].as_str().unwrap();
+    let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let silent: Vec<TcpStream> = (0..3).map(|_| TcpStream::connect(host).unwrap()).collect();
+    let mut slow = TcpStream::connect(host).unwrap();
+    slow.write_all(b"GET /").unwrap();
+    let began = std::time::Instant::now();
+    let mut page = TcpStream::connect(host).unwrap();
+    write!(page, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut head = [0; 12];
+    page.read_exact(&mut head).unwrap();
+    assert!(&head == b"HTTP/1.1 200" && began.elapsed().as_secs() < 3, "{:?} after {:?}", String::from_utf8_lossy(&head), began.elapsed());
+    // The address works once.
+    if let Ok(mut again) = TcpStream::connect(host) {
+        let _ = write!(again, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let mut said = Vec::new();
+        let _ = again.read_to_end(&mut said);
+        assert!(!said.starts_with(b"HTTP/1.1 200"));
+    }
+    drop((silent, slow));
+}
+
+/// Two clips of a long file at once, playing, with memory for so many decoders.
+fn two_playing(name: &str, decoders: f64) -> (Root, Workspace, tomada::Film) {
+    use tomada::live::budget;
+    let root = Root::new(name);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    let status = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=30:duration=13", "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p"])
+        .arg(root.0.join("long.mp4"))
+        .status()
+        .expect("run ffmpeg");
+    assert!(status.success());
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let media = ws.media_import(P, "long.mp4").unwrap().hash;
+    let ops = [placed(0, &media, 0, 0, 7, 0.4), placed(1, &media, 1, 5, 7, 0.4)].concat();
+    let head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
+    let room = (budget::decoder(160 * 90, budget::THREADS[0]) as f64 * decoders) as u64;
+    let limit = (100u64..2000).map(|mb| mb << 20).find(|limit| budget::shares(*limit).decoders >= room).unwrap();
+    ws.watch_live();
+    ws.live_limit(limit);
+    ws.live_playing(true);
+    let film = ws.live_film(P, Some(head)).unwrap();
+    ws.live_frame(&film, 0, (W, H)).unwrap();
+    ws.live_ahead(&film, 0, || false).unwrap();
+    assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (2, 2));
+    (root, ws, film)
+}
+
+/// Going on further ahead is for all clips or for none: with room for one of two, nothing is started, however often it is tried.
+#[test]
+fn a_leap_there_is_no_room_for_starts_nothing() {
+    let (_root, mut ws, film) = two_playing("leap", 3.3);
+    for frame in 1..12 {
+        assert!(!ws.live_leap(&film, 60 + frame).unwrap());
+        ws.live_frame(&film, frame, (W, H)).unwrap();
+        ws.live_ahead(&film, frame, || false).unwrap();
+    }
+    assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (2, 2));
+    let (_root, mut ws, film) = two_playing("leaps", 4.3);
+    assert!(ws.live_leap(&film, 60).unwrap());
+    let began = std::time::Instant::now();
+    while !ws.live_there(&film, 60) {
+        assert!(began.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (4, 4));
+    ws.live_frame(&film, 60, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 4, "those are the ones it goes on with");
+}
+
+/// A click on another place while it plays opens that place anew; a picture that is late reads on.
+#[test]
+fn a_new_place_far_ahead_is_not_read_up_to() {
+    let (_root, mut ws, film) = two_playing("click", 10.0);
+    ws.live_frame(&film, 40, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 2, "late: read on");
+    ws.live_playing(false);
+    ws.live_playing(true);
+    ws.live_arrive(&film, 149).unwrap();
+    ws.live_frame(&film, 149, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 4, "asked for: opened there");
+}
+
+/// A sheet of frames reads each clip once, for the frames it shows alone, beside the decoders
+/// a live preview keeps, and takes none of them away.
+#[test]
+fn a_sheet_reads_each_clip_in_one_pass_beside_a_live_preview() {
+    let (root, mut ws, film) = two_playing("sheet", 10.0);
+    let sheet = |ws: &mut Workspace| ws.render_sheet(P, None, false, None, &tomada::Moments::default(), None, false, true).unwrap();
+    let seen = sheet(&mut ws);
+    assert_eq!((seen.frames.len(), ws.frame_decoders_started(), ws.live_held().0), (12, 4, 2));
+    ws.live_frame(&film, 1, (W, H)).unwrap();
+    assert_eq!(ws.frame_decoders_started(), 4, "the preview reads on");
+    // The same sheet as one from an engine that serves no preview.
+    let mut other = Workspace::without_cache(&root.0).unwrap();
+    assert_eq!(sheet(&mut other).pixels_sha256, seen.pixels_sha256);
+}
+
+/// A film of `size` with light and a shadow round graphics, a shadow behind a
+/// small clip, and blocks that open over the cut at one second.
+fn with_effects(ws: &mut Workspace, root: &Root, name: &str, (w, h): (u32, u32)) -> i64 {
+    ws.project_create_timeline(name, w, h, Time::int(30), Some(48000)).unwrap();
+    std::fs::write(root.0.join("mark.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 20"><path d="M0 0h60v20h-60z" fill="#ffd070"/></svg>"##).unwrap();
+    let svg = ws.asset_import(name, "mark.svg", tomada::AssetKind::Svg).unwrap().hash;
+    let (one, two) = (ws.media_import(name, "one.mp4").unwrap().hash, ws.media_import(name, "two.mp4").unwrap().hash);
+    let clip = |id: &str, media: &str, start: i64, track: u32| json!({ "op": "add_clip", "id": id, "media": media, "stream": "video", "track": track, "start": start, "source_in": 0, "duration": 1 });
+    let by = w as f64 / 160.0;
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        clip("a", &one, 0, 0),
+        clip("b", &two, 1, 0),
+        clip("small", &one, 1, 1),
+        { "op": "set_transform", "clip": "small", "scale": 0.3, "x": 40.0 * by, "y": 20.0 * by },
+        { "op": "add_effect", "clip": "small", "effect": "soft_shadow", "params": { "radius": 30, "offset": { "x": 0, "y": 20 } } },
+        { "op": "add_vector", "id": "still", "svg": svg, "x": 20.0 * by, "y": 12.0 * by, "scale": by },
+        { "op": "add_effect", "layer": "still", "effect": "glow", "params": { "radius": 12.0 * by } },
+        { "op": "add_vector", "id": "moving", "svg": svg, "x": 20.0 * by, "y": 60.0 * by, "scale": by },
+        { "op": "add_effect", "layer": "moving", "effect": "soft_shadow" },
+        { "op": "set_keyframes", "layer": "moving", "property": "position", "keys": [{ "at": 0, "value": { "x": 20.0 * by, "y": 60.0 * by } }, { "at": 2, "value": { "x": 90.0 * by, "y": 50.0 * by }, "ease": "linear" }] },
+        { "op": "add_transition", "transition": "block_wipe", "from": "a", "to": "b", "before": "1/2", "after": "1/2" }
+    ]))
+    .unwrap();
+    ws.edit_apply(name, 0, &ops, None, None).unwrap().revision
+}
+
+/// Effects and transitions show in the preview as in a still, frame by frame
+/// and in any order, and what the card holds for them stays as it was after
+/// the first time through.
+#[test]
+fn effects_and_transitions_play_as_they_are_drawn() {
+    let root = Root::new("effects");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    let head = with_effects(&mut ws, &root, P, (W, H));
+    let mut live = Workspace::without_cache(&root.0).unwrap();
+    live.watch_live();
+    let film = live.live_film(P, Some(head)).unwrap();
+    assert!(live.live_effects(&film, || false).unwrap());
+    let stills: Vec<Vec<u8>> = (12..50).map(|k| ws.render_frame_pixels_clean(P, Some(head), k).unwrap().1).collect();
+    let mut held = [0, 0];
+    for pass in 0..2 {
+        let frames: Vec<i64> = if pass == 0 { (12..50).collect() } else { (12..50).rev().step_by(3).chain(12..50).collect() };
+        for k in frames {
+            let shown = live.live_frame(&film, k, (W, H)).unwrap();
+            let still = &stills[(k - 12) as usize];
+            assert!(shown.chunks_exact(4).map(|p| &p[..3]).eq(still.chunks_exact(3)), "frame {k}, pass {pass}");
+            held[pass] = live.live_card().max(held[pass]);
+        }
+    }
+    assert!(held[1] <= held[0] * 5 / 4, "{held:?}");
+    live.live_rest();
+    assert_eq!(live.live_card(), 0);
+
+    // At full size: what a frame with all of it holds on the card.
+    let head = with_effects(&mut ws, &root, "large.toma", (1920, 1080));
+    let film = live.live_film("large.toma", Some(head)).unwrap();
+    let most = [28, 29, 30, 31].map(|k| {
+        live.live_frame(&film, k, (960, 540)).unwrap();
+        live.live_card()
+    });
+    let most = most.iter().max().unwrap() >> 20;
+    eprintln!("memory of the card, 1080p with a glow, two shadows and a transition: {most} MB");
+    assert!(most < 400, "{most} MB");
+}

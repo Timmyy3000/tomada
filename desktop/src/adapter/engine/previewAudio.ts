@@ -66,7 +66,7 @@ interface WindowReply {
   sources?: { reused?: unknown; decoded?: unknown };
 }
 
-const bad = (why: string) => new EngineError("protocol", `The preview engine sent a window that doesn't fit: ${why}.`);
+const bad = (why: string) => new EngineError("protocol", `The preview engine sent a window that doesn’t fit: ${why}.`);
 
 function base64Bytes(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -87,7 +87,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 export async function decodeWindow(body: unknown, pin: PreviewPin, a: number, w: number, stateHash?: string): Promise<PcmWindow> {
   const r = (body ?? {}) as WindowReply;
   if (r.revision !== pin.revision) throw bad(`revision ${String(r.revision)}, not ${pin.revision}`);
-  if (typeof r.state_hash !== "string" || (stateHash !== undefined && r.state_hash !== stateHash)) throw bad("the project's state changed within one play");
+  if (typeof r.state_hash !== "string" || (stateHash !== undefined && r.state_hash !== stateHash)) throw bad("the project’s state changed within one play");
   if (r.audio_rate !== pin.rate) throw bad(`rate ${String(r.audio_rate)}, not ${pin.rate}`);
   const end = Math.min(a + w, pin.total);
   if (r.first_sample !== a || r.end_sample !== end) throw bad(`samples ${String(r.first_sample)}..${String(r.end_sample)}, not ${a}..${end}`);
@@ -96,7 +96,7 @@ export async function decodeWindow(body: unknown, pin: PreviewPin, a: number, w:
   const bytes = base64Bytes(r.pcm);
   const frames = end - a;
   if (bytes.length !== frames * 8) throw bad(`${bytes.length} bytes for ${frames} samples`);
-  if ((await sha256Hex(bytes)) !== r.audio_sha256) throw bad("the samples don't match their checksum");
+  if ((await sha256Hex(bytes)) !== r.audio_sha256) throw bad("the samples don’t match their checksum");
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const left = new Float32Array(frames);
   const right = new Float32Array(frames);

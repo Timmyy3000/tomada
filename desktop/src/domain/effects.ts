@@ -30,7 +30,7 @@ export const effectsOf = (c: Clip): Effect[] => c.effects ?? [];
 /** The contract's caps (0.29): a clip's blurs together, as √(r₁² + r₂² + …) with bypassed ones, and its stack length. */
 export const MAX_STACKED_BLUR = 192;
 export const MAX_EFFECTS = 32;
-export const BLUR_LIMIT = "This clip's blur is already at its limit.";
+export const BLUR_LIMIT = "This clip’s blur is already at its limit.";
 
 const stacked = (effects: Effect[]) => Math.sqrt(effects.reduce((sum, e) => sum + e.radius * e.radius, 0));
 
@@ -44,9 +44,9 @@ export const maxRadius = (effects: Effect[], id?: Id): number =>
 
 /** Why the engine would refuse this effect op, in words for the user, or null. */
 export function effectProblem(effects: Effect[], op: EffectOp): string | null {
-  if (op.type === "removeEffect") return effects.some((e) => e.id === op.id) ? null : "That effect isn't on this clip any more.";
+  if (op.type === "removeEffect") return effects.some((e) => e.id === op.id) ? null : "That effect isn’t on this clip any more.";
   if (op.type === "addEffect" && effects.length >= MAX_EFFECTS) return `A clip holds at most ${MAX_EFFECTS} effects.`;
-  if (op.type === "updateEffect" && !effects.some((e) => e.id === op.id)) return "That effect isn't on this clip any more.";
+  if (op.type === "updateEffect" && !effects.some((e) => e.id === op.id)) return "That effect isn’t on this clip any more.";
   const next = applyEffectOp(effects, op);
   return next !== effects && stacked(next) > MAX_STACKED_BLUR ? BLUR_LIMIT : null;
 }

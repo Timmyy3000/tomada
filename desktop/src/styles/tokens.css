@@ -1,7 +1,7 @@
 /*
  * Semantic design tokens. Slashes in token names map to hyphens.
  * Components reference meaning (--color-accent), never raw hex.
- * Light is the default; [data-theme="dark"] or the OS preference switches mode.
+ * These are the Neutral palette (palettes.css holds the others). [data-theme] says light or dark; without it the OS does.
  */
 :root {
   --space-4: 4px;
@@ -10,9 +10,10 @@
   --space-16: 16px;
   --space-24: 24px;
   --space-32: 32px;
-  --radius-control: 10px;
+  --radius-control: 9px;
   --radius-panel: 14px;
-  --radius-dialog: 18px;
+  --radius-dialog: 20px;
+  --radius-popover: 12px;
   --radius-media: 14px;
   --size-target-compact: 32px;
   --size-target-standard: 40px;
@@ -20,47 +21,65 @@
   --size-icon-md: 20px;
   --type-meta-size: 13px;
   --type-meta-leading: 18px;
-  --type-ui-size: 14px;
-  --type-ui-leading: 20px;
+  --type-small-size: 12px;
+  --type-small-leading: 16px;
+  --type-ui-size: 13px;
+  --type-ui-leading: 18px;
+  /* What is read, not pressed: the agent's answers. */
+  --type-reading-size: 14px;
+  --type-reading-leading: 22px;
   --type-title-size: 16px;
   --type-title-leading: 22px;
   --type-heading-size: 24px;
   --type-heading-leading: 32px;
   --type-display-size: 34px;
   --type-display-leading: 42px;
-  --font-sans: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "DM Sans Variable", "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Manrope", "DM Sans", system-ui, sans-serif;
-  --weight-regular: 400;
+  --weight-regular: 450;
+  --weight-medium: 550;
   --weight-semibold: 600;
   --weight-display: 700;
   --stroke-control: 1px;
   --stroke-focus: 2px;
   --space-focus-offset: 2px;
 
-  /* Viewer matte stays neutral in every theme. */
-  --color-viewer: #151619;
-  --color-viewer-label: #fafaf8;
-  --color-viewer-muted: #bfc1c8;
-  --color-viewer-focus: #a8beff;
-  --color-viewer-playhead: #ff918a;
+  /* The viewer stays dark in light too. */
+  --color-viewer: #171717;
+  --color-viewer-label: #ececec;
+  --color-viewer-muted: #a8a8a8;
+  --color-viewer-dim: #8d8d8d;
+  --color-viewer-field: #242424;
+  /* Around the picture when it fills the window. */
+  --color-viewer-canvas: #0d0d0d;
+  /* Where a picture would be, and there is none to show. */
+  --color-viewer-empty: #101010;
+  --color-viewer-focus: #a9c1ff;
+  --color-viewer-playhead: #ffab87;
   --color-viewer-black: #000000;
-  /* Captions are pure white, as the engine burns them in. */
+  /* Captions are pure white, as the engine burns them in; so is what is drawn over a picture. */
   --color-viewer-white: #ffffff;
+  /* Under small text on a picture, and around what is drawn on one. */
+  --color-picture-tag: rgb(0 0 0 / 0.6);
+  --shadow-on-picture: drop-shadow(0 1px 2px rgb(0 0 0 / 0.5));
+  /* Windows' own red for closing a window. */
+  --color-window-close: #c42b1c;
 
-  /* Editor geometry (11L at 1440 × 900). */
-  --toolbar-height: 56px;
-  --rail-width: 44px;
-  --media-width: 240px;
-  --dock-width: 320px;
+  /* Editor geometry at 1440 × 900. */
+  --toolbar-height: 48px;
+  --rail-width: 56px;
+  --media-width: 264px;
+  --dock-width: 428px;
   --timeline-min-height: 193px;
   --radius-small: 8px;
   --radius-tag: 6px;
+  --radius-clip: 6px;
   --radius-thumb: 4px;
 
   /* Viewer well: identical in both themes. */
-  --color-well-raised: #24262b;
-  --color-well-rule: #34363d;
-  --color-well-text-muted: #b4b7c2;
+  --color-well-raised: #2c2c2c;
+  --color-well-rule: #333333;
+  --color-well-text-muted: #a8a8a8;
 
   /* Track clip colours: the same in both themes, shown at --tint-opacity over raised clip bodies. */
   --track-teal: #3fa7a0;
@@ -70,32 +89,103 @@
   --track-amber: #c9973f;
   --track-rose: #c9708a;
 
+  /* What lies over what, over the whole window. A dialog leaves the window buttons free; a popover opened from it lies over it. */
+  --layer-notice: 90;
+  --layer-dialog: 100;
+  --layer-window: 110;
+  --layer-popover: 120;
+  --layer-pointer: 130;
+
   --motion-quick: 140ms;
+  /* What appears: fast at first, so it is there at once. What moves from one place to another. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   color-scheme: light;
 }
 
 :root,
 :root[data-theme="light"] {
-  --color-canvas: #fafaf8;
-  --color-panel: #f4f4f1;
-  --color-raised: #ffffff;
-  --color-hover: #edeeeb;
-  --color-pressed: #dadbd8;
-  --color-selected: #e8edff;
-  --color-rule: #e4e5e3;
-  --color-control-border: #767b85;
-  --color-text: #191a1e;
-  --color-text-muted: #585e69;
-  --color-accent: #324de4;
-  --color-accent-hover: #273bcd;
-  --color-accent-pressed: #202fa8;
+  --color-canvas: #e6e6e5;
+  --color-panel: #f8f8f7;
+  --color-raised: #eeeeed;
+  --color-field: #ececeb;
+  --color-hover: #e0e0de;
+  --color-pressed: #d5d5d3;
+  --color-selected: #dde5ff;
+  --color-rule: rgb(0 0 0 / 0.08);
+  --color-control-border: rgb(0 0 0 / 0.14);
+  --color-text: #1a1a1a;
+  --color-text-soft: #262626;
+  --color-text-muted: #575757;
+  --color-text-dim: #646464;
+  --color-accent: #2c50cf;
+  --color-accent-hover: #2444b4;
+  --color-accent-pressed: #1c3899;
   --color-on-accent: #ffffff;
-  --color-focus: #3548cc;
-  --color-warning: #884600;
-  --color-error: #bd2938;
-  --color-playhead: #d43330;
-  /* Timeline link line at rest: text at 25% light, 34% dark (the chain is 62% in both). */
+  --color-on-selected: #2443ad;
+  --color-focus: #2c50cf;
+  --color-primary: #1d1d1d;
+  --color-primary-hover: #333333;
+  --color-primary-pressed: #000000;
+  --color-on-primary: #ffffff;
+  --color-warning: #8a5a00;
+  --color-error: #b3261e;
+  --color-error-bg: #fbe3e0;
+  /* A danger button pointed at and pressed, and its text then; what went well, as text. Every theme makes its own from these. */
+  --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));
+  --color-error-bg-pressed: color-mix(in srgb, var(--color-error) 12%, var(--color-error-bg));
+  --color-error-strong: color-mix(in srgb, var(--color-error) 75%, var(--color-text));
+  --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
+  --color-playhead: #d4491f;
+  --color-popover: #ffffff;
+  /* A menu, and the fields and buttons in one. Notices keep the popover's colour. */
+  --color-menu: #ececeb;
+  --color-menu-control: #e0e0de;
+  --color-dialog: #fbfbfa;
+  --color-composer: #ffffff;
+  --color-control: #ececeb;
+  --color-tab: #ffffff;
+  --color-bubble: #e9e9e8;
+  --color-track: #d2d2d0;
+  --color-fill: #3a3a3a;
+  --color-knob: #1d1d1d;
+  --color-switch-off: #bdbdbb;
+  --color-switch-knob: #ffffff;
+  --color-ring: #1d1d1d;
+  --color-key: #8b8b8b;
+  --color-icon-off: #b1b1af;
+  --color-text-off: #9c9c9a;
+  --color-send-off: #d8d8d6;
+  --color-on-send-off: #8a8a88;
+  --color-fader: #2a2a2a;
+  --color-fader-rail: #d5d5d3;
+  /* Clips on the timeline: the fill, what is written on it, its waveform and its keys. */
+  --clip-bed: #efefed;
+  --clip-video: #d3dce6;
+  --clip-text: #dad7ea;
+  --clip-graphic: #dfdfdd;
+  --clip-audio: #d0e6dd;
+  --clip-music: #efe1c2;
+  --clip-selected: #b9c8fb;
+  --clip-ink: #3d3d3b;
+  --clip-video-ink: #44515e;
+  --clip-audio-ink: #2b5b4c;
+  --clip-music-ink: #6b5216;
+  --clip-selected-ink: #12204f;
+  --clip-audio-wave: #4a907d;
+  --clip-music-wave: #a07d2a;
+  --clip-gain: #6b5216;
+  --clip-key: #5c5c5a;
+  /* The link line at rest: text at 25% light, 34% dark (the chain is 62% in both). */
   --link-rest-opacity: 0.25;
+  /* Waveform fill: the clip's colour mixed toward the text colour. */
+  --wave-tint: 66%;
+  /* Mixer meters: green to −12 dBFS, amber to 0. Also what went well. */
+  --meter-ok: #2f7a56;
+  --color-scrim: rgb(0 0 0 / 0.4);
+  --shadow-popover: 0 16px 40px rgb(0 0 0 / 0.18);
+  --shadow-dialog: 0 30px 90px rgb(0 0 0 / 0.28);
+  --shadow-lift: 0 6px 18px rgb(0 0 0 / 0.16);
 
   /* Track tints apply to clip bodies only (overlay at 24%); beds stay neutral. */
   --tint-video: #5b8dd9;
@@ -103,61 +193,165 @@
   --tint-audio: #5fa873;
   --tint-title: #a86fc4;
   --tint-opacity: 0.24;
-  /* Waveform fill: the clip's colour mixed toward the text colour (10D frames: #42745d on green). */
-  --wave-tint: 66%;
-  /* Mixer meters (19H): green to −12 dBFS, amber to 0. */
-  --meter-ok: #388261;
   --meter-hot: #d6a043;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --color-canvas: #151619;
-    --color-panel: #1c1d21;
-    --color-raised: #24262b;
-    --color-hover: #2c2e34;
-    --color-pressed: #383a42;
-    --color-selected: #262f50;
-    --color-rule: #34363d;
-    --color-control-border: #818595;
-    --color-text: #f5f5f6;
-    --color-text-muted: #b4b7c2;
-    --color-accent: #a5baff;
-    --color-accent-hover: #bccbff;
-    --color-accent-pressed: #8faaff;
-    --color-on-accent: #111a36;
-    --color-focus: #c1d0ff;
-    --color-warning: #ffcb83;
-    --color-error: #ff9b9b;
-    --color-playhead: #ff918a;
+    --color-canvas: #0d0d0d;
+    --color-panel: #171717;
+    --color-raised: #202020;
+    --color-field: #242424;
+    --color-hover: #2c2c2c;
+    --color-pressed: #383838;
+    --color-selected: #26304a;
+    --color-rule: rgb(255 255 255 / 0.07);
+    --color-control-border: rgb(255 255 255 / 0.13);
+    --color-text: #ececec;
+    --color-text-soft: #dedede;
+    --color-text-muted: #a8a8a8;
+    --color-text-dim: #8d8d8d;
+    --color-accent: #a9c1ff;
+    --color-accent-hover: #bfd0ff;
+    --color-accent-pressed: #93aff8;
+    --color-on-accent: #14203d;
+    --color-on-selected: #d5e0ff;
+    --color-focus: #a9c1ff;
+    --color-primary: #efefef;
+    --color-primary-hover: #ffffff;
+    --color-primary-pressed: #d6d6d6;
+    --color-on-primary: #111111;
+    --color-warning: #f0c37a;
+    --color-error: #ff9d94;
+    --color-error-bg: #3a2422;
+    --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));
+    --color-error-bg-pressed: color-mix(in srgb, var(--color-error) 12%, var(--color-error-bg));
+    --color-error-strong: color-mix(in srgb, var(--color-error) 75%, var(--color-text));
+    --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
+    --color-playhead: #ffab87;
+    --color-popover: #232323;
+    --color-menu: #242424;
+    --color-menu-control: #313131;
+    --color-dialog: #1b1b1b;
+    --color-composer: #212121;
+    --color-control: #313131;
+    --color-tab: #383838;
+    --color-bubble: #262626;
+    --color-track: #3b3b3b;
+    --color-fill: #cfcfcf;
+    --color-knob: #efefef;
+    --color-switch-off: #4a4a4a;
+    --color-switch-knob: #f4f4f4;
+    --color-ring: #e8e8e8;
+    --color-key: #6d6d6d;
+    --color-icon-off: #565656;
+    --color-text-off: #6a6a6a;
+    --color-send-off: #3a3a3a;
+    --color-on-send-off: #8d8d8d;
+    --color-fader: #dcdcdc;
+    --color-fader-rail: #333333;
+    --clip-bed: #1c1c1c;
+    --clip-video: #262b31;
+    --clip-text: #2d2c36;
+    --clip-graphic: #2a2a2a;
+    --clip-audio: #1b302c;
+    --clip-music: #30291c;
+    --clip-selected: #364467;
+    --clip-ink: #c9c9c9;
+    --clip-video-ink: #aab2bb;
+    --clip-audio-ink: #a9cabf;
+    --clip-music-ink: #d0bd94;
+    --clip-selected-ink: #ffffff;
+    --clip-audio-wave: #5f9b8d;
+    --clip-music-wave: #a58a55;
+    --clip-gain: #f1dfb4;
+    --clip-key: #bdbdbd;
     --link-rest-opacity: 0.34;
     --wave-tint: 52%;
-    --meter-ok: #6eba8e;
+    --meter-ok: #8fcfae;
+    --color-scrim: rgb(0 0 0 / 0.6);
+    --shadow-popover: 0 16px 40px rgb(0 0 0 / 0.45);
+    --shadow-dialog: 0 30px 90px rgb(0 0 0 / 0.6);
+    --shadow-lift: 0 6px 18px rgb(0 0 0 / 0.4);
   }
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --color-canvas: #151619;
-  --color-panel: #1c1d21;
-  --color-raised: #24262b;
-  --color-hover: #2c2e34;
-  --color-pressed: #383a42;
-  --color-selected: #262f50;
-  --color-rule: #34363d;
-  --color-control-border: #818595;
-  --color-text: #f5f5f6;
-  --color-text-muted: #b4b7c2;
-  --color-accent: #a5baff;
-  --color-accent-hover: #bccbff;
-  --color-accent-pressed: #8faaff;
-  --color-on-accent: #111a36;
-  --color-focus: #c1d0ff;
-  --color-warning: #ffcb83;
-  --color-error: #ff9b9b;
-  --color-playhead: #ff918a;
+  --color-canvas: #0d0d0d;
+  --color-panel: #171717;
+  --color-raised: #202020;
+  --color-field: #242424;
+  --color-hover: #2c2c2c;
+  --color-pressed: #383838;
+  --color-selected: #26304a;
+  --color-rule: rgb(255 255 255 / 0.07);
+  --color-control-border: rgb(255 255 255 / 0.13);
+  --color-text: #ececec;
+  --color-text-soft: #dedede;
+  --color-text-muted: #a8a8a8;
+  --color-text-dim: #8d8d8d;
+  --color-accent: #a9c1ff;
+  --color-accent-hover: #bfd0ff;
+  --color-accent-pressed: #93aff8;
+  --color-on-accent: #14203d;
+  --color-on-selected: #d5e0ff;
+  --color-focus: #a9c1ff;
+  --color-primary: #efefef;
+  --color-primary-hover: #ffffff;
+  --color-primary-pressed: #d6d6d6;
+  --color-on-primary: #111111;
+  --color-warning: #f0c37a;
+  --color-error: #ff9d94;
+  --color-error-bg: #3a2422;
+  --color-error-bg-hover: color-mix(in srgb, var(--color-error) 6%, var(--color-error-bg));
+  --color-error-bg-pressed: color-mix(in srgb, var(--color-error) 12%, var(--color-error-bg));
+  --color-error-strong: color-mix(in srgb, var(--color-error) 75%, var(--color-text));
+  --color-ok: color-mix(in srgb, var(--meter-ok) 75%, var(--color-text));
+  --color-playhead: #ffab87;
+  --color-popover: #232323;
+  --color-menu: #242424;
+  --color-menu-control: #313131;
+  --color-dialog: #1b1b1b;
+  --color-composer: #212121;
+  --color-control: #313131;
+  --color-tab: #383838;
+  --color-bubble: #262626;
+  --color-track: #3b3b3b;
+  --color-fill: #cfcfcf;
+  --color-knob: #efefef;
+  --color-switch-off: #4a4a4a;
+  --color-switch-knob: #f4f4f4;
+  --color-ring: #e8e8e8;
+  --color-key: #6d6d6d;
+  --color-icon-off: #565656;
+  --color-text-off: #6a6a6a;
+  --color-send-off: #3a3a3a;
+  --color-on-send-off: #8d8d8d;
+  --color-fader: #dcdcdc;
+  --color-fader-rail: #333333;
+  --clip-bed: #1c1c1c;
+  --clip-video: #262b31;
+  --clip-text: #2d2c36;
+  --clip-graphic: #2a2a2a;
+  --clip-audio: #1b302c;
+  --clip-music: #30291c;
+  --clip-selected: #364467;
+  --clip-ink: #c9c9c9;
+  --clip-video-ink: #aab2bb;
+  --clip-audio-ink: #a9cabf;
+  --clip-music-ink: #d0bd94;
+  --clip-selected-ink: #ffffff;
+  --clip-audio-wave: #5f9b8d;
+  --clip-music-wave: #a58a55;
+  --clip-gain: #f1dfb4;
+  --clip-key: #bdbdbd;
   --link-rest-opacity: 0.34;
   --wave-tint: 52%;
-  --meter-ok: #6eba8e;
+  --meter-ok: #8fcfae;
+  --color-scrim: rgb(0 0 0 / 0.6);
+  --shadow-popover: 0 16px 40px rgb(0 0 0 / 0.45);
+  --shadow-dialog: 0 30px 90px rgb(0 0 0 / 0.6);
+  --shadow-lift: 0 6px 18px rgb(0 0 0 / 0.4);
 }

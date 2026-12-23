@@ -19,6 +19,9 @@ pub struct Pipes {
     /// Both, added up in a layer.
     pub plate_added: RenderPipeline,
     pub plate_alpha_added: RenderPipeline,
+    /// The same two into an empty float texture, premultiplied.
+    pub solo: RenderPipeline,
+    pub solo_alpha: RenderPipeline,
 }
 
 /// Which pipeline a pass uses: one here, or the renderer's blur.
@@ -52,7 +55,7 @@ pub struct Lent<'a> {
 }
 
 impl Pipes {
-    pub fn new(device: &wgpu::Device, over: wgpu::BlendState, premultiplied_over: wgpu::BlendState) -> Pipes {
+    pub fn new(device: &wgpu::Device, over: wgpu::BlendState, premultiplied_over: wgpu::BlendState, premultiply: wgpu::BlendState) -> Pipes {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mask"),
             source: wgpu::ShaderSource::Wgsl(include_str!("mask.wgsl").into()),
@@ -125,6 +128,8 @@ impl Pipes {
         let added = |color| Some(wgpu::BlendState { color: add(color), alpha: add(wgpu::BlendFactor::One) });
         let plate_added = pipe("fs_masked", TextureFormat::Rgba16Float, added(wgpu::BlendFactor::SrcAlpha));
         let plate_alpha_added = pipe("fs_masked_alpha", TextureFormat::Rgba16Float, added(wgpu::BlendFactor::One));
+        let solo = pipe("fs_masked", TextureFormat::Rgba16Float, Some(premultiply));
+        let solo_alpha = pipe("fs_masked_alpha", TextureFormat::Rgba16Float, None);
         Pipes {
             layout,
             load,
@@ -135,6 +140,8 @@ impl Pipes {
             plate_alpha,
             plate_added,
             plate_alpha_added,
+            solo,
+            solo_alpha,
         }
     }
 

@@ -1,27 +1,5 @@
-import type { KeyboardEvent } from "react";
 import { AudioWaveform, Clapperboard, Clock, Film, Image, MessageSquare, Mic, MicVocal, Music, PictureInPicture2, Type, type LucideIcon } from "lucide-react";
 import type { Project, ReferenceTarget, TrackRole } from "../../domain/types";
-
-const ITEM = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
-
-/** Arrow keys, Home and End move focus between the items of a small menu. */
-export function onMenuKeyDown(e: KeyboardEvent<HTMLElement>) {
-  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-  const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(ITEM));
-  if (items.length === 0) return;
-  e.preventDefault();
-  const i = items.indexOf(document.activeElement as HTMLElement);
-  const next =
-    e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
-  items[next]?.focus();
-}
-
-/** Focus the checked item (or the first) once a menu has rendered. */
-export function focusMenu(el: HTMLElement | null) {
-  if (!el) return;
-  const target = el.querySelector<HTMLElement>('[aria-checked="true"]') ?? el.querySelector<HTMLElement>(ITEM);
-  target?.focus();
-}
 
 const ROLE_ICONS: Record<TrackRole, LucideIcon> = {
   video: Film,

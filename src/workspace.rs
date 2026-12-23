@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 
 use crate::contract::*;
 use crate::frames::Frames;
+use crate::live::budget;
 use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
@@ -20,18 +21,22 @@ use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::picture::Look;
 use crate::watch::Watches;
-use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer};
+use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Side};
+use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
-use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, store, svg, text, timing};
+use crate::{cutout, groups, locks, mask, order, audio, export, image, media, peaks, resample, shape, stall, store, svg, text, timing};
 
 mod effects;
 mod landed;
+mod live;
 mod parts;
 mod sheet;
 mod start;
 pub use sheet::Moments;
+
+pub use live::Film;
 
 /// Longest range one render or comparison accepts.
 const MAX_RANGE_FRAMES: i64 = 216_000;
@@ -123,7 +128,7 @@ impl Taken {
     fn drawn(self, width: u32, height: u32) -> Result<Arc<image::Rgba>> {
         match (self.rgba, self.rgb) {
             (Some(rgba), _) => Ok(rgba),
-            (None, Some(rgb)) => Ok(Arc::new(image::Rgba { width, height, data: image::rgba_of(&rgb) })),
+            (None, Some(rgb)) => Ok(Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(&rgb)) })),
             (None, None) => Err(Error::new(Code::Render, "a source frame was read and not kept")),
         }
     }
@@ -131,6 +136,17 @@ impl Taken {
 
 /// Picture decoders kept waiting between requests.
 const WARM_DECODERS: usize = 4;
+/// The same while a live preview is watched, however small they are: one for each clip in the picture, and
+/// those opened ahead. How many large ones there is room for says [`budget`].
+const LIVE_DECODERS: usize = 16;
+/// Clips that are not in the picture yet are opened up to this many in all, and
+/// one of them also past it: the one that comes in next.
+const AHEAD_DECODERS: usize = 8;
+/// Left free for the decoders some clips share when not every one can have its own.
+const SHARED_BYTES: u64 = 128 << 20;
+/// How many frames a decoder reads on while a film plays, rather than another being
+/// started: that one's first frame takes longer to come, and the clock goes on meanwhile.
+const PLAY_REACH: i64 = 150;
 /// Sound decoders kept waiting between requests: one for each source a
 /// passage of a few tracks plays from.
 const WARM_SOUNDS: usize = 8;
@@ -164,18 +180,221 @@ enum Waiting {
     Sound(String, SoundReader),
 }
 
+impl Source {
+    fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+}
+
+impl Waiting {
+    /// What a picture decoder of a live preview takes, in bytes.
+    fn takes(&self) -> Option<u64> {
+        match self {
+            Waiting::Frames(of, r) => Some(budget::decoder(of.pixels(), r.threads().unwrap_or(budget::THREADS[0]))),
+            Waiting::Sound(..) => None,
+        }
+    }
+
+    /// How many frames a decoder of `key` reads to get to `frame`, if it can.
+    fn away(&self, key: &Source, frame: i64) -> Option<i64> {
+        match self {
+            Waiting::Frames(of, r) if of == key => r.away(frame),
+            _ => None,
+        }
+    }
+}
+
+/// How many frames before its first one a decoder opened ahead may stand.
+const READY: i64 = 4;
+
+/// A frame that is wanted of a source, from a decoder at most so many frames before it.
+struct Want<'a> {
+    of: &'a Source,
+    frame: i64,
+    within: i64,
+}
+
+/// Which of the kept decoders gives each of these frames soonest. Each has one of its
+/// own, but for a frame that is wanted twice, which is read once.
+fn assign(kept: &[(Waiting, std::time::Instant)], wanted: &[Want]) -> Vec<Option<usize>> {
+    let mut out: Vec<Option<usize>> = Vec::with_capacity(wanted.len());
+    for (n, want) in wanted.iter().enumerate() {
+        let found = match wanted[..n].iter().position(|w| w.frame == want.frame && w.of == want.of) {
+            Some(same) => out[same],
+            None => {
+                let free = kept.iter().enumerate().filter(|(i, _)| !out.contains(&Some(*i)));
+                free.filter_map(|(i, (k, _))| Some((k.away(want.of, want.frame).filter(|n| *n <= want.within)?, i))).min().map(|(_, i)| i)
+            }
+        };
+        out.push(found);
+    }
+    out
+}
+
 /// The decoders kept between requests. A thread started with the first one
 /// lets go of any that has waited [`WARM`], and ends with the workspace.
 #[derive(Default)]
 struct Warm {
     kept: std::sync::Arc<std::sync::Mutex<Vec<(Waiting, std::time::Instant)>>>,
     watched: bool,
+    /// Kept until told otherwise: a live preview is being watched.
+    live: bool,
+    /// And its film plays.
+    playing: bool,
+    /// But no frame of it is drawn yet: a decoder that is far behind would hold the first one up.
+    arriving: bool,
+    /// Bytes all of its decoders may take together.
+    most: u64,
+    /// Threads the next one gets: fewer the more clips the film shows at once.
+    threads: u32,
+    /// Not every clip in the picture can have a decoder of its own: some share.
+    crowded: bool,
+    /// Picture decoders whose place nobody wants now and that can go to another of their file: the one used last at the end.
+    idle: Vec<(Source, FrameReader)>,
 }
 
 impl Warm {
+    /// Whether a kept decoder of `key` gives `frame` next, or nearly.
+    fn ready(&self, key: &Source, frame: i64) -> bool {
+        self.have(&[Want { of: key, frame, within: READY }])[0]
+    }
+
+    /// For which of these frames a decoder is kept, each with one of its own.
+    fn have(&self, wanted: &[Want]) -> Vec<bool> {
+        assign(&self.kept.lock().unwrap_or_else(|e| e.into_inner()), wanted).iter().map(Option::is_some).collect()
+    }
+
+    /// Whether a decoder that is behind is read on, however far that is.
+    fn reads_on(&self) -> bool {
+        self.playing && !self.arriving
+    }
+
+    /// Whether the decoders kept for these frames can be read without waiting for them to start.
+    fn there(&self, wanted: &[Want]) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        assign(&kept, wanted).into_iter().flatten().all(|i| match &mut kept[i].0 {
+            Waiting::Frames(_, r) => r.there(),
+            Waiting::Sound(..) => true,
+        })
+    }
+
+    /// How far a kept decoder of `key` is read on to a frame that is needed now.
+    fn reach(&self, key: &Source) -> i64 {
+        if self.reads_on() { PLAY_REACH } else { media::reach(key.pixels() as usize) }
+    }
+
+    /// Let go of the decoders that are for a frame of neither `now` nor `soon`. One of a clip
+    /// that has ended goes on to the end of its file, so it does not finish by itself.
+    fn only(&mut self, now: &[Want], soon: &[Want]) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let serve: HashSet<usize> = assign(&kept, now).into_iter().chain(assign(&kept, soon)).flatten().collect();
+        let (mut stay, mut unwanted) = (Vec::new(), Vec::new());
+        for (i, (k, since)) in std::mem::take(&mut *kept).into_iter().enumerate() {
+            // One with more threads than there is room for now is started anew.
+            let fits = |r: &FrameReader| r.threads().is_none_or(|n| n <= self.threads);
+            let stays = match &k {
+                Waiting::Frames(_, r) => serve.contains(&i) && fits(r),
+                Waiting::Sound(..) => true,
+            };
+            let of = if stays { &mut stay } else { &mut unwanted };
+            of.push((k, since));
+        }
+        *kept = stay;
+        drop(kept);
+        let mut gone = Vec::new();
+        for (k, since) in unwanted {
+            match k {
+                Waiting::Frames(of, r) if self.live && r.moves() => self.idle.push((of, r)),
+                k => gone.push((k, since)),
+            }
+        }
+        self.let_go(gone);
+        self.make_room();
+    }
+
+    /// Let go of the idle decoders that are too many beside those kept for a place, the one unused longest first.
+    fn make_room(&mut self) {
+        let (count, bytes) = {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.iter().filter_map(|(k, _)| k.takes()).fold((0, 0), |(n, sum), p| (n + 1, sum + p))
+        };
+        let mut gone = Vec::new();
+        while !self.idle.is_empty() && self.too_many(count + self.idle.len(), bytes + self.idle.iter().map(|(of, _)| self.price(of)).sum::<u64>()) {
+            let (of, r) = self.idle.remove(0);
+            gone.push((Waiting::Frames(of, r), std::time::Instant::now()));
+        }
+        self.let_go(gone);
+    }
+
+    /// An idle decoder of `key`, to be taken to another place.
+    fn take_idle(&mut self, key: &Source) -> Option<FrameReader> {
+        let i = self.idle.iter().rposition(|(of, _)| of == key)?;
+        Some(self.idle.remove(i).1)
+    }
+
+    fn clear(&mut self) {
+        let mut gone = std::mem::take(&mut *self.kept.lock().unwrap_or_else(|e| e.into_inner()));
+        gone.extend(self.idle.drain(..).map(|(of, r)| (Waiting::Frames(of, r), std::time::Instant::now())));
+        self.let_go(gone);
+    }
+
+    /// Ending a decoder of large frames takes some 30 ms. While a live preview is watched
+    /// nobody waits for that.
+    fn let_go(&self, gone: Vec<(Waiting, std::time::Instant)>) {
+        if self.live && !gone.is_empty() {
+            // Dropped here if no thread can be had.
+            let _ = std::thread::Builder::new().name("tomada-decoders-end".into()).spawn(move || drop(gone));
+        }
+    }
+
+    /// What one more decoder of `key` would take, in bytes.
+    fn price(&self, key: &Source) -> u64 {
+        budget::decoder(key.pixels(), self.threads)
+    }
+
+    /// Whether so many picture decoders, which take so many bytes together, are too many to keep.
+    /// One there always is.
+    fn too_many(&self, count: usize, bytes: u64) -> bool {
+        match self.live {
+            true => count > LIVE_DECODERS || count > 1 && bytes > self.most.saturating_sub(if self.crowded { SHARED_BYTES } else { 0 }),
+            false => count > WARM_DECODERS,
+        }
+    }
+
+    /// Whether one more, of `key`, would be let go of at once or in place of another. With
+    /// `ahead` it is for a clip that is not in the picture, and not the next one to come in.
+    fn full(&self, key: &Source, ahead: bool) -> bool {
+        let (count, bytes) = {
+            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            kept.iter().filter_map(|(k, _)| k.takes()).fold((1, self.price(key)), |(n, sum), p| (n + 1, sum + p))
+        };
+        self.too_many(count, bytes) || ahead && count > AHEAD_DECODERS
+    }
+
+    /// Whether there is room for one more of each of these.
+    fn room_for(&self, keys: &[&Source]) -> bool {
+        let new: u64 = keys.iter().map(|key| self.price(key)).sum();
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, bytes) = kept.iter().filter_map(|(k, _)| k.takes()).fold((keys.len(), new), |(n, sum), p| (n + 1, sum + p));
+        !self.too_many(count, bytes)
+    }
+
     fn take(&mut self, key: &Source, first: i64, last: i64) -> Option<FrameReader> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let i = kept.iter().position(|(k, _)| matches!(k, Waiting::Frames(k, r) if k == key && r.serves(first, last)))?;
+        // The nearest: clips from several places of one file each have a decoder of their own.
+        let away = |k: &Waiting| match k {
+            Waiting::Frames(k, r) if k == key && (r.serves(first, last) || self.reads_on() && r.reaches(last)) => r.away(first).filter(|n| *n <= PLAY_REACH),
+            _ => None,
+        };
+        let Some((_, i)) = kept.iter().enumerate().filter_map(|(i, (k, _))| Some((away(k)?, i))).min() else {
+            for (k, _) in kept.iter() {
+                match k {
+                    Waiting::Frames(of, r) if of == key => r.refused(first),
+                    _ => {}
+                }
+            }
+            return None;
+        };
         match kept.remove(i).0 {
             Waiting::Frames(_, reader) => Some(reader),
             Waiting::Sound(..) => None,
@@ -210,18 +429,24 @@ impl Warm {
     }
 
     fn put(&mut self, new: Waiting) {
+        let mut gone = Vec::new();
         {
             let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            let sound = matches!(new, Waiting::Sound(..));
+            let sound = new.takes().is_none();
             kept.push((new, std::time::Instant::now()));
             // Let go of the oldest of the same kind beyond its limit.
-            let limit = if sound { WARM_SOUNDS } else { WARM_DECODERS };
-            let same: Vec<usize> = kept.iter().enumerate().filter(|(_, (k, _))| matches!(k, Waiting::Sound(..)) == sound).map(|(i, _)| i).collect();
-            for i in same[..same.len().saturating_sub(limit)].iter().rev() {
-                kept.remove(*i);
+            loop {
+                let same: Vec<(usize, u64)> = kept.iter().enumerate().filter(|(_, (k, _))| k.takes().is_none() == sound).map(|(i, (k, _))| (i, k.takes().unwrap_or(0))).collect();
+                let over = if sound { same.len() > WARM_SOUNDS } else { self.too_many(same.len(), same.iter().map(|(_, n)| n).sum()) };
+                if !over {
+                    break;
+                }
+                gone.push(kept.remove(same[0].0));
             }
         }
-        if !self.watched {
+        self.let_go(gone);
+        self.make_room();
+        if !self.watched && !self.live {
             let kept = std::sync::Arc::downgrade(&self.kept);
             // If the thread cannot start, nothing is let go early; the decoders still end with the workspace.
             self.watched = std::thread::Builder::new()
@@ -624,6 +849,8 @@ pub struct Workspace {
     warm: Warm,
     /// Sound decoders started, for tests.
     sound_starts: u64,
+    /// Picture decoders started, for tests.
+    frame_starts: u64,
     /// Set while mixing for a player, which may start deep sound from a seek.
     seeking: bool,
     /// A player's play runs started from a seek, one per source.
@@ -659,6 +886,14 @@ pub struct Workspace {
     sources: Frames,
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
+    /// Set while a frame of a live preview is drawn: how large it is to come back.
+    view: Option<(u32, u32)>,
+    /// Small copies of footage, for the first look at a new place of a live preview.
+    small: Small,
+    /// Which of them the film needs and at which of its frames: by project and revision.
+    small_plan: Option<(String, i64, live::Plan)>,
+    /// Set for one frame of a live preview: the source frames to draw it from.
+    soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
 
 /// Where a workspace keeps composited frames for reuse, and how many.
@@ -760,7 +995,7 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
 }
 
 /// A decoded picture, how it lies on the canvas, what effect files do to it, and its mask.
-type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>);
+type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>);
 
 /// One picture drawn over [`Under`] with a transform: a decoded frame of a
 /// media file and where it goes.
@@ -776,6 +1011,8 @@ struct Over<'a> {
     still: Option<(u32, u32)>,
     /// What its stack does to it, when an effect file is part of it.
     steps: Vec<Step>,
+    /// The transition it is in, and which picture of it this is.
+    join: Option<(Step, Side)>,
 }
 
 /// The key of one composited frame: `base` (see [`Workspace::key_base`]),
@@ -829,6 +1066,10 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         for step in &o.steps {
             field(&mut h, if matches!(step, Step::Blur(_)) { "over effect blur" } else { "over effect file" }, &step.identity());
         }
+    }
+    for (i, (step, side)) in over.iter().enumerate().filter_map(|(i, o)| Some((i, o.join.as_ref()?))) {
+        field(&mut h, "transition", &step.identity());
+        field(&mut h, "transition of", format!("{i} {side:?}").as_bytes());
     }
     for (layer, seat) in scene.layers.iter().zip(seats) {
         let Some(seat) = seat.filter(|_| layer.covers(frame)) else { continue };
@@ -1450,7 +1691,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -1933,6 +2174,12 @@ impl Workspace {
     #[doc(hidden)]
     pub fn sound_decoders_started(&self) -> u64 {
         self.sound_starts
+    }
+
+    /// How many picture decoders were started, those that several clips shared among them. For tests.
+    #[doc(hidden)]
+    pub fn frame_decoders_started(&self) -> u64 {
+        self.frame_starts
     }
 
     /// Start the GPU now on another thread, so the first frame that needs it
@@ -2534,6 +2781,7 @@ impl Workspace {
 
     fn renderer(&mut self) -> Result<&mut Renderer> {
         if self.renderer.is_none() {
+            stall::stage("starting the graphics card");
             let started = self.gpu_starting.take().map(|t| t.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "starting the GPU failed"))));
             self.renderer = Some(match started {
                 Some(Ok(renderer)) => renderer,
@@ -2555,7 +2803,10 @@ impl Workspace {
             }
             None => None,
         };
+        let view = self.view;
         let renderer = self.renderer()?;
+        stall::stage("giving the frame to the graphics card");
+        renderer.view = view;
         if let Some(fault) = fault {
             renderer.fail_next(fault);
         }
@@ -2582,6 +2833,7 @@ impl Workspace {
         match drawing {
             Drawing::Done(rgb) => Ok(rgb),
             Drawing::Flying(flight) => {
+                stall::stage("waiting for the graphics card");
                 let out = self.renderer()?.land(flight);
                 out.map_err(|e| self.let_go(e, &[]))
             }
@@ -2732,12 +2984,13 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask)| Plate { image, steps, clear: p.clear, mixed: p.mixed, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
 
     fn draw(&mut self, conn: &Connection, state: &State) -> Result<Vec<u8>> {
+        self.effects.spent.clear();
         let state = &*order::shown(state);
         let mut scene = self.scene(conn, state)?;
         scene.files = self.effect_files(conn, state, &[], None)?;
@@ -2813,6 +3066,7 @@ impl Workspace {
         let due = |from: i64| (from..end).find(|k| these.is_none_or(|t| t.contains(k))).unwrap_or(end);
         // Frames are handed over by several paths, and some are still on the card while others are
         // ready. Whoever takes them gets each once and in its turn, or an error.
+        self.effects.spent.clear();
         let next = std::cell::Cell::new(due(first));
         let mut in_turn = |k: i64, rgb: &Arc<Vec<u8>>| {
             if k != next.get() {
@@ -2867,8 +3121,10 @@ impl Workspace {
         // Hidden layers are not even laid out.
         let state = &*order::shown(state);
         let clock = timing::start();
+        stall::stage("laying the frame out");
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
+        stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
         let mut scene = self.scene(conn, state)?;
         scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
@@ -2885,6 +3141,7 @@ impl Workspace {
         };
         // Every file the range shows must still be the file that was
         // imported, also when all of its frames turn out to be cached.
+        stall::stage("checking the media files");
         let mut files: HashMap<usize, Source> = HashMap::new();
         let mut folders = HashMap::new();
         for (clip, _) in stacks.iter().flatten() {
@@ -2895,8 +3152,10 @@ impl Workspace {
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
+        stall::stage("reading the effect files");
         let effect_files = self.effect_files(conn, state, &stacks, Some((first, end)))?;
         scene.files = effect_files.clone();
+        stall::stage("placing the clips");
         // The matte each masked clip reads, a file like any other.
         let mut mattes: HashMap<usize, Source> = HashMap::new();
         for clip in files.keys().copied().collect::<Vec<_>>() {
@@ -2951,11 +3210,22 @@ impl Workspace {
             let c = &tl.clips[clip];
             look::steps(c, Time::int(first + offset as i64).over(tl.frame_rate)?.minus(c.start)?, &effect_files)
         };
+        // The transition an effect file makes of a clip and the one before it.
+        let join = |clip: usize, offset: usize| -> Result<Option<(Step, Side)>> {
+            let Some(j) = timeline::joined(tl, clip, first + offset as i64)? else { return Ok(None) };
+            let side = match (j.leaving, j.alone) {
+                (false, alone) => Side::In { with: !alone },
+                (true, true) => Side::Out,
+                // Drawn by the one coming in.
+                (true, false) => return Ok(None),
+            };
+            Ok(Some((look::transition(&tl.transitions[j.transition], j.progress, &effect_files)?, side)))
+        };
         // The lowest picture of a frame, when it is the canvas exactly, is
         // what lies under the rest. Every other picture of a frame is drawn
         // over that by its framed size and its transform.
         let split = |offset: usize, stack: &Stack| -> (Option<(usize, i64)>, Vec<(usize, i64, Placed)>) {
-            let base = stack.first().copied().filter(|(clip, _)| place(*clip, offset).plain(scene.canvas));
+            let base = stack.first().copied().filter(|(clip, _)| place(*clip, offset).plain(scene.canvas) && !matches!(timeline::joined(tl, *clip, first + offset as i64), Ok(Some(_))));
             let over = stack.iter().skip(base.is_some() as usize).map(|(clip, frame)| (*clip, *frame, place(*clip, offset))).collect();
             (base, over)
         };
@@ -2980,6 +3250,8 @@ impl Workspace {
                 _ => false,
             })
             .collect();
+        // What a live preview shows comes back from the card, in the viewer's size.
+        let direct = if self.view.is_some() { vec![false; direct.len()] } else { direct };
 
         // A frame that needs compositing is kept in the cache. So is a source
         // frame asked for on its own, which is a preview: it needs no
@@ -3005,7 +3277,7 @@ impl Workspace {
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
+                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
                 keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
@@ -3026,6 +3298,10 @@ impl Workspace {
             self.ask_matrices(library, clips.iter().flat_map(|clip| files.get(clip).into_iter().chain(mattes.get(clip))))?;
         }
         timing::add("prepare: ask files about their colours", clock);
+        // What stands still from frame to frame is drawn once; for a clean render, in that render.
+        if let Some(renderer) = self.renderer.as_mut().filter(|_| clean) {
+            renderer.forget();
+        }
         told.keys.extend_from_slice(&keys);
         let how = &mut told.how;
         let mut composited = false;
@@ -3045,6 +3321,8 @@ impl Workspace {
         // The pictures of the clips showing now, each as large as it is read.
         let mut pictured: HashMap<usize, ((u32, u32), Arc<image::Rgba>)> = HashMap::new();
         let job = self.job.clone();
+        // In a live preview a source frame that is in the picture twice, as over its own blurred copy, is read once.
+        let live = self.warm.live && remember;
         // The frame the card is drawing while the next is prepared: its number, its key.
         let mut flying: Option<(i64, Option<Key>, Drawing)> = None;
         // Fetch it and pass it on, in its turn.
@@ -3056,7 +3334,10 @@ impl Workspace {
                     sink(k, &rgb)?;
                     timing::add("encode: hand the frame on", clock);
                     if let Some(key) = key {
-                        self.keep_frame(&key, width, height, &rgb, preview);
+                        // A picture with a loop that did not end is drawn again each time, to say so each time.
+                        if self.effects.spent.is_empty() {
+                            self.keep_frame(&key, width, height, &rgb, preview);
+                        }
                         memo = Some((key, rgb));
                     }
                 }
@@ -3148,7 +3429,10 @@ impl Workspace {
                         wanted.push((&mattes[clip], frame));
                     }
                 }
-                held = self.held(&wanted, library, remember)?;
+                held = match self.soft.take() {
+                    Some(small) => small,
+                    None => self.held(&wanted, library, remember)?,
+                };
             }
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
@@ -3183,7 +3467,7 @@ impl Workspace {
                     matte_readers.insert(clip, self.reader(of, &library[&of.media], frame, frame, preview, None)?);
                 }
             }
-            for (clip, source) in stack.iter().copied().filter(|(clip, _)| !stills.contains_key(clip)) {
+            for (nth, (clip, source)) in stack.iter().copied().enumerate().filter(|(_, (clip, _))| !stills.contains_key(clip)) {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
@@ -3218,7 +3502,7 @@ impl Workspace {
                         ahead.remove(&clip);
                         ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, rgb| {
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
-                            Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: image::rgba_of(rgb) })) }
+                            Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(rgb)) })) }
                         }));
                     }
                     if let Some(first) = matte_of(clip, source)? {
@@ -3232,13 +3516,16 @@ impl Workspace {
                     }
                     continue;
                 }
-                if !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
+                let twice = live && stack[..nth].iter().any(|(c, s)| *s == source && files[c] == files[&clip]);
+                if !twice && !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview, None)?);
                 }
                 if let Some(first) = matte_of(clip, source)? {
                     let hash = tl.clips[clip].mask.as_ref().and_then(|m| m.matte.as_ref()).expect("a clip with a matte frame has a matte");
-                    if !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
+                    let mut before = stack[..nth].iter().filter(|(c, _)| live && mattes.get(c) == mattes.get(&clip));
+                    let twice = before.any(|(c, s)| matches!(matte_of(*c, *s), Ok(Some(frame)) if frame == first));
+                    if !twice && !held.contains_key(&(hash.clone(), first)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(first)) {
                         let last = matte_of(clip, run().max().unwrap_or(source))?.unwrap_or(first).max(first);
                         matte_readers.insert(clip, self.reader(&mattes[&clip], &library[hash], first, last, preview, None)?);
                     }
@@ -3263,18 +3550,24 @@ impl Workspace {
                 continue;
             }
             let sources = &mut self.sources;
+            let mut read: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
             // One frame of a clip's media or of its matte: from memory, or read now and then kept there.
             let mut take = |of: &Source, frame: i64, reader: Option<&mut FrameReader>| -> Result<Arc<image::Rgba>> {
-                if let Some(picture) = held.get(&(of.media.clone(), frame)) {
+                let named = (of.media.clone(), frame);
+                if let Some(picture) = held.get(&named).or_else(|| read.get(&named)) {
                     return Ok(picture.clone());
                 }
                 let clock = timing::start();
                 let rgb = reader.expect("opened above").frame(frame)?;
                 let clock = timing::add("decode: read a source frame", clock);
-                let made = Arc::new(image::Rgba { width: of.width, height: of.height, data: image::rgba_of(rgb) });
+                let made = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(image::rgba_of(rgb)) });
                 timing::add("cpu: RGB to RGBA", clock);
+                stall::stage("making the pictures");
                 if remember {
                     sources.put(&of.media, frame, &made);
+                }
+                if live {
+                    read.insert(named, made.clone());
                 }
                 Ok(made)
             };
@@ -3309,25 +3602,30 @@ impl Workspace {
                             }
                             (None, _) => {
                                 let frame = matte_of(clip, source)?.ok_or_else(|| Error::new(Code::Corrupt, format!("the mask of clip {:?} has neither shape nor matte", tl.clips[clip].id)))?;
-                                let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame))) {
+                                let mut size = (mattes[&clip].width, mattes[&clip].height);
+                                let before = kept_mattes.iter().find(|(of, f, _)| live && *f == frame && Some(of) == m.matte.as_ref()).map(|(_, _, made)| made.clone());
+                                let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame)).or(before.as_ref())) {
                                     (Some(ahead), _) => ahead.frame(frame)?,
-                                    (None, Some(matte)) => Arc::new(mask::brightness(&matte.data, 4)),
+                                    (None, Some(matte)) => {
+                                        size = (matte.width, matte.height);
+                                        Arc::new(mask::brightness(&matte.data, 4))
+                                    }
                                     (None, None) => {
                                         let rgb = matte_readers.get_mut(&clip).expect("opened above").frame(frame)?;
                                         if remember {
-                                            let made = image::Rgba { width: mattes[&clip].width, height: mattes[&clip].height, data: image::rgba_of(rgb) };
+                                            let made = image::Rgba { width: mattes[&clip].width, height: mattes[&clip].height, data: Arc::new(image::rgba_of(rgb)) };
                                             kept_mattes.push((m.matte.clone().unwrap_or_default(), frame, Arc::new(made)));
                                         }
                                         Arc::new(mask::brightness(rgb, 3))
                                     }
                                 };
-                                mask::Image { alpha, width: mattes[&clip].width, height: mattes[&clip].height, fit, invert: m.invert }
+                                mask::Image { alpha, width: size.0, height: size.1, fit, invert: m.invert }
                             }
                         })
                     }
                     _ => None,
                 };
-                pictures.push((image, placed, steps(clip, offset)?, mask));
+                pictures.push((image, placed, steps(clip, offset)?, mask, join(clip, offset)?));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
             // The card starts on this frame before the one before it is fetched.
@@ -3381,6 +3679,7 @@ impl Workspace {
         if asked.is_empty() {
             return Ok(());
         }
+        stall::stage("asking files about their colours");
         let (hashes, files): (Vec<&String>, Vec<PathBuf>) = asked.into_iter().map(|(hash, file)| (hash, file.clone())).unzip();
         let said: Vec<(String, String)> = hashes.into_iter().cloned().zip(media::matrices(&files)?).collect();
         // A project that cannot be written to is asked about again by the next process.
@@ -3419,19 +3718,49 @@ impl Workspace {
                 None => missing.push((of, *frame)),
             }
         }
-        if missing.len() <= WARM_DECODERS {
+        if self.warm.live {
+            // Decoders that are open have the next frame there already.
+            let wants: Vec<Want> = missing.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
+            let have = self.warm.have(&wants);
+            // While the film plays each clip gets a decoder that stays. When there is no room for all
+            // of them, some must be left for those that the others share.
+            let all: u64 = missing.iter().map(|(of, _)| self.warm.price(of)).sum();
+            self.warm.crowded = false;
+            self.warm.crowded = self.warm.playing && self.warm.too_many(missing.len(), all);
+            let (mut count, mut bytes) = (0, 0);
+            for ((of, _), _) in missing.iter().zip(&have).filter(|(_, have)| **have) {
+                (count, bytes) = (count + 1, bytes + self.warm.price(of));
+            }
+            let mut have = have.into_iter();
+            missing.retain(|(of, _)| {
+                if have.next() == Some(true) {
+                    return false;
+                }
+                let room = self.warm.playing && !self.warm.too_many(count + 1, bytes + self.warm.price(of));
+                if room {
+                    (count, bytes) = (count + 1, bytes + self.warm.price(of));
+                }
+                !room
+            });
+            if missing.is_empty() {
+                return Ok(held);
+            }
+        }
+        if missing.len() <= WARM_DECODERS && !self.warm.playing {
             return Ok(held);
         }
+        stall::stage("many clips in one go");
         let clock = timing::start();
         let mut asked = Vec::new();
         for (of, frame) in &missing {
             let media = &library[&of.media];
-            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)? });
+            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone() });
         }
-        let made = media::frames_at_once(&asked)?;
+        let (made, started) = media::frames_at_once(&asked, self.warm.live)?;
+        self.frame_starts += started;
         timing::add("decode: many clips at once", clock);
         for ((of, frame), data) in missing.into_iter().zip(made) {
-            let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data });
+            let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(data) });
             if remember {
                 self.sources.put(&of.media, frame, &picture);
             }
@@ -3446,6 +3775,7 @@ impl Workspace {
     fn reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool, among: Option<&[i64]>) -> Result<FrameReader> {
         if let Some(wanted) = among {
             let clock = timing::start();
+            self.frame_starts += 1;
             let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref());
             timing::add("decode: start a decoder", clock);
             return reader;
@@ -3453,12 +3783,33 @@ impl Workspace {
         if let Some(reader) = self.warm.take(of, first, last) {
             return Ok(reader);
         }
+        self.new_reader(of, media, first, last, preview)
+    }
+
+    /// [`Workspace::reader`], never one that is kept for another clip.
+    fn new_reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
         let clock = timing::start();
         // One frame on its own is a preview: the frames after it are likely next.
         let index = &media.index;
         let matrix = self.matrix(media)?;
-        let last = if preview { (first + media::LOOK_AHEAD).min(index.pts.len() as i64 - 1).max(last) } else { last };
-        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, index.seek(first, last).as_ref(), matrix.as_deref());
+        // One of a live preview goes on to the end of its file, so that it never runs out within a clip.
+        // It waits where it is read to, however much is left.
+        let ahead = if self.warm.live { index.pts.len() as i64 } else { media::LOOK_AHEAD };
+        let last = if preview { (first + ahead).min(index.pts.len() as i64 - 1).max(last) } else { last };
+        let seek = index.seek(first, last);
+        // One that is open already is there sooner. If it fails, or cannot, a new one is opened.
+        if let Some(mut idle) = self.warm.take_idle(of) {
+            if matches!(idle.goto(first, last, seek.as_ref()), Ok(true)) {
+                timing::add("decode: move a decoder", clock);
+                return Ok(idle);
+            }
+        }
+        self.frame_starts += 1;
+        if self.warm.live {
+            stall::stage("starting a decoder");
+            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads);
+        }
+        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref());
         timing::add("decode: start a decoder", clock);
         reader
     }
@@ -4295,7 +4646,7 @@ impl Workspace {
             frame_hashes: each,
             file_sha256,
             silent_tracks,
-            warnings: timeline::warnings(tl, &library, &clips, &video),
+            warnings: timeline::warnings(tl, &library, &clips, &video).into_iter().chain(self.turns_spent()).collect(),
             video,
             audio,
             adapter: if composited { Some(self.renderer()?.adapter().clone()) } else { None },
@@ -4421,7 +4772,13 @@ impl Workspace {
                     let exact = (!c.keyframes.is_empty() || look::has_looks(c)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
-                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, dissolve, c.mask.clone())
+                    // And what a transition by an effect file makes of it.
+                    let joined = timeline::joined(tl, *clip, k).ok().flatten().map(|j| {
+                        let t = &tl.transitions[j.transition];
+                        // Its id decides its seed.
+                        (t.id.clone(), t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
+                    });
+                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })
                 .collect::<Vec<_>>()
         };
@@ -5002,6 +5359,7 @@ impl Workspace {
             adapter,
             frame,
             reuse,
+            warnings: self.turns_spent(),
             region: None,
             between: Vec::new(),
             above: Vec::new(),

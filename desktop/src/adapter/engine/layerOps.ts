@@ -36,7 +36,7 @@ type Key = NonNullable<RawLayer["keyframes"]>[number]["keys"][number];
  * an edit that changes nothing, and the whole group's with it.
  */
 export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefined, fps: Rational): EngineOp[] {
-  if (!raw) throw new EngineError("not_found", "It isn't in the project any more.");
+  if (!raw) throw new EngineError("not_found", "It isn’t in the project any more.");
   const text = raw.kind !== "vector";
   const ops: EngineOp[] = [];
   const lane = (property: string) => raw.keyframes?.find((l) => l.property === property)?.keys ?? [];

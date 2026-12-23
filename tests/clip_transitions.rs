@@ -50,7 +50,7 @@ fn clip(id: &str, media: &str, start: Time, source_in: Time, duration: Time) -> 
 }
 
 fn dissolve(id: &str, from: &str, to: &str, before: Time, after: Time) -> Op {
-    Op::AddTransition { transition: TransitionKind::Dissolve, from: from.into(), to: to.into(), before, after, id: Some(id.into()) }
+    Op::AddTransition { transition: TransitionKind::Dissolve, from: from.into(), to: to.into(), before, after, hash: None, params: None, id: Some(id.into()) }
 }
 
 fn transitions(ws: &mut Workspace) -> Vec<Transition> {
@@ -93,7 +93,7 @@ fn a_dissolve_draws_the_clip_coming_in_over_the_one_going_out() {
     }
 
     // A dissolve with no frames before the cut starts at the cut.
-    let after_only = ws.edit_apply(P, made.revision, &[Op::UpdateTransition { id: "x".into(), before: Some(Time::ZERO), after: None }], None, None).unwrap();
+    let after_only = ws.edit_apply(P, made.revision, &[Op::UpdateTransition { id: "x".into(), before: Some(Time::ZERO), after: None, params: None }], None, None).unwrap();
     assert_eq!(mid(&frame(&mut ws, after_only.revision, 29))[1], 0);
     assert_eq!(mid(&frame(&mut ws, after_only.revision, 30))[1], 0, "the cut is its first frame, all a");
     assert!(mid(&frame(&mut ws, after_only.revision, 33))[1] > 0);
@@ -163,7 +163,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
         (dissolve("x", "a", "b", t(1, 5), t(6, 5)), "after longer than to"),
         (dissolve("x", "a", "none", t(1, 5), t(1, 5)), "no such clip"),
         (dissolve("bad id", "a", "b", t(1, 5), t(1, 5)), "a bad id"),
-        (Op::UpdateTransition { id: "none".into(), before: Some(t(1, 5)), after: None }, "no such transition"),
+        (Op::UpdateTransition { id: "none".into(), before: Some(t(1, 5)), after: None, params: None }, "no such transition"),
         (Op::RemoveTransition { id: "none".into() }, "no transition to remove"),
         (Op::RestoreTransitions { transitions: vec![], then: Box::new(Op::RemoveClip { id: "gap".into() }) }, "the engine's own op"),
     ] {
@@ -175,8 +175,8 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
         (dissolve("y", "a", "b", t(1, 5), t(1, 5)), "the cut already has one"),
         (dissolve("x", "b", "c", t(1, 5), t(1, 5)), "an id in use"),
         (dissolve("y", "b", "c", t(3, 5), t(1, 5)), "overlapping on b"),
-        (Op::UpdateTransition { id: "x".into(), before: None, after: None }, "nothing to change"),
-        (Op::UpdateTransition { id: "x".into(), before: Some(t(1, 5)), after: None }, "changes nothing"),
+        (Op::UpdateTransition { id: "x".into(), before: None, after: None, params: None }, "nothing to change"),
+        (Op::UpdateTransition { id: "x".into(), before: Some(t(1, 5)), after: None, params: None }, "changes nothing"),
     ] {
         let refused = ws.edit_apply(P, one.revision, &[op], None, None).expect_err(why);
         assert_eq!(refused.code, Code::InvalidOp, "{why}: {refused:?}");

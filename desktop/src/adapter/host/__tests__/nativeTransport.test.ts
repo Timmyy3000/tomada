@@ -74,6 +74,6 @@ describe("the engine, started natively", () => {
 
   it("points at link-engine when it can't start", async () => {
     native.fail = "program not found";
-    await expect(spawnEngine("/w")).rejects.toThrow(/Couldn't start the Tomada engine\. Build it and run scripts\/link-engine/);
+    await expect(spawnEngine("/w")).rejects.toThrow(/Couldn’t start the Tomada engine\. Build it and run scripts\/link-engine/);
   });
 });

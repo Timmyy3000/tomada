@@ -19,7 +19,7 @@ describe("editor store", () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-harbor");
     expect(store.getState().screen).toBe("home");
-    expect(store.getState().homeError).toMatch(/isn't at/);
+    expect(store.getState().homeError).toMatch(/isn’t at/);
   });
 
   it("links clip selection to its media asset", async () => {
@@ -393,7 +393,7 @@ describe("engine honesty: unsupported edits and refusals", () => {
   it("refuses an unsupported edit with the client's reason and never calls it", async () => {
     let called = false;
     const { store } = await withClient((c) => {
-      c.unsupported = (cap) => (cap === "split" ? "Split isn't available with the engine yet." : null);
+      c.unsupported = (cap) => (cap === "split" ? "Split isn’t available with the engine yet." : null);
       const real = c.applyEdit.bind(c);
       c.applyEdit = async (id, op) => {
         called = true;
@@ -402,7 +402,7 @@ describe("engine honesty: unsupported edits and refusals", () => {
     });
     await store.getState().edit({ type: "batch", ops: [{ type: "split", clipIds: ["c-street"], at: 30 }] }, "Split");
     expect(called).toBe(false);
-    expect(store.getState().toast).toMatchObject({ text: "Split isn't available with the engine yet.", undoable: false });
+    expect(store.getState().toast).toMatchObject({ text: "Split isn’t available with the engine yet.", undoable: false });
   });
 
   it("on a stale revision shows the latest version and says the change wasn't applied", async () => {

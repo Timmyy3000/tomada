@@ -338,11 +338,7 @@ impl Workspace {
 
         let rows = (frames.len() as u32).div_ceil(columns);
         let (sheet_width, sheet_height) = (GAP + columns * (cw.max(NARROWEST) + GAP), GAP + rows * (ch + LABEL + GAP));
-        let mut paper = Rgba {
-            width: sheet_width,
-            height: sheet_height,
-            data: [PAPER[0], PAPER[1], PAPER[2], 255].repeat(sheet_width as usize * sheet_height as usize),
-        };
+        let mut paper = [PAPER[0], PAPER[1], PAPER[2], 255].repeat(sheet_width as usize * sheet_height as usize);
         let mut words = Vec::new();
         let mut shown = Vec::new();
         for (i, k) in frames.iter().enumerate() {
@@ -350,7 +346,7 @@ impl Workspace {
             let (left, top) = (GAP + column * (cw.max(NARROWEST) + GAP), GAP + row * (ch + LABEL + GAP));
             for (y, line) in small[k].chunks_exact(cw as usize * 3).enumerate() {
                 let to = ((top as usize + y) * sheet_width as usize + left as usize) * 4;
-                paper.data[to..to + cw as usize * 4].copy_from_slice(&image::rgba_of(line));
+                paper[to..to + cw as usize * 4].copy_from_slice(&image::rgba_of(line));
             }
             let time = Time::int(*k).over(rate)?;
             words.push(Title {
@@ -367,6 +363,11 @@ impl Workspace {
             });
             shown.push(SheetFrame { frame: *k, time, why: why.get(k).cloned().unwrap_or_default() });
         }
+        let paper = Rgba {
+            width: sheet_width,
+            height: sheet_height,
+            data: Arc::new(paper),
+        };
         let rgb = self.printed(&Sheet { paper, words })?;
         let seen = Look { region: None, scale: Some(1.0) };
         let picture = look.then(|| picture::of(sheet_width, sheet_height, &rgb, &seen)).transpose()?;

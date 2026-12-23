@@ -134,7 +134,7 @@ export class McpClient {
       capabilities: {},
       clientInfo: { name: this.options.clientName ?? "tomada-desktop", version: this.options.clientVersion ?? version },
     });
-    if (!isObj(result) || !isObj(result.serverInfo)) throw new EngineError("protocol", "The engine's initialize reply has no serverInfo.");
+    if (!isObj(result) || !isObj(result.serverInfo)) throw new EngineError("protocol", "The engine’s initialize reply has no serverInfo.");
     const s = result.serverInfo;
     this.info = {
       name: String(s.name ?? ""),
@@ -166,7 +166,7 @@ export class McpClient {
       }
     }
     if (result.isError === true) throw toolError(name, body);
-    if (body === undefined) throw new EngineError("protocol", `${name}: the engine's reply has no content.`);
+    if (body === undefined) throw new EngineError("protocol", `${name}: the engine’s reply has no content.`);
     return body as T;
   }
 
@@ -212,7 +212,7 @@ export class McpClient {
         this.pending.delete(id);
         // The engine stops it too: otherwise it runs on, and every later call waits behind it.
         cancel();
-        reject(new EngineError("timeout", `The engine didn't answer ${method === "tools/call" ? String(params.name) : method} within ${Math.round(ms / 1000)} s.`));
+        reject(new EngineError("timeout", `The engine didn’t answer ${method === "tools/call" ? String(params.name) : method} within ${Math.round(ms / 1000)} s.`));
       }, ms);
       this.pending.set(id, { resolve, reject, timer });
       if (onProgress) this.progress.set(id, onProgress);

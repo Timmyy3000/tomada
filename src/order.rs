@@ -47,6 +47,8 @@ fn seat(state: &State, layer: &Layer, tl: &crate::contract::Timeline, stack: &St
 pub fn covered(state: &State, library: &Library, stack: &Stack, k: i64) -> Result<bool> {
     let tl = timeline::of(state)?;
     match stack.first() {
+        // What an effect file makes of two clips can be see-through anywhere.
+        Some((clip, _)) if timeline::joined(tl, *clip, k)?.is_some() => Ok(false),
         Some((clip, _)) => Ok(timeline::placed_at_frame(tl, *clip, library, state.canvas, k)?.covers(state.canvas)),
         None => Ok(false),
     }

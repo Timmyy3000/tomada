@@ -139,7 +139,7 @@ describe("startDesktopEngine", () => {
       startDesktopEngine(
         fakeHost(),
         async () => {
-          throw new Error("Tomada's engine is missing from this build.");
+          throw new Error("Tomada’s engine is missing from this build.");
         },
         null,
       ),
@@ -160,7 +160,7 @@ describe("DesktopEngineClient", () => {
     const importPaths = vi.spyOn(client, "importPaths").mockResolvedValue({ imported: [], rejected: [] });
     const r = await client.pickAndImport("p.toma");
     expect(importPaths).toHaveBeenCalledWith("p.toma", [`${ROOT}/media/a.mp4`]);
-    expect(r!.rejected).toEqual([{ name: "b.mov", reason: "Couldn't copy it into the workspace: disk full" }]);
+    expect(r!.rejected).toEqual([{ name: "b.mov", reason: "Couldn’t copy it into the workspace: disk full" }]);
   });
 
   // New project passes the client's own default folder back; the engine must get a path at the workspace root.
@@ -353,7 +353,7 @@ describe("DesktopEngineClient.exportVideo", () => {
     await client.openProject("Cut.toma");
     await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({
       code: "media",
-      message: `a.mp4 can't be exported. Export in this app can't read files outside ${ROOT}. Choose Copy into workspace in Media to use it.`,
+      message: `a.mp4 can’t be exported. Export in this app can’t read files outside ${ROOT}. Choose Copy into workspace in Media to use it.`,
     });
     expect(exportEngine).not.toHaveBeenCalled();
   });
@@ -466,7 +466,7 @@ describe("DesktopEngineClient.exportVideo", () => {
     t.responder = (m) => ((m.params as { name?: string } | undefined)?.name === "effect_allow" ? toolResult(m.id!, { allowed: [], notes: ["it could not be noted for later (access denied)"] }) : answer(m));
     const client = new DesktopEngineClient(t, ROOT, fakeHost());
     await client.openProject("Cut.toma");
-    await expect(client.allowEffects("Cut.toma")).rejects.toThrow(/couldn't save.*access denied/);
+    await expect(client.allowEffects("Cut.toma")).rejects.toThrow(/couldn’t save.*access denied/);
   });
 
   it("exports media at a whole path inside the workspace (only outside is refused)", async () => {
@@ -547,12 +547,12 @@ describe("DesktopEngineClient.exportVideo", () => {
     const client = new DesktopEngineClient(t, ROOT, os, exportEngine);
     await client.openProject("Cut.toma");
     vi.mocked(os.fileOnDisk).mockResolvedValue(false);
-    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", own: true, message: expect.stringMatching(/^a\.mp4 is missing, so it can't be exported\. Put it back at .*a\.mp4/) });
+    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ code: "media", own: true, message: expect.stringMatching(/^a\.mp4 is missing, so it can’t be exported\. Put it back at .*a\.mp4/) });
     expect(os.fileOnDisk).toHaveBeenCalledWith(`${ROOT}/media/a.mp4`);
     expect(exportEngine).not.toHaveBeenCalled();
     // Another file under its name isn't missing: that is what is said.
     vi.mocked(os.fileOnDisk).mockResolvedValue(2);
-    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ own: true, message: expect.stringMatching(/^a\.mp4 can't be exported: another file has taken its place at .*a\.mp4\. Put the original back/) });
+    await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject({ own: true, message: expect.stringMatching(/^a\.mp4 can’t be exported: another file has taken its place at .*a\.mp4\. Put the original back/) });
     // What the host can't tell about counts for neither side when a project's folder is worked out.
     const finds = async (said: number | boolean) => (vi.mocked(os.fileOnDisk).mockResolvedValue(said), client.mediaFound("Cut.toma"));
     const it_ = "m".repeat(64);

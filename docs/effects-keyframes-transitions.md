@@ -236,7 +236,9 @@ the cut and `to` the clip after it.
 The transition runs over `cut − before … cut + after`. The cut and both
 clips' timing stay fixed. Sound is unchanged: a transition is video only.
 
-`dissolve` is the only transition in this version. At output time t, it is
+`dissolve` is described here. `block_wipe` and transitions of your own are
+effect files that run over the same time: see
+[effect files](effect-files.md#transitions). At output time t, a dissolve is
 `to` drawn over `from` with opacity w, where:
 
 ```

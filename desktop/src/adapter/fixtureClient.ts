@@ -113,7 +113,7 @@ export class FixtureClient implements TomadaClient {
   async createProject({ name, folder, settings }: NewProject) {
     const trimmed = name.trim();
     if (!trimmed) throw new Error("Enter a project name.");
-    if (/[\\/:*?"<>|]/.test(trimmed)) throw new Error("Names can't contain \\ / : * ? \" < > |");
+    if (/[\\/:*?"<>|]/.test(trimmed)) throw new Error("Names can’t contain \\ / : * ? \" < > |");
     if (this.recents.some((r) => r.folder === folder && r.name.toLowerCase() === trimmed.toLowerCase())) {
       throw new Error("A project with this name is already in this folder.");
     }
@@ -126,9 +126,9 @@ export class FixtureClient implements TomadaClient {
 
   async openProject(id: Id) {
     const recent = this.recents.find((r) => r.id === id);
-    if (recent?.missing) throw new Error(`${recent.name}.toma isn't at ${recent.folder} any more.`);
+    if (recent?.missing) throw new Error(`${recent.name}.toma isn’t at ${recent.folder} any more.`);
     const project = this.projects.get(id);
-    if (!project) throw new Error("This project couldn't be found.");
+    if (!project) throw new Error("This project couldn’t be found.");
     if (recent) recent.openedAt = Date.now();
     return structuredClone(project);
   }
@@ -263,7 +263,7 @@ export class FixtureClient implements TomadaClient {
     { signal, onProgress, name, settings }: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings } = {},
   ): Promise<ExportResult> {
     const seq = this.require(projectId).sequence;
-    if (!seq.clips.length) throw new Error("There's nothing on the timeline to export yet.");
+    if (!seq.clips.length) throw new Error("There’s nothing on the timeline to export yet.");
     const fileName = `${(name ?? this.require(projectId).name).replace(/\.mp4$/i, "")}.mp4`;
     const steps = 10;
     for (let i = 1; i <= steps; i++) {

@@ -12,8 +12,10 @@ fn unpremultiply(c: vec4f) -> vec4f {
     return vec4f(c.rgb / c.a, c.a);
 }
 
-// Where a point of the picture, in its own pixels, lies in the texture. A
-// layer is drawn on the canvas as it is moved, scaled and turned.
+// Where a point of the picture, in its own pixels, lies: on the canvas, for a
+// layer as it is moved, scaled and turned. The texture's corner is taken off
+// last and from whole numbers, so that nothing changes when the texture is
+// another part of the canvas.
 fn tomada_there(p: vec2f) -> vec2f {
     let m = tomada_given.there;
     return vec2f(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) + tomada_given.at.xy;
@@ -21,7 +23,7 @@ fn tomada_there(p: vec2f) -> vec2f {
 
 // The picture's pixel at a whole position; past the edge, the edge's.
 fn load(at: vec2i) -> vec4f {
-    let there = floor(tomada_there(vec2f(at) + vec2f(0.5, 0.5)));
+    let there = floor(tomada_there(vec2f(at) + vec2f(0.5, 0.5))) - tomada_given.corner.xy;
     let held = clamp(there, vec2f(0.0, 0.0), tomada_given.size.zw - vec2f(1.0, 1.0));
     // Past the edge of a clip's picture its edge goes on; round a layer there is nothing.
     let here = select(1.0, 0.0, tomada_given.clock.z > 0.5 && any(held != there));
@@ -34,8 +36,8 @@ fn load(at: vec2i) -> vec4f {
 fn sample(uv: vec2f) -> vec4f {
     let last = tomada_given.size.zw - vec2f(1.0, 1.0);
     let at = round((tomada_there(uv * size) - vec2f(0.5, 0.5)) * 256.0) / 256.0;
-    let low = floor(at);
-    let f = at - low;
+    let f = at - floor(at);
+    let low = floor(at) - tomada_given.corner.xy;
     let a = clamp(low, vec2f(0.0, 0.0), last);
     let b = clamp(low + vec2f(1.0, 1.0), vec2f(0.0, 0.0), last);
     // How much each side counts. Round a layer, what is outside the texture is nothing.

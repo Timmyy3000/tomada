@@ -4,26 +4,26 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 24px;
-  margin-left: -12px;
+  width: 26px;
+  margin-left: -13px;
   z-index: 3;
   pointer-events: none;
 }
 .plus {
   position: absolute;
-  top: 50%;
-  left: 50%;
+  /* In the middle of the pictures, under the names' row. */
+  top: calc(50% - 6px);
+  left: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  margin: -12px 0 0 -12px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-control);
-  background: var(--color-accent);
-  color: var(--color-on-accent);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
   opacity: 0;
   pointer-events: auto;
   transition: opacity var(--motion-quick) ease-out;
@@ -31,62 +31,37 @@
 .plus:hover,
 .zone[data-picked] .plus,
 .plus:focus-visible { opacity: 1; }
-.plus:hover { background: var(--color-accent-hover); }
+.plus:hover { background: var(--color-primary-hover); }
 @media (prefers-reduced-motion: reduce) { .plus { transition: none; } }
+/* Every icon in the timeline is finer than lucide's own; this one is bolder, as it is drawn. */
+.plus.plus svg { stroke-width: 2.2; }
 .ghost {
   position: absolute;
-  top: 4px;
+  top: calc(50% - 8px);
   height: 22px;
-  margin-left: 12px;
-  border: 1px dashed var(--color-accent);
-  border-radius: var(--radius-control);
+  margin-left: 13px;
+  border: 1px dashed var(--color-text-dim);
+  border-radius: var(--radius-clip);
   pointer-events: none;
 }
 
 /* 17D/I: the dissolve across its cut, with an edge to drag at each end. */
 .bar {
   position: absolute;
-  top: 4px;
+  top: calc(50% - 8px);
   height: 22px;
   z-index: 3;
   display: flex;
   align-items: center;
-  border-radius: var(--radius-control);
-  background: var(--color-accent);
-  color: var(--color-on-accent);
-  box-sizing: border-box;
+  border: 1.5px solid var(--color-accent);
+  border-radius: var(--radius-clip);
+  background: var(--color-selected);
+  color: var(--color-text);
 }
-.bar[data-selected] { outline: 2px solid var(--color-focus); outline-offset: 1px; }
-.label {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font-size: var(--type-meta-size);
-  font-weight: var(--weight-semibold);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  overflow: hidden;
-}
-.edge {
-  flex: none;
-  width: 8px;
-  height: 100%;
-  cursor: ew-resize;
-  touch-action: none;
-  position: relative;
-}
-.edge::after {
-  content: "";
-  position: absolute;
-  top: 5px;
-  bottom: 5px;
-  left: 3px;
-  width: 2px;
-  border-radius: 1px;
-  background: var(--color-on-accent);
-}
+.bar[data-selected] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 25%, transparent); }
+.label { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; color: inherit; font-size: 11.5px; line-height: 19px; font-weight: 550; white-space: nowrap; overflow: hidden; }
+/* The grip stands 5 px in from its end. */
+.edge { position: relative; flex: none; width: 10px; height: 100%; cursor: ew-resize; touch-action: none; }
+.edge::after { content: ""; position: absolute; top: 3.5px; left: 3.5px; width: 3px; height: 12px; border-radius: 2px; background: var(--color-primary); }
+.edge[data-edge="after"]::after { left: auto; right: 3.5px; }
 .edge[aria-disabled] { cursor: default; }

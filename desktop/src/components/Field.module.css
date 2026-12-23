@@ -1,0 +1,38 @@
+/* What is typed in, or picked from: 34 px in a form, 30 px for a number. */
+.field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  flex: 1 1 0;
+  min-width: 0;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-control);
+  background: var(--control-fill, var(--color-field));
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  cursor: text;
+}
+.field input { flex: 1; min-width: 0; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; }
+.field input::-webkit-search-cancel-button { display: none; }
+.field:has(:disabled) { color: var(--color-text-off); cursor: default; }
+.field:has([aria-invalid="true"]) { box-shadow: inset 0 0 0 1.5px var(--color-error); }
+.field input::placeholder { color: var(--control-hint, var(--color-text-dim)); }
+.unit { flex: none; color: var(--control-hint, var(--color-text-dim)); }
+.icon { display: inline-flex; flex: none; color: var(--control-hint, var(--color-text-dim)); }
+.clear { width: 24px; height: 24px; margin-inline-end: -6px; }
+
+/* Room for four digits, a sign and the unit, or for the whole of a longer number: in a narrow panel the next field then goes under it. */
+.number { flex: 1 1 64px; min-width: calc(max(5ch, var(--long, 5) * 0.8ch) + var(--beside, 42px)); max-width: 100px; gap: 6px; height: 30px; padding: 0 9px; border-radius: var(--radius-small); font-variant-numeric: tabular-nums; }
+.number:has(input:last-child) { --beside: 32px; }
+.number input { text-align: end; }
+/* Units share a column, so numbers under each other end at the same place, with a unit or without. */
+.number .unit:last-child { min-width: 15px; }
+.number.column { padding-inline-end: 30px; }
+@container properties (max-width: 320px) { .number.column { padding-inline-end: 9px; } }
+
+.why { display: block; flex: 0 0 100%; color: var(--color-error); font-size: var(--type-ui-size); line-height: var(--type-ui-leading); text-align: end; overflow-wrap: anywhere; }
+.field + .why { margin-top: var(--space-4); }
+.number + .why { margin-top: 7px; }
+.start { text-align: start; }

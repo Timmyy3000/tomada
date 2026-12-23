@@ -1,0 +1,28 @@
+.tabs { display: flex; gap: 2px; padding: 2px; border-radius: calc(var(--radius-small) + 2px); background: var(--control-fill, var(--color-field)); }
+.tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  /* A panel can make them all as wide as each other (--tab-basis: 0px), and give the chosen one another fill. */
+  flex: 1 1 var(--tab-basis, auto);
+  height: 28px;
+  min-width: 0;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  --focus-ring-offset: calc(-1 * var(--stroke-focus));
+}
+.tab:hover:not(:disabled) { color: var(--color-text); }
+.tab:is([aria-selected="true"], [aria-checked="true"]) { color: var(--color-text); font-weight: var(--weight-semibold); }
+/* The patch under the chosen one: Tabs.tsx slides it over from the last. The other names stay above it. */
+.tab { position: relative; z-index: 1; }
+.tab:is([aria-selected="true"], [aria-checked="true"]) { z-index: 0; isolation: isolate; }
+.tab:is([aria-selected="true"], [aria-checked="true"])::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: var(--tab-fill, var(--color-tab)); }
+.tab:disabled { color: var(--color-text-off); }

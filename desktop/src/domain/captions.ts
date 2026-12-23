@@ -102,7 +102,7 @@ export function parseSrt(text: string, fps: number): { cues: Cue[] } | { error: 
     const at = lines.findIndex((l) => l.includes("-->"));
     if (at < 0 || at > 1) return { error: { cue: i + 1, reason: "Its times are missing." } };
     const [from, to] = lines[at]!.split("-->").map((t) => srtSeconds(t.trim().split(/\s+/)[0] ?? ""));
-    if (from == null || to == null) return { error: { cue: i + 1, reason: "Its times aren't in SRT form (00:00:01,000 --> 00:00:02,500)." } };
+    if (from == null || to == null) return { error: { cue: i + 1, reason: "Its times aren’t in SRT form (00:00:01,000 --> 00:00:02,500)." } };
     const start = Math.floor(from * fps + 1e-9);
     const prev = cues[i - 1];
     if (prev && from < times[i - 1]![1]) return { error: { cue: i + 1, reason: "It overlaps the caption before it." } };
@@ -118,12 +118,12 @@ export function parseSrt(text: string, fps: number): { cues: Cue[] } | { error: 
 export function cueTimeProblem(track: CaptionTrack, cueId: Id, start: Frames, end: Frames): string | null {
   if (track.locked) return "The captions track is locked.";
   const i = track.cues.findIndex((c) => c.id === cueId);
-  if (i < 0) return "That caption isn't there any more.";
-  if (start < 0) return "A caption can't start before the timeline.";
+  if (i < 0) return "That caption isn’t there any more.";
+  if (start < 0) return "A caption can’t start before the timeline.";
   if (end - start < 1) return "A caption is at least a frame long.";
   const prev = track.cues[i - 1];
   const next = track.cues[i + 1];
-  if ((prev && start < prev.end) || (next && end > next.start)) return "Captions can't overlap.";
+  if ((prev && start < prev.end) || (next && end > next.start)) return "Captions can’t overlap.";
   return null;
 }
 

@@ -1,8 +1,12 @@
-import { Check, CircleAlert, CircleStop } from "lucide-react";
-import { ThinkingOrb } from "thinking-orbs";
+import { useEffect, useState } from "react";
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, LoaderCircle, X } from "lucide-react";
 import { Button } from "../../components/Button";
 import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
+import { formatCompact } from "../../domain/time";
+import { Answer } from "./Answer";
+import { readable } from "./markdown";
+import { useChanged } from "./changed";
 import styles from "./AgentPanel.module.css";
 
 /** Each step in the user's words, one sentence-case label per tool: Tomada's MCP tools and the providers' own. */
@@ -44,83 +48,139 @@ const STEP_LABEL: Record<string, string> = {
   "file change": "Change files",
   "web search": "Search the web",
 };
+/** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
+const LOOKS = new Set(
+  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_range render_compare render_verify render_audio render_pcm_window cache_status app_session Read Glob Grep".split(" "),
+);
+/** Whether asking the same again can't do something twice. */
+export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => LOOKS.has(s.tool) && (!s.server || s.server === "tomada"));
+
 /** A tool missing from the map: its own name, in sentence case. */
 const stepLabel = (s: AgentStep) => STEP_LABEL[s.tool] ?? s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+/** The same step while it runs: "Render a frame" becomes "Rendering a frame". */
+const running = (label: string) => label.replace(/^(\w+)( .*)$/, (_, verb: string, rest: string) => (verb === "Stop" ? "Stopping" : `${verb.replace(/e$/, "")}ing`) + rest);
 
-/** The operation label, separate from the orb's animation: the running step, a question, or the agent thinking. */
+/** What it is doing now: the running step, a question, or thinking. */
 function workingLabel(a: AgentActivity, hasText: boolean): string {
   if (a.asks.some((q) => !q.answer)) return "Waiting for your answer";
-  const running = a.steps.findLast((s) => s.state === "running");
-  if (running) return stepLabel(running);
+  const step = a.steps.findLast((s) => s.state === "running");
+  if (step) return step.tool in STEP_LABEL ? running(STEP_LABEL[step.tool]!) : stepLabel(step);
   return hasText ? "Writing" : "Thinking";
 }
 
-/** One agent turn: its state, its text as it streams, its questions and what it did. Built only from real events. */
-export function AgentTurn({ message }: { message: ChatMessage & { activity: AgentActivity } }) {
+/** How long ago `since` was, by the second. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className={styles.time}>{formatCompact(Math.max(0, Math.floor((now - since) / 1000)), 1)}</span>;
+}
+
+const count = (n: number) => (n === 1 ? "1 edit" : `${n} edits`);
+
+/** One agent turn: its text as it streams, its questions, and one line for what it does or did. Built only from real events. */
+export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activity: AgentActivity }; onRetry?: (() => void) | undefined }) {
   const api = useEditorApi();
+  const [open, setOpen] = useState(false);
   const a = message.activity;
+  const working = a.status === "working";
   const waiting = a.asks.some((q) => !q.answer);
-  return (
-    <article className={styles.agentTurn} aria-busy={a.status === "working"}>
-      {a.status === "working" && (
-        <p className={styles.turnState} role="status">
-          <ThinkingOrb state="composing" size={20} paused={waiting || reducedMotion()} aria-hidden />
-          <span>{workingLabel(a, message.text !== "")}</span>
-        </p>
+  const landed = a.status === "done" && a.edits > 0;
+  const says = open && !waiting ? "Working" : workingLabel(a, message.text !== "");
+  const again = useChanged(message.id, a);
+  const line = (
+    <>
+      {working ? <LoaderCircle size={15} className={styles.spin} data-paused={waiting || undefined} aria-hidden /> : landed && <Check size={15} aria-hidden />}
+      {working ? (
+        <span role="status" className={styles.ellipsis}>
+          <span key={says} className={styles.says}>
+            {says}
+          </span>
+        </span>
+      ) : (
+        <span className={styles.ellipsis} onPointerEnter={landed ? again : undefined}>{landed ? `${count(a.edits)} on the timeline` : "Activity"}</span>
       )}
-      {message.text.trim() && <div className={styles.turnText}>{message.text.trimEnd()}</div>}
+    </>
+  );
+  return (
+    <article className={styles.agentTurn} aria-busy={working}>
+      {message.text.trim() && <Answer text={message.text.trimEnd()} live={working} />}
       {a.asks.map((q) => (
-        <div key={q.id} className={styles.ask} role="group" aria-label={q.title}>
-          <p className={styles.askTitle}>{q.title}</p>
-          {q.detail && <code className={styles.askDetail}>{q.detail}</code>}
-          {q.answer ? (
-            <span className={styles.askAnswer}>{q.answer === "allowed" ? "Allowed" : "Declined"}</span>
-          ) : (
+        <div key={q.id} className={styles.ask} data-answer={q.answer} role="group" aria-label={q.title}>
+          {q.answer && (
+            <span className={styles.askAnswer}>
+              {q.answer === "allowed" ? <Check size={15} aria-hidden /> : <X size={15} aria-hidden />}
+              {q.answer === "allowed" ? "Allowed" : "Declined"}
+            </span>
+          )}
+          <p className={styles.askTitle}>{readable(q.title)}</p>
+          {q.detail && <p className={styles.askDetail}>{readable(q.detail)}</p>}
+          {!q.answer && (
             <div className={styles.askActions}>
-              <Button variant="primary" compact onClick={() => api.getState().answerAgent(q.id, true)}>
+              <Button variant="primary" onClick={() => api.getState().answerAgent(q.id, true)}>
                 Allow
               </Button>
-              <Button compact onClick={() => api.getState().answerAgent(q.id, false)}>
+              <Button variant="quiet" onClick={() => api.getState().answerAgent(q.id, false)}>
                 Decline
               </Button>
             </div>
           )}
         </div>
       ))}
-      {a.status === "failed" && (
-        <p className={styles.turnEnd} role="alert">
-          <CircleAlert size={14} aria-hidden />
-          <span>{a.error ? `Couldn't finish. ${a.error}` : "Couldn't finish."}</span>
-        </p>
-      )}
-      {a.status === "stopped" && (
-        <p className={styles.turnEnd}>
-          <CircleStop size={14} aria-hidden />
-          <span>Stopped</span>
-        </p>
-      )}
-      {a.status === "done" && a.edits > 0 && (
-        <p className={styles.turnEnd}>
-          <Check size={14} aria-hidden />
-          <span>{a.edits === 1 ? "1 edit on the timeline" : `${a.edits} edits on the timeline`}</span>
-        </p>
-      )}
-      {a.steps.length > 0 && (
-        <details className={styles.activity}>
-          <summary>Activity</summary>
+      {a.steps.length > 0 ? (
+        <details className={styles.activity} onToggle={(e) => setOpen(e.currentTarget.open)}>
+          <summary className={styles.line}>
+            {line}
+            {open ? <ChevronDown size={14} className={styles.chevron} aria-hidden /> : <ChevronRight size={14} className={styles.chevron} aria-hidden />}
+            {working && <Elapsed since={message.at} />}
+          </summary>
           <ul>
             {a.steps.map((s) => (
               <li key={s.id} className={styles.step} data-state={s.state}>
-                {s.state === "failed" ? <CircleAlert size={12} aria-label="Failed" /> : s.state === "done" ? <Check size={12} aria-label="Done" /> : <span className={styles.stepDot} aria-label="Running" />}
-                <span>{stepLabel(s)}</span>
-                {s.error && <span className={styles.stepError}>{s.error}</span>}
+                <span className={styles.stepIcon}>
+                  {s.state === "failed" ? <CircleAlert size={14} aria-label="Failed" /> : s.state === "done" ? <Check size={13} aria-label="Done" /> : <LoaderCircle size={14} className={styles.spin} data-paused={waiting || undefined} aria-label="Running" />}
+                </span>
+                <span className={styles.stepName}>{stepLabel(s)}</span>
+                {s.error && (
+                  <span className={styles.stepError} title={s.error}>
+                    {s.error}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
         </details>
+      ) : (
+        (working || landed) && (
+          // The question itself says that it waits; this only says so aloud.
+          <div className={waiting ? "visually-hidden" : styles.line}>
+            {line}
+            {working && <Elapsed since={message.at} />}
+          </div>
+        )
       )}
+      {a.status === "failed" && (
+        <TurnEnd failed onRetry={onRetry}>
+          {["Couldn’t finish.", a.error, a.edits > 0 && kept(a.edits)].filter(Boolean).join(" ")}
+        </TurnEnd>
+      )}
+      {a.status === "stopped" && <TurnEnd>{["You stopped it here.", a.edits > 0 && kept(a.edits)].filter(Boolean).join(" ")}</TurnEnd>}
     </article>
+  );
+}
+
+const kept = (edits: number) => (edits === 1 ? "The edit it made is kept." : `The ${edits} edits it made are kept.`);
+
+/** How a turn, or a request that didn't go out, ended early. */
+export function TurnEnd({ failed = false, onRetry, children }: { failed?: boolean; onRetry?: (() => void) | undefined; children: string }) {
+  return (
+    <div className={styles.turnEnd} role={failed ? "alert" : undefined} data-failed={failed || undefined}>
+      {failed ? <CircleAlert size={15} aria-hidden /> : <CircleStop size={15} aria-hidden />}
+      <span>{children}</span>
+      {onRetry && <Button onClick={onRetry}>Try again</Button>}
+    </div>
   );
 }

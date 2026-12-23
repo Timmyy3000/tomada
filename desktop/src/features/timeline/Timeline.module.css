@@ -1,5 +1,4 @@
 .root {
-  /* Clip colours (--track-*) live in tokens.css so portaled menus can use them. */
   position: relative;
   display: flex;
   flex-direction: column;
@@ -7,84 +6,36 @@
   min-width: 0;
   min-height: 0;
   border-radius: var(--radius-panel);
-  background: var(--color-hover);
+  background: var(--color-panel);
   user-select: none;
 }
 .root[data-dragging="move"] { cursor: grabbing; }
 .root[data-dragging="trim"] { cursor: ew-resize; }
 
-/* Toolbar */
-.toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-  height: 37px;
-  padding: 0 var(--space-16);
-  flex: none;
-}
-.group { display: flex; align-items: center; gap: var(--space-4); min-width: 0; }
-/* Pointer states (decision 13): raised on hover, pressed while down, selected for active toggles.
-   Unavailable (decision 15): in place at 40% with no hover feedback. */
-:is(.toolbar, .header, .rulerCover) :global(button):hover:not(:disabled) { background: var(--color-raised); }
-:is(.toolbar, .header, .rulerCover) :global(button):active:not(:disabled) { background: var(--color-pressed); }
-/* Same weight as the hover rule and later, so an active toggle stays selected under the pointer. */
-:is(.toolbar, .header) :global(button[aria-pressed="true"]):not(:active) { background: var(--color-selected); }
-.toolbar :global(button):disabled { opacity: 0.4; }
-.divider { width: 1px; height: 16px; margin: 0 var(--space-4); background: var(--color-rule); flex: none; }
-/* Razor tool (C): a clip click splits it there; no move or trim. */
-.root[data-tool="razor"] .clip:not([data-locked]) { cursor: crosshair; }
-.root[data-tool="razor"] .handle { display: none; }
-/* 10D: an 8 px spacer with 4 px on each side puts the time at x 136. */
-.timecode { margin-left: var(--space-12); font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.timecode .muted { font-weight: 400; }
+/* Toolbar: what a narrow panel has no room for (the zoom slider) is in its menu too. */
+/* Every icon of the timeline is drawn a little finer than lucide's own 2. */
+.root svg:global(.lucide) { stroke-width: 1.8; }
+.toolbar { container-type: inline-size; display: flex; align-items: center; gap: var(--space-4); height: 42px; padding: 0 10px 0 var(--space-16); flex: none; }
+/* Fit is where most films stand: said by the icon alone, without a box. */
+.toolbar :global(button[aria-pressed="true"]):not(:hover) { background: transparent; color: var(--color-text-muted); }
+.timecode { flex: none; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); white-space: nowrap; }
+/* 10 px from the time, 3 of them the space between the two. */
+.total { margin-left: 6.8px; color: var(--color-text-dim); font-weight: var(--weight-regular); }
 /* The value and an invisible all-zero copy share one grid cell; the copy sets the width. */
 .steady { display: inline-grid; }
 .steady > * { grid-area: 1 / 1; }
 .sizer { visibility: hidden; }
-.muted { color: var(--color-text-muted); }
-/* Read by screen readers, not shown (the same text is the tooltip). */
-.srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.note { margin-left: var(--space-8); color: var(--color-text-muted); font-size: var(--type-meta-size); white-space: nowrap; }
+.note { margin-left: var(--space-8); min-width: 0; overflow: hidden; color: var(--color-text-muted); font-size: var(--type-small-size); text-overflow: ellipsis; white-space: nowrap; }
+.toolbar .zoom { flex: 0 0 110px; margin: 0; }
+@container (max-width: 420px) { .toolbar .zoom { display: none; } }
+.flex { flex: 1; }
+.optionsMenu { width: 242px; }
+.addMenu { width: 186px; }
+.rowHeight { display: flex; align-items: center; gap: var(--space-8); width: 180px; padding-left: var(--space-8); }
 
-.zoom {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 72px;
-  height: 16px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.zoom::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--color-pressed); }
-.zoom::-moz-range-track { height: 4px; border-radius: 2px; background: var(--color-pressed); }
-.zoom::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--color-text); }
-.zoom::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--color-text); }
-
-.rowZoom { display: inline-flex; align-items: center; gap: var(--space-4); margin-left: var(--space-8); color: var(--color-text-muted); }
-.rowZoom > .zoom { width: 48px; }
-
-.mixerButton { display: inline-flex; align-items: center; gap: var(--space-4); }
-.mixerButton[aria-pressed="true"] { background: var(--color-selected); color: var(--color-accent); }
-
-.menu { display: flex; flex-direction: column; width: 240px; }
-.menuRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 32px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  font-size: var(--type-meta-size);
-  text-align: left;
-}
-.menuRowIcon { justify-content: flex-start; gap: var(--space-8); }
-.menuRow:hover:not(:disabled) { background: var(--color-hover); }
-.menuRow:disabled { opacity: 0.4; cursor: default; }
-.kbd { color: var(--color-text-muted); font: inherit; font-size: 12px; }
-
+/* Razor tool (C): a clip click splits it there; no move or trim. */
+.root[data-tool="razor"] .clip:not([data-locked]) { cursor: crosshair; }
+.root[data-tool="razor"] .handle { display: none; }
 /* Scroll area (OverlayScroll): the toolbar sits outside it; inside, the ruler band sticks to the
    top and the headers stick to the left, so only the track rows scroll vertically and only time
    scrolls sideways. Vertical scroll only appears when the shell gives the timeline less height
@@ -95,36 +46,31 @@
 .content { position: relative; min-height: 100%; }
 
 /* In flow (sticky needs it) and as wide as the content; rows are absolute and start below it. */
-.rulerBand { position: sticky; top: 0; z-index: 4; height: 26px; background: var(--color-hover); }
+.rulerBand { position: sticky; top: 0; z-index: 4; height: 28px; background: var(--color-panel); }
 /* Width comes from TRACK_AREA_LEFT inline. */
-.rulerCover { position: sticky; left: 0; z-index: 4; height: 26px; background: var(--color-hover); }
-/* "Tracks +" (10D): the label at x 11 on the tick-label line, add at x 122. */
-.tracksLabel { position: absolute; left: 11px; top: 5px; font-size: 13px; line-height: 18px; font-weight: 500; color: var(--color-text-muted); }
-/* The Popover anchor wraps the button. */
-.rulerCover > :last-child:not(.tracksLabel) { position: absolute; left: 111px; top: 3px; }
-.addTrack { width: 22px; height: 22px; }
-.ruler { position: absolute; top: 0; height: 26px; cursor: pointer; touch-action: none; }
-/* 10D: no rule under the toolbar; labels at the band's top, ticks from y 14 (4 px each second, 8 px majors). */
-.major, .minor { position: absolute; top: 14px; width: 1px; background: var(--color-control-border); }
-.major { height: 8px; }
-.minor { height: 4px; }
+.rulerCover { position: sticky; left: 0; z-index: 4; height: 28px; background: var(--color-panel); }
+.ruler { position: absolute; top: 0; height: 24px; cursor: pointer; touch-action: none; }
+/* Marks stand on the ruler's foot, their labels at its top, each beginning at its mark. */
+.major { position: absolute; bottom: 0; width: 1px; height: 7px; background: var(--color-switch-off); }
+.minor { position: absolute; left: 0; top: 0; pointer-events: none; }
+.minor path { stroke: var(--color-switch-off); }
 .tickLabel {
   position: absolute;
-  left: 4px;
-  top: -14px;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--color-text-muted);
-  font-variant-numeric: tabular-nums;
+  left: 0;
+  bottom: 7px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--color-text-dim);
   white-space: nowrap;
 }
+.rulerBand[data-empty] .major { background: none; }
 .range {
   position: absolute;
-  top: 3px;
-  height: 21px;
+  top: 2px;
+  height: 20px;
   border-radius: var(--radius-tag);
   background: var(--color-selected);
-  box-shadow: inset 0 0 0 2px var(--color-accent);
+  box-shadow: inset 0 0 0 1.5px var(--color-accent);
   cursor: grab;
   z-index: 1;
 }
@@ -139,35 +85,52 @@
 .row[data-reject] .lane { box-shadow: inset 0 0 0 1px var(--color-error); }
 /* A track a drop or move would create. It exists only in the preview. */
 .row[data-ghost] .lane { background: transparent; outline: 1.5px dashed var(--color-control-border); outline-offset: -1.5px; }
-.newTag { font-size: 11px; line-height: 14px; color: var(--color-accent); }
+.newTag { color: var(--color-accent); }
 /* Sticky so clips scroll under it sideways; opaque in the panel colour so it reads as flat. */
 .header {
   position: sticky;
   left: 0;
   z-index: 3;
-  background: var(--color-hover);
+  background: var(--color-panel);
 }
-/* 144 px header (decision 09): grip column reserved (hidden until reordering is approved), role icon at
-   x 48, visibility or volume at x 91, lock at x 116. Each control is a 24 px hit area centred on its icon. */
-.header > .roleBox, .header > .trackBtn, .header > .ref, .header > .newTag { position: absolute; top: 50%; transform: translateY(-50%); }
-.roleBox {
-  left: 44px;
+/* A track's head: 6 px, its arrow in 16, its kind in 22, its eye or speaker in 24, each 22 high in the row's middle. */
+.header > .arrow, .header > .kind, .header > .state {
+  position: absolute;
+  top: calc(50% - 11px);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  height: 22px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-tag);
   background: transparent;
   color: var(--color-text-muted);
   cursor: pointer;
+  --focus-ring-offset: 0px;
 }
-.roleBox:hover, .roleBox[data-open] { color: var(--color-text); }
-.roleBox[data-open] { background: var(--color-selected); }
+.header > .arrow { left: 6px; width: 16px; color: var(--color-key); }
+.header > .kind { left: 22px; width: 22px; }
+.header > .state { left: 44px; width: 24px; }
+.header[data-on] > :is(.kind, .state) { color: var(--color-text); }
+.header > :is(.arrow, .kind, .state):is(:hover, [aria-expanded="true"]) { color: var(--color-text); }
+.header > :is(.kind, .state):hover, .header > .kind[aria-expanded="true"] { background: var(--color-hover); }
+.header > .state[aria-disabled] { color: var(--color-icon-off); cursor: default; }
+.root .arrow svg:global(.lucide) { stroke-width: 2; }
+.arrow svg { transition: transform var(--motion-quick); }
+.arrow[aria-expanded="true"] svg { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .arrow svg { transition: none; } }
+/* Inside an open group: its kind alone at the right, smaller; its eye while the head is pointed at or says something. */
+.header[data-inside] > .kind { left: 54px; color: var(--color-text-dim); }
+.header[data-inside] > .state { left: 28px; }
+.header[data-inside]:not(:hover, :focus-within) > .state[aria-pressed="false"] { opacity: 0; }
+.header > .kind[data-grip]:active { cursor: grabbing; }
+.header > .kind[data-invalid]:active { cursor: not-allowed; }
+/* With the mixer open: its level after its kind; the row something is selected on has a ground. */
+.header[data-mixer] > .kind { left: 12.5px; }
+.header[data-mixer][data-on]::before { content: ""; position: absolute; inset: 0 8px; border-radius: 10px; background: var(--color-raised); }
 /* Names on hover (title) and keyboard focus (this label; clip-path rounds it, so it isn't mistaken for a focus ring). */
-:global(html[data-input="keyboard"]) .roleBox:focus-visible::after {
+:global(html[data-input="keyboard"]) .kind[data-name]:focus-visible::after {
   content: attr(data-name);
   position: absolute;
   left: 0;
@@ -177,323 +140,116 @@
   clip-path: inset(0 round var(--radius-tag));
   background: var(--color-text);
   color: var(--color-canvas);
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-leading);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
   pointer-events: none;
 }
-/* Link between a picture row and its sound row: a 1.5 × 28 line at x 56, a 12 × 16 chain on hover or focus (10D). */
-.link {
-  position: absolute;
-  left: 55.25px;
-  width: 1.5px;
-  height: 28px;
-  border-radius: 0.75px;
-  background: var(--color-text);
-  opacity: var(--link-rest-opacity);
-  pointer-events: none;
-}
-.link[data-active] { left: 50px; width: 12px; padding-top: 6px; background: none; color: var(--color-text); opacity: 0.62; }
-.link svg { display: block; }
-.ref { left: 48px; font-size: 12px; line-height: 14px; font-weight: 500; color: var(--color-text-muted); }
-.ref + .newTag { left: 70px; }
-.flex { flex: 1; }
-/* 22H: the grip takes the reserved leading slot on hover or focus; a track moves among those of its kind. */
-.grip {
-  position: absolute;
-  left: 4px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-tag);
-  background: transparent;
-  color: var(--color-text-muted);
-  cursor: grab;
-  opacity: 0;
-  touch-action: none;
-}
-.header:hover > .grip, .grip:focus-visible, .header[data-moving] > .grip { opacity: 1; }
-/* :not(:disabled) to outweigh the shared header-button hover above. */
-.header > .grip:is(:hover, :focus-visible):not(:disabled), .header[data-moving] > .grip:not(:disabled) { background: var(--color-selected); color: var(--color-accent); }
-.header[data-moving] > .grip { cursor: grabbing; }
-.header[data-moving] > .grip[data-invalid] { cursor: not-allowed; }
-/* The dragged row stays, dimmed, until the drop; its compact ghost follows the pointer over the headers. */
-.header[data-moving] { z-index: 5; }
-.header[data-moving] > :not(.grip):not(.reorderGhost) { opacity: 0.4; }
-.reorderGhost {
-  position: absolute;
-  left: 28px;
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  height: 32px;
-  padding: 0 var(--space-8);
-  border: 1px solid var(--color-control-border);
-  border-radius: var(--radius-control);
-  background: var(--color-raised);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.25);
-  color: var(--color-text);
-  font-size: 14px;
-  font-weight: 600;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.reorderGhost > span { min-width: 56px; }
-.reorderBan { color: var(--color-error); }
-/* 2 px insertion rule at a valid gap, from a dot in the header across the lanes. */
-.reorderRule {
-  position: absolute;
-  left: 0;
-  z-index: 4;
-  height: 2px;
-  background: var(--color-accent);
-  pointer-events: none;
-}
-.reorderRule::before {
-  content: "";
-  position: absolute;
-  left: 6px;
-  top: -3px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--color-accent);
-}
-.trackBtn { width: 24px; height: 24px; border-radius: var(--radius-tag); }
-.trackBtn[data-slot="state"] { left: 87px; }
-.trackBtn[data-slot="lock"] { left: 112px; }
-.trackBtn:hover { color: var(--color-text); }
-/* ON states: a fill plus an icon change (eye-off, volume-x, bold lock); a soloed track adds a dot to its volume. */
-.trackBtn[aria-pressed="true"] { background: var(--color-selected); color: var(--color-text); }
-.soloDot {
-  position: absolute;
-  top: 2px;
-  right: 1px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  box-shadow: 0 0 0 1px var(--color-hover);
-}
+/* Between the icons of a picture and its sound, while either is pointed at. */
+.link { position: absolute; left: 26.5px; display: block; height: 13px; color: var(--color-text-muted); pointer-events: none; }
+.link svg { display: block; transform: rotate(90deg); }
+.soloDot { position: absolute; top: 2px; right: 1px; width: 5px; height: 5px; border-radius: 50%; background: var(--color-accent); box-shadow: 0 0 0 1px var(--color-panel); }
+.header > :is(.ref, .newTag) { position: absolute; top: calc(50% - 7px); font-size: 11px; line-height: 14px; }
+.ref { left: 14px; font-weight: 500; color: var(--color-text-muted); }
+.ref + .newTag { left: 36px; }
+/* A track on its way to another place: its row lifts and follows the pointer. */
+.row[data-moving] { z-index: 5; pointer-events: none; }
+.row[data-moving]::before { content: ""; position: absolute; inset: -3px 10px -3px 14px; border-radius: var(--radius-clip); background: var(--color-hover); box-shadow: var(--shadow-lift); }
+.row[data-moving] > :is(.header, .lane) { background: none; }
+/* Where it would go: a line across every lane. */
+.reorderRule { position: absolute; left: 14px; z-index: 4; height: 3px; border-radius: 2px; background: var(--color-accent); pointer-events: none; }
 
-/* Track role and colour menu (fixed so the scroll area can't clip it). */
-.trackMenu {
-  position: fixed;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  width: 228px;
-  padding: var(--space-8);
-  border-radius: var(--radius-panel);
-  background: var(--color-raised);
-  color: var(--color-text);
-  box-shadow: 0 16px 40px rgb(0 0 0 / 0.32), 0 0 0 1px rgb(0 0 0 / 0.12);
-  cursor: default;
-}
-.menuHeading { display: flex; align-items: center; height: 22px; padding: 0 var(--space-8); color: var(--color-text-muted); font-size: 13px; line-height: 18px; }
-.roleRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  width: 100%;
-  height: 30px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--color-text);
-  font-size: 14px;
-  line-height: 20px;
-  text-align: left;
-  cursor: pointer;
-}
-.roleRow:hover { background: var(--color-hover); }
-.roleRow[aria-checked="true"] { background: var(--color-selected); font-weight: 600; }
-.swatches { display: flex; align-items: center; gap: var(--space-8); height: 36px; padding: 0 var(--space-8); }
-.swatch {
-  --focus-ring-offset: 2px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  color: #ffffff;
-  cursor: pointer;
-  flex: none;
-}
-/* Selected: a thin 2 px ring 2 px out, in the text colour. box-shadow, so the swatch keeps its footprint. */
-/* Keyboard focus (the global ring, focus colour) stays distinct, outside the selected ring. */
-.swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--color-raised), 0 0 0 4px var(--color-text); --focus-ring-offset: 6px; }
-.resetBtn {
-  align-self: flex-start;
-  height: 32px;
-  padding: 0 var(--space-12);
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--color-text);
-  font-size: 14px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.resetBtn:hover { background: var(--color-hover); }
-.menuSeparator { height: 1px; margin: var(--space-4) 0; background: var(--color-rule); }
-.roleRow[aria-disabled] { color: var(--color-text-muted); cursor: default; }
-.roleRow[aria-disabled]:hover { background: transparent; }
-.menuName { display: block; line-height: 22px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.menuWhy { margin: 0; padding: var(--space-4) var(--space-8); color: var(--color-text-muted); font-size: 12px; line-height: 16px; }
-/* Destructive: error colour; unavailable (locked, last track, or the client can't) stays reachable with its reason. */
-.deleteRow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8);
-  width: 100%;
-  height: 32px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--color-error);
-  font-size: 14px;
-  font-weight: 600;
-  text-align: left;
-  cursor: pointer;
-}
-.deleteRow:hover:not([aria-disabled]) { background: var(--color-hover); }
-.deleteRow[aria-disabled] { color: var(--color-text-muted); cursor: not-allowed; }
-
-/* Pick on timeline */
-.pickHint {
-  position: absolute;
-  top: 4px;
-  left: 50%;
-  z-index: 6;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8);
-  height: 28px;
-  padding: 0 var(--space-4) 0 var(--space-12);
-  border-radius: 14px;
-  background: var(--color-text);
-  color: var(--color-canvas);
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.pickCancel {
-  height: 22px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: 11px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  opacity: 0.75;
-  cursor: pointer;
-}
-.pickCancel:hover { opacity: 1; text-decoration: underline; }
-.pickCancel { --focus-ring-color: var(--color-canvas); --focus-ring-offset: 1px; }
-.pickCancel:focus-visible { opacity: 1; }
+/* Pick on the timeline: the toolbar says what to do. */
+.toolbar[data-pick] { gap: 10px; }
+.toolbar[data-pick] > svg { flex: none; color: var(--color-accent); }
+.pickHint { flex: 1; min-width: 0; overflow: hidden; font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .root[data-picking] .clip { cursor: default; }
-.root[data-picking] .clip:hover { box-shadow: inset 0 0 0 2px var(--color-accent); }
+/* What a press would take: with the razor, or picking. */
+.root:is([data-picking], [data-tool="razor"]) .clip:not([data-selected]):hover::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 1.5px var(--color-accent); border-radius: inherit; pointer-events: none; }
 .root[data-picking] .ruler, .root[data-picking] .lane { cursor: default; }
-.pickFill { position: absolute; top: 0; z-index: 2; background: var(--color-accent); opacity: 0.16; pointer-events: none; }
-.pickEdge { position: absolute; top: 0; z-index: 2; width: 2px; background: var(--color-accent); pointer-events: none; }
-.pickReadout {
-  position: absolute;
-  top: 1px;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  height: 24px;
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-tag);
-  background: var(--color-accent);
-  color: var(--color-on-accent);
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
+.pickFill { position: absolute; top: 28px; bottom: 8px; z-index: 2; background: var(--color-accent); opacity: 0.13; pointer-events: none; }
+.pickEdge { position: absolute; top: 28px; bottom: 8px; z-index: 2; width: 1px; background: var(--color-accent); pointer-events: none; }
 
-/* 10D bed: panel fill, radius 8, no border. Clips sit flush with its height. */
-.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-small); background: var(--color-panel); }
+/* The bed: clips sit flush with its height. A hidden or silent track's steps back as one, not clip by clip. */
+.lane { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-bed); }
+.lane[data-dim] { opacity: 0.38; }
 .row[data-locked] .lane { cursor: not-allowed; }
 
-/* Empty timeline (3150): one bed from under the ruler to 17 px above the panel bottom, its content centred. */
+/* Empty timeline: one place to drop into, under the ruler. */
 .emptyBed {
   position: absolute;
-  bottom: 17px;
+  inset: 42px 16px 16px;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--space-12);
-  border-radius: var(--radius-small);
-  background: var(--color-panel);
+  border: 1.5px dashed var(--color-control-border);
+  border-radius: var(--radius-popover);
 }
-.emptyBed[data-over] { box-shadow: inset 0 0 0 2px var(--color-accent); }
-.emptyHint { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); color: var(--color-text-muted); }
-.importBtn { gap: var(--space-8); }
+.emptyBed[data-over] { border: 1.5px solid var(--color-accent); background: var(--color-selected); }
+.emptyHint { font-size: var(--type-reading-size); line-height: var(--type-ui-leading); color: var(--color-text-muted); }
 
-/* Clips */
+/* Clips: what they are gives the fill and the ink (data-tone); a colour chosen for the track (data-tinted) takes their place. */
 .clip {
   position: absolute;
   top: 0;
   display: flex;
   align-items: center;
-  gap: var(--space-8);
-  padding-right: var(--space-8);
+  gap: 6px;
+  padding: 0 var(--space-8);
   overflow: hidden;
-  border-radius: var(--radius-small);
-  /* One colour, not a tint laid over with opacity: that is a layer of its own for the browser, on every clip. */
-  background: color-mix(in srgb, var(--clip-tint) calc(var(--tint-opacity) * 100%), var(--color-raised));
+  border-radius: var(--radius-clip);
+  background: var(--clip-graphic);
+  color: var(--clip-ink);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-leading);
+  font-weight: 500;
   cursor: grab;
   touch-action: none;
   --focus-ring-offset: 1px;
 }
 .clip > * { position: relative; }
-.clip[data-audio] { align-items: flex-start; padding: 0 6px; min-width: 16px; }
-.clip[data-selected] { box-shadow: inset 0 0 0 2px var(--color-accent); }
-.clip[data-dim] { opacity: 0.45; }
+.clip[data-tone="text"] { background: var(--clip-text); }
+.clip[data-tone="video"] { background: var(--clip-video); color: var(--clip-video-ink); }
+.clip[data-tone="audio"] { background: var(--clip-audio); color: var(--clip-audio-ink); }
+.clip[data-tone="music"] { background: var(--clip-music); color: var(--clip-music-ink); }
+.clip[data-tinted] { background: color-mix(in srgb, var(--clip-tint) calc(var(--tint-opacity) * 100%), var(--clip-bed)); color: color-mix(in srgb, var(--clip-tint) 30%, var(--color-text)); }
+/* Pictures and sound: the name on a row of its own over them. */
+.clip:is([data-audio], [data-film]) { align-items: flex-start; font-size: 11px; }
+.clip[data-audio] { min-width: 16px; }
+.clip[data-selected]:not([data-film]) { color: var(--clip-selected-ink); }
+.clip:is([data-tone="text"], [data-tone="graphic"])[data-selected] { background: var(--clip-selected); }
+/* Its edge, and once more over the pictures, which lie on the clip's own. A shadow, since a border of 1.5 px is drawn as 1. */
+.clip[data-selected], .clip[data-selected]::after { box-shadow: inset 0 0 0 1.5px var(--color-accent); }
+.clip[data-selected]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
 .clip[data-locked] { cursor: not-allowed; }
 .clip[draggable="true"] { cursor: copy; }
-.thumb { width: 48px; height: 100%; object-fit: cover; flex: none; display: block; }
-.thumbEmpty { display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--color-text) 8%, transparent); color: var(--color-text-muted); }
-.clip:not([data-audio]) > :first-child:not(.thumb) { margin-left: var(--space-8); }
-.name { font-size: var(--type-meta-size); line-height: var(--type-meta-leading); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-/* Text clips with keyframes reserve 52 px for the diamonds, then a 6 px gap (10D title). */
-.clip[data-keyframed]:not([data-audio]) > .name:first-child { margin-left: 66px; }
-/* Sound: name on its own 14 px top row at (6, 0), ellipsised when it doesn't fit; the waveform across the whole clip below it (10D, decision 04). */
-.clip[data-audio] .name { font-size: 12px; line-height: 14px; font-weight: 600; flex: none; max-width: 100%; position: relative; }
+/* The pictures, side by side from the clip's start. */
+.clip > .thumb { position: absolute; inset: 16px 0 0; background: 0 0 / auto 100% repeat-x; opacity: 0.82; pointer-events: none; }
+.clip > .thumbEmpty { display: flex; align-items: center; padding-left: var(--space-8); }
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip[data-audio] .name { flex: none; max-width: 100%; }
 .clip[data-audio] > .name[data-hidden] { visibility: hidden; position: absolute; }
 .clip > .wave { position: absolute; left: 0; top: 0; display: block; }
-/* Solid, in the clip's own colour; the clip's rounded corners clip it. */
-.wave path { fill: color-mix(in oklab, var(--clip-tint) var(--wave-tint), var(--color-text)); }
+.wave path { fill: none; stroke: var(--clip-audio-wave); stroke-width: 1.5; }
+.clip[data-tone="music"] .wave path { stroke: var(--clip-music-wave); }
+.clip[data-tinted] .wave path { stroke: color-mix(in oklab, var(--clip-tint) var(--wave-tint), var(--color-text)); }
+/* A title's keys, at its foot. */
 .keyframe {
   position: absolute !important;
-  width: 8px;
-  height: 8px;
-  margin: -4px 0 0 -4px;
+  bottom: 2px;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
   transform: rotate(45deg);
-  background: var(--color-accent);
+  border-radius: 1px;
+  background: var(--clip-key);
   pointer-events: none;
 }
 /* No persistent trim handles (10D): invisible edge zones with the resize cursor. */
-.unplayable { display: inline-flex; flex: none; margin-left: var(--space-4); color: var(--color-warning, var(--color-error)); }
+.unplayable { display: inline-flex; flex: none; height: 16px; align-items: center; color: var(--color-warning); }
 .handle {
   position: absolute !important;
   top: 0;
@@ -505,68 +261,44 @@
 .handle[data-edge="start"] { left: 0; }
 .handle[data-edge="end"] { right: 0; }
 
-.slot {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  border-radius: var(--radius-small);
-  background: var(--color-selected);
-  outline: 2px dashed var(--color-accent);
-  outline-offset: -2px;
-  pointer-events: none;
-}
-.ghost {
-  position: absolute;
-  top: 1px;
-  bottom: 1px;
-  border: 1.5px dashed var(--color-control-border);
-  border-radius: var(--radius-small);
-  pointer-events: none;
-}
+/* Where something lands. */
+.slot { position: absolute; top: 0; bottom: 0; padding: 6px 9px; overflow: hidden; color: var(--color-text); font-size: var(--type-small-size); line-height: var(--type-small-leading); white-space: nowrap; border: 1.5px solid var(--color-accent); border-radius: var(--radius-clip); background: var(--color-selected); pointer-events: none; }
+/* What is left of the file outside the clip being trimmed. */
+.ghost { position: absolute; top: 0; bottom: 0; border: 1px dashed var(--color-text-dim); border-radius: var(--radius-clip); pointer-events: none; }
+/* Where a clip was, and what a trim takes away. */
+.was { position: absolute; border: 1px dashed var(--color-text-dim); border-radius: var(--radius-clip); pointer-events: none; }
+.gone { position: absolute; z-index: 1; border: 1.5px dashed var(--color-text-muted); border-radius: var(--radius-clip); background: color-mix(in srgb, var(--color-panel) 74%, transparent); pointer-events: none; }
+.clip[data-lifted] { z-index: 2; box-shadow: inset 0 0 0 1.5px var(--color-accent), var(--shadow-lift); }
+/* The razor's cut, over the window: it follows the pointer, not the rows. */
+.cutLine { position: fixed; z-index: 5; width: 0; border-left: 1.5px dashed var(--color-primary); pointer-events: none; }
 
 /* Overlays */
-.snapLine, .guide { position: absolute; width: 2px; border-radius: 1px; background: var(--color-accent); pointer-events: none; z-index: 2; }
+.snapLine { position: absolute; width: 1px; background: var(--color-accent); pointer-events: none; z-index: 2; }
 .playhead {
   position: absolute;
-  top: 10px;
   left: 0;
   will-change: transform;
-  width: 2px;
-  border-radius: 1px;
+  width: 1.5px;
   background: var(--color-playhead);
   z-index: 2;
   pointer-events: none;
 }
+/* At the first frame half of its cap lies over the heads' corner. */
+.rulerBand > .playhead { z-index: 5; }
 .cap {
   position: absolute;
-  top: -8px;
+  top: 6px;
   left: -5px;
-  width: 12px;
-  height: 10px;
-  border-radius: 3px;
+  width: 11px;
+  height: 12px;
+  border-radius: 3px 3px 6px 6px;
   background: var(--color-playhead);
   cursor: ew-resize;
   pointer-events: auto;
   touch-action: none;
 }
-.readout, .dropReadout {
-  position: absolute;
-  top: 0;
-  z-index: 5;
-  transform: translateX(-50%);
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-tag);
-  background: var(--color-text);
-  color: var(--color-canvas);
-  font-size: var(--type-meta-size);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
-.readout { display: inline-flex; align-items: center; height: 28px; }
-.dropReadout { display: flex; flex-direction: column; justify-content: center; min-height: 44px; padding: var(--space-4) var(--space-12); transform: none; }
-.dropReadout[data-blocked] { background: var(--color-error); }
+/* Files on their way in, as the readouts look. */
+.pending { position: absolute; top: 1px; z-index: 5; padding: 4px 9px; border: 1px solid var(--color-control-border); border-radius: var(--radius-small); background: var(--color-hover); box-shadow: var(--shadow-lift); font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-semibold); white-space: nowrap; pointer-events: none; }
 /* Where dropped files land: while hovering, then while they import. */
 .dropMarker { position: absolute; width: 3px; border-radius: 2px; background: var(--color-accent); pointer-events: none; z-index: 4; }
 .dropMarker[data-pending] { opacity: 0.7; }
@@ -576,31 +308,16 @@
 @keyframes pendingPulse { from { opacity: 0.35; } to { opacity: 0.9; } }
 
 @media (prefers-reduced-motion: no-preference) {
-  .clip { transition: box-shadow var(--motion-quick), opacity var(--motion-quick); }
+  .lane { transition: opacity var(--motion-quick); }
 }
 
-/* 10D clip volume: a thin accent line on a contrasting halo over the waveform, on a selected or hovered clip or one
-   with level changes. Wide invisible strokes take the drags; the clip's trim zones sit above them and win. */
-.gain { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; visibility: hidden; }
-.clip:hover > .gain,
-.clip[data-selected] > .gain,
-.gain[data-automated],
-.gain[data-dragging] { visibility: visible; }
-.gainHalo { fill: none; stroke: var(--color-raised); stroke-opacity: 0.85; stroke-width: 4; stroke-linejoin: round; }
-.gainPath { fill: none; stroke: var(--color-accent); stroke-width: 1.5; stroke-linejoin: round; }
+/* What a level change does, over the end of its first ramp. Beside the clip, not in it: it stands out over its top. */
+.gainTag { position: absolute; z-index: 2; top: -6px; min-width: 54px; padding: 0 6px; border: 1px solid var(--color-control-border); border-radius: 7px; background: var(--color-hover); color: var(--color-text); font-size: 11.5px; line-height: 20px; text-align: center; white-space: nowrap; pointer-events: none; }
+.clip:active ~ .gainTag { display: none; } /* the readout says it while the line is dragged */
+/* A sound clip's volume, over its waveform. Wide invisible strokes take the drags; the clip's trim zones sit above them
+   and win. */
+.gain { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.gainPath { fill: none; stroke: var(--clip-gain); stroke-width: 1.5; stroke-linejoin: round; }
 .gainHit { stroke: transparent; stroke-width: 8; pointer-events: stroke; cursor: ns-resize; }
-.gainKey { fill: var(--color-accent); stroke: var(--color-raised); stroke-width: 1.5; pointer-events: all; cursor: ew-resize; }
+.gainKey { fill: var(--color-primary); stroke: transparent; stroke-width: 6; pointer-events: all; cursor: ew-resize; }
 .gain:not([data-editable]) .gainKey { cursor: default; } /* locked, picking or another tool: nothing to drag */
-.gainReadout {
-  position: absolute;
-  z-index: 5; /* above the playhead, which draws in the ruler band (z 4) */
-  padding: 0 var(--space-8);
-  border-radius: var(--radius-tag);
-  background: var(--color-raised);
-  box-shadow: 0 2px 6px rgb(0 0 0 / 0.2);
-  color: var(--color-text);
-  font-size: 11px;
-  line-height: 18px;
-  white-space: nowrap;
-  pointer-events: none;
-}

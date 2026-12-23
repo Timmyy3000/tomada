@@ -239,7 +239,7 @@ describe("viewer silence", () => {
     fireEvent.error(standby);
     expect(screen.queryByRole("status")).toBeNull();
     act(() => store.setState({ frame: 6 * FPS + 1 }));
-    expect(screen.getByRole("status")).toHaveTextContent(/media isn't generated/); // the demo's wording for a missing file
+    expect(screen.getByRole("status")).toHaveTextContent(/media isn’t generated/); // the demo's wording for a missing file
   });
 
   it("keeps a heard sound on its picture's clock by nudging its rate, never by seeking it (L15)", async () => {

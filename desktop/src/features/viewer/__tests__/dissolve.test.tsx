@@ -57,6 +57,7 @@ describe("dissolve in the viewer (17C/D)", () => {
     );
     act(() => store.getState().previewSource("m-beach"));
     expect(store.getState().playTarget).toBe("source");
+    act(() => store.getState().setRailTool("transitions"));
     act(() => store.getState().selectCut({ from: "c-street", to: "c-interview" }));
     await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /^Dissolve/ }));
     expect(store.getState().playTarget).toBe("timeline");
@@ -80,7 +81,7 @@ describe("dissolve in the viewer (17C/D)", () => {
     expect(store.getState().frame).toBe(174 - 30);
     expect(setPlaying).toHaveBeenCalledWith(true);
     act(() => store.getState().setTransitionPreview(null));
-    expect(screen.getByText("Timeline")).toBeInTheDocument();
+    expect(screen.queryByText(/^Preview · /)).toBeNull();
     expect(screen.queryByRole("button", { name: "Play preview" })).toBeNull();
   });
 

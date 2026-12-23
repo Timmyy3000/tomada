@@ -1,15 +1,14 @@
 import { LIMITS, type Layout } from "./types";
 
-/** 21F: with no height set, the upper panes take 51% of the window and the timeline the rest, at least 260 px. */
-export const UPPER_SHARE = 0.51;
-export const TIMELINE_KEEP = 260;
+/** With no height set: 406 px of a 900 px window, 300 of the smallest, 700; above 900 the picture gets nine tenths of what is more. */
+export const timelineFor = (height: number) => Math.max(260, Math.round(406 + (height - 900) * (height < 900 ? 0.53 : 0.1)));
 
-/** Fixed shell geometry (11L), mirrored from tokens.css and EditorShell.module.css. */
+/** Fixed shell geometry, mirrored from tokens.css and EditorShell.module.css. */
 export const SHELL = {
   pad: 8,
   gutter: 8,
-  rail: 44,
-  toolbar: 56,
+  rail: 56,
+  toolbar: 48,
 } as const;
 
 export interface FitInput {
@@ -28,42 +27,32 @@ export interface Fit {
   /** Largest width each side may take while the other keeps its rendered width, for splitter clamping. */
   leftMax: number;
   rightMax: number;
-  /** Rendered timeline height: the one the user set, or 21F's share of the window. */
+  /** Rendered timeline height: the one the user set, or its share of the window. */
   timelineHeight: number;
   /** Ceiling on the timeline height so the viewer keeps LIMITS.viewer.minHeight. */
   timelineMax: number;
 }
 
 /**
- * Fit the preferred panel sizes into the window. When the window is too narrow, both side
- * panels give up width in proportion to how far each sits above its minimum, so the viewer keeps
+ * Fit the preferred panel sizes into the window. When the window is too narrow, the left
+ * panels give up width first, then the right ones, each down to its minimum, so the viewer keeps
  * LIMITS.viewer.minWidth. Below the minimums the grid overflows rather than hiding a panel.
  */
 export function fitLayout({ width, height, layout, leftVisible, rightVisible }: FitInput): Fit {
-  // pad | rail | gutter | media | gutter | viewer | gutter | dock | pad
-  const room = Math.max(0, width - 2 * SHELL.pad - SHELL.rail - 3 * SHELL.gutter - LIMITS.viewer.minWidth);
+  // rail | gutter | media | gutter | viewer | gutter | dock | pad
+  const room = Math.max(0, width - SHELL.pad - SHELL.rail - 3 * SHELL.gutter - LIMITS.viewer.minWidth);
   let left = leftVisible ? layout.left.width : 0;
   let right = rightVisible ? layout.right.width : 0;
-  const over = left + right - room;
-  if (over > 0) {
-    const slackL = leftVisible ? Math.max(0, left - LIMITS.left.min) : 0;
-    const slackR = rightVisible ? Math.max(0, right - LIMITS.right.min) : 0;
-    const slack = slackL + slackR;
-    if (slack > 0) {
-      const take = Math.min(over, slack);
-      const fromL = Math.round((take * slackL) / slack);
-      left -= fromL;
-      right -= take - fromL;
-    }
-  }
+  const over = () => Math.max(0, left + right - room);
+  if (leftVisible) left -= Math.min(over(), Math.max(0, left - LIMITS.left.min));
+  if (rightVisible) right -= Math.min(over(), Math.max(0, right - LIMITS.right.min));
   const leftMax = Math.max(LIMITS.left.min, Math.min(LIMITS.left.max, room - right));
   const rightMax = Math.max(LIMITS.right.min, Math.min(LIMITS.right.max, room - left));
 
-  // pad-less top | toolbar | gutter | viewer | gutter | timeline | pad
-  const vroom = height - SHELL.toolbar - 2 * SHELL.gutter - SHELL.pad - LIMITS.viewer.minHeight;
+  // toolbar | viewer | gutter | timeline | pad
+  const vroom = height - SHELL.toolbar - SHELL.gutter - SHELL.pad - LIMITS.viewer.minHeight;
   const timelineMax = Math.max(LIMITS.timeline.min, Math.min(LIMITS.timeline.max, vroom));
-  const below = height - SHELL.toolbar - 2 * SHELL.gutter - SHELL.pad - Math.round(UPPER_SHARE * height);
-  const preferred = layout.timelineHeight ?? Math.max(TIMELINE_KEEP, below);
+  const preferred = layout.timelineHeight ?? timelineFor(height);
   const timelineHeight = Math.min(preferred, timelineMax);
   return { left, right, leftMax, rightMax, timelineHeight, timelineMax };
 }

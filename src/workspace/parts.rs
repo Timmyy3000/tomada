@@ -19,7 +19,7 @@ pub(super) fn still(hash: &str) -> Option<Rgba> {
     (hash == WHITE).then(|| Rgba {
         width: 1,
         height: 1,
-        data: vec![255; 4],
+        data: Arc::new(vec![255; 4]),
     })
 }
 
@@ -285,6 +285,7 @@ impl Workspace {
             None => Default::default(),
         };
         Ok(Render {
+            warnings: self.turns_spent(),
             path,
             revision,
             state_hash,

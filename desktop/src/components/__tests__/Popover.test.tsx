@@ -47,7 +47,7 @@ describe("Popover placement", () => {
     expect(container.contains(pop)).toBe(false);
     expect(pop.parentElement).toBe(document.body);
     expect(pop).not.toHaveAttribute("data-flipped");
-    expect(at(pop)).toEqual([400, 132]);
+    expect(at(pop)).toEqual([400, 133]);
   });
 
   it("flips above a trigger near the bottom of the window", () => {
@@ -55,14 +55,14 @@ describe("Popover placement", () => {
     open();
     const pop = screen.getByRole("dialog", { name: "Menu" });
     expect(pop).toHaveAttribute("data-flipped");
-    expect(at(pop)).toEqual([400, 520 - 4 - 300]);
+    expect(at(pop)).toEqual([400, 520 - 5 - 300]);
   });
 
   it("shifts to stay inside the window on every edge", () => {
     // End-aligned near the left edge: x would be −152, so it moves to the 8 px margin.
     anchor = { left: 20, top: 100, width: 28, height: 28 };
     open("end");
-    expect(at(screen.getByRole("dialog", { name: "Menu" }))).toEqual([8, 132]);
+    expect(at(screen.getByRole("dialog", { name: "Menu" }))).toEqual([8, 133]);
   });
 
   it("moves up and left when neither side has room", () => {

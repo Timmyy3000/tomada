@@ -1,0 +1,9 @@
+/* 6 px wider than its line at both ends: the knob stands with its middle on the line's end. */
+.slider { appearance: none; flex: 1; min-width: 52px; height: 16px; margin: 0 -6px; background: transparent; cursor: pointer; }
+/* Filled up to the knob's middle. */
+.slider::-webkit-slider-runnable-track {
+  height: 3px;
+  background: linear-gradient(var(--color-fill) 0 0) 6px 0 / calc((100% - 12px) * var(--at)) 100% no-repeat, linear-gradient(var(--color-track) 0 0) 6px 0 / calc(100% - 12px) 100% no-repeat;
+}
+.slider::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: -4.5px; border: 0; border-radius: 50%; background: var(--color-knob); }
+.slider:disabled { opacity: 0.45; cursor: default; }

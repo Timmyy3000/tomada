@@ -82,7 +82,7 @@ describe("the stacked blur cap (contract 0.29)", () => {
     expect(clampRadius(95, maxRadius(four, "fx4"))).toBe(82);
   });
   it("refuses a missing effect and a 33rd one", () => {
-    expect(effectProblem([], { type: "removeEffect", clipId: "c", id: "fx1" })).toBe("That effect isn't on this clip any more.");
+    expect(effectProblem([], { type: "removeEffect", clipId: "c", id: "fx1" })).toBe("That effect isn’t on this clip any more.");
     const many = Array.from({ length: 32 }, (_, i) => blur(`fx${i + 1}`, 1));
     expect(effectProblem(many, add(1))).toBe("A clip holds at most 32 effects.");
   });

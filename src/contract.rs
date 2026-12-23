@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.46.0";
+pub const CONTRACT_VERSION: &str = "0.47.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -970,6 +970,10 @@ pub const CAPTION_SIZE: (f64, f64) = (8.0, 400.0);
 /// after its out point and before the cut `to` its source before its in
 /// point; where a source has no frames there, it holds its last or first.
 ///
+/// An effect file, such as `block_wipe`: over the same time it is given both
+/// pictures, each as it lies on the canvas, and the same w as `progress`, and
+/// draws one picture from them in their place.
+///
 /// An edit that moves, trims, splits or removes a clip so that the two no
 /// longer meet removes the transition in the same commit, and a side that no
 /// longer fits its clip is shortened to fit; the commit's notes say so, and
@@ -985,12 +989,42 @@ pub struct Transition {
     pub before: Time,
     /// Seconds after the cut, on `to`.
     pub after: Time,
+    /// Of an effect file: which version, by hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// Of an effect file: the value of every one of its params.
+    #[serde(default, skip_serializing_if = "EffectParams::is_empty")]
+    pub params: EffectParams,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+/// The engine's own dissolve, or an effect file of kind `transition` by its
+/// name, such as `block_wipe`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransitionKind {
     Dissolve,
+    File(Name),
+}
+
+impl TransitionKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            TransitionKind::Dissolve => "dissolve",
+            TransitionKind::File(name) => name.as_str(),
+        }
+    }
+}
+
+impl Serialize for TransitionKind {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for TransitionKind {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<TransitionKind, D::Error> {
+        let name = Name::deserialize(d)?;
+        Ok(if name.as_str() == "dissolve" { TransitionKind::Dissolve } else { TransitionKind::File(name) })
+    }
 }
 
 /// What an audio track is for. A label: it never changes a sample.
@@ -1578,16 +1612,25 @@ pub enum Op {
         to: String,
         before: Time,
         after: Time,
+        /// Of an effect file: which version. The one its name has when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hash: Option<String>,
+        /// Of an effect file: its params by name. Those left out have their defaults.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<EffectParams>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
-    /// Changes one or both sides of a transition. Only the fields given change.
+    /// Changes one or both sides of a transition, or params of its effect
+    /// file. Only what is given changes.
     UpdateTransition {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<Time>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        params: Option<EffectParams>,
     },
     RemoveTransition {
         id: String,
@@ -2973,6 +3016,10 @@ pub struct Render {
     /// drawn twice, and counts as reused when neither drew anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reuse: Option<Reuse>,
+    /// What is wrong in the picture, such as an effect with a loop that did
+    /// not end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
     /// With `only`: the canvas pixels the picture covers. It is RGBA with
     /// straight alpha, cut to what shows. Absent when nothing does: the
     /// picture is then one clear pixel.

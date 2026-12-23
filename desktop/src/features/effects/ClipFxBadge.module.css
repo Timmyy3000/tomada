@@ -1,17 +1,2 @@
-/* 17B: a small chip at the clip's end. */
-.badge {
-  flex: none;
-  margin-left: auto;
-  margin-right: var(--space-4);
-  padding: 0 var(--space-4);
-  border-radius: var(--radius-tag);
-  background: var(--color-raised);
-  color: var(--color-accent);
-  font-size: var(--type-meta-size);
-  line-height: var(--type-meta-leading);
-  font-weight: var(--weight-semibold);
-}
-/* By name, after the clip's own: it gives way before the name does. */
-.named { flex: 0 1 auto; min-width: 0; margin-left: 0; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 18px; }
-.named > svg { flex: none; }
-.named > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 17B: at the end of the name's row, in the name's colour. */
+.mark { flex: none; display: inline-flex; align-items: center; height: 16px; margin-left: auto; }

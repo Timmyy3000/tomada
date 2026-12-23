@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use super::file::{File, Input};
+use super::file::{File, Input, Kind};
 use super::types::{EffectKind, EffectParams, ParamValue};
-use crate::contract::{Clip, Code, Effect, Error, Keyframes, Rect, Result, Time, BLUR_RADIUS};
+use crate::contract::{Clip, Code, Effect, Error, Keyframes, Rect, Result, Time, Transition, BLUR_RADIUS};
 use crate::svg::{compose, Affine, IDENTITY};
 use crate::timeline::value_at;
 
@@ -25,7 +25,8 @@ pub struct Look {
     pub file: Arc<File>,
     /// One slot for each parameter, in the manifest's order.
     pub values: Vec<[f32; 4]>,
-    /// Seconds, for a file that reads the time; otherwise 0.
+    /// Seconds, for a file that reads the time, or the progress of a
+    /// transition; otherwise 0.
     pub time: f32,
     /// From 0 up to 1, for a file that reads the seed; otherwise 0.
     pub seed: f32,
@@ -35,9 +36,36 @@ impl Look {
     pub fn new(file: Arc<File>, params: &EffectParams, time: f64, id: &str) -> Look {
         let value = |p: &super::file::Param| p.slot(&p.held(params.get(p.name()).cloned().unwrap_or_else(|| p.default())));
         let values = file.manifest.params.iter().map(value).collect();
-        let time = if file.manifest.takes(Input::Time) { time as f32 } else { 0.0 };
+        let time = if file.manifest.takes(Input::Time) || file.manifest.kind == Kind::Transition {
+            time as f32
+        } else {
+            0.0
+        };
         let seed = if file.manifest.takes(Input::Seed) { seed_of(id) } else { 0.0 };
         Look { file, values, time, seed }
+    }
+
+    /// How far from what it is made from a pixel can lie, in the picture's own
+    /// pixels, when the file says.
+    pub fn reach(&self) -> Option<f64> {
+        Some(self.file.manifest.reach.as_ref()?.pixels(|name| self.length(name)))
+    }
+
+    /// The radius of the softened copy it reads, in the picture's own pixels.
+    pub fn soft(&self) -> Option<f64> {
+        Some(self.file.manifest.soft.as_ref()?.pixels(|name| self.length(name)))
+    }
+
+    /// A parameter's value as a length: of a point, the larger side.
+    fn length(&self, name: &str) -> f64 {
+        let at = self.file.manifest.params.iter().position(|p| p.name() == name);
+        at.map_or(0.0, |i| self.values[i][0].abs().max(self.values[i][1].abs()) as f64)
+    }
+
+    /// The same in whole pixels of the texture, and one more: a sample lies
+    /// between two pixels.
+    pub fn reach_in(&self, place: &Place) -> Option<i64> {
+        self.reach().map(|r| (r * place.widest()).ceil().min(1.0e6) as i64 + 1)
     }
 
     /// The uniform the shader reads, for a texture of this size in which the
@@ -49,9 +77,15 @@ impl Look {
         let back = [d / det, -b / det, -c / det, a / det];
         let mut out: Vec<f32> = [place.size.0, place.size.1, width as f64, height as f64].map(|v| v as f32).to_vec();
         out.extend([self.time, self.seed, place.open as u8 as f32, 0.0]);
-        out.extend([a, b, c, d].iter().chain(&back).chain(&[e, f, 0.0, 0.0]).map(|v| *v as f32));
+        out.extend(
+            [a, b, c, d]
+                .iter()
+                .chain(&back)
+                .chain(&[e, f, self.file.turns as f64, 0.0, place.corner.0, place.corner.1, 0.0, 0.0])
+                .map(|v| *v as f32),
+        );
         out.extend(self.values.iter().flatten());
-        out.resize(out.len().max(24), 0.0);
+        out.resize(out.len().max(28), 0.0);
         out
     }
 }
@@ -63,6 +97,10 @@ pub struct Place {
     pub size: (f64, f64),
     /// From the picture's own pixels to the texture's.
     pub there: Affine,
+    /// Where the texture's own corner is, in whole pixels: a layer's texture
+    /// is a part of the canvas. What is worked out for a pixel of the picture
+    /// does not depend on it.
+    pub corner: (f64, f64),
     /// Nothing lies outside the texture. Otherwise its edge goes on.
     pub open: bool,
 }
@@ -73,6 +111,7 @@ impl Place {
         Place {
             size: (width as f64, height as f64),
             there: IDENTITY,
+            corner: (0.0, 0.0),
             open: false,
         }
     }
@@ -83,21 +122,30 @@ impl Place {
         Place {
             size,
             there: compose(map, [1.0, 0.0, 0.0, 1.0, bounds.x0, bounds.y0]),
+            corner: (0.0, 0.0),
             open: true,
         }
     }
 
-    /// The same with `margin` more pixels round the texture.
-    pub fn padded(mut self, margin: f64) -> Place {
-        self.there[4] += margin;
-        self.there[5] += margin;
-        self
+    /// The same in a texture whose corner is there.
+    pub fn from(self, x: i64, y: i64) -> Place {
+        Place {
+            corner: (x as f64, y as f64),
+            ..self
+        }
     }
 
-    /// How much larger than at rest a length is drawn.
+    /// How much larger than at rest a length is drawn: the same in every
+    /// direction for a blur, which stays round under an uneven scale.
     pub fn scale(&self) -> f64 {
         let [a, b, c, d, ..] = self.there;
         (a * d - b * c).abs().sqrt()
+    }
+
+    /// How far a square one pixel to every side reaches in the texture.
+    fn widest(&self) -> f64 {
+        let [a, b, c, d, ..] = self.there;
+        (a.abs() + c.abs()).max(b.abs() + d.abs())
     }
 
     pub fn identity(&self) -> Vec<u8> {
@@ -142,6 +190,13 @@ pub fn has_looks(clip: &Clip) -> bool {
 pub fn steps(clip: &Clip, at: Time, files: &Files) -> Result<Vec<Step>> {
     let time = clip.source_in.plus(at).map_or_else(|_| clip.source_in.as_f64() + at.as_f64(), |t| t.as_f64());
     stack(&clip.effects, &clip.keyframes, Some(at), time, files)
+}
+
+/// What the effect file of a transition draws at one point of it.
+pub fn transition(t: &Transition, progress: f64, files: &Files) -> Result<Step> {
+    let file = t.hash.as_ref().and_then(|hash| files.get(hash));
+    let file = file.ok_or_else(|| Error::new(Code::NotFound, format!("the effect of transition {:?} was not read", t.id)))?;
+    Ok(Step::Look(Look::new(file.clone(), &t.params, progress, &t.id)))
 }
 
 /// Effect files that have been read, by hash.

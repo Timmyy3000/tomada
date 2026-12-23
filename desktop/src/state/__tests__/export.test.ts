@@ -49,7 +49,7 @@ describe("Export (engine mode)", () => {
     const { store } = await setup();
     const run = store.getState().exportVideo();
     expect(store.getState().exporting).toBe(true);
-    expect(store.getState().toast?.text).toMatch(/^Exporting .*Edits wait until it's done\.$/);
+    expect(store.getState().toast?.text).toMatch(/^Exporting .*Edits wait until it’s done\.$/);
     // The progress notice can't be dismissed mid-render.
     store.getState().dismissToast();
     expect(store.getState().toast).not.toBeNull();
@@ -63,7 +63,7 @@ describe("Export (engine mode)", () => {
     const { store } = await setup(client);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const run = store.getState().exportVideo();
-    expect(store.getState().toast).toMatchObject({ text: "Later edits won't be included.", cancellable: true });
+    expect(store.getState().toast).toMatchObject({ text: "Later edits won’t be included.", cancellable: true });
     expect(client.signal?.aborted).toBe(false);
     store.getState().cancelExport();
     expect(client.signal?.aborted).toBe(true);
@@ -93,7 +93,7 @@ describe("Export (engine mode)", () => {
 
   it("shows a refusal the app wrote (a missing original) as it is: no \"Couldn't export.\" prefix, no engine Details", async () => {
     const client = new ExportingClient();
-    const said = "a.mp4 is missing, so it can't be exported. Put it back at C:\\ws\\media\\a.mp4, or import it again from its new place.";
+    const said = "a.mp4 is missing, so it can’t be exported. Put it back at C:\\ws\\media\\a.mp4, or import it again from its new place.";
     client.render = async () => {
       throw EngineError.own("media", said);
     };
@@ -138,17 +138,17 @@ describe("Export (engine mode)", () => {
   it("puts a refusal in plain words and frees the button", async () => {
     const client = new ExportingClient();
     client.render = async () => {
-      throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
+      throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
     };
     const { store } = await setup(client);
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(await store.getState().exportVideo()).toBeNull();
     expect(store.getState().exporting).toBe(false);
-    expect(store.getState().toast?.text).toBe("Couldn't export. There's nothing on the timeline to export yet.");
+    expect(store.getState().toast?.text).toBe("Couldn’t export. There’s nothing on the timeline to export yet.");
   });
 
   it.each([
-    ["render", "Couldn't export. Tomada couldn't render part of the video."],
+    ["render", "Couldn’t export. Tomada couldn’t render part of the video."],
     ["timeout", "The export is taking too long. It may still finish, so check the exports folder before exporting again."],
   ] as const)("words a failed render_range (%s) as an export, with the engine's text in Details", async (code, text) => {
     const client = new ExportingClient();

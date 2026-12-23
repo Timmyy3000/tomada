@@ -2,7 +2,7 @@
  * Editor layout contract, shared by the splitter work and the docking/persistence work.
  * Layout is per user and lives apart from project edits: it never enters undo or the project file.
  *
- * Default (Tomada.fig 11L): Media on the left above the timeline, Agent and Properties
+ * Default: Media on the left above the timeline, Agent and Properties
  * as tabs in one full-height right column, timeline height following the track count.
  */
 
@@ -44,8 +44,8 @@ export type ResizeTarget = "left" | "right" | "timeline";
 
 /** Size limits in CSS px. Splitters clamp to these, and the shell shrinks further only when the window forces it. */
 export const LIMITS = {
-  left: { min: 200, max: 488 },
-  right: { min: 280, max: 560 },
+  left: { min: 208, max: 488 },
+  right: { min: 328, max: 560 },
   // Decision 06: the timeline keeps its chosen height, never under 193 px.
   timeline: { min: 193, max: 640 },
   /** The viewer keeps at least this much so the picture and transport stay usable. */
@@ -66,31 +66,30 @@ export const STACK = {
 
 export const DEFAULT_LAYOUT: Layout = {
   version: 1,
-  left: { stacks: [{ tabs: ["media"], active: "media" }], width: 240, collapsed: false },
-  right: { stacks: [{ tabs: ["agent", "properties"], active: "agent" }], width: 320, collapsed: false },
+  left: { stacks: [{ tabs: ["media"], active: "media" }], width: 264, collapsed: false },
+  right: { stacks: [{ tabs: ["agent", "properties"], active: "agent" }], width: 428, collapsed: false },
   timelineHeight: null,
 };
 
 /**
- * 21F (341683178:3890): first-run column widths follow the window, clamp(min, vw, max); at 2000 px wide that is
- * Media 488 and Agent/Properties 466. A width the user sets is kept as it is.
+ * First-run column widths: 264 and 428 px in a 1440 px window, growing to 384 and 460 at 1920. In a narrower one the
+ * left column gives way first, down to 208, then the right one, down to 328, and only then the viewer's 660 px. A width
+ * the user sets is kept as it is.
  */
-export const INITIAL_WIDTH = { left: { min: 300, vw: 0.244, max: 488 }, right: { min: 320, vw: 0.233, max: 466 } } as const;
+const first = (min: number, max: number, vw: number, more: number) => (width: number) => Math.round(Math.min(max, Math.max(min, vw * width + more)));
+const [wideLeft, wideRight] = [first(264, 384, 0.25, -96), first(428, 460, 1 / 15, 332)];
+const [narrowLeft, narrowRight] = [first(LIMITS.left.min, 264, 1, -1176), first(LIMITS.right.min, 428, 1, -956)];
+const FIRST = { left: (vw: number) => (vw < 1440 ? narrowLeft : wideLeft)(vw), right: (vw: number) => (vw < 1440 ? narrowRight : wideRight)(vw) };
+/** What they were until 0.2.0. A layout saved with these was never touched, and gets today's. */
+const FIRST_020 = { left: first(300, 488, 0.244, 0), right: first(320, 466, 0.233, 0) };
 
-/** DEFAULT_LAYOUT with 21F's widths for a window `viewportWidth` px wide. */
+/** DEFAULT_LAYOUT with the first-run widths for a window `viewportWidth` px wide. */
 export function defaultLayout(viewportWidth: number): Layout {
-  const width = (side: Side) => {
-    const w = INITIAL_WIDTH[side];
-    return Math.round(Math.min(w.max, Math.max(w.min, w.vw * viewportWidth)));
-  };
-  return { ...DEFAULT_LAYOUT, left: { ...DEFAULT_LAYOUT.left, width: width("left") }, right: { ...DEFAULT_LAYOUT.right, width: width("right") } };
+  return { ...DEFAULT_LAYOUT, left: { ...DEFAULT_LAYOUT.left, width: FIRST.left(viewportWidth) }, right: { ...DEFAULT_LAYOUT.right, width: FIRST.right(viewportWidth) } };
 }
 
-/** Whether both widths are what some window gives on first run (21F), so no one has set them. */
+/** Whether both widths are what some window gives on first run, now or until 0.2.0, so no one has set them. */
 export function firstRunWidths(left: number, right: number): boolean {
-  for (let vw = 0; vw <= 4000; vw++) {
-    const d = defaultLayout(vw);
-    if (d.left.width === left && d.right.width === right) return true;
-  }
+  for (let vw = 0; vw <= 4000; vw++) if ([FIRST, FIRST_020].some((f) => f.left(vw) === left && f.right(vw) === right)) return true;
   return false;
 }

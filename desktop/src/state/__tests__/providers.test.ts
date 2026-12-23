@@ -134,7 +134,7 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     store.getState().setProviderConnected("codex", true);
     await settled();
     store.getState().setModel("codex:gpt-a");
-    client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "The model gpt-a isn't available to Codex here. Choose another model, then send again.", rejected: "model" };
+    client.end = { type: "turn.done", turnId: "t1", status: "failed", error: "The model gpt-a isn’t available to Codex here. Choose another model, then send again.", rejected: "model" };
     await send(store, "Cut the pause");
     expect(store.getState().chats[0]!.draft).toBe("Cut the pause");
     expect(store.getState()).toMatchObject({ modelId: "codex:gpt-a", agentProviders: { codex: { connected: true, signedOut: false } } });

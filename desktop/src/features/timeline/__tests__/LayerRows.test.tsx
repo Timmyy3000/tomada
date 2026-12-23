@@ -66,6 +66,15 @@ const click = (x: number, y: number) => {
   fireEvent.pointerDown(picker, { button: 0, clientX: x, clientY: y });
 };
 const bar = (name: RegExp) => screen.getByRole("button", { name });
+/** An item of the menu in Properties' head. */
+const more = (name: string) => {
+  if (!screen.queryByRole("menu")) fireEvent.click(bar(/^More for (?!timeline)/));
+  return screen.getByRole("menuitem", { name });
+};
+const pick = async (name: string) => {
+  const item = more(name);
+  await act(async () => void fireEvent.click(item));
+};
 
 describe("text and graphics on the timeline", () => {
   it("reads a layer's time as the engine does", () => {
@@ -89,16 +98,16 @@ describe("text and graphics on the timeline", () => {
     fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0 });
     expect(store.getState().selectedLayerIds).toEqual(["line-we-hot-1", "line-we-2", "line-are-3"]);
     expect(screen.getByRole("heading", { name: "We are" })).toBeInTheDocument();
-    expect(screen.getByText("Group · 3 layers · 0:01.0 – 0:03.3")).toBeInTheDocument();
+    expect(screen.getByText("2 words, 0:01.0 to 0:03.3")).toBeInTheDocument();
     act(() => store.getState().selectClips(["c-street"]));
     expect(store.getState().selectedLayerIds).toEqual([]);
   });
 
-  it("has a track's eye and lock on every row; a group's act on all in it, and its rows say so", async () => {
+  it("has a track's eye on every row, or its lock; a group's act on all in it, and its rows say so", async () => {
     const { store } = await setup();
     const state = (key: "hidden" | "locked") => store.getState().project!.sequence.layers!.filter((l) => l[key]).map((l) => l.id);
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
-    for (const row of document.querySelectorAll("[data-layer-row]")) expect([...row.querySelectorAll("[data-slot]")].map((b) => b.getAttribute("data-slot"))).toEqual(["state", "lock"]);
+    for (const row of document.querySelectorAll("[data-layer-row]")) expect([...row.querySelectorAll("[data-slot]")].map((b) => b.getAttribute("data-slot"))).toEqual(["state"]);
 
     fireEvent.click(bar(/^Hide We are$/));
     await vi.waitFor(() => expect(state("hidden")).toEqual(["line-we-hot-1", "line-we-2", "line-are-3"]));
@@ -110,8 +119,13 @@ describe("text and graphics on the timeline", () => {
     await act(() => store.getState().undo());
     expect(state("hidden")).toHaveLength(3);
 
-    fireEvent.click(bar(/^Lock We are$/));
+    fireEvent.click(bar(/^Row of We are$/));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Lock" }));
     await vi.waitFor(() => expect(state("locked")).toHaveLength(3));
+    // The lock stands in the eye's place, and lets go of all of it.
+    expect(bar(/^Row of We are$/)).toHaveFocus();
+    fireEvent.click(bar(/^Unlock We are$/));
+    await vi.waitFor(() => expect(state("locked")).toHaveLength(0));
   });
 
   it("hides one group of a shared row from its right-click menu and from Properties", async () => {
@@ -122,6 +136,7 @@ describe("text and graphics on the timeline", () => {
     expect(document.querySelectorAll("[data-layer-row]")).toHaveLength(1);
     fireEvent.contextMenu(bar(/^Badge, graphic/), { button: 2, clientX: 300, clientY: 40 });
     fireEvent.click(within(screen.getByRole("menu", { name: "Badge" })).getByRole("menuitem", { name: "Hide" }));
+    expect(bar(/^Badge, graphic/)).toHaveFocus();
     await vi.waitFor(() => expect(hidden()).toEqual(["badge"]));
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.click(bar(/^Show Badge$/)); // Properties: the bar is selected
@@ -138,7 +153,7 @@ describe("text and graphics on the timeline", () => {
     fireEvent.click(eye);
     fireEvent.contextMenu(bar(/^We are, 3 layers/), { button: 2 });
     fireEvent.click(screen.getByRole("menuitem", { name: "Lock" }));
-    expect(screen.getByText("Not yet.")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Lock" })).toHaveAttribute("title", "Not yet.");
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(store.getState().project!.sequence.layers!.some((l) => l.hidden || l.locked)).toBe(false);
@@ -150,7 +165,7 @@ describe("text and graphics on the timeline", () => {
     await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
     expect(layerBox.mock.calls[0]![1]).toBe("line-are-3");
     expect(store.getState().openLayerGroups).toHaveLength(1);
-    expect(screen.getByText("Text · 0:01.5 – 0:03.3")).toBeInTheDocument();
+    expect(screen.getByText("Text, 0:01.5 to 0:03.3")).toBeInTheDocument();
     click(200, 150); // both of the word's layers, though only one shows now
     await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-we-hot-1", "line-we-2"]));
     click(1000, 900);
@@ -175,7 +190,7 @@ describe("text and graphics on the timeline", () => {
     await agent([RAW[0]!, RAW[3]!, { ...RAW[3]!, id: "line-here-9", text: "here", x: 200 }]);
     expect(store.getState().selectedLayerIds).toEqual(["line-are-3", "line-here-9"]);
     expect(bar(/^are here, 2 layers/)).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText(/^Group · 2 layers/)).toBeInTheDocument();
+    expect(screen.getByText(/^2 words/)).toBeInTheDocument();
   });
 
   it("asks the engine about the newest frame only while the playhead is scrubbed", async () => {
@@ -291,7 +306,7 @@ describe("text and graphics on the timeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
     const area = document.querySelector<HTMLElement>("[data-layer-area]")!;
     const row = bar(/^We are,/).closest<HTMLElement>("[data-layer-row]")!;
-    expect(parseFloat(area.style.height)).toBe(2 * 36);
+    expect(parseFloat(area.style.height)).toBe(4 + 2 * (24 + 3));
     expect(parseFloat(area.style.top)).toBeGreaterThan(parseFloat(row.style.top));
   });
 
@@ -339,17 +354,22 @@ describe("text and graphics on the timeline", () => {
     const { store } = await setup(null, [RAW[0]!, moving, { ...RAW[2]!, scale: 0.5, motion: { ...moving.motion, ...RAW[2]!.motion, opacity: undefined } }, RAW[3]!]);
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
     fireEvent.pointerDown(bar(/^We, 2 layers/), { button: 0 });
-    expect(screen.getByText("Text · 0:01.0 – 0:03.3")).toBeInTheDocument();
+    expect(screen.getByText("Text, 0:01.0 to 0:03.3")).toBeInTheDocument();
+    fireEvent.click(bar(/^Transform Scale 50%$/));
     expect(screen.getByText("Scale").nextElementSibling).toHaveTextContent("%");
     expect(screen.getByLabelText("Scale in percent")).toHaveValue("50");
-    expect(within(screen.getByRole("list", { name: "Animation" })).getAllByRole("listitem").map((i) => i.textContent)).toEqual(["Fades in0:01.0", "Moves up into place0:01.0", "Orange, then white0:01.3"]);
+    fireEvent.click(bar(/^Animation 3 moves$/));
+    expect(within(screen.getByRole("list", { name: "Animation" })).getAllByRole("listitem").map((i) => i.textContent)).toEqual(["Fades in0:01.00", "Moves up into place0:01.00", "Orange, then white0:01.33"]);
     fireEvent.click(screen.getByRole("button", { name: "We are" })); // the link to its group
     expect(store.getState().selectedLayerIds).toHaveLength(3);
-    const inside = within(screen.getByRole("list", { name: "In this group" }));
-    expect(inside.getAllByRole("button").map((b) => b.textContent)).toEqual(["We2", "are"]);
-    expect(screen.getByLabelText("Position X in pixels")).toHaveValue("10");
+    fireEvent.click(bar(/^Words/));
+    fireEvent.click(bar(/^Transform Unchanged$/));
     expect(screen.getByLabelText("Scale in percent")).toHaveValue("100");
-    fireEvent.click(inside.getByRole("button", { name: "are" }));
+    fireEvent.click(bar(/^Words/));
+    const inside = within(screen.getByRole("list", { name: "Words" }));
+    expect(inside.getAllByRole("button").map((b) => b.textContent)).toEqual(["We0:01.00", "are0:01.50"]);
+    expect(screen.getByLabelText("Position X in pixels")).toHaveValue("10");
+    fireEvent.click(inside.getByRole("button", { name: /^are/ }));
     expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]);
   });
 
@@ -384,13 +404,15 @@ describe("text and graphics on the timeline", () => {
     expect(now("color")[1]).toBe("#00ff00");
     await act(async () => void swatch.dispatchEvent(new Event("change", { bubbles: true })));
     expect(now("color")[1]).toBe("#0000ff");
+    fireEvent.click(bar(/^Transform/));
     await type("Scale in percent", "150");
     await type("Opacity in percent", "250");
     expect([now("scale"), now("opacity")]).toEqual([[150, 150, undefined], [100, 100, 100]]);
-    await act(async () => void fireEvent.click(bar(/^Reset Transform on/)));
+    await pick("Reset transform");
     expect(now("scale")).toEqual([100, 100, undefined]);
     await act(() => store.getState().undo());
     expect(now("scale")).toEqual([150, 150, undefined]);
+    fireEvent.click(bar(/^Time/));
     await act(async () => void fireEvent.click(bar(/^End \+1 frame$/)));
     expect(now("end")).toEqual([40, 101, 100]);
   });
@@ -402,7 +424,7 @@ describe("text and graphics on the timeline", () => {
     fireEvent.change(screen.getByLabelText("Position X in pixels"), { target: { value: "110" } });
     await act(async () => void fireEvent.blur(screen.getByLabelText("Position X in pixels")));
     expect(layers().map((l) => l.x)).toEqual([0, 110, 110, 190, 0]);
-    await act(async () => void fireEvent.click(screen.getByRole("button", { name: "Delete group" })));
+    await pick("Delete group");
     expect(layers().map((l) => l.id)).toEqual(["shade-1", "under-1"]);
     expect(store.getState().selectedLayerIds).toEqual([]);
     await act(() => store.getState().undo());
@@ -412,9 +434,9 @@ describe("text and graphics on the timeline", () => {
   it("holds a locked layer's values", async () => {
     await setup(null, RAW.map((l) => ({ ...l, locked: true })));
     fireEvent.pointerDown(bar(/^Shade, graphic/), { button: 0 });
-    expect(screen.getByText("Shade is locked.")).toBeInTheDocument();
+    expect(screen.getByText("Locked, so nothing here can change.")).toBeInTheDocument();
     expect(screen.getByLabelText("Position X in pixels")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Delete graphic" })).toBeDisabled();
+    expect(more("Delete graphic")).toHaveAttribute("aria-disabled", "true");
   });
 
   it("leaves what an animated group carries where it is, by any way, and says why; its words and colour can change", async () => {
@@ -432,6 +454,7 @@ describe("text and graphics on the timeline", () => {
     await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
     await pull(() => click(500, 150));
     expect(document.querySelector("[data-corner]")).toBeNull();
+    fireEvent.click(bar(/^Transform/));
     for (const field of ["Position X in pixels", "Position Y in pixels", "Size in pixels", "Scale in percent"]) expect(screen.getByLabelText(field)).toBeDisabled();
     expect(screen.getByLabelText("Words")).toBeEnabled();
     expect(screen.getByLabelText("Colour")).toBeEnabled();
@@ -502,7 +525,6 @@ describe("text and graphics on the timeline", () => {
     it("deletes what is selected with the Delete key, and moves it by a frame with Alt and an arrow", async () => {
       const { store, times } = await ready();
       fireEvent.pointerDown(bar(/^are, text/), { button: 0 });
-      expect(screen.getByRole("button", { name: "Delete selection" })).toBeEnabled();
       await act(async () => void fireEvent.keyDown(document.body, { key: "ArrowRight", altKey: true }));
       expect(times()[3]).toEqual([46, 101]);
       await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
@@ -602,10 +624,15 @@ describe("text and graphics on the timeline", () => {
       // The box's middle is 500, 150: to its right is a quarter turn.
       await pull(700, 152);
       expect(layer(store, "line-are-3").turn).toBe(90);
+      fireEvent.click(bar(/^Transform Turned 90°$/));
       expect(screen.getByLabelText("Rotation in degrees")).toHaveValue("90");
-      await act(async () => void fireEvent.click(bar(/^Reset Transform on are/)));
+      // Past half a turn it is the same angle the other way round, not one cut off at 180.
+      fireEvent.change(screen.getByLabelText("Rotation in degrees"), { target: { value: "270" } });
+      await act(async () => void fireEvent.blur(screen.getByLabelText("Rotation in degrees")));
+      expect(layer(store, "line-are-3").turn).toBe(-90);
+      await pick("Reset transform");
       expect(layer(store, "line-are-3").turn ?? 0).toBe(0);
-      expect(bar(/^Reset Transform on are/)).toBeDisabled();
+      expect(more("Reset transform")).toHaveAttribute("aria-disabled", "true");
     });
 
     it("types over a text pressed twice, and keeps it there when it can't be saved", async () => {
@@ -631,7 +658,7 @@ describe("text and graphics on the timeline", () => {
       await twice();
       client.applyEdit = () => Promise.reject(Object.assign(new Error("no"), { code: "no_space" }));
       await user.keyboard("lost{Enter}");
-      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("There isn't enough free space"));
+      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("There isn’t enough free space"));
       expect(field()).toHaveValue("lost");
     });
 
@@ -838,7 +865,7 @@ describe("text and graphics on the timeline", () => {
       await type("Words", "were");
       await agent(RAW.filter((l) => l.id !== "line-are-3"));
       await settles();
-      expect(store.getState().toast).toMatchObject({ text: "“were” wasn't saved. It isn't in the project any more.", keep: true });
+      expect(store.getState().toast).toMatchObject({ text: "“were” wasn’t saved. It isn’t in the project any more.", keep: true });
 
       await press(/^We, |^We$|^We are/);
       await type("Words", "They");
@@ -846,11 +873,11 @@ describe("text and graphics on the timeline", () => {
       await user.tab();
       await settles();
       expect(screen.getByLabelText("Words")).toHaveValue("They");
-      expect(screen.getByRole("alert")).toHaveTextContent("There isn't enough free space on the disk.");
+      expect(screen.getByRole("alert")).toHaveTextContent("There isn’t enough free space on the disk.");
     });
   });
 
-  it("marks what has keyframes, and says a group's hint under what is in it", async () => {
+  it("marks what has keyframes, and only that", async () => {
     const keys = (...at: string[]) => at.map((t, i) => ({ at: t, value: { x: i, y: 0 } }));
     const { store } = await setup(null, [RAW[0]!, RAW[1]!, RAW[2]!, { id: "line-are-3", kind: "text", text: "are", x: 90, y: 20, start: "3/2", duration: "2", keyframes: [{ property: "position", keys: keys("0", "1/2") }] }]);
     fireEvent.click(screen.getByRole("button", { name: "Open We are" }));
@@ -858,8 +885,8 @@ describe("text and graphics on the timeline", () => {
     expect(screen.getByRole("img", { name: "Position has a keyframe here" })).toHaveAttribute("data-state", "on");
     act(() => store.setState({ frame: 61 }));
     expect(screen.getByRole("img", { name: "Position has keyframes" })).toHaveAttribute("data-state", "animated");
-    expect(screen.getByRole("img", { name: "Scale has no keyframes" })).not.toHaveAttribute("data-state");
-    fireEvent.click(screen.getByRole("button", { name: "We are" }));
-    expect(screen.getByRole("list", { name: "In this group" }).nextElementSibling).toHaveTextContent("Moving, trimming or deleting the group does the same to everything in it.");
+    fireEvent.click(bar(/^Transform/));
+    expect(screen.getByLabelText("Scale in percent")).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /^Scale has/ })).toBeNull();
   });
 });

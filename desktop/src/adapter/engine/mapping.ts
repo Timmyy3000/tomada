@@ -263,9 +263,9 @@ function styleToEngine(s: Partial<CaptionStyle>, ctx: EditContext): EngineCaptio
   return { ...rest, ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
 }
 
-export const CAPTION_FONT_CUE = "One caption can't use DM Sans while all captions use an imported font. Set DM Sans for all captions instead.";
+export const CAPTION_FONT_CUE = "One caption can’t use DM Sans while all captions use an imported font. Set DM Sans for all captions instead.";
 
-export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other fonts need importing, which isn't built yet.";
+export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other fonts need importing, which isn’t built yet.";
 
 /** A cue's style, left out when it has no field: the engine refuses an empty one. */
 const cueStyle = (s: EngineCaptionStyle | undefined) => (s && Object.keys(s).length ? { style: s } : {});
@@ -367,9 +367,9 @@ export interface MediaOptions {
  * app's aren't widened to match (a founder decision for later).
  */
 /** Export only: the export engine still has the one root. Preview reads outside files the host allowed one by one. */
-export const exportOutsideRoot = (root: string) => `Export in this app can't read files outside ${root}. Choose Copy into workspace in Media to use it.`;
+export const exportOutsideRoot = (root: string) => `Export in this app can’t read files outside ${root}. Choose Copy into workspace in Media to use it.`;
 
-export const outsideRoot = (root: string) => `Preview and export in this app can't read files outside ${root}. Choose Copy into workspace in Media to use it.`;
+export const outsideRoot = (root: string) => `Preview and export in this app can’t read files outside ${root}. Choose Copy into workspace in Media to use it.`;
 
 export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): MediaAsset {
   const abs = mediaPath(o.root, m.path);
@@ -388,7 +388,7 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
       : status === "missing"
       ? `Not found at ${stripVerbatim(m.path)}. Put it back, or choose Locate… to show where it is now.`
       : asks
-        ? `It's outside this project's folder${asks.network ? ", on another computer" : ""}, at ${abs}. Choose Allow in Media to use it.`
+        ? `It’s outside this project’s folder${asks.network ? ", on another computer" : ""}, at ${abs}. Choose Allow in Media to use it.`
         : status === "noPreview"
         ? outsideRoot(stripVerbatim(o.root))
         : undefined;
@@ -481,7 +481,7 @@ function valueOps(op: Extract<EditOp, { type: "value" }>, ctx: EditContext): Eng
   const t = op.target;
   return op.clipIds.flatMap((id): EngineOp[] => {
     const before = ctx.seq.clips.find((c) => c.id === id);
-    if (!before) throw new EngineError("not_found", "That clip isn't in the project any more.");
+    if (!before) throw new EngineError("not_found", "That clip isn’t in the project any more.");
     const after = editValue(before, t, op.value, op.frame, op.axis);
     if (keyframesOf(before, t).length) {
       const at = Math.min(Math.max(op.frame - before.start, 0), before.duration - 1);
@@ -511,7 +511,7 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
   if (op.section !== "transform") throw unsupported("The engine has no per-clip sound or text settings yet.");
   return op.clipIds.flatMap((id): EngineOp[] => {
     const c = ctx.seq.clips.find((x) => x.id === id);
-    if (!c) throw new EngineError("not_found", "That clip isn't in the project any more.");
+    if (!c) throw new EngineError("not_found", "That clip isn’t in the project any more.");
     const now = transformOf(c);
     const back: Partial<Record<keyof typeof DEFAULT_TRANSFORM, number>> = {};
     for (const k of Object.keys(DEFAULT_TRANSFORM) as (keyof typeof DEFAULT_TRANSFORM)[]) {
@@ -526,7 +526,7 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
 }
 
 /** Until the engine stores it (contract 0.41). */
-export const LAYER_STATE = "This Tomada's engine can't hide or lock text and graphics yet.";
+export const LAYER_STATE = "This Tomada’s engine can’t hide or lock text and graphics yet.";
 
 /** Reasons shown for edits the engine can't do. */
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
@@ -542,14 +542,14 @@ export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
  */
 export function removeTrackUnsupported(seq: Sequence, trackId: Id): string | null {
   const ref = parseTrackId(trackId);
-  if (!ref) return "That track isn't in the project any more.";
+  if (!ref) return "That track isn’t in the project any more.";
   const same = seq.tracks.map((t) => parseTrackId(t.id)).filter((r): r is TrackRef => r !== null && r.stream === ref.stream);
   const last = Math.max(...same.map((r) => r.track));
-  if (ref.track !== last) return "The engine can't remove a track between others yet";
+  if (ref.track !== last) return "The engine can’t remove a track between others yet";
   const t = seq.tracks.find((x) => x.id === trackId);
   // Sound settings live on the engine track and would keep the row after its clips are gone.
   if (t && ref.stream === "audio" && (t.muted || t.role !== "audio" || (t.gainDb ?? 0) !== 0)) {
-    return `The engine keeps ${t.ref}'s mute, level and role. Set them back to the defaults first.`;
+    return `The engine keeps ${t.ref}’s mute, level and role. Set them back to the defaults first.`;
   }
   return null;
 }
@@ -629,7 +629,7 @@ const invalid = (message: string) => new EngineError("invalid_op", message);
 
 function clipOf(ctx: EditContext, id: Id): EngineClip {
   const c = ctx.clips.get(id);
-  if (!c) throw new EngineError("not_found", "That clip isn't in the project any more.");
+  if (!c) throw new EngineError("not_found", "That clip isn’t in the project any more.");
   return c;
 }
 
@@ -657,20 +657,20 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "insert": {
       const c = op.clip;
-      if (!c.assetId) throw unsupported("Text clips aren't wired to the engine yet.");
+      if (!c.assetId) throw unsupported("Text clips aren’t wired to the engine yet.");
       const ref = trackRef(plan, c.trackId);
-      if (!ref) throw invalid(`There's no track ${c.trackId}.`);
+      if (!ref) throw invalid(`There’s no track ${c.trackId}.`);
       const m = ctx.media.get(c.assetId);
-      if (!m) throw invalid("That media isn't in this project.");
+      if (!m) throw invalid("That media isn’t in this project.");
       if (ref.stream === "video" && !m.video) throw invalid(`${m.name} has no picture to put on ${c.trackId}.`);
       if (ref.stream === "audio" && !m.audio) throw invalid(`${m.name} has no sound to put on ${c.trackId}.`);
       // Linked sound inserted with its picture X is stored as `X-sound`.
       const picture = c.linkId && ref.stream === "audio" ? plan.pictureFor.get(c.linkId) : undefined;
       const id = picture ? soundIdFor(picture) : op.id;
       if (!ENGINE_ID.test(id) || (ref.stream === "video" && c.linkId && !ENGINE_ID.test(soundIdFor(id)))) {
-        throw invalid(`Clip id ${JSON.stringify(op.id)} isn't valid for the engine.`);
+        throw invalid(`Clip id ${JSON.stringify(op.id)} isn’t valid for the engine.`);
       }
-      if (taken.has(id)) throw invalid(`There's already a clip ${id}.`);
+      if (taken.has(id)) throw invalid(`There’s already a clip ${id}.`);
       taken.add(id);
       return [
         {
@@ -690,9 +690,9 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const dest = new Map<string, TrackRef>();
       for (const [id, trackId] of Object.entries(op.tracks ?? {})) {
         const to = trackRef(plan, trackId);
-        if (!to) throw invalid(`There's no track ${trackId}.`);
+        if (!to) throw invalid(`There’s no track ${trackId}.`);
         const c = clipOf(ctx, id);
-        if (to.stream !== c.stream) throw invalid(`A ${c.stream} clip can't go on ${trackId}.`);
+        if (to.stream !== c.stream) throw invalid(`A ${c.stream} clip can’t go on ${trackId}.`);
         dest.set(id, to);
       }
       // The engine checks each move in order, so clips moving the same way
@@ -715,7 +715,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       // is only remembered here for the ops that follow. Only the next row up
       // (pictures) or down (sound) can be added: the engine can't renumber tracks.
       const ref = parseTrackId(op.track.ref);
-      if (!ref) throw invalid(`There's no track ${op.track.ref}.`);
+      if (!ref) throw invalid(`There’s no track ${op.track.ref}.`);
       const existing = ctx.seq.tracks.filter((t) => parseTrackId(t.id)?.stream === ref.stream).length;
       const added = [...plan.rows.values()].filter((r) => parseTrackId(r)?.stream === ref.stream).length;
       if (ref.track !== existing + added) throw unsupported("The engine can only add a track above the top picture track or below the last sound track.");
@@ -765,7 +765,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
     case "track": {
       const ref = parseTrackId(op.trackId);
       const current = ctx.seq.tracks.find((t) => t.id === op.trackId);
-      if (!ref || !current) throw invalid(`There's no track ${op.trackId}.`);
+      if (!ref || !current) throw invalid(`There’s no track ${op.trackId}.`);
       const out: { muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number; hidden?: boolean; locked?: boolean } = {};
       for (const [key, value] of Object.entries(op.patch) as [keyof typeof op.patch, unknown][]) {
         if (key === "soloed" && value === false && ctx.storedSolo?.has(op.trackId)) {
@@ -789,7 +789,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         else if (ref.stream === "audio" && key === "gainDb" && typeof value === "number") {
           if ((current.gainDb ?? 0) !== value) out.gain_db = value;
         }
-        else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn't support that track setting.");
+        else throw unsupported(ref.stream === "video" ? "Picture tracks have no mute, solo or role in the engine yet." : "The engine doesn’t support that track setting.");
       }
       if (!Object.keys(out).length) return [];
       return [ref.stream === "video" ? { op: "set_track", stream: "video", track: ref.track, ...out } : { op: "set_track", track: ref.track, ...out }];
