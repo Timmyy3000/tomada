@@ -13,7 +13,7 @@ function run(program, args) {
 
 const SYSTEMS = {
   "win32-x64": {
-    running: () => run("tasklist", ["/FI", "IMAGENAME eq tomada-desktop.exe", "/NH", "/FO", "CSV"]).includes("tomada-desktop.exe"),
+    running: () => run(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tasklist.exe"), ["/FI", "IMAGENAME eq tomada-desktop.exe", "/NH", "/FO", "CSV"]).includes("tomada-desktop.exe"),
     where: () => join(process.env.LOCALAPPDATA ?? "", "Tomada"),
     about: "It isn't signed yet. Where Smart App Control is on, Windows blocks it, and there is no way round that but turning Smart App Control off.",
     install(file, where) {

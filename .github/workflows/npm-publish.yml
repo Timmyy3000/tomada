@@ -60,5 +60,16 @@ jobs:
       # The engines first: the package that names them must never be there without them.
       - run: |
           npm --version
-          while read -r name; do npm publish "./tgz/$name-$VERSION.tgz" --access public; done < engines
-          npm publish "./tgz/tomada-$VERSION.tgz" --access public
+          # A run that broke off is started again: what npm has already, to the byte, is left out. Anything else under the
+          # same number is a fault.
+          one() {
+            has=$(npm view "$1@$VERSION" dist.integrity 2>/dev/null || true)
+            ours="sha512-$(openssl dgst -sha512 -binary "$2" | base64 -w0)"
+            if [ "$has" = "$ours" ]; then echo "$1 $VERSION is on npm already"; return; fi
+            [ -z "$has" ] || { echo "::error::npm has another $1 $VERSION"; exit 1; }
+            npm publish "$2" --access public
+            for _ in $(seq 60); do [ "$(npm view "$1@$VERSION" dist.integrity --prefer-online 2>/dev/null || true)" = "$ours" ] && return; sleep 5; done
+            echo "::error::npm doesn't hand out $1 yet: start this again later"; exit 1
+          }
+          while read -r name; do one "@${name/-//}" "./tgz/$name-$VERSION.tgz"; done < engines
+          one tomada "./tgz/tomada-$VERSION.tgz"

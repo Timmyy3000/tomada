@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { words } from "./main.js";
-import { ask, download, exe, home, megabytes, SYSTEM } from "./system.js";
+import { ask, download, exe, home, megabytes, onPath, SYSTEM } from "./system.js";
 import { unzip } from "./zip.js";
 
 /** What a render is made with. */
@@ -53,6 +53,7 @@ const pair = (dir) => ({ ffmpeg: join(dir, exe("ffmpeg")), ffprobe: join(dir, ex
 
 /** Whether these two programs run and can do what Tomada needs. What they lack, or null. */
 export async function lacks({ ffmpeg, ffprobe }) {
+  if (!ffmpeg || !ffprobe) return "it isn't installed";
   const options = { timeout: 15000, windowsHide: true, maxBuffer: 8 << 20 };
   try {
     const [{ stdout }] = await Promise.all([run(ffmpeg, ["-hide_banner", "-encoders"], options), run(ffprobe, ["-version"], options)]);
@@ -67,7 +68,9 @@ export async function lacks({ ffmpeg, ffprobe }) {
 /** The FFmpeg to use: what the person named, the system's, or the one downloaded before. `use` is null when none will do. */
 export async function find() {
   const env = process.env;
-  const own = { ffmpeg: env.TOMADA_FFMPEG || "ffmpeg", ffprobe: env.TOMADA_FFPROBE || "ffprobe" };
+  // Whole paths, also for the engine: see onPath.
+  const whole = (named, name) => (named && isAbsolute(named) ? named : onPath((named || name).replace(/\.exe$/i, "")));
+  const own = { ffmpeg: whole(env.TOMADA_FFMPEG, "ffmpeg"), ffprobe: whole(env.TOMADA_FFPROBE, "ffprobe") };
   const why = await lacks(own);
   if (!why) return { use: own, from: env.TOMADA_FFMPEG ? "TOMADA_FFMPEG" : "the system" };
   const ours = pair(folder());

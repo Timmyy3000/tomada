@@ -14,6 +14,9 @@ const HELP = `Tomada ${VERSION}: a local video editor that agents can use.
   --yes answers every question with yes. --dry-run (setup, app) only shows what would happen.`;
 
 export async function main(args) {
+  // For whatever is started from here on through Windows' shell, npm's own starters among it: it doesn't look in the
+  // current folder for programs then.
+  if (process.platform === "win32") process.env.NoDefaultCurrentDirectoryInExePath = "1";
   const [command, ...rest] = args;
   switch (command) {
     case "setup":

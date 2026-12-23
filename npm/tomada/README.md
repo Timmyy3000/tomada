@@ -40,7 +40,7 @@ Installing the package runs no scripts. These come later, and only if you agree:
 
 - **FFmpeg 9.0.2**, if your system has none that will do: 115 MB on Windows, 67 MB on Linux. It comes from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [Martin Riedl's build server](https://ffmpeg.martin-riedl.de), and is checked against a hash in this package. It's a separate program under the GNU GPL 3.
 - **The desktop app**, from [Tomada's releases on GitHub](https://github.com/Timmyy3000/tomada/releases), checked the same way.
-- **Models for cutouts**, about 140 MB, if you ask your agent to cut out a person.
+- **For cutouts,** if you ask your agent to cut out a person or thing: the models and ONNX Runtime, the program that runs them, together about 140 MB. They come from Hugging Face, GitHub and PyPI, and each file is checked against its hash. They go to `%LOCALAPPDATA%\Tomada\models` on Windows and `~/.local/share/tomada/models` on Linux.
 
 Tomada sends no usage data. Your agent sends its provider what it reads and sees, as it always does.
 
@@ -52,9 +52,9 @@ Tomada sends no usage data. Your agent sends its provider what it reads and sees
 npx tomada setup --undo
 ```
 
-This removes the server again, or puts back the one that was there. If you changed the entry since, it's left alone.
+This removes the server again, or puts back the one that was there. If you changed the entry since, it's left alone. Before it replaces an entry, `setup` checks that it can put it back exactly, and refuses if it can't. Claude Code lets an earlier entry be put back only from an ordinary terminal, not by an agent.
 
-FFmpeg and the notes for undo are in `%LOCALAPPDATA%\Tomada\npm` on Windows and `~/.local/share/tomada/npm` on Linux. Delete that folder after the undo to remove them. The desktop app is removed under **Settings > Apps**. In the folders you work in, Tomada keeps finished frames in `.tomada-cache`, which you can delete at any time.
+FFmpeg and the notes for undo are in `%LOCALAPPDATA%\Tomada\npm` on Windows and `~/.local/share/tomada/npm` on Linux. Delete that folder after the undo to remove them, and the `models` folder named above to remove what cutouts downloaded. The desktop app is removed under **Settings > Apps**. In the folders you work in, Tomada keeps finished frames in `.tomada-cache`, which you can delete at any time.
 
 `setup` keeps to the version you ran it with. To update, run `npx tomada@latest setup`.
 

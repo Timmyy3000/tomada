@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, readFileSync, rmSync } from "node:fs";
+import { createWriteStream, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
@@ -12,6 +12,25 @@ export const VERSION = JSON.parse(readFileSync(join(HERE, "package.json"), "utf8
 export const SYSTEM = `${process.platform}-${process.arch}`;
 const EXE = process.platform === "win32" ? ".exe" : "";
 export const exe = (name) => name + EXE;
+
+/**
+ * A program on PATH, by its whole path, or null. Windows itself would look in the current folder first, which is the
+ * person's project here: a program lying there must never be run in place of the real one.
+ */
+export function onPath(name, ends = process.platform === "win32" ? [".exe"] : [""], path = process.env.PATH ?? "") {
+  for (const dir of path.split(delimiter)) {
+    if (!isAbsolute(dir)) continue;
+    for (const end of ends) {
+      const file = join(dir, name + end);
+      try {
+        if (statSync(file).isFile()) return file;
+      } catch {
+        // Not here.
+      }
+    }
+  }
+  return null;
+}
 
 /** The engine for this computer, from the small package npm chose for it. */
 export function engine() {
