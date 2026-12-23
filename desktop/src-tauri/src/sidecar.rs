@@ -4,6 +4,7 @@
 //! and streams the child's stdout lines back over a channel. A script in the webview can't pick the program, its
 //! arguments or its environment, and can only point it at a folder the app was already granted.
 
+use crate::log::{from_engine, note};
 use crate::outside::Listed;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -198,8 +199,9 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
         app.state::<Listed>().started(id, root);
     }
     state.children.lock().unwrap().insert(id, child);
+    note(&format!("{kind} {id} started"));
     tauri::async_runtime::spawn(async move {
-        let (mut out, mut err) = (Vec::<u8>::new(), Vec::<u8>::new());
+        let (mut out, mut err, mut said) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
         while let Some(event) = rx.recv().await {
             match event {
                 CommandEvent::Stdout(bytes) => {
@@ -211,6 +213,12 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                     }
                 }
                 CommandEvent::Stderr(bytes) => {
+                    said.extend_from_slice(&bytes);
+                    for line in take_lines(&mut said) {
+                        if let Some(text) = from_engine(&line) {
+                            note(&format!("{kind} {id} {text}"));
+                        }
+                    }
                     err.extend_from_slice(&bytes);
                     let over = err.len().saturating_sub(STDERR_TAIL);
                     err.drain(..over);
@@ -221,6 +229,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                     for line in take_lines(&mut out) {
                         let _ = on_event.send(SidecarEvent::Line { line });
                     }
+                    note(&format!("{kind} {id} ended, exit code {}", p.code.map_or("none".into(), |c| c.to_string())));
                     app.state::<Listed>().ended(id);
                     app.state::<Sidecars>().children.lock().unwrap().remove(&id);
                     let _ = on_event.send(SidecarEvent::Exit { code: p.code, stderr: String::from_utf8_lossy(&err).into_owned() });
@@ -249,6 +258,9 @@ pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, id: 
 #[tauri::command]
 pub fn sidecar_kill(state: State<'_, Sidecars>, id: u32) -> Result<(), String> {
     let child = state.children.lock().unwrap().remove(&id);
+    if child.is_some() {
+        note(&format!("process {id} asked to stop"));
+    }
     child.map_or(Ok(()), |c| c.kill().map_err(|e| e.to_string()))
 }
 

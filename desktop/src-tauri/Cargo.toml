@@ -29,5 +29,10 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# The browser's own processes ending, for the log (src/log.rs): the versions Tauri's own webview uses.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

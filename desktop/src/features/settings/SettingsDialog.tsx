@@ -13,7 +13,7 @@ import appIcon from "../../../src-tauri/icons/nightly/128x128.png";
 import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
-import { setVideoSetting, videoSetting } from "../../adapter/host/host";
+import { isTauri, openLogFolder, setVideoSetting, videoSetting } from "../../adapter/host/host";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
@@ -166,11 +166,25 @@ function General() {
 }
 
 function About() {
+  const [problem, setProblem] = useState<string | null>(null);
   return (
-    <div className={styles.about}>
-      <img src={appIcon} alt="" width={52} height={52} />
-      <p className={`selectable ${styles.version}`}>Tomada Nightly {version}</p>
-    </div>
+    <>
+      <div className={styles.about}>
+        <img src={appIcon} alt="" width={52} height={52} />
+        <p className={`selectable ${styles.version}`}>Tomada Nightly {version}</p>
+      </div>
+      {isTauri() && (
+        <section>
+          <Button onClick={() => void openLogFolder().then(() => setProblem(null), (e: Error) => setProblem(e.message))}>Open log folder</Button>
+          <p className={styles.help}>The log stays on this PC. It says what the preview and the engine did and when, never the names of your files or words from your projects.</p>
+          {problem && (
+            <p role="alert" className={styles.problem}>
+              {problem}
+            </p>
+          )}
+        </section>
+      )}
+    </>
   );
 }
 

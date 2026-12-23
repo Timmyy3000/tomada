@@ -124,6 +124,9 @@ export const playVideo = (path: string): Promise<void> => invoke("play_video", {
 export const videoSetting = (): Promise<{ saved: boolean; now: boolean } | null> => (isTauri() ? ask<{ saved: boolean; now: boolean } | null>("video_setting").catch(() => null) : Promise.resolve(null));
 export const setVideoSetting = (withoutCard: boolean): Promise<void> => ask("set_video_setting", { withoutCard });
 
+/** Show the folder of the app's own log in Explorer (src-tauri/src/log.rs). */
+export const openLogFolder = (): Promise<void> => ask("open_log_folder");
+
 /** Show the workspace folder in Explorer. */
 export const showWorkspace = (): Promise<void> => invoke("show_workspace");
 

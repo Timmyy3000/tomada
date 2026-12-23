@@ -10,6 +10,8 @@ import "@fontsource/manrope/700.css";
 import "./styles/global.css";
 import { App } from "./app/App";
 import { createClient, startClient, type TomadaClient } from "./adapter";
+import { isTauri } from "./adapter/host/host";
+import { noteScreenCard } from "./adapter/host/note";
 import { EngineStartError } from "./app/EngineStartError";
 import { AppBoundary } from "./app/Failure";
 import { installViewCommands } from "./app/layout/commands";
@@ -17,6 +19,7 @@ import { installInputModality } from "./app/inputModality";
 
 installViewCommands();
 installInputModality();
+if (isTauri()) noteScreenCard();
 // Before anything needs them: a weight first used by the editor would hold up a project's first picture.
 void document.fonts?.load('450 13px "DM Sans Variable"').catch(() => {});
 for (const weight of [400, 500, 600, 700]) void document.fonts?.load(`${weight} 14px "DM Sans"`).catch(() => {});
