@@ -846,13 +846,18 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
 /// `state` may be partly changed; callers work on a copy.
 pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     match check {
-        Some(check) => apply_new(state, op, rev, index_in_batch, check, &mut locks::Held::default()),
+        Some(check) => {
+            let done = apply_new(state, op, rev, index_in_batch, check, &mut locks::Held::default())?;
+            crate::captions::apart(state)?;
+            Ok(done)
+        }
         None => apply_whole(state, op, rev, index_in_batch, None),
     }
 }
 
-/// [`apply`] for a new edit, the only kind that meets a lock. The ops of one
-/// batch share `held`, which knows what is locked as they go.
+/// [`apply`] for one op of a new edit, the only kind that meets a lock. The
+/// ops of one batch share `held`, which knows what is locked as they go. When
+/// all are done the edit is held to [`apart`](crate::captions::apart).
 pub fn apply_new(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: &dyn AssetCheck, held: &mut locks::Held) -> Result<(Op, Op)> {
     held.see(state);
     let done = apply_whole(state, op, rev, index_in_batch, Some(check))?;
@@ -1065,11 +1070,11 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
             checked = Some(Vec::new());
             op.clone()
         }
-        Op::SetCaptionStyle { cue, font, weight, size, position, background, clear, reset } => {
+        Op::SetCaptionStyle { cue, font, weight, size, position, background, color, outline_color, outline_width, clear, reset } => {
             let c = track(tl)?;
             // Each field: set to a value, cleared (null or listed in clear), or left.
             let mut cleared: Vec<CaptionStyleField> = clear.clone();
-            for (field, null) in [(CaptionStyleField::Font, font == &Some(None)), (CaptionStyleField::Weight, weight == &Some(None)), (CaptionStyleField::Size, size == &Some(None)), (CaptionStyleField::Position, position == &Some(None)), (CaptionStyleField::Background, background == &Some(None))] {
+            for (field, null) in [(CaptionStyleField::Font, font == &Some(None)), (CaptionStyleField::Weight, weight == &Some(None)), (CaptionStyleField::Size, size == &Some(None)), (CaptionStyleField::Position, position == &Some(None)), (CaptionStyleField::Background, background == &Some(None)), (CaptionStyleField::Color, color == &Some(None)), (CaptionStyleField::OutlineColor, outline_color == &Some(None)), (CaptionStyleField::OutlineWidth, outline_width == &Some(None))] {
                 if null {
                     cleared.push(field);
                 }
@@ -1077,12 +1082,14 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
             cleared.sort();
             cleared.dedup();
             let (font, weight, size, position, background) = (font.clone().flatten(), weight.flatten(), size.flatten(), position.flatten(), background.flatten());
-            for (field, set) in [(CaptionStyleField::Font, font.is_some()), (CaptionStyleField::Weight, weight.is_some()), (CaptionStyleField::Size, size.is_some()), (CaptionStyleField::Position, position.is_some()), (CaptionStyleField::Background, background.is_some())] {
+            let (color, outline_color, outline_width) = (color.clone().flatten(), outline_color.clone().flatten(), outline_width.flatten());
+            let given = [(CaptionStyleField::Font, font.is_some()), (CaptionStyleField::Weight, weight.is_some()), (CaptionStyleField::Size, size.is_some()), (CaptionStyleField::Position, position.is_some()), (CaptionStyleField::Background, background.is_some()), (CaptionStyleField::Color, color.is_some()), (CaptionStyleField::OutlineColor, outline_color.is_some()), (CaptionStyleField::OutlineWidth, outline_width.is_some())];
+            for (field, set) in given {
                 if set && cleared.contains(&field) {
                     return Err(invalid(format!("set_caption_style both sets and clears {}", serde_json::to_value(field).unwrap().as_str().unwrap())));
                 }
             }
-            if font.is_none() && weight.is_none() && size.is_none() && position.is_none() && background.is_none() && cleared.is_empty() && !reset {
+            if given.iter().all(|(_, set)| !set) && cleared.is_empty() && !reset {
                 return Err(invalid("set_caption_style needs a style field, a field to clear, or reset"));
             }
             let clears = |f: CaptionStyleField| cleared.contains(&f);
@@ -1097,6 +1104,9 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
                     own.size = if clears(CaptionStyleField::Size) { None } else { size.or(own.size) };
                     own.position = if clears(CaptionStyleField::Position) { None } else { position.or(own.position) };
                     own.background = if clears(CaptionStyleField::Background) { None } else { background.or(own.background) };
+                    own.color = if clears(CaptionStyleField::Color) { None } else { color.clone().or(own.color) };
+                    own.outline_color = if clears(CaptionStyleField::OutlineColor) { None } else { outline_color.clone().or(own.outline_color) };
+                    own.outline_width = if clears(CaptionStyleField::OutlineWidth) { None } else { outline_width.or(own.outline_width) };
                     q.style = (own != CueStyle::default()).then_some(own);
                     checked = Some(vec![id.clone()]);
                 }
@@ -1109,11 +1119,14 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
                     st.size = if clears(CaptionStyleField::Size) { base.size } else { size.unwrap_or(st.size) };
                     st.position = if clears(CaptionStyleField::Position) { base.position } else { position.unwrap_or(st.position) };
                     st.background = if clears(CaptionStyleField::Background) { base.background } else { background.unwrap_or(st.background) };
+                    st.color = if clears(CaptionStyleField::Color) { None } else { color.clone().or(st.color) };
+                    st.outline_color = if clears(CaptionStyleField::OutlineColor) { None } else { outline_color.clone().or(st.outline_color) };
+                    st.outline_width = if clears(CaptionStyleField::OutlineWidth) { None } else { outline_width.or(st.outline_width) };
                     c.style = st;
                 }
             }
             // Stored with nulls as a clear list, which older engines refuse rather than misread.
-            Op::SetCaptionStyle { cue: cue.clone(), font: font.map(Some), weight: weight.map(Some), size: size.map(Some), position: position.map(Some), background: background.map(Some), clear: cleared, reset: *reset }
+            Op::SetCaptionStyle { cue: cue.clone(), font: font.map(Some), weight: weight.map(Some), size: size.map(Some), position: position.map(Some), background: background.map(Some), color: color.map(Some), outline_color: outline_color.map(Some), outline_width: outline_width.map(Some), clear: cleared, reset: *reset }
         }
         Op::SetCaptionTrack { hidden, locked } => {
             if hidden.is_none() && locked.is_none() {

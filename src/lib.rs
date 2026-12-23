@@ -41,6 +41,7 @@ pub mod media;
 pub mod motion;
 mod notes;
 mod order;
+pub mod outline;
 mod paths;
 mod peaks;
 mod pose;

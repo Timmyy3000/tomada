@@ -13,7 +13,9 @@
 - Ask your agent for a film at -14 LUFS and get it, even when a few loud moments stand in the way. A limiter takes down only those moments, and the reply says where they are and by how much.
 - When a mix is too loud, your agent now sees which sound is to blame and when.
 - A sound's level can follow keyframes: ask your agent for a slow build, or for music that sinks away.
-- Contract 0.50.0. A project with linked clips or a video with transparency answers `newer_format` in an older engine.
+- **Captions in your colours.** `set_caption_style` takes `color`, `outline_color` and `outline_width`, for all captions or for one. The outline lies behind the letters and has round corners. See [captions](docs/captions.md).
+- Move several captions in one edit, in any order. They may overlap between two operations of one `edit_apply`, and only its result is judged. If two still overlap at the end, the refusal names both and their times.
+- Contract 0.50.0. An older engine answers `newer_format` for a project with linked clips, a video with transparency, a mask with `background_blur`, `background_only` or `clean_edge`, level keyframes on a sound, or captions with a colour or an outline. So it may for one whose captions overlapped on the way through an edit.
 
 ## 0.4.2 (23 December 2026)
 

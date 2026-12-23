@@ -14,7 +14,7 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// 4,096 characters, so what matters most comes first, and what a tool or an
 /// operation says of itself is not said here.
 const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. \
-Only converting a file, or reading its details, needs no project: ffmpeg is fine for that.\n\
+Converting or inspecting a file needs no project: ffmpeg is fine.\n\
 Paths are relative to the workspace root. When the person names a file or folder, start with that: app_session is only for the project they have open in the Tomada app, when they name none.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
@@ -29,10 +29,10 @@ SHAPES: add_vector takes path data with a fill for a bar, panel or circle of you
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
 GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer). What moves together takes its keys once, on the group with set_group, not on every layer: so does a camera over a page.\n\
-EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. For a new look, effect_read template, then effect_create and effect_test.\n\
+EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. New look: effect_read template, then effect_create and effect_test.\n\
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness and which clip peaks when, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
-CAPTIONS: add_cue and set_caption_style burn them in; captions_export writes .srt or .vtt.\n\
+CAPTIONS: add_cue burns them in, set_caption_style sets font, colour and outline; captions_export writes .srt or .vtt.\n\
 VERSIONS: edit_undo and edit_redo; edit_undo with to goes back to a step of history_list. branch_create tries an alternative beside the original, and render_compare compares two. \
 timeline_export hands a cut to another editor.";
 
@@ -494,11 +494,11 @@ mod tests {
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {
-                assert!(schema <= 36_000, "edit_apply's schema is {schema} bytes");
+                assert!(schema <= 36_500, "edit_apply's schema is {schema} bytes");
                 // The operation list comes last, after what every client needs, so a client
                 // that cuts long descriptions loses only the end of a list its schema has.
                 let description = t["description"].as_str().unwrap();
-                assert!(description.chars().count() <= 3_200, "edit_apply's description is {} characters", description.chars().count());
+                assert!(description.chars().count() <= 3_300, "edit_apply's description is {} characters", description.chars().count());
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
                     assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");

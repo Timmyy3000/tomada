@@ -364,6 +364,7 @@ impl Workspace {
         self.warm.clear();
         self.sources.clear();
         self.pictures.clear();
+        self.cues.clear();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release();
         }
