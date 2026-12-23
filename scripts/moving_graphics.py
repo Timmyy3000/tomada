@@ -8,7 +8,8 @@ Standard library only; needs ffmpeg on PATH.
 The root must not exist yet. It receives a generated picture, a project and an
 .mp4 for each shot, and three PNGs of each. A frame is timed with a warm
 decoder and without the frame cache, from the request to the PNG on disk, so
-the figure includes reading the frame back and writing the file.
+the figure includes reading the frame back and writing the file. range_ms is a
+frame of a one-second lossless render, its encoding included.
 """
 import argparse, json, pathlib, shutil, statistics, subprocess, sys, time
 
@@ -24,6 +25,24 @@ CARD = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
 <path d="M48 272H240V312H48Z" fill="#e4572e"/></svg>"""
 ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
 <path d="M50 4L61 38H96L68 59L79 93L50 72L21 93L32 59L4 38H39Z" fill="#ffd166" stroke="#1d1d1f" stroke-width="4"/></svg>"""
+
+
+# Light and a shadow round words, from 66 samples of them.
+GLOW = """/* tomada effect
+{ "name": "word_glow", "version": "1", "description": "Soft light and a drop shadow round words.", "use_when": "Words over a busy picture.", "fails_when": "Very thin type.",
+  "kind": "filter", "inputs": ["picture"], "reach": ["spread", 24],
+  "params": [ { "name": "tint", "type": "color", "label": "Tint", "default": "#ffd27a" },
+    { "name": "spread", "type": "number", "label": "Spread", "unit": "px", "min": 0, "max": 60, "default": 30 } ] }
+*/
+fn effect(uv: vec2f) -> vec4f {
+    let c = sample(uv);
+    let glow = blur(uv, params.spread).a * 0.8;
+    let shade = blur(uv - vec2f(10.0, 14.0) / size, 10.0).a * 0.6;
+    let a = max(glow, shade) * (1.0 - c.a) + c.a;
+    let light = mix(params.tint * glow / max(glow + shade * 0.3, 0.001), c.rgb, c.a / max(a, 0.0001));
+    return vec4f(light, a);
+}
+"""
 
 
 def keys(layer, prop, *at):
@@ -58,6 +77,11 @@ def shots(asset, media):
         {"op": "set_mask", "clip": "sharp", "mask": {"path": "M660 540A300 380 0 1 1 1260 540A300 380 0 1 1 660 540Z", "feather": 12, "grow": 8}},
         {"op": "set_keyframes", "clip": "sharp", "property": "mask", "param": "position", "keys": [{"at": 0, "value": {"x": -200, "y": 0}}, {"at": 3, "value": {"x": 200, "y": 0}, "ease": "smooth"}]},
         {**text("words", "BEHIND", 0), "size_px": 460, "y": 700, "below_track": 1}]
+    # Words with light and a shadow over the moving picture: still, then sliding.
+    words = {**text("words", "Golden hour", 0), "size_px": 200, "y": 600}
+    glow = {"op": "add_effect", "layer": "words", "effect": "word_glow"}
+    yield "glow", [words, glow]
+    yield "glow_moving", [words, glow, keys("words", "position", (0, {"x": 860, "y": 560}, "linear"), (3, {"x": 1060, "y": 640}, "linear"))]
     # Large words over the picture and behind a clip on a higher track.
     yield "behind", [
         {"op": "add_clip", "id": "front", "media": media, "stream": "video", "track": 1, "start": 0, "duration": 3},
@@ -80,11 +104,13 @@ def main():
     shutil.copy(FONT, root / "font.otf")
     engine = Engine(args.server.resolve(), root)
     out = {}
-    for name in [args.shot] if args.shot else ["card", "counter", "icon", "behind", "masked", "page"]:
+    for name in [args.shot] if args.shot else ["card", "counter", "icon", "behind", "masked", "page", "glow", "glow_moving"]:
         p = f"{name}.toma"
         engine.call("project_create", project=p, width=1920, height=1080, frame_rate=30)
         media = engine.call("media_import", project=p, path="under.mp4")["hash"]
         asset = lambda file: engine.call("asset_import", project=p, path=file, kind="svg" if file.endswith("svg") else "font")["hash"]
+        if name.startswith("glow"):
+            engine.call("effect_create", project=p, source=GLOW)
         ops = dict(shots(asset, media))[name]
         clip = {"op": "add_clip", "id": "under", "media": media, "stream": "video", "start": 0, "duration": 3}
         engine.call("edit_apply", project=p, expected_revision=0, ops=[clip] + ops)
@@ -96,7 +122,11 @@ def main():
             began = time.perf_counter()
             engine.call("render_png", project=p, output="timed.png", frame=frame, clean=True, overwrite=True)
             times.append((time.perf_counter() - began) * 1000)
-        out[name] = {"median_ms": round(statistics.median(times), 1), "worst_ms": round(max(times), 1)}
+        # In a range each frame costs less: what stands still is drawn once.
+        began = time.perf_counter()
+        engine.call("render_range", project=p, output="timed.mkv", start=0, end=1, clean=True, overwrite=True)
+        ranged = (time.perf_counter() - began) * 1000 / 30
+        out[name] = {"range_ms": round(ranged, 1), "median_ms": round(statistics.median(times), 1), "worst_ms": round(max(times), 1)}
     engine.close()
     print(json.dumps({"adapter": adapter["name"] if adapter else None, "frame_1080p": out}, indent=2))
 
