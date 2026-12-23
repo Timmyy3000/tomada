@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Ask your agent for a film at -14 LUFS and get it, even when a few loud moments stand in the way. A limiter takes down only those moments, and the reply says where they are and by how much.
+- When a mix is too loud, your agent now sees which sound is to blame and when.
+- A sound's level can follow keyframes: ask your agent for a slow build, or for music that sinks away.
+
+**Keep a copy of your project.** 0.4.1 can't open a project once a sound has level keyframes.
+
 - **Picture and sound as one.** `add_clip` with `sound` places a file's picture and its sound, linked: moving, trimming, splitting, joining or removing one does it to both, in one step. `alone` changes one, `link_clips` links and separates. See [linked clips](docs/linked-clips.md).
 - **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
 - `history_list` names the fields a step changed, such as `update_text subtitle (color, size_px, y)`, of steps with a label and of undos too.

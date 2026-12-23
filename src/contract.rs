@@ -516,7 +516,8 @@ pub struct Clip {
     pub gains: Vec<Gain>,
     /// Audio clips: the level of the whole clip in decibels, however it is
     /// later trimmed, cut or moved. 0, which is never stored, leaves every
-    /// sample as it is. See [`Op::SetClipGain`].
+    /// sample as it is. Not used while the clip has keys of
+    /// [`Animated::Gain`]. See [`Op::SetClipGain`].
     #[serde(default, skip_serializing_if = "is_zero_db")]
     pub gain_db: f64,
     /// Audio clips: how long the clip takes to come up from silence at its
@@ -544,8 +545,7 @@ pub struct Clip {
     /// framing sizes it, before the transform. See [`Effect`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
-    /// Video clips: properties that take their values from keys, one lane
-    /// each, in the order of [`Animated`] and then of the effect stack. See
+    /// Properties that take their values from keys, one lane each, in the order of [`Animated`] and then of the effect stack. See
     /// [`Keyframes`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
@@ -572,7 +572,7 @@ pub struct Clip {
 
 pub use crate::mask::Mask;
 
-/// A property of a video clip, or of a text or vector layer, that keys can set.
+/// A property of a clip, or of a text or vector layer, that keys can set.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Animated {
@@ -587,6 +587,10 @@ pub enum Animated {
     Mask,
     /// The number in a text layer. See [`TextNumber`].
     Number,
+    /// The level of an audio clip, in decibels between [`GAIN_DB`]: what
+    /// [`Clip::gain_db`] is without keys. Between two keys it moves in
+    /// decibels, and every sample takes the level at its own time.
+    Gain,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -1212,6 +1216,9 @@ fn zero() -> Time {
 }
 fn one_scale() -> f64 {
     1.0
+}
+fn is_zero_count(n: &usize) -> bool {
+    *n == 0
 }
 fn duck_attack() -> Time {
     Time::new(1, 5).expect("a fifth of a second")
@@ -2537,6 +2544,13 @@ pub enum Request {
         /// Draw every frame from the project alone, neither reading nor filling the frame cache.
         #[serde(default)]
         clean: bool,
+        /// As for [`Request::RenderAudio`]: the sound is the same samples.
+        #[serde(default)]
+        loudness_target: Option<f64>,
+        #[serde(default)]
+        peak_ceiling: Option<f64>,
+        #[serde(default)]
+        limiter: bool,
     },
     /// Render a range twice, once reusing cached frames and once from the
     /// project alone, and compare the two frame by frame.
@@ -2631,6 +2645,10 @@ pub enum Request {
         /// in dBTP. Default -1. The level is lowered when the target would pass it.
         #[serde(default)]
         peak_ceiling: Option<f64>,
+        /// With `loudness_target`: take down only the peaks that would pass
+        /// the ceiling, so that the rest reaches the target. See [`Limiting`].
+        #[serde(default)]
+        limiter: bool,
         #[serde(default)]
         overwrite: bool,
         /// Decode every source for this mix, neither reading nor filling the cache.
@@ -4113,10 +4131,96 @@ pub struct Loudness {
     pub end_sample: i64,
     pub master_gain_db: f64,
     pub levels: Levels,
+    /// The loudest moments, the loudest first: at most five, half a second or
+    /// more apart. The first is the true peak in `levels`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peaks: Vec<MixPeak>,
+    /// Stretches of half a second or more in which no sample is over
+    /// -40 dBFS, as `[start, end]` in timeline seconds: the longest ten, in order of time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quiet: Vec<[Time; 2]>,
+    /// Quiet stretches there are besides.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub more_quiet: usize,
+    /// Each clip's loudest moment in the range, the loudest first: at most twenty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<ClipLoudest>,
+    /// Clips with sound in the range besides.
+    #[serde(default, skip_serializing_if = "is_zero_count")]
+    pub more_clips: usize,
     /// Tracks with a clip in this range that were left out because they are muted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub silent_tracks: Vec<u32>,
     pub sources: AudioReuse,
+}
+
+/// What the true-peak limiter did to a mix. Each peak that would pass the
+/// ceiling is taken down with a look-ahead of 5 ms, held for 10 ms and let go
+/// over about a tenth of a second, both sides of the stereo picture together.
+/// Samples away from the peaks are the source at one level.
+///
+/// It takes a moment down by at most 12 dB, and by at most 4 dB on average
+/// over 400 ms: past that it is heard itself. When the target needs more,
+/// the result is the loudest that keeps to it, `reached` is false and `note`
+/// says which moment is in the way.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Limiting {
+    /// The result is within 0.1 LU of the target.
+    pub reached: bool,
+    /// How far the loudest moment was taken down, in decibels. 0 when level alone was enough.
+    pub max_reduction_db: f64,
+    /// Seconds that were taken down by 1 dB or more.
+    pub limited_s: f64,
+    /// The moments of the whole programme taken down furthest, the worst
+    /// first: at most five, half a second or more apart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<LimitedPlace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LimitedPlace {
+    /// Timeline seconds, to the millisecond.
+    pub at: Time,
+    pub reduction_db: f64,
+    /// The clips that make up the peak, as in [`MixPeak`]: at their level
+    /// before the mix was brought to its loudness.
+    pub clips: Vec<ClipLevel>,
+}
+
+/// How high a clip is at one moment of a mix.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ClipLevel {
+    pub clip: String,
+    pub track: u32,
+    /// Its highest sample within about a millisecond, in dBFS, as it goes
+    /// into the mix: with its own levels, its track's and the mix's.
+    pub peak_dbfs: f64,
+}
+
+/// One of the loudest moments of a mix.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MixPeak {
+    /// Timeline seconds, to the millisecond.
+    pub at: Time,
+    pub true_peak_dbtp: f64,
+    /// What it is made of, the loudest first: at most four clips, and none
+    /// that is more than 20 dB under the loudest.
+    pub clips: Vec<ClipLevel>,
+}
+
+/// The loudest moment of one clip in a mix.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ClipLoudest {
+    pub clip: String,
+    pub track: u32,
+    /// Timeline seconds, to the millisecond.
+    pub at: Time,
+    /// The same moment in seconds from the clip's start.
+    pub offset: Time,
+    /// The sample there, in dBFS, as it goes into the mix.
+    pub peak_dbfs: f64,
 }
 
 /// How a mix was brought to a loudness target with one level for the whole programme.
@@ -4131,8 +4235,11 @@ pub struct Normalization {
     /// True when reaching the target would have passed the ceiling, so the
     /// level was set by the ceiling and the result is quieter than the target.
     pub limited_by_ceiling: bool,
-    /// The whole programme measured again after the level was applied.
+    /// The whole programme measured again after the level and the limiter.
     pub result: Levels,
+    /// Present when `limiter` was asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limiter: Option<Limiting>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -4279,6 +4386,9 @@ pub struct RangeRender {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_hashes: Option<Vec<String>>,
     pub file_sha256: String,
+    /// Present with `loudness_target`: the sound before it is encoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization: Option<Normalization>,
     pub video: Vec<VideoSpan>,
     pub audio: Vec<AudioSpan>,
     /// Audio tracks with a clip in this range that are not in the sound
