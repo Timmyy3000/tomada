@@ -1181,6 +1181,9 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     }
     held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
+    let said = crate::notes::of(&base.state, &state);
+    told |= !said.is_empty();
+    notes.extend(said);
     // A batch that changes nothing at all makes no revision, and nothing to undo.
     if let Some(e) = nothing.filter(|_| stored.is_empty()) {
         return Err(e);

@@ -35,6 +35,7 @@ mod mask_pass;
 pub mod mcp;
 pub mod media;
 pub mod motion;
+mod notes;
 mod order;
 mod paths;
 mod peaks;

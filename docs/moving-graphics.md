@@ -18,7 +18,7 @@ One `edit_apply` adds the card where it should end up, says when it is there, an
     { "at": 0, "value": 0, "ease": "linear" }, { "at": "1/5", "value": 1, "ease": "linear" } ] } ] }
 ```
 
-- Place the layer where it should come to rest. Its position keys are in the same units as its `x` and `y`, so the last key repeats them.
+- Place the layer where it should come to rest. Its position keys are in the same units as its `x` and `y`, so the last key repeats them. They are not steps from there: a shape drawn from a `path` has its top left corner as `x` and `y`, which the reply of `add_vector` gives. When no key is at the layer's place, the reply's `notes` say how far the first one is from it.
 - `ease` belongs to the key the value is moving into. The first key's is stored and unused.
 - `layer_inspect` with `frame` returns `pose`: the position, scale, rotation and opacity at that frame, and where the ink lands.
 

@@ -10,6 +10,7 @@
 - Contract 0.49.0. A project with a number, timed words, a matte on a picture, or a picture that was split or trimmed at its start answers `newer_format` in an older engine.
 - The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
 - `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
+- `edit_apply` notes what an edit may not have meant: a layer that no frame shows, a shape whose first position key moves it off its place, and sound that goes on over black after the last picture.
 - `edit_undo` with `to` where everything is already as it was succeeds, and says that nothing changed.
 - Clearer refusals: a `source_in` past the end of a file, which two keys are at one time, and the properties a group's keys can have.
 - A path in a folder that does not exist says so, with `not_found`. It said `unsafe_path`.
