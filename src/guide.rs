@@ -1,0 +1,77 @@
+//! The guide for agents: how to do the common things, and what people run
+//! into. An agent asks for a topic when it needs one, so no session pays for
+//! what it doesn't read. The text is in `guide.txt`; `docs/agent-guide.md` is
+//! made from it by `scripts/agent_guide.py`, for whoever has no Tomada yet.
+
+use crate::contract::{Code, Error, Guide, Result};
+
+const TEXT: &str = include_str!("guide.txt");
+
+struct Topic {
+    name: &'static str,
+    about: &'static str,
+    text: &'static str,
+}
+
+/// The topics in order: `=== name | title | about`, then the text of each.
+fn topics() -> impl Iterator<Item = Topic> {
+    TEXT.split("=== ").skip(1).filter_map(|part| {
+        let (head, text) = part.split_once('\n')?;
+        let mut head = head.split(" | ");
+        let (name, _title, about) = (head.next()?, head.next()?, head.next()?);
+        Some(Topic { name, about, text: text.trim() })
+    })
+}
+
+/// One topic, or without one what there is.
+pub fn read(asked: Option<&str>) -> Result<Guide> {
+    let list = || topics().map(|t| format!("- {}: {}", t.name, t.about)).collect::<Vec<_>>().join("\n");
+    let Some(asked) = asked.filter(|a| !a.trim().is_empty()) else {
+        return Ok(Guide { topic: None, text: format!("Call guide with one of these as topic:\n{}", list()) });
+    };
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    match topics().find(|t| plain(t.name) == plain(asked)) {
+        Some(t) => Ok(Guide { topic: Some(t.name.to_string()), text: t.text.to_string() }),
+        None => Err(Error::new(Code::InvalidRequest, format!("the guide has no topic {asked:?}; it has\n{}", list()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_topic_is_short_and_found_by_its_name() {
+        let names: Vec<&str> = topics().map(|t| t.name).collect();
+        assert_eq!(names, ["first film", "cutting", "titles", "captions", "cutouts", "sound", "checking", "going back", "trouble"]);
+        let index = read(None).unwrap();
+        for t in topics() {
+            assert!(t.text.chars().count() <= 3_000, "{}: {} characters", t.name, t.text.chars().count());
+            assert!(index.text.contains(&format!("- {}: {}", t.name, t.about)));
+            for asked in [t.name.to_string(), t.name.to_uppercase(), t.name.replace(' ', "_"), t.name.replace(' ', "-")] {
+                assert_eq!(read(Some(&asked)).unwrap().text, t.text);
+            }
+        }
+        assert_eq!(read(Some(" ")).unwrap(), index);
+        let none = read(Some("weddings")).unwrap_err();
+        assert!(none.code == Code::InvalidRequest && none.message.contains("- trouble: "), "{none}");
+    }
+
+    /// Every tool, operation and field in code marks exists, so that the guide
+    /// doesn't outlive what it speaks of.
+    #[test]
+    fn it_speaks_only_of_what_there_is() {
+        let listed = serde_json::to_string(&crate::mcp::tools()).unwrap();
+        // What replies and refusals say, and values of fields.
+        let known = "hash audio length notes note revision source_start layers leaves bounds sheet mask did author normalization nothing_to_redo stale_revision newer_format effect_not_allowed not_found gpu_lost gpu_memory unsafe_path talk next title music voiceover dialogue all cuts keys spring back fit fill true false start position npx";
+        for t in topics() {
+            for (i, code) in t.text.replace("```", "").split('`').enumerate().filter(|(i, _)| i % 2 == 1) {
+                let word = code.split([' ', ':']).next().unwrap_or(code).trim_matches('"');
+                if word.len() < 3 || !word.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                    continue;
+                }
+                assert!(listed.contains(word) || known.split(' ').any(|k| k == word), "{}, {i}: {code:?} is not in the tool list", t.name);
+            }
+        }
+    }
+}

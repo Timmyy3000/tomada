@@ -12,6 +12,8 @@ That connects it to your agent. Then open the agent in a folder with a video and
 
 `bunx tomada` works the same way.
 
+Your agent can ask Tomada's own guide how to do things (the tool `guide`). The same text is in [Tomada for agents](https://github.com/Timmyy3000/tomada/blob/main/docs/agent-guide.md), also for when something is in the way before Tomada runs.
+
 ## The commands
 
 | Command | What it does |
