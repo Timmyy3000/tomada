@@ -810,6 +810,18 @@ fn text_takes_a_font_by_its_name() {
     let other = ws.asset_import(p, "inter bold.ttf", AssetKind::Font).unwrap().hash;
     let e = ws.edit_apply(p, head, &[font("Inter Bold")], None, None).unwrap_err();
     assert!(e.message.contains("more than one") && e.message.contains(&inter) && e.message.contains(&other), "{e}");
+    // A family that is called after a weight, by its name and by the weight it comes in.
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/fonts/NotoSansArabic-Bold.ttf"), root.path().join("ArchivoBlack-Regular.ttf")).unwrap();
+    let archivo = ws.asset_import(p, "ArchivoBlack-Regular.ttf", AssetKind::Font).unwrap().hash;
+    for (i, name) in ["Archivo Black", "archivo-black", "Archivo Black Regular", "ArchivoBlack-Regular.ttf"].into_iter().enumerate() {
+        let mut op = font(name);
+        if let Op::UpdateText { text, .. } = &mut op {
+            *text = Some(format!("\u{645}{}", "\u{627}".repeat(i)));
+        }
+        let done = ws.edit_apply(p, head, &[op], None, None).unwrap();
+        head = done.revision;
+        assert!(matches!(&done.ops[0], Op::UpdateText { font: Some(f), .. } if *f == archivo), "{name}");
+    }
     ws.project_replay(p).unwrap();
 }
 

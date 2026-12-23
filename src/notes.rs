@@ -24,6 +24,14 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     });
     out.extend(few(unheard.collect()));
     out.extend(left_behind(before, after));
+    let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
+    let old = clips(before);
+    let hardened = clips(after).into_iter().filter(hardened).filter(|c| !old.iter().any(|b| b.id == c.id && self::hardened(b)));
+    out.extend(few(hardened.map(|c| format!("the mask of clip {:?} has grow and clean_edge: grow makes a hard edge of the soft hair clean_edge keeps. Leave grow out, unless that is meant", c.id)).collect()));
+    let keyed = |c: &Clip| find(&c.keyframes, Animated::Gain).is_some();
+    // Its own level was changed under its keys, or it had one when the first key came.
+    let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
+    out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
@@ -60,7 +68,11 @@ fn left_behind(before: &State, after: &State) -> Option<String> {
     Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue", left.len(), first.start))
 }
 
-fn few(mut notes: Vec<String>) -> Vec<String> {
+fn hardened(clip: &Clip) -> bool {
+    clip.mask.as_ref().is_some_and(|m| m.clean_edge > 0.0 && m.grow != 0.0)
+}
+
+pub(crate) fn few(mut notes: Vec<String>) -> Vec<String> {
     let more = notes.len().saturating_sub(MOST);
     notes.truncate(MOST);
     if let Some(last) = notes.last_mut().filter(|_| more > 0) {

@@ -66,6 +66,21 @@ pub struct Mask {
     /// it is softened.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub grow: f64,
+    /// How far the edge is cleaned, 0 to 1. Where the picture is part
+    /// see-through it still holds the old background: there it takes on the
+    /// colour of what shows next to it. How see-through it is, is read from the
+    /// picture where the two sides differ in colour.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub clean_edge: f64,
+    /// What the mask hides shows after all, blurred by this radius in canvas
+    /// pixels at the framed size (σ = radius / 3). What the mask shows takes
+    /// no part in the blur: the gap it leaves is filled from around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_blur: Option<f64>,
+    /// Only that background shows, with the gap filled: to go under other
+    /// things that go under what the mask shows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_only: bool,
 }
 
 fn zero() -> Time {
@@ -98,6 +113,8 @@ enum Param {
     Rotation,
     Feather,
     Grow,
+    CleanEdge,
+    BackgroundBlur,
 }
 
 fn param_of(p: EffectParam) -> Option<Param> {
@@ -107,6 +124,8 @@ fn param_of(p: EffectParam) -> Option<Param> {
         "rotation" => Param::Rotation,
         "feather" => Param::Feather,
         "grow" => Param::Grow,
+        "clean_edge" => Param::CleanEdge,
+        "background_blur" => Param::BackgroundBlur,
         _ => return None,
     })
 }
@@ -114,16 +133,25 @@ fn param_of(p: EffectParam) -> Option<Param> {
 /// A lane of a clip's mask, as a request names it.
 pub fn check_lane(c: &Clip, effect: &Option<String>, param: Option<EffectParam>) -> Result<EffectParam> {
     let Some(param) = param.filter(|p| param_of(*p).is_some() && effect.is_none()) else {
-        return Err(invalid("a mask lane needs param: position, scale, rotation, feather or grow, and no effect"));
+        return Err(invalid("a mask lane needs param: position, scale, rotation, feather, grow, clean_edge or background_blur, and no effect"));
     };
     let Some(mask) = &c.mask else {
         return Err(invalid(format!("clip {:?} has no mask to keyframe; give it one with set_mask", c.id)));
     };
-    if mask.matte.is_some() && !matches!(param_of(param), Some(Param::Feather | Param::Grow)) {
+    if mask.matte.is_some() && matches!(param_of(param), Some(Param::Position | Param::Scale | Param::Rotation)) {
         return Err(invalid(format!(
-            "the matte of clip {:?} is locked to its picture; its keys set feather and grow, not {}",
+            "the matte of clip {:?} is locked to its picture; its keys set feather, grow, clean_edge and background_blur, not {}",
             c.id,
             param.as_str()
+        )));
+    }
+    if mask.matte.is_none() && param_of(param) == Some(Param::CleanEdge) {
+        return Err(invalid(format!("the mask of clip {:?} is a drawn shape; clean_edge is for a matte", c.id)));
+    }
+    if mask.background_blur.is_none() && param_of(param) == Some(Param::BackgroundBlur) {
+        return Err(invalid(format!(
+            "the mask of clip {:?} hides its background; give it a background_blur with set_mask before keys",
+            c.id
         )));
     }
     Ok(param)
@@ -136,7 +164,8 @@ pub(crate) fn range(param: EffectParam) -> Result<(f64, f64)> {
         Param::Scale => (0.0, MAX_SCALE),
         Param::Rotation => (-MAX_ROTATION, MAX_ROTATION),
         Param::Grow => (-MAX_EDGE, MAX_EDGE),
-        Param::Feather => (0.0, MAX_EDGE),
+        Param::Feather | Param::BackgroundBlur => (0.0, MAX_EDGE),
+        Param::CleanEdge => (0.0, 1.0),
     })
 }
 
@@ -192,6 +221,18 @@ fn check(c: &Clip) -> Result<()> {
         return Err(invalid(format!(
             "feather must be from 0 to {MAX_EDGE} pixels and grow from -{MAX_EDGE} to {MAX_EDGE}"
         )));
+    }
+    if !(0.0..=1.0).contains(&m.clean_edge) {
+        return Err(invalid("clean_edge must be from 0 to 1"));
+    }
+    if m.clean_edge > 0.0 && m.matte.is_none() {
+        return Err(invalid("clean_edge is for a matte: it takes the old background out of an edge that was filmed, and a drawn shape has none. Leave it out"));
+    }
+    if m.background_blur.is_some_and(|b| !(0.0..=MAX_EDGE).contains(&b)) {
+        return Err(invalid(format!("background_blur must be from 0 to {MAX_EDGE} pixels")));
+    }
+    if m.background_only && m.background_blur.is_none() {
+        return Err(invalid("background_only goes with background_blur, which may be 0"));
     }
     if let Some(d) = &m.path {
         if d.len() > svg::MAX_PATH_DATA {
@@ -265,6 +306,8 @@ pub(crate) fn apply(state: &mut State, op: &Op, assets: Option<&dyn AssetCheck>)
             y: m.y + 0.0,
             grow: m.grow + 0.0,
             feather: m.feather + 0.0,
+            clean_edge: m.clean_edge + 0.0,
+            background_blur: m.background_blur.map(|b| b + 0.0),
             ..m
         }),
     );
@@ -331,13 +374,18 @@ pub struct Values {
     pub rotation: f64,
     pub feather: f64,
     pub grow: f64,
+    pub clean_edge: f64,
+    pub background_blur: Option<f64>,
 }
 
 impl Values {
     pub fn bits(&self) -> Vec<u8> {
-        [self.x, self.y, self.scale.0, self.scale.1, self.rotation, self.feather, self.grow]
-            .map(f64::to_le_bytes)
-            .concat()
+        let mut all = vec![self.x, self.y, self.scale.0, self.scale.1, self.rotation, self.feather, self.grow];
+        // Without these a mask has the key it always had.
+        if self.clean_edge != 0.0 || self.background_blur.is_some() {
+            all.extend([self.clean_edge, self.background_blur.unwrap_or(-1.0)]);
+        }
+        all.into_iter().flat_map(f64::to_le_bytes).collect()
     }
 }
 
@@ -351,6 +399,8 @@ pub fn values(c: &Clip, at: Time) -> Result<Option<Values>> {
         rotation: 0.0,
         feather: m.feather,
         grow: m.grow,
+        clean_edge: m.clean_edge,
+        background_blur: m.background_blur,
     };
     for lane in c.keyframes.iter().filter(|l| l.property == Animated::Mask) {
         let size = |s: f64| s.clamp(0.0, MAX_SCALE);
@@ -361,6 +411,8 @@ pub fn values(c: &Clip, at: Time) -> Result<Option<Values>> {
             (Some(Param::Rotation), KeyValue::Number(d)) => v.rotation = d,
             (Some(Param::Feather), KeyValue::Number(f)) => v.feather = f.clamp(0.0, MAX_EDGE),
             (Some(Param::Grow), KeyValue::Number(g)) => v.grow = g.clamp(-MAX_EDGE, MAX_EDGE),
+            (Some(Param::CleanEdge), KeyValue::Number(c)) => v.clean_edge = c.clamp(0.0, 1.0),
+            (Some(Param::BackgroundBlur), KeyValue::Number(b)) => v.background_blur = Some(b.clamp(0.0, MAX_EDGE)),
             _ => return Err(Error::new(Code::Corrupt, format!("the mask of clip {:?} has a key of the wrong form", c.id))),
         }
     }
@@ -400,6 +452,32 @@ pub struct Image {
     pub height: u32,
     pub fit: Fit,
     pub invert: bool,
+    pub edge: Edge,
+}
+
+/// What is done along a mask's edge and with what it hides, at one moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edge {
+    pub clean: f64,
+    /// Standard deviation of the background's blur in canvas pixels, when it shows.
+    pub background: Option<f64>,
+    pub background_only: bool,
+}
+
+impl Edge {
+    /// Nothing is hidden, and nothing is blurred: the picture is as it is.
+    pub fn shows_all(&self) -> bool {
+        self.background == Some(0.0) && !self.background_only
+    }
+
+    pub fn new(m: &Mask, v: &Values) -> Edge {
+        Edge {
+            clean: v.clean_edge,
+            // Too little to see is none.
+            background: v.background_blur.map(|b| if b < 1.0e-6 { 0.0 } else { b / 3.0 }),
+            background_only: m.background_only,
+        }
+    }
 }
 
 /// The grid a mask is worked out on: the framed picture in whole pixels, with
@@ -518,6 +596,7 @@ impl Laid {
             height: h,
             fit,
             invert,
+            edge: Edge::default(),
         }
     }
 }

@@ -60,4 +60,4 @@ The clip is cut, and the hold is a clip of its own between the parts: `talk`, `t
 
 In the state a clip has `speed` when it is not the one it was filmed at. The hold has `speed` 0, and `source_in` is the time of its frame. An effect that reads the time and a matte stand still with it. A cuts-only export writes it as a freeze frame, and another speed as a time warp.
 
-A picture holds still already: make its clip longer with `trim_clip`. A project with a clip that has a speed needs contract 0.50.0.
+A picture holds still already: make its clip longer with `trim_clip`. A project with a clip that has a speed needs contract 0.51.0.

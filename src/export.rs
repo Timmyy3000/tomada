@@ -153,7 +153,10 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         let names: Vec<String> = c.effects.iter().map(|e| format!("{} {:?}{}", serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), e.id, if e.bypass { " (bypassed)" } else { "" })).collect();
         note(&mut report.dropped, &c.id, format!("the effects of this clip ({}) are not part of a cuts-only export; the receiving editor shows the picture without them", names.join(", ")));
     }
-    for c in written.iter().filter(|c| !c.keyframes.is_empty()) {
+    for c in written.iter().filter(|c| c.stream == Stream::Audio && !c.keyframes.is_empty()) {
+        note(&mut report.dropped, &c.id, "the level keys of this clip are not part of a cuts-only export; the clip plays at its source level in the receiving editor".to_string());
+    }
+    for c in written.iter().filter(|c| c.stream == Stream::Video && !c.keyframes.is_empty()) {
         let lanes: Vec<String> = c.keyframes.iter().map(|l| match &l.effect {
             Some(id) => format!("{id:?} {}", l.param.as_ref().map_or("", |p| p.as_str())),
             None if l.property == Animated::Mask => "mask".to_string(),

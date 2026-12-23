@@ -15,7 +15,7 @@ the same keyframe operations on text and vector layers: see
 
 ## Where it lives in the state
 
-Effects and keyframes belong to a video clip. Transitions belong to the
+Effects belong to a video clip, and keyframes to a clip. Transitions belong to the
 timeline. `project_status` returns them inside the state it already returns.
 `timeline_diff` reports them as follows:
 
@@ -129,6 +129,7 @@ Animatable properties, with the same units as their static form:
 | `rotation` | degrees clockwise | `transform.rotation` |
 | `opacity` | 0 to 1 | `transform.opacity` |
 | `effect` + `effect` id + `param` | that parameter's value: a number (`radius`), or for an effect file also a point or `"#rrggbb"` | the effect's field or `params` |
+| `gain` (audio clips only) | decibels, -120 to 24 | the clip's `gain_db`; see [audio.md](audio.md#a-level-that-moves-keys) |
 | `mask` + `param` | see [masks.md](masks.md#keyframes) | the mask's field |
 
 **Timing**
@@ -292,7 +293,6 @@ These ops are refused when any of the following holds:
 The following are not part of this version:
 - other transitions in the catalogue;
 - the other looks (Warm, Cool, …);
-- volume keyframes;
 - keyframes on captions;
 - automatic audio crossfades;
 - crop, speed and grading.

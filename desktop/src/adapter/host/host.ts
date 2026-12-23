@@ -127,6 +127,9 @@ export const setVideoSetting = (withoutCard: boolean): Promise<void> => ask("set
 /** Show the folder of the app's own log in Explorer (src-tauri/src/log.rs). */
 export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 
+/** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
+export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
+
 /** Show the workspace folder in Explorer. */
 export const showWorkspace = (): Promise<void> => invoke("show_workspace");
 

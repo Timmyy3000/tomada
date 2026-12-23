@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use crate::contract::{Clip, Code, Edge, Error, Op, Result, Sound, State, Stream, Time, Timeline};
+use crate::contract::{Clip, Code, Edge, Error, Op, Result, Role, Sound, State, Stream, Time, Timeline};
 use crate::state::{AssetCheck, MAX_TRACK};
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -18,17 +18,43 @@ fn invalid(msg: impl Into<String>) -> Error {
 /// One stored edit that an edit comes to.
 pub(crate) struct Step {
     pub op: Op,
-    /// For an edit of a clip nobody named: that clip, and the one that was.
-    pub partner: Option<(String, String)>,
+    pub partner: Option<Partner>,
+}
+
+/// For an edit of a clip nobody named: that clip, and the one that was.
+pub(crate) struct Partner {
+    clip: String,
+    of: String,
 }
 
 impl Step {
+    fn with(op: Op, clip: &str, of: &str) -> Step {
+        Step { op, partner: Some(Partner { clip: clip.to_string(), of: of.to_string() }) }
+    }
+
     /// What to say when this step is refused.
     pub fn refused(&self, mut e: Error) -> Error {
-        if let Some((clip, of)) = &self.partner {
-            e.message = format!("clip {clip:?}, which is linked to {of:?}: {}. To change {of:?} alone, give alone true", e.message);
+        if let Some(Partner { clip, of }) = &self.partner {
+            e.message = match self.op {
+                Op::AddClip { .. } => format!("the sound of {of:?}: {}. Give sound another audio track, or leave it out", e.message),
+                _ => format!("clip {clip:?}, which is linked to {of:?}: {}. To change {of:?} alone, give alone true", e.message),
+            };
         }
         e
+    }
+
+    /// What to say when it was done.
+    pub fn told(&self) -> Option<String> {
+        let Partner { clip, of } = self.partner.as_ref()?;
+        let did = match self.op {
+            Op::MoveClip { .. } => "moved",
+            Op::TrimClip { .. } => "was trimmed",
+            Op::SplitClip { .. } => "was split",
+            Op::JoinClips { .. } => "was joined",
+            Op::RemoveClip { .. } => "was removed",
+            _ => return None,
+        };
+        Some(format!("clip {clip:?} {did} with {of:?}, which it is linked to"))
     }
 }
 
@@ -37,6 +63,9 @@ pub(crate) struct Links<'a> {
     batch: &'a [Op],
     /// The link of what lies behind a cut, by the link that was cut and where.
     behind: HashMap<(String, Time), String>,
+    /// Who takes a clip along when it is moved, or one edge of it trimmed: of
+    /// several that are linked with it and named, the first, and always that one.
+    carried: HashMap<(Option<bool>, String), String>,
 }
 
 /// The other clips that `clip` is linked with.
@@ -60,12 +89,13 @@ pub(crate) fn free_id(tl: &Timeline, wanted: String, taken: &[String]) -> String
     std::iter::once(short.clone()).chain((2..).map(|n| format!("{short}-{n}"))).find(|id| !used(id)).expect("one is free")
 }
 
-/// The lowest track of a kind that is empty all the time a clip takes, and neither locked, hidden nor muted.
+/// The lowest track of a kind that is empty all the time a clip takes, and fit for it as it is set.
 fn free_track(tl: &Timeline, stream: Stream, start: Time, duration: Time) -> Result<u32> {
     let until = start.plus(duration)?;
     let shut = |n: u32| match stream {
         Stream::Video => tl.video_tracks.iter().any(|t| t.track == n && (t.locked || t.hidden)),
-        Stream::Audio => tl.audio_tracks.iter().any(|t| t.track == n && (t.locked || t.muted)),
+        // Nor one that is turned down under others, or is for music: a voice would be lost there.
+        Stream::Audio => tl.audio_tracks.iter().any(|t| t.track == n && (t.locked || t.muted || t.duck.is_some() || t.role == Role::Music)),
     };
     let taken = |n: u32| tl.clips.iter().any(|c| (c.stream, c.track) == (stream, n) && c.start < until && end(c).is_ok_and(|e| start < e));
     (0..=MAX_TRACK).find(|n| !shut(*n) && !taken(*n)).ok_or_else(|| invalid(format!("every {stream:?} track has a clip there or is locked").to_lowercase()))
@@ -73,7 +103,12 @@ fn free_track(tl: &Timeline, stream: Stream, start: Time, duration: Time) -> Res
 
 impl<'a> Links<'a> {
     pub fn new(batch: &'a [Op]) -> Links<'a> {
-        Links { batch, behind: HashMap::new() }
+        Links { batch, behind: HashMap::new(), carried: HashMap::new() }
+    }
+
+    /// Whether `of` is the one that takes `clip` along: when it is moved, or for `Some` its start (true) or end is trimmed.
+    fn carries(&mut self, what: Option<bool>, clip: &Clip, of: &str) -> bool {
+        self.carried.entry((what, clip.id.clone())).or_insert_with(|| of.to_string()) == of
     }
 
     /// The edits that `op`, the `nth` of its batch, comes to. A partner that
@@ -101,10 +136,14 @@ impl<'a> Links<'a> {
                 let by = to.minus(clip.start)?;
                 let mut steps = only(op.clone());
                 if !by.is_zero() {
-                    let itself = |p: &Clip| self.batch.iter().any(|o| matches!(o, Op::MoveClip { id, alone: false, .. } if *id == p.id));
-                    for p in partners(tl, clip).filter(|p| !itself(p)) {
+                    let itself = |p: &Clip| self.batch.iter().any(|o| matches!(o, Op::MoveClip { id, alone: false, start, delta_frames, .. } if *id == p.id && (start.is_some() || delta_frames.is_some())));
+                    let along: Vec<&Clip> = partners(tl, clip).filter(|p| !itself(p)).collect();
+                    for p in along {
+                        if !self.carries(None, p, id) {
+                            continue;
+                        }
                         let op = Op::MoveClip { id: p.id.clone(), start: Some(p.start.plus(by)?), delta_frames: None, track: None, alone: false };
-                        steps.push(Step { op, partner: Some((p.id.clone(), id.clone())) });
+                        steps.push(Step::with(op, &p.id, id));
                     }
                     // Those on one track must not run into each other on the way.
                     let place = |s: &Step| if let Op::MoveClip { id, .. } = &s.op { find(id).map(|c| c.start) } else { None };
@@ -126,7 +165,11 @@ impl<'a> Links<'a> {
                     _ => return Ok(steps),
                 };
                 let itself = |p: &Clip| self.batch.iter().any(|o| matches!(o, Op::TrimClip { id, edge: e, alone: false, .. } if *id == p.id && e == edge));
-                for p in partners(tl, clip).filter(|p| new != old && !itself(p)) {
+                let along: Vec<&Clip> = partners(tl, clip).filter(|p| new != old && !itself(p)).collect();
+                for p in along {
+                    if !self.carries(Some(*edge == Edge::Start), p, id) {
+                        continue;
+                    }
                     let was = edge_of(p)?;
                     // Each keeps its place against the other. Only where they are in step and one ends
                     // sooner because its file is over, as the sound of many files, they end together.
@@ -141,27 +184,30 @@ impl<'a> Links<'a> {
                     }
                     if to != was {
                         let op = Op::TrimClip { id: p.id.clone(), edge: *edge, to: Some(to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false };
-                        steps.push(Step { op, partner: Some((p.id.clone(), id.clone())) });
+                        steps.push(Step::with(op, &p.id, id));
                     }
                 }
                 Ok(steps)
             }
             Op::SplitClip { id, at, frame, alone, .. } => {
                 let (Some(clip), Some(cut)) = (find(id), cut_at(tl, at, frame)) else { return Ok(only(op.clone())) };
-                let Some(link) = clip.link.clone().filter(|_| partners(tl, clip).next().is_some()) else { return Ok(only(op.clone())) };
+                let Some(link) = clip.link.clone() else { return Ok(only(op.clone())) };
                 // What is parted from the others has a link of its own.
                 let own = Some(format!("link-{rev}-{nth}"));
                 if *alone {
                     return Ok(only(with_links(op, Some(link), own)));
                 }
                 let itself = |p: &Clip| self.batch.iter().any(|o| matches!(o, Op::SplitClip { id, at, frame, alone: false, .. } if *id == p.id && cut_at(tl, at, frame) == Some(cut)));
-                let named: Vec<&Clip> = partners(tl, clip).filter(|p| itself(p)).collect();
+                let named = partners(tl, clip).any(itself);
                 let crossed: Vec<&Clip> = partners(tl, clip).filter(|p| !itself(p) && p.start < cut && end(p).is_ok_and(|e| cut < e)).collect();
-                if named.is_empty() && crossed.is_empty() {
-                    // The partner lies on one side of the cut, and stays with the part there.
-                    let ahead = partners(tl, clip).any(|p| end(p).is_ok_and(|e| e <= cut));
-                    return Ok(only(if ahead { with_links(op, Some(link), own) } else { with_links(op, own, Some(link)) }));
+                let ahead = partners(tl, clip).any(|p| end(p).is_ok_and(|e| e <= cut));
+                let after: Vec<&Clip> = partners(tl, clip).filter(|p| p.start >= cut).collect();
+                if !named && crossed.is_empty() && !ahead && !after.is_empty() {
+                    // Everything it goes with lies behind the cut, and stays with the part there.
+                    return Ok(only(with_links(op, own, Some(link))));
                 }
+                // By the link and the place of the cut, so that a partner that is cut later in the
+                // batch comes to the same, also one that is not linked with this part any more.
                 let behind = self.behind.entry((link.clone(), cut)).or_insert_with(|| format!("link-{rev}-{nth}")).clone();
                 let mut steps = only(with_links(op, Some(link.clone()), Some(behind.clone())));
                 let mut taken = Vec::new();
@@ -171,8 +217,9 @@ impl<'a> Links<'a> {
                     let new = free_id(tl, format!("{first}-{}", if p.stream == Stream::Audio { "sound" } else { "picture" }), &taken);
                     taken.push(new.clone());
                     let op = Op::SplitClip { id: p.id.clone(), at: Some(cut), frame: None, new_id: Some(new), source_in: None, alone: false, links: Some([Some(link.clone()), Some(behind.clone())]) };
-                    steps.push(Step { op, partner: Some((p.id.clone(), id.clone())) });
+                    steps.push(Step::with(op, &p.id, id));
                 }
+                steps.extend(relinked(&after, &behind, id));
                 Ok(steps)
             }
             Op::JoinClips { id, next, alone, .. } => {
@@ -183,23 +230,28 @@ impl<'a> Links<'a> {
                     let q = partners(tl, b).find(|q| (q.stream, q.track) == (p.stream, p.track) && end(p).is_ok_and(|e| e == q.start));
                     if let Some(q) = q.filter(|_| !itself) {
                         let op = Op::JoinClips { id: p.id.clone(), next: q.id.clone(), alone: false, link: None };
-                        steps.push(Step { op, partner: Some((p.id.clone(), id.clone())) });
+                        steps.push(Step::with(op, &p.id, id));
                     }
                 }
                 // The whole goes with whatever either part went with.
                 let link = if partners(tl, a).next().is_some() { a.link.clone() } else { b.link.clone().or(a.link.clone()) };
+                let mut gone: Vec<String> = self.batch.iter().filter_map(|o| if let Op::JoinClips { next, .. } = o { Some(next.clone()) } else { None }).collect();
                 for step in &mut steps {
-                    if let Op::JoinClips { link: of, .. } = &mut step.op {
+                    if let Op::JoinClips { link: of, next, .. } = &mut step.op {
                         *of = link.clone();
+                        gone.push(next.clone());
                     }
                 }
+                // What went with the second part, and is not joined to anything itself, goes with the whole.
+                let left: Vec<&Clip> = partners(tl, b).filter(|q| !alone && b.link != link && !gone.contains(&q.id)).collect();
+                steps.extend(link.iter().flat_map(|link| relinked(&left, link, id)));
                 Ok(steps)
             }
             Op::RemoveClip { id, alone: false } => {
                 let mut steps = only(op.clone());
                 let itself = |p: &Clip| self.batch.iter().any(|o| matches!(o, Op::RemoveClip { id, alone: false } if *id == p.id));
                 for p in find(id).into_iter().flat_map(|clip| partners(tl, clip)).filter(|p| !itself(p)) {
-                    steps.push(Step { op: Op::RemoveClip { id: p.id.clone(), alone: false }, partner: Some((p.id.clone(), id.clone())) });
+                    steps.push(Step::with(Op::RemoveClip { id: p.id.clone(), alone: false }, &p.id, id));
                 }
                 Ok(steps)
             }
@@ -243,9 +295,16 @@ impl<'a> Links<'a> {
         };
         let id = free_id(tl, format!("{picture}-sound"), &[]);
         let op = Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: Stream::Audio, track: Some(to), start: *start, source_in: *source_in, duration: lasts, gains: gains.clone(), resampler: None, framing: None, still: false, clear: false, sound: None, link };
-        steps.push(Step { op, partner: Some((id, picture)) });
+        steps.push(Step::with(op, &id, &picture));
         Ok(steps)
     }
+}
+
+/// The edit that links `clips` with what has `link`, when there are any.
+fn relinked(clips: &[&Clip], link: &str, of: &str) -> Option<Step> {
+    let first = clips.first()?;
+    let op = Op::LinkClips { clips: clips.iter().map(|c| c.id.clone()).collect(), linked: None, links: Some(vec![Some(link.to_string()); clips.len()]) };
+    Some(Step::with(op, &first.id, of))
 }
 
 fn with_links(op: &Op, first: Option<String>, second: Option<String>) -> Op {
