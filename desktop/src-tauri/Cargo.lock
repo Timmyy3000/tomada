@@ -3920,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "tomada-desktop"
-version = "0.5.0"
+version = "0.4.9"
 dependencies = [
  "serde",
  "serde_json",

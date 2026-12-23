@@ -21,6 +21,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  TOMADA_TEST_UPDATES: http://127.0.0.1:8766/latest.json
   CARGO_INCREMENTAL: 0
   # ffmpeg 9.0.2 "essentials" from gyan.dev (GPL: it has libx264, which the engine's MP4 export uses).
   FFMPEG_URL: https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip
