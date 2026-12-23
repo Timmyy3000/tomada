@@ -267,15 +267,20 @@ fn the_box_goes_round_the_outline() {
 
 #[test]
 fn a_shadow_is_no_darker_where_two_outlines_meet() {
-    let mut s = Studio::new("shadow");
+    // Large, so that much of the shadow shows past the outline. The picture lies between the two lines.
+    let mut s = Studio::high("shadow", 600);
     let bare = s.frame(10);
-    // White on white, so that all that is darker than the picture is shadow. Letters and lines are closer than their outlines are wide.
-    s.edit(json!([{ "op": "add_cue", "start": 0, "end": 1, "text": "HHoH\nHoHH" }, { "op": "set_caption_style", "size": 70, "position": "middle", "outline_color": "#ffffff", "outline_width": 9 }]));
-    let shown = s.frame(10);
-    let part = |i: usize| (0..3).map(|c| shown[i][c] as f64 / bare[i][c] as f64).fold(f64::INFINITY, f64::min);
-    let least = (0..W * H).map(part).fold(f64::INFINITY, f64::min);
-    // Black at half: never under half of the picture, but for rounding, and not far from it where the shadow is whole.
-    assert!((0.48..0.8).contains(&least), "{least}");
+    // White on white, so that all that is darker than the picture is shadow. Under two bars side by side the outlines share a long, flat edge.
+    s.edit(json!([{ "op": "add_cue", "start": 0, "end": 1, "text": "__\n__" }, { "op": "set_caption_style", "size": 200, "position": "middle", "outline_color": "#ffffff" }]));
+    for width in [40, 60, 90] {
+        s.edit(json!([{ "op": "set_caption_style", "outline_width": width }]));
+        let shown = s.frame(10);
+        let part = |i: usize| (0..3).map(|c| shown[i][c] as f64 / bare[i][c] as f64).fold(f64::INFINITY, f64::min);
+        let least = (0..bare.len()).filter(|i| bare[*i].iter().all(|v| *v > 60)).map(part).fold(f64::INFINITY, f64::min);
+        println!("{width} wide: {least:.3} of the picture is left at the least");
+        // Black at half, softened at that edge: about 0.61. Two shadows laid over each other leave 0.48.
+        assert!((0.55..0.8).contains(&least), "{width} wide: {least}");
+    }
 }
 
 #[test]
