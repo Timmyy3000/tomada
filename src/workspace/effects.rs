@@ -856,7 +856,7 @@ impl Workspace {
             self.job.check()?;
             let frame = span.first + if count <= 5 { i } else { i * (count - 1) / 4 };
             let rgb = self.frame_rgb(conn, &alone, library, frame, true)?.rgb;
-            moments.push(bare.source_in.as_f64() + frame as f64 / tl.frame_rate.as_f64() - bare.start.as_f64());
+            moments.push(bare.source_at(Time::int(frame).over(tl.frame_rate)?.minus(bare.start)?)?.as_f64());
             let whole = Rgba {
                 width,
                 height,

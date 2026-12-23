@@ -653,6 +653,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         let mut soft_at = 0.0;
         if start {
             ws.live_arrive(&to.film, i64::from(k))?;
+            let _ = ws.live_copies(&to.film, i64::from(k));
             match to.soft(ws, &mut opened.way, desk, k)? {
                 Some(at) => soft_at = at,
                 None => return Ok(false),
@@ -673,6 +674,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             stall::stage("opening clips ahead");
             // A clip that cannot be opened is told by the frame that needs it.
             let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
+            let _ = ws.live_copies(&to.film, i64::from(k));
             looked = Some(k);
         }
         k += 1;

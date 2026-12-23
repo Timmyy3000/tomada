@@ -157,11 +157,21 @@ pub fn check_lane(c: &Clip, effect: &Option<String>, param: Option<EffectParam>)
     Ok(param)
 }
 
+/// What a key of a mask's `param` can be, from and to.
+pub(crate) fn range(param: EffectParam) -> Result<(f64, f64)> {
+    Ok(match param_of(param).ok_or_else(|| invalid(format!("a mask has no {}", param.as_str())))? {
+        Param::Position => (-MAX_OFFSET, MAX_OFFSET),
+        Param::Scale => (0.0, MAX_SCALE),
+        Param::Rotation => (-MAX_ROTATION, MAX_ROTATION),
+        Param::Grow => (-MAX_EDGE, MAX_EDGE),
+        Param::Feather | Param::BackgroundBlur => (0.0, MAX_EDGE),
+        Param::CleanEdge => (0.0, 1.0),
+    })
+}
+
 /// A mask key's value as it may be stored, negative zero made zero.
 pub fn valid_value(param: EffectParam, value: KeyValue) -> Result<KeyValue> {
-    let Some(kind) = param_of(param) else {
-        return Err(invalid(format!("a mask has no {}", param.as_str())));
-    };
+    let kind = param_of(param).ok_or_else(|| invalid(format!("a mask has no {}", param.as_str())))?;
     let within = |v: f64, lo: f64, hi: f64| {
         if v.is_finite() && (lo..=hi).contains(&v) {
             Ok(v + 0.0)
@@ -169,14 +179,7 @@ pub fn valid_value(param: EffectParam, value: KeyValue) -> Result<KeyValue> {
             Err(invalid(format!("a mask {} key must be from {lo} to {hi}, not {v}", param.as_str())))
         }
     };
-    let (lo, hi) = match kind {
-        Param::Position => (-MAX_OFFSET, MAX_OFFSET),
-        Param::Scale => (0.0, MAX_SCALE),
-        Param::Rotation => (-MAX_ROTATION, MAX_ROTATION),
-        Param::Grow => (-MAX_EDGE, MAX_EDGE),
-        Param::Feather | Param::BackgroundBlur => (0.0, MAX_EDGE),
-        Param::CleanEdge => (0.0, 1.0),
-    };
+    let (lo, hi) = range(param)?;
     match (kind, value) {
         (Param::Position, KeyValue::Number(_) | KeyValue::Color(_)) => Err(invalid(
             "a mask position key is a point: { \"x\": .., \"y\": .. }, in the units of the mask's x and y",

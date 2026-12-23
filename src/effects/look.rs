@@ -185,11 +185,11 @@ pub fn has_looks(clip: &Clip) -> bool {
 
 /// A clip's stack `at` seconds into the clip.
 ///
-/// The time a file reads is the source's, `source_in + at`: cutting,
+/// The time a file reads is the source's ([`Clip::source_at`]): cutting,
 /// trimming or moving the clip leaves every picture as it was. A clip of a
 /// picture has a clock of its own there, which can stand below 0.
 pub fn steps(clip: &Clip, at: Time, files: &Files) -> Result<Vec<Step>> {
-    let time = clip.source_in.plus(at).map_or_else(|_| clip.source_in.as_f64() + at.as_f64(), |t| t.as_f64());
+    let time = clip.source_at(at).map_or_else(|_| clip.source_in.as_f64() + at.as_f64() * clip.speed.map_or(1.0, |s| s.as_f64()), |t| t.as_f64());
     stack(&clip.effects, &clip.keyframes, Some(at), time, files)
 }
 

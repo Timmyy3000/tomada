@@ -103,6 +103,17 @@ const FRAMES_AHEAD: usize = 3;
 /// while they are read ahead.
 const READ_AHEAD_BYTES: usize = 128 << 20;
 
+/// Samples of a file's sound in memory at once while it is resampled.
+const SOURCE_AT_ONCE: i64 = 1 << 20;
+
+/// How long a frame of a clip that goes backwards waits for a small copy that is being made:
+/// decoders started in the meantime would only hold that up.
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Frames apart from each other that one decoder is asked for: each is a part
+/// of its command, which has an end.
+const APART: usize = 400;
+
 /// How many frames of a clip wait to be drawn, when at most `clips` share the
 /// picture with it. Counted with them are the one last drawn, the one in the
 /// making and the one the decoder fills, each `pixels` large, and as many of
@@ -111,6 +122,12 @@ fn frames_ahead(clips: usize, pixels: usize, matte: usize) -> usize {
     // RGB8 as it is read, RGBA for the card; a matte is kept as its brightness.
     let (waiting, held) = (pixels * 4 + matte, pixels * (3 + 4 + 4) + matte * (3 + 1 + 1));
     ((READ_AHEAD_BYTES / clips.max(1)).saturating_sub(held) / waiting.max(1)).min(FRAMES_AHEAD)
+}
+
+/// How many frames of so many pixels a clip that goes backwards has in memory at
+/// once, in `room` bytes: the more, the seldomer a file is gone through again.
+fn backwards_at_once(room: usize, pixels: u64) -> usize {
+    (room as u64 / (pixels * 4).max(1)).clamp(1, 240) as usize
 }
 
 /// A source frame read ahead: as it is, if it goes out so, and for the card, if it is drawn.
@@ -534,8 +551,8 @@ struct SoundJob {
     media: String,
     file: PathBuf,
     channels: u32,
-    /// The file's rate and the mix's, when they differ.
-    resampled: Option<(u32, u32)>,
+    /// The file's rate and the mix's, when they differ; see [`rates`].
+    resampled: Option<(i64, i64)>,
     first: i64,
     end: i64,
     /// The range asked for.
@@ -595,6 +612,14 @@ fn seek_exact(info: &MediaInfo) -> bool {
     info.audio.as_ref().is_some_and(|a| a.codec.starts_with("pcm_") || a.codec == "flac" || a.codec == "mp3")
 }
 
+/// The rates sound is resampled between, when it is: from the file's to the
+/// mix's, or at a speed, either way, from as many times the file's. Whole numbers.
+fn rates(source: u32, rate: u32, speed: Option<Time>) -> Option<(i64, i64)> {
+    let speed = speed.unwrap_or(Time::int(1));
+    let (from, to) = (i64::from(source) * speed.num().abs(), i64::from(rate) * speed.den());
+    (from != to).then_some((from, to))
+}
+
 /// The key a play run's decoder waits under, apart from exact ones.
 fn seek_key(media: &str) -> String {
     format!("{media}#seek")
@@ -604,7 +629,7 @@ impl SoundJob {
     /// The source samples the decode reads, filter halos included.
     fn source_range(&self) -> (i64, i64) {
         match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(self.first, self.end),
+            Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(self.first, self.end),
             None => (self.first, self.end),
         }
     }
@@ -612,27 +637,45 @@ impl SoundJob {
     /// Decode `first .. end`. Needs nothing of the workspace, so it can run on another thread.
     fn decode(&mut self) -> Result<Vec<f32>> {
         let (a, b) = self.source_range();
-        let raw = match self.run.is_some() {
-            true => match self.read_run(a, b) {
-                Ok(raw) => raw,
-                // A seek that did not arrive: decode from the start instead.
-                Err(_) => {
-                    self.run = None;
-                    self.reader = None;
-                    self.exact = true;
-                    self.read_new = true;
-                    read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
-                }
-            },
-            false => {
-                self.read_new = true;
-                read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
+        if self.run.is_some() {
+            // The window of a play run is a second at most, and is read whole.
+            if let Ok(raw) = self.read_run(a, b) {
+                return Ok(match self.resampled {
+                    Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).run(&raw, a, self.first, self.end),
+                    None => raw,
+                });
             }
+            // A seek that did not arrive: decode from the start instead.
+            self.run = None;
+            self.reader = None;
+            self.exact = true;
+        }
+        self.read_new = true;
+        let Some((source_rate, rate)) = self.resampled else {
+            return read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b);
         };
-        Ok(match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).run(&raw, a, self.first, self.end),
-            None => raw,
-        })
+        // Some of the source at a time: a fast clip has up to a hundred times as much of it as of sound.
+        let mut resampler = resample::Resampler::paced(source_rate, rate);
+        let step = resampler.made_from(SOURCE_AT_ONCE);
+        let mut out = Vec::with_capacity((self.end - self.first).max(0) as usize * 2);
+        let (mut raw, mut from, mut at) = (Vec::new(), a, self.first);
+        while at < self.end {
+            let to = at.saturating_add(step).min(self.end);
+            let (a, b) = resampler.needs(at, to);
+            // What the last ones were made from and these are too.
+            raw.drain(..(a - from) as usize * 2);
+            from = a;
+            let have = from + (raw.len() / 2) as i64;
+            if self.reader.is_none() && at > self.first && have > 0 {
+                // The file is over.
+                raw.resize((b - from) as usize * 2, 0.0);
+            } else if b > have {
+                raw.extend(read_source(&mut self.reader, &mut self.started, &self.file, self.channels, have, b)?);
+            }
+            out.extend(resampler.run(&raw, from, at, to));
+            at = to;
+        }
+        Ok(out)
     }
 
     /// Source samples `a .. b` from the play run: what it holds, then
@@ -645,9 +688,10 @@ impl SoundJob {
         let reader_at_end = self.reader.as_ref().is_some_and(|r| r.at() == run.end());
         // A start a little past the run reads on from its decoder rather than seeking again.
         let near = a <= run.end() || (reader_at_end && a - run.end() <= READ_ON_SECONDS * rate as i64);
-        let held = a >= run.first && near && (b <= run.end() || reader_at_end);
+        let held = a.max(0) >= run.first && near && (b <= run.end() || reader_at_end);
         if !held {
-            let first = a.max(0);
+            // One that is new begins where it was told to, which may be long before.
+            let first = if run.buf.is_empty() { a.min(run.first) } else { a }.max(0);
             run.first = first;
             run.buf.clear();
             self.reader = Some(SoundReader::open_seek(&self.file, self.channels, first, offset, rate, samples, PREROLL_SECONDS)?);
@@ -3505,6 +3549,9 @@ impl Workspace {
         let mut ahead: HashMap<usize, Ahead<Taken>> = HashMap::new();
         let mut matte_ahead: HashMap<usize, Ahead<Arc<Vec<u8>>>> = HashMap::new();
         let mut matte_readers: HashMap<usize, FrameReader> = HashMap::new();
+        // Of a clip that goes backwards some frames are read at once, forwards, and shown from the last.
+        let mut back: HashMap<usize, HashMap<i64, Arc<image::Rgba>>> = HashMap::new();
+        let mut matte_back: HashMap<usize, HashMap<i64, Arc<Vec<u8>>>> = HashMap::new();
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
         // The pictures of the clips showing now, each as large as it is read.
@@ -3609,23 +3656,44 @@ impl Workspace {
             // memory, and those found there are not decoded. A clean one has no part in that.
             let mut held: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
             if preview && !direct[offset] {
+                // While a live preview plays, the next frame of such a clip is one before this one.
+                let live_back = self.warm.live && remember && self.soft.is_none();
+                // It is shown from small copies, which are made in good time; without one, a few are read at once.
+                let sharing: usize = stack.iter().map(|(clip, _)| &tl.clips[*clip]).filter(|c| c.backwards()).map(|c| 1 + c.mask.as_ref().is_some_and(|m| m.matte.is_some()) as usize).sum();
+                let mut copied: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
                 let mut wanted: Vec<(&Source, i64)> = Vec::new();
                 for (clip, source) in stack {
-                    if !stills.contains(clip) {
-                        wanted.push((&files[clip], *source));
-                    }
-                    if let Some(frame) = matte_of(*clip, *source, offset)? {
-                        wanted.push((&mattes[clip], frame));
+                    let c = &tl.clips[*clip];
+                    let own = (!stills.contains(clip)).then(|| (&files[clip], *source));
+                    let matte = matte_of(*clip, *source, offset)?.map(|frame| (&mattes[clip], frame));
+                    for ((of, frame), is_matte) in own.map(|o| (o, false)).into_iter().chain(matte.map(|m| (m, true))) {
+                        if live_back && c.backwards() {
+                            if let Some(copy) = self.warm.playing.then(|| self.small.get_soon(&of.name(), frame, COPY_WAIT)).flatten() {
+                                copied.insert((of.name(), frame), Arc::new(copy));
+                                continue;
+                            }
+                            let shown = |k: i64| {
+                                let into = Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).ok().filter(|into| *into < c.duration)?;
+                                let frame = c.frame_at(&library[&c.media].index, into).ok()?;
+                                if is_matte { mask::matte_frame(tl, *clip, library, frame, k).ok()?.map(|(_, frame)| frame) } else { Some(frame) }
+                            };
+                            let coming = (first + offset as i64..).map_while(shown);
+                            self.before_it(of, &library[&of.media], frame, coming, sharing)?;
+                        }
+                        wanted.push((of, frame));
                     }
                 }
                 held = match self.soft.take() {
                     Some(small) => small,
                     None => self.held(&wanted, library, remember)?,
                 };
+                held.extend(copied);
             }
             // A clip that has left the picture is done with.
             readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            back.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            matte_back.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             pictured.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
@@ -3660,6 +3728,28 @@ impl Workspace {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
+                if !preview && tl.clips[clip].backwards() {
+                    // As many as there is room for, among the clips that show with it.
+                    let sharing = stacks[offset..].iter().take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
+                    let room = |of: &Source| backwards_at_once(READ_AHEAD_BYTES / sharing.max(1), of.pixels());
+                    if !back.get(&clip).is_some_and(|b| b.contains_key(&source)) {
+                        // Those of before go first.
+                        back.remove(&clip);
+                        let of = &files[&clip];
+                        let made = self.some_frames(of, &library[&of.media], run(), room(of), |read| Arc::new(of.picture(read)))?;
+                        back.insert(clip, made);
+                    }
+                    if let Some(first) = matte_of(clip, source, offset)? {
+                        if !matte_back.get(&clip).is_some_and(|b| b.contains_key(&first)) {
+                            matte_back.remove(&clip);
+                            let of = &mattes[&clip];
+                            let frames = run().map(|f| matte_of(clip, f, offset)).collect::<Result<Vec<_>>>()?;
+                            let made = self.some_frames(of, &library[&of.media], frames.into_iter().flatten(), room(of), |read| Arc::new(mask::brightness(read, 3)))?;
+                            matte_back.insert(clip, made);
+                        }
+                    }
+                    continue;
+                }
                 // Read on a thread beside this one, or here: a clip stays with what it began with.
                 let waiting = if preview || readers.contains_key(&clip) {
                     0
@@ -3673,10 +3763,14 @@ impl Workspace {
                 };
                 // Of frames apart from each other only those are read, however large, on a thread that
                 // a cancel can end while it is still on its way to the next.
-                if waiting > 0 || (these.is_some() && !preview) {
+                let apart = these.is_some() || tl.clips[clip].pace() >= Time::int(2);
+                if waiting > 0 || (apart && !preview) {
                     let rising = |mut frames: Vec<i64>| {
                         frames.sort_unstable();
                         frames.dedup();
+                        if apart {
+                            frames.truncate(APART);
+                        }
                         frames
                     };
                     if !ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
@@ -3690,7 +3784,7 @@ impl Workspace {
                             (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
                         }
                         let frames = rising(uses.keys().copied().collect());
-                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
+                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, apart.then_some(&frames[..]))?;
                         ahead.remove(&clip);
                         ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, read| {
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
@@ -3703,7 +3797,7 @@ impl Workspace {
                         if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
                             let of = &mattes[&clip];
                             let frames = rising(run().map(|f| matte_of(clip, f, offset)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
-                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
+                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, apart.then_some(&frames[..]))?;
                             matte_ahead.remove(&clip);
                             matte_ahead.insert(clip, Ahead::new(reader, frames, waiting, |_, rgb| Arc::new(mask::brightness(rgb, 3))));
                         }
@@ -3729,6 +3823,7 @@ impl Workspace {
                 let (clip, source) = stack[0];
                 let clock = timing::start();
                 let rgb = &match ahead.get_mut(&clip) {
+                    _ if back.contains_key(&clip) => Taken { rgb: None, rgba: back[&clip].get(&source).cloned() }.whole()?,
                     Some(ahead) => ahead.frame_unless(source, &|| job.check())?.whole()?,
                     None => Arc::new(readers.get_mut(&clip).expect("opened above").frame(source)?.to_vec()),
                 };
@@ -3769,6 +3864,9 @@ impl Workspace {
                 if let Some((_, made)) = pictured.get(&clip) {
                     return Ok(made.clone());
                 }
+                if let Some(made) = back.get(&clip).and_then(|b| b.get(&source)) {
+                    return Ok(made.clone());
+                }
                 let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)) };
                 let clock = timing::start();
                 let made = ahead.frame_unless(source, &|| job.check())?.drawn(files[&clip].width, files[&clip].height)?;
@@ -3799,6 +3897,7 @@ impl Workspace {
                                 let mut size = (mattes[&clip].width, mattes[&clip].height);
                                 let before = kept_mattes.iter().find(|(of, f, _)| live && *f == frame && Some(of) == m.matte.as_ref()).map(|(_, _, made)| made.clone());
                                 let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame)).or(before.as_ref())) {
+                                    _ if matte_back.get(&clip).is_some_and(|b| b.contains_key(&frame)) => matte_back[&clip][&frame].clone(),
                                     (Some(ahead), _) => ahead.frame_unless(frame, &|| job.check())?,
                                     (None, Some(matte)) => {
                                         size = (matte.width, matte.height);
@@ -3964,6 +4063,44 @@ impl Workspace {
         Ok(held)
     }
 
+    /// The first `most` of `frames`, in whatever order they come, read in one go.
+    fn some_frames<T>(&mut self, of: &Source, media: &timeline::Media, frames: impl Iterator<Item = i64>, most: usize, make: impl Fn(&[u8]) -> T) -> Result<HashMap<i64, T>> {
+        let mut rising: Vec<i64> = Vec::new();
+        for f in frames {
+            if !rising.contains(&f) {
+                rising.push(f);
+            }
+            if rising.len() >= most {
+                break;
+            }
+        }
+        rising.sort_unstable();
+        let (Some(first), Some(last)) = (rising.first().copied(), rising.last().copied()) else { return Ok(HashMap::new()) };
+        let mut reader = self.reader(of, media, first, last, false, Some(&rising))?;
+        let mut out = HashMap::new();
+        for f in rising {
+            self.job.check()?;
+            out.insert(f, make(reader.frame(f)?));
+        }
+        Ok(out)
+    }
+
+    /// Have source frame `frame` in memory, and with it as many of those that are `coming`,
+    /// as a clip that goes backwards comes to them, as fit in half the memory for frames
+    /// when `sharing` files do the same.
+    fn before_it(&mut self, of: &Source, media: &timeline::Media, frame: i64, coming: impl Iterator<Item = i64>, sharing: usize) -> Result<()> {
+        if self.sources.get(&of.name(), frame).is_some() {
+            return Ok(());
+        }
+        let most = backwards_at_once(self.sources.most() / 2 / sharing.max(1), of.pixels());
+        // Of a slow clip or a long matte the same one may come again and again: not looked for without end.
+        let coming = std::iter::once(frame).chain(coming.take(most * 4));
+        for (f, made) in self.some_frames(of, media, coming, most, |read| Arc::new(of.picture(read)))? {
+            self.sources.put(&of.name(), f, &made);
+        }
+        Ok(())
+    }
+
     /// A decoder of `of` from frame `first` to `last`: one the last request
     /// left just behind, or a new one. With `among`, a new one that gives
     /// those frames of them alone.
@@ -3971,7 +4108,7 @@ impl Workspace {
         if let Some(wanted) = among {
             let clock = timing::start();
             self.frame_starts += 1;
-            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref());
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then_some(self.warm.threads));
             timing::add("decode: start a decoder", clock);
             return reader;
         }
@@ -4015,7 +4152,7 @@ impl Workspace {
     ///
     /// Sound resampled to another rate is kept under its own keys, which
     /// also name the resampler and both rates.
-    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(u32, u32)>) -> Result<Key> {
+    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(i64, i64)>) -> Result<Key> {
         let decoder = self.decoder_noted()?;
         let mut h = Sha256::new();
         field(&mut h, "tomada sound", &[1]);
@@ -4041,8 +4178,8 @@ impl Workspace {
     /// missing or fails its check is decoded again, together with any between
     /// it and the next missing one. The media file is only opened, and only
     /// then verified, when something has to be decoded.
-    fn sound(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
-        match self.sound_begin(info, rate, from, length, clean)? {
+    fn sound(&mut self, info: &MediaInfo, rate: u32, speed: Option<Time>, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        match self.sound_begin(info, rate, speed, from, length, clean)? {
             Begun::Ready(pcm) => Ok((pcm, false, true)),
             Begun::Decode(mut job) => {
                 let decoded = job.decode();
@@ -4053,11 +4190,11 @@ impl Workspace {
 
     /// [`Workspace::sound`] for several ranges at once, keyed by the first
     /// of each: whatever has to be decoded is decoded side by side.
-    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
+    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, Option<Time>, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
         let mut out = Vec::new();
         let mut jobs = Vec::new();
-        for (key, info, from, length) in wanted {
-            match self.sound_begin(info, rate, *from, *length, clean)? {
+        for (key, info, speed, from, length) in wanted {
+            match self.sound_begin(info, rate, *speed, *from, *length, clean)? {
                 Begun::Ready(pcm) => out.push((*key, (pcm, false, true))),
                 Begun::Decode(job) => jobs.push((*key, job)),
             }
@@ -4100,18 +4237,20 @@ impl Workspace {
     /// The first half of [`Workspace::sound`]: what the cache holds, and
     /// what is left to decode, with a kept decoder to read on from if one
     /// serves. The decoding can then run on any thread.
-    fn sound_begin(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<Begun> {
+    fn sound_begin(&mut self, info: &MediaInfo, rate: u32, speed: Option<Time>, from: i64, length: i64, clean: bool) -> Result<Begun> {
         self.may_read(info)?;
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
-        let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
+        let resampled = rates(info.audio.as_ref().map_or(rate, |a| a.sample_rate), rate, speed);
         let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true };
         // A player's play run that reaches this range goes on, so its windows join.
+        // Backwards each window lies before the last: such a run is read a good way before the place, and serves until there.
+        let back = speed.is_some_and(Time::is_negative);
         let seeking = self.seeking && !clean;
         if seeking {
             let (a, _) = job.source_range();
             // Or starts a little past it: the run's decoder reads on over the gap.
             let gap = READ_ON_SECONDS * info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
-            if let Some(i) = self.runs.iter().position(|r| r.media == info.hash && a >= r.first && a <= r.end() + gap) {
+            if let Some(i) = self.runs.iter().position(|r| r.media == info.hash && a.max(0) >= r.first && a <= r.end() + gap) {
                 let run = self.runs.remove(i);
                 return self.run_job(info, job, run);
             }
@@ -4136,7 +4275,7 @@ impl Workspace {
             if self.decoder.as_ref().is_some_and(|(_, asked)| !asked) {
                 let noted = self.decoder_noted()?;
                 if self.decoder_id()? != noted {
-                    return self.sound_begin(info, rate, from, length, clean);
+                    return self.sound_begin(info, rate, speed, from, length, clean);
                 }
             }
             job.first = (first_piece + a as i64) * SOUND_PIECE;
@@ -4146,21 +4285,23 @@ impl Workspace {
         }
         job.file = self.locate(info)?;
         let start = job.source_range().0.max(0);
+        let back = back && seeking && seek_of(info).is_some();
         job.reader = self.mixing.as_mut().and_then(|held| {
             let serves = |(media, r): &(String, SoundReader)| *media == job.media && r.serves(start);
             let i = held.iter().enumerate().filter(|(_, h)| serves(h)).max_by_key(|(_, h)| h.1.at())?.0;
             Some(held.remove(i).1)
         });
-        if job.reader.is_none() {
+        if job.reader.is_none() && !back {
             job.reader = self.warm.take_sound(&job.media, &job.file, start);
         }
         // Deep in a source with no decoder going there, a player's sound starts from a seek.
         let source_rate = info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
-        if seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
-            let a = match resampled {
-                Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(from, from + length).0,
-                None => from,
+        if back || seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
+            let (a, b) = match resampled {
+                Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(from, from + length),
+                None => (from, from + length),
             };
+            let a = if back { a.min((b - RUN_SECONDS * source_rate).max(0)) } else { a };
             let run = Run { media: info.hash.clone(), first: a, buf: Vec::new(), exact: seek_exact(info) };
             return self.run_job(info, job, run);
         }
@@ -4328,8 +4469,16 @@ impl Workspace {
         let job = self.job.clone();
         // Source positions before the first sample are silence.
         let reach = |span: &AudioSpan| {
+            if span.speed.is_some_and(Time::is_negative) {
+                return (0, (span.end_sample - span.first_sample).min(span.source_first_sample + 1));
+            }
             let skip = (-span.source_first_sample).max(0);
             (skip, span.end_sample - span.first_sample - skip)
+        };
+        // The first of those samples in the order of the source.
+        let from = |span: &AudioSpan| match span.speed.is_some_and(Time::is_negative) {
+            true => span.source_first_sample + 1 - reach(span).1,
+            false => span.source_first_sample + reach(span).0,
         };
         // The sound of the spans ahead, decoded together.
         let mut ahead: HashMap<usize, (Vec<f32>, bool, bool)> = HashMap::new();
@@ -4349,17 +4498,22 @@ impl Workspace {
                 let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i]) && !ahead.contains_key(i)).take(PARALLEL_SOUNDS).collect() } else { vec![] };
                 if self.mixing.is_some() {
                     // Two clips of one long file one after the other are read by one decoder.
+                    // What is there from the last batch is not read again.
                     let mut seen = HashSet::new();
-                    batch.retain(|i| seen.insert(&spans[*i].media));
+                    batch.retain(|i| !ahead.contains_key(i) && seen.insert(&spans[*i].media));
                 }
                 if batch.len() > 1 {
-                    ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].source_first_sample + reach(&spans[*i]).0, reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
+                    ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].speed, from(&spans[*i]), reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
                 }
             }
             let (mut pcm, fresh, from_start) = match ahead.remove(&done) {
                 Some(got) => got,
-                None => self.sound(info, tl.audio_rate, span.source_first_sample + skip, length, clean)?,
+                None => self.sound(info, tl.audio_rate, span.speed, from(span), length, clean)?,
             };
+            if span.speed.is_some_and(Time::is_negative) {
+                pcm.reverse();
+                pcm.chunks_exact_mut(2).for_each(|both| both.swap(0, 1));
+            }
             exact &= from_start;
             heard.push(span.clip.clone());
             if fresh {
@@ -4886,7 +5040,7 @@ impl Workspace {
             // Files round their times, to a millisecond at most.
             let slack = Time::new(1, 500).expect("a time");
             if from > source.index.time_of(a)?.plus(slack)? || until < source.index.time_of(b)?.plus(slack)? {
-                let (first, last) = source.index.shown(c.source_in, c.source_in.plus(c.duration)?)?;
+                let (first, last) = timeline::source_range(tl, c).and_then(|(a, b)| source.index.shown(a, b))?;
                 let how = if last - first + 1 > cutout::MAX_FRAMES {
                     format!("It is longer than one matte may be, {} frames: split it with split_clip, then call matte_make and set_mask for each part", cutout::MAX_FRAMES)
                 } else {
@@ -5177,15 +5331,17 @@ impl Workspace {
         // What a frame draws from: the media, source frame, transform, effects and keys of each of its
         // pictures, not the clip ids. Keys count by their source times, which a move or trim keeps.
         type Lane = ((Animated, Option<String>, Option<EffectParam>), Vec<(Option<Time>, KeyValue, KeyEase)>);
+        // A hold has one source time, and its keys and what reads the time still have their own.
+        let clock = |c: &Clip, into: Time| if c.holds() { c.source_in.plus(into) } else { c.source_at(into) };
         let on_source = |c: &Clip| -> Vec<Lane> {
-            c.keyframes.iter().map(|l| ((l.property, l.effect.clone(), l.param), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
+            c.keyframes.iter().map(|l| ((l.property, l.effect.clone(), l.param), l.keys.iter().map(|k| (clock(c, k.at).ok(), k.value, k.ease)).collect())).collect()
         };
         // A keyed clip's values, and an effect file's time, are read at the frame's exact time, finer than its source frame: that counts too.
         let source = |tl: &Timeline, s: &Stack, k: i64| {
             s.iter()
                 .map(|(clip, frame)| {
                     let c = &tl.clips[*clip];
-                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| clock(c, t)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
                     // And what a transition by an effect file makes of it.
@@ -5482,7 +5638,7 @@ impl Workspace {
                 if clip.stream != Stream::Video {
                     return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
                 }
-                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, (clip.source_in, clip.source_in.plus(clip.duration)?))))
+                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, timeline::source_range(tl, clip)?)))
             }
             (None, Some(media)) => (Self::media_named(&library, media)?, None),
             _ => return Err(invalid("give clip or media: what to cut out of".into())),

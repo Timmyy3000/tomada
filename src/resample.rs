@@ -31,6 +31,10 @@ const BETA: f64 = 10.0;
 const CUT: (i64, i64) = (19, 20);
 /// Rate pairs with at most this many phases keep their coefficients.
 const TABLE: i64 = 4096;
+/// Phases the weights are mixed from otherwise: what that adds is some 118 dB down.
+const STEPS: i64 = 1024;
+/// Weights to each side that a table of every phase may hold.
+const MOST: i64 = 1 << 20;
 
 const PI: f64 = std::f64::consts::PI;
 
@@ -43,6 +47,9 @@ pub struct Resampler {
     /// Source samples read to each side of an output sample.
     half: i64,
     table: Vec<Option<Box<[f64]>>>,
+    /// Between two of so many phases the weights are mixed, where there are too
+    /// many to work each out: of a clip whose speed is any fraction.
+    between: Option<i64>,
 }
 
 fn gcd(a: i64, b: i64) -> i64 {
@@ -76,7 +83,8 @@ fn cos_small(x: f64) -> f64 {
 /// `sin(pi * n / p)` for any integer `n` and positive `p`. The angle is
 /// brought into the first eighth of a turn with whole numbers, so no
 /// precision is lost on the way.
-pub(crate) fn sin_pi(n: i64, p: i64) -> f64 {
+pub(crate) fn sin_pi(n: impl Into<i128>, p: impl Into<i128>) -> f64 {
+    let (n, p): (i128, i128) = (n.into(), p.into());
     let mut r = n.rem_euclid(2 * p);
     let mut sign = 1.0;
     if r >= p {
@@ -103,13 +111,29 @@ pub(crate) fn bessel_i0(x: f64) -> f64 {
 
 impl Resampler {
     /// From `from` Hz to `to` Hz. The two differ.
-    pub fn new(from: u32, to: u32) -> Resampler {
-        let g = gcd(from as i64, to as i64);
-        let (l, m) = (to as i64 / g, from as i64 / g);
+    pub fn new(from: impl Into<i64>, to: impl Into<i64>) -> Resampler {
+        let (from, to) = (from.into(), to.into());
+        let g = gcd(from, to);
+        let (l, m) = (to / g, from / g);
         let d = l.max(m);
         let half = (ZEROS * d + l - 1) / l;
         let table = if l <= TABLE { vec![None; l as usize] } else { Vec::new() };
-        Resampler { l, m, d, half, table }
+        Resampler { l, m, d, half, table, between: None }
+    }
+
+    /// The same for a source that is played faster or slower: `from` is its rate
+    /// times that speed, both over one number so that they are whole. A fast one
+    /// loses what would be too high to hear at the new rate, as a tape does not.
+    pub fn paced(from: i64, to: i64) -> Resampler {
+        let mut r = Resampler::new(from, to);
+        // Of a file as it is, whatever its rate, every weight is worked out as it always was.
+        let own = from.max(to) <= RATES.1 as i64;
+        if !own && (r.l > TABLE || r.l * r.half > MOST) {
+            // The wider the filter, the slower its weights change from phase to phase.
+            let steps = (STEPS as i128 * r.l as i128 / r.d as i128).max(64) as i64;
+            (r.between, r.table) = (Some(steps), vec![None; steps as usize + 1]);
+        }
+        r
     }
 
     /// The source samples `first .. end` that resampled samples
@@ -119,23 +143,35 @@ impl Resampler {
         if end <= first {
             return (0, 0);
         }
-        ((first * self.m).div_euclid(self.l) - self.half + 1, ((end - 1) * self.m).div_euclid(self.l) + self.half + 1)
+        let at = |n: i64| (n as i128 * self.m as i128).div_euclid(self.l as i128) as i64;
+        (at(first) - self.half + 1, at(end - 1) + self.half + 1)
+    }
+
+    /// How many resampled samples are made from about `source` of the source, one at least.
+    pub fn made_from(&self, source: i64) -> i64 {
+        (source as i128 * self.l as i128 / self.m as i128).clamp(1, i64::MAX as i128) as i64
     }
 
     /// The weights of the `2 * half` source samples around an output sample
     /// that falls `k / l` of a source sample after the one at index
     /// `half - 1`.
     fn phase(&self, k: i64) -> Box<[f64]> {
-        let (width, p) = (ZEROS * self.d, CUT.1 * self.d);
+        self.phase_of(k, 1)
+    }
+
+    /// The same for `k / (l * parts)`.
+    fn phase_of(&self, k: i64, parts: i64) -> Box<[f64]> {
+        let (k, l, d) = (k as i128, self.l as i128 * parts as i128, self.d as i128 * parts as i128);
+        let (width, p) = (ZEROS as i128 * d, CUT.1 as i128 * d);
         let mut out = Vec::with_capacity(2 * self.half as usize);
         let mut sum = 0.0;
         for j in -self.half + 1..=self.half {
             // The source sample is q / l source samples from the output one.
-            let q = j * self.l - k;
+            let q = j as i128 * l - k;
             let w = if q.abs() >= width {
                 0.0
             } else {
-                let n = CUT.0 * q;
+                let n = CUT.0 as i128 * q;
                 let sinc = if q == 0 { 1.0 } else { sin_pi(n, p) / (PI * (n as f64 / p as f64)) };
                 let u = q as f64 / width as f64;
                 sinc * bessel_i0(BETA * (1.0 - u * u).sqrt())
@@ -149,6 +185,19 @@ impl Resampler {
         out.into_boxed_slice()
     }
 
+    /// [`phase`](Self::phase) from the two of `steps` phases it lies between.
+    fn mixed(&mut self, k: i64, steps: i64) -> Box<[f64]> {
+        let at = k as i128 * steps as i128;
+        let (i, part) = ((at / self.l as i128) as i64, (at % self.l as i128) as f64 / self.l as f64);
+        for i in [i, i + 1] {
+            if self.table[i as usize].is_none() {
+                self.table[i as usize] = Some(self.phase_of(i * self.l, steps));
+            }
+        }
+        let of = |i: i64| self.table[i as usize].as_deref().expect("just made");
+        of(i).iter().zip(of(i + 1)).map(|(a, b)| a + (b - a) * part).collect()
+    }
+
     /// Resampled samples `first .. end` as interleaved stereo, from `source`:
     /// interleaved stereo source samples starting at source sample
     /// `source_first`, covering at least [`needs`](Self::needs). What is
@@ -157,10 +206,13 @@ impl Resampler {
         let frames = (source.len() / 2) as i64;
         let mut out = Vec::with_capacity((end - first).max(0) as usize * 2);
         for n in first..end {
-            let at = n * self.m;
-            let (i, k) = (at.div_euclid(self.l), at.rem_euclid(self.l));
+            let at = n as i128 * self.m as i128;
+            let (i, k) = (at.div_euclid(self.l as i128) as i64, at.rem_euclid(self.l as i128) as i64);
             let computed;
-            let weights: &[f64] = if self.table.is_empty() {
+            let weights: &[f64] = if let Some(steps) = self.between {
+                computed = self.mixed(k, steps);
+                &computed
+            } else if self.table.is_empty() {
                 computed = self.phase(k);
                 &computed
             } else {
@@ -269,6 +321,26 @@ mod tests {
             let got = Resampler::new(44_100, 48_000).run(&part, a, first, end);
             let want = &whole[(first + 200) as usize * 2..(end + 200) as usize * 2];
             assert!(got.iter().zip(want).all(|(x, y)| x.to_bits() == y.to_bits()), "samples {first}..{end} differ from the whole");
+        }
+    }
+
+    #[test]
+    fn a_source_is_played_at_any_speed() {
+        // 48 kHz at a speed of 1001 / 750 and of 7919 / 100003, at 48 kHz: tones come out that much higher or lower.
+        for (num, den) in [(1001, 750), (7919, 100_003), (2, 1), (1, 2), (99_991, 1_000)] {
+            let (from, to, speed) = (48_000 * num, 48_000 * den, num as f64 / den as f64);
+            let hz = 0.6 * 24_000.0 / speed.max(1.0);
+            let mut r = Resampler::paced(from, to);
+            let (first, end) = (6_000, 6_600);
+            let (a, b) = r.needs(first, end);
+            let out = r.run(&tone(48_000, hz, a, b), a, first, end);
+            let want: Vec<f64> = (first..end).map(|n| (2.0 * PI * hz * speed * n as f64 / 48_000.0).sin()).collect();
+            let worst = out.chunks(2).zip(&want).map(|(x, y)| (x[0] as f64 - y).abs()).fold(0.0, f64::max);
+            assert!(worst < 3e-5, "at {num} / {den}: {worst}");
+            // Any range is that of the whole.
+            let (c, d) = r.needs(first + 100, first + 140);
+            let part = Resampler::paced(from, to).run(&tone(48_000, hz, c, d), c, first + 100, first + 140);
+            assert!(part.iter().zip(&out[200..]).all(|(x, y)| x.to_bits() == y.to_bits()), "at {num} / {den}");
         }
     }
 

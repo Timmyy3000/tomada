@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.50.0";
+pub const CONTRACT_VERSION: &str = "0.51.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -492,6 +492,26 @@ pub enum Sound {
     Track(u32),
 }
 
+/// What becomes of the pitch of sound that is played faster or slower.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Pitch {
+    /// It stays. Not built yet.
+    Keep,
+    /// Higher when faster and lower when slower, as from a tape.
+    Follow,
+}
+
+/// What the sound of a clip does while [`Op::SetSpeed`] holds a frame of it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldSound {
+    /// It goes on under the held frame, and the picture is back in step after.
+    On,
+    /// It waits: what is behind moves, and there is silence meanwhile.
+    Pause,
+}
+
 /// One stream of one media file placed on the timeline. It occupies the
 /// half-open interval `start .. start + duration` and plays the source from
 /// `source_in` at its own speed. Picture and sound are separate clips.
@@ -568,6 +588,13 @@ pub struct Clip {
     /// that nobody ever asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Seconds of the source for each second of the clip. Absent: 1, the
+    /// source's own speed, which is never stored. Sound with a speed is
+    /// higher or lower by as much, as from a tape. Below 0 it goes backwards from
+    /// `source_in`, which is then the end of what it plays. 0 holds the frame at
+    /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Time>,
 }
 
 pub use crate::mask::Mask;
@@ -2116,6 +2143,44 @@ pub enum Op {
         /// Leave the clips it is linked with as they are. Never stored.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         alone: bool,
+    },
+    /// Play a clip and those it is linked with faster, slower or, below 0,
+    /// backwards: `speed` as many times as filmed, or `duration`, the time it is to last. It keeps its start
+    /// and what of the source it plays. Keys, fades and level changes keep their
+    /// place in the source.
+    ///
+    /// Or hold one frame of a video clip: `speed` 0, with `at`, the timeline time
+    /// of the frame, and `duration`. The hold is a clip of its own, with the
+    /// look the clip has then.
+    ///
+    /// Never stored: it comes to [`Op::ReplaceClips`], or to cuts, a shift and that clip.
+    SetSpeed {
+        clip: String,
+        /// Of the sound, when it goes faster or slower.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<Pitch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        /// Default `on`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<HoldSound>,
+        /// Later clips on the tracks where room is needed move along.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        push: bool,
+    },
+    /// Put these in the place of the clips with the same ids, all at once.
+    /// What [`Op::SetSpeed`] stores.
+    ReplaceClips {
+        clips: Vec<Clip>,
+    },
+    /// Move clips by the same time, all at once. What [`Op::SetSpeed`] stores.
+    ShiftClips {
+        clips: Vec<String>,
+        by: Time,
     },
     /// Link clips that belong together, or with `linked` false separate them:
     /// each then has a link of its own. No clip moves. A linked clip that is
@@ -3733,8 +3798,12 @@ pub struct AudioSpan {
     pub media: String,
     /// Zero-based source sample played at `first_sample`, counted at the
     /// timeline's sample rate: for a resampled clip this is a sample of the
-    /// converted sound, not of the file.
+    /// converted sound, not of the file, and for one with a speed of the sound
+    /// at that speed. Backwards, the ones after it are those before that sample.
     pub source_first_sample: i64,
+    /// The clip's, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Time>,
 }
 
 /// Where one level change lands on the output samples.

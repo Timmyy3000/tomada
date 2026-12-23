@@ -12,7 +12,7 @@ use crate::contract::{Code, Error, Op, Result, State};
 pub(crate) fn names(op: &str) -> &'static [&'static str] {
     match op {
         "set_layer" | "set_range" | "remove_range" | "update_path" | "set_motion" => &["layer"],
-        "set_clip_gain" | "set_fade" | "set_transform" | "set_mask" => &["clip"],
+        "set_clip_gain" | "set_fade" | "set_transform" | "set_mask" | "set_speed" => &["clip"],
         "set_keyframe" | "set_keyframes" | "move_keyframe" | "remove_keyframe" | "clear_keyframes" => &["clip", "layer"],
         _ => &[],
     }

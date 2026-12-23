@@ -52,6 +52,7 @@ pub mod resample;
 pub mod session;
 pub mod shape;
 pub mod small;
+mod speed;
 mod spelling;
 pub mod staging;
 mod stall;
