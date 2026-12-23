@@ -307,6 +307,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                     k.value = staging::valid_value(lane.property, k.value)?;
                 }
                 keys.sort_by(|a, b| a.at.cmp(&b.at));
+                staging::apart(lane.property, &keys)?;
                 new.keyframes.retain(|l| l.property != lane.property);
                 if !keys.is_empty() {
                     new.keyframes.push(Keyframes { keys, ..lane.clone() });

@@ -686,9 +686,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 })
                 .collect::<Result<Vec<_>>>()?;
             new.sort_by(|a, b| a.at.cmp(&b.at));
-            if new.windows(2).any(|w| w[0].at == w[1].at) {
-                return Err(invalid("two keys at one time"));
-            }
+            apart(*property, &new)?;
             let (_, was) = edit(state, id, check, |layer| {
                 let s = layer.staging_mut().expect("not a title");
                 let was = lane.keys(s, id).map(std::mem::take).unwrap_or_default();
@@ -750,6 +748,14 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
         }
         _ => return Ok(None),
     }))
+}
+
+/// Refuses keys in order of time of which two are at one.
+pub(crate) fn apart(property: Animated, keys: &[Keyframe]) -> Result<()> {
+    match keys.windows(2).find(|w| w[0].at == w[1].at) {
+        Some(two) => Err(invalid(format!("two {} keys at one time, {} s", format!("{property:?}").to_lowercase(), two[0].at))),
+        None => Ok(()),
+    }
 }
 
 /// The values of a layer's position keys, in order.

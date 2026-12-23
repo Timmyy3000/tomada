@@ -129,7 +129,12 @@ fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
         let key = keys.filter_map(|(j, k)| Some((j, serde_json::from_value::<Keyframe>(k.clone()).err()?))).next();
         return match key {
             Some((j, e)) => format!("ops[{i}]{name}, keys[{j}]: {e}"),
-            None => format!("ops[{i}]{name}: {}", at_field(op, &["op"], &e, |op| serde_json::from_value::<Op>(op).err())),
+            None => {
+                let said = at_field(op, &["op"], &e, |op| serde_json::from_value::<Op>(op).err());
+                // The keys of a group are of fewer properties than those of a clip or a layer.
+                let said = if name == " (set_group)" { said.replace(", `effect`, `mask`, `number`", "") } else { said };
+                format!("ops[{i}]{name}: {said}")
+            }
         };
     }
     at_field(args, &[], e, |args| serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).err())
@@ -429,6 +434,8 @@ mod tests {
         assert_eq!(said("edit_apply", ops(json!({ "op": "set_motion", "layer": "a", "motion": { "opacity": track } }))), "ops[1] (set_motion): motion: missing field `ease`");
         let key = said("edit_apply", ops(json!({ "op": "set_keyframes", "layer": "a", "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": "x", "value": 1 }] })));
         assert!(key.starts_with("ops[1] (set_keyframes), keys[1]: "), "{key}");
+        let group = said("edit_apply", ops(json!({ "op": "set_group", "group": "a", "keyframes": [{ "property": "blur", "keys": [] }] })));
+        assert!(group.contains("unknown variant `blur`, expected one of `position`, `scale`, `rotation`, `opacity`") && !group.contains("mask"), "{group}");
         // And of any other tool.
         assert_eq!(said("render_png", json!({ "project": "p", "frame": "ten" })), "frame: invalid type: string \"ten\", expected i64");
         assert_eq!(said("render_png", json!({ "frame": 1 })), "missing field `project`");

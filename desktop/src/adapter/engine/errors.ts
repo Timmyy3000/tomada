@@ -74,6 +74,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     re: /^Source_in \+ duration is .* but the (?:video|audio) of "(.+)" ends at /i,
     say: ([name]) => `That runs past the end of ${name}.`,
   },
+  { re: /^Source_in is .* and the (?:video|audio) of "(.+)" ends at /i, say: ([name]) => `That starts past the end of ${name}.` },
   { re: /^Clip "[^"]*" would start at .* before the start of the timeline/i, say: () => "That would start before the beginning of the timeline." },
   { re: /^Media "[^"]*" is not imported/i, say: () => "That media isn’t in this project any more. Import it again." },
   { re: /^Clip "[^"]*" uses media \S+ which is not imported/i, say: () => "A clip uses media that isn’t in this project any more. Import it again." },

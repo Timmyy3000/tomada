@@ -813,6 +813,9 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
             ("audio", a.end)
         }
     };
+    if clip.source_in >= end {
+        return Err(invalid(format!("source_in is {} s and the {what} of {:?} ends at {end} s ({:.6}): it must begin before that", clip.source_in, media.name, end.as_f64())));
+    }
     if source_end > end {
         return Err(invalid(format!(
             "source_in + duration is {source_end} s but the {what} of {:?} ends at {end} s ({:.6}); shorten the clip to at most {} s",
@@ -2341,9 +2344,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             let mut new = keys.iter().map(|k| Ok(Keyframe { value: valid_key_value(*property, lane.2, k.value)?, ..*k })).collect::<Result<Vec<_>>>()?;
             new.sort_by(|a, b| a.at.cmp(&b.at));
-            if new.windows(2).any(|w| w[0].at == w[1].at) {
-                return Err(invalid("two keys at one time"));
-            }
+            staging::apart(*property, &new)?;
             let before = match find_lane(c, &lane) {
                 Some(l) => c.keyframes.remove(l).keys,
                 None => Vec::new(),

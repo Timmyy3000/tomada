@@ -58,6 +58,7 @@ describe("engine errors in plain words", () => {
       ["invalid_op", `ops[0]: "IMG_0042.MOV" has no video stream${FOOTER}`, "IMG_0042.MOV has no picture."],
       ["invalid_op", `ops[0]: "Zoom_call.wav" has 6 audio channels${FOOTER}`, "Zoom_call.wav can’t be added yet: its sound has 6 channels, and only mono and stereo sound is supported."],
       ["invalid_op", `ops[0]: source_in + duration is 3 s but the video of "GX_010.mp4" ends at 2 s (2.0); shorten the clip to at most 1 s${FOOTER}`, "That runs past the end of GX_010.mp4."],
+      ["invalid_op", `ops[0]: source_in is 7 s and the audio of "GX_010.mp4" ends at 2 s (2.0): it must begin before that${FOOTER}`, "That starts past the end of GX_010.mp4."],
       ["unsafe_path", `"exports/First_cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First_cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
       ["not_found", `the file at "media/DJI_0001.MP4" has changed since it was imported (sha256 is now abc)`, "DJI_0001.MP4 has changed since it was imported. Import it again to use the new version."],
       ["not_found", `abc is not at "media/IMG_0042.MOV"; restore the file, or import it from where it is now with media_import`, "IMG_0042.MOV isn’t where it was imported from. Put it back, or import it again from its new place."],

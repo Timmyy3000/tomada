@@ -11,6 +11,7 @@
 - The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
 - `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
 - `edit_undo` with `to` where everything is already as it was succeeds, and says that nothing changed.
+- Clearer refusals: a `source_in` past the end of a file, which two keys are at one time, and the properties a group's keys can have.
 - A path in a folder that does not exist says so, with `not_found`. It said `unsafe_path`.
 - A video whose frame times are only rounded, as in every Matroska file and in Tomada's own mattes, is no longer reported as having irregular ones.
 - `effect_create` lists the names Tomada keeps when it refuses one of them.
