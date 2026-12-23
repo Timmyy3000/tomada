@@ -31,10 +31,12 @@ export interface EngineClip {
   effects?: EngineEffect[];
   /** Video only (0.40.0): which part of the picture shows. */
   mask?: unknown;
-  /** Video only (0.31.0): one lane per animated property. Absent when empty. */
+  /** One lane per animated property (0.31.0); of an audio clip only its gain. Absent when empty. */
   keyframes?: EngineKeyLane[];
   /** Video only (0.48.0, docs/pictures.md): its media is a picture, so it is as long as it is wanted. Its `source_in` is a clock its effects go by, which a trim or split moves (0.49.0) and which may be below 0. The engine sets it. */
   still?: boolean;
+  /** Video only (0.50.0): it is drawn with its file's transparency. A clip from before stays without, whatever its file has. */
+  clear?: boolean;
 }
 
 /** A number in a text that counts, by its keys or standing at `value` (docs/changing-text.md). */
@@ -47,9 +49,9 @@ export interface EngineNumber {
 
 export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };
 export type EngineKeyValue = number | { x: number; y: number };
-/** A lane's property: position is { x, y }; effect names one effect's param. Values in the static transform's units. */
+/** A lane's property: position is { x, y }; effect names one effect's param; gain is an audio clip's level in dB. Values in the static transform's units. */
 export interface EngineLaneRef {
-  property: "position" | "scale" | "rotation" | "opacity" | "effect" | "mask";
+  property: "position" | "scale" | "rotation" | "opacity" | "effect" | "mask" | "gain";
   effect?: string;
   /** "radius" for a blur, else an effect file's own or a mask's. */
   param?: string;

@@ -212,8 +212,9 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       ...(c.still ? { still: true as const } : {}),
       ...(link ? { linkId: link } : {}),
       ...placement(c),
+      ...(c.clear ? { clear: true as const } : {}),
       // A mask, or an effect file, can leave parts of the picture see-through.
-      ...(c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
+      ...(c.clear || c.mask || c.effects?.some((e) => !e.bypass && e.effect !== "blur") ? { seeThrough: true as const } : {}),
       ...(c.effects?.length ? { effects: c.effects.map(({ id, effect, radius, bypass }) => ({ id, effect, radius: radius ?? 0, ...(bypass ? { bypass: true as const } : {}) })) } : {}),
       ...(keyTracks(c, fps).length ? { keyframes: keyTracks(c, fps) } : {}),
       ...(c.stream === "audio" ? { levels: levelsOf(c) } : {}),
@@ -337,11 +338,13 @@ const seconds = (t: string | undefined) => (t === undefined ? 0 : toNumber(parse
 
 /** A sound clip's level changes, fades and gain in seconds, for the preview mix (domain/mix.ts). */
 export function levelsOf(c: EngineClip): ClipLevels {
+  const keys = c.keyframes?.find((l) => l.property === "gain")?.keys;
   return {
     gains: (c.gains ?? []).map((g) => ({ id: g.id, offset: seconds(g.offset), duration: seconds(g.duration), gainDb: g.gain_db, ramp: seconds(g.ramp) })),
     fadeIn: seconds(c.fade_in),
     fadeOut: seconds(c.fade_out),
     gainDb: c.gain_db ?? 0,
+    ...(keys?.length ? { keys: keys.map((k) => ({ at: seconds(k.at), db: k.value as number, ease: k.ease })) } : {}),
   };
 }
 
@@ -496,10 +499,10 @@ const PERCENT = new Set(["scale", "opacity"]);
 const toEngineValue = (t: KeyTarget, v: KeyValue): EngineKeyValue => (typeof v === "number" && PERCENT.has(t.property) ? fromPercent(v) : v);
 const fromEngineValue = (property: string, v: EngineKeyValue): KeyValue => (typeof v === "number" && PERCENT.has(property) ? toPercent(v) : v);
 
-/** A clip's key lanes as the app's tracks, empty ones left out, and those the app has no controls for: an effect file's params (one can be called "radius" too) and a mask's. */
+/** A clip's key lanes as the app's tracks, empty ones left out, and those the app has no controls for: an effect file's params (one can be called "radius" too), a mask's, and a sound's level, which is in levelsOf. */
 export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
   const blur = (id: unknown) => c.effects?.some((e) => e.id === id && e.effect === "blur");
-  return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask" && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
+  return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask" && l.property !== "gain" && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
     keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
