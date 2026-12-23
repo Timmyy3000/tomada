@@ -581,9 +581,12 @@ fn valid_transform(clip: &Clip) -> Result<()> {
 
 /// A lane as a request names it, checked against the clip: an effect lane
 /// names an effect of the clip and its parameter, a transform lane neither.
+/// An audio clip has the lane of its level and no other.
 fn lane_of(c: &Clip, property: Animated, effect: &Option<String>, param: &Option<EffectParam>) -> Result<(Animated, Option<String>, Option<EffectParam>)> {
-    if c.stream != Stream::Video {
-        return Err(invalid(format!("clip {:?} is an audio clip; keyframes need a video clip", c.id)));
+    match (c.stream, property == Animated::Gain) {
+        (Stream::Audio, true) | (Stream::Video, false) => {}
+        (Stream::Audio, false) => return Err(invalid(format!("clip {:?} is an audio clip: its keys set its level, property gain, in decibels", c.id))),
+        (Stream::Video, true) => return Err(invalid(format!("clip {:?} is a video clip and has no level: put the gain keys on the clip of its sound", c.id))),
     }
     match (property, effect, param) {
         (Animated::Effect, Some(id), Some(param)) => {
@@ -621,6 +624,7 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
         (Animated::Scale, KeyValue::Number(v)) => KeyValue::Number(within("scale", v, MIN_SCALE, MAX_SCALE)?),
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
+        (Animated::Gain, KeyValue::Number(v)) => KeyValue::Number(within("gain", v, GAIN_DB.0, GAIN_DB.1)?),
         (Animated::Mask, _) => return Err(invalid("a mask lane needs param")),
         (Animated::Number, _) => return Err(invalid("a clip has no number to count: keys of property number are for a text layer with number")),
     })

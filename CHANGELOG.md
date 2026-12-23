@@ -10,6 +10,9 @@
 - `colour_adjust` takes a `temperature` from -3 to 3, three times as warm or cool as before. Every value up to 1 looks as it did.
 - `add_text` and `update_text` take a font by name, such as `DM Sans 700`: a bundled one, without `asset_import`, or one the project has.
 - Every operation on one clip or layer takes `id` for it, also `set_layer`, `set_clip_gain`, `set_transform` and those of keyframes.
+- Ask your agent for a film at -14 LUFS and get it, even when a few loud moments stand in the way. A limiter takes down only those moments, and the reply says where they are and by how much.
+- When a mix is too loud, your agent now sees which sound is to blame and when.
+- A sound's level can follow keyframes: ask your agent for a slow build, or for music that sinks away.
 - Contract 0.50.0. A project with linked clips or a video with transparency answers `newer_format` in an older engine.
 
 ## 0.4.2 (23 December 2026)
