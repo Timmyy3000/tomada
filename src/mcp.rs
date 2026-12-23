@@ -19,7 +19,7 @@ Paths are relative to the workspace root. When the person names a file or folder
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
 Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal; a frame is 1/frame_rate.\n\
-LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are drawn again.\n\
+LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are redrawn.\n\
 CUTS: add_clip with sound true places a file's picture and its sound, linked: an edit of one is one of both. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
 add_transition dissolves over a cut, or opens it in blocks (block_wipe). media_silences and media_peaks find pauses and speech; timeline_inspect lists exact frames, samples and warnings.\n\
 PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). A photo or logo (PNG, JPEG, WebP) is a clip as long as you like: the logo on a higher track, small with set_transform. \
@@ -29,7 +29,7 @@ SHAPES: add_vector takes path data with a fill for a bar, panel or circle of you
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
 GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer). What moves together takes its keys once, on the group with set_group, not on every layer: so does a camera over a page.\n\
-EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. New look: effect_read template, then effect_create and effect_test.\n\
+EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, temperature, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. New look: effect_read template, then effect_create and effect_test.\n\
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness and which clip peaks when, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
 CAPTIONS: add_cue burns them in, set_caption_style sets font, colour and outline; captions_export writes .srt or .vtt.\n\
@@ -438,10 +438,6 @@ mod tests {
         let edit = listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap();
         for op in edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
             let (name, fields) = (op["properties"]["op"]["const"].as_str().unwrap(), &op["properties"]);
-            // It holds a clip whole and names none.
-            if name == "restore_clip" {
-                continue;
-            }
             let own: Vec<&str> = ["clip", "layer"].into_iter().filter(|n| fields.get(n).is_some() && fields.get("id").is_none()).collect();
             assert_eq!(crate::asked::names(name), own, "{name}");
         }
@@ -494,11 +490,11 @@ mod tests {
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {
-                assert!(schema <= 36_500, "edit_apply's schema is {schema} bytes");
+                assert!(schema <= 36_000, "edit_apply's schema is {schema} bytes");
                 // The operation list comes last, after what every client needs, so a client
                 // that cuts long descriptions loses only the end of a list its schema has.
                 let description = t["description"].as_str().unwrap();
-                assert!(description.chars().count() <= 3_300, "edit_apply's description is {} characters", description.chars().count());
+                assert!(description.chars().count() <= 3_200, "edit_apply's description is {} characters", description.chars().count());
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
                     assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");
@@ -534,6 +530,17 @@ mod tests {
         let keys: Vec<String> = ease.as_array().unwrap().iter().map(|e| e.get("const").and_then(Value::as_str).map(String::from).or_else(|| e["required"][0].as_str().map(String::from)).unwrap()).collect();
         assert_eq!(keys, ["linear", "in", "out", "in_out", "wobble"]);
         assert_eq!((&ease[1]["properties"]["in"]["minimum"], &ease[1]["properties"]["in"]["maximum"]), (&json!(1), &json!(8)));
+    }
+
+    /// What an agent has no use for is taken all the same, as from an older script.
+    #[test]
+    fn an_operation_that_is_not_listed_is_still_taken() {
+        let text = serde_json::to_string(&tools()).unwrap();
+        for op in ["add_title", "restore_clip"] {
+            assert!(!text.contains(op), "{op}");
+        }
+        let title = json!({ "op": "add_title", "text": "T", "font": "f", "size_px": 20, "x": 1, "y": 30 });
+        assert!(serde_json::from_value::<Request>(json!({ "tool": "edit_apply", "args": { "project": "p", "expected_revision": 0, "ops": [title] } })).is_ok());
     }
 
     /// The service lists exactly the contract's operations, and every listed
