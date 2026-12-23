@@ -55,18 +55,22 @@ export const SOUND_SUFFIX = "-sound";
 export const soundIdFor = (videoId: string) => `${videoId}${SOUND_SUFFIX}`;
 
 /**
- * Linked picture and sound. The engine stores no links; picture and sound are
- * separate clips. Two rules link them, so links survive restarts and clips
- * another client made are linked too:
+ * Linked picture and sound. The engine keeps links since 0.50.0: clips with the same `link` belong together, and one
+ * whose link no other has was separated. Older projects, and what an older agent made, say nothing of it. Among clips
+ * without a link two rules find the pairs:
  * - the app's own: a video clip X and an audio clip `X-sound`;
  * - any other video clip and audio clip of the same file at the same place:
  *   same media, start, source in and duration (an agent's vA and aA), one to one.
  *   An `X-sound` whose X is gone stays unlinked: it was another clip's sound.
- * The UI link id is `link-X`, X the picture.
+ * The UI link id is `link-X`, X the picture; of a link the engine keeps, `linked-` and that.
  */
-export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
-  const audio = new Set(clips.filter((c) => c.stream === "audio").map((c) => c.id));
+export function deriveLinks(all: EngineClip[]): Map<string, Id> {
   const links = new Map<string, Id>();
+  const kept = new Map<string, string[]>();
+  for (const c of all) if (c.link !== undefined) kept.set(c.link, [...(kept.get(c.link) ?? []), c.id]);
+  for (const [link, ids] of kept) if (ids.length > 1) for (const id of ids) links.set(id, `linked-${link}`);
+  const clips = all.filter((c) => c.link === undefined);
+  const audio = new Set(clips.filter((c) => c.stream === "audio").map((c) => c.id));
   for (const c of clips) {
     if (c.stream !== "video" || !audio.has(soundIdFor(c.id))) continue;
     links.set(c.id, `link-${c.id}`);
@@ -555,6 +559,8 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
 export const LAYER_STATE = "This Tomada’s engine can’t hide or lock text and graphics yet.";
 
 /** Reasons shown for edits the engine can't do. */
+export const LINKS = "This Tomada’s engine is too old to keep which clips belong together. Update Tomada.";
+
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
@@ -591,6 +597,8 @@ export interface EditContext {
   storedSolo?: ReadonlySet<Id>;
   /** The engine stores hide and lock (contract 0.41); an older one leaves a track's to this client, for the session. */
   keepsState?: boolean;
+  /** The engine keeps which clips belong together (0.50.0). */
+  keepsLinks?: boolean;
 }
 
 /** The audio tracks an engine timeline stores as soloed. */
@@ -665,6 +673,47 @@ function clipOf(ctx: EditContext, id: Id): EngineClip {
  * is flattened into one list: the engine applies it all or nothing.
  */
 export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPlan(ctx)): EngineOp[] {
+  return ctx.keepsLinks ? forPairs(opsFor(op, ctx, plan), ctx) : opsFor(op, ctx, plan);
+}
+
+/** What an op does to a clip, for telling whether its partner has the same done to it in the same edit. */
+function deedOf(o: EngineOp): string | undefined {
+  if (o.op === "move_clip" || o.op === "remove_clip") return o.op;
+  if (o.op === "trim_clip") return `trim ${o.edge}`;
+  return o.op === "split_clip" ? `split ${o.frame}` : undefined;
+}
+
+/**
+ * An edit of the app names every clip it is for, and the engine would take a partner along that isn't named (one on a
+ * locked track, say): such an op says that it is for its clip alone. A pair only this client worked out is put down
+ * as one first: once its clips are elsewhere nothing else would tell.
+ */
+function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
+  const ui = new Map(ctx.seq.clips.map((c) => [c.id, c]));
+  const locked = new Set(ctx.seq.tracks.filter((t) => t.locked).map((t) => t.id));
+  const pairOf = (id: string) => {
+    const link = ui.get(id)?.linkId;
+    return link === undefined ? [] : ctx.seq.clips.filter((c) => c.linkId === link);
+  };
+  const named = new Set(ops.map((o) => (deedOf(o) === undefined ? "" : `${deedOf(o)} ${(o as { id: string }).id}`)));
+  const said = new Set(ops.flatMap((o) => (o.op === "link_clips" ? o.clips : [])));
+  const first = new Map<Id, EngineOp>();
+  const out = ops.map((o): EngineOp => {
+    const deed = deedOf(o);
+    if (deed === undefined) return o;
+    const { id } = o as { id: string };
+    const pair = pairOf(id);
+    if (pair.length < 2) return o;
+    const kept = ctx.clips.get(id)?.link !== undefined;
+    // Deleting it needs no link, and a locked clip can't be given one.
+    const put = !kept && o.op !== "remove_clip" && !said.has(id) && !pair.some((c) => locked.has(c.trackId));
+    if (put) first.set(ui.get(id)!.linkId!, { op: "link_clips", clips: pair.map((c) => c.id) });
+    return (kept || put) && pair.some((c) => !named.has(`${deed} ${c.id}`)) ? ({ ...o, alone: true } as EngineOp) : o;
+  });
+  return [...first.values(), ...out];
+}
+
+function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
   const taken = plan.taken;
   const reason = UNSUPPORTED_EDITS[op.type];
   if (reason) throw unsupported(reason);
@@ -679,7 +728,18 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         const row = op.ops.find((a): a is Extract<EditOp, { type: "addTrack" }> => a.type === "addTrack" && a.track.id === o.clip.trackId);
         if (parseTrackId(plan.rows.get(o.clip.trackId) ?? row?.track.ref ?? o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
       }
-      return op.ops.flatMap((o) => toEngineOps(o, ctx, plan));
+      {
+        const ops = op.ops.flatMap((o) => opsFor(o, ctx, plan));
+        // A picture put in with its sound: they belong together from the start.
+        const added = new Set(ops.flatMap((o) => (o.op === "add_clip" ? [o.id] : [])));
+        const pairs = !ctx.keepsLinks ? [] : op.ops.flatMap((o) => (o.type === "insert" && added.has(soundIdFor(o.id)) ? [{ op: "link_clips" as const, clips: [o.id, soundIdFor(o.id)] }] : []));
+        return [...ops, ...pairs];
+      }
+
+    case "link":
+      if (!ctx.keepsLinks) throw unsupported(LINKS);
+      op.clipIds.forEach((id) => clipOf(ctx, id));
+      return [{ op: "link_clips", clips: op.clipIds, ...(op.linked ? {} : { linked: false as const }) }];
 
     case "insert": {
       const c = op.clip;
@@ -853,7 +913,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "removeTrack": {
       // Only the edge rows: removing their clips removes the row, and no other track is renumbered.
-      // Linked partners elsewhere keep their clips; links are derived (deriveLinks), so they unlink on their own.
+      // Linked partners elsewhere keep their clips (forPairs), and have nothing to be linked to any more.
       const why = removeTrackUnsupported(ctx.seq, op.trackId);
       if (why) throw unsupported(why);
       const ref = trackRef(plan, op.trackId)!;

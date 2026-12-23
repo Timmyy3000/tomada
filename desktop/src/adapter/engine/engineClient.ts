@@ -12,7 +12,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, layerGroupsOf, layersOf, mergeLocal, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mergeLocal, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
@@ -632,6 +632,8 @@ export class EngineClient implements TomadaClient {
         return this.layersTooOld();
       case "layerState":
         return this.keepsState ? null : LAYER_STATE;
+      case "link":
+        return this.keepsLinks ? null : LINKS;
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }
@@ -650,6 +652,10 @@ export class EngineClient implements TomadaClient {
   }
 
   /** Whether hide and lock are the project's; with an older engine a track's are this client's, for the session. */
+  private get keepsLinks(): boolean {
+    return !this.olderThan("0.50.0");
+  }
+
   private get keepsState(): boolean {
     return !this.olderThan(STATE_SINCE);
   }
@@ -843,7 +849,7 @@ export class EngineClient implements TomadaClient {
   private async applyEditNow(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
     const p = await this.require(projectId);
     const plan = newPlan(p);
-    const ops = toEngineOps(op, { ...p, keepsState: this.keepsState }, plan);
+    const ops = toEngineOps(op, { ...p, keepsState: this.keepsState, keepsLinks: this.keepsLinks }, plan);
     if (ops.length === 0) {
       if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...this.historyOf(p), changed: false };
       // Only session-held track settings changed: no engine revision, no undo step.

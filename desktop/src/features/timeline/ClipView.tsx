@@ -1,6 +1,8 @@
 import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import type { EditOp } from "../../domain/edits";
+import { Link2 } from "lucide-react";
+import { create } from "zustand";
 import { levelsOf } from "../../domain/mix";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, MediaAsset, Track } from "../../domain/types";
@@ -29,6 +31,9 @@ export const NO_HANDLERS_REF = { current: NO_HANDLERS };
 
 /** A sound clip's side padding and least width keep its box this wide, however short its time (.clip[data-audio]). */
 export const MIN_SOUND_BOX = 16;
+/** The pair one of whose clips is pointed at: both show that they belong together. */
+const usePointed = create<{ link: string | null }>()(() => ({ link: null }));
+
 /** From this width (px) a clip has room for the marks of what is on it. */
 const MARKED = 60;
 /** The least a sound clip's shown name takes, by name: measured once, not each time its clip comes into view. */
@@ -79,6 +84,7 @@ export const ClipView = memo(function ClipView({
 }) {
   const audio = isAudioTrack(t);
   const lit = useLit(clip.id);
+  const pointed = usePointed((s) => clip.linkId !== undefined && s.link === clip.linkId);
   // The volume line is drawn only while a sound clip is pointed at or selected: calm, and nothing to work out for the rest.
   const [over, setOver] = useState(false);
   const name = clip.text ? (clip.text.words ? `Title · ${clip.text.words}` : "Title") : (asset?.name ?? "Missing media");
@@ -131,7 +137,8 @@ export const ClipView = memo(function ClipView({
   // The colour chosen for the track, else what the clip is (data-tone). Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, ...(t.color ? { "--clip-tint": colorVar(t.color) } : {}) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
-  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${state}`;
+  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${clip.linkId !== undefined ? (audio ? ", linked to its picture" : ", linked to its sound") : ""}${state}`;
+  const chain = clip.linkId !== undefined && (pointed || selected) && width > MARKED && <Link2 size={12} className={styles.chain} data-linked aria-hidden />;
   const levels = audio && (over || selected) ? levelsOf(clip, fps, 0) : null;
   const pps = (drawW / dur) * fps;
   const wave = audio && <Waveform asset={asset} sourceIn={clip.sourceIn} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />;
@@ -156,8 +163,14 @@ export const ClipView = memo(function ClipView({
       data-film={(!audio && !clip.text) || undefined}
       data-keyframed={keyTimes.length > 0 || undefined}
       data-referable={referable || undefined}
-      onPointerEnter={audio ? () => setOver(true) : undefined}
-      onPointerLeave={audio ? () => setOver(false) : undefined}
+      onPointerEnter={() => {
+        if (audio) setOver(true);
+        if (clip.linkId !== undefined) usePointed.setState({ link: clip.linkId });
+      }}
+      onPointerLeave={() => {
+        if (audio) setOver(false);
+        if (clip.linkId !== undefined) usePointed.setState({ link: null });
+      }}
       onPointerDown={(e) => {
         if (referable && e.altKey && e.button === 0) {
           beginItemDrag({ kind: "reference", target: { kind: "clip", clipId: clip.id, label: name, trackRef: t.ref, start, end: start + dur } }, e);
@@ -179,6 +192,7 @@ export const ClipView = memo(function ClipView({
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}
           </span>
+          {!nameHidden && chain}
           {!nameHidden && <UnplayableMark asset={asset} className={styles.unplayable} />}
           {levels && (
             <GainLine
@@ -201,6 +215,7 @@ export const ClipView = memo(function ClipView({
           {!clip.text && <ClipThumb asset={asset} />}
           {lit && <PieceLit lit={lit} over={!clip.text} width={width} ppf={ppf} />}
           {width >= 18 && <span className={styles.name}>{clip.text?.words || name}</span>}
+          {chain}
           <UnplayableMark asset={asset} className={styles.unplayable} />
           {width > MARKED && <ClipFxBadge clip={clip} />}
           {keyTimes.map((at) => (

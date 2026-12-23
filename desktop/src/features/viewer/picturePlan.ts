@@ -37,7 +37,7 @@ const LANES = ["position", "scale", "rotation", "opacity", "effect"];
 /** Whether the viewer draws this video clip as the engine does (Viewer's layerStyle and blurFilter). */
 function drawsClip(c: Json): boolean {
   return (
-    only(c, ["id", "media", "stream", "track", "start", "source_in", "duration", "transform", "framing", "effects", "keyframes", "still"]) &&
+    only(c, ["id", "media", "stream", "track", "start", "source_in", "duration", "transform", "framing", "effects", "keyframes", "still", "link"]) &&
     (none(c.transform) || only(c.transform, ["x", "y", "scale", "rotation", "opacity"])) &&
     (none(c.framing) || ["fit", "fill", "stretch"].includes(c.framing as string)) &&
     (none(c.effects) || (Array.isArray(c.effects) && c.effects.every((e) => only(e, ["id", "effect", "radius", "bypass"]) && e.effect === "blur"))) &&

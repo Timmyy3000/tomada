@@ -231,6 +231,8 @@
 .clip > .thumbEmpty { display: flex; align-items: center; padding-left: var(--space-8); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip[data-audio] .name { flex: none; max-width: 100%; }
+/* Beside its name while the pair is pointed at or selected: it belongs together with another clip. */
+.chain { flex: none; margin-top: 2px; }
 .clip[data-audio] > .name[data-hidden] { visibility: hidden; position: absolute; }
 .clip > .wave { position: absolute; left: 0; top: 0; display: block; }
 .wave path { fill: none; stroke: var(--clip-audio-wave); stroke-width: 1.5; }
