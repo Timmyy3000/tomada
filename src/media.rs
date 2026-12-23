@@ -243,6 +243,14 @@ impl Index {
         Ok(self.pts.partition_point(|p| *p <= ticks).max(1) as i64 - 1)
     }
 
+    /// The frame on screen just before source time `s`: what a clip that goes
+    /// backwards comes to there. At or before the first frame, the first.
+    pub fn frame_before(&self, s: Time) -> Result<i64> {
+        let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
+        let ticks = s.over(tb)?.ceil();
+        Ok(self.pts.partition_point(|p| *p < ticks).max(1) as i64 - 1)
+    }
+
     /// The first and last frame on screen from `start` to `end`, exclusive.
     pub fn shown(&self, start: Time, end: Time) -> Result<(i64, i64)> {
         let (first, last) = (self.frame_at(start)?, self.frame_at(end)?);
@@ -861,11 +869,24 @@ fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>
     pick
 }
 
+/// The sum of all of `these`, in halves of halves: FFmpeg 9 refuses an
+/// expression more than 100 deep, and a plain sum is as deep as it is long.
+fn any(these: &[String]) -> String {
+    match these {
+        [] => "0".into(),
+        [one] => one.clone(),
+        _ => {
+            let (a, b) = these.split_at(these.len() / 2);
+            format!("({}+{})", any(a), any(b))
+        }
+    }
+}
+
 /// [`pick`] for the frames `wanted` alone, in rising order: what lies between
 /// them is decoded and neither converted nor passed on.
 fn pick_among(c: &mut Command, file: &Path, wanted: &[(i64, i64)], seek: Option<&Seek>) -> String {
     c.arg("-noautorotate");
-    let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>().join("+");
+    let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| any(&wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>());
     let pick = match seek {
         Some(s) => {
             c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
@@ -1181,10 +1202,10 @@ impl FrameReader {
     /// [`FrameReader::open`] for the frames `wanted` alone, in rising order,
     /// the first and the last of them included. The ones between are decoded
     /// and go no further, which is most of what a frame costs.
-    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>) -> Result<FrameReader> {
+    pub fn open_among(file: &Path, width: u32, height: u32, wanted: &[i64], index: &Index, matrix: Option<&str>, clear: Option<&str>, threads: Option<u32>) -> Result<FrameReader> {
         let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else { return Err(err("no source frame was asked for")) };
         let among = wanted.iter().map(|f| Some((*f, *index.pts.get(*f as usize)?))).collect::<Option<Vec<_>>>().ok_or_else(|| err(format!("source frame {last} is not in the file")))?;
-        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads: None, clear: clear.map(String::from) };
+        let run = Run { file: file.to_path_buf(), part: None, first: *first, last: *last, among: Some(among), matrix: read_as(height, matrix), threads, clear: clear.map(String::from) };
         FrameReader::start(run, (width, height), index.seek(*first, *last).as_ref())
     }
 
@@ -1881,14 +1902,18 @@ mod probe_tests {
             }).unwrap_or_else(|e| panic!("{wanted:?}: {e}"));
             assert_eq!(n, 3, "{wanted:?}");
             // A reader for these alone gives them, passing one by, and no other.
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
             for f in [wanted[0], wanted[2]] {
                 assert!(some.reaches(f) && some.frame(f).unwrap() == &of[f as usize][..], "{wanted:?}: {f}");
             }
             assert!(!some.reaches(wanted[1]) && some.frame(wanted[2] + 1).is_err());
-            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None).unwrap();
+            let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None, None).unwrap();
             assert!(!some.reaches(wanted[0] + 1) && some.frame(wanted[0] + 1).is_err(), "{wanted:?}: one between them");
         }
+        // However many there are, FFmpeg takes them.
+        let many = any(&(0..400).map(|f| format!("eq(n,{f})")).collect::<Vec<_>>());
+        let depth = many.chars().scan(0, |at, c| { *at += (c == '(') as i32 - (c == ')') as i32; Some(*at) }).max();
+        assert!(depth <= Some(12) && many.matches("eq(").count() == 400, "{depth:?}");
         let mut n = 0;
         picked_frames(&file, 160, 90, &index, &[1, 2, 3], |_, _| { n += 1; n < 2 }).unwrap();
         assert_eq!(n, 2, "stops when told");
