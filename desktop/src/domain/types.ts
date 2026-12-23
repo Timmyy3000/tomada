@@ -253,6 +253,11 @@ export interface CaptionStyle {
   position: "bottom" | "middle" | "top";
   /** None draws the text with a shadow; Box puts it on a contrast backing. */
   background: "none" | "box";
+  /** #rrggbb, as is the outline's. */
+  color: string;
+  outlineColor: string;
+  /** How far the outline reaches out from the letters; 0 is none. */
+  outline: number;
 }
 
 /** One caption: start inclusive, end exclusive, in project frames. */

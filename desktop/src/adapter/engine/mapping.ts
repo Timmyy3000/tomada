@@ -55,18 +55,22 @@ export const SOUND_SUFFIX = "-sound";
 export const soundIdFor = (videoId: string) => `${videoId}${SOUND_SUFFIX}`;
 
 /**
- * Linked picture and sound. The engine stores no links; picture and sound are
- * separate clips. Two rules link them, so links survive restarts and clips
- * another client made are linked too:
+ * Linked picture and sound. The engine keeps links since 0.50.0: clips with the same `link` belong together, and one
+ * whose link no other has was separated. Older projects, and what an older agent made, say nothing of it. Among clips
+ * without a link two rules find the pairs:
  * - the app's own: a video clip X and an audio clip `X-sound`;
  * - any other video clip and audio clip of the same file at the same place:
  *   same media, start, source in and duration (an agent's vA and aA), one to one.
  *   An `X-sound` whose X is gone stays unlinked: it was another clip's sound.
- * The UI link id is `link-X`, X the picture.
+ * The UI link id is `link-X`, X the picture; of a link the engine keeps, `linked-` and that.
  */
-export function deriveLinks(clips: EngineClip[]): Map<string, Id> {
-  const audio = new Set(clips.filter((c) => c.stream === "audio").map((c) => c.id));
+export function deriveLinks(all: EngineClip[]): Map<string, Id> {
   const links = new Map<string, Id>();
+  const kept = new Map<string, string[]>();
+  for (const c of all) if (c.link !== undefined) kept.set(c.link, [...(kept.get(c.link) ?? []), c.id]);
+  for (const [link, ids] of kept) if (ids.length > 1) for (const id of ids) links.set(id, `linked-${link}`);
+  const clips = all.filter((c) => c.link === undefined);
+  const audio = new Set(clips.filter((c) => c.stream === "audio").map((c) => c.id));
   for (const c of clips) {
     if (c.stream !== "video" || !audio.has(soundIdFor(c.id))) continue;
     links.set(c.id, `link-${c.id}`);
@@ -250,7 +254,8 @@ const BUNDLED_FONT = DEFAULT_CAPTION_STYLE.font;
 
 /** An engine style as the app's fields; the bundled font is the app's "DM Sans", an imported one stays its hash. */
 function styleFromEngine(s: EngineCaptionStyle | undefined): Partial<CaptionStyle> {
-  return Object.fromEntries(Object.entries(s ?? {}).filter(([, v]) => v !== undefined)) as Partial<CaptionStyle>;
+  const { outline_color: outlineColor, outline_width: outline, ...rest } = s ?? {};
+  return Object.fromEntries(Object.entries({ ...rest, outlineColor, outline }).filter(([, v]) => v !== undefined)) as Partial<CaptionStyle>;
 }
 
 /**
@@ -280,14 +285,25 @@ export function captionsFromEngine(c: EngineCaptions, fps: Rational): CaptionTra
  * imported into the project (a media hash), as the engine draws nothing else.
  */
 function styleToEngine(s: Partial<CaptionStyle>, ctx: EditContext): EngineCaptionStyle {
-  const { font, ...rest } = s;
+  const { font, outlineColor, outline, ...rest } = s;
   if (font !== undefined && font !== BUNDLED_FONT && !ctx.media.has(font)) throw unsupported(CAPTION_FONT);
-  return { ...rest, ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
+  return { ...rest, ...(outlineColor === undefined ? {} : { outline_color: outlineColor }), ...(outline === undefined ? {} : { outline_width: outline }), ...(font !== undefined && font !== BUNDLED_FONT ? { font } : {}) };
 }
 
 export const CAPTION_FONT_CUE = "One caption can’t use DM Sans while all captions use an imported font. Set DM Sans for all captions instead.";
 
+export const CAPTION_LOOK = "This Tomada’s engine is too old for a colour or an outline of captions. Update Tomada.";
+
 export const CAPTION_FONT = "The engine draws captions in DM Sans for now. Other fonts need importing, which isn’t built yet.";
+
+/** What 0.50.0 added to a style. */
+const LOOK = [["color", "color"], ["outlineColor", "outline_color"], ["outline", "outline_width"]] as const;
+/** The track's style without what of that is as it begins: an older engine refuses an edit that says it. */
+function plainly(style: CaptionStyle): Partial<CaptionStyle> {
+  const out: Partial<CaptionStyle> = { ...style };
+  for (const [key] of LOOK) if (style[key] === DEFAULT_CAPTION_STYLE[key]) delete out[key];
+  return out;
+}
 
 /** A cue's style, left out when it has no field: the engine refuses an empty one. */
 const cueStyle = (s: EngineCaptionStyle | undefined) => (s && Object.keys(s).length ? { style: s } : {});
@@ -303,7 +319,7 @@ function captionsToEngine(t: CaptionTrack, ctx: EditContext): EngineCaptions {
       ...(q.heard !== undefined ? { heard: q.heard } : {}),
       ...cueStyle(q.style && styleToEngine(q.style, ctx)),
     })),
-    style: styleToEngine(t.style, ctx),
+    style: styleToEngine(plainly(t.style), ctx),
     ...(t.hidden ? { hidden: true } : {}),
     ...(t.locked ? { locked: true } : {}),
     ...(source && source.stream === "audio" && t.source ? { source: { track: source.track, stamp: t.source.stamp } } : {}),
@@ -558,6 +574,8 @@ function resetOps(op: Extract<EditOp, { type: "reset" }>, ctx: EditContext): Eng
 export const LAYER_STATE = "This Tomada’s engine can’t hide or lock text and graphics yet.";
 
 /** Reasons shown for edits the engine can't do. */
+export const LINKS = "This Tomada’s engine is too old to keep which clips belong together. Update Tomada.";
+
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
   props: "The engine has no per-clip sound or text settings yet.",
   frame: "The engine fixes the frame size when the project is made, and its backdrop is an image.",
@@ -594,6 +612,8 @@ export interface EditContext {
   storedSolo?: ReadonlySet<Id>;
   /** The engine stores hide and lock (contract 0.41); an older one leaves a track's to this client, for the session. */
   keepsState?: boolean;
+  /** The engine keeps which clips belong together (0.50.0). */
+  keepsLinks?: boolean;
 }
 
 /** The audio tracks an engine timeline stores as soloed. */
@@ -668,6 +688,49 @@ function clipOf(ctx: EditContext, id: Id): EngineClip {
  * is flattened into one list: the engine applies it all or nothing.
  */
 export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPlan(ctx)): EngineOp[] {
+  return ctx.keepsLinks ? forPairs(opsFor(op, ctx, plan), ctx) : opsFor(op, ctx, plan);
+}
+
+/** What an op does to a clip, for telling whether its partner has the same done to it in the same edit. */
+function deedOf(o: EngineOp): string | undefined {
+  if (o.op === "move_clip" || o.op === "remove_clip") return o.op;
+  if (o.op === "trim_clip") return `trim ${o.edge}`;
+  return o.op === "split_clip" ? "split" : undefined;
+}
+
+/**
+ * An edit of the app names every clip it is for, and the engine would take a partner along that isn't named (one on a
+ * locked track, say): such an op says that it is for its clip alone. A split only when the partner is under the cut too:
+ * of one that isn't, the engine knows which half it goes on with. A pair only this client worked out is put down as one
+ * first: once its clips are elsewhere nothing else would tell.
+ */
+function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
+  const ui = new Map(ctx.seq.clips.map((c) => [c.id, c]));
+  const locked = new Set(ctx.seq.tracks.filter((t) => t.locked).map((t) => t.id));
+  const pairOf = (id: string) => {
+    const link = ui.get(id)?.linkId;
+    return link === undefined ? [] : ctx.seq.clips.filter((c) => c.linkId === link);
+  };
+  const named = new Set(ops.map((o) => (deedOf(o) === undefined ? "" : `${deedOf(o)} ${(o as { id: string }).id}`)));
+  const said = new Set(ops.flatMap((o) => (o.op === "link_clips" ? o.clips : [])));
+  const first = new Map<Id, EngineOp>();
+  const out = ops.map((o): EngineOp => {
+    const deed = deedOf(o);
+    if (deed === undefined) return o;
+    const { id } = o as { id: string };
+    const pair = pairOf(id);
+    if (pair.length < 2) return o;
+    const kept = ctx.clips.get(id)?.link !== undefined;
+    // Deleting it needs no link, and a locked clip can't be given one.
+    const put = !kept && o.op !== "remove_clip" && !said.has(id) && !pair.some((c) => locked.has(c.trackId));
+    if (put) first.set(ui.get(id)!.linkId!, { op: "link_clips", clips: pair.map((c) => c.id) });
+    const left = pair.some((c) => !named.has(`${deed} ${c.id}`) && (o.op !== "split_clip" || (o.frame > c.start && o.frame < c.start + c.duration)));
+    return (kept || put) && left ? ({ ...o, alone: true } as EngineOp) : o;
+  });
+  return [...first.values(), ...out];
+}
+
+function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
   const taken = plan.taken;
   const reason = UNSUPPORTED_EDITS[op.type];
   if (reason) throw unsupported(reason);
@@ -682,7 +745,18 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         const row = op.ops.find((a): a is Extract<EditOp, { type: "addTrack" }> => a.type === "addTrack" && a.track.id === o.clip.trackId);
         if (parseTrackId(plan.rows.get(o.clip.trackId) ?? row?.track.ref ?? o.clip.trackId)?.stream === "video") plan.pictureFor.set(o.clip.linkId, o.id);
       }
-      return op.ops.flatMap((o) => toEngineOps(o, ctx, plan));
+      {
+        const ops = op.ops.flatMap((o) => opsFor(o, ctx, plan));
+        // A picture put in with its sound: they belong together from the start.
+        const added = new Set(ops.flatMap((o) => (o.op === "add_clip" ? [o.id] : [])));
+        const pairs = !ctx.keepsLinks ? [] : op.ops.flatMap((o) => (o.type === "insert" && added.has(soundIdFor(o.id)) ? [{ op: "link_clips" as const, clips: [o.id, soundIdFor(o.id)] }] : []));
+        return [...ops, ...pairs];
+      }
+
+    case "link":
+      if (!ctx.keepsLinks) throw unsupported(LINKS);
+      op.clipIds.forEach((id) => clipOf(ctx, id));
+      return [{ op: "link_clips", clips: op.clipIds, ...(op.linked ? {} : { linked: false as const }) }];
 
     case "insert": {
       const c = op.clip;
@@ -766,11 +840,13 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       // One split_clip per clip (contract 0.11.0): the engine keeps fades and
       // level changes on their side of the cut and refuses a cut it can't make.
       const ops: EngineOp[] = [];
-      // A linked pair always splits together, so neither half loses its link.
+      // A linked pair splits together, so neither half loses its link; but not a partner on a locked track: that one is
+      // left as it is, as the app says (splitPlan), and the engine is told so (forPairs).
+      const locked = new Set(ctx.seq.tracks.filter((t) => t.locked).map((t) => t.id));
       const ids = new Set(op.clipIds);
       for (const id of op.clipIds) {
         const link = ctx.seq.clips.find((c) => c.id === id)?.linkId;
-        if (link) for (const c of ctx.seq.clips) if (c.linkId === link) ids.add(c.id);
+        if (link) for (const c of ctx.seq.clips) if (c.linkId === link && !locked.has(c.trackId)) ids.add(c.id);
       }
       const targets = [...ids]
         .map((id) => ({ ui: ctx.seq.clips.find((c) => c.id === id), c: clipOf(ctx, id) }))
@@ -856,7 +932,7 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 
     case "removeTrack": {
       // Only the edge rows: removing their clips removes the row, and no other track is renumbered.
-      // Linked partners elsewhere keep their clips; links are derived (deriveLinks), so they unlink on their own.
+      // Linked partners elsewhere keep their clips (forPairs), and have nothing to be linked to any more.
       const why = removeTrackUnsupported(ctx.seq, op.trackId);
       if (why) throw unsupported(why);
       const ref = trackRef(plan, op.trackId)!;
@@ -949,6 +1025,9 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
         const own = op.cueId ? (track?.cues.find((c) => c.id === op.cueId)?.style?.font ?? BUNDLED_FONT) : trackFont;
         if (own !== BUNDLED_FONT) fields.font = null;
       }
+      // As every track begins: cleared, so that the state says nothing of it. The history keeps what was set before: an
+      // older Tomada doesn't open the project again for it.
+      if (!op.cueId) for (const [app, engine] of LOOK) if (op.patch[app] === DEFAULT_CAPTION_STYLE[app]) fields[engine] = null;
       return Object.keys(fields).length ? [{ op: "set_caption_style", ...cue, ...fields }] : [];
     }
 

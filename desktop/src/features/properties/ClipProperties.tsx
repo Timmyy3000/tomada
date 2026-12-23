@@ -1,6 +1,8 @@
 import { useContext, useEffect, useRef } from "react";
 import { AudioLines, Film, Image, Music, RotateCcw, Trash2, Type } from "lucide-react";
+import { Button } from "../../components/Button";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
+import { PropertyRow } from "../../components/Section";
 import { clipName } from "../../domain/clips";
 import { clipEnd } from "../../domain/edits";
 import { effectName, effectsOf } from "../../domain/effects";
@@ -9,8 +11,9 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { isPictureClip } from "../effects/parts";
 import { factsOf } from "./AssetFacts";
 import { EffectsSection } from "./EffectsSection";
-import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, Poster, seconds, tenths, Times, Why } from "./parts";
+import { clock, Fact, Fold, Head, Held, Main, More, OpenSection, pairFrom, Poster, seconds, tenths, Times, Why } from "./parts";
 import { TransformSection } from "./TransformSection";
+import styles from "./parts.module.css";
 
 /** What a clip is, in a word, and its icon where it has no picture. */
 export function clipKind(project: Project, clip: Clip): { kind: string; Icon: typeof Film } {
@@ -26,6 +29,7 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
   const name = clipName(project.media, clip, "Clip");
   const group = clip.linkId ? project.sequence.clips.filter((c) => c.linkId === clip.linkId) : [clip];
   const ids = group.map((c) => c.id);
+  const partners = group.filter((c) => c.id !== clip.id);
   const tracks = group.map((c) => project.sequence.tracks.find((t) => t.id === c.trackId)!);
   // Linked clips trim together, so a lock on any of their tracks holds them all.
   const lockedTracks = tracks.filter((t) => t?.locked);
@@ -104,6 +108,14 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
           <Held by={locked}>
             <TransformSection project={project} clip={clip} name={name} locked={locked} />
           </Held>
+        )}
+        {partners.length > 0 && !api.getState().unsupported("link") && (
+          <PropertyRow label={picture ? "Its sound" : "Its picture"}>
+            <span className={styles.on}>on {partners.map((c) => project.sequence.tracks.find((t) => t.id === c.trackId)?.ref).join(" and ")}</span>
+            <Button title="Each goes by itself from here on  Ctrl+L" disabled={!!locked} onClick={(e) => void pairFrom(e.currentTarget, clip.id)}>
+              Separate
+            </Button>
+          </PropertyRow>
         )}
       </Main>
       <Held by={locked}>

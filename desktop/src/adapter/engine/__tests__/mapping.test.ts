@@ -1,3 +1,5 @@
+import { DEFAULT_CAPTION_STYLE } from "../../../domain/captions";
+import type { CaptionStyle } from "../../../domain/types";
 import type { EditOp } from "../../../domain/edits";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient } from "../engineClient";
@@ -211,7 +213,7 @@ describe("UI edits -> engine ops", () => {
 
   it("maps caption edits to the 0.35.0 ops, frames as exact seconds, the bundled font left out (18)", () => {
     const c = ctx([], { captions: { cues: [{ id: "q1", start: "1", end: "2", text: "Hi." }] } });
-    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" } as const;
+    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 } as const;
     expect(
       toEngineOps(
         {
@@ -257,8 +259,24 @@ describe("UI edits -> engine ops", () => {
     }
   });
 
+  it("maps a caption's colour and outline, and leaves no trace of them where they are as every track begins (0.50.0)", () => {
+    const cue = { id: "q1", start: "1", end: "2", text: "Hi." };
+    const c = ctx([], { captions: { cues: [{ ...cue, style: { outline_width: 0 } }], style: { color: "#ffd400", outline_width: 8 } } });
+    expect(c.seq.captions!.style).toMatchObject({ color: "#ffd400", outlineColor: "#000000", outline: 8 });
+    expect(c.seq.captions!.cues[0]!.style).toEqual({ outline: 0 });
+    const style = (patch: Partial<CaptionStyle>, cueId?: string) => toEngineOps({ type: "captionStyle", ...(cueId ? { cueId } : {}), patch }, c);
+    expect(style({ outlineColor: "#cc0000", outline: 4 })).toEqual([{ op: "set_caption_style", outline_color: "#cc0000", outline_width: 4 }]);
+    // Back to white or to no outline: the track's is cleared, one caption's says so over the track's.
+    expect(style({ color: "#ffffff" })).toEqual([{ op: "set_caption_style", color: null }]);
+    expect(style({ outline: 0 })).toEqual([{ op: "set_caption_style", outline_width: null }]);
+    expect(style({ color: "#ffffff" }, "q1")).toEqual([{ op: "set_caption_style", cue: "q1", color: "#ffffff" }]);
+    const whole = (look: Partial<CaptionStyle>) => (toEngineOps({ type: "setCaptions", captions: { ...c.seq.captions!, style: { ...DEFAULT_CAPTION_STYLE, ...look }, cues: [] } }, c)[0] as { captions: { style: object } }).captions.style;
+    expect(whole({})).toEqual({ weight: 600, size: 72, position: "bottom", background: "none" });
+    expect(whole({ outline: 6 })).toEqual({ weight: 600, size: 72, position: "bottom", background: "none", outline_width: 6 });
+  });
+
   it("leaves out a cue style with no field left in set_captions, which the engine refuses", () => {
-    const captions = { id: "cc", style: { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" }, cues: [{ id: "q1", start: 0, end: 30, text: "Hi.", style: { font: "DM Sans" } }] } as const;
+    const captions = { id: "cc", style: { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 }, cues: [{ id: "q1", start: 0, end: 30, text: "Hi.", style: { font: "DM Sans" } }] } as const;
     const [op] = toEngineOps({ type: "setCaptions", captions: { ...captions, cues: [...captions.cues] } }, ctx([]));
     expect(op).toMatchObject({ op: "set_captions" });
     expect((op as { captions: { cues: object[] } }).captions.cues).toEqual([{ id: "q1", start: "0", end: "1", text: "Hi." }]);
@@ -282,7 +300,7 @@ describe("UI edits -> engine ops", () => {
         { id: "q1", start: 30, end: 74, text: "Welcome back.", heard: "Welcome back" },
         { id: "q2", start: 76, end: 120, text: "Two", style: { position: "top", font: M } },
       ],
-      style: { font: "DM Sans", weight: 600, size: 64, position: "bottom", background: "box" },
+      style: { font: "DM Sans", weight: 600, size: 64, position: "bottom", background: "box", color: "#ffffff", outlineColor: "#000000", outline: 0 },
       hidden: true,
       source: { trackId: "A1", stamp: "s" },
     });
@@ -772,5 +790,98 @@ describe("an image (0.48.0)", () => {
     expect(toSequence(tl, { width: 1920, height: 1080 }, fps).clips[0]).toMatchObject({ start: 60, duration: 1800, sourceIn: 0, still: true, framing: "fit" });
     const drawnOut = { ...tl, clips: [{ ...tl.clips[0]!, source_in: "-2" }] };
     expect(toSequence(drawnOut, { width: 1920, height: 1080 }, fps).clips[0]).toMatchObject({ start: 60, duration: 1800, sourceIn: 0, still: true });
+  });
+});
+
+describe("links the engine keeps (0.50.0)", () => {
+  const linked = (c: EngineClip, link: string): EngineClip => ({ ...c, link });
+  const pair = (link?: string, sound = "0") => [clip("v", "video", 0, "0", "2"), clip("s", "audio", 0, sound, "2")].map((c) => (link ? linked(c, link) : c));
+  const ops = (op: EditOp, clips: EngineClip[], more: Partial<EditContext> = {}) => toEngineOps(op, { ...ctx(clips), keepsLinks: true, ...more });
+
+  it("go before what names and places say, and one alone is a clip separated on purpose", () => {
+    const links = deriveLinks([linked(clip("a", "video", 0, "0", "1"), "l1"), linked(clip("b", "audio", 0, "5", "1"), "l1"), linked(clip("x", "video", 1, "0", "1"), "x"), linked(clip("x-sound", "audio", 1, "0", "1"), "x-sound")]);
+    expect([links.get("a"), links.get("b"), links.has("x"), links.has("x-sound")]).toEqual(["linked-l1", "linked-l1", false, false]);
+    // Neither has one: as in every older project.
+    expect(deriveLinks([clip("x", "video", 1, "0", "1"), clip("x-sound", "audio", 1, "0", "1")]).get("x")).toBe("link-x");
+    // Only one of them was ever linked: no pair to work out.
+    expect(deriveLinks([linked(clip("x", "video", 1, "0", "1"), "x"), clip("x-sound", "audio", 1, "0", "1")]).size).toBe(0);
+  });
+
+  it("separates and links, as one step each", () => {
+    expect(ops({ type: "link", clipIds: ["v", "s"], linked: false }, pair("l1"))).toEqual([{ op: "link_clips", clips: ["v", "s"], linked: false }]);
+    expect(ops({ type: "link", clipIds: ["v", "s"], linked: true }, pair("l1"))).toEqual([{ op: "link_clips", clips: ["v", "s"] }]);
+    expect(() => toEngineOps({ type: "link", clipIds: ["v", "s"], linked: true }, ctx(pair()))).toThrow("too old");
+  });
+
+  it("does what the app says to both, and alone what it says to one", () => {
+    const move = (clipIds: string[]): EditOp => ({ type: "move", clipIds, delta: 30 });
+    expect(ops(move(["v", "s"]), pair("l1"))).toEqual([{ op: "move_clip", id: "v", delta_frames: 30 }, { op: "move_clip", id: "s", delta_frames: 30 }]);
+    expect(ops(move(["v"]), pair("l1"))).toEqual([{ op: "move_clip", id: "v", delta_frames: 30, alone: true }]);
+    expect(ops({ type: "delete", clipIds: ["s"] }, pair("l1"))).toEqual([{ op: "remove_clip", id: "s", alone: true }]);
+    // The other edge of the other clip is another thing.
+    const trims: EditOp = { type: "batch", ops: [{ type: "trim", clipId: "v", edge: "start", delta: 3 }, { type: "trim", clipId: "s", edge: "end", delta: -3 }] };
+    expect(ops(trims, pair("l1")).map((o) => (o as { alone?: true }).alone)).toEqual([true, true]);
+    // One that is linked to nothing needs no word.
+    expect(ops(move(["v"]), pair("l1").slice(0, 1))).toEqual([{ op: "move_clip", id: "v", delta_frames: 30 }]);
+  });
+
+  it("changes one of a pair where the app means one: Alt on an edge, Alt+click and Delete, a track that goes", () => {
+    // As useClipDrag sends an edge dragged with Alt.
+    const edge: EditOp = { type: "batch", ops: [{ type: "trim", clipId: "s", edge: "end", delta: -5 }] };
+    expect(ops(edge, pair("l1"))).toEqual([{ op: "trim_clip", id: "s", edge: "end", delta_frames: -5, alone: true }]);
+    expect(ops({ type: "delete", clipIds: ["v"] }, pair("l1"))).toEqual([{ op: "remove_clip", id: "v", alone: true }]);
+    // Only to another track: its partner stays where it is.
+    const up = [...pair("l1"), clip("w", "video", 1, "5", "1")];
+    expect(ops({ type: "move", clipIds: ["v", "s"], delta: 0, tracks: { v: "V2" } }, up)).toEqual([{ op: "move_clip", id: "v", track: 1, alone: true }]);
+    // The upper track goes with what is on it; the sounds of its clips are on another one, and stay.
+    const upper = [clip("w", "video", 0, "0", "1"), linked(clip("v", "video", 1, "0", "2"), "l1"), linked(clip("v2", "video", 1, "4", "1"), "l2"), linked(clip("s", "audio", 0, "0", "2"), "l1"), linked(clip("s2", "audio", 0, "4", "1"), "l2")];
+    expect(ops({ type: "removeTrack", trackId: "V2" }, upper)).toEqual([{ op: "remove_clip", id: "v", alone: true }, { op: "remove_clip", id: "v2", alone: true }]);
+    // A pair only its names tell of: the engine takes nothing along.
+    expect(ops({ type: "delete", clipIds: ["v"] }, pair())).toEqual([{ op: "remove_clip", id: "v" }]);
+  });
+
+  it("means some of several linked clips, not the rest", () => {
+    const three = [...pair("l1"), linked(clip("mic", "audio", 1, "0", "2"), "l1")];
+    expect(ops({ type: "move", clipIds: ["v", "s"], delta: 3 }, three).map((o) => (o as { alone?: true }).alone)).toEqual([true, true]);
+    expect(ops({ type: "move", clipIds: ["v", "s", "mic"], delta: 3 }, three).some((o) => "alone" in o)).toBe(false);
+  });
+
+  it("splits both at one moment, and leaves a partner that isn't under the cut to the engine", () => {
+    const split = (clips: EngineClip[]) => ops({ type: "split", clipIds: ["v"], at: 30 }, clips);
+    expect(split(pair("l1")).map((o) => o.op)).toEqual(["split_clip", "split_clip"]);
+    expect(split(pair("l1", "4"))).toEqual([{ op: "split_clip", id: "v", frame: 30, new_id: "v-30" }]);
+    // Under the cut, and its track is locked: it stays whole, as the app says it does.
+    const held = (clips: EngineClip[]) => {
+      const { seq } = ctx(clips);
+      return ops({ type: "split", clipIds: ["v"], at: 30 }, clips, { seq: { ...seq, tracks: seq.tracks.map((t) => (t.id === "A1" ? { ...t, locked: true } : t)) } });
+    };
+    expect(held(pair("l1"))).toEqual([{ op: "split_clip", id: "v", frame: 30, new_id: "v-30", alone: true }]);
+    expect(held(pair("l1", "4"))).toEqual([{ op: "split_clip", id: "v", frame: 30, new_id: "v-30" }]);
+    // The engine knows nothing of this pair.
+    expect(held(pair())).toEqual([{ op: "split_clip", id: "v", frame: 30, new_id: "v-30" }]);
+  });
+
+  it("puts a pair of an older project down as one with its first edit, once", () => {
+    const both: EditOp = { type: "move", clipIds: ["v", "s"], delta: 30 };
+    expect(ops(both, pair())).toEqual([{ op: "link_clips", clips: ["v", "s"] }, { op: "move_clip", id: "v", delta_frames: 30 }, { op: "move_clip", id: "s", delta_frames: 30 }]);
+    expect(ops({ type: "move", clipIds: ["v"], delta: 30 }, pair())).toEqual([{ op: "link_clips", clips: ["v", "s"] }, { op: "move_clip", id: "v", delta_frames: 30, alone: true }]);
+    // Both go: nothing to say. Separated: that is what is said.
+    expect(ops({ type: "delete", clipIds: ["v", "s"] }, pair())).toEqual([{ op: "remove_clip", id: "v" }, { op: "remove_clip", id: "s" }]);
+    expect(ops({ type: "link", clipIds: ["v", "s"], linked: false }, pair())).toHaveLength(1);
+    // An older engine is told nothing of it.
+    expect(toEngineOps(both, ctx(pair()))).toHaveLength(2);
+  });
+
+  it("leaves a pair with a locked track as it was, and moves what isn't locked by itself", () => {
+    const c = ctx(pair());
+    const seq = { ...c.seq, tracks: c.seq.tracks.map((t) => (t.id === "A1" ? { ...t, locked: true } : t)) };
+    expect(ops({ type: "move", clipIds: ["v"], delta: 30 }, pair(), { seq })).toEqual([{ op: "move_clip", id: "v", delta_frames: 30 }]);
+  });
+
+  it("links a picture put in with its sound from the start", () => {
+    const base = { assetId: M, start: 30, sourceIn: 0, duration: 45, linkId: "l-1" };
+    const out = ops({ type: "batch", ops: [{ type: "insert", id: "c", clip: { ...base, trackId: "V1" } }, { type: "insert", id: "d", clip: { ...base, trackId: "A1" } }] }, []);
+    expect(out.map((o) => o.op)).toEqual(["add_clip", "add_clip", "link_clips"]);
+    expect(out[2]).toEqual({ op: "link_clips", clips: ["c", "c-sound"] });
   });
 });

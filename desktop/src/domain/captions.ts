@@ -7,8 +7,8 @@ import type { CaptionStyle, CaptionTrack, Cue, Frames, Id, Sequence } from "./ty
  * cue is made, when they're mapped to frames once (Alpha-UX/18 core.md).
  */
 
-/** 18F: DM Sans Semibold, 72 px at project resolution, bottom centre, no backing (a shadow instead). */
-export const DEFAULT_CAPTION_STYLE: CaptionStyle = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" };
+/** 18F: DM Sans Semibold, 72 px at project resolution, bottom centre, white, no outline and no backing (a shadow instead). */
+export const DEFAULT_CAPTION_STYLE: CaptionStyle = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 };
 
 /** A word as recognition gives it: seconds on the project timeline. */
 export interface TimedWord {

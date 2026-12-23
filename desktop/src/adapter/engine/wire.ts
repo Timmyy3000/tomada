@@ -15,6 +15,8 @@ export interface EngineClip {
   start: Time;
   source_in: Time;
   duration: Time;
+  /** Clips with the same one belong together; one no other clip has was separated on purpose (0.50.0). */
+  link?: string;
   /** Audio only: level changes and fades, present when set. */
   gains?: EngineGain[];
   fade_in?: Time;
@@ -135,10 +137,14 @@ export interface EngineCaptionStyle {
   size?: number;
   position?: "bottom" | "middle" | "top";
   background?: "none" | "box";
+  /** #rrggbb, and how far the outline reaches past the letters, in pixels (0.50.0). */
+  color?: string;
+  outline_color?: string;
+  outline_width?: number;
 }
 
-/** set_caption_style's fields: null clears one, so the next level shows (0.36.1). The app only clears the font. */
-export type EngineCaptionStylePatch = Omit<EngineCaptionStyle, "font"> & { font?: string | null };
+/** set_caption_style's fields: null clears one, so the next level shows (0.36.1). */
+export type EngineCaptionStylePatch = { [K in keyof EngineCaptionStyle]?: EngineCaptionStyle[K] | null };
 
 /** One cue: exact timeline seconds, start inclusive, end exclusive. */
 export interface EngineCue {
@@ -257,9 +263,11 @@ export interface EngineRedo {
 /** Engine edit ops this client emits. */
 export type EngineOp =
   | { op: "add_clip"; id: string; media: string; stream: "video" | "audio"; track: number; start: Time; source_in: Time; duration: Time }
-  | { op: "move_clip"; id: string; delta_frames?: number; track?: number }
-  | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time }
-  | { op: "remove_clip"; id: string }
+  | { op: "move_clip"; id: string; delta_frames?: number; track?: number; alone?: true }
+  | { op: "trim_clip"; id: string; edge: "start" | "end"; delta_frames?: number; to?: Time; alone?: true }
+  | { op: "remove_clip"; id: string; alone?: true }
+  /** Clips belong together, or each goes by itself (0.50.0, docs/linked-clips.md). Without `alone`, what is done to one is done to both. */
+  | { op: "link_clips"; clips: string[]; linked?: false }
   | { op: "add_effect"; clip: string; effect: string; radius: number; id?: string; index?: number }
   | { op: "update_effect"; clip: string; id: string; radius?: number; bypass?: boolean; index?: number }
   | { op: "remove_effect"; clip: string; id: string }
@@ -271,7 +279,7 @@ export type EngineOp =
   | ({ op: "move_keyframe"; clip: string; from: Time; to: Time } & EngineLaneRef)
   | ({ op: "remove_keyframe"; clip: string; at: Time } & EngineLaneRef)
   | ({ op: "clear_keyframes"; clip: string } & EngineLaneRef)
-  | { op: "split_clip"; id: string; frame: number; new_id: string }
+  | { op: "split_clip"; id: string; frame: number; new_id: string; alone?: true }
   | { op: "set_track"; track: number; muted?: boolean; solo?: boolean; role?: AudioRole; gain_db?: number; locked?: boolean }
   | { op: "set_track"; stream: "video"; track: number; hidden?: boolean; locked?: boolean }
   | { op: "set_master_gain"; gain_db: number }
