@@ -45,7 +45,7 @@ export async function takeApart(api: Api, path = api.getState().selectedPart ?? 
   const s = api.getState();
   const part = s.project && partNamed(s.project.sequence, path);
   if (!part) return s.notify("Select a group to take it apart.");
-  if (await s.edit({ type: "renameGroup", path: part.path, to: null }, `Took ${part.path} apart. Nothing has moved`, `Ungroup ${part.path}`)) api.getState().selectClips(part.clips.map((c) => c.id));
+  if (await s.edit({ type: "renameGroup", path: part.path, to: null }, `Took ${part.path} apart. ${part.hidden ? "It shows again, and nothing" : "Nothing"} has moved`, `Ungroup ${part.path}`)) api.getState().selectClips(part.clips.map((c) => c.id));
 }
 
 export async function renamePart(api: Api, path: string, to: string): Promise<string | null> {
