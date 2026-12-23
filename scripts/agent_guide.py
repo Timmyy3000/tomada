@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE, PAGE = ROOT / "src/guide.txt", ROOT / "docs/agent-guide.md"
 HEAD = """# Tomada for agents
 
-How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: `npx tomada setup`, or **Settings > Agent** in the Windows app.
+How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: `npx tomada setup` (Windows and Linux for now), or **Settings > Agent** in the app.
 
 In the examples, a line begins with the tool and its arguments follow as JSON. `<hash of talk.mp4>` stands for the hash that `media_import` gave.
 

@@ -59,6 +59,65 @@ render_sheet {"project":"film.toma","moments":"cuts"}
 - Music that is longer than the picture gives black at the end. Trim it and give it a `set_fade`.
 - If a locked track, a taken place or a fade at the cut is in the way, nothing changes. The refusal names it.
 
+=== speed | Speed | faster, slower, backwards, a held frame
+`set_speed` changes one clip, and the sound linked to it with it. Both stay in step.
+
+- **Faster or slower:** `speed` 2 is twice as fast, `"1/2"` half. Or give `duration`, how long the clip is to last, and leave `speed` out. The clip keeps its start.
+- **Sound needs `pitch: "follow"`:** it gets higher when faster and lower when slower, like a tape. Keeping the pitch isn't possible yet. Say so before you speed up someone who is speaking.
+- **Backwards:** below 0; `-1` is the same speed backwards. The sound plays backwards too, and at `-1` needs no `pitch`. If that isn't wanted, remove the sound with `alone: true`.
+- **Hold a frame:** `speed` 0 with `at`, a time on the timeline, and `duration`. With `sound` `on` (the default) the sound goes on and nothing moves. With `pause` it waits, and what comes after moves back.
+- **`push: true`** lets later clips on those tracks move along: back when more room is needed, up when the clip gets shorter. Without it the edit is refused if there's no room, and a shorter clip leaves a gap.
+- **As it was filmed:** `speed` 1.
+
+Here `film.toma` is at revision 1, with `talk` and its sound from 0 to 8 s, straight followed by `next`.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Talk twice as fast","ops":[
+  {"op":"set_speed","clip":"talk","speed":2,"pitch":"follow","push":true}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Hold a frame of next","ops":[
+  {"op":"set_speed","clip":"next","speed":0,"at":6,"duration":1,"sound":"pause","push":true}]}
+render_sheet {"project":"film.toma","moments":"cuts"}
+```
+
+The hold is a clip of its own: `next`, `next-hold`, `next-after`.
+
+**Check:** the length of the film, and the notes: they say how many captions are no longer over their words. Layers and captions stay where they are; move them in the same batch.
+
+**Usual mistakes**
+- Expecting slow motion to be smooth: no frames are made in between, so at half speed each one shows twice. Footage with more frames a second than the film looks better.
+- `"0.5"` as a speed: write `"1/2"`.
+- A longer photo with `set_speed`: use `trim_clip`, a picture has no end.
+
+=== parts | Parts of a film | move, hide, trim or remove a whole stretch with everything in it
+A group can hold clips, their sound, captions and layers. Then one operation moves the whole part, and nothing in it is forgotten.
+
+1. **`group_range`** with a name, `start` and `end` takes everything that lies wholly in that stretch.
+2. **Read its first note.** `LEFT OUT` means: these lie there only in part and are *not* in the group, so they'd stay behind. The note names the first of each kind. No such line: nothing is missing.
+3. If something is left out, take a stretch that has all of it, or add `split: true`. It cuts clips at both ends, picture and sound; captions and layers are never cut.
+4. **`move_group`** `by` seconds. `push: true` makes room: later clips, and whole parts with their captions and titles, move along.
+
+- **Hide:** `set_group` with `hidden: true`. Its sound is silent too, and its captions are out of the `.srt`. The film keeps its length.
+- **Shorten or lengthen:** `trim_group` with `edge` and `to`. What reaches past the new end is cut there.
+- **Take the group apart, all left in place:** `rename_group` with `to: null`. **Remove it with all that's in it:** `remove_group`.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 8 s and `next` from 8 to 12 s, each with its sound.
+
+```
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Second part from 7 s on","ops":[
+  {"op":"group_range","group":"second part","start":7,"end":12,"split":true}]}
+edit_apply {"project":"film.toma","expected_revision":2,"label":"Second part 2 s later","ops":[
+  {"op":"move_group","group":"second part","by":2,"push":true}]}
+timeline_inspect {"project":"film.toma"}
+```
+
+**Check:** `groups` in `timeline_inspect` lists what's in each part, from when to when.
+
+**Usual mistakes**
+- Moving on after `LEFT OUT` without telling the person or widening the stretch.
+- Grouping and moving in one batch: then you read the note too late. Group first.
+- `dx`, `dy`, `keyframes` on a part with clips: those are for groups with nothing but text and graphics.
+- Taking a gap out by moving clip by clip. Group what comes after and move that.
+
 === titles | Titles and motion | text, keyframes, words on the beat, counters, shapes, groups
 - `add_text` is one line. `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
@@ -236,7 +295,8 @@ Say what a protection does and let the person decide. Never advise switching one
 
 **Windows: "Windows protected your PC".** SmartScreen doesn't know the installer, because it isn't signed yet. If it's from Tomada's own releases page on GitHub: **More info**, then **Run anyway**.
 **Windows: Smart App Control blocked it.** There's no way past for unsigned apps, so Tomada won't run on that PC until it's signed. Don't suggest turning it off.
-**Mac: the app can't be checked.** macOS stops apps it doesn't know. If it's from Tomada's releases page: **System Settings > Privacy & Security > Open Anyway**. No Mac app there means there isn't one yet.
+**Mac: "Tomada" was blocked.** There's an early test for Apple silicon with version 0.5.0, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Windows and Linux only for now.
+**Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us, either way it goes. Exports aren't affected.
 **The screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
 **`matte_make` asks for a download.** About 140 MB of models, once. Ask, then repeat with the phrase from the refusal.

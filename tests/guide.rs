@@ -47,10 +47,10 @@ impl Desk {
         self.ws.project_create_timeline(p, 1920, 1080, Time::int(30), None).unwrap();
         let talk = self.hash(p, "talk.mp4");
         let sound = !matches!(topic, "cutouts" | "titles" | "captions");
-        let length = if matches!(topic, "cutting" | "sound") { 8 } else { 6 };
+        let length = if matches!(topic, "cutting" | "speed" | "parts" | "sound") { 8 } else { 6 };
         let mut ops = vec![json!({ "op": "add_clip", "id": "talk", "media": talk, "stream": "video", "start": 0, "duration": length, "sound": sound })];
         match topic {
-            "cutting" => ops.push(json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 8, "source_in": 2, "duration": 4, "sound": 0 })),
+            "cutting" | "speed" | "parts" => ops.push(json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 8, "source_in": 2, "duration": 4, "sound": 0 })),
             "checking" | "going back" => ops.push(json!({ "op": "add_text", "id": "title", "text": "Hello", "font": "DM Sans 700", "size_px": 120, "x": 960, "y": 560, "align": "center" })),
             _ => {}
         }
@@ -120,9 +120,19 @@ fn try_out(topic: &str) {
             Err(e) => assert!(e.code == Code::NothingToRedo && topic == "going back" && tool == "edit_redo", "{topic}, {tool} {args}: {e}"),
         }
     }
+    if topic == "first film" {
+        return;
+    }
+    let clips = desk.ws.project_status("film.toma", None).unwrap().state.timeline.unwrap().clips;
+    let at = |id: &str| clips.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}")).start;
+    if topic == "speed" {
+        assert_eq!((at("next"), at("next-hold"), at("next-after")), (Time::int(4), Time::int(6), Time::int(7)));
+    }
+    if topic == "parts" {
+        // The end of the first clip went along, and the rest of it stayed.
+        assert_eq!((at("talk"), at("next"), at("next-sound"), clips.iter().filter(|c| c.group.is_some()).count()), (Time::ZERO, Time::int(10), Time::int(10), 4));
+    }
     if topic == "cutting" {
-        let clips = desk.ws.project_status("film.toma", None).unwrap().state.timeline.unwrap().clips;
-        let at = |id: &str| clips.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id}")).start;
         // The middle is gone, the rest has moved up, and the next sound begins half a second early.
         assert_eq!((at("rest"), at("rest-sound"), at("next"), at("next-sound")), (Time::int(3), Time::int(3), Time::int(6), Time::new(11, 2).unwrap()));
     }
@@ -149,6 +159,8 @@ macro_rules! each {
 each! {
     first_film: "first film",
     cutting: "cutting",
+    speed: "speed",
+    parts: "parts",
     titles: "titles",
     captions: "captions",
     cutouts: "cutouts",
