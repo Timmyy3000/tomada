@@ -153,7 +153,7 @@ fn a_frame_is_held_while_the_sound_waits() {
     // An export has it so, and the live preview.
     let range = s.ws.render_range(P, "r.mkv", None, None, None, false, true).unwrap();
     let clean = s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap();
-    assert_eq!((range.frame_hashes.len(), &range.frame_hashes), (150, &clean.frame_hashes));
+    assert_eq!((range.frame_hashes.as_ref().map(Vec::len), &range.frame_hashes), (Some(150), &clean.frame_hashes));
     let film = ffmpeg(&s.root.0, &["-i", "c.mkv", "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
     let shown = |k: usize| film[(k * W * H + H / 2 * W + W / 2) * 3 + 1];
     assert_eq!([44, 45, 60, 75, 76].map(shown), [44, 45, 45, 45, 46]);
