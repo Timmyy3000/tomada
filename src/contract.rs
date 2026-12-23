@@ -2960,8 +2960,9 @@ pub struct HistoryStep {
     /// Its label; of an undo, that of the edit it took back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Of a step without a label: its first operations, each with what it was
-    /// for, such as `update_text title`; of an undo, those it took back.
+    /// Its first operations, each with what it was for and the fields it
+    /// changed, such as `update_text title (color, y)`; of an undo, those it
+    /// took back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub did: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `history_list` names the fields a step changed, such as `update_text subtitle (color, size_px, y)`, of steps with a label and of undos too.
 - `colour_adjust` takes a `temperature` from -3 to 3, three times as warm or cool as before. Every value up to 1 looks as it did.
 - `add_text` and `update_text` take a font by name, such as `DM Sans 700`: a bundled one, without `asset_import`, or one the project has.
 - **A number that counts.** Put `{number}` in a text layer, give it `number`, and set keys of property `number`: from 0 to 100 is one layer and two keys. With `separator` it is written 1,250, 1.250 or 1 250. See [text that changes with time](docs/changing-text.md).

@@ -464,6 +464,13 @@ fn in_place(all: &[Arc<Revision>], tip: i64) -> std::collections::HashSet<i64> {
     there
 }
 
+/// The operations that take a revision back, as they are stored. Of one that
+/// goes back to a step, which holds what differs, and one that cannot be read, none.
+fn undoing(conn: &Connection, revision: i64) -> Vec<serde_json::Value> {
+    let read = conn.query_row("SELECT inverse FROM revisions WHERE id = ?1", [revision], |r| r.get::<_, String>(0));
+    read.ok().and_then(|ops| serde_json::from_str(&ops).ok()).unwrap_or_default()
+}
+
 /// The revision a step makes everything as it was at, if it does that.
 fn goes_back_to(ops: &[Op]) -> Option<i64> {
     ops.iter().find_map(|op| if let Op::RestoreState { revision, .. } = op { Some(*revision) } else { None })
@@ -511,7 +518,7 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
             redoes: rev.redoes,
             restores: goes_back_to(&rev.ops).filter(|_| rev.kind != RevisionKind::Undo),
             batch_id: rev.batch_id.clone(),
-            did: if label.is_none() { crate::history::did(&of.ops) } else { Vec::new() },
+            did: crate::history::did(&of.ops, &undoing(&tx, of.revision)),
             label,
             author: author(&tx, rev.revision),
             at: at.and_then(crate::history::moment),

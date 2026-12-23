@@ -118,7 +118,7 @@
         "expected_revision": {"type": "integer"},
         "project": {"type": "string"} } } },
   { "name": "history_list",
-    "description": "Project steps. With limit: a branch newest first, with parent, kind, label, author, time and counts of clips, layers, cues changed (an unlabelled step: its first ops); next goes in before for more. Without limit: every revision with all operations, possibly megabytes.",
+    "description": "Project steps. With limit: a branch newest first, with parent, kind, label, author, time counts of clips, layers, cues changed, and its first ops with the fields they changed; next goes in before for more. Without limit: every revision with all operations, possibly megabytes.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "properties": {
         "before": {"type": "integer"},
