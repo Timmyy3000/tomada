@@ -154,7 +154,8 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
 
   const [box, setBox] = useState<Box | null>(null);
   const [around, setAround] = useState<Box | null>(null);
-  const path = useMemo(() => barsFor(groups, selected), [groups, selected]);
+  const selectedBar = useEditor((s) => s.selectedLayerBar);
+  const path = useMemo(() => barsFor(groups, selected, selectedBar), [groups, selected, selectedBar]);
   // The words of its line, or the parts of its label; a group is outlined itself.
   const parent = path && path.length > 1 && !path.at(-1)!.items ? path.at(-2)! : null;
   const shown = here.filter((l) => selected.includes(l.id)).map((l) => l.id);
@@ -265,7 +266,7 @@ export function LayerPicker({ project, frame, drawn = true }: { project: Project
       const bar = to < 0 ? at.at(-1)! : at[to]!;
       const s = api.getState();
       for (const g of at.slice(0, at.indexOf(bar))) if (!s.openLayerGroups.includes(g.key)) s.toggleLayerGroup(g.key);
-      s.selectLayers(bar.layers.map((l) => l.id));
+      s.selectLayers(bar.layers.map((l) => l.id), bar.key);
       s.revealSelection();
     };
     // A shade or vignette over the whole picture is on top of everything: it is meant only where nothing else is.

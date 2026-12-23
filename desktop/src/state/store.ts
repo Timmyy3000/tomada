@@ -209,6 +209,8 @@ export interface EditorState {
   selectedCueId: Id | null;
   /** The text and graphics layers selected: a word's, a drawing's or a whole group's (domain/layers.ts). */
   selectedLayerIds: Id[];
+  /** Which bar of those layers is meant: a group with one thing in it, or that thing. Null: the innermost. */
+  selectedLayerBar: string | null;
   /** Keys of the layer groups that are open on the timeline. */
   openLayerGroups: string[];
   /** Counts revealSelection. */
@@ -417,7 +419,7 @@ export interface EditorActions {
   /** Put a no-speech or failed attempt away, back to setup. */
   dismissCaptionJob(): void;
   selectCue(id: Id | null): void;
-  selectLayers(ids: Id[]): void;
+  selectLayers(ids: Id[], bar?: string): void;
   toggleLayerGroup(key: string): void;
   /** The timeline scrolls to what is selected: for a selection made elsewhere, in the viewer. */
   revealSelection(): void;
@@ -609,12 +611,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const frame = before && before.fps !== r.sequence.fps ? Math.round((s.frame * r.sequence.fps) / before.fps) : s.frame;
         // The display name follows the title (0.24 set_project_name); cleared, the file's name shows again.
         const name = s.project && before?.title !== r.sequence.title ? (r.sequence.title ?? fileStem(s.project.path)) : s.project?.name;
-        const layers = follow(before?.layers ?? [], r.sequence.layers ?? [], r.sequence.fps, s.selectedLayerIds, s.openLayerGroups);
+        const layers = follow(before?.layers ?? [], r.sequence.layers ?? [], r.sequence.fps, s.selectedLayerIds, s.openLayerGroups, s.selectedLayerBar);
         const cut = s.selectedCut && cutOf(r.sequence, s.selectedCut.from, s.selectedCut.to);
         return {
           project: s.project ? { ...s.project, sequence: r.sequence, name: name!, ...(r.media ? { media: r.media } : {}) } : s.project,
           selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
           selectedLayerIds: layers.selected,
+          selectedLayerBar: layers.key,
           openLayerGroups: layers.open,
           // A cut or transition an edit (or undo) took away is no longer selected.
           ...(s.selectedCut && !cut ? { selectedCut: null } : {}),
@@ -1032,6 +1035,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       captionJob: null,
       selectedCueId: null,
       selectedLayerIds: [],
+      selectedLayerBar: null,
       openLayerGroups: [],
       reveals: 0,
       exportProgress: null,
@@ -1571,9 +1575,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           selectedCueId,
           ...(selectedCueId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
-      selectLayers: (selectedLayerIds) =>
+      selectLayers: (selectedLayerIds, bar) =>
         set({
           selectedLayerIds,
+          selectedLayerBar: bar ?? null,
           ...(selectedLayerIds.length ? { selectedClipIds: [], selectedCueId: null, selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
       revealSelection: () => set((s) => ({ reveals: s.reveals + 1 })),

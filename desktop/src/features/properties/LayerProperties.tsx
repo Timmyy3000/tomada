@@ -56,7 +56,8 @@ const iconOf = (bar: LayerBar, size: number) => {
 export function LayerProperties({ project, ids }: { project: Project; ids: Id[] }) {
   const { sequence: seq } = project;
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
-  const path = useMemo(() => barsFor(groups, ids), [groups, ids]);
+  const key = useEditor((s) => s.selectedLayerBar);
+  const path = useMemo(() => barsFor(groups, ids, key), [groups, ids, key]);
   const bar = path?.at(-1);
   if (!bar) {
     const layers = (seq.layers ?? []).filter((l) => ids.includes(l.id));
@@ -86,7 +87,7 @@ function Switches({ name, bars, group }: { name: string; bars: readonly LayerBar
 /** One bar's. A group's change is one to everything in it, as one undo. */
 function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; parent: LayerBar | undefined }) {
   const api = useEditorApi();
-  const select = (b: LayerBar) => api.getState().selectLayers(b.layers.map((l) => l.id));
+  const select = (b: LayerBar) => api.getState().selectLayers(b.layers.map((l) => l.id), b.key);
   const settled = settledOf(bar);
   const last = settled.at(-1)!;
   const one = !bar.items;

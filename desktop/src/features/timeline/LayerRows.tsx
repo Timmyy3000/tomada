@@ -120,6 +120,9 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   const api = useEditorApi();
   const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
+  const selectedBar = useEditor((s) => s.selectedLayerBar);
+  /** With a group and the one thing in it both on screen, the one that was meant. */
+  const isSelected = (b: LayerBar) => sameIds(b, selected) && (selectedBar === null || b.key === selectedBar);
   // While something is picked for the agent, the selection stays as it is, as for clips.
   const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
@@ -199,7 +202,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         // Its arrow opens every group on it, and closes them once all are open.
         const groups = row.bars.filter((b) => b.items);
         const shut = groups.filter((b) => !open.includes(b.key));
-        const lit = selected.length > 0 && row.bars.some((b) => sameIds(b, selected));
+        const lit = selected.length > 0 && row.bars.some(isSelected);
         const group = groups.length ? { open: !shut.length, toggle: () => (shut.length ? shut : groups).forEach((b) => api.getState().toggleLayerGroup(b.key)) } : undefined;
         return (
           <div key={row.key} className={styles.row} style={{ top: y, height }} data-layer-row={row.inside ? "inside" : "own"}>
@@ -243,7 +246,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                   ppf={ppf}
                   fps={fps}
                   headerWidth={headerWidth}
-                  selected={sameIds(bar, selected)}
+                  selected={isSelected(bar)}
                   open={!!bar.items && open.includes(bar.key)}
                   sticks={timeToX(bar.start, ppf) < view.left}
                   picking={picking}
@@ -268,7 +271,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
 
 const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
-  const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id));
+  const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id), bar.key);
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
   const width = Math.max(3, timeToX(bar.end - bar.start, ppf) - 2);
   // A bar too short for both edges and a middle only moves; Properties trims it.

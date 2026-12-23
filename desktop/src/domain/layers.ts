@@ -371,11 +371,13 @@ export function pathTo(groups: readonly LayerBar[], id: Id): LayerBar[] {
   return at ? [at, ...pathTo(at.items ?? [], id)] : [];
 }
 
-/** The bar of exactly these layers, after the bars it is in; the innermost, as a group can hold one word alone. Null when they are no bar. */
-export function barsFor(groups: readonly LayerBar[], ids: readonly Id[]): LayerBar[] | null {
+/** The bar of exactly these layers, after the bars it is in; the innermost, as a group can hold one word alone, unless `key` says which was meant. Null when they are no bar. */
+export function barsFor(groups: readonly LayerBar[], ids: readonly Id[], key?: string | null): LayerBar[] | null {
   if (!ids.length) return null;
   const path = pathTo(groups, ids[0]!);
-  const at = path.findLastIndex((b) => b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
+  const theirs = (b: LayerBar) => b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id));
+  const meant = path.findIndex((b) => b.key === key && theirs(b));
+  const at = meant < 0 ? path.findLastIndex(theirs) : meant;
   return at < 0 ? null : path.slice(0, at + 1);
 }
 
@@ -385,14 +387,15 @@ const all = (groups: readonly LayerBar[]): LayerBar[] => groups.flatMap((g) => [
  * What is selected and open once the layers have changed, by an edit, an undo or another branch: a group stays the
  * group, with what it has now. The bar it became is the one with most of its layers; of those one of its own kind, and then the smallest.
  */
-export function follow(before: readonly Layer[], after: readonly Layer[], fps: number, selected: Id[], open: string[]): { selected: Id[]; open: string[] } {
-  if (before === after || !(selected.length || open.length)) return { selected, open };
+export function follow(before: readonly Layer[], after: readonly Layer[], fps: number, selected: Id[], open: string[], key: string | null = null): { selected: Id[]; open: string[]; key: string | null } {
+  if (before === after || !(selected.length || open.length)) return { selected, open, key };
   const [old, now] = [groupsOf(before, fps), all(groupsOf(after, fps))];
   const became = (bar: LayerBar): LayerBar | undefined => {
     const ids = new Set(bar.layers.map((l) => l.id));
     let best: LayerBar | undefined;
     let most = 0;
-    const kind = (b: LayerBar) => Number(b.key.split(":")[0] === bar.key.split(":")[0]);
+    // A group and the one word in it hold the same: the one of the same name is it, else one of its kind.
+    const kind = (b: LayerBar) => Number(b.key === bar.key) + Number(b.key.split(":")[0] === bar.key.split(":")[0]);
     for (const b of now) {
       const n = b.layers.reduce((sum, l) => sum + (ids.has(l.id) ? 1 : 0), 0);
       if (n > most || (n === most && best && (kind(b) - kind(best) || best.layers.length - b.layers.length) > 0)) [best, most] = [b, n];
@@ -400,8 +403,9 @@ export function follow(before: readonly Layer[], after: readonly Layer[], fps: n
     return best;
   };
   const live = new Set(after.map((l) => l.id));
-  const bar = barsFor(old, selected)?.at(-1);
-  const next = bar ? (became(bar)?.layers.map((l) => l.id) ?? []) : selected.filter((id) => live.has(id));
+  const bar = barsFor(old, selected, key)?.at(-1);
+  const to = bar && became(bar);
+  const next = bar ? (to?.layers.map((l) => l.id) ?? []) : selected.filter((id) => live.has(id));
   const opened = all(old).filter((b) => open.includes(b.key)).map((b) => became(b)?.key);
-  return { selected: next.length === selected.length && next.every((id, i) => id === selected[i]) ? selected : next, open: [...new Set(opened.filter((k) => k !== undefined))] };
+  return { selected: next.length === selected.length && next.every((id, i) => id === selected[i]) ? selected : next, open: [...new Set(opened.filter((k) => k !== undefined))], key: to?.key ?? null };
 }

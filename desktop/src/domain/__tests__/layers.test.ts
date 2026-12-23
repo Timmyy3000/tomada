@@ -128,9 +128,9 @@ describe("text and graphics on the timeline", () => {
     expect([now.open, same.key === line.key]).toEqual([[same.key], false]);
     // One word stays that word; what is gone is no longer selected or open.
     expect(follow(film, after, 30, ["line-are-hot-018", "line-are-019"], []).selected).toEqual(["line-are-hot-018", "line-are-019"]);
-    expect(follow(film, film.slice(0, 3), 30, ids, [line.key])).toEqual({ selected: [], open: [] });
+    expect(follow(film, film.slice(0, 3), 30, ids, [line.key])).toEqual({ selected: [], open: [], key: null });
     // Back by Undo.
-    expect(follow(after, film, 30, now.selected, now.open)).toEqual({ selected: ids, open: [line.key] });
+    expect(follow(after, film, 30, now.selected, now.open)).toEqual({ selected: ids, open: [line.key], key: line.key });
   });
 
   it("takes a thousand layers in no time worth noticing", () => {
@@ -216,5 +216,25 @@ describe("groups the project has", () => {
     expect(title).toMatchObject({ locked: true, held: { locked: { by: "page", own: false } } });
     // A name that only begins alike is another group.
     expect(withGroups([text("a", "a", 0, 1, { group: "pages" })], [{ path: "page", hidden: true }])[0]!.hidden).toBeUndefined();
+  });
+});
+
+describe("a group with one thing in it", () => {
+  const film = [text("only", "Hello", 0, 60, { group: "card" })];
+  const [group] = groupsOf(film, 30);
+  const word = group!.items![0]!;
+
+  it("is told from that thing by which was meant", () => {
+    expect(barsFor([group!], ["only"], group!.key)!.at(-1)!.group).toBe("card");
+    expect(barsFor([group!], ["only"], word.key)!.at(-1)!.key).toBe(word.key);
+    // Nobody said, or it is something else's: the thing itself.
+    expect(barsFor([group!], ["only"])!.at(-1)!.key).toBe(word.key);
+    expect(barsFor([group!], ["only"], "stored:other")!.at(-1)!.key).toBe(word.key);
+  });
+
+  it("stays what was meant after an edit", () => {
+    const later = film.map((l) => ({ ...l, x: l.x + 10 }));
+    expect(follow(film, later, 30, ["only"], [], group!.key).key).toBe(group!.key);
+    expect(follow(film, later, 30, ["only"], [], word.key).key).toBe(word.key);
   });
 });

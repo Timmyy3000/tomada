@@ -47,3 +47,13 @@ describe("what the agent changed", () => {
     });
   });
 });
+
+it("finds a change to a group's own keys, by what is in it", () => {
+  const layers = [{ id: "a", group: "page/line" }, { id: "b", group: "page" }, { id: "c", group: "other" }, { id: "d" }];
+  const film = (layerGroups?: object[]) => ({ clips: [], layers, ...(layerGroups ? { layerGroups } : {}) }) as unknown as Parameters<typeof changedIn>[0];
+  const key = (value: number) => ({ path: "page", keyframes: [{ property: "scale", keys: [{ at: 0, value }] }] });
+  expect([...changedIn(film([key(1)]), film([key(2)]))]).toEqual(["a", "b"]);
+  expect([...changedIn(film(), film([key(1)]))]).toEqual(["a", "b"]);
+  expect([...changedIn(film([key(1)]), film())]).toEqual(["a", "b"]);
+  expect([...changedIn(film([key(1)]), film([key(1)]))]).toEqual([]);
+});

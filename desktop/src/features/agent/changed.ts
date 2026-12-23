@@ -1,4 +1,5 @@
 import { useCallback, useEffect } from "react";
+import { within } from "../../domain/layers";
 import type { AgentActivity, Id, Sequence } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
 
@@ -27,6 +28,12 @@ export function changedIn(from: Sequence, now: Sequence): Set<Id> {
   };
   look(from.clips, now.clips);
   look(from.layers, now.layers);
+  // Set on a group of the project itself, its keys for one: everything in it moves with that.
+  const groups = new Map((from.layerGroups ?? []).map((g) => [g.path, JSON.stringify(g)]));
+  const paths = (now.layerGroups ?? []).filter((g) => groups.get(g.path) !== JSON.stringify(g)).map((g) => g.path);
+  const still = new Set((now.layerGroups ?? []).map((g) => g.path));
+  paths.push(...[...groups.keys()].filter((path) => !still.has(path)));
+  for (const l of now.layers ?? []) if (paths.some((path) => within(l.group, path))) ids.add(l.id);
   return ids;
 }
 
