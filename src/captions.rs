@@ -1,8 +1,10 @@
 //! The caption track: its rules, the bundled font, how a cue is laid out on
 //! the canvas, and sidecar files.
 
-use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME};
-use crate::state::AssetCheck;
+use std::collections::HashMap;
+
+use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_OUTLINE, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME};
+use crate::state::{parse_color, AssetCheck};
 use crate::text::{Cmd, Shape, Xf};
 
 const DM_SANS_400: &[u8] = include_bytes!("../assets/fonts/DMSans-400.ttf");
@@ -60,6 +62,9 @@ pub fn style_of(track: &CaptionStyle, cue: &Cue) -> CaptionStyle {
         size: own.size.unwrap_or(track.size),
         position: own.position.unwrap_or(track.position),
         background: own.background.unwrap_or(track.background),
+        color: own.color.or_else(|| track.color.clone()),
+        outline_color: own.outline_color.or_else(|| track.outline_color.clone()),
+        outline_width: own.outline_width.or(track.outline_width),
     }
 }
 
@@ -88,9 +93,23 @@ fn valid_size(s: f64) -> Result<()> {
     Ok(())
 }
 
+fn valid_looks(color: &Option<String>, outline_color: &Option<String>, outline_width: Option<f64>) -> Result<()> {
+    for (field, given) in [("color", color), ("outline_color", outline_color)] {
+        if let Some(c) = given.as_ref().filter(|c| parse_color(c).is_none()) {
+            return Err(invalid(format!("a caption's {field} is #rrggbb, such as #ffd400; {c:?} is not")));
+        }
+    }
+    let (least, most) = CAPTION_OUTLINE;
+    if let Some(w) = outline_width.filter(|w| !(least..=most).contains(w)) {
+        return Err(invalid(format!("a caption's outline_width is {least} to {most} pixels, 0 for none; {w} is not")));
+    }
+    Ok(())
+}
+
 fn valid_cue_style(s: &CueStyle) -> Result<()> {
     s.weight.map(valid_weight).transpose()?;
     s.size.map(valid_size).transpose()?;
+    valid_looks(&s.color, &s.outline_color, s.outline_width)?;
     if *s == CueStyle::default() {
         return Err(invalid("a cue's own style with no fields is no style; leave it out"));
     }
@@ -108,6 +127,7 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn
     }
     valid_weight(c.style.weight)?;
     valid_size(c.style.size)?;
+    valid_looks(&c.style.color, &c.style.outline_color, c.style.outline_width)?;
     c.cues.sort_by(|a, b| (a.start, &a.id).cmp(&(b.start, &b.id)));
     for (i, cue) in c.cues.iter().enumerate() {
         if !valid_id(&cue.id) {
@@ -198,10 +218,17 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
     Ok(())
 }
 
-/// One cue laid out on the canvas: its lines, a shadow or a box.
+/// One cue laid out on the canvas: its lines, the outline behind them, a
+/// shadow or a box.
 pub struct Laid {
     pub lines: Vec<crate::shape::Line>,
-    pub shadow: Vec<crate::shape::Line>,
+    /// `#rrggbb`, read. White unless the style says otherwise.
+    pub color: [u8; 3],
+    /// One shape a glyph, behind all the letters. Empty without an outline.
+    pub outline: Vec<Shape>,
+    pub outline_color: [u8; 3],
+    /// Of the letters, or of their outline when they have one.
+    pub shadow: Vec<Shape>,
     pub backing: Option<Shape>,
     pub size: f64,
 }
@@ -269,6 +296,29 @@ fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Cmd> {
     ]
 }
 
+/// The outline of every glyph that shows on the canvas or whose shadow does.
+/// A glyph's is worked out once, however often it comes.
+fn outlines(lines: &[crate::shape::Line], reach: f64, drop: f64, canvas: Canvas) -> Vec<Shape> {
+    let mut made: HashMap<(usize, u32), Shape> = HashMap::new();
+    let mut out = Vec::new();
+    for line in lines {
+        for cluster in &line.clusters {
+            for g in line.glyphs[cluster.glyphs.clone()].iter().filter(|g| !g.shape.is_empty()) {
+                let b = g.shape.bounds;
+                if b.x1 + reach <= 0.0 || b.x0 - reach >= canvas.width as f64 || b.y1 + reach + drop <= 0.0 || b.y0 - reach >= canvas.height as f64 {
+                    continue;
+                }
+                let shape = made.entry((cluster.font, g.id)).or_insert_with(|| {
+                    let placed = crate::svg::moved(&g.outline, [g.scale, 0.0, 0.0, -g.scale, 0.0, 0.0]);
+                    crate::outline::grown(&placed, reach)
+                });
+                out.push(crate::outline::moved(shape, g.origin.0, g.origin.1));
+            }
+        }
+    }
+    out
+}
+
 /// Lay a cue out: lines centred, wrapped to 90% of the canvas, the block
 /// 8% of the canvas height from the bottom or top, or centred.
 pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> Result<Laid> {
@@ -286,20 +336,26 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     let baseline = |i: usize| top + step * i as f64 + 0.125 * size + 0.8 * size;
     let at = |dx: f64, dy: f64| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout(fonts, &text_at(t, size, w / 2.0 + dx, baseline(i) + dy))).collect() };
     let lines = at(0.0, 0.0)?;
+    let reach = style.outline_width.unwrap_or(0.0);
+    let drop = 0.04 * size;
+    let outline = if reach > 0.0 { outlines(&lines, reach, drop, canvas) } else { Vec::new() };
     let (shadow, backing) = match style.background {
-        CaptionBackground::None => (at(0.0, 0.04 * size)?, None),
+        CaptionBackground::None if reach > 0.0 => (outline.iter().map(|s| crate::outline::moved(s, 0.0, drop)).collect(), None),
+        CaptionBackground::None => (at(0.0, drop)?.into_iter().flat_map(|l| l.glyphs).map(|g| g.shape).collect(), None),
         CaptionBackground::Box => {
             // One rectangle around the widest line and the whole block, padded by
-            // 0.25 × size on every side, with corners rounded to 0.2 × size.
+            // 0.25 × size and the outline on every side, with corners rounded to 0.2 × size.
             let widest = lines.iter().map(|l| l.width).fold(0.0, f64::max);
-            let pad = 0.25 * size;
+            let pad = 0.25 * size + reach;
             let (x0, x1, y0, y1) = (w / 2.0 - widest / 2.0 - pad, w / 2.0 + widest / 2.0 + pad, top - pad, top + block + pad);
             let mut shape = Shape::new();
             shape.add_outline(&rounded_rect(x0, y0, x1, y1, 0.2 * size), Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
             (Vec::new(), Some(shape))
         }
     };
-    Ok(Laid { lines, shadow, backing, size })
+    // Every style kept has been read once before.
+    let read = |c: &Option<String>, other: [u8; 3]| c.as_deref().and_then(parse_color).unwrap_or(other);
+    Ok(Laid { lines, color: read(&style.color, [255; 3]), outline, outline_color: read(&style.outline_color, [0; 3]), shadow, backing, size })
 }
 
 /// `h:mm:ss,mmm` (SRT) or `hh:mm:ss.mmm` (WebVTT) of a millisecond count.

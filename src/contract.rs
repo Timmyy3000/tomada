@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.49.0";
+pub const CONTRACT_VERSION: &str = "0.50.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -926,11 +926,21 @@ pub struct CaptionStyle {
     pub size: f64,
     pub position: CaptionPosition,
     pub background: CaptionBackground,
+    /// `#rrggbb` of the letters. Absent: white. An engine older than
+    /// contract 0.50.0 has no such field, nor the two below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// `#rrggbb` of the outline. Absent: black.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<String>,
+    /// How far the outline reaches past the letters, in pixels. Absent or 0: no outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_width: Option<f64>,
 }
 
 impl Default for CaptionStyle {
     fn default() -> CaptionStyle {
-        CaptionStyle { font: None, weight: 600, size: 72.0, position: CaptionPosition::Bottom, background: CaptionBackground::None }
+        CaptionStyle { font: None, weight: 600, size: 72.0, position: CaptionPosition::Bottom, background: CaptionBackground::None, color: None, outline_color: None, outline_width: None }
     }
 }
 
@@ -948,6 +958,13 @@ pub struct CueStyle {
     pub position: Option<CaptionPosition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<CaptionBackground>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<String>,
+    /// 0 is no outline, also where the track has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_width: Option<f64>,
 }
 
 /// A caption style field, as `set_caption_style` names one to clear.
@@ -959,6 +976,9 @@ pub enum CaptionStyleField {
     Size,
     Position,
     Background,
+    Color,
+    OutlineColor,
+    OutlineWidth,
 }
 
 /// A field that may be absent (unchanged), `null` (cleared) or a value.
@@ -1001,6 +1021,8 @@ pub const MAX_CUE_TEXT: usize = 1000;
 pub const MAX_CUE_TIME: i64 = 1_000_000;
 /// The range of a caption's `size`, in pixels.
 pub const CAPTION_SIZE: (f64, f64) = (8.0, 400.0);
+/// The range of a caption's `outline_width`, in pixels.
+pub const CAPTION_OUTLINE: (f64, f64) = (0.0, 200.0);
 
 /// A transition on a cut: two video clips on one track where `from` ends
 /// exactly where `to` starts. It runs over `cut − before .. cut + after`;
@@ -1728,6 +1750,12 @@ pub enum Op {
         position: Option<Option<CaptionPosition>>,
         #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
         background: Option<Option<CaptionBackground>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        color: Option<Option<String>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        outline_color: Option<Option<String>>,
+        #[serde(default, deserialize_with = "nullable", skip_serializing_if = "Option::is_none")]
+        outline_width: Option<Option<f64>>,
         /// Fields whose override is cleared, as a `null` does.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         clear: Vec<CaptionStyleField>,

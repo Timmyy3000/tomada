@@ -47,7 +47,8 @@ fn build(root: &Root) -> (i64, i64) {
     let clips = [clip("a", "one.mp4", 0), clip("b", "two.mp4", 1)];
     let plain = ws.edit_apply(P, 0, &clips, None, None).unwrap().revision;
     let cue: Op = serde_json::from_value(json!({ "op": "add_cue", "id": "c", "start": "1/2", "end": "3/2", "text": "Hello" })).unwrap();
-    (plain, ws.edit_apply(P, plain, &[cue], None, None).unwrap().revision)
+    let look: Op = serde_json::from_value(json!({ "op": "set_caption_style", "color": "#ffd400", "outline_color": "#1020ff", "outline_width": 4 })).unwrap();
+    (plain, ws.edit_apply(P, plain, &[cue, look], None, None).unwrap().revision)
 }
 
 /// A live engine and the page's end of its connection.

@@ -883,6 +883,8 @@ pub struct Workspace {
     /// The layers of the last scene laid out, by all that decides how: the
     /// next one, most often the same project after an edit, needs few new.
     laid: HashMap<Vec<u8>, Arc<Drawn>>,
+    /// Caption cues laid out, by all that decides how they lie.
+    cues: HashMap<Vec<u8>, Arc<crate::captions::Laid>>,
     fonts: Fonts,
     /// Source frames of previews, kept to draw them again after an edit.
     sources: Frames,
@@ -1148,6 +1150,9 @@ struct Assets<'a> {
 /// Chinese or Japanese is many megabytes to read and check.
 type Fonts = HashMap<String, shape::Font>;
 
+/// Most caption cues kept laid out.
+const MAX_CUES_LAID: usize = 200;
+
 /// Most bytes of fonts kept.
 const MAX_FONT_BYTES: usize = 64 << 20;
 
@@ -1202,7 +1207,7 @@ fn glyphs(lines: &[crate::shape::Line]) -> Vec<&crate::text::Shape> {
 struct CueDrawn {
     first: i64,
     end: i64,
-    laid: crate::captions::Laid,
+    laid: Arc<crate::captions::Laid>,
     /// The cue's text and resolved style: all that decides how it is drawn.
     stored: Vec<u8>,
 }
@@ -1213,7 +1218,7 @@ impl CueDrawn {
     }
 
     /// Its backing (black at 60%) or its shadow (black at 50%, softened),
-    /// then its text, white, all over `over` pictures.
+    /// then the outline of all its letters and the letters, over `over` pictures.
     fn groups(&self, over: usize) -> Vec<Group<'_>> {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
@@ -1221,9 +1226,11 @@ impl CueDrawn {
             out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.shadow), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over, looks: None });
+            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over, looks: None });
         }
-        out.push(Group { paints: vec![Paint { shapes: glyphs(&self.laid.lines), color: [1.0, 1.0, 1.0, 1.0], even_odd: false }], blur: 0.0, over, looks: None });
+        let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false };
+        let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false });
+        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None });
         out
     }
 }
@@ -1746,7 +1753,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), live_shares: (0, 0), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), live_shares: (0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3008,7 +3015,7 @@ impl Workspace {
 
     /// The cues that show on output frames `first .. end`, laid out, unless
     /// the caption track is hidden.
-    fn lay_captions(conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
+    fn lay_captions(&mut self, conn: &Connection, tl: &Timeline, canvas: Canvas, first: i64, end: i64) -> Result<Vec<CueDrawn>> {
         let Some(track) = tl.captions.as_ref().filter(|c| !c.hidden) else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         // Each imported font is read once.
@@ -3020,15 +3027,26 @@ impl Workspace {
             }
             let style = crate::captions::style_of(&track.style, cue);
             let imported = crate::captions::fonts_of(&track.style, cue);
-            for hash in &imported {
-                if !read.contains_key(hash) {
-                    read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
-                }
-            }
-            let fonts: Vec<&[u8]> = imported.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
-            let laid = crate::captions::lay(&fonts, cue, &style, canvas)?;
             // The text, the style and every font it may draw from.
             let stored = serde_json::to_vec(&(&cue.text, &style, &imported)).expect("a cue serialises");
+            let key = [&stored[..], &canvas.width.to_le_bytes(), &canvas.height.to_le_bytes()].concat();
+            let laid = match self.cues.get(&key) {
+                Some(laid) => laid.clone(),
+                None => {
+                    for hash in &imported {
+                        if !read.contains_key(hash) {
+                            read.insert(hash.clone(), store::asset_bytes(conn, hash)?);
+                        }
+                    }
+                    let fonts: Vec<&[u8]> = imported.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
+                    let laid = Arc::new(crate::captions::lay(&fonts, cue, &style, canvas)?);
+                    if self.cues.len() >= MAX_CUES_LAID {
+                        self.cues.clear();
+                    }
+                    self.cues.insert(key, laid.clone());
+                    laid
+                }
+            };
             out.push(CueDrawn { first: a, end: b, laid, stored });
         }
         Ok(out)
@@ -3204,7 +3222,7 @@ impl Workspace {
         stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
         let mut scene = self.scene(conn, state)?;
-        scene.captions = Self::lay_captions(conn, tl, scene.canvas, first, end)?;
+        scene.captions = self.lay_captions(conn, tl, scene.canvas, first, end)?;
         let clock = timing::add("prepare: lay out every layer", clock);
         let Canvas { width, height } = scene.canvas;
         let plain = state.layers.is_empty();
@@ -4959,7 +4977,7 @@ impl Workspace {
         let count = track.cues.len();
         report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
         if track.style != CaptionStyle::default() || track.cues.iter().any(|c| c.style.is_some()) {
-            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position and background) are not part of a subtitle file; the player draws the cues its own way".into() });
+            report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position, background, color and outline) are not part of a subtitle file; the player draws the cues its own way".into() });
         }
         if track.hidden {
             report.survived.push(ExportNote { item: "captions".into(), note: "the track is hidden in the project, so these cues are not burned into renders; the subtitle file carries them all the same".into() });
