@@ -260,6 +260,8 @@ pub fn run() {
         .manage(outside::Looks::default())
         .setup(|app| {
             log::start(app.handle());
+            #[cfg(target_os = "macos")]
+            log::note(&mac::about());
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
             if let Some(s) = &session {

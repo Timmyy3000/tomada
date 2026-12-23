@@ -430,6 +430,10 @@ fn an_outside_commit_wakes_the_watcher_without_polling() {
     let watches = app.watches();
     assert!(watches.wait(Duration::ZERO), "consume the registration wake");
     assert!(watches.poll().is_empty());
+    // A Mac also tells of what happened in the folder shortly before: one look more, and nothing to say.
+    while cfg!(target_os = "macos") && watches.wait(Duration::from_millis(500)) {
+        assert!(watches.poll().is_empty());
+    }
 
     std::fs::write(root.0.join("other.toma"), b"unrelated").unwrap();
     assert!(!watches.wait(tomada::watch::INTERVAL), "unrelated files cannot wake this watch");

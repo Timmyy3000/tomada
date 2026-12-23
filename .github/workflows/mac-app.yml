@@ -1,7 +1,8 @@
 name: Mac app
 
 # The app for Apple silicon as a .dmg, and a first start of it on a clean Mac. Only on its own branches and by hand.
-# Not notarised: that needs Apple's developer membership. See docs/mac.md.
+# Signed by Apple's rules and notarised when the secrets for it are there (docs/mac.md), which only main, release branches
+# and version tags can read. Otherwise it is signed by nobody ("ad hoc"), which is enough for a trial.
 on:
   push:
     branches: ["ci/mac-app*"]
@@ -21,7 +22,9 @@ env:
 
 jobs:
   build:
-    runs-on: macos-26
+    # An Intel Mac makes the app for Apple silicon: GitHub has more of them, and their Xcode is the settled one.
+    runs-on: macos-15-intel
+    environment: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/v')) && 'mac-signing' || '' }}
     timeout-minutes: 60
     defaults:
       run:
@@ -32,6 +35,8 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/ffmpeg-pinned
         id: ffmpeg
+        with:
+          for: macOS-ARM64
       # The engine of this tree, built once and then restored.
       - id: engine
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -43,9 +48,9 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: |
-          rustup toolchain install 1.91.1 --profile minimal
-          cargo +1.91.1 build --locked --release --bin tomada-mcp
-          mkdir -p ~/tomada-engine && cp target/release/tomada-mcp ~/tomada-engine/
+          rustup toolchain install 1.91.1 --profile minimal --target "$TRIPLE"
+          cargo +1.91.1 build --locked --release --bin tomada-mcp --target "$TRIPLE"
+          mkdir -p ~/tomada-engine && cp "target/$TRIPLE/release/tomada-mcp" ~/tomada-engine/
       - name: The programs beside the app
         run: |
           mkdir -p src-tauri/binaries
@@ -61,20 +66,52 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Install the app's Rust toolchain
         run: |
-          rustup toolchain install 1.100.1 --profile minimal
+          rustup toolchain install 1.100.1 --profile minimal --target "$TRIPLE"
           echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
-      - run: bun scripts/build-agent.mjs
+      - run: bun scripts/build-agent.mjs "$TRIPLE"
       - name: The desktop host's tests
         working-directory: desktop/src-tauri
-        run: cargo test --locked
+        run: |
+          # They run on this machine, whose programs beside the app no test starts.
+          host=x86_64-apple-darwin
+          for f in tomada-mcp tomada-agent; do touch "binaries/$f-$host"; done
+          # The system's own temporary folder is under /var, where the app rightly opens no project.
+          mkdir -p "$HOME/tomada-tests" && TMPDIR="$HOME/tomada-tests" cargo test --locked
       - name: Build the app
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
-        run: bunx tauri build --bundles app,dmg --config src-tauri/tauri.release.macos.conf.json
-      - name: What was made
-        if: ${{ !cancelled() }}
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_FILE: ${{ secrets.APPLE_API_KEY_P8 }}
         run: |
-          cd src-tauri/target/release/bundle
+          # Tauri signs and notarises when it finds these set, and takes an empty one for a wrong one.
+          if [ -n "$CERTIFICATE" ]; then
+            export APPLE_CERTIFICATE="$CERTIFICATE" APPLE_CERTIFICATE_PASSWORD="$CERTIFICATE_PASSWORD" APPLE_SIGNING_IDENTITY="$IDENTITY"
+            export APPLE_API_ISSUER="$ISSUER" APPLE_API_KEY="$KEY" APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8"
+            trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
+            (umask 077 && printf '%s\n' "$KEY_FILE" > "$APPLE_API_KEY_PATH")
+            echo "signed=true" >> "$GITHUB_ENV"
+          fi
+          bunx tauri build --target "$TRIPLE" --bundles app,dmg --config src-tauri/tauri.release.macos.conf.json
+          # Tauri has Apple check the app. The .dmg is what people download, so it is checked too.
+          if [ -n "$CERTIFICATE" ]; then
+            for dmg in src-tauri/target/$TRIPLE/release/bundle/dmg/*.dmg; do
+              xcrun notarytool submit "$dmg" --wait --key "$APPLE_API_KEY_PATH" --key-id "$KEY" --issuer "$ISSUER"
+              xcrun stapler staple "$dmg"
+            done
+          fi
+      - name: macOS would open it
+        if: env.signed == 'true'
+        run: |
+          cd src-tauri/target/$TRIPLE/release/bundle
+          xcrun stapler validate macos/Tomada.app && spctl --assess --type execute -vv macos/Tomada.app
+          xcrun stapler validate dmg/*.dmg && spctl --assess --type open --context context:primary-signature -vv dmg/*.dmg
+      - name: What was made
+        run: |
+          cd src-tauri/target/$TRIPLE/release/bundle
           ls -lh dmg macos; app=macos/Tomada.app
           find $app -type f | xargs ls -l
           plutil -p $app/Contents/Info.plist
@@ -89,6 +126,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tomada-mac
-          path: desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          path: desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14

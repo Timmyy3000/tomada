@@ -45,12 +45,24 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .select_all()
         .build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().fullscreen().build()?;
-    Menu::with_items(app, &[&own, &file, &edit, &window])
+    let help = SubmenuBuilder::new(app, "Help")
+        .item(&MenuItem::with_id(app, "report", "Report a Problem…", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "log", "Show Log", true, None::<&str>)?)
+        .build()?;
+    Menu::with_items(app, &[&own, &file, &edit, &window, &help])
 }
 
 /// The page hears a key first, and a menu item only when the page left the key alone. So each item does what its key does
 /// in the page: Undo and Redo the writing in a text field, else the edit.
 pub fn chosen(app: &AppHandle, event: MenuEvent) {
+    match event.id().as_ref() {
+        "report" => return open(&[report(&app.package_info().version.to_string()).as_str()]),
+        "log" => {
+            let Ok(dir) = app.path().app_log_dir() else { return };
+            return open(&["-R".as_ref(), dir.join("tomada.log").as_os_str()]);
+        }
+        _ => {}
+    }
     let Some(window) = app.get_webview_window("main") else { return };
     let (key, shift, typing) = match event.id().as_ref() {
         "quit" => {
@@ -71,6 +83,26 @@ pub fn chosen(app: &AppHandle, event: MenuEvent) {
             document.body.dispatchEvent(new KeyboardEvent('keydown', {{ key: '{key}', metaKey: true, shiftKey: {shift}, bubbles: true, cancelable: true }}));
         }})()"
     ));
+}
+
+fn open<S: AsRef<OsStr>>(args: &[S]) {
+    if Command::new("/usr/bin/open").args(args).spawn().is_err() {
+        crate::log::note("the system's open didn't start");
+    }
+}
+
+/// The version of macOS and the model of this Mac, such as "macOS 27.0.1, Mac14,2, Apple M2".
+pub fn about() -> String {
+    let said = Command::new("/usr/sbin/sysctl").args(["-n", "kern.osproductversion", "hw.model", "machdep.cpu.brand_string"]).output();
+    let said = said.map(|o| String::from_utf8_lossy(&o.stdout).trim().replace('\n', ", ")).unwrap_or_default();
+    format!("macOS {said}")
+}
+
+/// Our form for a bug on GitHub, with what we always have to ask filled in. Nothing is sent before the person sends it.
+fn report(version: &str) -> String {
+    let environment = format!("Tomada {version} for Mac\n{}\n\nThe log helps a lot: in Tomada, choose Help > Show Log and drag tomada.log in here.", about());
+    let fields = [("template", "bug_report.yml"), ("environment", environment.as_str())];
+    tauri::Url::parse_with_params("https://github.com/Timmyy3000/tomada/issues/new", fields).map_or_else(|_| "https://github.com/Timmyy3000/tomada/issues".into(), String::from)
 }
 
 /// A project Finder asked for before the app was set up.
@@ -118,7 +150,11 @@ pub fn with_shell(own: &[(OsString, OsString)]) -> Env {
             if said.is_none() && !has("TERM") {
                 crate::log::note("the shell didn't say its environment");
             }
-            with_usual_folders(over(own, said.unwrap_or_default()))
+            let env = with_usual_folders(over(own, said.unwrap_or_default()));
+            for agent in ["claude", "codex"] {
+                crate::log::note(&format!("{agent}: {}", if on_path(&env, agent) { "found" } else { "not found" }));
+            }
+            env
         })
         .clone()
 }
@@ -164,6 +200,10 @@ fn read(said: &[u8]) -> Option<Env> {
 /// `more` over `own`.
 fn over(own: &[(OsString, OsString)], more: Env) -> Env {
     own.iter().filter(|(name, _)| !more.iter().any(|(m, _)| m == name)).cloned().chain(more.iter().cloned()).collect()
+}
+
+fn on_path(env: &[(OsString, OsString)], program: &str) -> bool {
+    env.iter().filter(|(name, _)| name == "PATH").any(|(_, path)| std::env::split_paths(path).any(|dir| dir.join(program).is_file()))
 }
 
 /// Where Homebrew and the installers of Claude Code and Codex put programs, after everything PATH has.
@@ -242,6 +282,14 @@ mod tests {
         let get = |k: &str| whole.iter().filter(|(name, _)| name == k).map(|(_, v)| v.to_str().unwrap()).collect::<Vec<_>>();
         assert_eq!(get("PATH"), ["/usr/local/bin:/usr/bin:/Users/me/.local/bin:/opt/homebrew/bin"]);
         assert_eq!(get("KEPT"), ["1"]);
+    }
+
+    #[test]
+    fn a_report_says_what_we_ask_for_and_names_no_one() {
+        let url = report("0.4.0");
+        let said = tauri::Url::parse(&url).unwrap().query_pairs().find(|(k, _)| k == "environment").unwrap().1.into_owned();
+        assert!(said.starts_with("Tomada 0.4.0 for Mac\nmacOS 1") || said.starts_with("Tomada 0.4.0 for Mac\nmacOS 2"), "{said}");
+        assert!(!said.contains(&std::env::var("USER").unwrap_or_else(|_| "nobody".into())));
     }
 
     #[test]

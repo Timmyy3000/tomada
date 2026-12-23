@@ -1,5 +1,9 @@
 name: FFmpeg 9.0.2, pinned
 description: The FFmpeg the Mac app carries, and the same maker's for Linux, checked and put on PATH.
+inputs:
+  for:
+    description: Another system to fetch it for, such as macOS-ARM64. It isn't run then.
+    default: ""
 outputs:
   dir:
     description: The folder with ffmpeg and ffprobe
@@ -10,15 +14,17 @@ runs:
     # Static builds by Martin Riedl (GPL 3: they have libx264). The hashes are the ones published beside them.
     - id: fetch
       shell: bash
+      env:
+        FOR: ${{ inputs.for }}
       run: |
-        case "$RUNNER_OS-$RUNNER_ARCH" in
+        case "${FOR:-$RUNNER_OS-$RUNNER_ARCH}" in
           macOS-ARM64) at=macos/arm64/1789931890_9.0.2
             ffmpeg=c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924
             ffprobe=fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6 ;;
           Linux-X64) at=linux/amd64/1789931100_9.0.2
             ffmpeg=fa8ecf4abbd290d98f7d188b8649cc6b391ae209a98452be955a15aab1909d7f
             ffprobe=3f428c49070be3d24ec338602b76d412e401ffcb8a5641ef0e729181a232fc32 ;;
-          *) echo "::error::no pinned FFmpeg for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+          *) echo "::error::no pinned FFmpeg for ${FOR:-$RUNNER_OS-$RUNNER_ARCH}"; exit 1 ;;
         esac
         dir="$RUNNER_TEMP/ffmpeg-9.0.2" && mkdir -p "$dir" && cd "$dir"
         for name in ffmpeg ffprobe; do
@@ -26,8 +32,9 @@ runs:
           echo "${!name}  $name.zip" | shasum -a 256 --check
           unzip -q -o "$name.zip" "$name" && rm "$name.zip" && chmod +x "$name"
         done
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        [ -z "$FOR" ] || exit 0
         ./ffmpeg -hide_banner -version
         ./ffprobe -hide_banner -version | head -1
         ./ffmpeg -hide_banner -encoders | grep -w libx264
         echo "$dir" >> "$GITHUB_PATH"
-        echo "dir=$dir" >> "$GITHUB_OUTPUT"
