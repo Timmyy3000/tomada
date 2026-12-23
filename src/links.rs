@@ -127,7 +127,8 @@ impl<'a> Links<'a> {
             Op::JoinClips { link: Some(_), .. } => set("link"),
             Op::LinkClips { links: Some(_), .. } => set("links"),
             Op::SetSpeed { .. } => {
-                let steps = crate::speed::spread(state, op, rev, nth, check)?;
+                let (steps, said) = crate::speed::spread(state, op, rev, nth, check)?;
+                self.said.extend(said);
                 self.said.extend(crate::speed::unasked_pitch(state, op, &steps));
                 Ok(steps)
             }

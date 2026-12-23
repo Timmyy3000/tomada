@@ -2225,6 +2225,18 @@ pub enum Op {
         clips: Vec<String>,
         by: Time,
     },
+    /// Move what is beside clips that moved by the same time: captions, layers,
+    /// and in whole groups their captions, layers and keys. What
+    /// [`Op::SetSpeed`] stores with `push`; leave it to the engine.
+    ShiftBeside {
+        by: Time,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<String>,
+    },
     /// Link clips that belong together, or with `linked` false separate them:
     /// each then has a link of its own. No clip moves. A linked clip that is
     /// linked anew leaves those it was with. Clips linked at a distance keep it.

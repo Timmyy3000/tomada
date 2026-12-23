@@ -4,7 +4,7 @@
 
 - **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).
 - Such a group is hidden, with its sound silent, locked, trimmed, renamed, taken apart and removed like one of layers.
-- `move_group` with `push` moves what comes later along, whole parts with their captions and titles.
+- `move_group` and `set_speed` with `push` move what comes later along, whole parts with their captions and titles.
 - Your agent can look up how to do things in Tomada, and what to tell you when Windows, your screen or a download is in the way. The same guide is in [Tomada for agents](docs/agent-guide.md).
 - Ask for warmer or cooler colours and see the difference. An effect that's already on a clip keeps its look.
 - Contract 0.52.0. An older engine answers `newer_format` for a project with clips or captions in a group.
