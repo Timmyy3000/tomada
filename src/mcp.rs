@@ -121,6 +121,12 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
 /// Which argument of a call does not fit, and for an op of `edit_apply` which
 /// op and which of its fields and keys: the words serde has say none of it.
 fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
+    // What a key's value can be, which serde has no words for.
+    let value = |said: String| said.replace("data did not match any variant of untagged enum KeyValue", "a key's value is a number, such as 0 and not \"0\", a point { \"x\": 0, \"y\": 0 } or a colour \"#rrggbb\"");
+    value(misfit_of(tool, args, e))
+}
+
+fn misfit_of(tool: &str, args: &Value, e: &serde_json::Error) -> String {
     use crate::contract::{Keyframe, Op};
     for (i, op) in args.get("ops").and_then(Value::as_array).into_iter().flatten().enumerate() {
         let Err(e) = serde_json::from_value::<Op>(op.clone()) else { continue };
@@ -436,6 +442,8 @@ mod tests {
         assert!(key.starts_with("ops[1] (set_keyframes), keys[1]: "), "{key}");
         let group = said("edit_apply", ops(json!({ "op": "set_group", "group": "a", "keyframes": [{ "property": "blur", "keys": [] }] })));
         assert!(group.contains("unknown variant `blur`, expected one of `position`, `scale`, `rotation`, `opacity`") && !group.contains("mask"), "{group}");
+        let quoted = said("edit_apply", ops(json!({ "op": "set_keyframes", "layer": "a", "property": "number", "keys": [{ "at": 0, "value": "0" }] })));
+        assert!(quoted.starts_with("ops[1] (set_keyframes), keys[0]: a key's value is a number, such as 0 and not \"0\""), "{quoted}");
         // And of any other tool.
         assert_eq!(said("render_png", json!({ "project": "p", "frame": "ten" })), "frame: invalid type: string \"ten\", expected i64");
         assert_eq!(said("render_png", json!({ "frame": 1 })), "missing field `project`");
