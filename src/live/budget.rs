@@ -19,6 +19,8 @@ pub struct Shares {
     pub decoders: u64,
     pub frames: usize,
     pub copies: usize,
+    /// Of the decoders' part, what a film with pictures in it keeps for those.
+    pub pictures: usize,
 }
 
 /// The limit on a computer with so much memory.
@@ -28,7 +30,7 @@ pub fn limit(memory: Option<u64>) -> u64 {
 
 pub fn shares(limit: u64) -> Shares {
     let part = limit / 16;
-    Shares { decoders: limit - super::MOST_BYTES as u64 - 2 * part, frames: part as usize, copies: part as usize }
+    Shares { decoders: limit - super::MOST_BYTES as u64 - 2 * part, frames: part as usize, copies: part as usize, pictures: 2 * part as usize }
 }
 
 /// The program itself, and bytes to a pixel: whatever its threads, and more for each of them.

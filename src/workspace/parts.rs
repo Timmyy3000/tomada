@@ -331,10 +331,6 @@ impl Workspace {
         items.reverse();
         let rate = frame.and(state.timeline.as_ref()).map(|tl| tl.frame_rate);
         let layers: HashMap<&str, &Layer> = state.layers.iter().map(|l| (l.id(), l)).collect();
-        // What is kept for frames has the layers of one state, and those of boxes since: not without end.
-        if self.laid.len() > 4 * state.layers.len() + 1000 {
-            self.laid.clear();
-        }
         let mut out = Vec::new();
         for item in items {
             let DrawnItem::Layer(id) = &item else {

@@ -91,8 +91,8 @@ struct OwnGroup {
 }
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
-/// scale, rotation, opacity and blur.
-type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], Option<(Step, Side)>);
+/// scale, rotation, opacity and blur, whether it is clear and mixed, and its transition.
+type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 2], Option<(Step, Side)>);
 
 /// Which of the two pictures of a transition a plate is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +127,7 @@ impl Frame {
                         p.steps.to_vec(),
                         p.mask.cloned(),
                         [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
+                        [p.clear, p.mixed],
                         p.join.map(|(step, side)| (step.clone(), side)),
                     )
                 })
@@ -151,7 +152,9 @@ impl Frame {
         let plates: Vec<Plate> = self
             .plates
             .iter()
-            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], join)| Plate {
+            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed], join)| Plate {
+                clear: *clear,
+                mixed: *mixed,
                 image,
                 width: *width,
                 height: *height,
@@ -553,7 +556,7 @@ impl Renderer {
         use wgpu::TextureFormat as F;
         use wgpu::TextureUsages as U;
         let uniform = |label: &str, data: &[f32]| (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
-        // First the picture at its framed size, opaque.
+        // First the picture at its framed size, opaque unless it is clear in places itself.
         let (w, h) = (width as f32, height as f32);
         let framing = [
             1.0,
@@ -612,9 +615,9 @@ impl Renderer {
             label: "framing",
             area: Some(needed(&inner_reaches, start, whole).within(&whole)),
             target: framed.create_view(&Default::default()),
-            pipe: self.plate_pipe.clone(),
+            pipe: if plate.clear { self.framing_pipe.clone() } else { self.plate_pipe.clone() },
             bind: (make.bind)("framing", &self.tex_layout, &uniform("framing", &framing), Some(picture)),
-            clear: wgpu::Color::BLACK,
+            clear: if plate.clear { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK },
         });
         let mut turn = Turn::new((width, height), framed);
         self.chain(inner, &inner_areas, &place, held_at, &mut turn, make, runs);

@@ -46,7 +46,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn clip(id: &str, media: &str, start: Time, source_in: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 0, start, source_in, duration, gains: vec![], resampler: None, framing: None }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 0, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false }
 }
 
 fn dissolve(id: &str, from: &str, to: &str, before: Time, after: Time) -> Op {
@@ -146,7 +146,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
             clip("b", &white, Time::int(1), Time::ZERO, Time::int(1)),
             clip("c", &red, Time::int(2), Time::ZERO, Time::int(1)),
             clip("gap", &red, Time::int(4), Time::ZERO, Time::int(1)),
-            Op::AddClip { id: Some("up".into()), media: white.clone(), stream: Stream::Video, track: 1, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None },
+            Op::AddClip { id: Some("up".into()), media: white.clone(), stream: Stream::Video, track: 1, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false },
             // A small inset over b, out of the way.
             Op::SetTransform { clip: "up".into(), x: Some(-28.0), y: Some(-14.0), scale: Some(0.1), rotation: None, opacity: None, framing: None },
         ], None, None)

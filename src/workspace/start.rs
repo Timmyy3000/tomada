@@ -16,6 +16,15 @@ fn listed<T>(all: &[T], out: impl Fn(&T) -> Value) -> (Vec<Value>, usize) {
     (all.iter().take(MOST).map(out).collect(), all.len().saturating_sub(MOST))
 }
 
+/// The beginning of what an effect says it is for, to the end of a word.
+fn short(text: &str) -> String {
+    if text.chars().count() <= WORDS {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(WORDS).collect();
+    format!("{} …", cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head).trim_end_matches([',', ':', '.']))
+}
+
 /// A hidden layer or a turned-off thing says so; what is as usual is not said.
 fn tidy(mut v: Value) -> Value {
     if let Some(o) = v.as_object_mut() {
@@ -69,7 +78,7 @@ impl Workspace {
             let time = video.map(|v| (v.start, v.end)).or(m.audio.as_ref().map(|a| (a.start, a.end)));
             tidy(json!({
                 "name": m.name, "hash": m.hash, "width": video.map(|v| v.width), "height": video.map(|v| v.height),
-                "start": time.map(|t| t.0), "end": time.map(|t| t.1), "sound": m.audio.is_some(),
+                "start": time.map(|t| t.0), "end": time.map(|t| t.1), "sound": m.audio.is_some(), "picture": video.is_some_and(|v| v.still.is_some()),
             }))
         }));
         put(&mut out, "assets", listed(assets, |a| json!({ "name": a.name, "kind": a.kind, "hash": a.hash })));
@@ -78,9 +87,19 @@ impl Workspace {
         }
 
         out["bundled_fonts"] = json!(["DM Sans", "Noto Sans"].map(|name| format!("{name} 400, 500, 600 or 700")));
-        let effects = self.effect_list(Some(project))?.effects;
-        let usable = effects.iter().filter(|e| e.problem.is_none());
-        out["effects"] = usable.map(|e| tidy(json!({ "name": e.name, "use_when": e.use_when, "transition": e.kind == Some(crate::effects::file::Kind::Transition), "file": e.path, "not_allowed": e.allowed == Some(false) }))).collect();
+        // One of a name, the one a name stands for: the project's newest before Tomada's own before
+        // one in the effects folder. Not one that would be refused.
+        let mut effects = self.effect_list(Some(project))?.effects;
+        effects.sort_by_key(|e| match e.origin {
+            Origin::Project => 0,
+            Origin::BuiltIn => 1,
+            _ => 2,
+        });
+        let mut named = std::collections::HashSet::new();
+        effects.retain(|e| named.insert(e.name.clone()) && e.problem.is_none() && e.allowed != Some(false));
+        effects.truncate(MOST);
+        let usable = effects.iter();
+        out["effects"] = usable.map(|e| tidy(json!({ "name": e.name, "use_when": e.use_when.as_deref().map(short), "transition": e.kind == Some(crate::effects::file::Kind::Transition), "file": e.path }))).collect();
         out["hint"] = json!("Edit with expected_revision = head_revision. assets has the hashes edits take; a bundled font needs asset_import first. detail=full has every setting, effect_list every effect's params.");
         Ok(out)
     }

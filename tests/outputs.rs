@@ -55,7 +55,7 @@ fn no_output_replaces_the_project_or_its_sources() {
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
     let voice = ws.media_import(P, "voice.wav").unwrap().hash;
     let shot = ws.media_import(P, "shot.mkv").unwrap().hash;
-    let clip = |id: &str, media: &str, stream, track| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None };
+    let clip = |id: &str, media: &str, stream, track| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false };
     ws.edit_apply(P, 0, &[clip("picture", &shot, Stream::Video, 0), clip("sound", &shot, Stream::Audio, 0), clip("voice", &voice, Stream::Audio, 1)], None, None).unwrap();
 
     // Other names for the same files: a symlink, a hard link, a path that wanders.
@@ -141,7 +141,7 @@ fn a_file_imported_while_a_render_runs_is_not_replaced_by_it() {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
     let shot = ws.media_import(P, "shot.mkv").unwrap().hash;
-    let clip = Op::AddClip { id: Some("picture".into()), media: shot, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None };
+    let clip = Op::AddClip { id: Some("picture".into()), media: shot, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false };
     ws.edit_apply(P, 0, &[clip], None, None).unwrap();
     ws.render_range(P, "take.mkv", None, None, None, false, false).unwrap();
     let was = bytes(&root.file("take.mkv"));

@@ -44,7 +44,7 @@ impl Drop for Root {
 fn build(ws: &mut Workspace, file: &str) -> i64 {
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(R as u32)).unwrap();
     let media = ws.media_import(P, file).unwrap().hash;
-    let clip = Op::AddClip { id: Some("c".into()), media, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(16), gains: vec![], resampler: None, framing: None };
+    let clip = Op::AddClip { id: Some("c".into()), media, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(16), gains: vec![], resampler: None, framing: None, still: false };
     ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision
 }
 

@@ -14,6 +14,8 @@ pub const MOST_BYTES: usize = 128 << 20;
 
 pub struct Frames {
     most: usize,
+    /// One is kept however large it is.
+    one: bool,
     bytes: usize,
     /// Counts uses, to tell the frame used longest ago.
     clock: u64,
@@ -28,7 +30,13 @@ impl Default for Frames {
 
 impl Frames {
     pub fn new(most: usize) -> Frames {
-        Frames { most, bytes: 0, clock: 0, kept: HashMap::new() }
+        Frames { most, one: false, bytes: 0, clock: 0, kept: HashMap::new() }
+    }
+
+    /// The one put last stays, also when it is larger than the limit by itself.
+    pub fn with_one(mut self) -> Frames {
+        self.one = true;
+        self
     }
 
     /// Keep at most so many bytes from the next frame on.
@@ -47,7 +55,7 @@ impl Frames {
     /// limit. One larger than the limit is not kept.
     pub fn put(&mut self, media: &str, frame: i64, picture: &Arc<Rgba>) {
         let size = picture.data.len();
-        if size > self.most {
+        if size > self.most && !self.one {
             return;
         }
         self.clock += 1;
@@ -55,7 +63,7 @@ impl Frames {
             self.bytes -= old.data.len();
         }
         self.bytes += size;
-        while self.bytes > self.most {
+        while self.bytes > self.most && !(self.one && self.kept.len() == 1) {
             let Some(oldest) = self.kept.iter().min_by_key(|(_, (_, used))| *used).map(|(key, _)| key.clone()) else { break };
             self.bytes -= self.kept.remove(&oldest).map_or(0, |(p, _)| p.data.len());
         }

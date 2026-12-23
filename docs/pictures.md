@@ -1,0 +1,43 @@
+# Pictures: photos and logos
+
+A PNG, JPEG or WebP file is media like a video, and a picture on the timeline is **a clip on a video track**. A photo in a sequence and a logo in a corner are the same thing.
+
+```json
+{"name":"media_import","arguments":{"project":"film.toma","path":"logo.png"}}
+{"name":"edit_apply","arguments":{"project":"film.toma","expected_revision":4,"ops":[
+  { "op": "add_clip", "id": "logo", "media": "<hash>", "stream": "video", "track": 5, "start": 0, "duration": 20 },
+  { "op": "set_transform", "clip": "logo", "scale": 0.15, "x": 780, "y": -430 }
+]}}
+```
+
+- **It is as long as you like.** A picture has no end of its own: `duration` is any length, `source_in` means nothing, and `trim_clip` goes outward without limit. `split_clip` and `join_clips` work as on video.
+- **It keeps its shape.** A picture is placed with `framing` `fit`: as large as fits the canvas, whole. `scale` is of that size. `fill` covers the canvas, and `stretch`, the default of a video, distorts.
+- **Transparency is kept.** What is on lower tracks, and layers placed with `below_track`, show through. Blur, effects, masks and opacity keep it too. A mask on a picture is a shape; a matte is a video and is refused.
+- **Everything a video clip takes, it takes:** `set_transform`, keyframes for position, scale, rotation and opacity, effects, masks and transitions. For a slow push into a photo, two scale keys are enough.
+- **A dissolve** with a picture on either side mixes the two, so that nothing of the one going out stays beside a photo of another shape, or in the clear parts of a logo, and vanishes at the end. Between videos it is as it always was.
+
+## Words over and under it, and a card that moves as one
+
+Text and graphics are drawn over every clip unless they say otherwise. `below_track` puts a layer under the clips of a track: with the picture on track 1, `"below_track": 1` draws the words behind it and in front of track 0. `timeline_inspect` lists the order.
+
+A picture cannot be in a group yet: those hold text and vector layers. To move a card made of a photo and words together, put the words in a group and give the photo keys at the same times with the same easing. A group moves by an offset and scales about the middle of the canvas, and a clip's position is measured from that middle, so with the group at offset `d` and scale `s`, a photo resting at `p` with scale `q` goes to position `d + s·p` and scale `s·q`:
+
+```json
+[{ "op": "set_group", "group": "card", "keyframes": [
+    { "property": "position", "keys": [{ "at": 1, "value": { "x": 0, "y": 0 } }, { "at": 2, "value": { "x": 60, "y": -40 }, "ease": "smooth" }] },
+    { "property": "scale", "keys": [{ "at": 1, "value": 1 }, { "at": 2, "value": 2, "ease": "smooth" }] }] },
+ { "op": "set_keyframes", "clip": "photo", "property": "position", "keys": [{ "at": 1, "value": { "x": -30, "y": 10 } }, { "at": 2, "value": { "x": 0, "y": -20 }, "ease": "smooth" }] },
+ { "op": "set_keyframes", "clip": "photo", "property": "scale", "keys": [{ "at": 1, "value": 0.25 }, { "at": 2, "value": 0.5, "ease": "smooth" }] }]
+```
+
+A group's keys count in seconds of the timeline and a clip's from the clip's own start: for a clip that starts at 3 s, take 3 from each time. An opacity on the group goes on the photo as the same opacity.
+
+## What is read
+
+- A photo that a phone wrote lying down stands upright: the orientation in its EXIF block is applied, and `width` and `height` are those of the upright picture.
+- A file that is damaged or cut off is refused at import.
+- A picture may have 64 million pixels. It is drawn from a copy no larger than it is shown, at most 4096 pixels a side, in which each pixel is the mean of those it stands for. So a large photo in a small place does not shimmer, and does not take its full size in memory.
+- Of an animated PNG the first picture is shown; an animated WebP is refused. Colour profiles are not applied.
+- The file stays where it is, as a video does, and `project_export` copies it along.
+
+A project with a picture in it needs contract 0.48.0. An older engine answers `newer_format`.
