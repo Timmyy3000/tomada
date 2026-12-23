@@ -4,7 +4,8 @@ name: CI
 # is the one answer. What it runs, and how to run the same here: docs/development.md.
 on:
   push:
-    branches: [main, "feat/**", "ci/**", "ui2/**", "release/**"]
+    # Trials on a Mac (mac.yml) leave the machines to everyone else.
+    branches: [main, "feat/**", "ci/**", "!ci/mac-**", "ui2/**", "release/**"]
   pull_request:
     branches: [main, "feat/**"]
   # By hand, on any branch: everything runs, to see whether a test fails by chance.
