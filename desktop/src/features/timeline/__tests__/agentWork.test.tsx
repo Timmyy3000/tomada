@@ -117,6 +117,23 @@ describe("an agent at work on the timeline", () => {
     expect(scroller.scrollLeft).toBeLessThan(600);
   });
 
+  it("outlines what is gone, with its name, until that has faded", async () => {
+    const { agent } = await setup();
+    await agent((seq) => void (seq.clips = seq.clips.filter((c) => c.id !== "c-still")));
+    expect(traces()).toHaveLength(1);
+    expect(traces()[0]).toHaveTextContent(/\.(jpg|png)$/);
+  });
+
+  it("draws no outline over a piece that has come to its place", async () => {
+    const { store, agent } = await setup();
+    const at = store.getState().project!.sequence.clips.find((c) => c.id === "c-still")!;
+    // As a row that goes and leaves another in its place: a piece the agent didn't touch, where the outline would be.
+    await agent((seq) => void (seq.clips = seq.clips.filter((c) => c.id !== at.id)));
+    const [was] = [...useAgentWork.getState().traces];
+    act(() => useAgentWork.setState({ traces: [{ ...was!, key: "again", start: 12 * 30, end: 14 * 30 }] }));
+    expect(traces()).toHaveLength(0);
+  });
+
   it("calls an agent what people call it", () => {
     expect(["tomada-desktop-agent-claude", "codex-mcp-client", "hermes", "tomada-desktop-agent", undefined].map(shortName)).toEqual(["Claude", "Codex", "hermes", "An agent", "An agent"]);
   });

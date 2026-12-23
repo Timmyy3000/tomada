@@ -42,6 +42,14 @@ describe("what an agent's change did", () => {
     expect(shorter.ids).toEqual(["a"]);
   });
 
+  it("outlines only what a moved clip left bare, and all of it where it left its track", () => {
+    const from = film([clip("a", 100, 90)]);
+    expect(work(from, film([clip("a", 120, 90)]))!.traces).toEqual([{ of: "a", start: 100, end: 120 }]);
+    expect(work(from, film([clip("a", 80, 90)]))!.traces).toEqual([{ of: "a", start: 170, end: 190 }]);
+    expect(work(from, film([clip("a", 400, 90)]))!.traces).toEqual([{ of: "a", start: 100, end: 190 }]);
+    expect(work(from, film([clip("a", 100, 90, { trackId: "a1" })]))!.traces).toEqual([{ of: "a", start: 100, end: 190 }]);
+  });
+
   it("calls a picture and its sound one thing", () => {
     const pair = (start: number) => film([clip("p", start, 60, { linkId: "l" }), clip("s", start, 60, { linkId: "l", trackId: "a1" })]);
     expect(says(pair(0), pair(60))).toBe("moved “raw.mp4” 2 s later");
@@ -53,7 +61,8 @@ describe("what an agent's change did", () => {
   it("tells a cut from a new clip, and says what a cut took out", () => {
     const from = film([clip("a", 0, 300)]);
     const two = work(from, film([clip("a", 0, 90), clip("b", 90, 210, { sourceIn: 90 })]))!;
-    expect(two.says).toBe("cut “raw.mp4” at 0:03");
+    expect(two.says).toBe("cut “raw.mp4” in two");
+    expect(two.span).toEqual([90, 90]);
     expect(two.marks.size).toBe(0);
     expect(two.traces).toEqual([{ of: "a", start: 90, end: 90, cut: true }]);
     expect(says(from, film([clip("a", 0, 90), clip("b", 90, 174, { sourceIn: 126 })]))).toBe("cut 1.2 s out of “raw.mp4”");

@@ -1,6 +1,6 @@
 import { cuesOf } from "./captions";
 import { groupName, groupsOf, type Layer } from "./layers";
-import { formatCompact, framesText } from "./time";
+import { framesText } from "./time";
 import type { Clip, Frames, Id, KeyTrack, MediaAsset, Sequence } from "./types";
 
 /*
@@ -187,6 +187,12 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
     }
     if (old.start !== c.start || old.duration !== c.duration || old.trackId !== c.trackId) {
       items.set(c.id, retimed(c.id, clipSpan(old), clipSpan(c), work));
+      // On the same track it lies over where it was: only what it left bare is outlined.
+      const was = work.traces.at(-1);
+      if (was?.of === c.id && old.trackId === c.trackId) {
+        if (c.start > old.start) was.end = Math.min(was.end, c.start);
+        else if (c.start < old.start) was.start = Math.max(was.start, c.start + c.duration);
+      }
       continue;
     }
     // A link to its sound can be made anew without anything being different.
@@ -374,7 +380,7 @@ function inWords(said: readonly Said[], fps: number): string {
       case "took":
         return one?.within ? `took ${what} out of ${q(one.within)}` : `took out ${what}`;
       case "cut":
-        return one ? (one.by ? `cut ${time(one.by)} out of ${what}` : `cut ${what} at ${formatCompact(one.start, fps)}`) : `cut ${what}`;
+        return one ? (one.by ? `cut ${time(one.by)} out of ${what}` : `cut ${what} in two`) : `cut ${what}`;
       case "moved":
         return `moved ${what}${by === undefined ? "" : ` ${later(by)}`}`;
       case "trimmed":

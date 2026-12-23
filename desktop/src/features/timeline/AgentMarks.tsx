@@ -98,17 +98,22 @@ export function BarLit({ bar, width, ppf }: { bar: LayerBar; width: number; ppf:
 /** Where something was, or was cut, on the rows of the timeline. */
 export const AgentTraces = memo(function AgentTraces({ heads, ppf }: { heads: number; ppf: number }) {
   const traces = useAgentWork((s) => s.traces);
-  return traces.map((t) => <Trace key={t.key} of={t} left={heads + timeToX(t.start, ppf)} width={timeToX(t.end - t.start, ppf) - 2} />);
+  return traces.map((t) => <Trace key={t.key} of={t} heads={heads} left={heads + timeToX(t.start, ppf)} width={timeToX(t.end - t.start, ppf) - 2} />);
 });
 
-function Trace({ of: t, left, width }: { of: PlacedTrace; left: number; width: number }) {
+function Trace({ of: t, heads, left, width }: { of: PlacedTrace; heads: number; left: number; width: number }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [gone, setGone] = useState(false);
-  // Its row can have gone with it: then others are where it was, and it would be drawn over them.
+  // Its row can have gone with it, and others be where it was: it isn't drawn over those. What changed with it may be.
   useLayoutEffect(() => {
-    const rows = ref.current?.parentElement?.querySelectorAll<HTMLElement>("[data-track-id], [data-layer-row], [data-captions]") ?? [];
-    setGone(![...rows].some((r) => parseFloat(r.style.top) === t.top && parseFloat(r.style.height) === t.height));
-  }, [t]);
+    const content = ref.current?.parentElement;
+    if (!content) return;
+    const row = [...content.querySelectorAll<HTMLElement>("[data-track-id], [data-layer-row], [data-captions]")].find((r) => parseFloat(r.style.top) === t.top && parseFloat(r.style.height) === t.height);
+    const others = [...(row?.querySelectorAll<HTMLElement>("[data-clip-id], [data-layers], [data-cue]") ?? [])].filter((el) => !el.querySelector("[data-agent-lit]") && !(el.dataset.clipId ?? el.dataset.layers ?? el.dataset.cue!).split(" ").includes(t.of));
+    const from = left - heads;
+    const covered = (el: HTMLElement) => parseFloat(el.style.left) < from + width - 2 && parseFloat(el.style.left) + parseFloat(el.style.width) > from + 2;
+    setGone(!row || (!t.cut && others.some(covered)));
+  }, [t]); // eslint-disable-line react-hooks/exhaustive-deps
   if (gone) return null;
   return t.cut ? (
     <span ref={ref} className={css.cut} style={{ left: left - 3.5, top: t.top - 3, height: t.height + 6 }} data-agent-trace="cut" aria-hidden />
@@ -153,9 +158,13 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
     const t = setInterval(() => tick((x) => x + 1), 30_000);
     return () => clearInterval(t);
   }, [quiet]);
-  const soon = (to: boolean, ms: number) => {
+  const stop = () => {
     clearTimeout(timer.current);
-    timer.current = setTimeout(() => setOpen(to), ms);
+    timer.current = undefined;
+  };
+  const soon = (to: boolean, ms: number) => {
+    stop();
+    timer.current = setTimeout(() => ((timer.current = undefined), setOpen(to)), ms);
   };
   const goTo = (s: Step) => {
     setOpen(false);
@@ -169,7 +178,13 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
   return (
     <div className={css.line} data-agent-line={quiet ? "quiet" : "at work"}>
       {/* React counts the list as inside this, wherever it is drawn: going from the line to it isn't leaving. */}
-      <div className={css.says} onPointerEnter={(e) => e.pointerType !== "touch" && soon(true, OPEN_MS)} onPointerLeave={() => soon(false, CLOSE_MS)}>
+      <div
+        className={css.says}
+        onPointerEnter={() => open && stop()}
+        // Only a pointer that moves: the words change with each step, and can come to lie under one that rests.
+        onPointerMove={(e) => !open && !timer.current && e.pointerType !== "touch" && (e.movementX || e.movementY) && soon(true, OPEN_MS)}
+        onPointerLeave={() => soon(false, CLOSE_MS)}
+      >
         <Popover
           open={open}
           onClose={() => setOpen(false)}
@@ -177,7 +192,7 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
           placement="below"
           offset={-10}
           trigger={
-            <button type="button" className={css.what} data-popover-trigger aria-haspopup="dialog" aria-expanded={open} title={open ? undefined : `${shortName(by)} ${says}`} onClick={() => (clearTimeout(timer.current), setOpen((o) => !o))}>
+            <button type="button" className={css.what} data-popover-trigger aria-haspopup="dialog" aria-expanded={open} title={open ? undefined : `${shortName(by)} ${says}`} onClick={() => (stop(), setOpen((o) => !o))}>
               <span className={css.maker}>
                 <Maker by={by} size={15} />
               </span>
