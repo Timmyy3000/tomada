@@ -5,7 +5,7 @@ import type { AgentConnection, AgentModel } from "../../domain/types";
 import { createEditorStore, MODEL_KEY, PROVIDERS_KEY } from "../store";
 
 const row = (id: string, label: string, provider: string, more: Partial<AgentModel> = {}): AgentModel => ({ id, label, provider, efforts: [], ...more });
-const CLAUDE = [row("claude:default", "Default", "Claude Code", { isDefault: true }), row("claude:claude-opus-5-6", "Opus", "Claude Code", { efforts: ["low", "max"] })];
+const CLAUDE = [row("claude:default", "Default", "Claude Code", { isDefault: true }), row("claude:claude-opus-5-6", "Claude Opus 5.6", "Claude Code", { efforts: ["low", "max"] })];
 const CODEX = [row("codex:gpt-a", "GPT-A", "Codex", { efforts: ["low"], defaultEffort: "low" }), row("codex:gpt-b", "GPT-B", "Codex", { efforts: ["low", "max"], defaultEffort: "max", isDefault: true })];
 
 /** The fixture client, with the agent host's answer: both providers installed, their lists, and a turn whose end is chosen per test. */

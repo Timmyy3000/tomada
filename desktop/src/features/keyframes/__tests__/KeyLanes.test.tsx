@@ -57,7 +57,7 @@ describe("keyframe lanes in the timeline (17G/H)", () => {
     act(() => store.getState().startPick());
     const row = screen.getByRole("slider", { name: "Scale keyframe at 0:16" }).parentElement!.parentElement!;
     const px = parseFloat(document.querySelector<HTMLElement>('[data-clip-id="c-product"]')!.style.left) / 360; // of a frame
-    fireEvent.pointerDown(row, { button: 0, clientX: 100 * px });
+    fireEvent.pointerDown(row, { button: 0, clientX: 240 * px });
     expect(store.getState().picking).not.toBeNull(); // no clip of V2 there
     fireEvent.pointerDown(row, { button: 0, clientX: 480 * px });
     expect(selectActiveChat(store.getState())!.draftReferences.map((r) => r.target)).toEqual([{ kind: "clip", clipId: "c-product", label: "product.mp4", trackRef: "V2", start: 360, end: 600 }]);
