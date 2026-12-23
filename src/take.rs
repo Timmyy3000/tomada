@@ -93,3 +93,4 @@ impl Drop for Take {
         let _ = std::fs::remove_file(path);
     }
 }
+// Starts the Windows check; not for merging.
