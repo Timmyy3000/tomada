@@ -42,9 +42,9 @@ impl Drop for Root {
 fn build(ws: &mut Workspace) -> i64 {
     ws.project_create_timeline(P, 320, 180, Time::int(30), Some(48000)).unwrap();
     let media = ws.media_import(P, "clip.mp4").unwrap().hash;
-    let mut ops = vec![Op::AddClip { id: Some("picture".into()), media: media.clone(), stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(20), gains: vec![], resampler: None, framing: None, still: false }];
+    let mut ops = vec![Op::AddClip { id: Some("picture".into()), media: media.clone(), stream: Stream::Video, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(20), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }];
     for n in 0..10i64 {
-        ops.push(Op::AddClip { id: Some(format!("s{n}")), media: media.clone(), stream: Stream::Audio, track: (n % 2) as u32, start: Time::int(2 * n), source_in: Time::int(2 * n), duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false });
+        ops.push(Op::AddClip { id: Some(format!("s{n}")), media: media.clone(), stream: Stream::Audio, track: Some((n % 2) as u32), start: Time::int(2 * n), source_in: Time::int(2 * n), duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None });
     }
     ws.edit_apply(P, 0, &ops, None, None).unwrap().revision
 }

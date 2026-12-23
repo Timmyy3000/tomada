@@ -53,7 +53,7 @@ fn cue(id: &str, start: Time, end: Time, text: &str) -> Op {
 fn made(ws: &mut Workspace) -> i64 {
     ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
     let blue = ws.media_import(P, "blue.mkv").unwrap().hash;
-    let clip = Op::AddClip { id: Some("v".into()), media: blue, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(4), gains: vec![], resampler: None, framing: None, still: false };
+    let clip = Op::AddClip { id: Some("v".into()), media: blue, stream: Stream::Video, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(4), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
     ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision
 }
 
@@ -107,8 +107,8 @@ fn cue_edits_keep_a_sorted_track_and_undo_puts_it_back() {
             P,
             three.revision,
             &[
-                Op::SetCaptionStyle { cue: None, font: None, weight: Some(Some(700)), size: Some(Some(24.0)), position: Some(Some(CaptionPosition::Top)), background: None, clear: vec![], reset: false },
-                Op::SetCaptionStyle { cue: Some("b".into()), font: None, weight: None, size: None, position: None, background: Some(Some(CaptionBackground::Box)), clear: vec![], reset: false },
+                Op::SetCaptionStyle { cue: None, font: None, weight: Some(Some(700)), size: Some(Some(24.0)), position: Some(Some(CaptionPosition::Top)), background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false },
+                Op::SetCaptionStyle { cue: Some("b".into()), font: None, weight: None, size: None, position: None, background: Some(Some(CaptionBackground::Box)), color: None, outline_color: None, outline_width: None, clear: vec![], reset: false },
             ],
             None,
             None,
@@ -118,7 +118,7 @@ fn cue_edits_keep_a_sorted_track_and_undo_puts_it_back() {
     assert_eq!((c.style.weight, c.style.size, c.style.position), (700, 24.0, CaptionPosition::Top));
     assert_eq!(c.cues[1].style, Some(CueStyle { background: Some(CaptionBackground::Box), ..Default::default() }));
     // reset on the cue removes its own style.
-    let five = ws.edit_apply(P, four.revision, &[Op::SetCaptionStyle { cue: Some("b".into()), font: None, weight: None, size: None, position: None, background: None, clear: vec![], reset: true }], None, None).unwrap();
+    let five = ws.edit_apply(P, four.revision, &[Op::SetCaptionStyle { cue: Some("b".into()), font: None, weight: None, size: None, position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: true }], None, None).unwrap();
     assert_eq!(captions(&mut ws).unwrap().cues[1].style, None);
 
     // Undo walks back each step; the project replays to the same state.
@@ -191,13 +191,13 @@ fn caption_edits_that_break_the_rules_are_refused() {
     let msg = refused(&mut ws, head, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some("漢字".into()) }]);
     assert!(msg.contains("U+6F22, Han script"), "{msg}");
     // A font must be one imported into the project, even with no cue to draw.
-    let style = |font: &str| Op::SetCaptionStyle { cue: None, font: Some(Some(font.into())), weight: None, size: None, position: None, background: None, clear: vec![], reset: false };
+    let style = |font: &str| Op::SetCaptionStyle { cue: None, font: Some(Some(font.into())), weight: None, size: None, position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false };
     assert!(refused(&mut ws, head, &[style("0000")]).contains("not a font imported"));
     let blue = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips[0].media.clone();
     assert!(refused(&mut ws, head, &[style(&blue)]).contains("not a font imported"));
-    let size = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(4.0)), position: None, background: None, clear: vec![], reset: false };
+    let size = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(4.0)), position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false };
     assert!(refused(&mut ws, head, &[size]).contains("size"));
-    let weight = Op::SetCaptionStyle { cue: None, font: None, weight: Some(Some(650)), position: None, size: None, background: None, clear: vec![], reset: false };
+    let weight = Op::SetCaptionStyle { cue: None, font: None, weight: Some(Some(650)), position: None, size: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false };
     assert!(refused(&mut ws, head, &[weight]).contains("weight"));
     assert!(refused(&mut ws, head, &[Op::RemoveCue { id: "zz".into() }]).contains("no cue"));
     assert!(refused(&mut ws, head, &[Op::SetCaptionTrack { hidden: Some(false), locked: None }]).contains("changes nothing"));
@@ -218,7 +218,7 @@ fn captions_burn_into_their_frames_only_and_edits_redraw_only_theirs() {
     let head = made(&mut ws);
     let bare = frame(&mut ws, head, 10);
     assert_eq!(white(&bare, 0, H), 0);
-    let small = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(24.0)), position: None, background: None, clear: vec![], reset: false };
+    let small = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(24.0)), position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false };
     // Cue a covers frames 0..30, b frames 60..90 (2 s to 3 s).
     let one = ws.edit_apply(P, head, &[cue("a", Time::ZERO, Time::int(1), "Hello there"), cue("b", Time::int(2), Time::int(3), "Later"), small], None, None).unwrap().revision;
     let shown = frame(&mut ws, one, 10);
@@ -231,7 +231,7 @@ fn captions_burn_into_their_frames_only_and_edits_redraw_only_theirs() {
     assert_ne!(frame(&mut ws, one, 60), bare);
 
     // Top puts it in the upper half; a box darkens round it.
-    let top = ws.edit_apply(P, one, &[Op::SetCaptionStyle { cue: Some("a".into()), font: None, weight: None, size: None, position: Some(Some(CaptionPosition::Top)), background: Some(Some(CaptionBackground::Box)), clear: vec![], reset: false }], None, None).unwrap().revision;
+    let top = ws.edit_apply(P, one, &[Op::SetCaptionStyle { cue: Some("a".into()), font: None, weight: None, size: None, position: Some(Some(CaptionPosition::Top)), background: Some(Some(CaptionBackground::Box)), color: None, outline_color: None, outline_width: None, clear: vec![], reset: false }], None, None).unwrap().revision;
     let boxed = frame(&mut ws, top, 10);
     assert!(white(&boxed, 0, H / 2) > 50);
     assert_eq!(white(&boxed, H / 2, H), 0);
@@ -270,7 +270,7 @@ fn captions_export_writes_srt_and_vtt() {
     let head = made(&mut ws);
     assert_eq!(ws.captions_export(P, "none.srt", Some(head), false).unwrap_err().code, Code::InvalidRequest);
     // Cue b starts in the same millisecond cue a ends in: a's end is brought back to it.
-    let ops = [cue("a", t(1, 3), t(2, 3), "One & <two>"), cue("b", t(2, 3), Time::int(3725), "Line --> one\nline two"), Op::SetCaptionStyle { cue: None, font: None, weight: Some(Some(700)), size: None, position: None, background: None, clear: vec![], reset: false }];
+    let ops = [cue("a", t(1, 3), t(2, 3), "One & <two>"), cue("b", t(2, 3), Time::int(3725), "Line --> one\nline two"), Op::SetCaptionStyle { cue: None, font: None, weight: Some(Some(700)), size: None, position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false }];
     let rev = ws.edit_apply(P, head, &ops, None, None).unwrap().revision;
 
     let srt = ws.captions_export(P, "out.srt", None, false).unwrap();
@@ -303,7 +303,7 @@ fn a_cue_draws_with_its_own_font_then_the_tracks_then_the_bundled_ones() {
     let inter = ws.asset_import(P, "Inter-Bold.otf", AssetKind::Font).unwrap().hash;
     let arabic = ws.asset_import(P, "NotoSansArabic-Bold.ttf", AssetKind::Font).unwrap().hash;
     let imported = ws.project_status(P, None).unwrap().revision;
-    let style = |cue: Option<&str>, font: Option<&str>, reset: bool| Op::SetCaptionStyle { cue: cue.map(Into::into), font: font.map(|f| Some(f.into())), weight: None, size: Some(Some(24.0)), position: None, background: None, clear: vec![], reset };
+    let style = |cue: Option<&str>, font: Option<&str>, reset: bool| Op::SetCaptionStyle { cue: cue.map(Into::into), font: font.map(|f| Some(f.into())), weight: None, size: Some(Some(24.0)), position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset };
     let bare = frame(&mut ws, head, 10);
 
     // The Arabic drawn with the track's font.
@@ -370,7 +370,7 @@ fn greek_cyrillic_and_vietnamese_are_drawn_with_the_bundled_fallback() {
     let mut ws = root.workspace();
     let head = made(&mut ws);
     let bare = frame(&mut ws, head, 10);
-    let small = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(24.0)), position: None, background: None, clear: vec![], reset: false };
+    let small = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(24.0)), position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false };
     // Letters DM Sans lacks, one script per cue, on frames 0, 30 and 60 onward.
     let ops = |g: &str, c: &str, v: &str| [cue("g", Time::ZERO, Time::int(1), g), cue("c", Time::int(1), Time::int(2), c), cue("v", Time::int(2), Time::int(3), v), small.clone()];
     let rev = ws.edit_apply(P, head, &ops("Ωμέγα", "Жёлтый", "ếệ"), None, None).unwrap().revision;
@@ -453,4 +453,88 @@ fn the_box_is_rounded_and_padded_on_every_side() {
     assert!(rgb[corner] + 10 > bare[corner], "the top-left corner is cut");
     let inside = ((y0 + 8) * W + x0 + 8) * 3 + 2;
     assert!(rgb[inside] + 30 < bare[inside], "inside the box is dark");
+}
+
+#[test]
+fn a_batch_of_cue_edits_is_judged_by_its_result() {
+    let root = Root::new("batch");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let two = ws.edit_apply(P, head, &[cue("a", Time::ZERO, Time::int(1), "First"), cue("b", Time::int(1), Time::int(2), "Second")], None, None).unwrap().revision;
+    let was = ws.project_status(P, None).unwrap().state_hash;
+    let to = |id: &str, start: Option<Time>, end: Option<Time>| Op::UpdateCue { id: id.into(), start, end, text: None };
+
+    // One edit whose cues overlap at its end is refused whole, with both cues and all their times.
+    let restyled = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(24.0)), position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false };
+    for ops in [vec![to("a", None, Some(t(3, 2)))], vec![to("a", None, Some(t(3, 2))), restyled]] {
+        let said = refused(&mut ws, two, &ops);
+        assert!(said.contains("cue \"a\" runs from 0 s to 3/2 s and cue \"b\" from 1 s to 2 s"), "{said}");
+        assert!(said.contains("Nothing was committed"), "{said}");
+    }
+    let track = captions(&mut ws).unwrap();
+    let over = Captions { cues: track.cues.iter().cloned().map(|q| Cue { end: q.end.plus(Time::int(1)).unwrap(), ..q }).collect(), ..track };
+    assert!(refused(&mut ws, two, &[Op::SetCaptions { captions: Some(over.clone()) }]).contains("cannot overlap"));
+    assert_eq!((ws.project_status(P, None).unwrap().state_hash, ws.project_status(P, None).unwrap().revision), (was.clone(), two));
+
+    // The first longer and the second later, in the order in which they overlap on the way.
+    let moved = ws.edit_apply(P, two, &[to("a", None, Some(t(3, 2))), to("b", Some(t(3, 2)), Some(Time::int(3)))], None, None).unwrap();
+    let cues = |ws: &mut Workspace| captions(ws).unwrap().cues.into_iter().map(|q| (q.id, q.start, q.end)).collect::<Vec<_>>();
+    assert_eq!(cues(&mut ws), [("a".into(), Time::ZERO, t(3, 2)), ("b".into(), t(3, 2), Time::int(3))]);
+    // The two change places, through one lying wholly on the other. An op left out for changing nothing makes the state again on the way.
+    let swapped = ws
+        .edit_apply(P, moved.revision, &[to("a", Some(t(3, 2)), Some(Time::int(3))), to("a", None, Some(Time::int(3))), to("b", Some(Time::ZERO), Some(t(3, 2)))], None, None)
+        .unwrap();
+    assert!(swapped.notes.iter().any(|n| n.contains("ops[1] was left out")), "{:?}", swapped.notes);
+    assert_eq!(cues(&mut ws), [("b".into(), Time::ZERO, t(3, 2)), ("a".into(), t(3, 2), Time::int(3))]);
+    // A track given with cues over each other, put right by the next op.
+    let given = ws.edit_apply(P, swapped.revision, &[Op::SetCaptions { captions: Some(over) }, to("b", Some(Time::int(2)), Some(Time::int(3)))], None, None).unwrap();
+    assert_eq!(cues(&mut ws), [("a".into(), Time::ZERO, Time::int(2)), ("b".into(), Time::int(2), Time::int(3))]);
+
+    // Undo and redo go through every step to the very states, also in a process that reads the file anew.
+    let states = [was, moved.state_hash, swapped.state_hash, given.state_hash];
+    let mut rev = given.revision;
+    for want in states[..3].iter().rev() {
+        let undone = ws.edit_undo(P, rev).unwrap();
+        assert_eq!(undone.state_hash, *want);
+        rev = undone.revision;
+    }
+    drop(ws);
+    let mut ws = root.workspace();
+    for want in &states[1..] {
+        let redone = ws.edit_redo(P, rev).unwrap();
+        assert_eq!(redone.state_hash, *want);
+        rev = redone.revision;
+    }
+    assert_eq!(ws.project_replay(P).unwrap().state_hash, states[3]);
+}
+
+#[test]
+fn several_overlaps_on_the_way_and_a_snapshot_after_them() {
+    let root = Root::new("several");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let to = |id: &str, start: i64, end: i64| Op::UpdateCue { id: id.into(), start: Some(t(start, 2)), end: Some(t(end, 2)), text: None };
+    let four = ["a", "b", "c", "d"].iter().zip(0..).map(|(id, i)| cue(id, t(i, 2), t(i + 1, 2), "Word")).collect::<Vec<_>>();
+    let first = ws.edit_apply(P, head, &four, None, None).unwrap();
+    // One over two others at the end is refused, by the pair that comes first.
+    let said = refused(&mut ws, first.revision, &[to("a", 0, 3)]);
+    assert!(said.contains("cue \"a\" runs from 0 s to 3/2 s and cue \"b\" from 1/2 s to 1 s"), "{said}");
+    // On the way the first lies over all of them, then each over the next.
+    let spread = ws.edit_apply(P, first.revision, &[to("a", 0, 8), to("b", 2, 8), to("c", 4, 8), to("d", 6, 8), to("a", 0, 2), to("b", 2, 4), to("c", 4, 6)], None, None).unwrap();
+    let mut rev = spread.revision;
+    // Enough edits for a snapshot between that batch and here.
+    for i in 0..40 {
+        rev = ws.edit_apply(P, rev, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some(format!("Take {i}")) }], None, None).unwrap().revision;
+    }
+    let last = ws.project_status(P, None).unwrap().state_hash;
+    drop(ws);
+    let mut ws = root.workspace();
+    // Back to before the batch, back past that, and to the batch itself.
+    let before = ws.edit_restore(P, rev, first.revision, None).unwrap();
+    assert_eq!(before.state_hash, first.state_hash);
+    let undone = ws.edit_undo(P, before.revision).unwrap();
+    assert_eq!(undone.state_hash, last);
+    let there = ws.edit_restore(P, undone.revision, spread.revision, None).unwrap();
+    assert_eq!(there.state_hash, spread.state_hash);
+    assert_eq!(ws.project_replay(P).unwrap().state_hash, spread.state_hash);
 }

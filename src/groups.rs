@@ -296,7 +296,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 new.anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| (a.x, a.y) != (0.0, 0.0));
             }
             for lane in keyframes {
-                if lane.effect.is_some() || lane.param.is_some() || matches!(lane.property, Animated::Effect | Animated::Mask | Animated::Number) {
+                if lane.effect.is_some() || lane.param.is_some() || matches!(lane.property, Animated::Effect | Animated::Mask | Animated::Number | Animated::Gain) {
                     return Err(invalid("a group's keyframes set position, scale, rotation and opacity"));
                 }
                 let mut keys = lane.keys.clone();
