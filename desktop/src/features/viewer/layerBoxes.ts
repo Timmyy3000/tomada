@@ -5,6 +5,8 @@ export interface Box {
   y0: number;
   x1: number;
   y1: number;
+  /** One layer's: the point it turns about, where it rests. */
+  mid?: { x: number; y: number };
 }
 
 /** The boxes the engine gives for an ask about one layer: that one's, or every layer's of the frame, whichever it can. */
@@ -59,6 +61,16 @@ export class LayerBoxes {
       void this.pump();
     }
     return job.box;
+  }
+
+  /** The point a layer turns about, when its box is known. */
+  middle(id: Id): { x: number; y: number } | undefined {
+    return this.known.get(id)?.mid;
+  }
+
+  /** The boxes known now, but those of `without`: what a drag can line up with. */
+  others(without: readonly Id[]): Box[] {
+    return [...this.known].flatMap(([id, b]) => (b && !without.includes(id) ? [b] : []));
   }
 
   private enter(job: Job): void {

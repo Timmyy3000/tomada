@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     return path;
   },
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async (_: string, f: () => void) => (system.listeners.add(f), () => system.listeners.delete(f)) }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, f: () => void) => (name === "tomada://open-project" && system.listeners.add(f), () => system.listeners.delete(f)) }));
 
 import { App } from "../App";
 

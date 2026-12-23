@@ -15,6 +15,7 @@
   border-bottom: 1px solid var(--color-rule);
   flex: none;
   min-width: 0;
+  container-type: inline-size;
 }
 .tabs { display: flex; gap: var(--space-4); height: 100%; min-width: 0; overflow: hidden; }
 .tab {
@@ -48,6 +49,12 @@
 
 .actions { margin-left: auto; display: flex; align-items: center; gap: var(--space-4); flex: none; }
 .slot { display: contents; }
+/* Narrow, with four buttons beside them, two tabs' names still show whole. */
+@container (max-width: 330px) {
+  .tabs, .actions { gap: 0; }
+  .tab { padding: 0 var(--space-4); }
+  .tab[aria-selected="true"]::after { left: var(--space-4); right: var(--space-4); }
+}
 
 /* The body clips the panel to the card's corners; the stack itself does not clip, so header menus
    can reach past a short or narrow stack. */

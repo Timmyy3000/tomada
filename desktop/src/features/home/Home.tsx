@@ -240,12 +240,14 @@ export function Home() {
     };
   }, [startFromPaths]);
 
-  // File → Open project… (or Ctrl+O) in the editor comes here and asks for the file.
+  // File → Open project… (or Ctrl+O) in the editor comes here with the file chosen, or to ask for it (the demo).
   useEffect(() => {
-    if (api.getState().homeIntent !== "open") return;
+    const { homeIntent } = api.getState();
+    if (!homeIntent) return;
     api.setState({ homeIntent: null });
-    chooseProject();
-  }, [api, chooseProject]);
+    if (homeIntent === "open") chooseProject();
+    else openPath(homeIntent.path);
+  }, [api, chooseProject, openPath]);
 
   // Ctrl/Cmd+N new project, Ctrl/Cmd+O open project.
   useEffect(() => {

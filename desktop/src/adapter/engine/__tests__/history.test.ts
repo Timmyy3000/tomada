@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import { EngineClient } from "../engineClient";
 import type { EngineClip, EngineStatus } from "../wire";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
@@ -12,7 +13,7 @@ function engine() {
   let clips = [clip("mine", "0")];
   let reads = 0;
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: head,
     head_revision: head,
     state_hash: String(head),
@@ -53,7 +54,8 @@ describe("history state never moves the head past the timeline on screen", () =>
     const project = await client.openProject("p.toma");
     expect(project.sequence.clips.map((c) => c.id)).toEqual(["mine"]);
     // As enterProject does, right after opening.
-    expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false, undoLabel: "Mine" });
+    // Undo goes no further back than this, so it names nothing yet.
+    expect(await client.historyState("p.toma")).toEqual({ canUndo: true, canRedo: false });
     expect(reads()).toBe(1);
     // The user's move was planned on head 1; the agent's commit makes it stale.
     await expect(client.applyEdit("p.toma", { type: "move", clipIds: ["mine"], delta: 3 })).rejects.toMatchObject({ code: "stale_revision" });
@@ -67,7 +69,7 @@ describe("asset durations follow a frame-rate change", () => {
     let head = 1;
     let rate = "30";
     const status = (): EngineStatus => ({
-      contract: "0.37.1",
+      contract: ENGINE_CONTRACT,
       revision: head,
       head_revision: head,
       state_hash: String(head),
@@ -92,5 +94,64 @@ describe("asset durations follow a frame-rate change", () => {
     expect(edited.media?.[0]?.duration).toBe(600);
     expect((await client.undo("p.toma"))?.media?.[0]?.duration).toBe(300);
     expect((await client.redo("p.toma"))?.media?.[0]?.duration).toBe(600);
+  });
+});
+
+describe("where Undo stops", () => {
+  /** One project at a time at p.toma, with a revision for every edit. */
+  function engineAt(start: number, history?: (id: number) => unknown) {
+    const t = new FakeTransport();
+    let head = start;
+    const status = (): EngineStatus => ({
+      contract: ENGINE_CONTRACT,
+      revision: head,
+      head_revision: head,
+      state_hash: `${start}-${head}`,
+      state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [clip("c", "0")] } },
+      media: [],
+      branches: [{ name: "main", tip: head, can_undo: head > 0, can_redo: false }],
+    });
+    t.responder = (msg) => {
+      if (msg.method === "initialize") return initResult(msg.id!);
+      const name = msg.params?.name as string;
+      if (name === "project_create") head = 0;
+      if (name === "project_create" || name === "project_status") return toolResult(msg.id!, status());
+      if (name === "history_list" && history) return history(msg.id!);
+      if (name !== "edit_apply" && name !== "edit_undo") return undefined;
+      head++;
+      return toolResult(msg.id!, { revision: head, parent: head - 1, undone_revision: head - 1, state_hash: `${start}-${head}`, retried: false });
+    };
+    return Object.assign(new EngineClient(t, "/ws"), { elsewhere: (n: number) => (head += n) });
+  }
+  const mute = { type: "track", trackId: "A1", patch: { muted: true } } as const;
+
+  it("is the opening of this project, not of one that was at its path before", async () => {
+    const client = engineAt(5);
+    await client.openProject("p.toma");
+    expect(await client.undo("p.toma")).toBeNull();
+    await client.createProject({ name: "p", folder: "/ws" });
+    await client.applyEdit("p.toma", mute);
+    expect(await client.undo("p.toma")).not.toBeNull();
+    expect(await client.undo("p.toma")).toBeNull();
+  });
+
+  it("doesn't fail with a history that can't be read", async () => {
+    const client = engineAt(5, (id) => toolResult(id, { error: { code: "io", message: "The disk didn't answer" } }, true));
+    await client.openProject("p.toma");
+    client.showing("p.toma");
+    expect(await client.readHistory("p.toma")).toMatchObject({ canUndo: true });
+    // At the opening it stops all the same.
+    expect(await client.undo("p.toma")).toBeNull();
+    // An agent's edit, of which nothing more is known than that it was made.
+    client.elsewhere(2);
+    await client.openProject("p.toma");
+    expect(await client.undo("p.toma")).toMatchObject({ undone: { agent: false } });
+  });
+
+  it("offers no undo of a setting only the app holds: there is no revision to take back", async () => {
+    const client = engineAt(5);
+    await client.openProject("p.toma");
+    expect(await client.applyEdit("p.toma", { type: "track", trackId: "V1", patch: { color: "rose" } })).toMatchObject({ local: true });
+    expect((await client.applyEdit("p.toma", mute)).local).toBeUndefined();
   });
 });

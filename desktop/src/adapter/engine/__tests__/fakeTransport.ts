@@ -1,3 +1,4 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import type { LineTransport } from "../transport";
 
 type Msg = { jsonrpc: "2.0"; id?: number; method: string; params?: Record<string, unknown> };
@@ -22,7 +23,7 @@ export class FakeTransport implements LineTransport {
         queueMicrotask(() => this.emit(toolResult(msg.id!, { error: { code: "invalid_request", message: "project_status without detail \"full\" is a summary (0.28)" } }, true)));
         return;
       }
-      const out = this.responder(msg);
+      const out = this.responder(msg) ?? (msg.params?.name === "history_list" ? toolResult(msg.id, { revisions: [] }) : undefined);
       if (out !== undefined) queueMicrotask(() => this.emit(out));
     }
   }
@@ -49,7 +50,7 @@ export const toolResult = (id: number, body: unknown, isError = false) => ({
   result: { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body, isError },
 });
 
-export const initResult = (id: number, contract = "0.37.1") => ({
+export const initResult = (id: number, contract = ENGINE_CONTRACT) => ({
   jsonrpc: "2.0",
   id,
   result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "tomada", version: "0.0.1", contract } },

@@ -31,6 +31,7 @@ import {
   Trash2,
   Volume2,
   VolumeX,
+  Rows3,
   ZoomIn,
   ZoomOut,
   Film,
@@ -88,6 +89,10 @@ import {
   trimZoneWidth,
   xToTime,
   zoomToSlider,
+  scrollTo,
+  fitRows,
+  ROW_SCALE,
+  tallRow,
 } from "./timelineMath";
 import { CORNER_INSET, OverlayScroll } from "../../components/OverlayScroll";
 import { RoleIcon, TrackMenu } from "./TrackMenu";
@@ -103,6 +108,9 @@ import { CaptionLane, CC_LANE } from "./CaptionLane";
 import { KeyLanes, KeyLanesToggle, keyLanesHeight } from "../keyframes/KeyLanes";
 import { inView, useViewport } from "./viewport";
 import { LAYER_ROW, LayerRows, useLayerRows } from "./LayerRows";
+import { track } from "./track";
+import { shiftBy } from "../../domain/layerEdits";
+import { barsFor, groupsOf } from "../../domain/layers";
 
 const ROW_GAP = 6;
 /** A reorder ghost (32 px) at a valid gap ends this far above the rule's centre: its bottom 4 px clear of the line (22H2). */
@@ -115,13 +123,15 @@ const GHOST_ABOVE_RULE = 36;
 const MIXER_BUTTON = 80;
 const TOOLS = 121;
 export const TOOLBAR_FULL = 560 + MIXER_BUTTON + TOOLS;
+/** With the row height slider too: it is the first to go. */
+const TOOLBAR_ROWS = TOOLBAR_FULL + 74;
 export const TOOLBAR_NO_SLIDER = 480 + MIXER_BUTTON + TOOLS;
 /** Space under the last row (10D bottom inset). */
 const CONTENT_BOTTOM = 12;
 /** Top of the playhead shaft in the ruler band; its 10 px cap sits 8 px above, at y 2. */
 const PLAYHEAD_TOP = 10;
 /** Row heights from 10D: title 30, picture 44, sound 36. */
-const rowHeight = (t: Track) => (isAudioTrack(t) ? 36 : t.role === "title" ? 30 : 44);
+const usualHeight = (t: Track) => (isAudioTrack(t) ? 36 : t.role === "title" ? 30 : 44);
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
@@ -180,34 +190,6 @@ function moveReadout(project: Project, plan: MovePlan, draggedId: Id): string {
     ? placementConsequence({ ...seq, tracks: plan.placement.tracks }, project.media, plan.placement.rows[picture.id]!, picture.start + plan.delta, clipEnd(picture) + plan.delta, moving)
     : null;
   return [landing, consequence].filter(Boolean).join(" · ");
-}
-
-/** Window-level pointer tracking with Escape to cancel. */
-function track(onMove: (e: PointerEvent) => void, onUp: (e: PointerEvent) => void, onCancel: () => void) {
-  const stop = () => {
-    window.removeEventListener("pointermove", onMove);
-    window.removeEventListener("pointerup", up);
-    window.removeEventListener("pointercancel", cancel);
-    window.removeEventListener("keydown", key, true);
-  };
-  const up = (e: PointerEvent) => {
-    stop();
-    onUp(e);
-  };
-  const cancel = () => {
-    stop();
-    onCancel();
-  };
-  const key = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
-    e.preventDefault();
-    e.stopPropagation();
-    cancel();
-  };
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", up);
-  window.addEventListener("pointercancel", cancel);
-  window.addEventListener("keydown", key, true);
 }
 
 /**
@@ -344,10 +326,14 @@ function TimelineBody({ project }: { project: Project }) {
   const fps = seq.fps;
   const duration = sequenceDuration(seq);
   const layerRows = useLayerRows(seq);
+  const rowScale = useEditor((s) => s.rowScale);
+  const rowHeight = (t: Track) => tallRow(usualHeight(t), rowScale);
+  const layerRow = tallRow(LAYER_ROW, rowScale);
   const scale = timelineScale(panelWidth, duration, zoom, fps);
   // Toolbar overflow (decision 10): one row; the zoom slider goes first, then Q, W, Delete, Fit and the zoom
   // buttons move into More. The tools, Snap and the time always stay.
   const noSlider = panelWidth < TOOLBAR_FULL;
+  const noRowSlider = panelWidth < TOOLBAR_ROWS;
   const compactTools = panelWidth < TOOLBAR_NO_SLIDER;
   const ppf = scale.pxPerFrame;
   const fit = zoom <= 1;
@@ -415,14 +401,21 @@ function TimelineBody({ project }: { project: Project }) {
     });
   }, [api, playing, zoom, ppf, scale.usable]);
 
-  // Ctrl/Cmd + wheel zooms (needs a non-passive listener).
+  // Ctrl/Cmd + wheel zooms, Alt + wheel makes the rows taller and shorter (needs a non-passive listener).
+  const rowPointer = useRef(0);
+  const fitNow = useRef(() => {});
   useEffect(() => {
     const el = scrollerRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      const s = api.getState();
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        rowPointer.current = e.clientY - el.getBoundingClientRect().top - RULER_HEIGHT;
+        return s.setRowScale(s.rowScale * Math.exp(-e.deltaY * 0.0015));
+      }
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      const s = api.getState();
       const before = s.zoom;
       s.setZoom(s.zoom * Math.exp(-e.deltaY * 0.0015));
       // Only a wheel that changed the zoom anchors at the pointer. At a limit nothing re-lays out to clear the
@@ -502,6 +495,12 @@ function TimelineBody({ project }: { project: Project }) {
       if (await s.edit({ type: "removeCue", cueId: cue.id }, `Deleted the caption at ${when}`, "Delete caption")) s.selectCue(null);
       return;
     }
+    const layers = (s.project.sequence.layers ?? []).filter((l) => s.selectedLayerIds.includes(l.id) && !l.locked);
+    if (layers.length) {
+      const name = barsFor(groupsOf(s.project.sequence.layers!, s.project.sequence.fps), s.selectedLayerIds)?.at(-1)?.label ?? `${layers.length} layers`;
+      await s.edit({ type: "removeLayers", ids: layers.map((l) => l.id) }, `Deleted ${name}`, `Delete ${name}`);
+      return;
+    }
     if (s.selectedClipIds.length === 0) return;
     const locked = new Set(s.project.sequence.tracks.filter((t) => t.locked).map((t) => t.id));
     const ids = s.project.sequence.clips.filter((c) => s.selectedClipIds.includes(c.id) && !locked.has(c.trackId)).map((c) => c.id);
@@ -513,6 +512,12 @@ function TimelineBody({ project }: { project: Project }) {
   const nudge = useCallback(
     async (dir: number) => {
       const s = api.getState();
+      const bar = s.selectedLayerIds.length ? barsFor(groupsOf(s.project?.sequence.layers ?? [], s.project?.sequence.fps ?? 30), s.selectedLayerIds)?.at(-1) : undefined;
+      if (bar && !bar.layers.some((l) => l.locked)) {
+        const by = shiftBy(bar, dir);
+        if (by) await s.edit({ type: "layers", ids: s.selectedLayerIds, act: { do: "shift", by } }, moveLabel([bar.label], by, s.project!.sequence.fps), `Move ${bar.label}`);
+        return;
+      }
       if (!s.project || s.selectedClipIds.length === 0) return;
       // Frame nudges ignore snapping.
       const { delta } = moveDelta({ ...ctx(), snapping: false }, s.selectedClipIds, dir);
@@ -1040,7 +1045,7 @@ function TimelineBody({ project }: { project: Project }) {
   let y = RULER_HEIGHT + (ccLane ? CC_LANE + ROW_GAP : 0);
   // Text and graphics: over every clip above the tracks, or under a video track just below its row, as they are drawn.
   const layersTop = y;
-  y += layerRows.over.length * (LAYER_ROW + ROW_GAP);
+  y += layerRows.over.length * (layerRow + ROW_GAP);
   const layersBelow: { track: number; top: number }[] = [];
   const rowTop = new Map<Id, number>();
   // A row and its open keyframe lanes: what the next row starts below.
@@ -1051,7 +1056,7 @@ function TimelineBody({ project }: { project: Project }) {
     while (waiting.length && waiting[0]! >= track) {
       const at = waiting.shift()!;
       layersBelow.push({ track: at, top: y });
-      y += layerRows.below.get(at)!.length * (LAYER_ROW + ROW_GAP);
+      y += layerRows.below.get(at)!.length * (layerRow + ROW_GAP);
     }
   };
   for (const t of tracks) {
@@ -1065,6 +1070,30 @@ function TimelineBody({ project }: { project: Project }) {
   }
   placeBelow(-Infinity);
   const lastRowBottom = y - ROW_GAP;
+
+  // Selected in the viewer: its row, and its bar when none of that is in view, come into view.
+  const reveals = useEditor((s) => s.reveals);
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!reveals || !el?.clientHeight) return;
+    const s = api.getState();
+    const ids = s.selectedLayerIds;
+    let found: { top: number; height: number; start: Frames; end: Frames } | undefined;
+    for (const { rows, top } of [{ rows: layerRows.over, top: layersTop }, ...layersBelow.map((b) => ({ rows: layerRows.below.get(b.track)!, top: b.top }))]) {
+      rows.forEach((row, i) => {
+        const bar = row.bars.find((b) => ids.length > 0 && b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
+        if (bar) found = { top: top + i * (layerRow + ROW_GAP), height: layerRow, start: bar.start, end: bar.end };
+      });
+    }
+    // Its picture, before the sound linked to it.
+    const clip = seq.clips.filter((c) => s.selectedClipIds.includes(c.id)).sort((a, b) => (rowTop.get(a.trackId) ?? 0) - (rowTop.get(b.trackId) ?? 0))[0];
+    const track = clip && tracks.find((t) => t.id === clip.trackId);
+    if (clip && track) found = { top: rowTop.get(track.id)!, height: rowHeight(track), start: clip.start, end: clip.start + clip.duration };
+    if (!found) return;
+    el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - RULER_HEIGHT, found.top - RULER_HEIGHT, found.top - RULER_HEIGHT + found.height, ROW_GAP);
+    const [x0, x1, wide] = [timeToX(found.start, ppf), timeToX(found.end, ppf), el.clientWidth - TRACK_AREA_LEFT];
+    if (x1 <= el.scrollLeft || x0 >= el.scrollLeft + wide) el.scrollLeft = Math.max(0, x0 - wide / 3);
+  }, [reveals]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /*
    * 22H track reorder: a track moves among the tracks of its own kind (pictures or sound), by its grip or by
@@ -1114,6 +1143,23 @@ function TimelineBody({ project }: { project: Project }) {
   }, [tracks, seq.clips]);
   const linkKey = (id: Id) => (linkUp.has(id) ? id : ([...linkUp].find(([, upper]) => upper === id)?.[0] ?? null));
   const contentHeight = lastRowBottom + CONTENT_BOTTOM;
+  // The row under the pointer stays under it as the rows change height.
+  const wasTall = useRef({ rowScale, contentHeight });
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    const was = wasTall.current;
+    wasTall.current = { rowScale, contentHeight };
+    if (!el || was.rowScale === rowScale) return;
+    el.scrollTop = (el.scrollTop + rowPointer.current) * ((contentHeight - RULER_HEIGHT) / (was.contentHeight - RULER_HEIGHT)) - rowPointer.current;
+    rowPointer.current = 0;
+  }, [rowScale, contentHeight]);
+  /** All rows in view at once, as tall as that allows. */
+  const fitRowsToView = () => {
+    const usual = [...tracks.map(usualHeight), ...[layerRows.over, ...layerRows.below.values()].flatMap((rows) => rows.map(() => LAYER_ROW))];
+    const now = [...tracks.map(rowHeight), ...usual.slice(tracks.length).map(() => layerRow)].reduce((a, b) => a + b, 0);
+    api.getState().setRowScale(fitRows(usual, (scrollerRef.current?.clientHeight ?? 0) - (contentHeight - now)));
+  };
+  fitNow.current = fitRowsToView;
   const steps = rulerSteps(ppf * fps);
   const majorTicks: number[] = [];
   const minorTicks: number[] = [];
@@ -1154,7 +1200,8 @@ function TimelineBody({ project }: { project: Project }) {
   };
   // Delete needs an editable selection: something selected on an unlocked track (decision 15).
   const editable = seq.clips.some((c) => selected.includes(c.id) && !seq.tracks.find((t) => t.id === c.trackId)?.locked);
-  const canDelete = editable && api.getState().unsupported("delete") === null;
+  const layerPicked = useEditor((s) => s.selectedLayerIds.length > 0 && !!s.project?.sequence.layers?.some((l) => !l.locked && s.selectedLayerIds.includes(l.id)));
+  const canDelete = layerPicked || (editable && api.getState().unsupported("delete") === null);
   const trimClip = drag?.kind === "trim" ? seq.clips.find((c) => c.id === drag.clipId) : undefined;
   const trimAsset = trimClip ? project.media.find((m) => m.id === trimClip.assetId) : undefined;
   const liveRange = drag?.kind === "range" ? { start: Math.min(drag.start, drag.end), end: Math.max(drag.start, drag.end) } : range;
@@ -1193,7 +1240,7 @@ function TimelineBody({ project }: { project: Project }) {
         </div>
       )}
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
-      <Keep deps={[seq, selected, tool, trimStart, trimEnd, rippleDelete, splitNow, canDelete, snapping, fps, duration, compactTools, noSlider, mixerOpen, menuOpen, fit, closest, playing, playTarget, picking, range]}>
+      <Keep deps={[seq, selected, tool, trimStart, trimEnd, rippleDelete, splitNow, canDelete, snapping, fps, duration, compactTools, noSlider, noRowSlider, mixerOpen, menuOpen, fit, closest, playing, playTarget, picking, range]}>
         {() => (
           <div className={styles.toolbar} role="toolbar" aria-label="Timeline tools">
             <div className={styles.group}>
@@ -1255,6 +1302,7 @@ function TimelineBody({ project }: { project: Project }) {
               {!noSlider && (
                 <ZoomSlider />
               )}
+              {!noRowSlider && <RowSlider onFit={() => fitNow.current()} />}
               {!compactTools && (
                 <IconButton label="Zoom in" title="Zoom in  =" aria-keyshortcuts="=" disabled={closest} onClick={() => api.getState().setZoom(api.getState().zoom * 2)}>
                   <ZoomIn size={16} />
@@ -1471,8 +1519,8 @@ function TimelineBody({ project }: { project: Project }) {
             />
           )}
           {ccLane && <CaptionLane seq={seq} top={RULER_HEIGHT} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} />}
-          {!empty && <LayerRows rows={layerRows.over} top={layersTop} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />}
-          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />)}
+          {!empty && <LayerRows rows={layerRows.over} top={layersTop} height={layerRow} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />}
+          {!empty && layersBelow.map((b) => <LayerRows key={b.track} rows={layerRows.below.get(b.track)!} top={b.top} height={layerRow} gap={ROW_GAP} ppf={ppf} width={scale.contentWidth} headerWidth={TRACK_AREA_LEFT} fps={fps} view={view} />)}
           {!empty && tracks.map((t, i) => {
             const h = rowHeight(t);
             const top = rowTop.get(t.id)!;
@@ -1848,6 +1896,29 @@ const Keep = memo(
   },
   (a, b) => a.deps.length === b.deps.length && a.deps.every((d, i) => Object.is(d, b.deps[i])),
 );
+
+function RowSlider({ onFit }: { onFit: () => void }) {
+  const api = useEditorApi();
+  const scale = useEditor((s) => s.rowScale);
+  return (
+    <span className={styles.rowZoom}>
+      <Rows3 size={14} aria-hidden />
+      <input
+        className={styles.zoom}
+        type="range"
+        min={Math.log2(ROW_SCALE.min)}
+        max={Math.log2(ROW_SCALE.max)}
+        step={0.05}
+        value={Math.log2(scale)}
+        aria-label="Row height"
+        title="Row height · Alt+scroll · double-click to fit"
+        aria-valuetext={`${Math.round(scale * 100)} percent`}
+        onChange={(e) => api.getState().setRowScale(2 ** Number(e.target.value))}
+        onDoubleClick={onFit}
+      />
+    </span>
+  );
+}
 
 function ZoomSlider() {
   const api = useEditorApi();

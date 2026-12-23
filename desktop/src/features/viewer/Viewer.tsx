@@ -386,6 +386,7 @@ function ViewerBody({ project }: { project: Project }) {
     primedWaiters.current.splice(0).forEach((r) => r());
   }, []);
   const lastPresented = useRef<ShownLayer | null>(null);
+  const lastRight = useRef<{ of: string; layer: ShownLayer } | null>(null);
   /*
    * The output device changed and the audio context was replaced (mixer reopen). Elements joined to the old context
    * stay silent, so every pooled element is made again (keyed by the epoch), and a play in progress stops (the
@@ -462,13 +463,26 @@ function ViewerBody({ project }: { project: Project }) {
   // What the viewer can't draw comes from the engine: its frame when paused, prepared stretches when playing. Not while
   // the viewer shows something the engine doesn't have: a change being tried, or a track hidden only in this app.
   const trying = useEditor((s) => !!(s.effectPreview || s.motionPreview || s.transitionPreview));
-  const engine = useEnginePicture(project, frame, playing, !isSource && !trying && !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V")));
+  // A track hidden only in this app (an engine that can't store it) is still in the engine's picture.
+  const stored = api.getState().unsupported("layerState") === null;
+  // Backwards, as a scrub: single frames, the newest place first. Stretches are drawn ahead, not behind.
+  const engine = useEnginePicture(project, frame, forward, !isSource && !trying && (stored || !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V"))));
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
   const previewCut = transitionPreview && cutOf(seq, transitionPreview.from, transitionPreview.to);
   // What to show and hear. Layers bottom first, as the engine composites them; preview decodes the top few.
-  const layers: ShownLayer[] = isSource
+  // Not drawn yet while playing: the last picture that was right stands, whichever came last: a prepared one, or the
+  // paused frame. Before there is one, what is on screen stays: it never goes black. Sound plays on.
+  if ((!forward && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
+  const onScreen = lastPresented.current;
+  const layers: ShownLayer[] = engine.holding
+    ? lastRight.current
+      ? [lastRight.current.layer]
+      : !engine.still && onScreen && onTimeline(onScreen) && seq.clips.some((c) => c.id === onScreen.clip.id)
+        ? [onScreen]
+        : []
+    : isSource
     ? sourceAsset.kind === "audio"
       ? []
       : [{ asset: sourceAsset, time: source.frame / fps }]
@@ -489,8 +503,14 @@ function ViewerBody({ project }: { project: Project }) {
   topKeyNow.current = topKey;
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
   if (!topKey) lastPresented.current = null;
-  else if (presented === topKey) lastPresented.current = picture;
+  else if (presented === topKey) {
+    lastPresented.current = picture;
+    if (playing && !isSource && !engine.holding && picture && ((onTimeline(picture) && isPrepared(picture.clip)) || layers.length === 1)) lastRight.current = { of: project.id, layer: picture };
+  }
   const prior = lastPresented.current;
+  // Paused on footage that hasn't loaded, the picture before stays over it: a scrub never flashes black.
+  const loading = !forward && !engine.still && !!engine.last && !!topKey && presented !== topKey;
+  const onTop = engine.still ?? (!forward && topKey && presented !== topKey ? engine.last : null);
   // Never one the new top carries straight on from (a razor joint): that element is the new top's, handed over.
   const held = forward && topKey && presented !== topKey && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
   useEffect(() => {
@@ -545,7 +565,7 @@ function ViewerBody({ project }: { project: Project }) {
   const pictureProblem = useUnplayable(pictureVideo);
   // The engine draws files this computer can't play, so nothing is wrong where its picture shows or is on its way.
   const notAllowed = !isSource && !!engine.missing && typeof engine.missing === "object" && engine.missing.code === "effect_not_allowed";
-  const drawn = notAllowed || !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting");
+  const drawn = notAllowed || !isSource && (engine.whole || engine.missing === "preparing" || engine.missing === "exporting" || engine.missing === "away");
   const cantShow = !drawn && pictureProblem && pictureProblem.part !== "sound" ? { asset: pictureVideo!, problem: pictureProblem } : null;
   const soundProblem = slots
     .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
@@ -649,7 +669,12 @@ function ViewerBody({ project }: { project: Project }) {
         {!isSource && <span className={styles.tag + " " + styles.floatTag}>{motionLabel && previewLabel === motionLabel ? motionLabel : previewLabel ? `Preview · ${previewLabel}` : previewCut ? "Preview · Dissolve" : "Timeline"}</span>}
         {!isSource && engine.missing && !notAllowed && (
           <span className={`${styles.tag} ${styles.preparing}`} role="status" title={typeof engine.missing === "string" ? undefined : engine.missing.message}>
-            {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : "This part couldn't be drawn for the preview"}
+            {engine.missing === "preparing" ? "Preparing preview…" : engine.missing === "exporting" ? "Preview waits for the export" : engine.missing === "away" ? "Preview waits until you're back in Tomada" : "This part couldn't be drawn for the preview"}
+          </span>
+        )}
+        {!isSource && loading && !engine.missing && (
+          <span className={`${styles.tag} ${styles.preparing}`} role="status">
+            Loading the picture…
           </span>
         )}
         {!isSource && previewCut && (
@@ -697,7 +722,7 @@ function ViewerBody({ project }: { project: Project }) {
               seq={seq}
               frame={frame}
               fade={dissolve && onTimeline(l) && l.clip.id === dissolve.to ? dissolve.w : 1}
-              forward={forward && sounding && !!l && shownLayers.includes(l)}
+              forward={forward && sounding && !engine.holding && !!l && shownLayers.includes(l)}
               muted={silent || l !== picture || !carried}
               carriesSound={l === picture && carried}
               catchUp={scheduled || (onTimeline(l) && isPrepared(l.clip))}
@@ -706,8 +731,8 @@ function ViewerBody({ project }: { project: Project }) {
               onLoaded={loaded}
             />
           ))}
-          {engine.still && !isSource && <img className={styles.still} src={engine.still} alt="" />}
-          {!isSource && !playing && !notAllowed && <LayerPicker project={project} frame={frame} />}
+          {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" />}
+          {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           {isSource && sourceAsset.kind === "audio" && (
             <div className={styles.placeholder}>

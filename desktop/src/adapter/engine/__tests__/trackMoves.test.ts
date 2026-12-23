@@ -1,10 +1,11 @@
+import { ENGINE_CONTRACT } from "../engineClient";
 import type { Sequence } from "../../../domain/types";
 import { EngineClient } from "../engineClient";
 import type { EngineClip, EngineStatus, TimelineDiff } from "../wire";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
 
 /*
- * 22H: the settings this client holds for a track (lock, hide, colour) go with the track when it moves, whoever moved
+ * 22H: the settings this client holds for a track (its colour) go with the track when it moves, whoever moved
  * it, by whichever path the new timeline arrives.
  */
 const M = "a".repeat(64);
@@ -27,7 +28,7 @@ function engine(clips: EngineClip[]) {
   /** What the next undo returns: the revision it undoes and the timeline after. */
   const next = { undone: 0, redone: 0, diff: undefined as TimelineDiff | undefined };
   const status = (): EngineStatus => ({
-    contract: "0.37.1",
+    contract: ENGINE_CONTRACT,
     revision: head,
     head_revision: head,
     state_hash: String(head),
@@ -76,38 +77,39 @@ function engine(clips: EngineClip[]) {
   };
 }
 
-const locked = (seq: Sequence) => seq.tracks.filter((t) => t.locked).map((t) => t.id);
+const coloured = (seq: Sequence) => seq.tracks.filter((t) => t.color).map((t) => t.id);
 
 async function opened(clips: EngineClip[]) {
   const e = engine(clips);
   const client = new EngineClient(e.t, "/ws");
   await client.openProject("p.toma");
-  await client.applyEdit("p.toma", { type: "track", trackId: "A3", patch: { locked: true } });
+  await client.applyEdit("p.toma", { type: "track", trackId: "A3", patch: { color: "rose" } });
   return { ...e, client };
 }
 
 describe("held track settings follow track moves", () => {
-  it("a move across an empty track takes its lock along, and undo and redo bring it back exactly", async () => {
-    // A1 and A3 hold sound, A2 is empty, A3 is locked. A3 goes to the top.
+  it("a move across an empty track takes its colour along, and undo and redo bring it back exactly", async () => {
+    // A1 and A3 hold sound, A2 is empty, A3 has a colour. A3 goes to the top.
     const { client, next } = await opened([sound("one", 0), sound("three", 2)]);
     const r = await client.applyEdit("p.toma", { type: "moveTrack", trackId: "A3", to: "A1" });
     expect(r.sequence.clips.find((c) => c.id === "three")?.trackId).toBe("A1");
-    expect(locked(r.sequence)).toEqual(["A1"]);
+    expect(coloured(r.sequence)).toEqual(["A1"]);
     next.undone = 2;
-    expect(locked((await client.undo("p.toma"))!.sequence)).toEqual(["A3"]);
+    expect(coloured((await client.undo("p.toma"))!.sequence)).toEqual(["A3"]);
     next.redone = 2;
-    expect(locked((await client.redo("p.toma"))!.sequence)).toEqual(["A1"]);
+    expect(coloured((await client.redo("p.toma"))!.sequence)).toEqual(["A1"]);
   });
 
-  it("an agent's move read back with project_status takes the lock to the track's new id", async () => {
+  it("an agent's move read back with project_status takes the colour to the track's new id", async () => {
     const { client, agent, next } = await opened([sound("one", 0), sound("two", 1), sound("three", 2)]);
+    await client.applyEdit("p.toma", { type: "track", trackId: "A1", patch: { muted: true } });
     // The agent moved A3 to the top; this client's undo then reads the project (it undoes a revision it didn't make).
     agent([sound("three", 0), sound("one", 1), sound("two", 2)]);
     next.undone = 99;
-    expect(locked((await client.undo("p.toma"))!.sequence)).toEqual(["A1"]);
+    expect(coloured((await client.undo("p.toma"))!.sequence)).toEqual(["A1"]);
   });
 
-  it("an agent's move that arrives as a timeline_diff takes the lock to the track's new id", async () => {
+  it("an agent's move that arrives as a timeline_diff takes the colour to the track's new id", async () => {
     const { client, next, revision } = await opened([sound("one", 0), sound("two", 1), sound("three", 2)]);
     client.watchChanges("p.toma", () => {}, () => {});
     await new Promise((r) => setTimeout(r, 0));
@@ -121,6 +123,6 @@ describe("held track settings follow track moves", () => {
       sections: [],
     };
     revision(3);
-    expect(locked((await client.openProject("p.toma")).sequence)).toEqual(["A1"]);
+    expect(coloured((await client.openProject("p.toma")).sequence)).toEqual(["A1"]);
   });
 });
