@@ -89,6 +89,7 @@ keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Agent;
 ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 3; shot not-live
 keys 'keystroke space'; sleep 2; shot not-live-playing; keys 'keystroke space'
 check "without the live preview the film shows too" "lit $shots/*not-live-playing.png"
+ax dump | grep -i "couldn.t be drawn" && { echo "FAIL a part could not be drawn"; bad=$((bad + 1)); }
 keys 'keystroke "," using command down'; sleep 2; ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 1; keys 'keystroke "h" using control down'; sleep 2; shot history
 osascript -e 'tell application "System Events" to tell process "tomada-desktop" to get name of every menu bar item of menu bar 1' 2>&1
 
