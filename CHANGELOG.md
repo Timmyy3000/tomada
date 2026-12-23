@@ -6,6 +6,17 @@
 - Move several captions in one edit, in any order. They may overlap between two operations of one `edit_apply`, and only its result is judged. If two still overlap at the end, the refusal names both and their times.
 - Contract 0.50.0. A project whose captions have a colour or an outline, or whose captions overlapped on the way through an edit, answers `newer_format` in an older engine.
 
+## 0.4.2 (23 December 2026)
+
+The newest Codex works in the Agent panel, and Tomada can tell you when there's a new version.
+
+- Use Codex 0.178, 0.179 or 0.180. Before, only 0.179 worked.
+- Codex can no longer search the web from the **Agent** panel. It could before, without asking you.
+- Open **Settings > About** to check for updates. Tomada also looks once a day, unless you turn that off.
+- Ask a small model for new wording and it no longer leaves part of the old text behind in our tests.
+
+Read the [release notes](docs/releases/v0.4.2.md) for how to update and the known limits.
+
 ## 0.4.1 (23 December 2026)
 
 See what your agent changes as it works on your film.
