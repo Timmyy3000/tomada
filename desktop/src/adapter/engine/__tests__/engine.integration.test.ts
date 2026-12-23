@@ -349,6 +349,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       expect(tools.mock.calls.map((c) => c[0]).filter((name) => name !== "history_list")).toEqual(["timeline_diff"]);
       tools.mockRestore();
       expect(store.getState().toast?.text).toBe("Updated from agent");
+      // Who made it comes with the notice. This is a second Tomada, a person's: the timeline has no line for it.
+      expect(store.getState().landed?.by).toBe("tomada-desktop");
+      expect(document.querySelector("[data-agent-line]")).toBeNull();
       // Selection and playhead stay; the agent's edit is the one Undo would take back.
       expect(store.getState().selectedClipIds).toEqual([first]);
       expect(store.getState().frame).toBe(12);
