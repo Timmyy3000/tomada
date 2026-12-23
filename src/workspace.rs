@@ -526,8 +526,8 @@ struct SoundJob {
     media: String,
     file: PathBuf,
     channels: u32,
-    /// The file's rate and the mix's, when they differ.
-    resampled: Option<(u32, u32)>,
+    /// The file's rate and the mix's, when they differ; see [`rates`].
+    resampled: Option<(i64, i64)>,
     first: i64,
     end: i64,
     /// The range asked for.
@@ -587,6 +587,14 @@ fn seek_exact(info: &MediaInfo) -> bool {
     info.audio.as_ref().is_some_and(|a| a.codec.starts_with("pcm_") || a.codec == "flac" || a.codec == "mp3")
 }
 
+/// The rates sound is resampled between, when it is: from the file's to the
+/// mix's, or at a speed from as many times the file's. Whole numbers.
+fn rates(source: u32, rate: u32, speed: Option<Time>) -> Option<(i64, i64)> {
+    let speed = speed.unwrap_or(Time::int(1));
+    let (from, to) = (i64::from(source) * speed.num(), i64::from(rate) * speed.den());
+    (from != to).then_some((from, to))
+}
+
 /// The key a play run's decoder waits under, apart from exact ones.
 fn seek_key(media: &str) -> String {
     format!("{media}#seek")
@@ -596,7 +604,7 @@ impl SoundJob {
     /// The source samples the decode reads, filter halos included.
     fn source_range(&self) -> (i64, i64) {
         match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(self.first, self.end),
+            Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(self.first, self.end),
             None => (self.first, self.end),
         }
     }
@@ -622,7 +630,7 @@ impl SoundJob {
             }
         };
         Ok(match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).run(&raw, a, self.first, self.end),
+            Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).run(&raw, a, self.first, self.end),
             None => raw,
         })
     }
@@ -3917,7 +3925,7 @@ impl Workspace {
     ///
     /// Sound resampled to another rate is kept under its own keys, which
     /// also name the resampler and both rates.
-    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(u32, u32)>) -> Result<Key> {
+    fn sound_key(&mut self, media: &str, piece: i64, resampled: Option<(i64, i64)>) -> Result<Key> {
         let decoder = self.decoder_noted()?;
         let mut h = Sha256::new();
         field(&mut h, "tomada sound", &[1]);
@@ -3943,8 +3951,8 @@ impl Workspace {
     /// missing or fails its check is decoded again, together with any between
     /// it and the next missing one. The media file is only opened, and only
     /// then verified, when something has to be decoded.
-    fn sound(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
-        match self.sound_begin(info, rate, from, length, clean)? {
+    fn sound(&mut self, info: &MediaInfo, rate: u32, speed: Option<Time>, from: i64, length: i64, clean: bool) -> Result<(Vec<f32>, bool, bool)> {
+        match self.sound_begin(info, rate, speed, from, length, clean)? {
             Begun::Ready(pcm) => Ok((pcm, false, true)),
             Begun::Decode(mut job) => {
                 let decoded = job.decode();
@@ -3955,11 +3963,11 @@ impl Workspace {
 
     /// [`Workspace::sound`] for several ranges at once, keyed by the first
     /// of each: whatever has to be decoded is decoded side by side.
-    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
+    fn sounds_together(&mut self, wanted: &[(usize, &MediaInfo, Option<Time>, i64, i64)], rate: u32, clean: bool) -> Result<Vec<(usize, (Vec<f32>, bool, bool))>> {
         let mut out = Vec::new();
         let mut jobs = Vec::new();
-        for (key, info, from, length) in wanted {
-            match self.sound_begin(info, rate, *from, *length, clean)? {
+        for (key, info, speed, from, length) in wanted {
+            match self.sound_begin(info, rate, *speed, *from, *length, clean)? {
                 Begun::Ready(pcm) => out.push((*key, (pcm, false, true))),
                 Begun::Decode(job) => jobs.push((*key, job)),
             }
@@ -4002,10 +4010,10 @@ impl Workspace {
     /// The first half of [`Workspace::sound`]: what the cache holds, and
     /// what is left to decode, with a kept decoder to read on from if one
     /// serves. The decoding can then run on any thread.
-    fn sound_begin(&mut self, info: &MediaInfo, rate: u32, from: i64, length: i64, clean: bool) -> Result<Begun> {
+    fn sound_begin(&mut self, info: &MediaInfo, rate: u32, speed: Option<Time>, from: i64, length: i64, clean: bool) -> Result<Begun> {
         self.may_read(info)?;
         let channels = info.audio.as_ref().map(|a| a.channels).unwrap_or(2);
-        let resampled = info.audio.as_ref().map(|a| a.sample_rate).filter(|r| *r != rate).map(|r| (r, rate));
+        let resampled = rates(info.audio.as_ref().map_or(rate, |a| a.sample_rate), rate, speed);
         let mut job = SoundJob { media: info.hash.clone(), file: PathBuf::new(), channels, resampled, first: from, end: from + length, from, length, first_piece: 0, pieces: Vec::new(), reader: None, started: false, run: None, seek: None, read_new: false, exact: true };
         // A player's play run that reaches this range goes on, so its windows join.
         let seeking = self.seeking && !clean;
@@ -4038,7 +4046,7 @@ impl Workspace {
             if self.decoder.as_ref().is_some_and(|(_, asked)| !asked) {
                 let noted = self.decoder_noted()?;
                 if self.decoder_id()? != noted {
-                    return self.sound_begin(info, rate, from, length, clean);
+                    return self.sound_begin(info, rate, speed, from, length, clean);
                 }
             }
             job.first = (first_piece + a as i64) * SOUND_PIECE;
@@ -4053,7 +4061,7 @@ impl Workspace {
         let source_rate = info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
         if seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
             let a = match resampled {
-                Some((source_rate, rate)) => resample::Resampler::new(source_rate, rate).needs(from, from + length).0,
+                Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(from, from + length).0,
                 None => from,
             };
             let run = Run { media: info.hash.clone(), first: a, buf: Vec::new(), exact: seek_exact(info) };
@@ -4164,12 +4172,12 @@ impl Workspace {
                 let short = |span: &AudioSpan| reach(span).1 > 0 && reach(span).1 <= PARALLEL_SOUND_SECONDS * tl.audio_rate as i64;
                 let batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i])).take(PARALLEL_SOUNDS).collect() } else { vec![] };
                 if batch.len() > 1 {
-                    ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].source_first_sample + reach(&spans[*i]).0, reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
+                    ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].speed, spans[*i].source_first_sample + reach(&spans[*i]).0, reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
                 }
             }
             let (mut pcm, fresh, from_start) = match ahead.remove(&done) {
                 Some(got) => got,
-                None => self.sound(info, tl.audio_rate, span.source_first_sample + skip, length, clean)?,
+                None => self.sound(info, tl.audio_rate, span.speed, span.source_first_sample + skip, length, clean)?,
             };
             exact &= from_start;
             heard.push(span.clip.clone());

@@ -131,12 +131,12 @@ impl<'a> Links<'a> {
                     // Each keeps its place against the other. Only where they are in step and one ends
                     // sooner because its file is over, as the sound of many files, they end together.
                     let shorter = if was < old { p } else { clip };
-                    let in_step = p.start.minus(p.source_in)? == clip.start.minus(clip.source_in)?;
+                    let in_step = p.speed == clip.speed && p.shows_at(Time::ZERO)? == clip.shows_at(Time::ZERO)?;
                     let over = || Ok::<_, Error>(source_ends(shorter, check)?.is_some_and(|e| shorter.source_at(shorter.duration).is_ok_and(|at| at >= e)));
                     let level = was == old || *edge == Edge::End && in_step && over()?;
                     let mut to = if level { new } else { was.plus(new.minus(old)?)? };
                     if let (true, Edge::End, Some(e)) = (level, edge, source_ends(p, check)?) {
-                        to = to.min(p.start.plus(e.minus(p.source_in)?)?);
+                        to = to.min(p.shows_at(e)?);
                     }
                     if to != was {
                         let op = Op::TrimClip { id: p.id.clone(), edge: *edge, to: Some(to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false };

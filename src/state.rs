@@ -813,7 +813,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
                     media.name, a.sample_rate, tl.audio_rate
                 )));
             }
-            needs = (a.sample_rate != tl.audio_rate).then(|| crate::resample::ID.to_string());
+            needs = (a.sample_rate != tl.audio_rate || clip.speed.is_some()).then(|| crate::resample::ID.to_string());
             ("audio", a.end)
         }
     };
@@ -825,7 +825,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
             "source_in + duration is {source_end} s but the {what} of {:?} ends at {end} s ({:.6}); shorten the clip to at most {} s",
             media.name,
             end.as_f64(),
-            end.minus(clip.source_in)?
+            end.minus(clip.source_in)?.over(clip.pace())?
         )));
     }
     match (&clip.resampler, &needs) {
@@ -836,6 +836,42 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
         _ => clip.resampler = needs,
     }
     Ok(())
+}
+
+/// A clip that is given whole, checked as an edit of each of its parts would be.
+fn whole_clip(tl: &Timeline, clip: &Clip, check: Option<&dyn AssetCheck>) -> Result<Clip> {
+    let mut clip = clip.clone();
+    place_gains(&mut clip)?;
+    valid_fades(&clip)?;
+    valid_clip_gain(&mut clip)?;
+    valid_transform(&clip)?;
+    valid_effects(&clip)?;
+    mask::check_clip(&clip, check)?;
+    valid_keyframes(&clip)?;
+    if let Some(check) = check {
+        clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
+        check_media(tl, &mut clip, check)?;
+        mask::settle(&mut clip);
+    }
+    Ok(clip)
+}
+
+/// `replace_clips`: put clips in the place of those with the same ids, all at
+/// once, so that what meets at a cut still does.
+fn replace_clips(tl: &mut Timeline, clips: &[Clip], check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
+    let (mut was, mut now) = (Vec::new(), Vec::new());
+    for c in clips {
+        let i = find_clip(tl, &c.id)?;
+        now.push(whole_clip(tl, c, check)?);
+        was.push(tl.clips.remove(i));
+    }
+    if now == was {
+        return Err(invalid("replace_clips changes nothing"));
+    }
+    for c in &now {
+        place_clip(tl, c.clone())?;
+    }
+    Ok((Op::ReplaceClips { clips: now }, Op::ReplaceClips { clips: was }))
 }
 
 /// Apply `op` to `state`. Returns the stored form and the operation that
@@ -1675,7 +1711,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         return Err(invalid(format!(
                             "clip {id:?} plays its source from {} s, so its start can go back no further than {} s on the timeline; {new} s is before the source begins",
                             was.source_in,
-                            start.minus(was.source_in)?
+                            start.minus(was.source_in.over(was.pace())?)?
                         )));
                     }
                     for g in &mut clip.gains {
@@ -1838,7 +1874,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by the time")));
             }
             if a.speed != b.speed {
-                return Err(apart("one holds a frame and the other plays".into()));
+                return Err(apart("they play at different speeds; give both the same with set_speed first".into()));
             }
             if a.clear != b.clear {
                 return Err(apart("one shows the transparency of its video and the other, from an older Tomada, the whole rectangle. Remove the older one and add it again first".into()));
@@ -2049,7 +2085,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         if source != rate && !(low..=high).contains(&source) {
                             return Err(invalid(format!("clip {:?} has {source} Hz audio; at {rate} Hz it would need resampling, and only sound between {low} and {high} Hz can be resampled", c.id)));
                         }
-                        now.push(ClipResampler { clip: c.id.clone(), resampler: (source != rate).then(|| crate::resample::ID.to_string()) });
+                        now.push(ClipResampler { clip: c.id.clone(), resampler: (source != rate || c.speed.is_some()).then(|| crate::resample::ID.to_string()) });
                     }
                     now
                 }
@@ -2158,19 +2194,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == clip.id) {
                 return Err(invalid(format!("a clip with id {:?} already exists", clip.id)));
             }
-            let mut clip = clip.clone();
-            place_gains(&mut clip)?;
-            valid_fades(&clip)?;
-            valid_clip_gain(&mut clip)?;
-            valid_transform(&clip)?;
-            valid_effects(&clip)?;
-            mask::check_clip(&clip, check)?;
-            valid_keyframes(&clip)?;
-            if let Some(check) = check {
-                clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
-                check_media(tl, &mut clip, check)?;
-                mask::settle(&mut clip);
-            }
+            let clip = whole_clip(tl, clip, check)?;
             let id = clip.id.clone();
             place_clip(tl, clip.clone())?;
             Ok((Op::RestoreClip { clip }, Op::RemoveClip { id, alone: false }))
@@ -2397,6 +2421,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((Op::RemoveClip { id: id.clone(), alone: false }, inverse))
         }
         Op::SetSpeed { .. } => Err(invalid("set_speed comes to other edits; it is not one itself")),
+        Op::ReplaceClips { clips } => replace_clips(timeline(state)?, clips, check),
         Op::ShiftClips { clips, by } => crate::speed::shift(timeline(state)?, clips, *by),
         Op::LinkClips { clips, linked, links } => crate::links::apply(timeline(state)?, clips, *linked, links.as_deref(), format!("link-{rev}-{index_in_batch}")),
         Op::SetGain { clip, id, start, end, offset, duration, gain_db, ramp } => {

@@ -30,10 +30,10 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     out
 }
 
-/// Captions go by the timeline, not by a clip: they stay where they are when a hold moves it.
+/// Captions go by the timeline, not by a clip: they stay where they are when a hold or a speed moves it.
 fn left_behind(before: &State, after: &State) -> Option<String> {
     let (was, now) = (before.timeline.as_ref()?, after.timeline.as_ref()?);
-    let new = now.clips.iter().find(|c| c.speed.is_some() && !was.clips.iter().any(|b| b.id == c.id))?;
+    let new = now.clips.iter().find(|c| was.clips.iter().find(|b| b.id == c.id).map_or(c.speed.is_some(), |b| b.speed != c.speed))?;
     let ends = |tl: &crate::contract::Timeline| tl.clips.iter().filter(|c| (c.stream, c.track) == (new.stream, new.track)).filter_map(|c| c.start.plus(c.duration).ok()).max();
     let later = now.captions.as_ref()?.cues.iter().filter(|c| c.end > new.start).count();
     (later > 0 && ends(was) != ends(now)).then(|| format!("{later} captions from {} s on stay where they are, and what they belong to has moved: move them with update_cue", new.start))

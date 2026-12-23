@@ -96,6 +96,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             if c.holds() {
                 clip["effects"] = json!([{ "OTIO_SCHEMA": "FreezeFrame.1", "name": "", "effect_name": "FreezeFrame", "time_scalar": 0.0, "metadata": {} }]);
             }
+            if let Some(speed) = c.speed.filter(|_| !c.holds()) {
+                clip["effects"] = json!([{ "OTIO_SCHEMA": "LinearTimeWarp.1", "name": "", "effect_name": "LinearTimeWarp", "time_scalar": speed.as_f64(), "metadata": {} }]);
+            }
             clip["media_reference"] = json!({ "OTIO_SCHEMA": "ExternalReference.1", "name": media.info.name, "metadata": {}, "available_range": available, "target_url": url(&media.info) });
             items.push(clip);
             cursor = end;
@@ -106,6 +109,8 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
                 note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada"));
             } else if c.holds() {
                 note(&mut report.approximated, &c.id, format!("{label} frames {first} .. {end}, the source frame at {source_in} s held; cut points are exact, and it is written as a freeze frame, which not every editor reads"));
+            } else if let Some(speed) = c.speed {
+                note(&mut report.approximated, &c.id, format!("{place}, at speed {speed}; cut points are exact, and the speed is written as a time warp, which not every editor reads"));
             } else if still {
                 note(&mut report.approximated, &c.id, format!("{label} frames {first} .. {end}, a picture that holds still; cut points are exact, and the receiving editor chooses how it holds a picture"));
             } else if mixed {

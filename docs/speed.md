@@ -1,6 +1,25 @@
 # Speed
 
-`set_speed` changes how a clip goes through its source. For now it holds a frame.
+`set_speed` plays a clip faster or slower, or holds a frame of it.
+
+## Faster and slower
+
+```json
+{ "op": "set_speed", "clip": "talk", "speed": 2, "pitch": "follow" }
+{ "op": "set_speed", "clip": "talk", "duration": 3, "pitch": "follow" }
+```
+
+`speed` is as many times as filmed: 2 is twice as fast, `"1/2"` half as fast, from 1/100 to 100. Or give `duration`, how long the clip is to last, and the speed follows from it exactly. Speed 1 is as filmed again.
+
+- **The clip keeps its start** and the stretch of its source it plays. Four seconds at speed 2 last two.
+- **What it is linked with** changes with it, picture and sound, and stays in step to the sample.
+- **Keys, fades and level changes** keep their place in the source, so they come sooner in a faster clip. Mattes and effects that read the time go by the source.
+- **`pitch: "follow"`**: the sound is higher when faster and lower when slower, as from a tape. Keeping the pitch is not built yet, so sound needs `pitch`; a picture alone does not.
+- **When a later clip is in the way** the edit is refused, and says how much room is missing. With `push: true` the later clips on those tracks, and what they are linked with, move along; they close up when the clip gets shorter.
+
+Every frame shows the source frame of its own time: at speed 2 every other one, at 1/2 each one twice. No frames are made between them.
+
+Trim, split, join and move such a clip like any other; two are joined only at one speed.
 
 ## Hold a frame
 
@@ -10,7 +29,7 @@
 
 The frame that shows at `at`, in seconds of the timeline, stays on screen for `duration` seconds. `at` can be anywhere in the clip, and at its end, where the last frame is held.
 
-`sound` says what the clip's linked sound does meanwhile:
+`sound` says what the sound of the clip does meanwhile:
 
 | `sound` | |
 | --- | --- |
@@ -25,6 +44,6 @@ For sound that ends at the frame, use `pause` and remove the sound behind it.
 
 The clip is cut, and the hold is a clip of its own between the parts: `talk`, `talk-hold`, `talk-after`. It has the transform, effects and mask the clip has at that moment, with keys at the value they had then, and can be trimmed to any length, moved or removed like any other. Each part of the sound is linked with the part of the picture it belongs to. One undo takes all of it back.
 
-In the state the hold has `speed` 0, and `source_in` is the time of its frame. An effect that reads the time and a matte stand still with it. A cuts-only export writes it as a freeze frame.
+In the state a clip has `speed` when it is not the one it was filmed at. The hold has `speed` 0, and `source_in` is the time of its frame. An effect that reads the time and a matte stand still with it. A cuts-only export writes it as a freeze frame, and another speed as a time warp.
 
-A picture holds still already: make its clip longer with `trim_clip`. A project with a held frame needs contract 0.50.0.
+A picture holds still already: make its clip longer with `trim_clip`. A project with a clip that has a speed needs contract 0.50.0.

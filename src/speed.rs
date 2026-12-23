@@ -4,10 +4,13 @@
 //! covered since its start, which is the time into it times its speed. A clip
 //! without a speed goes as the source does. At speed 0 it holds one frame.
 //!
-//! `set_speed` is not stored. It comes to cuts, one shift of what lies behind
-//! and the clip that holds, and those are: replay and undo know nothing of it.
+//! `set_speed` is not stored. It comes to clips put in the place of others, or
+//! for a hold to cuts, one shift of what lies behind and the clip that holds,
+//! and those are: replay and undo know nothing of it.
 
-use crate::contract::{Clip, Code, Edge, Error, HoldSound, Op, Result, State, Stream, Time, Timeline};
+use std::collections::HashSet;
+
+use crate::contract::{Clip, Code, Edge, Error, HoldSound, Op, Pitch, Result, State, Stream, Time, Timeline};
 use crate::links::{end, free_id, partners, source_ends, Step};
 use crate::state::AssetCheck;
 use crate::timeline::value_at;
@@ -28,29 +31,63 @@ impl Clip {
         }
     }
 
+    /// Its speed, 1 for one that has none. Nothing is divided by that of a hold.
+    pub(crate) fn pace(&self) -> Time {
+        self.speed.filter(|s| !s.is_zero()).unwrap_or(Time::int(1))
+    }
+
+    /// The timeline time at which it comes to source time `at`, inside it or not.
+    pub(crate) fn shows_at(&self, at: Time) -> Result<Time> {
+        self.start.plus(at.minus(self.source_in)?.over(self.pace())?)
+    }
+
     /// It holds one frame of its source.
     pub fn holds(&self) -> bool {
         self.speed == Some(Time::ZERO)
     }
 }
 
+/// The slowest and the fastest, and the largest number in the fraction.
+const SPEEDS: (i64, i64) = (100, 100);
+const PARTS: i64 = 1_000_000;
+
 /// The rules of a clip's speed, whatever made it.
 pub(crate) fn check(c: &Clip) -> Result<()> {
-    match c.speed {
-        None => Ok(()),
-        Some(speed) if !speed.is_zero() => Err(invalid(format!("clip {:?} has speed {speed}; this engine knows 0, a frame that is held", c.id))),
-        Some(_) if c.stream != Stream::Video || c.still => Err(invalid(format!("clip {:?} holds no frame: that is for the picture of a video", c.id))),
-        Some(_) => Ok(()),
+    let Some(speed) = c.speed else { return Ok(()) };
+    if c.still {
+        return Err(invalid(format!("clip {:?} is a picture, which has no speed: make it as long as you want it with trim_clip", c.id)));
     }
+    if speed.is_negative() {
+        return Err(invalid("a speed below 0 would play backwards, which is not built yet"));
+    }
+    if speed.is_zero() {
+        return if c.stream == Stream::Video { Ok(()) } else { Err(invalid(format!("clip {:?} is sound, and only a picture can be held", c.id))) };
+    }
+    if speed == Time::int(1) {
+        return Err(invalid("speed 1 is the source's own, and stored as none"));
+    }
+    if speed < Time::int(1).over(Time::int(SPEEDS.0))? || speed > Time::int(SPEEDS.1) {
+        return Err(invalid(format!("the speed would be {:.4}; it can be from 1/{} to {}", speed.as_f64(), SPEEDS.0, SPEEDS.1)));
+    }
+    if speed.num() > PARTS || speed.den() > PARTS {
+        return Err(invalid(format!("the speed would be {speed}; as a fraction it can have numbers up to {PARTS}. Give a rounder speed or duration, such as whole frames")));
+    }
+    Ok(())
 }
 
 /// The edits `set_speed` comes to.
 pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<Vec<Step>> {
-    let Op::SetSpeed { clip, speed, at, duration, sound, push } = op else { return Err(invalid("not a set_speed")) };
+    let Op::SetSpeed { clip, speed, at, duration, sound, push, pitch } = op else { return Err(invalid("not a set_speed")) };
     let tl = state.timeline.as_ref().ok_or_else(|| invalid("this project has no timeline; create a project with frame_rate to place clips"))?;
     let c = tl.clips.iter().find(|c| c.id == *clip).ok_or_else(|| invalid(format!("no clip with id {clip:?}")))?;
     if *speed != Some(Time::ZERO) {
-        return Err(invalid(format!("set_speed takes speed 0 for now, which holds a frame: {FREEZE}")));
+        if at.is_some() || sound.is_some() {
+            return Err(invalid(format!("at and sound are for a frame that is held, with speed 0: {FREEZE}")));
+        }
+        return change(tl, c, *speed, *duration, *pitch, *push);
+    }
+    if pitch.is_some() {
+        return Err(invalid("pitch is for sound that goes faster or slower; a held frame takes sound, on or pause"));
     }
     let (Some(at), Some(lasts)) = (at, duration) else { return Err(invalid(FREEZE)) };
     if c.stream != Stream::Video {
@@ -73,6 +110,86 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
         HoldSound::Pause => made.between(hold, *push)?,
     }
     Ok(made.steps)
+}
+
+/// Another speed for a clip and those it is linked with, which stay in step.
+fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pitch: Option<Pitch>, push: bool) -> Result<Vec<Step>> {
+    if c.still || c.holds() {
+        return Err(invalid(format!("clip {:?} holds still, and has no speed: make it longer or shorter with trim_clip", c.id)));
+    }
+    let new = match (speed, lasts) {
+        (Some(speed), None) => speed,
+        // What it plays of its source, in that time.
+        (None, Some(lasts)) if lasts.is_positive() => c.duration.times(c.pace())?.over(lasts)?,
+        (None, Some(_)) => return Err(invalid("duration must be greater than zero")),
+        (Some(_), Some(_)) => return Err(invalid("give speed, or duration for how long the clip is to last, not both")),
+        (None, None) => return Err(invalid(format!("set_speed needs speed, such as 2 or \"1/2\", or duration, how long the clip is to last. Or {FREEZE}"))),
+    };
+    if new.is_negative() {
+        return Err(invalid("a speed below 0 would play backwards, which is not built yet"));
+    }
+    if new == c.pace() {
+        return Err(invalid("set_speed changes nothing"));
+    }
+    let by = new.over(c.pace())?;
+    let mut made: Vec<Clip> = Vec::new();
+    let group: Vec<&Clip> = std::iter::once(c).chain(partners(tl, c)).collect();
+    for p in &group {
+        let now = scaled(p, c.start, by)?;
+        if now.start.is_negative() {
+            return Err(invalid(format!("clip {:?}, which is linked to {:?}, begins before it and would start at {} s, before the timeline; move them later first", p.id, c.id, now.start)));
+        }
+        check(&now)?;
+        if now.stream == Stream::Audio && now.speed.is_some() && pitch != Some(Pitch::Follow) {
+            return Err(invalid(format!("clip {:?} is sound, and at another speed only pitch \"follow\" is built yet: higher when faster, lower when slower. Give that, or for the picture alone unlink it with link_clips first", p.id)));
+        }
+        made.push(now);
+    }
+    // Later clips on their tracks keep their distance with push, and may be in the way without.
+    let tracks: HashSet<(Stream, u32)> = group.iter().map(|p| (p.stream, p.track)).collect();
+    let (old_end, new_end) = (end(c)?, end(&made[0])?);
+    let mine = |id: &str| group.iter().any(|p| p.id == id);
+    let later: Vec<&Clip> = tl.clips.iter().filter(|o| !mine(&o.id) && tracks.contains(&(o.stream, o.track)) && o.start >= old_end).collect();
+    if push {
+        for o in later {
+            for p in std::iter::once(o).chain(partners(tl, o).filter(|p| p.start >= old_end)) {
+                if !mine(&p.id) && !made.iter().any(|m| m.id == p.id) {
+                    made.push(Clip { start: p.start.plus(new_end.minus(old_end)?)?, ..p.clone() });
+                }
+            }
+        }
+    } else {
+        for now in &made {
+            let next = tl.clips.iter().filter(|o| !mine(&o.id) && (o.stream, o.track) == (now.stream, now.track) && o.start >= now.start).min_by_key(|o| o.start);
+            if let Some(next) = next.filter(|n| end(now).is_ok_and(|e| e > n.start)) {
+                let short = end(now)?.minus(next.start)?;
+                return Err(invalid(format!("clip {:?} would last {} s and needs {short} s more room before clip {:?} at {} s. Give push true to move the later clips along, or a duration that fits", now.id, now.duration, next.id, next.start)));
+            }
+        }
+    }
+    Ok(vec![Step { op: Op::ReplaceClips { clips: made }, partner: None }])
+}
+
+/// A clip `by` times as fast, with all that has a place in it, about the timeline time `about`.
+fn scaled(p: &Clip, about: Time, by: Time) -> Result<Clip> {
+    let mut now = p.clone();
+    now.start = about.plus(p.start.minus(about)?.over(by)?)?;
+    now.duration = p.duration.over(by)?;
+    if !p.still && !p.holds() {
+        now.speed = Some(p.pace().times(by)?).filter(|s| *s != Time::int(1));
+    }
+    // The engine names the filter for the speed it has now.
+    now.resampler = None;
+    (now.fade_in, now.fade_out) = (p.fade_in.over(by)?, p.fade_out.over(by)?);
+    for g in &mut now.gains {
+        for t in [&mut g.offset, &mut g.duration, &mut g.ramp, &mut g.cut_before, &mut g.cut_after] {
+            *t = t.over(by)?;
+        }
+    }
+    for k in now.keyframes.iter_mut().flat_map(|l| l.keys.iter_mut()) {
+        k.at = k.at.over(by)?;
+    }
+    Ok(now)
 }
 
 struct Making<'a> {
@@ -143,7 +260,7 @@ impl Making<'_> {
             if at == until {
                 // Past the end of the picture, as far as there is sound and room for it.
                 let level = p.stream == Stream::Audio && end(p)? == until;
-                let file = source_ends(p, check)?.map(|e| p.start.plus(e.minus(p.source_in)?)).transpose()?;
+                let file = source_ends(p, check)?.map(|e| p.shows_at(e)).transpose()?;
                 let next = self.tl.clips.iter().filter(|o| (o.stream, o.track) == (p.stream, p.track) && o.start >= until).map(|o| o.start).min();
                 let to = [file, next].into_iter().flatten().fold(back, Time::min);
                 if level && to > until {
