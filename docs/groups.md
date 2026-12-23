@@ -1,4 +1,4 @@
-# Groups of layers
+# Groups
 
 Text and vector layers that belong together can be put in a group and then be hidden, locked, moved, trimmed, animated or removed as one. The usual case is a page: dozens of lines and shapes that one camera moves over.
 
@@ -12,11 +12,30 @@ Text and vector layers that belong together can be put in a group and then be hi
 ]
 ```
 
+## Parts of a film
+
+Clips, their sound and captions can be in a group too. A part of the film is then moved with everything in it: its pictures, sound, dissolves, captions and titles.
+
+```json
+[
+  { "op": "group_range", "group": "boss fight", "clips": ["duel"], "cues": ["c12", "c13"], "layers": ["title"] },
+  { "op": "move_group", "group": "boss fight", "by": 5 }
+]
+```
+
+- **Its clips stay on their tracks**, and other clips can lie between them on others. What is drawn over what, mutes, levels and ducks stay as they are.
+- **[Linked clips](linked-clips.md) are in one group or in none.** Named in `group_range`, a clip takes those it is linked with along, and the reply says so. An edit that would part them is refused.
+- **`group_range` with `group: null`** takes what it names out of the group it is in.
+- **Moving** is judged by where everything comes to lie, so what is in the group never stands in its own way. Another clip or caption there is: the move is refused and names it. A transition inside the group goes along. One to a clip outside goes when they no longer meet, and the reply says so.
+- **To put a part behind others,** take it out of the way first, all in one edit. Here the second of three parts of 10 seconds goes to the end: `move_group` part 2 `by` 1000, part 3 `by` -10, part 2 `by` -990.
+- **Keyframes, an anchor, `dx` and `dy`** are for groups with nothing but layers. Such a group can be inside a part, as `boss fight/title`, and its keys go along in time.
+- A locked track refuses a move of what is on it, and a locked caption track that of a part with captions.
+
 ## Being in one
 
 A layer names its group as a path, with `group` in `add_text`, `add_vector` or `set_layer`. `page/card` is a group inside `page`. A path has up to 8 names of up to 64 characters; upper and lower case differ. A group is there as soon as a layer names it. `set_layer` with `group: null` takes a layer out.
 
-Being in a group changes nothing about the paint order: layers of a group need not lie next to each other. Titles and clips cannot be in one.
+Being in a group changes nothing about the paint order: layers of a group need not lie next to each other. Titles cannot be in one.
 
 ## Editing one
 

@@ -66,6 +66,8 @@ pub(crate) struct Links<'a> {
     /// Who takes a clip along when it is moved, or one edge of it trimmed: of
     /// several that are linked with it and named, the first, and always that one.
     carried: HashMap<(Option<bool>, String), String>,
+    /// What to tell of the edit first, before all other notes.
+    pub said: Vec<String>,
 }
 
 /// The other clips that `clip` is linked with.
@@ -103,7 +105,7 @@ fn free_track(tl: &Timeline, stream: Stream, start: Time, duration: Time) -> Res
 
 impl<'a> Links<'a> {
     pub fn new(batch: &'a [Op]) -> Links<'a> {
-        Links { batch, behind: HashMap::new(), carried: HashMap::new() }
+        Links { batch, behind: HashMap::new(), carried: HashMap::new(), said: Vec::new() }
     }
 
     /// Whether `of` is the one that takes `clip` along: when it is moved, or for `Some` its start (true) or end is trimmed.
@@ -244,6 +246,20 @@ impl<'a> Links<'a> {
                 let left: Vec<&Clip> = partners(tl, b).filter(|q| !alone && b.link != link && !gone.contains(&q.id)).collect();
                 steps.extend(link.iter().flat_map(|link| relinked(&left, link, id)));
                 Ok(steps)
+            }
+            Op::GroupRange { group, clips, cues, layers } => {
+                // Linked clips are in one group or in none.
+                let mut all = clips.clone();
+                for clip in clips.iter().filter_map(find) {
+                    let along = partners(tl, clip).filter(|p| p.group != *group).map(|p| p.id.clone());
+                    for id in along.collect::<Vec<_>>() {
+                        if !all.contains(&id) {
+                            self.said.push(format!("clip {id:?} goes along with {:?}, which it is linked to", clip.id));
+                            all.push(id);
+                        }
+                    }
+                }
+                Ok(only(Op::GroupRange { group: group.clone(), clips: all, cues: cues.clone(), layers: layers.clone() }))
             }
             Op::RemoveClip { id, alone: false } => {
                 let mut steps = only(op.clone());

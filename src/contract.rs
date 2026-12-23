@@ -568,6 +568,10 @@ pub struct Clip {
     /// that nobody ever asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// The group it is in, a path as a layer's: a part of the film that is
+    /// moved as one. See [`Op::GroupRange`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 pub use crate::mask::Mask;
@@ -936,6 +940,9 @@ pub struct Cue {
     /// This cue's own style fields, over the track's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<CueStyle>,
+    /// The group it is in, a path as a layer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// How captions look. Sizes are pixels at the canvas size.
@@ -1373,6 +1380,20 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keyframes: Vec<Keyframes>,
     },
+    /// Puts clips, captions and layers in a group, a part of the film that is
+    /// then moved, hidden, locked, trimmed or removed as one. `group: null`
+    /// takes them out of the one they are in. Clips linked with one that is
+    /// named go along.
+    GroupRange {
+        group: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clips: Vec<String>,
+        /// Captions, by the ids of their cues.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+    },
     /// Moves everything in a group: on the canvas by `dx`, `dy` pixels, and in
     /// time by `by` seconds or `delta_frames`. The group's own keys go along.
     MoveGroup {
@@ -1430,6 +1451,9 @@ pub enum Op {
         /// Everything set on groups.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         groups: Vec<LayerGroup>,
+        /// Clips and captions of the group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footage: Option<Box<crate::footage::Footage>>,
     },
     /// Puts a layer back exactly as it was, in place of the one with its id
     /// or, when there is none, at `index`. What the engine stores to undo an
@@ -3335,6 +3359,11 @@ pub struct GroupState {
     pub set: LayerGroup,
     /// Its layers by id, in paint order, those of groups inside it too.
     pub layers: Vec<String>,
+    /// Its clips and captions by id, in order of time on each track.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<String>,
     /// When the first of them appears and the last goes, in timeline seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Time>,
