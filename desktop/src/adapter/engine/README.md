@@ -102,8 +102,11 @@ V1 up to the highest video track in use, then A1 up to the highest audio track
 in use or configured, ordered Vn…V1 then A1…An. Audio mute, role and level come
 from the engine; a stored solo is only marked stale.
 
-**Links.** The engine stores no links. Two rules derive them, shown as link
-`link-X` for picture clip `X`:
+**Links.** The engine keeps links since contract 0.50.0 (docs/linked-clips.md):
+clips with the same `link` belong together, shown as `linked-<link>`, and a
+clip whose `link` no other has was separated. Older projects, and what an older
+agent made, say nothing of it. Among clips without a `link`, two rules find the
+pairs, shown as link `link-X` for picture clip `X`:
 1. A video clip with id `X` and an audio clip with id `X-sound` form one
    linked pair, even when moved apart. When the UI inserts linked picture
    and sound, the sound is stored as `X-sound`.
@@ -112,7 +115,9 @@ from the engine; a stored solo is only marked stale.
    clips another client made, such as an agent's `vA` and `aA`. An `X-sound`
    whose `X` is gone is never paired this way: it was another clip's sound.
 
-Clip ids and places persist in the project, so links survive a restart.
+The first move, trim or split of such a pair puts it down as one with
+`link_clips`. The app names every clip an edit is for: one whose partner isn't
+named says `alone`.
 
 **Edits.** Each UI edit becomes one `edit_apply` call. The call carries
 `expected_revision` (the head this client last read) and a fresh `batch_id`.
@@ -127,7 +132,7 @@ The engine commits all of it or none of it, and one undo reverses it.
 | `split` | `trim_clip` to the cut, plus `add_clip` for the right part, using exact times. A split pair stays a pair (`Y`, `Y-sound`). |
 | `track` | `set_track` for audio mute, role and level (`gain_db`), and `solo:false` only to clear a stored solo. Hidden, locked, colour and a new solo are held by the client. |
 | `master` | `set_master_gain`. |
-| `removeTrack` | `remove_clip` for each clip on the track, after `set_track solo:false` if the track holds a stored solo. Only the top picture track or the bottom sound track: engine tracks exist while clips are on them and are never renumbered, so a track between others is refused ("The engine can't remove a track between others yet"), as is a sound track whose mute, level or role isn't the default. A linked partner on another track keeps its clip; links come from ids, so it is unlinked. |
+| `removeTrack` | `remove_clip` for each clip on the track, after `set_track solo:false` if the track holds a stored solo. Only the top picture track or the bottom sound track: engine tracks exist while clips are on them and are never renumbered, so a track between others is refused ("The engine can't remove a track between others yet"), as is a sound track whose mute, level or role isn't the default. A linked partner on another track keeps its clip, by itself from then on. |
 | `batch` | All of the ops above, flattened into one `edit_apply`. |
 
 The engine refuses edits rather than clamping them. For example, it refuses

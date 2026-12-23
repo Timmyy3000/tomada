@@ -65,6 +65,39 @@ describe("Properties → Caption style (18F)", () => {
     expect(captions().style).toEqual(DEFAULT_CAPTION_STYLE);
   });
 
+  it("gives all captions a colour and an outline, and one of them its own", async () => {
+    const { user, captions, store } = await setup();
+    const type = async (label: string, text: string) => {
+      const field = screen.getByRole("textbox", { name: label });
+      await user.clear(field);
+      await user.type(field, `${text}{Enter}`);
+    };
+    expect(screen.getByRole("textbox", { name: "Colour" })).toHaveValue("FFFFFF");
+    expect(screen.getByRole("textbox", { name: "Outline in pixels" })).toHaveValue("0");
+    await type("Colour", "ffd400");
+    await waitFor(() => expect(captions().style.color).toBe("#ffd400"));
+    // Choosing its colour first is asking for an outline, also the one that shows already.
+    const swatch = screen.getByLabelText("Pick the outline colour");
+    expect(swatch).toHaveValue("#000001");
+    await type("Outline colour", "000000");
+    await waitFor(() => expect(captions().style).toMatchObject({ outlineColor: "#000000", outline: 4 }));
+    expect(swatch).toHaveValue("#000000");
+    await act(async () => void (await store.getState().undo()));
+    await type("Outline colour", "c00");
+    await waitFor(() => expect(captions().style).toMatchObject({ outlineColor: "#cc0000", outline: 4 }));
+    await type("Outline in pixels", "6");
+    await waitFor(() => expect(captions().style.outline).toBe(6));
+    await user.click(screen.getByRole("radio", { name: "Only this one" }));
+    expect(screen.getByRole("textbox", { name: "Colour" })).toHaveValue("FFD400");
+    await type("Outline in pixels", "0");
+    await waitFor(() => expect(captions().cues[1]!.style).toEqual({ outline: 0 }));
+    expect(captions().style.outline).toBe(6);
+    await type("Outline in pixels", "201");
+    expect(screen.getByText("Outline goes from 0 to 200.")).toBeInTheDocument();
+    await act(async () => void (await store.getState().undo()));
+    expect(captions().cues[1]!.style).toBeUndefined();
+  });
+
   it("saves a size typed for all captions for all, also when one of them is chosen before it is saved", async () => {
     const { user, captions } = await setup();
     await user.clear(size());

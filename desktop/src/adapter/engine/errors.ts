@@ -46,6 +46,8 @@ const trackName = (stream: string, n: string) => `${/^audio$/i.test(stream) ? "A
  */
 const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   // Effect refusals (0.29), all invalid_op.
+  // What is done to one of two linked clips is done to both (0.50.0): the engine's own reason stays under Details.
+  { re: /^Clip "[^"]*", which is linked to "[^"]*":/, say: () => "The clip it’s linked to can’t follow. Separate the two to change only this one." },
   { re: /^the blurs of clip "[^"]*" add up to/i, say: () => "This clip’s blur is already at its limit." },
   { re: /^clip "[^"]*" has no effect "[^"]*"/i, say: () => "That effect isn’t on this clip any more." },
   { re: /^clip "[^"]*" already has an effect with id/i, say: () => "That effect is already on this clip." },
