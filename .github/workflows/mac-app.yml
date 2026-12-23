@@ -1,7 +1,8 @@
 name: Mac app
 
 # The app for Apple silicon as a .dmg, and a first start of it on a clean Mac. Only on its own branches and by hand.
-# Not notarised: that needs Apple's developer membership. See docs/mac.md.
+# Signed by Apple's rules and notarised when the secrets for it are there (docs/mac.md), which only main, release branches
+# and version tags can read. Otherwise it is signed by nobody ("ad hoc"), which is enough for a trial.
 on:
   push:
     branches: ["ci/mac-app*"]
@@ -22,6 +23,7 @@ env:
 jobs:
   build:
     runs-on: macos-26
+    environment: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/v')) && 'mac-signing' || '' }}
     timeout-minutes: 60
     defaults:
       run:
@@ -70,7 +72,35 @@ jobs:
       - name: Build the app
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
-        run: bunx tauri build --bundles app,dmg --config src-tauri/tauri.release.macos.conf.json
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_FILE: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          # Tauri signs and notarises when it finds these set, and takes an empty one for a wrong one.
+          if [ -n "$CERTIFICATE" ]; then
+            export APPLE_CERTIFICATE="$CERTIFICATE" APPLE_CERTIFICATE_PASSWORD="$CERTIFICATE_PASSWORD" APPLE_SIGNING_IDENTITY="$IDENTITY"
+            export APPLE_API_ISSUER="$ISSUER" APPLE_API_KEY="$KEY" APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8"
+            trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
+            (umask 077 && printf '%s\n' "$KEY_FILE" > "$APPLE_API_KEY_PATH")
+            echo "signed=true" >> "$GITHUB_ENV"
+          fi
+          bunx tauri build --bundles app,dmg --config src-tauri/tauri.release.macos.conf.json
+          # Tauri has Apple check the app. The .dmg is what people download, so it is checked too.
+          if [ -n "$CERTIFICATE" ]; then
+            for dmg in src-tauri/target/release/bundle/dmg/*.dmg; do
+              xcrun notarytool submit "$dmg" --wait --key "$APPLE_API_KEY_PATH" --key-id "$KEY" --issuer "$ISSUER"
+              xcrun stapler staple "$dmg"
+            done
+          fi
+      - name: macOS would open it
+        if: env.signed == 'true'
+        run: |
+          cd src-tauri/target/release/bundle
+          xcrun stapler validate macos/Tomada.app && spctl --assess --type execute -vv macos/Tomada.app
+          xcrun stapler validate dmg/*.dmg && spctl --assess --type open --context context:primary-signature -vv dmg/*.dmg
       - name: What was made
         if: ${{ !cancelled() }}
         run: |
