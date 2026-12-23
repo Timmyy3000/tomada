@@ -436,20 +436,23 @@ impl FrameCache {
         if later.jobs.as_ref().is_none_or(|jobs| jobs.send(job).is_err()) {
             later.pending.remove(key);
         }
-        crate::timing::add("cache: hand a frame over", clock);
+        let clock = crate::timing::add("cache: hand a frame over", clock);
         while let Some(made) = self.later.as_ref().and_then(|l| l.made.try_recv().ok()) {
             self.place(made);
         }
+        crate::timing::add("cache: put stored frames in place", clock);
     }
 
     /// Wait until every frame handed over is stored.
     pub fn settle(&mut self) {
+        let clock = crate::timing::start();
         while self.later.as_ref().is_some_and(|l| !l.pending.is_empty()) {
             match self.later.as_ref().map(|l| l.made.recv()) {
                 Some(Ok(made)) => self.place(made),
                 _ => self.later = None,
             }
         }
+        crate::timing::add("cache: wait until all are stored", clock);
     }
 
     /// Put an entry the threads made in its place, and make room for it.

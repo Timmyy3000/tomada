@@ -2522,10 +2522,16 @@ impl Workspace {
         let files = crate::render::files(crate::render::steps_of(plates, groups));
         if !files.is_empty() {
             // A frame still on the card is not these files' doing, nor is the time it takes.
+            let clock = timing::start();
             let settled = renderer.settle();
+            let clock = timing::add("effect files: wait until the card is done", clock);
             settled.map_err(|e| self.let_go(e, &[]))?;
             // On a thread of its own with a time limit: it is waited for here.
-            return self.drawn_apart(crate::render::Frame::new(width, height, background, plates, groups), files).map(Drawing::Done);
+            let frame = crate::render::Frame::new(width, height, background, plates, groups);
+            let clock = timing::add("effect files: copy the pictures", clock);
+            let drawn = self.drawn_apart(frame, files).map(Drawing::Done);
+            timing::add("effect files: draw apart, the card's stages in it", clock);
+            return drawn;
         }
         let out = renderer.launch(width, height, background, plates, groups);
         out.map(Drawing::Flying).map_err(|e| self.let_go(e, &[]))
@@ -2973,6 +2979,7 @@ impl Workspace {
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
         let job = self.job.clone();
+        let whole = timing::start();
         // The frame the card is drawing while the next is prepared: its number, its key.
         let mut flying: Option<(i64, Option<Key>, Drawing)> = None;
         // Fetch it and pass it on, in its turn.
@@ -3019,7 +3026,10 @@ impl Workspace {
                     continue;
                 }
                 let cache = self.cache.as_mut().expect("keys are made only with a cache");
-                if let Some(rgb) = cache.has(&key).then(|| cache.get(&key, width, height)).flatten().map(Arc::new) {
+                let looked = timing::start();
+                let there = cache.has(&key);
+                timing::add("cache: look whether a frame is there", looked);
+                if let Some(rgb) = there.then(|| cache.get(&key, width, height)).flatten().map(Arc::new) {
                     land!();
                     let clock = timing::start();
                     sink(k, &rgb)?;
@@ -3179,6 +3189,7 @@ impl Workspace {
                 timing::add("decode: wait for a source frame", clock);
                 Ok(made)
             };
+            let gather = timing::start();
             let (under, over) = split(offset, stack);
             let under = match under {
                 Some((clip, source)) => Some(picture(clip, source)?),
@@ -3221,6 +3232,7 @@ impl Workspace {
                 pictures.push((image, placed, steps(clip, offset)?, mask));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
+            timing::add("within: gather a frame's pictures, waiting for them in it", gather);
             // The card starts on this frame before the one before it is fetched.
             let drawing = self.composite_ahead(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?;
             land!();
@@ -3231,6 +3243,7 @@ impl Workspace {
             (composited, _) = (true, how.push(How::Rendered));
         }
         land!();
+        timing::add("IN ALL: the frames, one after the other", whole);
         timing::report("frames", end - first);
         let clock = timing::start();
         // Keep the decoders that have frames left, for a request that follows on. A few at most.
@@ -4110,37 +4123,47 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
+        let clock = timing::start();
         let pending = self.root.begin(output, format.extension(), overwrite, &self.kept(&conn, project)?)?;
+        let clock = timing::add("before: look at the output file", clock);
         // A render with picture decodes its sound each time; only render_audio and audio_measure keep decoded sound.
         self.job.stage(0.0, 0.05);
         let Mixed { pcm, spans: audio, silent_tracks, .. } = self.mix(tl, &library, first_sample, end_sample, None, true)?;
         let pcm = pcm_bytes(&pcm);
         std::fs::write(pending.side(), &pcm).map_err(|e| Error::new(Code::Io, format!("writing audio: {e}")))?;
 
+        let clock = timing::add("before: mix the sound", clock);
         let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
+        timing::add("before: start the encoder", clock);
         // Frames are hashed and given to the encoder on a thread of their own, a few behind the one being drawn.
         let (hand, take) = std::sync::mpsc::sync_channel::<Arc<Vec<u8>>>(FRAMES_AHEAD);
         let handing = std::thread::spawn(move || -> Result<(Encoder, Sha256, Option<Vec<String>>)> {
             let (mut encoder, mut all, mut each) = (encoder, Sha256::new(), frame_hashes.then(Vec::new));
+            let mut idle = timing::start();
             for rgb in take {
-                let clock = timing::start();
+                let clock = timing::add("beside: wait for a frame", idle);
                 all.update(&rgb[..]);
                 if let Some(each) = each.as_mut() {
                     each.push(sha256_hex(&rgb));
                 }
                 let clock = timing::add("beside: hash the frame", clock);
                 encoder.frame(&rgb)?;
-                timing::add("beside: write to the encoder", clock);
+                idle = timing::add("beside: write to the encoder", clock);
             }
             Ok((encoder, all, each))
         });
         self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
-            hand.send(rgb.clone()).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
+            let clock = timing::start();
+            let sent = hand.send(rgb.clone()).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"));
+            timing::add("wait: room beside the encoder", clock);
+            sent
         });
+        let clock = timing::start();
         // The thread ends once it has taken every frame. A render that failed or was cancelled ends here, and its encoder with it.
         drop(hand);
         let handed = handing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")));
+        timing::add("after: the last frames go to the encoder", clock);
         let pass = pass?;
         let (encoder, all, each) = handed?;
         self.job.stage(0.97, 1.0);
@@ -4148,14 +4171,16 @@ impl Workspace {
         self.job.check()?;
         let clock = timing::start();
         encoder.finish()?;
-        timing::add("encode: wait for the encoder to finish", clock);
-        timing::report("file", end_frame - first_frame);
+        let clock = timing::add("encode: wait for the encoder to finish", clock);
         let Pass { stacks, composited, how, .. } = pass;
         let file_sha256 = file_sha256(pending.tmp()).map_err(|e| Error::new(Code::Io, format!("reading the render back: {e}")))?;
         // Cancelled while the file was finished: it is removed, not published.
         self.job.progress(0.5, "writing the file");
         self.job.check()?;
+        let clock = timing::add("after: hash the file", clock);
         let path = pending.commit(&self.kept(&conn, project)?)?;
+        timing::add("after: put the file in place", clock);
+        timing::report("file", end_frame - first_frame);
         self.job.progress(1.0, "done");
         self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
