@@ -143,6 +143,6 @@ describe.skipIf(!BIN)("preview levels against the engine's render_audio (TOMADA_
     mcp.close();
     expect(misses).toEqual([]);
     // Voice 3 s, bed 8 s, whoosh 2 s of 50 ms windows: nothing was skipped by accident.
-    expect(compared).toBe((3 + 8 + 2) * 20);
+    expect(compared).toBe((3 + 8 + 2 + 6) * 20);
   });
 });
