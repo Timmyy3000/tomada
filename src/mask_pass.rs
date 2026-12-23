@@ -293,14 +293,14 @@ impl Pipes {
             target
         };
         let loaded = add("mask on the edge's grid", Pipe::Load, (w, h), [mask.width as f64 / w as f64, mask.height as f64 / h as f64, 0.0, 0.0], source, source, passes);
-        let soft = soften(loaded, (w, h), 1.4 * unit, lent, passes);
+        let soft = soften(loaded, (w, h), 2.2 * unit, lent, passes);
         let across = size.0.div_ceil(w).clamp(1, 4) as f64;
         let small = (w.div_ceil(EDGE_SMALLER), h.div_ceil(EDGE_SMALLER));
         let by = [EDGE_SMALLER as f64, 0.0, 0.0, 0.0];
         let mut side = |hidden: f64| {
             let sure = add("one side", Pipe::Side, (w, h), [hidden, across, 0.0, 0.0], picture, &soft, passes);
             let little = add("one side small", Pipe::Small, small, by, &sure, &sure, passes);
-            let near = soften(sure, (w, h), 2.2 * unit, lent, passes);
+            let near = soften(sure, (w, h), 3.0 * unit, lent, passes);
             let far = soften(little, small, 2.0 * unit, lent, passes);
             add("one side spread", Pipe::Spread, (w, h), by, &near, &far, passes)
         };

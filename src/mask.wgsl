@@ -271,17 +271,17 @@ fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 // The mask `two`, its unsure edge read from the picture `one` instead: how far
 // its colour is from that of the black side, `four`, to that of the white one,
-// `three`. So hair is as fine and as still as it was filmed, and nothing of
-// another frame is in it. Where the two sides look alike the mask stays as it is,
-// and it never strays from the soft mask `five`: what that hardly shows, such as writing
-// on a wall behind hair, does not come out stronger. a.x: how far.
+// `three`. So hair is as fine as it was filmed, a jump of the mask shows
+// less, and nothing of another frame is in it. Where the two sides look alike the mask stays as it is,
+// and it goes no further from it than the soft mask `five` leaves open: what is hardly
+// shown, such as writing on a wall behind hair, does not come out stronger. a.x: how far.
 @fragment
 fn fs_refine(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let v = textureLoad(two, vec2<i32>(pos.xy), 0).r;
     let at = pos.xy / vec2<f32>(textureDimensions(two));
     let field = at * vec2<f32>(textureDimensions(five));
     let near = between(five, field);
-    if (near <= 0.02 || near >= 0.98) {
+    if (near <= 0.01 || near >= 0.99) {
         return vec4<f32>(v);
     }
     let white = mixed(three, field);
@@ -290,7 +290,7 @@ fn fs_refine(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let apart = dot(way, way);
     let tell = smoothstep(0.006, 0.04, apart) * white.a * black.a;
     let c = mixed(one, at * vec2<f32>(textureDimensions(one))).rgb;
-    let seen = clamp(dot(c - black.rgb, way) / max(apart, 0.001), smoothstep(0.6, 0.98, near), smoothstep(0.14, 0.55, near));
+    let seen = clamp(dot(c - black.rgb, way) / max(apart, 0.001), min(v, smoothstep(0.45, 0.86, near)), max(v, smoothstep(0.14, 0.55, near)));
     return vec4<f32>(mix(v, seen, tell * m.a.x));
 }
 

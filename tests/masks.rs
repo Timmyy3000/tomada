@@ -734,7 +734,7 @@ fn an_edge_is_as_still_as_the_picture() {
     let before = look(&mut s);
     s.mask(json!({ "matte": matte, "clean_edge": 1 }));
     let after = look(&mut s);
-    assert!(after.0 < before.0 / 2.0 && after.1 < before.1 / 2.0, "{before:?}, then {after:?}");
+    assert!(after.0 < before.0 * 0.75 && after.1 < before.1 * 0.75, "{before:?}, then {after:?}");
 }
 
 #[test]
