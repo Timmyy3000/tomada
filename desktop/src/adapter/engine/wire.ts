@@ -4,8 +4,6 @@
  * left out; unknown fields are tolerated.
  */
 
-import type { Separator } from "../../domain/count";
-
 export type Time = string;
 
 export interface EngineClip {
@@ -41,7 +39,8 @@ export interface EngineClip {
 export interface EngineNumber {
   decimals?: number;
   value?: number;
-  separator?: Separator;
+  /** Between thousands; absent: none. After a point, decimals take a comma. */
+  separator?: "," | "." | " ";
 }
 
 export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };

@@ -5,16 +5,17 @@ import { KeyDiamond } from "../../components/KeyDiamond";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
 import { minus, NumberField, said } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
+import { Select } from "../../components/Select";
 import { Slider } from "../../components/Slider";
 import type { Began } from "../../components/useDraft";
 import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
-import { MOST, readNumber, written, type Count } from "../../domain/count";
+import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
 import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import type { Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
-import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Why } from "./parts";
+import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
 import { AroundFields, ColorField, WordsField } from "./TextFields";
 
 const COLOURS: [name: string, r: number, g: number, b: number][] = [
@@ -85,6 +86,9 @@ function Switches({ name, bars, group }: { name: string; bars: readonly LayerBar
   );
 }
 
+/** Ten thousand, as each separator writes it. */
+const THOUSANDS = (["none", "comma", "point", "space"] as const).map((separator) => ({ value: separator, label: written(10_000, { decimals: 0, separator }) }));
+
 /** From where to where a number counts, for how long, and how it is written. */
 function CountSection({ count: c, fps, most, disabled, set }: { count: Count; fps: number; most: number; disabled: boolean; set: (set: Partial<Count>, what: string, began?: { project: string | undefined }) => Promise<string | null> }) {
   // One that stood still begins to count: over two seconds, or as long as it is on.
@@ -104,6 +108,13 @@ function CountSection({ count: c, fps, most, disabled, set }: { count: Count; fp
       </PropertyRow>
       <PropertyRow label="Decimals">
         <NumberField label="Decimals" value={c.decimals} unit="" disabled={disabled} least={0} most={6} onCommit={(d, began) => set({ decimals: Math.round(d) }, "Set the decimals", began)} />
+      </PropertyRow>
+      <PropertyRow label="Thousands">
+        {disabled ? (
+          <Value>{THOUSANDS.find((o) => o.value === c.separator)!.label}</Value>
+        ) : (
+          <Select<Separator> label="Thousands" className={css.thousands!} value={c.separator} options={THOUSANDS} onChange={(separator) => void set({ separator }, "Set the separator")} />
+        )}
       </PropertyRow>
     </Fold>
   );

@@ -1,8 +1,12 @@
 import { isExit, retimed, type LayerChange, type Retime } from "../../domain/layerEdits";
+import type { Separator } from "../../domain/count";
 import type { EngineEase, EngineKeyValue, EngineNumber, EngineOp, Time } from "./wire";
 import { EngineError } from "./mcp";
 import { add, eq, formatTime, frameAt, frameTime, parseTime, rational, sub, toNumber, type Rational } from "./time";
 import { movesOf, type Channel, type RawLane, type RawMotion } from "./layerMotion";
+
+/** What parts thousands, as the engine writes it. */
+export const SEPARATORS = { none: undefined, comma: ",", point: ".", space: " " } as const satisfies Record<Separator, EngineNumber["separator"]>;
 
 /** A text or vector layer as project_status has it: the parts these edits need. */
 export interface RawLayer {
@@ -61,8 +65,11 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   } else if (grow !== 1) put("scale", was, factor(was * grow));
   if (raw.number && p.count) {
     const { decimals, separator, from, to: last, takes } = p.count;
-    const [now, then] = [raw.number, { ...raw.number, ...(decimals === undefined ? {} : { decimals }), ...(separator === undefined ? {} : { separator }) }];
-    if (now.decimals !== then.decimals || (now.separator ?? "none") !== (then.separator ?? "none")) own.number = then;
+    const now = raw.number;
+    // It is replaced whole, and a separator is taken away by leaving it out.
+    const { separator: parted, ...rest } = { ...now, ...(decimals === undefined ? {} : { decimals }) };
+    const by = separator === undefined ? parted : SEPARATORS[separator];
+    if (now.decimals !== rest.decimals || by !== now.separator) own.number = { ...rest, ...(by ? { separator: by } : {}) };
     if (from !== undefined || last !== undefined || takes !== undefined) {
       const was = lane("number");
       const is = counting(was, now.value ?? 0, { from, to: last, takes }, fps);

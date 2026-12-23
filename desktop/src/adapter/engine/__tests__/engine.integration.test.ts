@@ -825,10 +825,12 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await act("count", { do: "count", set: { to: 12500.5 } });
     await act("count", { do: "count", set: { from: 500 } });
     await act("count", { do: "count", set: { takes: 36 } });
-    await act("count", { do: "count", set: { decimals: 2 } });
-    expect(count().words).toBe("$12500.50");
-    expect(count().count).toEqual({ before: "$", after: "", from: 500, to: 12500.5, takes: 36, decimals: 2, separator: "none" });
-    expect(await raw("count")).toMatchObject({ text: "${number}", number: { decimals: 2 } });
+    await act("count", { do: "count", set: { decimals: 2, separator: "point" } });
+    expect(count().words).toBe("$12.500,50");
+    expect(count().count).toEqual({ before: "$", after: "", from: 500, to: 12500.5, takes: 36, decimals: 2, separator: "point" });
+    expect(await raw("count")).toMatchObject({ text: "${number}", number: { decimals: 2, separator: "." } });
+    await act("count", { do: "count", set: { separator: "none" } });
+    expect((await raw("count")).number).not.toHaveProperty("separator");
     expect(await lane()).toEqual([["0", 500], ["6/5", 12500.5]]);
     await act("count", { do: "count", set: { before: "up ", after: " % now" } });
     // Without its place the number has nowhere to stand: refused in words a person can use, and nothing is lost.

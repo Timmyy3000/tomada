@@ -6,9 +6,9 @@ import { effectProblem } from "../../domain/effects";
 import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
-import { layerOps, type RawLayer } from "./layerOps";
+import { layerOps, SEPARATORS, type RawLayer } from "./layerOps";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
-import { around, atRest, type Count } from "../../domain/count";
+import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { add, frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
@@ -111,10 +111,10 @@ export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, f
 }
 
 /** A number that counts, as a person sets it: from the first of its keys to the last. */
-function countOf(text: string, { decimals = 0, value = 0, separator = "none" }: EngineNumber, keys: { at: Time; value?: unknown }[], fps: Rational): Count {
+function countOf(text: string, { decimals = 0, value = 0, separator: by }: EngineNumber, keys: { at: Time; value?: unknown }[], fps: Rational): Count {
   const [first, last] = [keys[0], keys.at(-1)];
   const [from, to] = [first, last].map((k) => (k ? (k.value as number) : value)) as [number, number];
-  return { ...around(text), from, to, takes: first && last ? toNumber(sub(parseTime(last.at), parseTime(first.at))) * toNumber(fps) : 0, decimals, separator };
+  return { ...around(text), from, to, takes: first && last ? toNumber(sub(parseTime(last.at), parseTime(first.at))) * toNumber(fps) : 0, decimals, separator: (Object.keys(SEPARATORS) as Separator[]).find((s) => SEPARATORS[s] === by) ?? "none" };
 }
 
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */

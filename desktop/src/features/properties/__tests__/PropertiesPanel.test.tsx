@@ -205,8 +205,11 @@ describe("a number that counts", () => {
     await user.clear(screen.getByLabelText("Words after the number"));
     await user.tab();
     await waitFor(() => expect(layer().words).toBe("$2,500"));
+    await user.click(screen.getByRole("button", { name: /^Thousands/ }));
+    await user.click(screen.getByRole("option", { name: "10.000" }));
+    await waitFor(() => expect(layer().words).toBe("$2.500"));
     await act(async () => void (await store.getState().undo()));
-    expect(layer().words).toBe("$2,500 views");
+    expect(layer().words).toBe("$2,500");
     // It can't take longer than it is on.
     await type("Takes in seconds", "9");
     expect(screen.getByText(/^Takes goes from 0\.03\d* to 4\.$/)).toBeInTheDocument();
@@ -215,5 +218,6 @@ describe("a number that counts", () => {
   it("can't be changed while it is locked", async () => {
     await counting(true);
     for (const label of ["Words before the number", "From", "To", "Takes in seconds", "Decimals"]) expect(screen.getByLabelText(label)).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /^Thousands/ })).toBeNull();
   });
 });

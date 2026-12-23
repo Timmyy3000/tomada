@@ -129,7 +129,12 @@ it("changes a number that counts: its keys, how it is written, or the words arou
   expect(ops({ from: 5 })).toEqual([lane([{ ...keys[0]!, value: 5 }, keys[1]!])]);
   expect(ops({ takes: 45 })).toEqual([lane([keys[0]!, { ...keys[1]!, at: "3/2" }])]);
   expect(ops({ decimals: 2 })).toEqual([{ op: "update_text", id: "n", number: { decimals: 2 } }]);
-  expect(ops({ separator: "comma" })).toEqual([{ op: "update_text", id: "n", number: { decimals: 0, separator: "comma" } }]);
+  expect(ops({ separator: "comma" })).toEqual([{ op: "update_text", id: "n", number: { decimals: 0, separator: "," } }]);
+  // Taken away by leaving it out, with the rest of the number as it was.
+  const parted: RawLayer = { ...n, number: { decimals: 1, value: 3, separator: "." } };
+  expect(layersOf([parted], FPS, 300)[0]).toMatchObject({ count: { separator: "point" } });
+  expect(ops({ separator: "none" }, parted)).toEqual([{ op: "update_text", id: "n", number: { decimals: 1, value: 3 } }]);
+  expect(ops({ decimals: 0 }, parted)).toEqual([{ op: "update_text", id: "n", number: { decimals: 0, value: 3, separator: "." } }]);
   // As it is already: the engine would refuse that.
   expect(ops({ from: 0, to: 100, takes: 60, decimals: 0, separator: "none" })).toEqual([]);
   // Keys in between keep their value, and their place in the time it takes.
