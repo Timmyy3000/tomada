@@ -29,6 +29,13 @@ export interface EditResult {
   endedRedo?: boolean;
   /** What an undo took back, whether someone else than the person made it, and how many texts and graphics went with it. */
   undone?: { label?: string; agent: boolean; layers?: number };
+  /**
+   * Bringing it back made everything as it was at a step: which one, whether that took edits out of the film, and how
+   * many edits were made again on top of it, as a second step.
+   */
+  wentBack?: { to: string; tookOut: boolean; then?: number };
+  /** Going to a step was one Redo: it made no step of its own. */
+  redone?: boolean;
   /** What was brought back, by the name of its step or how many there were. */
   brought?: string;
   /** Only this app holds the change: no revision was made, and there is nothing of it to undo. */
@@ -249,11 +256,12 @@ export interface TomadaClient {
   redo(projectId: Id): Promise<EditResult | null>;
   /** historyState once the project's whole history has been read, in the background: more may be left to redo than was known. */
   readHistory?(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
-  /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none. */
-  bringBack?(projectId: Id): Promise<EditResult | null>;
+  /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none.
+   * `keep`: only what leaves every later edit in the film. */
+  bringBack?(projectId: Id, keep?: boolean): Promise<EditResult | null>;
   /** The film's steps, the newest first, a page at a time: `before` is the last page's `next`. Absent: no History. */
   historyPage?(projectId: Id, before?: number): Promise<HistoryPage>;
-  /** Make everything as it was right after a step, as one new step. Null when it is like that already. */
+  /** Make everything as it was right after a step, as one new step, or by Redo when that makes just this one again. Null when it is like that already. */
   goTo?(projectId: Id, step: number): Promise<EditResult | null>;
   historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /**

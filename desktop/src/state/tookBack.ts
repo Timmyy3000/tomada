@@ -26,3 +26,12 @@ export function tookBack(before: Sequence, r: Pick<EditResult, "sequence" | "und
   const name = r.undone?.label ? `\u201c${r.undone.label}\u201d` : r.undone?.agent ? "the agent’s step" : "a step";
   return `Took back ${name}${what.length ? `: ${what.join(", ")}` : ""}.`;
 }
+
+/** What bringing back a step that went back did: the film is as it was then, not as it is with one more edit. */
+export function wentBackText({ to, tookOut, then = 0 }: NonNullable<EditResult["wentBack"]>): string {
+  return [
+    `Went back to ${to}${then ? `, then brought back ${then === 1 ? "1 edit" : `${then} edits`}` : ""}.`,
+    ...(tookOut ? ["Later edits were taken out."] : []),
+    ...(then ? ["It takes two Undos to take this back."] : []),
+  ].join(" ");
+}

@@ -1,6 +1,6 @@
 import { ROW_SCALE } from "../features/timeline/timelineMath";
 import { HandChanges, type LayerPatch } from "../domain/layerEdits";
-import { tookBack } from "./tookBack";
+import { tookBack, wentBackText } from "./tookBack";
 import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
@@ -405,8 +405,8 @@ export interface EditorActions {
   /** Resolves true when a step was undone. */
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
-  /** Make again what was undone before a later edit ended Redo. */
-  bringBack(): Promise<boolean>;
+  /** Make again what was undone before a later edit ended Redo. `keep`: only what leaves that edit in the film. */
+  bringBack(keep?: boolean): Promise<boolean>;
   /** Makes the film as it was right after a step of its history, as one new step. `name` is what the status calls it. */
   goTo(step: number, name: string): Promise<boolean>;
   dismissToast(): void;
@@ -829,6 +829,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       if (!sameSession(mine, p.id)) return false;
       if (!r) set({ toast: { id: ++toastId, text: "The film is like that already.", undoable: false } });
+      // One Redo: a status that offers a step of its own is over, as after Redo.
+      else if (r.redone) applyResult(r, get().toast?.offer || get().toast?.undoable ? { toast: null } : {});
       else
         applyResult(r, {
           saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
@@ -836,13 +838,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         });
       return !!r;
     };
-    const runBringBack = async (): Promise<boolean> => {
+    const runBringBack = async (keep?: boolean): Promise<boolean> => {
       const p = get().project;
       if (!p || get().picking || !client.bringBack) return false;
       const mine = session;
       let r: EditResult | null;
       try {
-        r = await client.bringBack(p.id);
+        r = await client.bringBack(p.id, keep);
       } catch (e) {
         if (!sameSession(mine, p.id)) return false;
         const why = plainError(e);
@@ -853,7 +855,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       if (!sameSession(mine, p.id)) return false;
       if (!r) set({ toast: { id: ++toastId, text: "There’s nothing undone left to bring back.", undoable: false } });
-      else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
+      else applyResult(r, { toast: { id: ++toastId, text: r.wentBack ? wentBackText(r.wentBack) : `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
       return !!r;
     };
     const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
@@ -1431,7 +1433,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }),
       undo: () => serial(runUndo),
       redo: () => serial(runRedo),
-      bringBack: () => serial(runBringBack),
+      bringBack: (keep) => serial(() => runBringBack(keep)),
       goTo: (step, name) => serial(() => runGoTo(step, name)),
       insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
       insertAtPlayhead: async (assetId) => {

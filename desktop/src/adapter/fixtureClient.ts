@@ -208,6 +208,10 @@ export class FixtureClient implements TomadaClient {
   async goTo(projectId: Id, to: number) {
     const project = this.require(projectId);
     const s = this.stepsOf(projectId);
+    // As the engine's client: Redo, when that makes just this one again.
+    let again = s.undone.length ? s.rows[s.undone.at(-1)!]! : undefined;
+    while (again && again.kind !== "edit") again = s.rows[again.of!];
+    if (again?.id === to) return { ...(await this.redo(projectId))!, redone: true };
     const next = s.states[to]!;
     if (JSON.stringify(next) === JSON.stringify(project.sequence)) return null;
     const h = this.historyOf(projectId);

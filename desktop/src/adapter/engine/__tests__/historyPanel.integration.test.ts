@@ -1,6 +1,7 @@
 import { difference, inFilm, linesOf, whoOf, type HistoryRow } from "../../../domain/history";
 import { createEditorStore } from "../../../state/store";
 import { EngineClient } from "../engineClient";
+import { McpClient } from "../mcp";
 import { env, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
 /* The History panel's steps and going back, on the real engine. Runs with TOMADA_MCP set and ffmpeg on PATH. */
@@ -96,6 +97,51 @@ describe.skipIf(!BIN)("the film's history (TOMADA_MCP)", { timeout: 60_000 }, ()
     expect(await s().goTo(0, "the start")).toBe(true);
     expect([await clips(), await film()]).toEqual([[], ["back"]]);
     expect(await steps()).toHaveLength(before + 1);
+    client.close();
+  });
+
+  it("doesn't move an animated group twice when going back has brought its move back already", async () => {
+    const fs = await nodeModule<{ mkdtemp(p: string): Promise<string>; copyFile(from: string, to: string): Promise<void>; realpath(p: string): Promise<string> }>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-twice-`));
+    await fs.copyFile("../fixtures/fonts/Inter-Bold.otf", `${root}/font.otf`);
+    const spawn = async () => {
+      const t = await spawnEngine(BIN!, root);
+      procs.push(t);
+      return t;
+    };
+    const client = new EngineClient(await spawn(), root, { mediaPresent: async () => true });
+    await client.connect();
+    const store = createEditorStore(client);
+    const s = () => store.getState();
+    const { id } = await client.createProject({ name: "Twice", folder: client.defaultFolder });
+    const agent = new McpClient(await spawn(), { clientName: "an agent" });
+    await agent.initialize();
+    const { hash: font } = await agent.callTool<{ hash: string }>("asset_import", { project: id, path: "font.otf", kind: "font" });
+    const { head_revision } = await agent.callTool<{ head_revision: number }>("project_status", { project: id });
+    const text = (name: string, y: number) => ({ op: "add_text", id: name, text: name, font, size_px: 60, color: "#ffffff", x: 100, y, start: "0", duration: "4", group: "page" });
+    const keys = [{ property: "scale", keys: [{ at: "1", value: 1 }, { at: "3", value: 2 }] }];
+    await agent.callTool("edit_apply", { project: id, expected_revision: head_revision, batch_id: "page", ops: [text("one", 100), text("two", 300), { op: "set_group", group: "page", keyframes: keys }] });
+    await s().openProject(id);
+    const film = () => {
+      const { layers, layerGroups } = s().project!.sequence;
+      return [layers!.map((l) => l.start), layerGroups![0]!.keyframes![0]!.keys.map((k) => k.at)];
+    };
+    // By so many frames: made again on top of itself, it would be at 60.
+    expect(await s().edit({ type: "layers", ids: [], group: "page", act: { do: "shift", by: 30 } }, "Moved page", "Move page")).toBe(true);
+    expect(await s().edit({ type: "layers", ids: ["two"], act: { do: "opacity", to: 50 } }, "Faded two", "Fade two")).toBe(true);
+    const [second] = (await client.historyPage(id)).rows;
+    const moved = [[30, 30], [60, 120]];
+    expect(film()).toEqual(moved);
+    await s().undo();
+    await s().undo();
+    expect(film()).toEqual([[0, 0], [30, 90]]);
+    expect(await s().goTo(second!.id, "“Faded two”")).toBe(true);
+    expect(film()).toEqual(moved);
+    expect(await s().bringBack()).toBe(false);
+    expect(film()).toEqual(moved);
+    expect(s().toast?.text).toBe("There’s nothing undone left to bring back.");
+    agent.close();
     client.close();
   });
 });

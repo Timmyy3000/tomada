@@ -1,7 +1,7 @@
 import { dissolveAt } from "../../domain/transitions";
 import { stackOf } from "./frameStack";
-import type { HistoryPage, HistoryRow } from "../../domain/history";
-import { batchId, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
+import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
+import { batchId, filmAt, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
 import { hash as nameOf } from "../../domain/hash";
 import { PreviewStore, type PreviewFolder } from "./previewStore";
@@ -220,6 +220,13 @@ const opsOf = (ops: ReadonlyMap<number, EngineOp[]>, steps: readonly Step[]): En
 /** An edit that only sets how a track with nothing on it is (muted, hidden, its colour): no reason to end Redo. */
 const setsEmptyTrack = (seq: Sequence, op: EditOp): boolean =>
   op.type === "batch" ? op.ops.length > 0 && op.ops.every((o) => setsEmptyTrack(seq, o)) : op.type === "track" && !seq.clips.some((c) => c.trackId === op.trackId);
+
+/** What a status calls the step gone back to. */
+const stepName = (revision: number, row: Row | undefined): string =>
+  revision === 0 ? "the start" : row?.kind === "edit" && row.label ? `\u201c${rowName({ id: revision, kind: row.kind, label: row.label, ...(row.author ? { author: row.author } : {}) })}\u201d` : "an earlier step";
+
+/** Whether a group brought back leaves what was done since in the film: a step in it that went back doesn't. */
+const keepsLater = (g: Lost): boolean => g.steps.every((s) => s.restores === undefined);
 
 let counter = 0;
 const defaultId = () =>
@@ -836,7 +843,9 @@ export class EngineClient implements TomadaClient {
     if (waiting) await this.steps(p).catch(() => null);
     const id = this.newId();
     const r = await this.commit(projectId, p, ops, label, setsEmptyTrack(p.seq, op) ? batchId.aside(id) : id, plan.local);
-    if (waiting && !r.canRedo && this.stepsAt(p)?.lost.length) r.endedRedo = true;
+    const lost = waiting && !r.canRedo ? this.stepsAt(p)?.lost.at(-1) : undefined;
+    // With a step in it that went back, this edit would leave the film: that is no offer to make beside it.
+    if (lost && keepsLater(lost)) r.endedRedo = true;
     return r;
   }
 
@@ -943,16 +952,24 @@ export class EngineClient implements TomadaClient {
       if (e instanceof EngineError && e.code === "invalid_op" && /\bchanges nothing\b/.test(e.message)) return null;
       throw e;
     }
+    const rows = this.visits.get(p.rel)?.rows ?? new Map<number, Row>();
+    const then = filmAt(rows, revision).edits;
+    const tookOut = [...filmAt(rows, p.head).edits].some((e) => !then.has(e) && rows.get(e)?.restores === undefined);
     this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, batch_id: batch, restores: revision, state_hash: r.state_hash });
     const fps = p.seq.fps;
     await this.refresh(projectId, p);
-    return this.result(p, fps);
+    return { ...(await this.result(p, fps)), wentBack: { to: stepName(revision, rows.get(revision)), tookOut } };
   }
 
   goTo(projectId: Id, revision: number): Promise<EditResult | null> {
     return this.inOrder(async () => {
       const p = await this.require(projectId);
       if (this.historyOf(p).canRedo) await this.steps(p).catch(() => null);
+      // Redo makes the step of the newest undo again. Only when that is this very one is it the same as going there.
+      if (p.history.canRedo && nextRedo(this.visits.get(p.rel)!.rows, p.head)?.edit === revision) {
+        const r = await this.redoNow(projectId);
+        if (r) return { ...r, redone: true };
+      }
       return this.restore(projectId, p, revision, this.newId());
     });
   }
@@ -974,7 +991,8 @@ export class EngineClient implements TomadaClient {
     const rest = again.slice(i + 1);
     const went = i < 0 ? null : await this.restore(projectId, p, again[i]!.restores!, batchId.back(by, this.newId(), rest.length ? i + 1 : undefined));
     try {
-      return (await this.commitRest(projectId, p, opsOf(ops, rest), label, batchId.back(by, this.newId()))) ?? went;
+      const r = await this.commitRest(projectId, p, opsOf(ops, rest), label, batchId.back(by, this.newId()));
+      return r && went ? { ...r, wentBack: { ...went.wentBack!, then: rest.length } } : (r ?? went);
     } catch (e) {
       // What is made stays made, and is shown; the rest can still be brought back.
       if (went && e instanceof EngineError && e.code === "invalid_op") return { ...went, brought: i === 0 ? "one step" : `${i + 1} steps` };
@@ -984,14 +1002,15 @@ export class EngineClient implements TomadaClient {
 
   /**
    * What was undone and is out of Redo's reach, made again as one step: the last that still fits. Null when there is
-   * nothing left to bring back.
+   * nothing left to bring back. `keep`: only what leaves every later edit in the film.
    */
-  bringBack(projectId: Id): Promise<EditResult | null> {
+  bringBack(projectId: Id, keep = false): Promise<EditResult | null> {
     return this.inOrder(async () => {
       const p = await this.require(projectId);
       const ops = await this.learn(p);
       const now = this.stepsAt(p);
       if (!now) return null;
+      if (keep) now.lost = now.lost.filter(keepsLater);
       let first: unknown = null;
       const bring = async ({ by, steps }: Lost): Promise<EditResult | null> => {
         const again = [...steps].reverse();
@@ -1097,7 +1116,8 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
-    this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", state_hash: redo.state_hash });
+    const undo = nextRedo(this.visits.get(p.rel)?.rows ?? new Map(), p.head)?.undo;
+    this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
     const fps = p.seq.fps;
     const moves = p.trackMoves.get(redo.redone_revision);
     if (moves) p.trackMoves.set(redo.revision, moves);
