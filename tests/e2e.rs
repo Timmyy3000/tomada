@@ -261,7 +261,8 @@ fn mcp_story_survives_restart_and_replays_through_the_sdk() {
         bad.extend([("link.png".to_string(), true), (format!("up/{}", outside.file_name().unwrap().to_str().unwrap()), true), ("twin.png".to_string(), true)]);
     }
     for (output, overwrite) in &bad {
-        mcp.refused("render_png", json!({ "project": p, "output": output, "overwrite": overwrite }), "unsafe_path");
+        let code = if output.starts_with("missing-dir") { "not_found" } else { "unsafe_path" };
+        mcp.refused("render_png", json!({ "project": p, "output": output, "overwrite": overwrite }), code);
     }
     assert!(!outside.exists());
     assert_eq!(std::fs::read(root.path().join("still.png")).unwrap(), still_before, "a symlink's target is never written through");

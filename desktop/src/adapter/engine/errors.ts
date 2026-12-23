@@ -120,6 +120,8 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     re: /^This needs (\d+) MB free on the disk and it has (\d+) MB/i,
     say: ([need, free]) => `There isn’t enough free space. It needs ${megabytes(need!)} and the disk has ${megabytes(free!)}.`,
   },
+  { re: /^The folder "([^"]*)" does not exist, so/i, say: ([dir]) => `The ${dir === "." ? "" : `${dir} `}folder doesn’t exist in the workspace.` },
+  // As engines before 0.49.0 say it.
   { re: /^The directory of "(?:(.*)\/)?[^"/]+" does not exist/i, say: ([dir]) => `The ${dir ? `${dir} ` : ""}folder doesn’t exist in the workspace.` },
   {
     re: /^A render is limited to (\d+) frames/i,
