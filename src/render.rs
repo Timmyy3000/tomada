@@ -163,7 +163,8 @@ const BLUR_WEIGHTS: usize = 196;
 /// Taps on each side of the centre: the Gaussian is cut off at three
 /// standard deviations. Zero for no blur.
 pub fn blur_radius(sigma: f64) -> u32 {
-    if sigma > 0.0 {
+    // Less than this moves nothing, and its square would be nothing to divide by.
+    if sigma > 1.0e-6 {
         ((3.0 * sigma.min(MAX_BLUR)).ceil() as u32).max(1)
     } else {
         0
@@ -514,6 +515,7 @@ pub struct Renderer {
     /// The composite, into a float layer with premultiplied alpha.
     layer_pipe: wgpu::RenderPipeline,
     blur_pipe: wgpu::RenderPipeline,
+    blur_one_pipe: wgpu::RenderPipeline,
     paste_pipe: wgpu::RenderPipeline,
     /// A layer that effects have drawn on.
     fade_pipe: wgpu::RenderPipeline,
@@ -717,6 +719,7 @@ impl Renderer {
         };
         let layer_pipe = pipeline("layer", &tex_layout, "vs_comp", "fs_comp", &[instanced(TILE_FLOATS, &tile_attrs)], strip, F::Rgba16Float, Some(build_up));
         let blur_pipe = pipeline("blur", &tex_layout, "vs_full", "fs_blur", &[], list, F::Rgba16Float, None);
+        let blur_one_pipe = pipeline("blur", &tex_layout, "vs_full", "fs_blur", &[], list, F::R16Float, None);
         let paste_pipe = pipeline("paste", &tex_layout, "vs_full", "fs_paste", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
         let fade_pipe = pipeline("paste faded", &tex_layout, "vs_full", "fs_paste_faded", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
         let alpha_pipe = pipeline("plate with alpha", &tex_layout, "vs_full", "fs_plate_alpha", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
@@ -744,7 +747,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -1026,13 +1029,24 @@ impl Renderer {
         }
         let mut prepared: Vec<Prepared> = Vec::new();
         let mut mask_passes: Vec<mask_pass::Pass> = Vec::new();
+        // The passes of all masks are drawn one after the other, after those of all effects: one can
+        // draw into what an earlier one of them is done with, and no effect can.
+        let mask_idle: RefCell<Vec<mask_pass::Held>> = RefCell::default();
+        let as_held = |texture: wgpu::Texture| mask_pass::Held { view: texture.create_view(&Default::default()), texture };
         let lent = mask_pass::Lent {
             device,
-            target: &|label, w, h| tex(label, w, h, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default()),
+            target: &|label, w, h, format| {
+                let at = mask_idle.borrow().iter().position(|t| (t.texture.width(), t.texture.height(), t.texture.format()) == (w, h, format));
+                match at {
+                    Some(at) => mask_idle.borrow_mut().swap_remove(at),
+                    None => as_held(tex(label, w, h, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING)),
+                }
+            },
+            done: &|held| mask_idle.borrow_mut().push(held),
             upload: &|label, w, h, bytes| {
                 let t = tex(label, w, h, F::R8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
                 queue.write_texture(whole(&t), bytes, layout(w, h), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
-                t.create_view(&Default::default())
+                as_held(t)
             },
             uniform: &|label, data| buffer(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM),
             blur: &|label, uniform, view| bind(label, &self.tex_layout, uniform, Some(view)),
@@ -1089,26 +1103,33 @@ impl Renderer {
                 ]
                 .map(|v| v as f32);
                 if let Some(mask) = plate.mask {
-                    let mut source = self.masks.upload(mask, &lent);
+                    let source = self.masks.upload(mask, &lent);
                     let grid = [mask.fit.width as f64 / plate.width, mask.fit.height as f64 / plate.height, mask.fit.margin as f64, mask.invert as u8 as f64].map(|v| v as f32);
                     let edge = mask.edge;
                     let soft = edge.background.map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
                     // From nothing to a pixel and a half the soft background comes in, so a focus pull starts at the picture itself.
                     let behind = [soft.map_or(0.0, |s| (s / 1.5).min(1.0)), edge.background_only as u8 as f64, 0.0, 0.0].map(|v| v as f32);
-                    let (clean, mut own) = (edge.clean, src.clone());
-                    if clean > 0.0 {
+                    let mut own = src.clone();
+                    // Of the background alone nobody sees the edge.
+                    let shown = if edge.clean > 0.0 && !edge.background_only {
                         let size = (sw as u32, sh as u32);
+                        let fine = !plate.steps.is_empty() || radius > 0;
                         let sides = self.masks.sides(mask, &source, &src, size, &lent, &mut mask_passes);
-                        source = self.masks.refined(mask, &source, &sides, &src, clean, &lent, &mut mask_passes);
-                        own = self.masks.cleaned(mask, &source, &sides, &src, size, clean, &lent, &mut mask_passes);
-                    }
-                    let shown = self.masks.plan(mask, &source, &lent, &mut mask_passes);
+                        let refined = self.masks.refined(mask, &source, &sides, &src, edge.clean, &lent, &mut mask_passes);
+                        own = self.masks.cleaned(mask, &refined, &sides, &src, size, edge.clean, fine, &lent, &mut mask_passes).view;
+                        sides.done(&lent);
+                        let shown = self.masks.plan(mask, &refined.view, &lent, &mut mask_passes);
+                        (lent.done)(refined);
+                        shown
+                    } else {
+                        self.masks.plan(mask, &source.view, &lent, &mut mask_passes)
+                    };
                     let uniform = buffer("masked plate", bytemuck::cast_slice(&[&data[..], &grid[..], &behind[..]].concat()), wgpu::BufferUsages::UNIFORM);
                     if let Some(sigma) = soft {
-                        let behind = self.masks.behind(mask, &src, &shown, (fw, fh), sigma, &lent, &mut mask_passes);
-                        return (self.masks.bind_before(device, &uniform, [&own, &shown, &behind, &src]), part);
+                        let behind = self.masks.behind(mask, &src, &shown.view, (fw, fh), sigma, &lent, &mut mask_passes);
+                        return (self.masks.bind_before(device, &uniform, [&own, &shown.view, &behind.view, &src]), part);
                     }
-                    return (self.masks.bind(device, &uniform, &own, &shown), part);
+                    return (self.masks.bind(device, &uniform, &own, &shown.view), part);
                 }
                 let uniform = buffer("plate", bytemuck::cast_slice(&data), wgpu::BufferUsages::UNIFORM);
                 (bind("plate", &self.tex_layout, &uniform, Some(&src)), part)
@@ -1321,7 +1342,7 @@ impl Renderer {
         mark(&mut enc, "card: effect files");
         for p in &mask_passes {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(p.label), color_attachments: &[attach(&p.target, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
-            pass.set_pipeline(self.masks.of(&p.pipe, &self.blur_pipe));
+            pass.set_pipeline(self.masks.of(&p.pipe, [&self.blur_pipe, &self.blur_one_pipe]));
             pass.set_bind_group(0, &p.bind, &[]);
             pass.draw(0..3, 0..1);
         }

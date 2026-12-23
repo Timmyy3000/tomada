@@ -184,8 +184,9 @@ fn fs_apart(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             let shown = between(two, at * grid + margin);
             let v = select(shown, 1.0 - shown, m.a.w > 0.5);
             // Gone where a third of it shows: a dark sleeve just outside a tight matte is not smeared.
+            // Multiplied by its alpha, which counts as its weight: what is clear has no colour.
             let color = mixed(one, at * vec2<f32>(textureDimensions(one)));
-            sum = sum + vec4<f32>(color.rgb, 1.0) * (1.0 - smoothstep(0.0, 0.3, v));
+            sum = sum + color * (1.0 - smoothstep(0.0, 0.3, v));
         }
     }
     return sum / f32(n * n);
@@ -207,11 +208,14 @@ fn fs_small(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // What was blurred, made whole again; deep in the gap, where nothing reached,
-// from the wide blur of the small picture `two`, a.x times smaller.
+// from the wide blur of the small picture `two`, a.x times smaller, and past that
+// of `three`, smaller again by a.y, which reaches everywhere. Alpha 0: there is
+// nothing but what the mask shows.
 @fragment
 fn fs_fill(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let s = textureLoad(one, vec2<i32>(pos.xy), 0) + mixed(two, pos.xy / m.a.x) * 0.01;
-    return vec4<f32>(s.rgb / max(s.a, 0.000001), 1.0);
+    let at = pos.xy / m.a.x;
+    let s = textureLoad(one, vec2<i32>(pos.xy), 0) + mixed(two, at) * 0.01 + mixed(three, at / m.a.y) * 0.0001;
+    return vec4<f32>(s.rgb / max(s.a, 0.000000001), clamp(s.a / 0.00000001, 0.0, 1.0));
 }
 
 // A picture before its own background, which was made soft. Premultiplied.
@@ -230,9 +234,13 @@ fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // `four` is the picture as it was, `one` with the colours of its edge cleaned: those are
     // for before a new background, and at the start of a focus pull it is still the old one.
     let as_it_is = mixed(four, part * plate.sizes.xy);
-    let behind = mixed(three, part * vec2<f32>(textureDimensions(three))) * as_it_is.a;
-    let made = select(mix(behind, mixed(one, part * plate.sizes.xy), a), behind, plate.behind.y > 0.5);
-    return mix(as_it_is, made, plate.behind.x) * (cover * plate.look.y);
+    let filled = mixed(three, part * vec2<f32>(textureDimensions(three)));
+    let behind = mix(as_it_is, vec4<f32>(filled.rgb, 1.0) * as_it_is.a, filled.a);
+    if (plate.behind.y > 0.5) {
+        // What the mask shows is left out however little the rest is blurred.
+        return mix(as_it_is, behind, max(plate.behind.x, clamp(a * 10.0, 0.0, 1.0))) * (cover * plate.look.y);
+    }
+    return mix(as_it_is, mix(behind, mixed(one, part * plate.sizes.xy), a), plate.behind.x) * (cover * plate.look.y);
 }
 
 // ---------- the edge: which colours meet there ----------
@@ -242,7 +250,8 @@ fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 // the edge, and `fs_spread` makes a colour of it again.
 
 // The picture `one` where the soft mask `two` surely shows, or with a.x 1 surely
-// hides: the mean of a.y samples across each pixel. Its weight is the alpha.
+// hides: the mean of a.y samples across each pixel. Its weight is the alpha, and
+// what is clear in the picture itself has none.
 @fragment
 fn fs_side(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let v = textureLoad(two, vec2<i32>(pos.xy), 0).r;
@@ -252,13 +261,13 @@ fn fs_side(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let n = i32(m.a.y);
     let to = vec2<f32>(textureDimensions(one)) / vec2<f32>(textureDimensions(two));
-    var sum = vec3<f32>(0.0);
+    var sum = vec4<f32>(0.0);
     for (var y = 0; y < n; y = y + 1) {
         for (var x = 0; x < n; x = x + 1) {
-            sum = sum + mixed(one, (floor(pos.xy) + (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(n)) * to).rgb;
+            sum = sum + mixed(one, (floor(pos.xy) + (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(n)) * to);
         }
     }
-    return vec4<f32>(sum / f32(n * n), 1.0) * w;
+    return sum / f32(n * n) * w;
 }
 
 // The colour a side has here, further out from the wide blur of the small
@@ -289,9 +298,11 @@ fn fs_refine(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let way = white.rgb - black.rgb;
     let apart = dot(way, way);
     let tell = smoothstep(0.006, 0.04, apart) * white.a * black.a;
-    let c = mixed(one, at * vec2<f32>(textureDimensions(one))).rgb;
-    let seen = clamp(dot(c - black.rgb, way) / max(apart, 0.001), min(v, smoothstep(0.45, 0.86, near)), max(v, smoothstep(0.14, 0.55, near)));
-    return vec4<f32>(mix(v, seen, tell * m.a.x));
+    let c = mixed(one, at * vec2<f32>(textureDimensions(one)));
+    let seen = clamp(dot(c.rgb / max(c.a, 0.001) - black.rgb, way) / max(apart, 0.001), min(v, smoothstep(0.45, 0.86, near)), max(v, smoothstep(0.14, 0.55, near)));
+    // Where the colours do not say, what the mask hardly shows goes: a trace of a sofa beside a hand.
+    let sure = v * smoothstep(0.02, 0.25, v);
+    return vec4<f32>(mix(v, mix(sure, seen, tell), m.a.x));
 }
 
 // The picture `one` without the hidden side's colour `four` where the mask `two`
@@ -304,14 +315,15 @@ fn fs_own(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let at = pos.xy / vec2<f32>(textureDimensions(one));
     let v = between(two, at * vec2<f32>(textureDimensions(two)));
     let a = clamp(select(v, 1.0 - v, m.a.y > 0.5), 0.0, 1.0);
-    if (a >= 0.998) {
+    if (a >= 0.998 || c.a <= 0.001) {
         return c;
     }
     let field = at * vec2<f32>(textureDimensions(three));
     let front = mixed(three, field);
     let back = mixed(four, field);
-    // `c` may be premultiplied; the colours of the sides are as it is.
-    let old = mix(mix(c.rgb, back.rgb, back.a), front.rgb, a);
-    let clean = clamp(front.rgb + a * a * a * (c.rgb - old), vec3<f32>(0.0), vec3<f32>(c.a));
-    return vec4<f32>(mix(c.rgb, clean, m.a.x * front.a), c.a);
+    // `c` may be multiplied by its alpha; the colours of the sides are not.
+    let bare = c.rgb / c.a;
+    let old = mix(mix(bare, back.rgb, back.a), front.rgb, a);
+    let clean = clamp(front.rgb + a * a * a * (bare - old), vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(mix(bare, clean, m.a.x * front.a) * c.a, c.a);
 }

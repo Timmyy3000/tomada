@@ -145,6 +145,9 @@ pub fn check_lane(c: &Clip, effect: &Option<String>, param: Option<EffectParam>)
             param.as_str()
         )));
     }
+    if mask.matte.is_none() && param_of(param) == Some(Param::CleanEdge) {
+        return Err(invalid(format!("the mask of clip {:?} is a drawn shape; clean_edge is for a matte", c.id)));
+    }
     if mask.background_blur.is_none() && param_of(param) == Some(Param::BackgroundBlur) {
         return Err(invalid(format!(
             "the mask of clip {:?} hides its background; give it a background_blur with set_mask before keys",
@@ -218,6 +221,9 @@ fn check(c: &Clip) -> Result<()> {
     }
     if !(0.0..=1.0).contains(&m.clean_edge) {
         return Err(invalid("clean_edge must be from 0 to 1"));
+    }
+    if m.clean_edge > 0.0 && m.matte.is_none() {
+        return Err(invalid("clean_edge is for a matte: it takes the old background out of an edge that was filmed, and a drawn shape has none. Leave it out"));
     }
     if m.background_blur.is_some_and(|b| !(0.0..=MAX_EDGE).contains(&b)) {
         return Err(invalid(format!("background_blur must be from 0 to {MAX_EDGE} pixels")));
@@ -456,10 +462,16 @@ pub struct Edge {
 }
 
 impl Edge {
+    /// Nothing is hidden, and nothing is blurred: the picture is as it is.
+    pub fn shows_all(&self) -> bool {
+        self.background == Some(0.0) && !self.background_only
+    }
+
     pub fn new(m: &Mask, v: &Values) -> Edge {
         Edge {
             clean: v.clean_edge,
-            background: v.background_blur.map(|b| b / 3.0),
+            // Too little to see is none.
+            background: v.background_blur.map(|b| if b < 1.0e-6 { 0.0 } else { b / 3.0 }),
             background_only: m.background_only,
         }
     }

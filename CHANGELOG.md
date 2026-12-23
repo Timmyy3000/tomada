@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **A soft background without the person in it.** `background_blur` on a mask shows what it hides after all, blurred as if the person were not there: no dark glow round them. One clip, one matte, one number, which takes keys for a focus pull. With `background_only` it goes under words that stand behind the person. See [masks](docs/masks.md).
-- **No rim of the old room round a cutout.** `clean_edge` gives the part see-through edge of a mask the person's own colour, and reads the hair line from the picture, so it is as fine as it was filmed. `matte_make` asks for it in the mask it returns; a mask set before stays as it was.
+- **No rim of the old room round a cutout.** `clean_edge` gives the part see-through edge of a mask the person's own colour, and makes soft hair of the steps of a coarse matte. `matte_make` asks for it in the mask it returns; a mask set before stays as it was.
 
 ## 0.4.1 (23 December 2026)
 

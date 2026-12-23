@@ -28,6 +28,7 @@ pub struct Pipes {
     side: RenderPipeline,
     spread: RenderPipeline,
     own: RenderPipeline,
+    own_fine: RenderPipeline,
     refine: RenderPipeline,
     /// With the picture's own background behind it, made soft.
     pub before: RenderPipeline,
@@ -45,18 +46,25 @@ pub enum Pipe {
     Flood,
     Edge,
     Blur,
+    /// The same for one channel.
+    BlurOne,
     Apart,
     Small,
     Fill,
     Side,
     Spread,
     Own,
+    OwnFine,
     Refine,
 }
 
-/// How many times smaller the picture is that fills the deep of the gap, and
-/// the σ of its blur in its own pixels.
-const SMALLER: u32 = 16;
+/// How a mask is held, and how a picture is while it is worked on.
+const ONE: TextureFormat = TextureFormat::R16Float;
+const FOUR: TextureFormat = TextureFormat::Rgba16Float;
+
+/// The longer side of the picture that fills the deep of the gap, and the σ of
+/// its blur in its own pixels. That of a smaller one yet reaches from side to side.
+const FAR_GRID: u32 = 120;
 const WIDE: f64 = 16.0;
 
 /// The widest grid the colours along an edge are worked out on.
@@ -67,9 +75,23 @@ const EDGE_SMALLER: u32 = 8;
 /// What is known of a mask's edge: the colour of the side the mask is white on
 /// and of the other, and the mask itself, softened.
 pub struct Sides {
-    white: TextureView,
-    black: TextureView,
-    soft: TextureView,
+    white: Held,
+    black: Held,
+    soft: Held,
+}
+
+impl Sides {
+    /// They are of no more use.
+    pub fn done(self, lent: &Lent) {
+        [self.white, self.black, self.soft].into_iter().for_each(lent.done);
+    }
+}
+
+/// A texture of this frame.
+#[derive(Clone)]
+pub struct Held {
+    pub texture: wgpu::Texture,
+    pub view: TextureView,
 }
 
 pub struct Pass {
@@ -80,12 +102,14 @@ pub struct Pass {
 }
 
 /// Makes a one-byte-a-pixel texture: its label, size and pixels.
-pub type Upload<'a> = dyn Fn(&str, u32, u32, &[u8]) -> TextureView + 'a;
+pub type Upload<'a> = dyn Fn(&str, u32, u32, &[u8]) -> Held + 'a;
 
 /// What a frame lends the passes: its textures and buffers.
 pub struct Lent<'a> {
     pub device: &'a wgpu::Device,
-    pub target: &'a dyn Fn(&str, u32, u32) -> TextureView,
+    pub target: &'a dyn Fn(&str, u32, u32, TextureFormat) -> Held,
+    /// Takes back a target no later pass reads what it holds of: a pass made after may draw in it.
+    pub done: &'a dyn Fn(Held),
     /// One byte a pixel.
     pub upload: &'a Upload<'a>,
     pub uniform: &'a dyn Fn(&str, &[f32]) -> Buffer,
@@ -168,11 +192,14 @@ impl Pipes {
         };
         let pipe = |entry: &str, format, blend| pipe_in(&whole, entry, format, blend);
         let float = |entry| pipe(entry, TextureFormat::Rgba16Float, None);
-        let (load, seed, flood, edge) = (float("fs_load"), float("fs_seed"), float("fs_flood"), float("fs_edge"));
-        let (apart, small, fill) = (float("fs_apart"), float("fs_small"), float("fs_fill"));
+        let one = |entry| pipe(entry, ONE, None);
+        let (load, seed, flood, edge) = (one("fs_load"), float("fs_seed"), float("fs_flood"), one("fs_edge"));
+        let (apart, small) = (float("fs_apart"), float("fs_small"));
+        let fill = pipe_in(&whole_before, "fs_fill", FOUR, None);
         let (side, spread) = (float("fs_side"), float("fs_spread"));
-        let refine = pipe_in(&whole_edge, "fs_refine", TextureFormat::Rgba16Float, None);
-        let own = pipe_in(&whole_edge, "fs_own", TextureFormat::Rgba16Float, None);
+        let refine = pipe_in(&whole_edge, "fs_refine", ONE, None);
+        let own = pipe_in(&whole_edge, "fs_own", TextureFormat::Rgba8Unorm, None);
+        let own_fine = pipe_in(&whole_edge, "fs_own", FOUR, None);
         let before = pipe_in(&whole_before, "fs_before", TextureFormat::Rgba8Unorm, Some(premultiplied_over));
         let plate = pipe("fs_masked", TextureFormat::Rgba8Unorm, Some(over));
         let plate_alpha = pipe("fs_masked_alpha", TextureFormat::Rgba8Unorm, Some(premultiplied_over));
@@ -206,6 +233,7 @@ impl Pipes {
             side,
             spread,
             own,
+            own_fine,
             refine,
             before,
             before_added,
@@ -215,19 +243,22 @@ impl Pipes {
         }
     }
 
-    pub fn of<'a>(&'a self, pipe: &Pipe, blur: &'a RenderPipeline) -> &'a RenderPipeline {
+    /// `blur`: the renderer's, of four channels and of one.
+    pub fn of<'a>(&'a self, pipe: &Pipe, blur: [&'a RenderPipeline; 2]) -> &'a RenderPipeline {
         match pipe {
             Pipe::Load => &self.load,
             Pipe::Seed => &self.seed,
             Pipe::Flood => &self.flood,
             Pipe::Edge => &self.edge,
-            Pipe::Blur => blur,
+            Pipe::Blur => blur[0],
+            Pipe::BlurOne => blur[1],
             Pipe::Apart => &self.apart,
             Pipe::Small => &self.small,
             Pipe::Fill => &self.fill,
             Pipe::Side => &self.side,
             Pipe::Spread => &self.spread,
             Pipe::Own => &self.own,
+            Pipe::OwnFine => &self.own_fine,
             Pipe::Refine => &self.refine,
         }
     }
@@ -275,34 +306,42 @@ impl Pipes {
     }
 
     /// The mask's own pixels on the card, for [`Pipes::plan`] and what comes before it.
-    pub fn upload(&self, mask: &Image, lent: &Lent) -> TextureView {
+    pub fn upload(&self, mask: &Image, lent: &Lent) -> Held {
         (lent.upload)("mask", mask.width, mask.height, &mask.alpha)
+    }
+
+    /// Have `pipe` draw a new texture of this size from `one` and `two`.
+    #[allow(clippy::too_many_arguments)]
+    fn add(&self, label: &'static str, pipe: Pipe, (w, h): (u32, u32), format: TextureFormat, v: &[f64], one: &TextureView, two: &TextureView, lent: &Lent, passes: &mut Vec<Pass>) -> Held {
+        let target = (lent.target)(label, w, h, format);
+        let mut data: Vec<f32> = v.iter().map(|v| *v as f32).collect();
+        data.resize(8, 0.0);
+        passes.push(Pass { label, pipe, target: target.view.clone(), bind: self.bind(lent.device, &(lent.uniform)("mask", &data), one, two) });
+        target
     }
 
     /// The passes that work out which colours of `picture`, `size` pixels large,
     /// meet along the edge of a mask, and what they end up as.
-    pub fn sides(&self, mask: &Image, source: &TextureView, picture: &TextureView, size: (u32, u32), lent: &Lent, passes: &mut Vec<Pass>) -> Sides {
+    pub fn sides(&self, mask: &Image, source: &Held, picture: &TextureView, size: (u32, u32), lent: &Lent, passes: &mut Vec<Pass>) -> Sides {
         let less = mask.width.div_ceil(EDGE_GRID);
         let (w, h) = (mask.width.div_ceil(less), mask.height.div_ceil(less));
         // A matte's edge is some pixels wide, and wider in a large one.
         let unit = (mask.height as f64 / 400.0).max(1.0) / less as f64;
-        let add = |label, pipe, (w, h), v: [f64; 4], one: &TextureView, two: &TextureView, passes: &mut Vec<Pass>| {
-            let target = (lent.target)(label, w, h);
-            let data = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, 0.0, 0.0, 0.0, 0.0];
-            passes.push(Pass { label, pipe, target: target.clone(), bind: self.bind(lent.device, &(lent.uniform)("mask", &data), one, two) });
-            target
-        };
-        let loaded = add("mask on the edge's grid", Pipe::Load, (w, h), [mask.width as f64 / w as f64, mask.height as f64 / h as f64, 0.0, 0.0], source, source, passes);
+        let to = [mask.width as f64 / w as f64, mask.height as f64 / h as f64];
+        let loaded = self.add("mask on the edge's grid", Pipe::Load, (w, h), ONE, &to, &source.view, &source.view, lent, passes);
         let soft = soften(loaded, (w, h), 2.2 * unit, lent, passes);
         let across = size.0.div_ceil(w).clamp(1, 4) as f64;
         let small = (w.div_ceil(EDGE_SMALLER), h.div_ceil(EDGE_SMALLER));
-        let by = [EDGE_SMALLER as f64, 0.0, 0.0, 0.0];
+        let by = [EDGE_SMALLER as f64];
         let mut side = |hidden: f64| {
-            let sure = add("one side", Pipe::Side, (w, h), [hidden, across, 0.0, 0.0], picture, &soft, passes);
-            let little = add("one side small", Pipe::Small, small, by, &sure, &sure, passes);
+            let sure = self.add("one side", Pipe::Side, (w, h), FOUR, &[hidden, across], picture, &soft.view, lent, passes);
+            let little = self.add("one side small", Pipe::Small, small, FOUR, &by, &sure.view, &sure.view, lent, passes);
             let near = soften(sure, (w, h), 3.0 * unit, lent, passes);
             let far = soften(little, small, 2.0 * unit, lent, passes);
-            add("one side spread", Pipe::Spread, (w, h), by, &near, &far, passes)
+            let spread = self.add("one side spread", Pipe::Spread, (w, h), FOUR, &by, &near.view, &far.view, lent, passes);
+            (lent.done)(near);
+            (lent.done)(far);
+            spread
         };
         let (white, black) = (side(0.0), side(1.0));
         Sides { white, black, soft }
@@ -310,32 +349,33 @@ impl Pipes {
 
     /// The passes that read the unsure edge of the mask `source` from `picture`,
     /// by `clean` from 0 to 1, and where that ends up.
-    pub fn refined(&self, mask: &Image, source: &TextureView, sides: &Sides, picture: &TextureView, clean: f64, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
+    pub fn refined(&self, mask: &Image, source: &Held, sides: &Sides, picture: &TextureView, clean: f64, lent: &Lent, passes: &mut Vec<Pass>) -> Held {
         let size = (mask.width, mask.height);
-        let target = (lent.target)("edge from the picture", size.0, size.1);
+        let target = (lent.target)("edge from the picture", size.0, size.1, ONE);
         let uniform = (lent.uniform)("mask", &[clean as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         passes.push(Pass {
             label: "edge from the picture",
             pipe: Pipe::Refine,
-            target: target.clone(),
-            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, source, &sides.white, &sides.black, &sides.soft]),
+            target: target.view.clone(),
+            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, &source.view, &sides.white.view, &sides.black.view, &sides.soft.view]),
         });
         // The noise of the picture goes, and the steps of a small matte with it.
         soften(target, size, 0.6 * clean * (mask.height as f64 / 400.0).max(1.0), lent, passes)
     }
 
     /// The pass that gives `picture`, `size` pixels large, its own colours along
-    /// the edge of the mask `source`, by `clean` from 0 to 1.
+    /// the edge of the mask `source`, by `clean` from 0 to 1. `fine`: the picture
+    /// has more than eight bits to a colour.
     #[allow(clippy::too_many_arguments)]
-    pub fn cleaned(&self, mask: &Image, source: &TextureView, sides: &Sides, picture: &TextureView, size: (u32, u32), clean: f64, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
-        let target = (lent.target)("own colours", size.0, size.1);
+    pub fn cleaned(&self, mask: &Image, source: &Held, sides: &Sides, picture: &TextureView, size: (u32, u32), clean: f64, fine: bool, lent: &Lent, passes: &mut Vec<Pass>) -> Held {
+        let target = (lent.target)("own colours", size.0, size.1, if fine { FOUR } else { TextureFormat::Rgba8Unorm });
         let uniform = (lent.uniform)("mask", &[clean as f32, mask.invert as u8 as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         let (front, back) = if mask.invert { (&sides.black, &sides.white) } else { (&sides.white, &sides.black) };
         passes.push(Pass {
             label: "own colours",
-            pipe: Pipe::Own,
-            target: target.clone(),
-            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, source, front, back, &sides.soft]),
+            pipe: if fine { Pipe::OwnFine } else { Pipe::Own },
+            target: target.view.clone(),
+            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, &source.view, &front.view, &back.view, &sides.soft.view]),
         });
         target
     }
@@ -343,68 +383,46 @@ impl Pipes {
     /// The passes that make `picture`, `w` by `h` pixels as it is framed, soft
     /// without what `mask`, worked out as `shown`, shows of it, and where that
     /// ends up. A strong blur is worked out smaller, where nobody can tell.
-    pub fn behind(&self, mask: &Image, picture: &TextureView, shown: &TextureView, (w, h): (u32, u32), sigma: f64, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
+    pub fn behind(&self, mask: &Image, picture: &TextureView, shown: &TextureView, (w, h): (u32, u32), sigma: f64, lent: &Lent, passes: &mut Vec<Pass>) -> Held {
+        // The gap is filled from as far as the frame is large, whatever its size.
+        let smaller = w.max(h).div_ceil(FAR_GRID).max(4);
         let shrink = [4, 2].into_iter().find(|n| sigma >= 3.0 * *n as f64).unwrap_or(1u32);
         let (w, h, sigma) = (w.div_ceil(shrink), h.div_ceil(shrink), sigma / shrink as f64);
-        let smaller = SMALLER / shrink;
+        let smaller = smaller.div_ceil(shrink);
         let little = (w.div_ceil(smaller), h.div_ceil(smaller));
-        let mut add = |label, pipe, (w, h), v: [f64; 5], one: &TextureView, two: &TextureView| {
-            let target = (lent.target)(label, w, h);
-            let mut data = v.map(|v| v as f32).to_vec();
-            data.resize(8, 0.0);
-            passes.push(Pass {
-                label,
-                pipe,
-                target: target.clone(),
-                bind: self.bind(lent.device, &(lent.uniform)("mask", &data), one, two),
-            });
-            target
-        };
+        let again = little.0.max(little.1).div_ceil(3 * WIDE as u32);
+        let least = (little.0.div_ceil(again), little.1.div_ceil(again));
         let grid = [1.0 / w as f64, 1.0 / h as f64, mask.fit.margin as f64, mask.invert as u8 as f64, shrink as f64];
-        let apart = add("background apart", Pipe::Apart, (w, h), grid, picture, shown);
-        let by = [smaller as f64, 0.0, 0.0, 0.0, 0.0];
-        let small = add("background small", Pipe::Small, little, by, &apart, &apart);
+        let apart = self.add("background apart", Pipe::Apart, (w, h), FOUR, &grid, picture, shown, lent, passes);
+        let small = self.add("background small", Pipe::Small, little, FOUR, &[smaller as f64], &apart.view, &apart.view, lent, passes);
+        let least_of = self.add("background smallest", Pipe::Small, least, FOUR, &[again as f64], &small.view, &small.view, lent, passes);
         let near = soften(apart, (w, h), sigma, lent, passes);
         let wide = soften(small, little, WIDE, lent, passes);
-        let target = (lent.target)("background filled", w, h);
+        let far = soften(least_of, least, WIDE, lent, passes);
+        let target = (lent.target)("background filled", w, h, FOUR);
+        let uniform = (lent.uniform)("mask", &[smaller as f32, again as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         passes.push(Pass {
             label: "background filled",
             pipe: Pipe::Fill,
-            target: target.clone(),
-            bind: self.bind(lent.device, &(lent.uniform)("mask", &[smaller as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), &near, &wide),
+            target: target.view.clone(),
+            bind: Pipes::bind_all(lent.device, &self.before_layout, &uniform, &[&near.view, &wide.view, &far.view, &far.view]),
         });
+        [near, wide, far].into_iter().for_each(lent.done);
         target
     }
 
     /// The passes that work a mask out, in order, and where it ends up.
-    /// `source` is the mask as [`Pipes::upload`] gave it.
-    pub fn plan(&self, mask: &Image, source: &TextureView, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
+    /// `source` is the mask as [`Pipes::upload`] or [`Pipes::refined`] gave it.
+    pub fn plan(&self, mask: &Image, source: &TextureView, lent: &Lent, passes: &mut Vec<Pass>) -> Held {
         let fit = mask.fit;
         let (w, h) = (fit.width + 2 * fit.margin, fit.height + 2 * fit.margin);
-        let values = |v: [f64; 4]| (lent.uniform)("mask", &[v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, 0.0, 0.0, 0.0, 0.0]);
-        let bind = |v: [f64; 4], one: &TextureView, two: &TextureView| self.bind(lent.device, &values(v), one, two);
         let inward = fit.grow < 0.0;
-        let mut at = (lent.target)("mask", w, h);
-        passes.push(Pass {
-            label: "mask",
-            pipe: Pipe::Load,
-            target: at.clone(),
-            bind: bind(
-                [mask.width as f64 / w as f64, mask.height as f64 / h as f64, inward as u8 as f64, 0.0],
-                source,
-                source,
-            ),
-        });
+        let to = [mask.width as f64 / w as f64, mask.height as f64 / h as f64, inward as u8 as f64];
+        let mut at = self.add("mask", Pipe::Load, (w, h), ONE, &to, source, source, lent, passes);
         if fit.grow != 0.0 {
             let by = fit.grow.abs();
             let loaded = at;
-            let (mut from, mut to) = ((lent.target)("mask seeds", w, h), (lent.target)("mask seeds", w, h));
-            passes.push(Pass {
-                label: "mask seeds",
-                pipe: Pipe::Seed,
-                target: from.clone(),
-                bind: bind([0.0; 4], &loaded, &loaded),
-            });
+            let mut from = self.add("mask seeds", Pipe::Seed, (w, h), FOUR, &[], &loaded.view, &loaded.view, lent, passes);
             // Halving steps reach every pixel within `by`; the last step again mends what they miss.
             let mut step = (by.ceil() as u32 + 2).next_power_of_two() / 2;
             let mut steps = Vec::new();
@@ -414,45 +432,38 @@ impl Pipes {
             }
             steps.push(1);
             for step in steps {
-                passes.push(Pass {
-                    label: "mask flood",
-                    pipe: Pipe::Flood,
-                    target: to.clone(),
-                    bind: bind([step as f64, 0.0, 0.0, 0.0], &from, &from),
-                });
-                std::mem::swap(&mut from, &mut to);
+                let to = self.add("mask flood", Pipe::Flood, (w, h), FOUR, &[step as f64], &from.view, &from.view, lent, passes);
+                (lent.done)(std::mem::replace(&mut from, to));
             }
-            passes.push(Pass {
-                label: "mask edge",
-                pipe: Pipe::Edge,
-                target: to.clone(),
-                bind: bind([by, inward as u8 as f64, 0.0, 0.0], &from, &loaded),
-            });
-            at = to;
+            at = self.add("mask edge", Pipe::Edge, (w, h), ONE, &[by, inward as u8 as f64], &from.view, &loaded.view, lent, passes);
+            (lent.done)(from);
+            (lent.done)(loaded);
         }
         soften(at, (w, h), fit.sigma, lent, passes)
     }
 }
 
-/// The passes that blur `at` across and down, and where that ends up.
-fn soften(mut at: TextureView, (w, h): (u32, u32), sigma: f64, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
+/// The passes that blur `at` across and down, and where that ends up. What `at`
+/// held is of no more use after.
+fn soften(mut at: Held, (w, h): (u32, u32), sigma: f64, lent: &Lent, passes: &mut Vec<Pass>) -> Held {
     let radius = blur_radius(sigma);
     if radius == 0 {
         return at;
     }
     let weights = gaussian(sigma, radius);
+    let format = at.texture.format();
     for (label, step) in [("mask soft across", [1.0, 0.0]), ("mask soft down", [0.0, 1.0])] {
         // As the renderer's own: the edge pixels go on past the edge.
         let mut data = vec![step[0], step[1], radius as f32, 1.0, w as f32, h as f32, 0.0, 0.0];
         data.extend_from_slice(&weights);
-        let target = (lent.target)("mask soft", w, h);
+        let target = (lent.target)("mask soft", w, h, format);
         passes.push(Pass {
             label,
-            pipe: Pipe::Blur,
-            target: target.clone(),
-            bind: (lent.blur)(label, &(lent.uniform)(label, &data), &at),
+            pipe: if format == ONE { Pipe::BlurOne } else { Pipe::Blur },
+            target: target.view.clone(),
+            bind: (lent.blur)(label, &(lent.uniform)(label, &data), &at.view),
         });
-        at = target;
+        (lent.done)(std::mem::replace(&mut at, target));
     }
     at
 }
