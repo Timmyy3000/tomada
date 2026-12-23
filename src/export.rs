@@ -103,14 +103,18 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             items.push(clip);
             cursor = end;
 
-            let place = format!("{label} frames {first} .. {end}, source from {source_in} s");
+            // How it goes through its source, which is said of every such clip.
+            let (goes, written) = match c.speed {
+                Some(_) if c.holds() => (", held".into(), "; it is written as a freeze frame, which not every editor reads"),
+                Some(speed) => (format!(", at speed {speed}"), "; the speed is written as a time warp, which not every editor reads"),
+                None => (String::new(), ""),
+            };
+            let place = format!("{label} frames {first} .. {end}, source from {source_in} s{goes}");
             let mixed = *stream == Stream::Video && media.info.video.as_ref().is_some_and(|v| v.frame_rate != fps && v.still.is_none());
             if !exact {
-                note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada"));
-            } else if c.holds() {
-                note(&mut report.approximated, &c.id, format!("{label} frames {first} .. {end}, the source frame at {source_in} s held; cut points are exact, and it is written as a freeze frame, which not every editor reads"));
-            } else if let Some(speed) = c.speed {
-                note(&mut report.approximated, &c.id, format!("{place}, at speed {speed}; cut points are exact, and the speed is written as a time warp, which not every editor reads"));
+                note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada{written}"));
+            } else if c.speed.is_some() {
+                note(&mut report.approximated, &c.id, format!("{place}; cut points are exact{written}"));
             } else if still {
                 note(&mut report.approximated, &c.id, format!("{label} frames {first} .. {end}, a picture that holds still; cut points are exact, and the receiving editor chooses how it holds a picture"));
             } else if mixed {

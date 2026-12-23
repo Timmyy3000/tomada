@@ -147,6 +147,11 @@ impl Resampler {
         (at(first) - self.half + 1, at(end - 1) + self.half + 1)
     }
 
+    /// How many resampled samples are made from about `source` of the source, one at least.
+    pub fn made_from(&self, source: i64) -> i64 {
+        (source as i128 * self.l as i128 / self.m as i128).clamp(1, i64::MAX as i128) as i64
+    }
+
     /// The weights of the `2 * half` source samples around an output sample
     /// that falls `k / l` of a source sample after the one at index
     /// `half - 1`.

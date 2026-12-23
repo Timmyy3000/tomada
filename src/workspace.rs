@@ -98,6 +98,13 @@ const FRAMES_AHEAD: usize = 3;
 /// while they are read ahead.
 const READ_AHEAD_BYTES: usize = 128 << 20;
 
+/// Samples of a file's sound in memory at once while it is resampled.
+const SOURCE_AT_ONCE: i64 = 1 << 20;
+
+/// Frames apart from each other that one decoder is asked for: each is a part
+/// of its command, which has an end.
+const APART: usize = 400;
+
 /// How many frames of a clip wait to be drawn, when at most `clips` share the
 /// picture with it. Counted with them are the one last drawn, the one in the
 /// making and the one the decoder fills, each `pixels` large, and as many of
@@ -618,27 +625,45 @@ impl SoundJob {
     /// Decode `first .. end`. Needs nothing of the workspace, so it can run on another thread.
     fn decode(&mut self) -> Result<Vec<f32>> {
         let (a, b) = self.source_range();
-        let raw = match self.run.is_some() {
-            true => match self.read_run(a, b) {
-                Ok(raw) => raw,
-                // A seek that did not arrive: decode from the start instead.
-                Err(_) => {
-                    self.run = None;
-                    self.reader = None;
-                    self.exact = true;
-                    self.read_new = true;
-                    read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
-                }
-            },
-            false => {
-                self.read_new = true;
-                read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b)?
+        if self.run.is_some() {
+            // The window of a play run is a second at most, and is read whole.
+            if let Ok(raw) = self.read_run(a, b) {
+                return Ok(match self.resampled {
+                    Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).run(&raw, a, self.first, self.end),
+                    None => raw,
+                });
             }
+            // A seek that did not arrive: decode from the start instead.
+            self.run = None;
+            self.reader = None;
+            self.exact = true;
+        }
+        self.read_new = true;
+        let Some((source_rate, rate)) = self.resampled else {
+            return read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b);
         };
-        Ok(match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).run(&raw, a, self.first, self.end),
-            None => raw,
-        })
+        // Some of the source at a time: a fast clip has up to a hundred times as much of it as of sound.
+        let mut resampler = resample::Resampler::paced(source_rate, rate);
+        let step = resampler.made_from(SOURCE_AT_ONCE);
+        let mut out = Vec::with_capacity((self.end - self.first).max(0) as usize * 2);
+        let (mut raw, mut from, mut at) = (Vec::new(), a, self.first);
+        while at < self.end {
+            let to = at.saturating_add(step).min(self.end);
+            let (a, b) = resampler.needs(at, to);
+            // What the last ones were made from and these are too.
+            raw.drain(..(a - from) as usize * 2);
+            from = a;
+            let have = from + (raw.len() / 2) as i64;
+            if self.reader.is_none() && at > self.first && have > 0 {
+                // The file is over.
+                raw.resize((b - from) as usize * 2, 0.0);
+            } else if b > have {
+                raw.extend(read_source(&mut self.reader, &mut self.started, &self.file, self.channels, have, b)?);
+            }
+            out.extend(resampler.run(&raw, from, at, to));
+            at = to;
+        }
+        Ok(out)
     }
 
     /// Source samples `a .. b` from the play run: what it holds, then
@@ -3624,10 +3649,14 @@ impl Workspace {
                 };
                 // Of frames apart from each other only those are read, however large, on a thread that
                 // a cancel can end while it is still on its way to the next.
-                if waiting > 0 || (these.is_some() && !preview) {
+                let apart = these.is_some() || tl.clips[clip].pace() >= Time::int(2);
+                if waiting > 0 || (apart && !preview) {
                     let rising = |mut frames: Vec<i64>| {
                         frames.sort_unstable();
                         frames.dedup();
+                        if apart {
+                            frames.truncate(APART);
+                        }
                         frames
                     };
                     if !ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
@@ -3641,7 +3670,7 @@ impl Workspace {
                             (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
                         }
                         let frames = rising(uses.keys().copied().collect());
-                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
+                        let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, apart.then_some(&frames[..]))?;
                         ahead.remove(&clip);
                         ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, read| {
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
@@ -3654,7 +3683,7 @@ impl Workspace {
                         if !matte_ahead.get(&clip).is_some_and(|a| a.reaches(first)) {
                             let of = &mattes[&clip];
                             let frames = rising(run().map(|f| matte_of(clip, f, offset)).collect::<Result<Vec<_>>>()?.into_iter().flatten().filter(|f| *f >= first).collect());
-                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
+                            let reader = self.reader(of, &library[&of.media], first, *frames.last().expect("the frame itself"), false, apart.then_some(&frames[..]))?;
                             matte_ahead.remove(&clip);
                             matte_ahead.insert(clip, Ahead::new(reader, frames, waiting, |_, rgb| Arc::new(mask::brightness(rgb, 3))));
                         }
@@ -4966,15 +4995,17 @@ impl Workspace {
         // What a frame draws from: the media, source frame, transform, effects and keys of each of its
         // pictures, not the clip ids. Keys count by their source times, which a move or trim keeps.
         type Lane = ((Animated, Option<String>, Option<EffectParam>), Vec<(Option<Time>, KeyValue, KeyEase)>);
+        // A hold has one source time, and its keys and what reads the time still have their own.
+        let clock = |c: &Clip, into: Time| if c.holds() { c.source_in.plus(into) } else { c.source_at(into) };
         let on_source = |c: &Clip| -> Vec<Lane> {
-            c.keyframes.iter().map(|l| ((l.property, l.effect.clone(), l.param), l.keys.iter().map(|k| (k.at.plus(c.source_in).ok(), k.value, k.ease)).collect())).collect()
+            c.keyframes.iter().map(|l| ((l.property, l.effect.clone(), l.param), l.keys.iter().map(|k| (clock(c, k.at).ok(), k.value, k.ease)).collect())).collect()
         };
         // A keyed clip's values, and an effect file's time, are read at the frame's exact time, finer than its source frame: that counts too.
         let source = |tl: &Timeline, s: &Stack, k: i64| {
             s.iter()
                 .map(|(clip, frame)| {
                     let c = &tl.clips[*clip];
-                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| t.plus(c.source_in)).ok()).flatten();
+                    let exact = (!c.keyframes.is_empty() || look::has_looks(c) || c.mask.as_ref().is_some_and(|m| m.on_picture)).then(|| Time::int(k).over(tl.frame_rate).and_then(|t| t.minus(c.start)).and_then(|t| clock(c, t)).ok()).flatten();
                     // How strongly a dissolve draws it, by the bits of the weight.
                     let dissolve = timeline::dissolve_weight(tl, *clip, k).ok().flatten().map(f64::to_bits);
                     // And what a transition by an effect file makes of it.
@@ -4983,7 +5014,7 @@ impl Workspace {
                         // Its id decides its seed.
                         (t.id.clone(), t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
                     });
-                    ((c.media.clone(), c.clear, c.speed), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
+                    ((c.media.clone(), c.clear), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })
                 .collect::<Vec<_>>()
         };

@@ -629,6 +629,24 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
     })
 }
 
+/// A value of a lane of keys brought into the range [`valid_key_value`] and the effect's file hold it to.
+pub(crate) fn held_key_value(c: &Clip, lane: &Keyframes, value: KeyValue, check: &dyn AssetCheck) -> Result<KeyValue> {
+    let (lo, hi) = match (lane.property, lane.param) {
+        (Animated::Effect, _) => return stored::held_key(&c.effects, lane, value, check),
+        (Animated::Mask, Some(param)) => mask::range(param)?,
+        (Animated::Position, _) => (-MAX_OFFSET, MAX_OFFSET),
+        (Animated::Scale, _) => (MIN_SCALE, MAX_SCALE),
+        (Animated::Rotation, _) => (-MAX_ROTATION, MAX_ROTATION),
+        (Animated::Opacity, _) => (0.0, 1.0),
+        (Animated::Mask, None) | (Animated::Number, _) => return Ok(value),
+    };
+    Ok(match value {
+        KeyValue::Number(v) => KeyValue::Number(v.clamp(lo, hi) + 0.0),
+        KeyValue::Point { x, y } => KeyValue::Point { x: x.clamp(lo, hi) + 0.0, y: y.clamp(lo, hi) + 0.0 },
+        color => color,
+    })
+}
+
 /// Lanes in one order: by property, and effect lanes as their effects are stacked.
 fn sort_lanes(c: &mut Clip) {
     stored::sort_lanes(&c.effects, &mut c.keyframes);
@@ -857,6 +875,7 @@ fn whole_clip(tl: &Timeline, clip: &Clip, check: Option<&dyn AssetCheck>) -> Res
     if let Some(check) = check {
         clip.keyframes.iter().flat_map(|l| &l.keys).try_for_each(|k| valid_key_time(k.at))?;
         check_media(tl, &mut clip, check)?;
+        stored::checked(&clip.effects, &clip.keyframes, check)?;
         mask::settle(&mut clip);
     }
     Ok(clip)

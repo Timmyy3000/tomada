@@ -118,7 +118,7 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
         return Err(invalid(format!("clip {clip:?} covers {} .. {until} s; at {at} s it shows no frame to hold", c.start)));
     }
     let mut made = Making { tl, clip: c, rev, nth, taken: Vec::new(), steps: Vec::new() };
-    let hold = made.hold(*at, *lasts)?;
+    let hold = made.hold(*at, *lasts, check)?;
     match sound.unwrap_or(HoldSound::On) {
         HoldSound::On => made.over(hold, *push, check)?,
         HoldSound::Pause => made.between(hold, *push)?,
@@ -159,29 +159,72 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
         }
         made.push(now);
     }
-    // Later clips on their tracks keep their distance with push, and may be in the way without.
-    let tracks: Vec<(Stream, u32)> = group.iter().map(|p| (p.stream, p.track)).collect();
-    let (old_end, new_end) = (end(c)?, end(&made[0])?);
-    let mine = |id: &str| group.iter().any(|p| p.id == id);
-    let later: Vec<&Clip> = tl.clips.iter().filter(|o| !mine(&o.id) && tracks.contains(&(o.stream, o.track)) && o.start >= old_end).collect();
+    let place = |p: &Clip| (p.stream, p.track);
+    let mut with: Vec<(&Clip, &Clip)> = Vec::new();
+    let mut later_by = None;
     if push {
-        for o in later {
-            for p in std::iter::once(o).chain(partners(tl, o).filter(|p| p.start >= old_end)) {
-                if !mine(&p.id) && !made.iter().any(|m| m.id == p.id) {
-                    made.push(Clip { start: p.start.plus(new_end.minus(old_end)?)?, ..p.clone() });
+        // What comes after them on their tracks goes along, all by the same: as much as the track needs that needs most.
+        let mut later: Vec<&Clip> = Vec::new();
+        for on in group.iter().map(|p| place(p)) {
+            let last = |of: &mut dyn Iterator<Item = &Clip>| of.filter(|p| place(p) == on).try_fold(Time::ZERO, |last, p| Ok::<_, Error>(last.max(end(p)?)));
+            let was = last(&mut group.iter().copied())?;
+            let by = last(&mut made.iter())?.minus(was)?;
+            for o in tl.clips.iter().filter(|o| place(o) == on && o.start >= was) {
+                later_by = later_by.max(Some(by));
+                if !later.iter().any(|l| l.id == o.id) {
+                    later.push(o);
                 }
             }
         }
-    } else {
-        for now in &made {
-            let next = tl.clips.iter().filter(|o| !mine(&o.id) && (o.stream, o.track) == (now.stream, now.track) && o.start >= now.start).min_by_key(|o| o.start);
-            if let Some(next) = next.filter(|n| end(now).is_ok_and(|e| e > n.start)) {
-                let short = end(now)?.minus(next.start)?;
-                return Err(invalid(format!("clip {:?} would last {} s and needs {short} s more room before clip {:?} at {} s. Give push true to move the later clips along, or a duration that fits", now.id, now.duration, next.id, next.start)));
+        with = along(tl, later);
+    }
+    let stay: Vec<&Clip> = tl.clips.iter().filter(|o| !group.iter().any(|p| p.id == o.id) && !with.iter().any(|(p, _)| p.id == o.id)).collect();
+    for now in &made {
+        let until = end(now)?;
+        let Some(o) = stay.iter().find(|o| place(o) == place(now) && o.start < until && end(o).is_ok_and(|e| e > now.start)) else { continue };
+        if o.start < now.start || push {
+            return Err(invalid(format!("clip {:?} would be at {} .. {until} s to stay in step, where clip {:?} is until {} s; move or trim that one first", now.id, now.start, o.id, end(o)?)));
+        }
+        let short = until.minus(o.start)?;
+        return Err(invalid(format!("clip {:?} would last {} s and needs {short} s more room before clip {:?} at {} s. Give push true to move the later clips along, or a duration that fits", now.id, now.duration, o.id, o.start)));
+    }
+    if let Some(by) = later_by.filter(|by| !by.is_zero()) {
+        let stay: Vec<&Clip> = stay.into_iter().chain(&made).collect();
+        let moved = moved(&with, by, &stay)?;
+        made.extend(moved);
+    }
+    Ok(vec![Step { op: Op::ReplaceClips { clips: made }, partner: None }])
+}
+
+/// `later` and all they are linked with, wherever that is: each with the one it goes along with.
+fn along<'t>(tl: &'t Timeline, later: Vec<&'t Clip>) -> Vec<(&'t Clip, &'t Clip)> {
+    let mut out: Vec<(&Clip, &Clip)> = later.iter().map(|o| (*o, *o)).collect();
+    for o in later {
+        for p in partners(tl, o) {
+            if !out.iter().any(|(m, _)| m.id == p.id) {
+                out.push((p, o));
             }
         }
     }
-    Ok(vec![Step { op: Op::ReplaceClips { clips: made }, partner: None }])
+    out
+}
+
+/// Those clips moved by `by`. One that cannot because of what stays is named: left behind, it would be out of step.
+fn moved(with: &[(&Clip, &Clip)], by: Time, stay: &[&Clip]) -> Result<Vec<Clip>> {
+    let one = |(p, o): &(&Clip, &Clip)| {
+        let now = Clip { start: p.start.plus(by)?, ..(*p).clone() };
+        let until = end(&now)?;
+        let linked = if p.id == o.id { String::new() } else { format!(", which is linked to {:?},", o.id) };
+        let cannot = |why: String| invalid(format!("clip {:?}{linked} has to move along to {} s, {why}, or unlink it with link_clips", p.id, now.start));
+        if now.start.is_negative() {
+            return Err(cannot("which is before the timeline; move it later first".into()));
+        }
+        match stay.iter().find(|s| (s.stream, s.track) == (p.stream, p.track) && s.start < until && end(s).is_ok_and(|e| e > now.start)) {
+            Some(s) => Err(cannot(format!("where clip {:?} is in the way; move or trim that one first", s.id))),
+            None => Ok(now),
+        }
+    };
+    with.iter().map(one).collect()
 }
 
 /// `p` the other way round, in the time that `c` takes: what both show and
@@ -278,7 +321,7 @@ impl Making<'_> {
     }
 
     /// The clip that holds what `self.clip` shows at `at`, for `lasts` seconds from there.
-    fn hold(&mut self, at: Time, lasts: Time) -> Result<Clip> {
+    fn hold(&mut self, at: Time, lasts: Time, check: &dyn AssetCheck) -> Result<Clip> {
         let c = self.clip;
         // The very output frame: at its end, the last there is.
         let rate = self.tl.frame_rate;
@@ -290,7 +333,8 @@ impl Making<'_> {
         let mut hold = Clip { id: self.id(&c.id, "hold"), start: at, source_in: c.source_at(into)?.minus(just)?.max(Time::ZERO), duration: lasts, speed: Some(Time::ZERO), link: None, ..c.clone() };
         // What moves stands still too, as it was then.
         for lane in &mut hold.keyframes {
-            let value = value_at(&lane.keys, into)?;
+            // Inside what the property takes, as it is drawn: an easing can run past its key.
+            let value = crate::state::held_key_value(c, lane, value_at(&lane.keys, into)?, check)?;
             lane.keys.truncate(1);
             (lane.keys[0].at, lane.keys[0].value) = (Time::ZERO, value);
         }
@@ -298,9 +342,15 @@ impl Making<'_> {
     }
 
     /// Cut `of` at `at`; the part behind is called `id`.
-    fn cut(&mut self, of: &Clip, name: String, at: Time, id: String, links: [Option<String>; 2]) {
+    fn cut(&mut self, of: &Clip, name: String, at: Time, id: String, links: [Option<String>; 2]) -> Result<()> {
+        let (whole, out) = (of.start.plus(of.fade_in)?, end(of)?.minus(of.fade_out)?);
+        let fade = if at < whole { Some(format!("fades in until {whole} s")) } else if at > out { Some(format!("fades out from {out} s on")) } else { None };
+        if let Some(fade) = fade {
+            return Err(invalid(format!("the hold cuts the sound of clip {:?} at {at} s, and {:?} {fade}: hold another frame or for another duration, or shorten the fade with set_fade first", self.clip.id, of.id)));
+        }
         let links = self.linked().then_some(links);
         self.step(Op::SplitClip { id: name, at: Some(at), frame: None, new_id: Some(id), source_in: None, alone: false, links }, of);
+        Ok(())
     }
 
     /// The hold lies over the clip while its sound goes on: nothing moves.
@@ -326,11 +376,11 @@ impl Making<'_> {
             if inside(back) && back < until {
                 let id = self.id(&p.id, "after");
                 let before = if inside(at) || at > p.start { first.clone() } else { held.clone() };
-                self.cut(p, p.id.clone(), back, id, [before, last.clone()]);
+                self.cut(p, p.id.clone(), back, id, [before, last.clone()])?;
             }
             if inside(at) {
                 let id = self.id(&p.id, "during");
-                self.cut(p, p.id.clone(), at, id, [first.clone(), held.clone()]);
+                self.cut(p, p.id.clone(), at, id, [first.clone(), held.clone()])?;
             } else if p.start >= at && !(inside(back) && back < until) {
                 // Whole, it goes with the part of the picture it begins under.
                 let with = if p.start >= back { last.clone() } else { held.clone() };
@@ -339,7 +389,7 @@ impl Making<'_> {
         }
         if back < until {
             let id = self.id(&c.id, "after");
-            self.cut(c, c.id.clone(), back, id, [first, last]);
+            self.cut(c, c.id.clone(), back, id, [first, last])?;
         }
         if at == c.start {
             self.step(Op::RemoveClip { id: c.id.clone(), alone: true }, c);
@@ -350,7 +400,7 @@ impl Making<'_> {
         // Only a hold that goes past the clip's end needs room.
         if back > until {
             let by = back.minus(if at == until { at } else { until })?;
-            self.make_room(until, by, Vec::new(), push)?;
+            self.make_room(&hold, until, by, Vec::new(), push)?;
         }
         self.steps.push(Step { op: Op::RestoreClip { clip: hold }, partner: None });
         Ok(())
@@ -371,11 +421,11 @@ impl Making<'_> {
             } else if end(p)? > at {
                 let id = self.id(&p.id, "after");
                 behind.push(id.clone());
-                self.cut(p, p.id.clone(), at, id, links.clone());
+                self.cut(p, p.id.clone(), at, id, links.clone())?;
             }
         }
         debug_assert!(!ends || !behind.contains(&c.id));
-        self.make_room(at, hold.duration, behind, push)?;
+        self.make_room(&hold, at, hold.duration, behind, push)?;
         hold.link = None;
         self.steps.push(Step { op: Op::RestoreClip { clip: hold }, partner: None });
         Ok(())
@@ -384,20 +434,17 @@ impl Making<'_> {
     /// Shift `behind`, what of the clip and its partners lies behind `from`, by
     /// `by`. Whatever else is in the way there goes along with `push`, together with
     /// what it is linked with; otherwise the edit is refused.
-    fn make_room(&mut self, from: Time, by: Time, mut behind: Vec<String>, push: bool) -> Result<()> {
+    fn make_room(&mut self, hold: &Clip, from: Time, by: Time, mut behind: Vec<String>, push: bool) -> Result<()> {
         let mine = |id: &str| *id == *self.clip.id || partners(self.tl, self.clip).any(|p| p.id == id);
         // The tracks on which something moves: that of the hold, and those of what is behind.
         let moves = |p: &Clip| end(p).is_ok_and(|e| e > from);
         let tracks: Vec<(Stream, u32)> = std::iter::once(self.clip).chain(partners(self.tl, self.clip).filter(|p| !behind.is_empty() && moves(p))).map(|p| (p.stream, p.track)).collect();
         let later: Vec<&Clip> = self.tl.clips.iter().filter(|o| !mine(&o.id) && o.start >= from && tracks.contains(&(o.stream, o.track))).collect();
         if push {
-            for o in &later {
-                for p in std::iter::once(*o).chain(partners(self.tl, o).filter(|p| p.start >= from)) {
-                    if !behind.contains(&p.id) && !mine(&p.id) {
-                        behind.push(p.id.clone());
-                    }
-                }
-            }
+            let with = along(self.tl, later);
+            let stay: Vec<&Clip> = self.tl.clips.iter().filter(|o| !behind.contains(&o.id) && !with.iter().any(|(p, _)| p.id == o.id)).chain([hold]).collect();
+            moved(&with, by, &stay)?;
+            behind.extend(with.iter().map(|(p, _)| p.id.clone()));
         } else {
             for o in later {
                 // Up to where the clip and its partners reach on that track, without the hold.

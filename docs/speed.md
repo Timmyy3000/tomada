@@ -15,7 +15,7 @@
 - **What it is linked with** changes with it, picture and sound, and stays in step to the sample.
 - **Keys, fades and level changes** keep their place in the source, so they come sooner in a faster clip. Mattes and effects that read the time go by the source.
 - **`pitch: "follow"`**: the sound is higher when faster and lower when slower, as from a tape. Keeping the pitch is not built yet, so sound needs `pitch`; a picture alone does not.
-- **When a later clip is in the way** the edit is refused, and says how much room is missing. With `push: true` the later clips on those tracks, and what they are linked with, move along; they close up when the clip gets shorter.
+- **When a later clip is in the way** the edit is refused, and says how much room is missing. With `push: true` the later clips on those tracks, and all they are linked with, move along by the same time, so a sound that begins before its picture still does; they close up when the clip gets shorter. If one of them cannot move, because something else is in its way, the edit is refused and names it.
 
 ## Backwards
 
@@ -50,7 +50,9 @@ The frame that shows at `at`, in seconds of the timeline, stays on screen for `d
 
 For sound that ends at the frame, use `pause` and remove the sound behind it.
 
-**When there is no room,** because a later clip is in the way, nothing changes, and the refusal says how much is missing. With `push: true` the later clips on those tracks move along, together with what they are linked with. Clips on other tracks, layers and captions stay where they are; a note says so when captions lie behind the frame.
+**When there is no room,** because a later clip is in the way, nothing changes, and the refusal says how much is missing. With `push: true` the later clips on those tracks move along, together with what they are linked with. Clips on other tracks, layers and captions stay where they are; a note says how many captions are no longer over the words they were.
+
+A cut inside a fade of the sound is refused: hold another frame, or shorten the fade with `set_fade` first.
 
 ## What it leaves
 

@@ -1,7 +1,7 @@
 //! What an edit did that its author may not have meant, a short line each:
 //! told once, by the edit that brought it about.
 
-use crate::contract::{Animated, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time};
+use crate::contract::{Animated, Clip, Cue, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time, Timeline};
 use crate::{groups, pose, timeline};
 
 /// Most layers named for one reason. The rest are counted.
@@ -30,13 +30,34 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     out
 }
 
-/// Captions go by the timeline, not by a clip: they stay where they are when a hold or a speed moves it.
+/// Captions go by the timeline, not by a clip: those a hold or a speed took the words from under, or the
+/// picture where there is no sound.
 fn left_behind(before: &State, after: &State) -> Option<String> {
     let (was, now) = (before.timeline.as_ref()?, after.timeline.as_ref()?);
-    let new = now.clips.iter().find(|c| was.clips.iter().find(|b| b.id == c.id).map_or(c.speed.is_some(), |b| b.speed != c.speed))?;
-    let ends = |tl: &crate::contract::Timeline| tl.clips.iter().filter(|c| (c.stream, c.track) == (new.stream, new.track)).filter_map(|c| c.start.plus(c.duration).ok()).max();
-    let later = now.captions.as_ref()?.cues.iter().filter(|c| c.end > new.start).count();
-    (later > 0 && ends(was) != ends(now)).then(|| format!("{later} captions from {} s on stay where they are, and what they belong to has moved: move them with update_cue", new.start))
+    if !now.clips.iter().any(|c| was.clips.iter().find(|b| b.id == c.id).map_or(c.speed.is_some(), |b| b.speed != c.speed)) {
+        return None;
+    }
+    let cues = &was.captions.as_ref()?.cues;
+    let stream = if was.clips.iter().any(|c| c.stream == Stream::Audio) { Stream::Audio } else { Stream::Video };
+    let has = |c: &Clip, t: Time| c.start <= t && c.start.plus(c.duration).is_ok_and(|end| t < end);
+    let at = |tl: &Timeline, t: Time| -> Vec<(String, Time)> {
+        let there = tl.clips.iter().filter(|c| c.stream == stream && has(c, t));
+        there.filter_map(|c| Some((c.media.clone(), if c.still { Time::ZERO } else { c.source_at(t.minus(c.start).ok()?).ok()? }))).collect()
+    };
+    let lost = |t: Time| {
+        let there = at(now, t);
+        // Under a held frame that covers it, it has gone nowhere.
+        let covered = now.clips.iter().any(|c| c.holds() && c.stream == stream && has(c, t));
+        let elsewhere = |(media, from): &(String, Time)| now.clips.iter().any(|c| c.stream == stream && c.media == *media && !c.holds() && c.shows_at(*from).is_ok_and(|t| has(c, t)));
+        at(was, t).iter().any(|w| !there.contains(w) && (!covered || elsewhere(w)))
+    };
+    let middle = |c: &Cue| c.start.plus(c.end).and_then(|both| both.over(Time::int(2))).is_ok_and(lost);
+    let track = now.captions.as_ref().filter(|t| !t.hidden)?;
+    // One that this edit put in its place is where it was wanted.
+    let kept = track.cues.iter().filter(|c| cues.iter().any(|b| (&b.id, b.start, b.end) == (&c.id, c.start, c.end)));
+    let left: Vec<&Cue> = kept.filter(|c| lost(c.start) || middle(c)).collect();
+    let first = left.first()?;
+    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue", left.len(), first.start))
 }
 
 fn few(mut notes: Vec<String>) -> Vec<String> {

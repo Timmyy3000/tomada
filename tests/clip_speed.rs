@@ -382,7 +382,7 @@ fn a_change_of_length_needs_room_or_moves_what_follows() {
     op["push"] = json!(true);
     let done = s.edit(json!([op]));
     assert_eq!(starts(&mut s), ["a 0", "b 8", "a-sound 0", "b-sound 8"]);
-    assert!(done["notes"].to_string().contains("1 captions from 0 s on stay"), "{}", done["notes"]);
+    assert!(done["notes"].to_string().contains("1 captions, the first at 4 s, are no longer over what they were"), "{}", done["notes"]);
     let cuts = |s: &mut Studio| s.call("project_status", json!({ "detail": "full" })).unwrap()["state"]["timeline"]["transitions"].as_array().map_or(0, Vec::len);
     assert_eq!(cuts(&mut s), 1, "the cut is still one, with its dissolve");
     s.undo();
@@ -489,8 +489,8 @@ fn what_has_a_place_in_the_clip_keeps_it_backwards() {
     for (at, was) in [3.5, 2.9, 2.5, 0.5].into_iter().zip(was) {
         close(s.hears(at), was);
     }
-    // Frame 60 shows at 59 now, and the key a frame's time from there.
-    assert!(picture(&mut s, 59).abs_diff(half) <= 1, "{} and {half}", picture(&mut s, 59));
+    // Frame 60 shows at 59 now, from 61/30 s of the source down: the key is a frame on, at (31/60)² of 120.
+    assert!(half.abs_diff(30) <= 1 && picture(&mut s, 59).abs_diff(32) <= 1, "{} and {half}", picture(&mut s, 59));
     s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 1 }]));
     assert_eq!(s.hash(), before);
 }
@@ -527,5 +527,261 @@ fn a_file_with_one_key_frame_goes_backwards_in_every_way_it_is_drawn() {
     s.ws.live_rest();
     for k in [0, 90, 179] {
         assert!(s.ws.render_frame_pixels_clean(P, None, k).unwrap().1 == frame(k as usize), "frame {k}");
+    }
+}
+
+/// Where every clip is, from and to, by its id.
+fn places(s: &mut Studio) -> std::collections::BTreeMap<String, (f64, f64)> {
+    let time = |v: &Value| serde_json::from_value::<Time>(v.clone()).unwrap().as_f64();
+    s.clips().iter().map(|c| (c["id"].as_str().unwrap().to_string(), (time(&c["start"]), time(&c["start"]) + time(&c["duration"])))).collect()
+}
+
+fn pushed(speed: Value) -> Value {
+    let mut op = at_speed(speed);
+    op["push"] = json!(true);
+    op
+}
+
+/// After `a` a clip `b` of a second with its sound on `track`, whose cut in the sound is at `cut`.
+fn staggered(s: &mut Studio, cut: &str, track: u32) {
+    let (media, end) = (s.media.clone(), if cut == "9/2" { "end" } else { "start" });
+    let sound = json!({ "op": "trim_clip", "id": "a-sound", "edge": "end", "to": cut, "alone": true });
+    let b = json!({ "op": "add_clip", "id": "b", "media": media, "stream": "video", "track": 0, "start": 4, "source_in": 1, "duration": 1, "sound": track });
+    let begins = json!({ "op": "trim_clip", "id": "b-sound", "edge": "start", "to": cut, "alone": true });
+    s.edit(match (end, track) {
+        // Out of the way first.
+        ("end", _) => json!([b, begins, sound]),
+        (_, 0) => json!([sound, b, begins]),
+        _ => json!([b, begins]),
+    });
+}
+
+#[test]
+fn pictures_and_sounds_cut_apart_stay_together() {
+    let mut s = Studio::new("staggered");
+    let apart = |s: &mut Studio, clip: &str| { let at = places(s); at[&format!("{clip}-sound")].0 - at[clip].0 };
+    // The sound of `b` begins under the picture of `a`, or that of `a` ends under the picture of `b`.
+    for (cut, slower, faster) in [("7/2", 8.0, 2.25), ("9/2", 8.5, 2.0)] {
+        staggered(&mut s, cut, 0);
+        let lead = apart(&mut s, "b");
+        s.refused(at_speed(json!("1/2")), "Give push true");
+        for (speed, to) in [("1/2", slower), ("2", faster)] {
+            s.edit(json!([pushed(json!(speed))]));
+            assert_eq!((places(&mut s)["b"].0, apart(&mut s, "b")), (to, lead), "cut at {cut}, speed {speed}: {:?}", places(&mut s));
+            s.undo();
+        }
+        // Shorter without push, everything else is where it was.
+        let b = places(&mut s)["b"];
+        s.edit(json!([at_speed(json!(2))]));
+        assert_eq!((places(&mut s)["b"], places(&mut s)["a"].1), (b, 2.0));
+        s.undo();
+        // A frame held with the sound waiting moves both as well.
+        let mut hold = freeze(json!(4), json!(1));
+        (hold["sound"], hold["push"]) = (json!("pause"), json!(true));
+        s.edit(json!([hold]));
+        assert_eq!((places(&mut s)["b"].0, apart(&mut s, "b")), (5.0, lead), "cut at {cut}, held");
+        s.undo();
+        s.undo();
+    }
+    // Its sound on a track of its own, under `a` from 7/2 s: it goes along, whatever is on that track.
+    staggered(&mut s, "7/2", 1);
+    s.edit(json!([pushed(json!("1/2"))]));
+    assert_eq!((places(&mut s)["b"].0, places(&mut s)["b-sound"].0), (8.0, 7.5));
+    s.undo();
+    // One that cannot is named, and nothing has moved.
+    let media = s.media.clone();
+    s.edit(json!([{ "op": "add_clip", "id": "x", "media": media, "stream": "audio", "track": 1, "start": "5/2", "duration": 1 }]));
+    let before = s.hash();
+    s.refused(pushed(json!(2)), "clip \"b-sound\", which is linked to \"b\", has to move along to 3/2 s, where clip \"x\" is in the way");
+    s.edit(json!([{ "op": "move_clip", "id": "x", "start": 7 }]));
+    s.refused(pushed(json!("1/2")), "where clip \"x\" is in the way");
+    s.undo();
+    assert_eq!(s.hash(), before);
+    // Nor what is on a locked track.
+    s.edit(json!([{ "op": "remove_clip", "id": "x" }, { "op": "set_track", "stream": "audio", "track": 1, "locked": true }]));
+    s.refused(pushed(json!("1/2")), "audio track 1 is locked");
+    s.edit(json!([{ "op": "set_track", "stream": "audio", "track": 1, "locked": false }, { "op": "set_track", "stream": "audio", "track": 0, "locked": true }]));
+    s.refused(at_speed(json!(2)), "audio track 0 is locked");
+    s.refused(freeze(json!(1), json!(1)), "audio track 0 is locked");
+}
+
+#[test]
+fn three_linked_clips_go_together() {
+    let mut s = Studio::new("three");
+    let media = s.media.clone();
+    s.edit(json!([{ "op": "add_clip", "id": "m", "media": media, "stream": "audio", "track": 1, "start": 1, "source_in": 2, "duration": 2 }, { "op": "link_clips", "clips": ["a", "a-sound", "m"] }]));
+    let before = s.hash();
+    s.edit(json!([at_speed(json!(2))]));
+    assert_eq!(places(&mut s), [("a", (0.0, 2.0)), ("a-sound", (0.0, 2.0)), ("m", (0.5, 1.5))].map(|(id, at)| (id.to_string(), at)).into());
+    // The one that is named keeps its start, and the others their place by it.
+    let mut back = at_speed(json!(1));
+    back["clip"] = json!("m");
+    s.refused(back.clone(), "before the timeline");
+    back["clip"] = json!("a-sound");
+    s.edit(json!([back]));
+    assert_eq!(s.hash(), before);
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": -1 }]));
+    assert_eq!(places(&mut s)["m"], (1.0, 3.0));
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 1 }]));
+    assert_eq!(s.hash(), before);
+}
+
+#[test]
+fn a_file_at_other_rates_shows_and_sounds_as_its_time_says() {
+    let mut s = Studio::new("rates");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=160x90:r=24000/1001:d=6,format=gbrp,geq=r='mod(N,120)*2':g='N':b=0", "-f", "lavfi", "-i", "aevalsrc='t/8':s=44100:d=6", "-c:v", "ffv1", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "film.mov"]);
+    let film = s.call("media_import", json!({ "path": "film.mov" })).unwrap()["hash"].clone();
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "a", "media": film, "stream": "video", "track": 0, "start": 0, "source_in": 1, "duration": 4, "sound": 0 }]));
+    for (speed, rate) in [("3/2", 1.5), ("2/3", 2.0 / 3.0)] {
+        s.edit(json!([at_speed(json!(speed))]));
+        for k in [0, 7, 31, 64] {
+            let at = 1.0 + k as f64 / 30.0 * rate;
+            assert_eq!(s.shows(k), Some((at * 24000.0 / 1001.0 + 1e-9).floor() as u8), "frame {k} at {speed}");
+            close(s.hears((k as f64 + 0.5) / 30.0), at + rate / 60.0);
+        }
+    }
+    assert!(s.ws.render_verify(P, Some(s.head), None, None).unwrap().identical);
+}
+
+#[test]
+fn a_matte_an_effect_and_a_dissolve_go_by_the_source() {
+    let mut s = Studio::new("source");
+    // Everything shows up to 1 s of the matte, and nothing from there on.
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=white:s=160x90:r=30:d=6,format=gray,geq=lum='if(lt(N,30),255,0)'", "-c:v", "ffv1", "matte.mov"]);
+    let matte = s.call("media_import", json!({ "path": "matte.mov" })).unwrap()["hash"].clone();
+    let red = |s: &mut Studio, k: i64| s.ws.render_frame_pixels_clean(P, None, k).unwrap().1[(H / 2 * W + W / 2) * 3];
+    s.edit(json!([{ "op": "set_mask", "clip": "a", "mask": { "matte": matte } }, at_speed(json!(2))]));
+    assert_eq!([5, 14, 15, 40].map(|k| red(&mut s, k)), [20, 56, 0, 0]);
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": -2, "pitch": "follow" }]));
+    assert_eq!([5, 44, 45, 59].map(|k| red(&mut s, k)), [0, 0, 58, 2]);
+    s.undo();
+    s.undo();
+    // An effect that shows the time: a quarter of a second is a quarter of the red there is.
+    let clock = "/* tomada effect\n{ \"name\": \"clock\", \"version\": \"1\", \"description\": \"d\", \"use_when\": \"u\", \"fails_when\": \"f\", \"kind\": \"filter\", \"inputs\": [\"picture\", \"time\"], \"params\": [] }\n*/\nfn effect(uv: vec2f) -> vec4f {\n    let c = sample(uv);\n    return vec4f(vec3f(time / 8.0), c.a);\n}\n";
+    s.call("effect_create", json!({ "source": clock })).unwrap();
+    s.edit(json!([{ "op": "add_effect", "clip": "a", "effect": "clock" }]));
+    let at = red(&mut s, 60);
+    s.edit(json!([at_speed(json!(2))]));
+    assert_eq!((red(&mut s, 30), red(&mut s, 45)), (at, 96));
+    s.edit(json!([freeze(json!(1), json!("1/2"))]));
+    assert_eq!([30, 37, 44].map(|k| red(&mut s, k)), [at; 3]);
+    s.undo();
+    s.undo();
+    s.undo();
+    // A dissolve from a fast clip into one that is not: each goes on at its own speed.
+    let media = s.media.clone();
+    s.edit(json!([at_speed(json!(2)), { "op": "add_clip", "id": "b", "media": media, "stream": "video", "track": 0, "start": 2, "source_in": 1, "duration": 1, "sound": 0 },
+        { "op": "add_transition", "id": "t", "transition": "dissolve", "from": "a", "to": "b", "before": "1/6", "after": "1/6" }]));
+    let mut last = -0.01;
+    for k in 55..65 {
+        let rgb = s.ws.render_frame_pixels_clean(P, None, k).unwrap().1;
+        let (from, to) = (2 * k, 30 + k - 60);
+        let (red, green) = (f64::from(rgb[(H / 2 * W + W / 2) * 3]), f64::from(rgb[(H / 2 * W + W / 2) * 3 + 1]));
+        let part = (from as f64 - green) / (from - to) as f64;
+        let want = 2.0 * ((from % 120) as f64 * (1.0 - part) + to as f64 * part);
+        assert!((red - want).abs() <= 3.0 && part > last && part < 1.0, "frame {k}: {red}, {green}, {part}");
+        last = part;
+    }
+    assert!(last > 0.85 && s.ws.render_verify(P, Some(s.head), None, None).unwrap().identical);
+}
+
+#[test]
+fn an_easing_past_its_key_is_held_as_it_is_drawn() {
+    let mut s = Studio::new("past");
+    let past = json!({ "cubic_bezier": [0.3, 3.0, 0.7, 3.0] });
+    s.edit(json!([{ "op": "add_effect", "clip": "a", "effect": "blur", "radius": 90, "id": "soft" },
+        { "op": "set_keyframes", "clip": "a", "effect": "soft", "property": "effect", "param": "radius", "keys": [{ "at": 0, "value": 80 }, { "at": 4, "value": 100, "ease": past }] },
+        { "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 0, "value": 0.5 }, { "at": 4, "value": 1, "ease": past }] }]));
+    let whole = s.ws.render_frame_pixels_clean(P, None, 60).unwrap().1;
+    s.edit(json!([freeze(json!(2), json!(1))]));
+    for k in [60, 75, 89] {
+        assert!(s.ws.render_frame_pixels_clean(P, None, k).unwrap().1 == whole, "frame {k}");
+    }
+    let hold = s.clips().into_iter().find(|c| c["id"] == "a-hold").unwrap();
+    let values: Vec<f64> = hold["keyframes"].as_array().unwrap().iter().map(|l| l["keys"][0]["value"].as_f64().unwrap()).collect();
+    assert!(values.len() == 2 && values.contains(&1.0) && values.contains(&100.0), "{hold}");
+}
+
+#[test]
+fn captions_are_named_when_what_they_were_over_has_moved() {
+    let mut s = Studio::new("captions");
+    s.edit(json!([{ "op": "add_cue", "id": "one", "start": 0, "end": 1, "text": "one" }, { "op": "add_cue", "id": "two", "start": 2, "end": 3, "text": "two" }]));
+    let told = |s: &mut Studio, op: Value| {
+        let notes = s.edit(json!([op]))["notes"].to_string();
+        s.undo();
+        notes
+    };
+    // The sound goes on under the frame: every word is where it was.
+    let on = told(&mut s, freeze(json!(1), json!(2)));
+    assert!(!on.contains("captions"), "{on}");
+    let mut hold = freeze(json!("3/2"), json!(1));
+    hold["sound"] = json!("pause");
+    assert!(told(&mut s, hold.clone()).contains("1 captions, the first at 2 s"));
+    // All of the first is spoken by then, and of a hold behind both nothing is said.
+    hold["at"] = json!(4);
+    assert!(!told(&mut s, hold).contains("captions"));
+    assert!(told(&mut s, at_speed(json!(2))).contains("2 captions, the first at 0 s"));
+    // Without sound it is the picture they go by, and under a held frame they stay.
+    s.edit(json!([{ "op": "remove_clip", "id": "a-sound", "alone": true }]));
+    assert!(!told(&mut s, freeze(json!(2), json!(1))).contains("captions"));
+}
+
+#[test]
+fn what_is_so_already_is_left_out_and_a_fade_is_not_cut() {
+    let mut s = Studio::new("already");
+    let done = s.edit(json!([at_speed(json!(1)), { "op": "set_transform", "clip": "a", "opacity": 0.5 }]));
+    assert!(done["notes"].to_string().contains("ops[0] was left out: set_speed changes nothing"), "{done}");
+    s.edit(json!([{ "op": "set_fade", "clip": "a-sound", "fade_in": 1, "fade_out": 1 }]));
+    s.refused(freeze(json!("1/2"), json!(2)), "\"a-sound\" fades in until 1 s: hold another frame or for another duration, or shorten the fade with set_fade first");
+    s.refused(freeze(json!(2), json!("3/2")), "fades out from 3 s on");
+    s.edit(json!([freeze(json!(1), json!(2))]));
+}
+
+#[test]
+fn a_speed_goes_through_history_a_branch_and_a_comparison() {
+    let mut s = Studio::new("history");
+    let base = s.head;
+    s.edit(json!([at_speed(json!(2))]));
+    let (fast, clips) = (s.head, s.clips());
+    let compared = s.ws.render_compare(P, base, fast, None, None).unwrap();
+    // The first frame is the same one, and so nothing about it is affected.
+    assert_eq!((&compared.differing_frames, &compared.affected_frames), (&vec![[1, 120]], &vec![[1, 120]]), "{compared:?}");
+    s.edit(json!([freeze(json!(1), json!("1/2"))]));
+    let held = s.head;
+    assert!(s.ws.render_compare(P, fast, held, None, None).unwrap().unexpected_frames.is_empty());
+    for (to, shows) in [(base, 40), (held, 60), (fast, 80)] {
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head, "to": to })).unwrap()["revision"].as_i64().unwrap();
+        assert_eq!(s.shows(40), Some(shows), "back to {to}");
+    }
+    assert_eq!(s.clips(), clips);
+    s.ws.branch_create(P, "alt", base).unwrap();
+    let there = s.call("edit_apply", json!({ "branch": "alt", "expected_revision": base, "ops": [at_speed(json!("1/2"))] })).unwrap();
+    assert_eq!(s.ws.render_frame_pixels(P, there["revision"].as_i64(), 90).unwrap().1[(H / 2 * W + W / 2) * 3 + 1], 45);
+    s.ws.project_replay(P).unwrap();
+}
+
+#[test]
+fn a_long_fast_clip_is_read_in_parts() {
+    let mut s = Studio::new("long");
+    // Over 400 frames apart from each other, and sound that is read in more than one part.
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=160x90:r=30:d=60,format=gbrp,geq=r=0:g='mod(N,250)':b=0", "-f", "lavfi", "-i", "aevalsrc='t/64':s=48000:d=60", "-c:v", "ffv1", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "long.mov"]);
+    let long = s.call("media_import", json!({ "path": "long.mov" })).unwrap()["hash"].clone();
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "a", "media": long, "stream": "video", "track": 0, "start": 0, "duration": 60, "sound": 0 }, at_speed(json!(4))]));
+    s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap();
+    let film = ffmpeg(&s.root.0, &["-i", "c.mkv", "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    assert_eq!(film.len(), 450 * W * H * 3);
+    for k in 0..450 {
+        assert_eq!(film[(k * W * H + H / 2 * W + W / 2) * 3 + 1] as usize, k * 4 % 250, "frame {k}");
+    }
+    let sound = ffmpeg(&s.root.0, &["-i", "c.mkv", "-map", "0:a:0", "-f", "f32le", "-c:a", "pcm_f32le", "-"]);
+    let sound: Vec<f32> = sound.chunks_exact(8).map(|b| f32::from_le_bytes(b[..4].try_into().unwrap())).collect();
+    assert_eq!(sound.len(), 720_000);
+    // Steady all along, and the samples a player is given.
+    for (n, v) in sound.iter().enumerate().skip(100).take(719_800) {
+        assert!((f64::from(*v) - n as f64 / 48000.0 * 4.0 / 64.0).abs() < 1e-5, "sample {n}: {v}");
+    }
+    for first in [250_000, 262_000, 530_000] {
+        let window = s.samples(first, 48_000);
+        assert!(window.iter().zip(&sound[first as usize..]).all(|(a, b)| a.0.to_bits() == b.to_bits()), "from {first}");
     }
 }
