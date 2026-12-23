@@ -7,6 +7,7 @@ import { radiusTarget } from "../../../domain/properties";
 import type { LayerAct } from "../../../domain/layerEdits";
 import type { Clip, Project } from "../../../domain/types";
 import { partsOf } from "../../../domain/parts";
+import { plainError } from "../errors";
 import { captionTrack } from "../../../domain/captions";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
@@ -923,12 +924,13 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await apply({ type: "moveGroup", path: "Boss fight", delta: 30 });
     expect(parts()[0]!.clips.map((c) => c.start)).toEqual([50, 50]);
     // Something is in the way: refused, in plain words.
-    await expect(a.applyEdit(project.id, { type: "moveGroup", path: "Boss fight", delta: -40 })).rejects.toMatchObject({ message: expect.stringMatching(/in the way/) });
+    const refused = (op: EditOp) => a.applyEdit(project.id, op).then(() => "done", (e: unknown) => plainError(e).text);
+    expect(await refused({ type: "moveGroup", path: "Boss fight", delta: -40 })).toMatch(/in the way/);
     await apply({ type: "renameGroup", path: "Boss fight", to: "Finale" });
     await apply({ type: "groupState", path: "Finale", patch: { hidden: true } });
     await apply({ type: "groupState", path: "Finale", patch: { locked: true } });
     expect(parts()).toMatchObject([{ path: "Finale", hidden: true, locked: true }]);
-    await expect(a.applyEdit(project.id, { type: "moveGroup", path: "Finale", delta: 3 })).rejects.toMatchObject({ message: expect.stringMatching(/locked/) });
+    expect(await refused({ type: "moveGroup", path: "Finale", delta: 3 })).toMatch(/The group “Finale” is locked/);
     await apply({ type: "groupState", path: "Finale", patch: { locked: false } });
     await apply({ type: "renameGroup", path: "Finale", to: null });
     expect(parts()).toEqual([]);

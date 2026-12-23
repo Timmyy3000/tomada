@@ -63,6 +63,7 @@ export const ClipView = memo(function ClipView({
   linked,
   part,
   closed = false,
+  away = false,
   silent,
   picking,
   tool,
@@ -89,6 +90,8 @@ export const ClipView = memo(function ClipView({
   /** The part of the film it is in, and whether that goes as one now. */
   part?: string | undefined;
   closed?: boolean;
+  /** Hidden with it, or out of the part that is open now: it steps back. */
+  away?: boolean;
   silent: boolean;
   picking: boolean;
   /** The volume line takes drags only with the Selection tool; with the razor the click splits. */
@@ -183,6 +186,7 @@ export const ClipView = memo(function ClipView({
       data-dim={dimmed || undefined}
       data-lifted={lifted || undefined}
       data-part={part !== undefined || undefined}
+      data-away={away || undefined}
       data-locked={t.locked || undefined}
       data-audio={audio || undefined}
       data-film={(!audio && !clip.text) || undefined}

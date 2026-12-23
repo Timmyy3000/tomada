@@ -622,7 +622,8 @@ function TimelineBody({ project }: { project: Project }) {
                       selected={selected.includes(c.id)}
                       part={partIn(seq, c.group)?.path}
                       closed={closedPart(seq, openedPart, c.group) !== null}
-                      dimmed={dimmed || heldBy(seq.layerGroups, c.group, "hidden") || (openedPart !== null && partIn(seq, c.group)?.path !== openedPart)}
+                      dimmed={dimmed}
+                      away={heldBy(seq.layerGroups, c.group, "hidden") || (openedPart !== null && partIn(seq, c.group)?.path !== openedPart)}
                       lifted={(drag?.kind === "move" && !!drag.plan && drag.ids.includes(c.id)) || (partBy !== null && partIn(seq, c.group)?.path === partBy.path)}
                       linked={linkedTo.get(c.id)}
                       silent={silent}

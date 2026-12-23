@@ -63,7 +63,7 @@ describe("a part of the film on the timeline", () => {
     await press(clip("c-street"));
     expect(store.getState().selectedClipIds).toEqual(["c-street"]);
     expect(bar()).toHaveAttribute("aria-expanded", "true");
-    expect(clip("c-beach").dataset.dim).toBe("true");
+    expect([clip("c-beach").dataset.away, clip("c-street").dataset.away]).toEqual(["true", undefined]);
     await key("Escape");
     expect([store.getState().openedPart, store.getState().selectedPart]).toEqual([null, "Group 1"]);
   });
@@ -77,7 +77,7 @@ describe("a part of the film on the timeline", () => {
     await waitFor(() => expect(store.getState().selectedPart).toBe("Opening"));
     await user.click(screen.getByRole("switch", { name: "Hide it" }));
     await waitFor(() => expect(partsOf(seq())[0]!.hidden).toBe(true));
-    expect(clip("c-street").dataset.dim).toBe("true");
+    expect(clip("c-street").dataset.away).toBe("true");
     await user.click(screen.getByRole("switch", { name: "Lock it" }));
     await waitFor(() => expect(partsOf(seq())[0]!.locked).toBe(true));
     await press(bar()!, 60);
