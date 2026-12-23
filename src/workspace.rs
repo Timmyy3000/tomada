@@ -5020,12 +5020,14 @@ impl Workspace {
         let stacks = timeline::stacks(seen_tl, &library, state.canvas, first_frame, end_frame)?;
         let video = timeline::video_spans(seen_tl, &stacks, first_frame)?;
         let mut audio = timeline::audio_spans(seen_tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
-        audio.retain(|s| !tl.clips.iter().any(|c| c.id == s.clip && crate::footage::hidden(&state, &c.group)));
+        let unseen: HashSet<&str> = tl.clips.iter().filter(|c| crate::footage::hidden(&state, &c.group)).map(|c| c.id.as_str()).collect();
+        let there = |clip: &str| !unseen.contains(clip);
+        audio.retain(|s| there(&s.clip));
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(&state)?;
         let mut warnings = timeline::warnings(tl, &library, &clips, &video);
         let mut cues = Vec::new();
-        for cue in tl.captions.iter().flat_map(|c| &c.cues) {
+        for cue in seen_tl.captions.iter().flat_map(|c| &c.cues) {
             let (a, b) = (timeline::frame_at_or_after(tl, cue.start)?, timeline::frame_at_or_after(tl, cue.end)?);
             if a < b && a < end_frame && b > first_frame {
                 cues.push(CueTiming { id: cue.id.clone(), start: cue.start, end: cue.end, first_frame: a, end_frame: b });
@@ -5079,8 +5081,8 @@ impl Workspace {
             clips,
             video,
             audio,
-            gains: timeline::gain_timings(tl)?,
-            fades: timeline::fade_timings(tl)?,
+            gains: timeline::gain_timings(tl)?.into_iter().filter(|g| there(&g.clip)).collect(),
+            fades: timeline::fade_timings(tl)?.into_iter().filter(|f| there(&f.clip)).collect(),
             ducks: timeline::duck_timings(seen_tl)?,
             tracks: timeline::tracks(tl),
             cues,
@@ -5472,7 +5474,10 @@ impl Workspace {
             Some(e) if e == "srt" || e == "vtt" => e,
             _ => return Err(Error::new(Code::InvalidRequest, format!("{output:?} must end in .srt or .vtt"))),
         };
-        let track = timeline::of(&state)?.captions.as_ref().filter(|c| !c.cues.is_empty()).ok_or_else(|| Error::new(Code::InvalidRequest, format!("revision {revision} has no captions to export")))?;
+        let track = timeline::of(&state)?.captions.as_ref().filter(|c| !c.cues.is_empty()).ok_or_else(|| {
+            let why = if whole > 0 { format!("all {whole} captions of revision {revision} are hidden with their group; show it with set_group, hidden false, to export them") } else { format!("revision {revision} has no captions to export") };
+            Error::new(Code::InvalidRequest, why)
+        })?;
         let text = crate::captions::sidecar(track, format == "vtt")?;
         let pending = self.root.begin(output, &format, overwrite, &self.kept(&conn, project)?)?;
         std::fs::write(pending.tmp(), text.as_bytes()).map_err(|e| Error::new(Code::Io, format!("writing {output:?}: {e}")))?;

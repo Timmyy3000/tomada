@@ -201,7 +201,7 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
 }
 
 /// `later` and all they are linked with, wherever that is: each with the one it goes along with.
-fn along<'t>(tl: &'t Timeline, later: Vec<&'t Clip>) -> Vec<(&'t Clip, &'t Clip)> {
+pub(crate) fn along<'t>(tl: &'t Timeline, later: Vec<&'t Clip>) -> Vec<(&'t Clip, &'t Clip)> {
     let mut out: Vec<(&Clip, &Clip)> = later.iter().map(|o| (*o, *o)).collect();
     for o in later {
         for p in partners(tl, o) {
@@ -214,7 +214,7 @@ fn along<'t>(tl: &'t Timeline, later: Vec<&'t Clip>) -> Vec<(&'t Clip, &'t Clip)
 }
 
 /// Those clips moved by `by`. One that cannot because of what stays is named: left behind, it would be out of step.
-fn moved(with: &[(&Clip, &Clip)], by: Time, stay: &[&Clip]) -> Result<Vec<Clip>> {
+pub(crate) fn moved(with: &[(&Clip, &Clip)], by: Time, stay: &[&Clip]) -> Result<Vec<Clip>> {
     let one = |(p, o): &(&Clip, &Clip)| {
         let now = Clip { start: p.start.plus(by)?, ..(*p).clone() };
         let until = end(&now)?;

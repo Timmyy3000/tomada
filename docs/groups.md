@@ -26,7 +26,7 @@ Clips, their sound and captions can be in a group too. A part of the film is the
 `group_range` takes everything that lies wholly between `start` and `end`, in seconds of the timeline: clips, captions and layers. **Read the first note of its reply:** it begins with `LEFT OUT` and says how many clips, captions and layers lie there only in part, and names the first of each. Only after it comes what was put in. Without that line nothing was left out.
 
 - A clip, caption or layer over an edge of the stretch is left out, and so is a layer without an end, such as a logo that is always there. What is linked with one of them stays out with it.
-- **`split: true`** cuts the clips at `start` and `end`, picture and sound, so that they go in as far as they lie in it. Captions and layers are not cut.
+- **`split: true`** cuts the clips at `start` and `end`, picture and sound, so that they go in as far as they lie in it. Captions and layers are not cut, nor are clips of another group, which goes in whole or not at all.
 - A group that lies wholly in the stretch goes in as it is, as `boss fight/card`, with its keys. One that lies there in part stays out whole.
 
 ### From a selection, and taking it apart
@@ -52,13 +52,16 @@ The name is the group: there is no other id. A thing named goes to exactly that 
 - **Its clips stay on their tracks**, and other clips can lie between them on others. What is drawn over what, mutes, levels and ducks stay as they are.
 - **[Linked clips](linked-clips.md) are in one group or in none.** Named in `group_range`, a clip takes those it is linked with along, and the reply says so. An edit that would part them is refused.
 - **`group_range` with `group: null`** takes what it names out of the group it is in.
-- **Moving** is judged by where everything comes to lie, so what is in the group never stands in its own way. Another clip or caption there is: the move is refused and names it. A transition inside the group goes along. One to a clip outside goes when they no longer meet, and the reply says so.
+- **Moving** is judged by where everything comes to lie, so what is in the group never stands in its own way. Another clip or caption there is: the move is refused and names it, unless `push` makes room. A transition inside the group goes along. One to a clip outside goes when they no longer meet, and the reply says so.
+- **`push: true`** makes room, by the rules of [`set_speed`](speed.md): what comes later on the tracks of the part's clips, and captions after its own, move along by the same time, with all they are linked with. A clip in another group takes that whole group along, captions and titles too. Dissolves stay, and a move to an earlier time closes up the same way. If something that has to move cannot, for a clip that stays or a locked track, the edit is refused and names it. Layers and captions in no group stay where they are, and a note says how many clips left them behind.
 - **To put a part behind others,** take it out of the way first, all in one edit. Here the second of three parts of 10 seconds goes to the end: `move_group` part 2 `by` 1000, part 3 `by` -10, part 2 `by` -990.
 - **Keyframes, an anchor, `dx` and `dy`** are for groups with nothing but layers. Such a group can be inside a part, as `boss fight/title`, and its keys go along in time.
 - A locked track refuses every edit of what is on it, putting it in a group too, and a locked caption track that of a part with captions.
-- **Hidden,** a part is in no picture and **its sound is silent**; the reply says so. Its captions are not drawn and not in `.srt` and `.vtt` files. The film keeps its length, nothing ducks under its sound, and a dissolve between it and a clip outside becomes a cut. This differs from hiding a video track, which leaves the sound.
+- **Putting two clips together** with `join_clips` takes both in one group or in none.
+- **`set_captions`** leaves a caption whose id stays in its group. The reply says how many left one.
+- **Hidden,** a part is in no picture and **its sound is silent**; the reply says so, also when something is put in a part that is hidden. Its captions are not drawn and not in `.srt` and `.vtt` files. The film keeps its length, nothing ducks under its sound, and a dissolve between it and a clip outside becomes a cut. This differs from hiding a video track, which leaves the sound.
 - **Locked,** none of it can be edited, and nothing enters or leaves, until it is unlocked with `set_group` in an op of its own.
-- **Trimmed** at one end, a clip, caption or layer that reaches past the new end is cut there; keys, fades and level changes follow as in `trim_clip`. When the group grows, those that were at the old end follow. One that would be gone refuses the op, and so does a clip whose file has no more to play.
+- **Trimmed** at one end, a clip, caption or layer that reaches past the new end is cut there; keys, fades and level changes follow as in `trim_clip`. When the group grows, those that were at the old end follow; a sound that is over sooner in its file than its picture ends there. One that would be gone refuses the op, and so does a picture whose file has no more to play.
 
 ### In the state
 
@@ -105,4 +108,4 @@ Outlines are drawn afresh at the size they have in each frame, so words stay sha
 
 What is set on a group stays when its last layer leaves, for the next one to enter; `remove_group` clears it.
 
-Contract 0.44.0, and 0.51.0 for clips and captions in groups. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.
+Contract 0.44.0, and 0.52.0 for clips and captions in groups. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.

@@ -264,9 +264,15 @@ impl<'a> Links<'a> {
                 }
                 Ok(only(Op::GroupRange { group: group.clone(), start: None, end: None, split: false, clips: all, cues: cues.clone(), layers: layers.clone() }))
             }
+            Op::MoveGroup { along: Some(_), .. } => set("along"),
+            Op::MoveGroup { push: true, .. } => {
+                let (op, said) = crate::footage::pushed(state, op)?;
+                self.said.extend(said);
+                Ok(only(op))
+            }
             Op::TrimGroup { group, edge, to, delta_frames } if crate::footage::clips_in(state, group).next().is_some() => {
                 let mut steps = only(op.clone());
-                steps.extend(crate::groups::trims(state, group, *edge, *to, *delta_frames)?.into_iter().map(|op| Step { op, partner: None }));
+                steps.extend(crate::groups::trims(state, group, *edge, *to, *delta_frames, check)?.into_iter().map(|op| Step { op, partner: None }));
                 Ok(steps)
             }
             Op::RemoveClip { id, alone: false } => {

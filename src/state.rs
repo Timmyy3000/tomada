@@ -870,6 +870,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
 /// A clip that is given whole, checked as an edit of each of its parts would be.
 fn whole_clip(tl: &Timeline, clip: &Clip, check: Option<&dyn AssetCheck>) -> Result<Clip> {
     let mut clip = clip.clone();
+    groups::check_path(clip.group.as_deref())?;
     place_gains(&mut clip)?;
     valid_fades(&clip)?;
     valid_clip_gain(&mut clip)?;
@@ -1098,6 +1099,13 @@ fn caption_op(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check
                         };
                         c.cues[i].id = id;
                     }
+                }
+            }
+            if check.is_some() {
+                // One that was there stays in its group: what sends the track whole may know nothing of groups.
+                let was: std::collections::HashMap<&str, &Option<String>> = before.iter().flat_map(|c| &c.cues).map(|q| (q.id.as_str(), &q.group)).collect();
+                for q in captions.iter_mut().flat_map(|c| &mut c.cues).filter(|q| q.group.is_none()) {
+                    q.group = was.get(q.id.as_str()).and_then(|g| (*g).clone());
                 }
             }
             tl.captions = captions;
@@ -1916,6 +1924,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let by_clock = a.effects.iter().filter_map(|e| e.hash.as_ref()).any(times) || a.mask.as_ref().is_some_and(|m| m.on_picture);
             if check.is_some() && a.still && by_clock && b.source_in != a.source_in.plus(a.duration)? {
                 return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by the time")));
+            }
+            if check.is_some() && a.group != b.group {
+                let of = |c: &Clip| c.group.as_ref().map_or("in no group".to_string(), |g| format!("in group {g:?}"));
+                return Err(apart(format!("{id:?} is {} and {next:?} {}; put both in one with group_range and clips, or take them out with group null, first", of(&a), of(&b))));
             }
             if a.speed != b.speed {
                 return Err(apart("they play at different speeds; give both the same with set_speed first".into()));

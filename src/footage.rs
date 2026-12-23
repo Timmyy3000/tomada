@@ -3,12 +3,13 @@
 //! everything in it. What a group op changed of them is kept to undo it: a
 //! few fields of one that was only moved, all of one that was cut or removed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{AudioTrack, Clip, Code, Cue, Error, Result, Role, State, Stream, Time, Timeline, VideoTrack};
+use crate::contract::{AudioTrack, Clip, Code, Cue, Error, Op, Result, Role, State, Stream, Time, Timeline, VideoTrack};
 use crate::groups::{self, within};
+use crate::speed;
 use crate::state::place_clip;
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -190,17 +191,62 @@ pub(crate) fn placed(tl: &Timeline, clips: Vec<Clip>, cues: Vec<Cue>, live: impl
     Ok(out)
 }
 
-/// Give everything of a group what `clip` and `cue` make of it. `None`: it is to go.
-pub(crate) fn each(state: &State, group: &str, live: bool, clip: impl Fn(&Clip) -> Result<Option<Clip>>, cue: impl Fn(&Cue) -> Result<Option<Cue>>) -> Result<Option<Timeline>> {
-    let Some(tl) = state.timeline.as_ref().filter(|_| any(state, group)) else { return Ok(None) };
-    if live && cues_in(state, group).next().is_some() && tl.captions.as_ref().is_some_and(|c| c.locked) {
-        return Err(invalid(format!("group {group:?} has captions in it, and the caption track is locked; unlock it with set_caption_track first")));
+/// What moves along with a group that is moved with `push`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Along {
+    /// Clips and cues in none of `groups`, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<String>,
+    /// Groups, each with everything in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+}
+
+/// The clips and cues an op is about: those of groups, and single ones.
+pub(crate) struct Who<'a> {
+    groups: Vec<&'a str>,
+    clips: HashSet<&'a str>,
+    cues: HashSet<&'a str>,
+}
+
+impl<'a> Who<'a> {
+    pub fn group(group: &'a str) -> Who<'a> {
+        Who { groups: vec![group], clips: HashSet::new(), cues: HashSet::new() }
     }
-    let clips = tl.clips.iter().map(|c| if inside(&c.group, group) { clip(c) } else { Ok(Some(c.clone())) });
+
+    fn with(group: &'a str, along: Option<&'a Along>) -> Who<'a> {
+        let mut out = Who::group(group);
+        if let Some(a) = along {
+            out.groups.extend(a.groups.iter().map(String::as_str));
+            out.clips.extend(a.clips.iter().map(String::as_str));
+            out.cues.extend(a.cues.iter().map(String::as_str));
+        }
+        out
+    }
+
+    fn clip(&self, c: &Clip) -> bool {
+        self.clips.contains(c.id.as_str()) || self.groups.iter().any(|g| inside(&c.group, g))
+    }
+
+    fn cue(&self, c: &Cue) -> bool {
+        self.cues.contains(c.id.as_str()) || self.groups.iter().any(|g| inside(&c.group, g))
+    }
+}
+
+/// Give everything `who` names what `clip` and `cue` make of it. `None`: it is to go.
+pub(crate) fn each(state: &State, who: &Who, live: bool, clip: impl Fn(&Clip) -> Result<Option<Clip>>, cue: impl Fn(&Cue) -> Result<Option<Cue>>) -> Result<Option<Timeline>> {
+    let Some(tl) = state.timeline.as_ref().filter(|tl| tl.clips.iter().any(|c| who.clip(c)) || cues(tl).iter().any(|c| who.cue(c))) else { return Ok(None) };
+    if live && cues(tl).iter().any(|c| who.cue(c)) && tl.captions.as_ref().is_some_and(|c| c.locked) {
+        return Err(invalid(format!("group {:?} has captions in it or behind it, and the caption track is locked; unlock it with set_caption_track first", who.groups[0])));
+    }
+    let clips = tl.clips.iter().map(|c| if who.clip(c) { clip(c) } else { Ok(Some(c.clone())) });
     let clips = clips.filter_map(Result::transpose).collect::<Result<_>>()?;
-    let all = cues(tl).iter().map(|c| if inside(&c.group, group) { cue(c) } else { Ok(Some(c.clone())) });
+    let all = cues(tl).iter().map(|c| if who.cue(c) { cue(c) } else { Ok(Some(c.clone())) });
     let all = all.filter_map(Result::transpose).collect::<Result<_>>()?;
-    placed(tl, clips, all, |c| live && inside(&c.group, group)).map(Some)
+    placed(tl, clips, all, |c| live && who.cue(c)).map(Some)
 }
 
 /// What takes the timeline back to `was`. `None`: its clips and cues are the same.
@@ -222,18 +268,20 @@ fn kind(stream: Stream) -> &'static str {
 }
 
 /// The timeline with a group `by` later. A clip that stays and is in the way is named.
-pub(crate) fn moved(state: &State, group: &str, by: Time, live: bool) -> Result<Option<Timeline>> {
+pub(crate) fn moved(state: &State, group: &str, along: Option<&Along>, by: Time, live: bool) -> Result<Option<Timeline>> {
+    let who = Who::with(group, along);
+    let of = |path: &Option<String>| if inside(path, group) { format!("of group {group:?}") } else { format!("which moves along with group {group:?},") };
     let there = |c: &Clip| -> Result<Option<Clip>> {
         let now = Clip { start: c.start.plus(by)?, ..c.clone() };
         if now.start.is_negative() {
-            return Err(invalid(format!("clip {:?} of group {group:?} would start at {} s, before the timeline", c.id, now.start)));
+            return Err(invalid(format!("clip {:?} {} would start at {} s, before the timeline", c.id, of(&c.group), now.start)));
         }
         let until = end(&now)?;
-        let stays = state.timeline.iter().flat_map(|tl| &tl.clips).filter(|o| !inside(&o.group, group) && (o.stream, o.track) == (c.stream, c.track));
+        let stays = state.timeline.iter().flat_map(|tl| &tl.clips).filter(|o| !who.clip(o) && (o.stream, o.track) == (c.stream, c.track));
         for o in stays {
             if o.start < until && now.start < end(o)? {
                 let kind = kind(o.stream);
-                return Err(invalid(format!("clip {:?} of group {group:?} would be at {} .. {until} s on {kind} track {}, where clip {:?} is at {} .. {} s; nothing was moved. Move or trim that one first, or go another way", c.id, now.start, c.track, o.id, o.start, end(o)?)));
+                return Err(invalid(format!("clip {:?} {} would be at {} .. {until} s on {kind} track {}, where clip {:?} is at {} .. {} s; nothing was moved. Move or trim that one first{}", c.id, of(&c.group), now.start, c.track, o.id, o.start, end(o)?, if along.is_none() && by.is_positive() { ", or give push true to move what comes later along" } else { "" })));
             }
         }
         Ok(Some(now))
@@ -242,11 +290,69 @@ pub(crate) fn moved(state: &State, group: &str, by: Time, live: bool) -> Result<
         let mut now = c.clone();
         now.to(c.start.plus(by)?)?;
         if now.start.is_negative() {
-            return Err(invalid(format!("caption {:?} of group {group:?} would start at {} s, before the timeline", c.id, now.start)));
+            return Err(invalid(format!("caption {:?} {} would start at {} s, before the timeline", c.id, of(&c.group), now.start)));
         }
         Ok(Some(now))
     };
-    each(state, group, live, there, cue)
+    each(state, &who, live, there, cue)
+}
+
+/// `move_group` with `push`: the same edit with what moves along, and what to
+/// say of it. What comes later on a track of the group's clips goes along, and
+/// on that of the captions when it has any, as with `set_speed`; and a group
+/// goes whole, or its pictures would leave their captions and titles.
+pub(crate) fn pushed(state: &State, op: &Op) -> Result<(Op, Vec<String>)> {
+    let Op::MoveGroup { group, dx, dy, by, delta_frames, .. } = op else { return Err(invalid("not a move_group")) };
+    let time = groups::step(state, *by, *delta_frames)?.filter(|t| !t.is_zero()).ok_or_else(|| invalid("push is for a move in time: give by or delta_frames"))?;
+    let Some(tl) = &state.timeline else { return Err(invalid("this project has no timeline")) };
+    let own: Vec<&Clip> = clips_in(state, group).collect();
+    let mut last: std::collections::BTreeMap<(Stream, u32), Time> = Default::default();
+    for c in &own {
+        let e = last.entry((c.stream, c.track)).or_insert(Time::ZERO);
+        *e = (*e).max(end(c)?);
+    }
+    let later = tl.clips.iter().filter(|c| !inside(&c.group, group) && last.get(&(c.stream, c.track)).is_some_and(|e| c.start >= *e)).collect();
+    let mut with = speed::along(tl, later);
+    let spoken = cues_in(state, group).map(|c| c.end).max();
+    let mut lines: Vec<&Cue> = cues(tl).iter().filter(|c| !inside(&c.group, group) && spoken.is_some_and(|e| c.start >= e)).collect();
+    let unit = |path: &Option<String>| crate::stretch::unit(path.as_deref(), group);
+    let mut units: Vec<String> = with.iter().filter_map(|(c, _)| unit(&c.group)).chain(lines.iter().filter_map(|c| unit(&c.group))).collect();
+    units.sort();
+    units.dedup();
+    let in_unit = |path: &Option<String>| units.iter().any(|u| inside(path, u));
+    for c in tl.clips.iter().filter(|c| in_unit(&c.group)) {
+        if !with.iter().any(|(w, _)| w.id == c.id) {
+            with.push((c, c));
+        }
+    }
+    lines.extend(cues(tl).iter().filter(|c| in_unit(&c.group)));
+    lines.sort_by_key(|c| (c.start, &c.id));
+    lines.dedup_by_key(|c| &c.id);
+    let ours = own.iter().map(|c| Ok(Clip { start: c.start.plus(time)?, ..(*c).clone() })).collect::<Result<Vec<_>>>()?;
+    let goes: HashSet<&str> = own.iter().map(|c| c.id.as_str()).chain(with.iter().map(|(c, _)| c.id.as_str())).collect();
+    let stay: Vec<&Clip> = tl.clips.iter().filter(|c| !goes.contains(c.id.as_str())).chain(&ours).collect();
+    speed::moved(&with, time, &stay)?;
+
+    let mut said = Vec::new();
+    let many = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    if !(with.is_empty() && lines.is_empty()) {
+        let named: Vec<String> = units.iter().take(3).map(|u| format!("{u:?}")).collect();
+        let more = units.len().saturating_sub(3);
+        let of = if units.is_empty() { String::new() } else { format!(", among them all of {}{}", named.join(", "), if more > 0 { format!(" and {more} more groups") } else { String::new() }) };
+        said.push(format!("moved along with group {group:?} by {time} s: {} and {}{of}", many(with.len(), "clip"), many(lines.len(), "caption")));
+    }
+    // What stays while the picture or sound under it goes.
+    let singles: Vec<&Clip> = with.iter().map(|(c, _)| *c).filter(|c| !in_unit(&c.group)).collect();
+    let over = |start: Time, to: Option<Time>| singles.iter().any(|c| end(c).is_ok_and(|e| start >= c.start && start < e && to.is_none_or(|t| t > c.start)));
+    let behind = cues(tl).iter().filter(|c| !inside(&c.group, group) && !lines.iter().any(|l| l.id == c.id) && over(c.start, Some(c.end))).count();
+    let titles = state.layers.iter().filter(|l| !groups::of(l).is_some_and(|p| within(p, group) || units.iter().any(|u| within(p, u))) && l.time().is_some_and(|(s, d)| d.is_some() && over(s, None))).count();
+    if behind + titles > 0 {
+        said.push(format!("{} and {} stay where they were, though clips under them moved along: only what is in a group goes with its clips. Move them too, or put each part in a group first", many(behind, "caption"), many(titles, "layer")));
+    }
+    let ids = |of: Vec<&String>| of.into_iter().cloned().collect::<Vec<_>>();
+    let along = Along { clips: ids(singles.iter().map(|c| &c.id).collect()), cues: ids(lines.iter().filter(|c| !in_unit(&c.group)).map(|c| &c.id).collect()), groups: units.clone() };
+    let along = (along != Along::default()).then(|| Box::new(along));
+    Ok((Op::MoveGroup { group: group.clone(), dx: *dx, dy: *dy, by: *by, delta_frames: *delta_frames, push: false, along }, said))
 }
 
 /// Held of a state once an edit is done: linked clips are in one group or in
@@ -334,15 +440,57 @@ pub fn written(state: State) -> State {
     out
 }
 
-/// What to say of groups that an edit hid, whose sound goes with the picture.
-pub(crate) fn silenced(before: &State, after: &State) -> Option<String> {
-    let heard = |c: &&Clip| c.stream == Stream::Audio;
-    let new = |g: &&groups::LayerGroup| g.hidden && !before.layer_groups.iter().any(|b| b.group == g.group && b.hidden) && clips_in(after, &g.group).any(|c| heard(&c));
-    let groups: Vec<&groups::LayerGroup> = after.layer_groups.iter().filter(new).collect();
+/// How many captions of a group a new caption track no longer has.
+pub(crate) fn cues_gone(before: &State, after: &State) -> Vec<String> {
+    let there: HashSet<&str> = after.timeline.iter().flat_map(cues).map(|c| c.id.as_str()).collect();
+    let mut left: std::collections::BTreeMap<&str, usize> = Default::default();
+    for c in before.timeline.iter().flat_map(cues).filter(|c| !there.contains(c.id.as_str())) {
+        if let Some(group) = &c.group {
+            *left.entry(group).or_default() += 1;
+        }
+    }
+    let one = |(group, n): (&str, usize)| format!("{n} caption{} left group {group:?}: the new caption track has none with {} id{}", if n == 1 { "" } else { "s" }, if n == 1 { "its" } else { "their" }, if n == 1 { "" } else { "s" });
+    crate::notes::few(left.into_iter().map(one).collect())
+}
+
+/// Everything that is hidden with a group, by its kind and id, with its group.
+fn dark(state: &State) -> HashMap<(&'static str, &str), &str> {
+    let mut out = HashMap::new();
+    if !state.layer_groups.iter().any(|g| g.hidden) {
+        return out;
+    }
+    let tl = state.timeline.iter();
+    let clips = tl.clone().flat_map(|tl| &tl.clips).map(|c| (if c.stream == Stream::Audio { "sound" } else { "picture" }, c.id.as_str(), &c.group));
+    let all = clips.chain(tl.flat_map(cues).map(|c| ("caption", c.id.as_str(), &c.group)));
+    out.extend(all.filter(|(_, _, g)| hidden(state, g)).filter_map(|(kind, id, g)| Some(((kind, id), g.as_deref()?))));
+    let layers = state.layers.iter().filter_map(|l| Some((l.id(), groups::of(l)?)));
+    out.extend(layers.filter(|(_, g)| groups::around(state, Some(g)).any(|g| g.hidden)).map(|(id, g)| (("layer", id), g)));
+    out
+}
+
+/// What to say of what an edit hid with a group: by hiding the group, or by
+/// putting it in one that is hidden. A sound goes silent with the picture.
+pub(crate) fn darkened(before: &State, after: &State) -> Option<String> {
+    let (was, now) = (dark(before), dark(after));
+    let clips: HashSet<&str> = before.timeline.iter().flat_map(|tl| tl.clips.iter().map(|c| c.id.as_str())).collect();
+    // A half of a clip that was hidden already is nothing new.
+    let half = |kind: &str, id: &str| matches!(kind, "sound" | "picture") && !clips.contains(id);
+    let new: Vec<(&str, &str)> = now.iter().filter(|(of, _)| !was.contains_key(of) && !half(of.0, of.1)).map(|((kind, _), group)| (*kind, *group)).collect();
+    let shut = |path: &str, state: &State| groups::around(state, Some(path)).find(|g| g.hidden).map(|g| g.group.clone());
+    let mut groups: Vec<String> = new.iter().filter_map(|(_, path)| shut(path, after)).collect();
+    groups.sort();
+    groups.dedup();
     let first = groups.first()?;
-    let count: usize = groups.iter().map(|g| clips_in(after, &g.group).filter(heard).count()).sum();
+    let count = |kind: &str| new.iter().filter(|(k, _)| *k == kind).count();
+    let entered = new.iter().any(|(_, path)| shut(path, after).is_some_and(|g| before.layer_groups.iter().any(|b| b.group == g && b.hidden)));
+    // Layers that were hidden as asked need no word.
+    if new.iter().all(|(k, _)| *k == "layer") && !entered {
+        return None;
+    }
+    let listed: Vec<String> = ["picture", "sound", "caption", "layer"].iter().filter(|k| count(k) > 0).map(|k| format!("{} {k}{}", count(k), if count(k) == 1 { "" } else { "s" })).collect();
     let more = if groups.len() > 1 { format!(" and {} more", groups.len() - 1) } else { String::new() };
-    Some(format!("group {:?}{more} is hidden and its sound is silent with it: {count} sound clip{}. To hide only the picture, leave the sound out of the group or hide its video track", first.group, if count == 1 { "" } else { "s" }))
+    let silent = if count("sound") > 0 { "; what is hidden with its group is silent too. To hide only the picture, leave the sound out of the group or hide its video track" } else { "" };
+    Some(format!("group {first:?}{more} is hidden, and with it now {}{silent}", listed.join(", ")))
 }
 
 /// Put clips, cues and layers in a group, or with `None` in none, by their ids.

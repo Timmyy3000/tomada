@@ -61,7 +61,7 @@ fn things(state: &State, from: Time, to: Time) -> Result<Vec<Thing>> {
 
 /// The outermost group round `path` that is not round `group` as well: what
 /// goes into `group` as a whole. `None`: it is in no such group.
-fn unit(path: Option<&str>, group: &str) -> Option<String> {
+pub(crate) fn unit(path: Option<&str>, group: &str) -> Option<String> {
     let path = path?;
     let ends = path.match_indices('/').map(|(i, _)| i).chain([path.len()]);
     ends.map(|i| &path[..i]).find(|outer| !within(group, outer)).map(str::to_string)
@@ -87,11 +87,11 @@ fn listed<'a>(things: impl Iterator<Item = &'a Thing>) -> String {
 }
 
 /// Cut every clip that lies over an edge of the stretch, unless it is in the
-/// group already. What is linked is cut at the same moment.
+/// group already or in another one: that goes in whole or not at all. What is linked is cut at the same moment.
 fn cuts(links: &mut Links, state: &mut State, group: &str, edges: [Time; 2], (rev, nth): (i64, usize), check: &dyn AssetCheck) -> Result<Vec<Step>> {
     let mut out = Vec::new();
     let over = |tl: &Timeline, at: Time| -> Option<Clip> {
-        let crosses = |c: &&Clip| c.start < at && footage::end(c).is_ok_and(|e| at < e) && !c.group.as_deref().is_some_and(|g| within(g, group));
+        let crosses = |c: &&Clip| c.start < at && footage::end(c).is_ok_and(|e| at < e) && !c.group.as_deref().is_some_and(|g| within(g, group)) && unit(c.group.as_deref(), group).is_none();
         // The picture first, so that its sound is named after it.
         tl.clips.iter().filter(crosses).min_by_key(|c| c.stream != Stream::Video).cloned()
     };
@@ -101,7 +101,8 @@ fn cuts(links: &mut Links, state: &mut State, group: &str, edges: [Time; 2], (re
             let new = crate::links::free_id(tl, format!("{}-from-{}", c.id, at.to_string().replace('/', "-")), &[]);
             let op = Op::SplitClip { id: c.id.clone(), at: Some(at), frame: None, new_id: Some(new), source_in: None, alone: false, links: None };
             for step in links.spread(state, &op, rev, nth, check)? {
-                state::apply(state, &step.op, rev, nth, Some(check)).map_err(|e| step.refused(e))?;
+                // One op of a batch: what holds only at its end is not asked here.
+                state::apply_new(state, &step.op, rev, nth, check, &mut crate::locks::Held::default()).map_err(|e| step.refused(e))?;
                 out.push(step);
             }
         }
@@ -146,17 +147,23 @@ pub(crate) fn spread(links: &mut Links, state: &State, op: &Op, rev: i64, nth: u
         kept.into_iter().for_each(|i| comes[i] = false);
     }
     let new = |i: &usize| comes[*i] && !there(&all[*i]);
-    let left: Vec<&Thing> = (0..all.len()).filter(|i| !comes[*i] && all[*i].touches).map(|i| &all[i]).collect();
+    let out: Vec<usize> = (0..all.len()).filter(|i| !comes[*i] && all[*i].touches).collect();
+    let left: Vec<&Thing> = out.iter().map(|i| &all[*i]).collect();
+    let mut others: Vec<&str> = out.iter().filter_map(|i| units[*i].as_deref()).collect();
+    let of_others = others.len();
+    others.sort();
+    others.dedup();
+    let others = if others.is_empty() { String::new() } else { format!(", {of_others} of them in group{} {}", if others.len() == 1 { "" } else { "s" }, names(&others)) };
     // Whole for itself, and kept back by another.
     let held = left.iter().filter(|t| t.inside).count();
     let why = if held == 0 { String::new() } else { format!(" ({held} of them because of what they are linked or grouped with)") };
-    let clip = left.iter().any(|t| t.kind == Kind::Clip && !t.inside);
+    let clip = out.iter().any(|i| all[*i].kind == Kind::Clip && !all[*i].inside && units[*i].is_none());
     let hint = if clip && !split { ". split true cuts the clips there" } else { "" };
-    let missing = (!left.is_empty()).then(|| format!("{} not wholly in {from} .. {to} s{why}", listed(left.iter().copied())));
+    let missing = (!left.is_empty()).then(|| format!("{} not wholly in {from} .. {to} s{why}{others}", listed(left.iter().copied())));
     if !(0..all.len()).any(|i| new(&i)) {
         let already = all.iter().any(|t| there(t) && t.inside);
         let what = if already { "nothing more lies" } else { "nothing lies" };
-        return Err(invalid(format!("{what} wholly in {from} .. {to} s to put in group {group:?}{}", missing.map(|m| format!(": {m}{hint}")).unwrap_or_default())));
+        return Err(invalid(format!("{what} wholly in {from} .. {to} s to put in group {group:?}{}", missing.map(|m| format!(": {m}{hint}")).unwrap_or_default() + if already { ". group_range changes nothing" } else { "" })));
     }
     // A group goes in whole, with what is set on it.
     let mut whole: Vec<&String> = (0..all.len()).filter(new).filter_map(|i| units[i].as_ref()).collect();

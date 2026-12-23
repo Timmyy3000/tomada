@@ -351,9 +351,12 @@ impl Kept {
                 return refusal(&format!("caption {:?} would come into what", c.id), &c.group);
             }
         }
-        if transitions_of(after, &self.clips) != self.transitions {
-            let group = self.clips.values().next().and_then(|c| c.group.clone());
-            return refusal("a transition of a clip", &group);
+        let now = transitions_of(after, &self.clips);
+        let other = self.transitions.iter().find(|t| !now.contains(t)).or(now.iter().find(|t| !self.transitions.contains(t)));
+        if let Some(t) = other {
+            // Of its two clips the one that is locked.
+            let clip = self.clips.get(&t.from).or(self.clips.get(&t.to));
+            return refusal(&format!("transition {:?} is on clip {:?}, which", t.id, clip.map_or("", |c| c.id.as_str())), &clip.and_then(|c| c.group.clone()));
         }
         Ok(())
     }

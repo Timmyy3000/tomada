@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.51.0";
+pub const CONTRACT_VERSION: &str = "0.52.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1444,6 +1444,14 @@ pub enum Op {
         by: Option<Time>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delta_frames: Option<i64>,
+        /// Make room: what comes later on the tracks of the group's clips, and
+        /// captions after its own, move along by the same time, with all they
+        /// are linked with and the whole of the groups they are in.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        push: bool,
+        /// Set by the engine for `push`: what moves along. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        along: Option<Box<crate::footage::Along>>,
     },
     /// Moves one end of a group in time. A layer that is on screen past the
     /// new end is cut there; one at the old end follows when the group grows.

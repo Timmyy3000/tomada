@@ -6,7 +6,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{Animated, Clip, Code, Cue, Edge, Error, GroupState, Keyframes, Layer, LayerPlace, Op, Result, State, Time, MAX_KEYS, MAX_SCALE, Timeline};
-use crate::footage;
+use crate::footage::{self, Who};
+use crate::links::{partners, source_ends};
 use crate::staging::{self, Anchor, Times};
 use crate::state::{place_of, put_layer, AssetCheck};
 
@@ -239,10 +240,10 @@ fn settle(state: &mut State, layers: Vec<Layer>, groups: Vec<LayerGroup>, tl: Op
     undo
 }
 
-/// Give every layer of `group` what `change` makes of it.
-fn each(state: &State, group: &str, mut change: impl FnMut(&mut Layer) -> Result<()>) -> Result<Vec<Layer>> {
+/// Give every layer of `groups` what `change` makes of it.
+fn each(state: &State, groups: &[&str], mut change: impl FnMut(&mut Layer) -> Result<()>) -> Result<Vec<Layer>> {
     let mut layers = state.layers.clone();
-    for layer in layers.iter_mut().filter(|l| holds(group)(&&**l)) {
+    for layer in layers.iter_mut().filter(|l| groups.iter().any(|g| holds(g)(&&**l))) {
         change(layer)?;
         staging::check(layer)?;
     }
@@ -250,7 +251,7 @@ fn each(state: &State, group: &str, mut change: impl FnMut(&mut Layer) -> Result
 }
 
 /// Seconds from `by` or `frames`, one of the two.
-fn step(state: &State, by: Option<Time>, frames: Option<i64>) -> Result<Option<Time>> {
+pub(crate) fn step(state: &State, by: Option<Time>, frames: Option<i64>) -> Result<Option<Time>> {
     let need = || invalid("a group's layers are placed in time on a timeline, and this project has none. Create the project with frame_rate");
     match (by, frames) {
         (Some(_), Some(_)) => Err(invalid("give the time in seconds or in delta_frames, not both")),
@@ -325,14 +326,27 @@ fn trim_to(state: &State, group: &str, was: Option<Time>, to: Option<Time>, delt
 
 /// The edits of its clips that a `trim_group` comes to, after its own of the
 /// layers and captions.
-pub(crate) fn trims(state: &State, group: &str, edge: Edge, to: Option<Time>, delta_frames: Option<i64>) -> Result<Vec<Op>> {
+pub(crate) fn trims(state: &State, group: &str, edge: Edge, to: Option<Time>, delta_frames: Option<i64>, check: &dyn AssetCheck) -> Result<Vec<Op>> {
     let Some((from, until)) = span(state, group)? else { return Ok(Vec::new()) };
     let was = if edge == Edge::Start { Some(from) } else { until };
     let trim = Trim { edge, to: trim_to(state, group, was, to, delta_frames)?, was };
     let mut out = Vec::new();
     for c in footage::clips_in(state, group) {
         if trim.of(&format!("clip {:?} plays", c.id), c.start, Some(footage::end(c)?))?.is_some() {
-            out.push(Op::TrimClip { id: c.id.clone(), edge, to: Some(trim.to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false });
+            let mut to = trim.to;
+            // As a linked clip does, a sound that is over sooner in its file than its picture ends there.
+            let over = |c: &Clip| -> Result<Option<Time>> { source_ends(c, check)?.map(|e| c.shows_at(e)).transpose() };
+            if let (Edge::End, Some(last)) = (edge, over(c)?.filter(|last| *last < to)) {
+                let tl = state.timeline.as_ref().expect("it has a clip");
+                let mut others = partners(tl, c);
+                if others.try_fold(false, |any, p| Ok::<_, Error>(any || over(p)?.is_none_or(|e| e > last)))? {
+                    to = last;
+                }
+                if to == footage::end(c)? {
+                    continue;
+                }
+            }
+            out.push(Op::TrimClip { id: c.id.clone(), edge, to: Some(to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false });
         }
     }
     Ok(out)
@@ -432,8 +446,13 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
             dy,
             by,
             delta_frames,
+            push,
+            along,
         } => {
             known(state, group)?;
+            if *push {
+                return Err(invalid("push comes to what moves along; it is not stored itself"));
+            }
             let by = step(state, *by, *delta_frames)?.filter(|t| !t.is_zero());
             let (dx, dy) = (dx.unwrap_or(0.0), dy.unwrap_or(0.0));
             if !(dx.is_finite() && dy.is_finite() && dx.abs() <= staging::MAX_COORDINATE && dy.abs() <= staging::MAX_COORDINATE) {
@@ -445,8 +464,9 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
             if (dx, dy) != (0.0, 0.0) && footage::any(state, group) {
                 return Err(invalid(format!("group {group:?} has clips or captions in it, which dx and dy do not move: it moves in time, by by or delta_frames. Move a clip on the canvas with set_transform, and layers by a group of their own")));
             }
-            let tl = by.map_or(Ok(None), |by| footage::moved(state, group, by, live))?;
-            let layers = each(state, group, |layer| {
+            let tl = by.map_or(Ok(None), |by| footage::moved(state, group, along.as_deref(), by, live))?;
+            let all: Vec<&str> = std::iter::once(group.as_str()).chain(along.iter().flat_map(|a| a.groups.iter().map(String::as_str))).collect();
+            let layers = each(state, &all, |layer| {
                 if (dx, dy) != (0.0, 0.0) {
                     crate::state::shift_layer(layer, dx, dy);
                 }
@@ -460,7 +480,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 Ok(())
             })?;
             let mut groups = state.layer_groups.clone();
-            for g in groups.iter_mut().filter(|g| within(&g.group, group)) {
+            for g in groups.iter_mut().filter(|g| all.iter().any(|a| within(&g.group, a))) {
                 for k in g.keyframes.iter_mut().flat_map(|l| &mut l.keys) {
                     k.at = by.map_or(Ok(k.at), |by| k.at.plus(by))?;
                 }
@@ -486,7 +506,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
             let was = if *edge == Edge::Start { Some(from) } else { until };
             let to = trim_to(state, group, was, *to, *delta_frames)?;
             let trim = Trim { edge: *edge, to, was };
-            let layers = each(state, group, |layer| {
+            let layers = each(state, &[group.as_str()], |layer| {
                 let (start, end) = times(layer)?;
                 let Some((start, end)) = trim.of(&format!("layer {:?} is on screen", layer.id()), start, end)? else { return Ok(()) };
                 let duration = end.map(|e| e.minus(start)).transpose()?;
@@ -499,7 +519,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 Ok(Some(new.map_or_else(|| c.clone(), |(start, end)| Cue { start, end: end.unwrap_or(c.end), ..c.clone() })))
             };
             let some = footage::cues_in(state, group).next().is_some();
-            let tl = if some { footage::each(state, group, live, |c| Ok(Some(c.clone())), cue)? } else { None };
+            let tl = if some { footage::each(state, &Who::group(group), live, |c| Ok(Some(c.clone())), cue)? } else { None };
             let groups = state.layer_groups.clone();
             settle(state, layers, groups, tl)
         }
@@ -562,7 +582,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                     )));
                 }
             }
-            let layers = each(state, group, |layer| {
+            let layers = each(state, &[group.as_str()], |layer| {
                 let s = layer.staging_mut().expect("only these are in a group");
                 s.group = s.group.as_deref().and_then(place);
                 Ok(())
@@ -576,14 +596,14 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 }
             }
             let path = |g: &Option<String>| g.as_deref().and_then(place);
-            let tl = footage::each(state, group, live, |c| Ok(Some(Clip { group: path(&c.group), ..c.clone() })), |c| Ok(Some(Cue { group: path(&c.group), ..c.clone() })))?;
+            let tl = footage::each(state, &Who::group(group), live, |c| Ok(Some(Clip { group: path(&c.group), ..c.clone() })), |c| Ok(Some(Cue { group: path(&c.group), ..c.clone() })))?;
             settle(state, layers, groups, tl)
         }
         Op::RemoveGroup { group } => {
             known(state, group)?;
             let layers = state.layers.iter().filter(|l| !holds(group)(l)).cloned().collect();
             let groups = state.layer_groups.iter().filter(|g| !within(&g.group, group)).cloned().collect();
-            let tl = footage::each(state, group, live, |_| Ok(None), |_| Ok(None))?;
+            let tl = footage::each(state, &Who::group(group), live, |_| Ok(None), |_| Ok(None))?;
             settle(state, layers, groups, tl)
         }
         Op::RestoreLayers { layers, gone, changed, groups, footage } => {

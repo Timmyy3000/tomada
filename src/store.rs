@@ -1192,7 +1192,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
         };
         for step in steps {
             let op = &step.op;
-            let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
+            let before = matches!(op, Op::TrimClip { .. } | Op::SetCaptions { .. }).then(|| state.clone());
             let transitions = transitions_of(&state);
             let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
                 Ok(done) => done,
@@ -1211,6 +1211,11 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             };
             if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
                 notes.extend(state::trim_notes(before, &state, id));
+            }
+            if let (Op::SetCaptions { .. }, Some(before)) = (op, &before) {
+                let gone = crate::footage::cues_gone(before, &state);
+                told |= !gone.is_empty();
+                notes.extend(gone);
             }
             if matches!(inv, Op::RestoreTransitions { .. }) {
                 notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
