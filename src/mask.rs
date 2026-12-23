@@ -68,7 +68,8 @@ pub struct Mask {
     pub grow: f64,
     /// How far the edge is cleaned, 0 to 1. Where the picture is part
     /// see-through it still holds the old background: there it takes on the
-    /// colour of what shows next to it.
+    /// colour of what shows next to it. How see-through it is, is read from the
+    /// picture where the two sides differ in colour.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub clean_edge: f64,
     /// What the mask hides shows after all, blurred by this radius in canvas

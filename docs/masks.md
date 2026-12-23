@@ -44,7 +44,7 @@ And for any of them:
 | `invert` | Show what would be hidden and hide what would show. |
 | `grow` | Move the edge outward by up to 100 pixels, or inward when negative. Corners grow round. |
 | `feather` | Soften the edge by up to 100 pixels, half to each side: a Gaussian with σ = feather / 3, after `grow`. |
-| `clean_edge` | 0 to 1. Where the edge is part see-through the picture still has the old background in it, a pale rim on a dark page. At 1 it takes the colour of what shows beside it. `matte_make` gives 1 in its mask; elsewhere it is 0. |
+| `clean_edge` | 0 to 1. Where the edge is part see-through the picture still has the old background in it, a pale rim on a dark page. At 1 it takes the colour of what shows beside it, and how see-through each pixel is comes from the picture itself: hair is as fine and as steady as it was filmed, also where the matte is coarse. Where the person and the room have the same colour the matte stays as it is. `matte_make` gives 1 in its mask; elsewhere it is 0. |
 | `background_blur` | Show the rest after all, blurred by this radius (0 to 100 pixels, σ = radius / 3) as if what the mask shows were not there: the gap is filled from around it. |
 | `background_only` | With `background_blur`: show only that background, for things that go in front of it and behind the person. |
 

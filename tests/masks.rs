@@ -715,6 +715,29 @@ fn a_clean_edge_has_nothing_of_the_old_background() {
 }
 
 #[test]
+fn an_edge_is_as_still_as_the_picture() {
+    let root = Root::new("steady");
+    red_in_blue(&root);
+    // The matte is hard, and jumps three pixels to and fro over an edge that holds still.
+    let hard = "255*gt(X,159+3*mod(N,2))";
+    root.media("jumpy.mkv", &format!("color=black:size={W}x{H}:rate=30:duration=2,format=rgb24"), &format!("geq=r='{hard}':g='{hard}':b='{hard}'"));
+    let mut s = Studio::new(&root);
+    let (person, matte) = (s.import("person.mkv"), s.import("jumpy.mkv"));
+    s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 2 }]));
+    // How much changes from one frame to the next, and how far the edge is from the one filmed.
+    let look = |s: &mut Studio| {
+        let (a, b) = (s.frame(4), s.frame(5));
+        let off = |rgb: &[u8]| (140..180).map(|x| (at(rgb, x, 90) - ((x as f64 - 155.5) / 8.0).clamp(0.0, 1.0)).abs()).sum::<f64>();
+        ((140..180).map(|x| (at(&a, x, 90) - at(&b, x, 90)).abs()).sum::<f64>(), off(&a).max(off(&b)))
+    };
+    s.mask(json!({ "matte": matte }));
+    let before = look(&mut s);
+    s.mask(json!({ "matte": matte, "clean_edge": 1 }));
+    let after = look(&mut s);
+    assert!(after.0 < before.0 / 2.0 && after.1 < before.1 / 2.0, "{before:?}, then {after:?}");
+}
+
+#[test]
 fn a_soft_background_has_nothing_of_the_person_in_it() {
     let root = Root::new("behind");
     red_in_blue(&root);

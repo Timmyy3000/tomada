@@ -28,12 +28,13 @@ pub struct Pipes {
     side: RenderPipeline,
     spread: RenderPipeline,
     own: RenderPipeline,
+    refine: RenderPipeline,
     /// With the picture's own background behind it, made soft.
     pub before: RenderPipeline,
     pub before_added: RenderPipeline,
     pub before_solo: RenderPipeline,
     before_layout: BindGroupLayout,
-    /// For four textures.
+    /// For five textures.
     edge_layout: BindGroupLayout,
 }
 
@@ -50,6 +51,7 @@ pub enum Pipe {
     Side,
     Spread,
     Own,
+    Refine,
 }
 
 /// How many times smaller the picture is that fills the deep of the gap, and
@@ -63,10 +65,11 @@ const EDGE_GRID: u32 = 960;
 const EDGE_SMALLER: u32 = 8;
 
 /// What is known of a mask's edge: the colour of the side the mask is white on
-/// and of the other, and the mask as it was uploaded.
+/// and of the other, and the mask itself, softened.
 pub struct Sides {
-    pub white: TextureView,
-    pub black: TextureView,
+    white: TextureView,
+    black: TextureView,
+    soft: TextureView,
 }
 
 pub struct Pass {
@@ -126,7 +129,7 @@ impl Pipes {
         });
         let edge_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mask edge"),
-            entries: &[uniform, texture(1), texture(2), texture(3), texture(4)],
+            entries: &[uniform, texture(1), texture(2), texture(3), texture(4), texture(5)],
         });
         let of = |layout: &BindGroupLayout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -168,6 +171,7 @@ impl Pipes {
         let (load, seed, flood, edge) = (float("fs_load"), float("fs_seed"), float("fs_flood"), float("fs_edge"));
         let (apart, small, fill) = (float("fs_apart"), float("fs_small"), float("fs_fill"));
         let (side, spread) = (float("fs_side"), float("fs_spread"));
+        let refine = pipe_in(&whole_edge, "fs_refine", TextureFormat::Rgba16Float, None);
         let own = pipe_in(&whole_edge, "fs_own", TextureFormat::Rgba16Float, None);
         let before = pipe_in(&whole_before, "fs_before", TextureFormat::Rgba8Unorm, Some(premultiplied_over));
         let plate = pipe("fs_masked", TextureFormat::Rgba8Unorm, Some(over));
@@ -202,6 +206,7 @@ impl Pipes {
             side,
             spread,
             own,
+            refine,
             before,
             before_added,
             before_solo,
@@ -223,6 +228,7 @@ impl Pipes {
             Pipe::Side => &self.side,
             Pipe::Spread => &self.spread,
             Pipe::Own => &self.own,
+            Pipe::Refine => &self.refine,
         }
     }
 
@@ -298,7 +304,24 @@ impl Pipes {
             let far = soften(little, small, 2.0 * unit, lent, passes);
             add("one side spread", Pipe::Spread, (w, h), by, &near, &far, passes)
         };
-        Sides { white: side(0.0), black: side(1.0) }
+        let (white, black) = (side(0.0), side(1.0));
+        Sides { white, black, soft }
+    }
+
+    /// The passes that read the unsure edge of the mask `source` from `picture`,
+    /// by `clean` from 0 to 1, and where that ends up.
+    pub fn refined(&self, mask: &Image, source: &TextureView, sides: &Sides, picture: &TextureView, clean: f64, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
+        let size = (mask.width, mask.height);
+        let target = (lent.target)("edge from the picture", size.0, size.1);
+        let uniform = (lent.uniform)("mask", &[clean as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        passes.push(Pass {
+            label: "edge from the picture",
+            pipe: Pipe::Refine,
+            target: target.clone(),
+            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, source, &sides.white, &sides.black, &sides.soft]),
+        });
+        // The noise of the picture goes, and the steps of a small matte with it.
+        soften(target, size, 0.6 * clean * (mask.height as f64 / 400.0).max(1.0), lent, passes)
     }
 
     /// The pass that gives `picture`, `size` pixels large, its own colours along
@@ -312,7 +335,7 @@ impl Pipes {
             label: "own colours",
             pipe: Pipe::Own,
             target: target.clone(),
-            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, source, front, back]),
+            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, source, front, back, &sides.soft]),
         });
         target
     }

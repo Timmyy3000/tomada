@@ -12,6 +12,7 @@ struct M {
 // Only of the pipelines that take more than two.
 @group(0) @binding(3) var three: texture_2d<f32>;
 @group(0) @binding(4) var four: texture_2d<f32>;
+@group(0) @binding(5) var five: texture_2d<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -264,6 +265,30 @@ fn fs_side(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let s = textureLoad(one, vec2<i32>(pos.xy), 0) + mixed(two, pos.xy / m.a.x) * 0.01;
     return vec4<f32>(s.rgb / max(s.a, 0.000001), smoothstep(0.0002, 0.002, s.a));
+}
+
+// The mask `two`, its unsure edge read from the picture `one` instead: how far
+// its colour is from that of the black side, `four`, to that of the white one,
+// `three`. So hair is as fine and as still as it was filmed, and nothing of
+// another frame is in it. Where the two sides look alike the mask stays as it is,
+// and it never strays from the soft mask `five`. a.x: how far.
+@fragment
+fn fs_refine(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let v = textureLoad(two, vec2<i32>(pos.xy), 0).r;
+    let at = pos.xy / vec2<f32>(textureDimensions(two));
+    let field = at * vec2<f32>(textureDimensions(five));
+    let near = between(five, field);
+    if (near <= 0.02 || near >= 0.98) {
+        return vec4<f32>(v);
+    }
+    let white = mixed(three, field);
+    let black = mixed(four, field);
+    let way = white.rgb - black.rgb;
+    let apart = dot(way, way);
+    let tell = smoothstep(0.006, 0.04, apart) * white.a * black.a;
+    let c = mixed(one, at * vec2<f32>(textureDimensions(one))).rgb;
+    let seen = clamp(dot(c - black.rgb, way) / max(apart, 0.001), smoothstep(0.6, 0.98, near), smoothstep(0.02, 0.4, near));
+    return vec4<f32>(mix(v, seen, tell * m.a.x));
 }
 
 // The picture `one` without the hidden side's colour `four` where the mask `two`

@@ -1089,8 +1089,7 @@ impl Renderer {
                 ]
                 .map(|v| v as f32);
                 if let Some(mask) = plate.mask {
-                    let source = self.masks.upload(mask, &lent);
-                    let shown = self.masks.plan(mask, &source, &lent, &mut mask_passes);
+                    let mut source = self.masks.upload(mask, &lent);
                     let grid = [mask.fit.width as f64 / plate.width, mask.fit.height as f64 / plate.height, mask.fit.margin as f64, mask.invert as u8 as f64].map(|v| v as f32);
                     let edge = mask.edge;
                     let soft = edge.background.map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
@@ -1102,8 +1101,10 @@ impl Renderer {
                     if clean > 0.0 {
                         let size = (sw as u32, sh as u32);
                         let sides = self.masks.sides(mask, &source, &src, size, &lent, &mut mask_passes);
+                        source = self.masks.refined(mask, &source, &sides, &src, clean, &lent, &mut mask_passes);
                         own = self.masks.cleaned(mask, &source, &sides, &src, size, clean, &lent, &mut mask_passes);
                     }
+                    let shown = self.masks.plan(mask, &source, &lent, &mut mask_passes);
                     let uniform = buffer("masked plate", bytemuck::cast_slice(&[&data[..], &grid[..], &behind[..]].concat()), wgpu::BufferUsages::UNIFORM);
                     if let Some(sigma) = soft {
                         let behind = self.masks.behind(mask, &src, &shown, (fw, fh), sigma, &lent, &mut mask_passes);
