@@ -12,7 +12,7 @@ A counting number and words that come one by one are each **one text layer**. It
 - `{number}` stands once in the text, where the number goes. The words round it are edited like any others.
 - The number's keys are ordinary keys, in seconds from the moment the layer appears: from, to, easing, holds, and as many as you like. Without keys it is `value`, 0 when left out.
 - `decimals` is how many digits come after the point, 0 to 6. `separator` is what stands between thousands: `","` for 1,250.5, `"."` for 1.250,5, `" "` for 1 250.5 with a space at which the number never breaks. Left out, nothing does.
-- **End the count before the layer ends.** The last frame is a little before the layer's end, so with the last key right there it still shows 98 or 99. Put that key half a second earlier, and the number also stays long enough to be read.
+- **A count ends on its last number.** The last frame lies a little before the layer's end; with the last key at the end, that frame shows the key's number all the same. One frame is too short to read, though: put the last key half a second or more before the end. A layer cut in the middle of its count stops where the count is.
 - `layer_inspect` shows the text as it reads and gives places in the stored text, as `edit_text` and `set_range` take them: every character of the number is at `{number}`.
 - A camera can look at a letter of the words beside the number, not at the number.
 - Every digit takes the same room, so what stands beside the number does not jitter. With `align` `left` only another digit moves it.

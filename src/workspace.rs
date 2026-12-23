@@ -1134,8 +1134,8 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             }
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
-        // Beside a motion, the frame's number says it already.
-        if let Some(told) = layer.told(frame)?.filter(|_| layer.rig.is_none()) {
+        // Beside a motion too: where a count arrives is not in what is stored of the layer.
+        if let Some(told) = layer.told(frame)? {
             field(&mut h, "reads", &told.name);
         }
         if let Some(looks) = layer.looks(Some(frame), &scene.files)? {
@@ -2953,7 +2953,17 @@ impl Workspace {
     /// frame rate. The assets it names are named by their content.
     fn laid_key(layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
         let moved: Vec<_> = groups::around(state, groups::of(layer)).filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, &g.keyframes)).collect();
-        serde_json::to_vec(&(state.canvas, rate, moved, order::pictured(layer))).expect("a layer serialises")
+        // Of a count to the end of the timeline, where that is.
+        let arrives = Self::arrives(layer, state, rate).ok().flatten();
+        serde_json::to_vec(&(state.canvas, rate, moved, order::pictured(layer), arrives)).expect("a layer serialises")
+    }
+
+    /// From when on a counting layer shows its last number: see [`crate::telling::arrives`].
+    fn arrives(layer: &Layer, state: &State, rate: Option<Time>) -> Result<Option<Time>> {
+        match (layer, rate) {
+            (Layer::Text(t), Some(rate)) if t.number.is_some() => crate::telling::arrives(t, layer.time(), timeline::duration(state)?, rate),
+            _ => Ok(None),
+        }
     }
 
     /// [`Workspace::lay`], with `assets` to read the embedded files it needs.
@@ -2974,7 +2984,8 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, &rest, m, span, canvas, rate)?)),
                     _ => None,
                 };
-                let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate))));
+                let arrives = Self::arrives(layer, state, rate)?;
+                let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate)), arrives));
                 Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, telling, span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {

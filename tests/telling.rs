@@ -142,6 +142,58 @@ fn a_number_counts_with_ordinary_keys() {
     assert!(at.iter().all(|x| (x - at[0]).abs() < 0.01), "{at:?}");
 }
 
+/// The last key is at the layer's end, where no frame is: the last frame shows its number.
+#[test]
+fn a_count_ends_on_its_last_number() {
+    for (name, rate) in [("30", Time::int(30)), ("23.976", Time::new(24000, 1001).unwrap())] {
+        let mut s = Studio::new(&format!("arrives-{name}"));
+        s.ws.project_create_timeline("r.toma", W as u32, H as u32, rate, None).unwrap();
+        let font = s.ws.asset_import("r.toma", "DM Sans", tomada::AssetKind::Font).unwrap().hash;
+        let mut head = 0;
+        let mut edit = |s: &mut Studio, ops: Value| {
+            head = s.ws.edit_apply("r.toma", head, &serde_json::from_value::<Vec<tomada::Op>>(ops).unwrap(), None, None).unwrap().revision;
+        };
+        let read = |s: &mut Studio, frame: i64| s.ws.layer_inspect_at("r.toma", "n", None, frame).unwrap().text;
+        let count = |more: Value| {
+            let mut op = json!({ "op": "add_text", "id": "n", "text": "{number}", "number": {}, "font": font, "size_px": 40, "x": 10, "y": 80 });
+            op.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!([op, { "op": "set_keyframes", "layer": "n", "property": "number", "keys": [{ "at": 0, "value": 0 }, { "at": 4, "value": 100 }] }])
+        };
+        // With an end of its own, and to the end of the timeline, which another layer makes.
+        let to_end = json!([{ "op": "add_vector", "id": "long", "path": "M0 0H1V1Z", "start": 0, "duration": 5 }]);
+        edit(&mut s, count(json!({ "start": 1, "duration": 4 })));
+        let last = Time::int(5).times(rate).unwrap().ceil() - 1;
+        assert_eq!((read(&mut s, last).as_str(), read(&mut s, last - 1).as_str()), ("100", "98"), "{name}");
+        // Preview, cache, a film and its frames are one picture, and it is that of the number itself.
+        let (_, clean) = s.ws.render_frame_pixels_clean("r.toma", None, last).unwrap();
+        assert!(s.ws.render_frame_pixels("r.toma", None, last).unwrap().1 == clean);
+        let film = s.ws.live_film("r.toma", None).unwrap();
+        let live = s.ws.live_frame(&film, last, (W as u32, H as u32)).unwrap();
+        let live: Vec<u8> = live.chunks_exact(live.len() / (W * H)).flat_map(|p| p[..3].to_vec()).collect();
+        assert!(live.iter().zip(&clean).all(|(a, b)| a.abs_diff(*b) <= 2));
+        let hashes = s.ws.render_range("r.toma", &format!("{name}.mkv"), None, None, None, false, true).unwrap().frame_hashes.unwrap();
+        assert_eq!(hashes[last as usize], tomada::state::sha256_hex(&clean));
+        // Cut in the middle it stops where it is, and drawn out again it arrives, or holds.
+        edit(&mut s, json!([{ "op": "set_layer", "layer": "n", "duration": 2 }]));
+        let middle = Time::int(3).times(rate).unwrap().ceil() - 1;
+        assert_eq!(read(&mut s, middle), "49", "{name}");
+        edit(&mut s, json!([{ "op": "set_layer", "layer": "n", "duration": 4 }]));
+        assert_eq!(read(&mut s, last), "100");
+        edit(&mut s, json!([{ "op": "set_layer", "layer": "n", "duration": 6 }]));
+        assert_eq!((read(&mut s, last).as_str(), read(&mut s, last + 1).as_str()), ("99", "100"), "with more to come it goes on as it was");
+        // Without an end it goes to that of the timeline, and that one can move.
+        edit(&mut s, json!([{ "op": "remove_layer", "id": "n" }]));
+        edit(&mut s, to_end);
+        edit(&mut s, count(json!({ "start": 1 })));
+        assert_eq!(read(&mut s, last), "100");
+        s.ws.render_frame_pixels("r.toma", None, last).unwrap();
+        edit(&mut s, json!([{ "op": "set_layer", "layer": "long", "duration": 8 }]));
+        assert_eq!(read(&mut s, last), "99", "the timeline goes on, and so does the count");
+        assert!(s.ws.render_frame_pixels("r.toma", None, last).unwrap().1 == s.ws.render_frame_pixels_clean("r.toma", None, last).unwrap().1);
+        s.ws.project_replay("r.toma").unwrap();
+    }
+}
+
 /// 999 to 1,000 and a number below nothing, written three ways.
 #[test]
 fn thousands_are_set_apart() {
