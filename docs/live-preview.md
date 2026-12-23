@@ -53,7 +53,7 @@ The app makes the memory, because only it can give it to the page:
 
 ## Lines
 
-The app and the engine speak in JSON, one object to a line, over the engine's stdin and stdout. Ids go up. Only the newest `show`, `play` or `rest` counts.
+The app and the engine speak in JSON, one object to a line, over the engine's stdin and stdout. Ids go up, from project to project too: a line whose id is not above the last one's counts for nothing. Only the newest `show`, `play` or `rest` counts.
 
 ```json
 {"do":"open","id":1,"project":"film.toma","width":1280,"height":720,"shared":{"handle":812,"bytes":29491776}}
@@ -69,7 +69,7 @@ The app and the engine speak in JSON, one object to a line, over the engine's st
 | `show` | One frame: paused, or under the hand while scrubbing. A soft one may come first, then the sharp one |
 | `play` | Frames from here on. Of the first, a soft one may come before the sharp one. The page moves `at` by the sound; the engine draws ahead of it. When the clock runs ahead of the picture, the engine leaves frames out until it has caught up, and some of those it hands over meanwhile are late |
 | `at` | `{"do":"at","frame":130}`, only for a local connection |
-| `close` | The project is left. The engine lets go of all that was its own and stays, with the card ready, for the next `open` |
+| `close` | The project is left. The engine lets go of all that was its own, answers `closed`, and stays, with the card ready, for the next `open` |
 | `rest` | Nothing is watched. The engine lets go of its open clips and of the card's memory |
 
 When a shown frame has rested for a moment, the engine opens the clips that come in within the next two seconds, so `show` the place where the playhead rests, also right after `open`. It opens clips ahead up to 8 in all, the nearest first. While the film plays every clip in the picture has a decoder that stays open to the end of its file, as far as there is memory for them. Clips beyond that share decoders that start anew for each frame, which is slow.
@@ -87,6 +87,7 @@ Send `rest` when the window is minimised or covered and the film is not playing.
 ```json
 {"id":1,"opened":{"frames":2196,"frame_rate":"30"}}
 {"id":3,"ended":{}}
+{"id":5,"closed":{}}
 {"id":3,"failed":{"code":"gpu_lost","message":"..."}}
 ```
 

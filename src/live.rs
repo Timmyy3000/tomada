@@ -174,7 +174,7 @@ impl Ring {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Ask {
-    /// Open a project, for frames up to a size. Answered with `opened`. With `root`, in that folder from now on.
+    /// Open a project, for frames up to a size. Answered with `opened`, or `failed`, unless a newer one came first. With `root`, in that folder from now on.
     Open { id: i32, project: String, width: u32, height: u32, #[serde(default)] shared: Option<Shared>, #[serde(default)] root: Option<PathBuf> },
     /// One frame, sharp as soon as it can be; a smaller one may come before.
     Show { id: i32, frame: i32, revision: i64, width: u32, height: u32 },
@@ -203,6 +203,8 @@ pub enum Say {
     Opened { frames: i64, frame_rate: Time, #[serde(skip_serializing_if = "Option::is_none")] stream: Option<String> },
     /// The film's last frame was handed over.
     Ended {},
+    /// The project was left, and nothing of it is held any more.
+    Closed {},
     /// This request gives no more frames. The last right picture stays.
     Failed { code: Code, message: String },
 }

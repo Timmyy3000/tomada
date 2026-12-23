@@ -2,6 +2,9 @@ import type { LiveTransport } from "./engine";
 
 type Start = () => Promise<LiveTransport>;
 
+/** How long an engine may take to say that it has let go of a project (ms). */
+const LEAVE_MS = 1000;
+
 /**
  * The live engines of the whole app. The graphics card takes a second or more to start, so one engine goes from project
  * to project, in whichever folder: started before it is asked for, and kept when its project is left. There is never
@@ -29,7 +32,29 @@ export class LiveEngines {
     engine.then((e) => e.onExit(gone), gone);
   }
 
-  /** The one waiting, or a new one, for a project in `folder`. Closed `well`, it waits for the next project. */
+  /** This engine once it has said that it `left` its project; one that doesn't is stuck, and ends. */
+  private async left(engine: LiveTransport, left: number): Promise<LiveTransport> {
+    try {
+      await new Promise<void>((done, stuck) => {
+        const limit = setTimeout(() => stuck(new Error("the live engine did not let go of its project")), LEAVE_MS);
+        engine.onExit(() => (clearTimeout(limit), stuck(new Error("the live engine stopped"))));
+        engine.onLine((line) => {
+          try {
+            const said = JSON.parse(line) as { id?: number; closed?: object };
+            if (said.closed && said.id === left) (clearTimeout(limit), done());
+          } catch {
+            // Not a line for this.
+          }
+        });
+      });
+      return engine;
+    } catch (e) {
+      void engine.close();
+      throw e;
+    }
+  }
+
+  /** The one waiting, or a new one, for a project in `folder`. Closed as `left`, it waits for the next project. */
   async take(start: Start, folder?: string): Promise<LiveTransport> {
     const mine = this.waiting;
     this.waiting = null;
@@ -40,7 +65,8 @@ export class LiveEngines {
       open = false;
     };
     try {
-      const engine = await (mine ?? start());
+      // One that turned out not to be fit is replaced here.
+      const engine = await (mine ? mine.catch(start) : start());
       // One that broke down is not in use any more.
       engine.onExit(left);
       return {
@@ -48,11 +74,11 @@ export class LiveEngines {
         // What it says to the next project is not this one's.
         onLine: (cb) => engine.onLine((line) => open && cb(line)),
         open: (id, line, bytes) => engine.open(id, line, bytes, folder),
-        close: async (well) => {
+        close: async (id) => {
           const running = open;
           left();
-          if (well && running && this.taken === 0 && !this.waiting && this.wanted()) this.keep(Promise.resolve(engine));
-          else if (running || !well) await engine.close();
+          if (id !== undefined && running && this.taken === 0 && !this.waiting && this.wanted()) this.keep(this.left(engine, id));
+          else if (running || id === undefined) await engine.close();
         },
       };
     } catch (e) {

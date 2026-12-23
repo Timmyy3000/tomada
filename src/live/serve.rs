@@ -52,7 +52,7 @@ struct Asked {
     closed: bool,
     /// The project was left, and what was its own is still to be let go of. Kept apart from
     /// `next`, where whatever is asked after it would take its place.
-    left: bool,
+    left: Option<i32>,
     /// The connection the page reads frames from, once it has asked.
     stream: Option<TcpStream>,
     /// Counts the opens, so that a connection meant for one before is not used.
@@ -114,21 +114,22 @@ impl Desk {
         }
         match ask {
             Ask::At { frame } => asked.at = frame,
-            Ask::Open { .. } => {
+            Ask::Open { id, .. } if id > asked.newest => {
                 if let Some(Ask::Open { shared: Some(shared), .. }) = asked.open.replace(ask) {
                     // Nobody will open that one any more.
                     drop(Handed(shared));
                 }
-                asked.next = None;
+                (asked.newest, asked.next) = (id, None);
                 asked.hang_up();
             }
+            Ask::Open { shared: Some(shared), .. } => drop(Handed(shared)),
             Ask::Show { id, frame, .. } | Ask::Play { id, frame, .. } if id > asked.newest => (asked.newest, asked.at, asked.next) = (id, frame, Some(ask)),
             Ask::Rest { id } if id > asked.newest => (asked.newest, asked.next) = (id, Some(ask)),
             Ask::Close { id } if id > asked.newest => {
                 if let Some(Ask::Open { shared: Some(shared), .. }) = asked.open.take() {
                     drop(Handed(shared));
                 }
-                (asked.newest, asked.next, asked.left) = (id, None, true);
+                (asked.newest, asked.next, asked.left) = (id, None, Some(id));
                 // Nobody reads there any more, so a write would wait for ever.
                 asked.hang_up();
             }
@@ -141,7 +142,7 @@ impl Desk {
     /// Whether something was asked that is not begun.
     fn waits(&self) -> bool {
         let asked = self.look();
-        asked.closed || asked.left || asked.open.is_some() || asked.next.is_some()
+        asked.closed || asked.left.is_some() || asked.open.is_some() || asked.next.is_some()
     }
 
     fn close(&self) {
@@ -408,11 +409,12 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, mut outpu
             if asked.closed {
                 return Ok(());
             }
-            if std::mem::take(&mut asked.left) {
+            if let Some(id) = asked.left.take() {
                 drop(asked);
                 opened = None;
                 ws.live_rest();
                 ws.live_closed();
+                say(id, Say::Closed {})?;
                 continue;
             }
             match asked.open.take().or_else(|| asked.next.take()) {

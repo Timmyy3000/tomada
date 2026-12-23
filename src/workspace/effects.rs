@@ -23,8 +23,9 @@ use crate::{stall, store, text};
 const LIBRARY: &str = "effects";
 /// The per-user list of effect files this computer draws, one hash to a line.
 const ALLOWED: &str = "allowed-effects.txt";
-/// Effect files checked at once, each in a process of its own.
-const TOGETHER: usize = 8;
+/// Effect files checked at once, at the most and never more than the processor has cores: each check is a
+/// process of its own that may take a core and 256 MB.
+const TOGETHER: usize = 4;
 /// Longest side of the pictures `effect_test` draws.
 const TEST_SIDE: u32 = 1920;
 
@@ -268,7 +269,8 @@ impl Workspace {
                 rows.extend(store::effects::find(conn, hash).ok().flatten().filter(|row| row.hash == hash));
             }
         }
-        for some in rows.chunks(TOGETHER) {
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        for some in rows.chunks(TOGETHER.min(cores)) {
             let read: Vec<_> = std::thread::scope(|scope| {
                 let started: Vec<_> = some.iter().map(|row| scope.spawn(|| File::parse_stored(&row.source).ok())).collect();
                 started.into_iter().map(|t| t.join().ok().flatten()).collect()

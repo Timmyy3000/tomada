@@ -27,6 +27,16 @@ fn opening(line: &str, root: &str, shared: Option<(u64, u64)>) -> Result<String,
     Ok(open.to_string())
 }
 
+/// `line` as the webview may send it by itself: a place in the project that is open, or that it is left. Never an `open`,
+/// which names a folder. What is passed on is written anew from what was read, so the engine can't read it another way.
+pub fn within(line: &str) -> Result<String, String> {
+    let said: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    match said.get("do").and_then(Value::as_str) {
+        Some("show" | "play" | "at" | "rest" | "close") => Ok(said.to_string()),
+        _ => Err("not a line for a live engine".into()),
+    }
+}
+
 /// Send the live engine `id` the `open` line, with `bytes` of memory it shares with this page. The page gets the memory
 /// in a `sharedbufferreceived` event whose data is `{"live": <the line's id>}`. False when there is none: the engine's
 /// answer then names a local connection. The engine may come from a project in another folder: it works in `folder` from
@@ -37,7 +47,7 @@ pub fn live_open(window: WebviewWindow, sidecars: State<'_, Sidecars>, id: u32, 
     work_folder(Path::new(&folder), home_folder().as_deref(), &os_folders(), &|p| scope.is_allowed(p))?;
     opening(&line, &folder, None)?;
     let request = serde_json::from_str::<Value>(&line).ok().and_then(|v| v["id"].as_i64()).ok_or("an open line needs an id")?;
-    let pid = sidecars.pid(id).ok_or("that process has stopped")?;
+    let pid = sidecars.live_pid(id).ok_or("no such live engine runs")?;
     let shared = if bytes == 0 || bytes > MOST_BYTES { None } else { share(&window, (id, request), pid, bytes) };
     eprintln!("[tomada] live preview: frames through {}", if shared.is_some() { "shared memory" } else { "a local connection" });
     sidecars.write(id, &opening(&line, &folder, shared.map(|handle| (handle, bytes)))?)?;
@@ -118,6 +128,28 @@ mod com {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_webview_moves_an_engine_only_within_its_project() {
+        for line in [r#"{"do":"show","id":1,"frame":3}"#, r#"{"do":"play","id":2}"#, r#"{"do":"at","frame":4}"#, r#"{"do":"rest","id":5}"#, r#"{"do":"close","id":6}"#] {
+            assert_eq!(serde_json::from_str::<Value>(&within(line).unwrap()).unwrap(), serde_json::from_str::<Value>(line).unwrap());
+        }
+        for line in [
+            r#"{"do":"open","id":1,"project":"a.toma","width":640,"height":360,"root":"C:/Users/me"}"#,
+            // However it is written.
+            r#" { "d\u006f" : "op\u0065n", "id": 1, "root": "C:/" }"#,
+            r#"{"do":"rest","do":"open","id":1,"root":"C:/"}"#,
+            r#"[{"do":"rest"}]"#,
+            r#"{"id":1}"#,
+            r#"{"do":["open"]}"#,
+            "{\"do\":\"rest\"}\u{2028}{\"do\":\"open\"}",
+            "open",
+        ] {
+            assert!(within(line).is_err(), "{line}");
+        }
+        // Said twice, only what was read is passed on.
+        assert_eq!(within(r#"{"do":"open","do":"rest","id":1}"#).unwrap().matches("do").count(), 1);
+    }
 
     #[test]
     fn only_this_side_names_the_memory() {

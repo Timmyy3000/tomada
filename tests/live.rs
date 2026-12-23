@@ -279,26 +279,43 @@ fn what_cannot_be_done_is_answered_and_the_engine_goes_on() {
 #[test]
 fn an_engine_goes_on_in_another_folder() {
     let (one, two) = (Root::new("folder-one"), Root::new("folder-two"));
+    // The same names and edits, other footage: whose picture it is can be told.
+    std::fs::rename(two.0.join("one.mp4"), two.0.join("was-one.mp4")).unwrap();
+    std::fs::rename(two.0.join("two.mp4"), two.0.join("one.mp4")).unwrap();
+    std::fs::rename(two.0.join("was-one.mp4"), two.0.join("two.mp4")).unwrap();
     let (_, first) = build(&one);
     let (plain, _) = build(&two);
+    let of_one = Workspace::without_cache(&one.0).unwrap().render_frame_pixels(P, Some(plain), 40).unwrap().1;
     let mut live = Live::start(&one);
     live.open(1);
     live.say(json!({ "do": "play", "id": 2, "frame": 0, "revision": first, "width": W, "height": H }));
     assert_eq!(live.frame().request, 2);
     live.say(json!({ "do": "close", "id": 3 }));
+    // The play may have come to its end before.
+    let closed = std::iter::repeat_with(|| live.hear()).find(|said| said["id"] == 3).unwrap();
+    assert_eq!(closed, json!({ "id": 3, "closed": {} }));
     // What was shown before is not shown again without opening it.
     live.say(json!({ "do": "show", "id": 4, "frame": 0, "revision": first, "width": W, "height": H }));
     let said = live.hear();
     assert_eq!((&said["id"], &said["failed"]["code"]), (&json!(4), &json!("invalid_request")), "{said}");
-    // Windows removes no folder with an open file in it.
-    std::fs::remove_dir_all(&one.0).unwrap();
+    // Windows removes no folder with an open file in it. A decoder that was told to stop takes a moment.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Err(e) = std::fs::remove_dir_all(&one.0) {
+        assert!(std::time::Instant::now() < until, "the folder that was left is still held: {e}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     live.open_with(json!({ "do": "open", "id": 5, "project": P, "width": W, "height": H, "root": two.0 }));
     live.say(json!({ "do": "show", "id": 6, "frame": 40, "revision": plain, "width": W, "height": H }));
     let got = live.frame();
     assert_eq!((got.request, got.frame), (6, 40));
     let mut ws = Workspace::without_cache(&two.0).unwrap();
-    assert!(rgb(&got.pixels) == ws.render_frame_pixels(P, Some(plain), 40).unwrap().1, "the other folder's picture");
-    live.say(json!({ "do": "open", "id": 7, "project": P, "width": W, "height": H, "root": one.0 }));
+    let of_two = ws.render_frame_pixels(P, Some(plain), 40).unwrap().1;
+    assert!(of_one != of_two && rgb(&got.pixels) == of_two, "the other folder's picture");
+    // One that was sent before the last open and comes after it closes nothing.
+    live.say(json!({ "do": "close", "id": 4 }));
+    live.say(json!({ "do": "show", "id": 7, "frame": 3, "revision": plain, "width": W, "height": H }));
+    assert_eq!(live.frame().request, 7);
+    live.say(json!({ "do": "open", "id": 8, "project": P, "width": W, "height": H, "root": one.0 }));
     let said = live.hear();
     assert!(said["failed"].is_object(), "{said}");
 

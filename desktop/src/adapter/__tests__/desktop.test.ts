@@ -65,7 +65,7 @@ describe("the live preview's engine", () => {
   it("is started ahead of time, and goes from project to project and from folder to folder", async () => {
     const engines: { open: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }[] = [];
     const start = vi.fn(async () => {
-      const e = { send: vi.fn(), onLine: vi.fn(), onExit: vi.fn(), open: vi.fn(async (_id: number, _line: string, _bytes: number, _folder?: string) => null), close: vi.fn(async () => {}) };
+      const e = { send: vi.fn(), onLine: vi.fn((hear: (line: string) => void) => queueMicrotask(() => hear('{"id":9,"closed":{}}'))), onExit: vi.fn(), open: vi.fn(async (_id: number, _line: string, _bytes: number, _folder?: string) => null), close: vi.fn(async () => {}) };
       engines.push(e);
       return e;
     });
@@ -76,7 +76,7 @@ describe("the live preview's engine", () => {
     const live = await client.liveEngine!("a.toma");
     await client.connect(); // every project that is opened asks for the connection
     expect(start).toHaveBeenCalledTimes(1);
-    await live.close(true);
+    await live.close(9);
     client.close();
     const elsewhere = new DesktopEngineClient(engine(), "D:/films", fakeHost(), undefined, undefined, start);
     await elsewhere.connect();
