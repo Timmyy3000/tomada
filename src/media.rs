@@ -867,11 +867,24 @@ fn pick(c: &mut Command, file: &Path, first: i64, last: i64, seek: Option<&Seek>
     pick
 }
 
+/// The sum of all of `these`, in halves of halves: FFmpeg 9 refuses an
+/// expression more than 100 deep, and a plain sum is as deep as it is long.
+fn any(these: &[String]) -> String {
+    match these {
+        [] => "0".into(),
+        [one] => one.clone(),
+        _ => {
+            let (a, b) = these.split_at(these.len() / 2);
+            format!("({}+{})", any(a), any(b))
+        }
+    }
+}
+
 /// [`pick`] for the frames `wanted` alone, in rising order: what lies between
 /// them is decoded and neither converted nor passed on.
 fn pick_among(c: &mut Command, file: &Path, wanted: &[(i64, i64)], seek: Option<&Seek>) -> String {
     c.arg("-noautorotate");
-    let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>().join("+");
+    let is = |v: &str, of: &dyn Fn(&(i64, i64)) -> i64| any(&wanted.iter().map(|f| format!("eq({v}\\,{})", of(f))).collect::<Vec<_>>());
     let pick = match seek {
         Some(s) => {
             c.args(["-copyts", "-seek_timestamp", "1", "-noaccurate_seek", "-ss", &s.at]);
@@ -1895,6 +1908,10 @@ mod probe_tests {
             let mut some = FrameReader::open_among(&stream, 160, 90, &wanted, &late, None, None).unwrap();
             assert!(!some.reaches(wanted[0] + 1) && some.frame(wanted[0] + 1).is_err(), "{wanted:?}: one between them");
         }
+        // However many there are, FFmpeg takes them.
+        let many = any(&(0..400).map(|f| format!("eq(n,{f})")).collect::<Vec<_>>());
+        let depth = many.chars().scan(0, |at, c| { *at += (c == '(') as i32 - (c == ')') as i32; Some(*at) }).max();
+        assert!(depth <= Some(12) && many.matches("eq(").count() == 400, "{depth:?}");
         let mut n = 0;
         picked_frames(&file, 160, 90, &index, &[1, 2, 3], |_, _| { n += 1; n < 2 }).unwrap();
         assert_eq!(n, 2, "stops when told");
