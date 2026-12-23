@@ -105,14 +105,13 @@ fn add_clip(id: &str, media: &str, track: u32, start: Time) -> Op {
         id: Some(id.into()),
         media: media.into(),
         stream: Stream::Video,
-        track,
+        track: Some(track),
         start,
         source_in: Time::ZERO,
         duration: Time::int(2),
         gains: vec![],
         resampler: None,
-        framing: None, still: false,
-    }
+        framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 /// A project with the busy picture as clip `v`. Returns the revision and the hash of the media.
@@ -368,7 +367,7 @@ fn the_stack_keeps_its_order_and_what_is_see_through_shows_what_is_below() {
             P,
             head,
             &[
-                Op::RemoveClip { id: "v".into() },
+                Op::RemoveClip { id: "v".into(), alone: false },
                 add_clip("under", &flat, 0, Time::ZERO),
                 add_clip("v", &busy, 1, Time::ZERO),
             ],
@@ -731,7 +730,7 @@ fn every_value_of_an_effect_and_a_mask_is_in_the_frame_key() {
     assert!(status.success());
     let still = ws.media_import(P, "still.mkv").unwrap().hash;
     let head = ws.project_status(P, None).unwrap().revision;
-    ws.edit_apply(P, head, &[Op::RemoveClip { id: "v".into() }, add_clip("s", &still, 0, Time::ZERO)], None, None)
+    ws.edit_apply(P, head, &[Op::RemoveClip { id: "v".into(), alone: false }, add_clip("s", &still, 0, Time::ZERO)], None, None)
         .unwrap();
     ws.effect_create(P, Some(&tint("1")), None).unwrap();
     let rest = edit(
@@ -1085,6 +1084,8 @@ fn colour_adjust_does_what_its_names_say() {
     check(json!({ "temperature": -0.6, "tint": -0.5 }), &|c| {
         [0, 1, 2].map(|i| coded(linear(c[i]) * balance(-0.6, -0.5)[i]))
     });
+
+    check(json!({ "temperature": 2.6 }), &|c| [0, 1, 2].map(|i| coded(linear(c[i]) * balance(2.6, 0.0)[i])));
 
     // Tomada's own is drawn on any computer, and its exact version is in the project.
     let head = ws.project_status(P, None).unwrap().revision;
@@ -2069,14 +2070,13 @@ fn each_side_of_a_transition_is_the_plain_cut() {
         id: Some("w".into()),
         media: other,
         stream: Stream::Video,
-        track: 0,
+        track: Some(0),
         start: Time::int(2),
         source_in: Time::new(1, 2).unwrap(),
         duration: Time::int(2),
         gains: vec![],
         resampler: None,
-        framing: Some(tomada::Framing::Fit), still: false,
-    };
+        framing: Some(tomada::Framing::Fit), still: false, clear: false, sound: None, link: None };
     ws.edit_apply(P, head, &[later], None, None).unwrap();
     let plain = edit(
         &mut ws,
@@ -2129,14 +2129,13 @@ fn a_clips_effect_reaches_past_a_thousand_pixels() {
         id: Some("v".into()),
         media: flat,
         stream: Stream::Video,
-        track: 0,
+        track: Some(0),
         start: Time::ZERO,
         source_in: Time::ZERO,
         duration: Time::int(1),
         gains: vec![],
         resampler: None,
-        framing: Some(tomada::Framing::Fit), still: false,
-    };
+        framing: Some(tomada::Framing::Fit), still: false, clear: false, sound: None, link: None };
     ws.edit_apply(P, 0, &[clip], None, None).unwrap();
     let code = "fn effect(uv: vec2f) -> vec4f {\n    let p = uv * size;\n    if (p.x > 0.0 && p.x < 1300.0 && p.y > 0.0 && p.y < size.y) { return vec4f(1.0); }\n    return vec4f(0.0);\n}\n";
     let source = file("bar", "1", "\"picture\"", "", code).replacen("\"params\"", "\"reach\": [1000, 300], \"past_edge\": true, \"params\"", 1);

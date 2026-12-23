@@ -76,7 +76,7 @@ fn cos_small(x: f64) -> f64 {
 /// `sin(pi * n / p)` for any integer `n` and positive `p`. The angle is
 /// brought into the first eighth of a turn with whole numbers, so no
 /// precision is lost on the way.
-fn sin_pi(n: i64, p: i64) -> f64 {
+pub(crate) fn sin_pi(n: i64, p: i64) -> f64 {
     let mut r = n.rem_euclid(2 * p);
     let mut sign = 1.0;
     if r >= p {
@@ -90,7 +90,7 @@ fn sin_pi(n: i64, p: i64) -> f64 {
 }
 
 /// The modified Bessel function of the first kind, order zero, for `0 <= x <= BETA`.
-fn bessel_i0(x: f64) -> f64 {
+pub(crate) fn bessel_i0(x: f64) -> f64 {
     let (mut sum, mut term) = (1.0, 1.0);
     let half = x / 2.0;
     for n in 1..=64 {

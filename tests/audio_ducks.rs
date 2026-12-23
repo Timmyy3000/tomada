@@ -61,7 +61,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn clip(id: &str, media: &str, track: u32, start: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track: Some(track), start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 fn duck(by: &[Role], depth_db: f64, attack: Time, recovery: Time) -> Op {
@@ -215,7 +215,7 @@ fn a_track_ducks_under_the_clips_of_the_roles_it_names() {
     let mut head = before_shape.revision;
 
     // The duck follows the voice: move a clip and the dip moves with it.
-    let moved = ws.edit_apply(P, head, &[Op::MoveClip { id: "v3".into(), start: Some(t(5, 1)), delta_frames: None, track: None }], None, None).unwrap();
+    let moved = ws.edit_apply(P, head, &[Op::MoveClip { id: "v3".into(), start: Some(t(5, 1)), delta_frames: None, track: None, alone: false }], None, None).unwrap();
     let mut elsewhere = spans.clone();
     elsewhere[3] = (240_000, 264_000);
     assert!(same(&track(&mut ws, MUSIC), &under(&raw[1], |n| down(n, &elsewhere, -12.0, attack, recovery))));

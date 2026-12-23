@@ -15,7 +15,10 @@ const SOURCES: &[&str] = &[
 
 /// Hashes of versions earlier engines shipped, which projects may still hold.
 /// When a built-in file changes, its hash before goes here.
-const EARLIER: &[&str] = &["4f33a3e99f9bcd976dba3e5e9f81991c4d0d11485157abe2fff8a467e8d246d5"];
+const EARLIER: &[&str] = &[
+    "4f33a3e99f9bcd976dba3e5e9f81991c4d0d11485157abe2fff8a467e8d246d5",
+    "6e44a9b8695bedcdc7337c598f82c059f98f8710455c5e8889559c8732119619",
+];
 
 pub fn all() -> &'static [Arc<File>] {
     static FILES: OnceLock<Vec<Arc<File>>> = OnceLock::new();
@@ -31,6 +34,11 @@ pub fn all() -> &'static [Arc<File>] {
 pub fn find(asked: &str) -> Option<Arc<File>> {
     let name = asked.replace("color_", "colour_");
     all().iter().find(|f| f.manifest.name == name || f.hash == asked).cloned()
+}
+
+/// The version of today of a file an earlier engine shipped, if `hash` is one.
+pub fn renewed(hash: &str, name: &str) -> Option<Arc<File>> {
+    find(name).filter(|f| EARLIER.contains(&hash) && f.hash != hash)
 }
 
 /// Whether a file is Tomada's own, in this version or an earlier one: it is

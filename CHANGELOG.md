@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **A soft background without the person in it.** `background_blur` on a mask shows what it hides after all, blurred as if the person were not there: no dark glow round them. One clip, one matte, one number, which takes keys for a focus pull. With `background_only` it goes under words that stand behind the person. See [masks](docs/masks.md).
+- **No rim of the old room round a cutout.** `clean_edge` gives the part see-through edge of a mask the person's own colour, and makes soft hair of the steps of a coarse matte. `matte_make` asks for it in the mask it returns; a mask set before stays as it was.
+- **Picture and sound as one.** `add_clip` with `sound` places a file's picture and its sound, linked: moving, trimming, splitting, joining or removing one does it to both, in one step. `alone` changes one, `link_clips` links and separates. See [linked clips](docs/linked-clips.md).
+- **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
+- `history_list` names the fields a step changed, such as `update_text subtitle (color, size_px, y)`, of steps with a label and of undos too.
+- `colour_adjust` takes a `temperature` from -3 to 3, three times as warm or cool as before. Every value up to 1 looks as it did.
+- `add_text` and `update_text` take a font by name, such as `DM Sans 700`: a bundled one, without `asset_import`, or one the project has.
+- Every operation on one clip or layer takes `id` for it, also `set_layer`, `set_clip_gain`, `set_transform` and those of keyframes.
+- Ask your agent for a film at -14 LUFS and get it, even when a few loud moments stand in the way. A limiter takes down only those moments, and the reply says where they are and by how much.
+- When a mix is too loud, your agent now sees which sound is to blame and when.
+- A sound's level can follow keyframes: ask your agent for a slow build, or for music that sinks away.
+- **Captions in your colours.** `set_caption_style` takes `color`, `outline_color` and `outline_width`, for all captions or for one. The outline lies behind the letters and has round corners. See [captions](docs/captions.md).
+- Move several captions in one edit, in any order. They may overlap between two operations of one `edit_apply`, and only its result is judged. If two still overlap at the end, the refusal names both and their times.
+- Contract 0.50.0. An older engine answers `newer_format` for a project with linked clips, a video with transparency, a mask with `background_blur`, `background_only` or `clean_edge`, level keyframes on a sound, or captions with a colour or an outline. So it may for one whose captions overlapped on the way through an edit.
+
 ## 0.4.2 (23 December 2026)
 
 The newest Codex works in the Agent panel, and Tomada can tell you when there's a new version.

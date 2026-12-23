@@ -41,6 +41,20 @@ A group's keys count in seconds of the timeline and a clip's from the clip's own
 - Of an animated PNG the first picture is shown; an animated WebP is refused. Colour profiles are not applied.
 - The file stays where it is, as a video does, and `project_export` copies it along.
 
+## Videos with transparency
+
+A video that has transparency is drawn with it, as a clip on a higher track over what is below. ProRes 4444 in MOV and VP9 in WebM are the usual ones; FFV1, QuickTime Animation and PNG in MOV work too. One file is enough: place its `video` stream and, for its sound, its `audio` stream.
+
+- `media_import` answers `"clear": true` in `video`, and the engine marks the clip the same way when it is added. Leave `clear` out of `add_clip`.
+- Transform, opacity, keys, effects, masks, transitions, splits and trims keep the transparency. A dissolve with such a clip on either side mixes the two, as with a logo.
+- The colours are taken as **straight**, not as multiplied by the transparency already. Files do not say which they are. When soft edges look too dark, export the file again with straight (unmatted) alpha.
+- `framing` is `stretch`, as for any video. Give an overlay of another shape `fit`.
+- **A clip from before contract 0.50.0 stays the whole rectangle it was**, with its matte if it has one. To show the transparency, import the file again, remove the clip and add it again without the matte. The import changes no clip: it only asks the file, which older versions did not.
+- In a live preview, a jump to a place with such a clip waits for the sharp frame: there are no soft copies of it.
+- What is below is decoded and drawn as well, and VP9 is read by a slower decoder. A file with an alpha channel in which nothing is transparent costs the same: export it without one.
+
+A project with such a clip needs contract 0.50.0.
+
 ## Known limits
 
 - An effect on a small logo is drawn at the size the logo fits the canvas at and made smaller after that. A `radius` or another size in pixels shrinks with it.

@@ -14,25 +14,25 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// 4,096 characters, so what matters most comes first, and what a tool or an
 /// operation says of itself is not said here.
 const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. \
-Only converting a file, or reading its details, needs no project: ffmpeg is fine for that.\n\
+Converting or inspecting a file needs no project: ffmpeg is fine.\n\
 Paths are relative to the workspace root. When the person names a file or folder, start with that: app_session is only for the project they have open in the Tomada app, when they name none.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
 Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal; a frame is 1/frame_rate.\n\
 LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are drawn again.\n\
-CUTS: add_clip places picture and sound as separate clips: add both to keep the sound. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
+CUTS: add_clip with sound true places a file's picture and its sound, linked: an edit of one is one of both. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
 add_transition dissolves over a cut, or opens it in blocks (block_wipe). media_silences and media_peaks find pauses and speech; timeline_inspect lists exact frames, samples and warnings.\n\
 PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). A photo or logo (PNG, JPEG, WebP) is a clip as long as you like: the logo on a higher track, small with set_transform. \
 set_mask shows part of a clip by a shape or a matte; matte_make cuts people out and gives the matte.\n\
-TEXT: add_text needs a font: with none given, asset_import path \"DM Sans\", kind font. It is one line; change its words with edit_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
+TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled one by name. It is one line; change its words with edit_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
 SHAPES: add_vector takes path data with a fill for a bar, panel or circle of your own, or places an imported SVG; update_path changes one path.\n\
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
 GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer). What moves together takes its keys once, on the group with set_group, not on every layer: so does a camera over a page.\n\
-EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. For a new look, effect_read template, then effect_create and effect_test.\n\
-SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
-At the end, audio_measure gives loudness and render_audio with loudness_target sets it.\n\
-CAPTIONS: add_cue and set_caption_style burn them in; captions_export writes .srt or .vtt.\n\
+EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. New look: effect_read template, then effect_create and effect_test.\n\
+SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
+At the end, audio_measure gives loudness and which clip peaks when, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
+CAPTIONS: add_cue burns them in, set_caption_style sets font, colour and outline; captions_export writes .srt or .vtt.\n\
 VERSIONS: edit_undo and edit_redo; edit_undo with to goes back to a step of history_list. branch_create tries an alternative beside the original, and render_compare compares two. \
 timeline_export hands a cut to another editor.";
 
@@ -62,7 +62,7 @@ pub fn tools() -> Value {
         let ops = op_summary(&edit["inputSchema"]["properties"]["ops"]);
         let words = edit["description"].as_str().unwrap_or_default().to_string();
         // Last, so that a client that cuts long descriptions loses only this.
-        edit["description"] = json!(format!("{words} Each op is {{\"op\": name, ...fields}}, ? = optional: {ops}"));
+        edit["description"] = json!(format!("{words} Each op is {{\"op\": name, ...fields}}; id does for its clip or layer too; ? = optional: {ops}"));
         listed
     });
     LISTED.clone()
@@ -131,6 +131,11 @@ fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
 fn misfit_of(tool: &str, args: &Value, e: &serde_json::Error) -> String {
     use crate::contract::{Keyframe, Op};
     for (i, op) in args.get("ops").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        let named = |e: String| format!("ops[{i}] ({}): {e}", op.get("op").and_then(Value::as_str).unwrap_or_default());
+        let op = &match crate::asked::own_names(op.clone()) {
+            Ok(op) => op,
+            Err(e) => return named(e),
+        };
         let Err(e) = serde_json::from_value::<Op>(op.clone()) else { continue };
         let name = op.get("op").and_then(Value::as_str).map(|n| format!(" ({n})")).unwrap_or_default();
         let keys = op.get("keys").and_then(Value::as_array).into_iter().flatten().enumerate();
@@ -426,6 +431,22 @@ mod tests {
         }
     }
 
+    /// A new operation on one clip or layer takes `id` too, unless its `id` is something else.
+    #[test]
+    fn id_does_for_every_operation_on_one_thing() {
+        let listed = tools();
+        let edit = listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap();
+        for op in edit["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
+            let (name, fields) = (op["properties"]["op"]["const"].as_str().unwrap(), &op["properties"]);
+            // It holds a clip whole and names none.
+            if name == "restore_clip" {
+                continue;
+            }
+            let own: Vec<&str> = ["clip", "layer"].into_iter().filter(|n| fields.get(n).is_some() && fields.get("id").is_none()).collect();
+            assert_eq!(crate::asked::names(name), own, "{name}");
+        }
+    }
+
     #[test]
     fn a_wrong_argument_is_named() {
         let said = |tool: &str, args: Value| {
@@ -449,6 +470,9 @@ mod tests {
         assert!(group.contains("unknown variant `blur`, expected one of `position`, `scale`, `rotation`, `opacity`") && !group.contains("mask"), "{group}");
         let quoted = said("edit_apply", ops(json!({ "op": "set_keyframes", "layer": "a", "property": "number", "keys": [{ "at": 0, "value": "0" }] })));
         assert!(quoted.starts_with("ops[1] (set_keyframes), keys[0]: a key's value is a number, such as 0 and not \"0\""), "{quoted}");
+        let two = said("edit_apply", ops(json!({ "op": "set_layer", "id": "a", "layer": "b", "opacity": 1 })));
+        assert_eq!(two, "ops[1] (set_layer): id \"a\" and layer \"b\" are two different things; give layer alone");
+        assert!(said("edit_apply", ops(json!({ "op": "set_fade", "id": "a", "fade": 1 }))).starts_with("ops[1] (set_fade): unknown field `fade`"));
         // And of any other tool.
         assert_eq!(said("render_png", json!({ "project": "p", "frame": "ten" })), "frame: invalid type: string \"ten\", expected i64");
         assert_eq!(said("render_png", json!({ "frame": 1 })), "missing field `project`");
@@ -470,11 +494,11 @@ mod tests {
         for t in listed.as_array().unwrap() {
             let (name, schema) = (t["name"].as_str().unwrap(), size(&t["inputSchema"]));
             if name == "edit_apply" {
-                assert!(schema <= 36_000, "edit_apply's schema is {schema} bytes");
+                assert!(schema <= 36_500, "edit_apply's schema is {schema} bytes");
                 // The operation list comes last, after what every client needs, so a client
                 // that cuts long descriptions loses only the end of a list its schema has.
                 let description = t["description"].as_str().unwrap();
-                assert!(description.chars().count() <= 3_200, "edit_apply's description is {} characters", description.chars().count());
+                assert!(description.chars().count() <= 3_300, "edit_apply's description is {} characters", description.chars().count());
                 for op in t["inputSchema"]["properties"]["ops"]["items"]["oneOf"].as_array().unwrap() {
                     let name = op["properties"]["op"]["const"].as_str().unwrap();
                     assert!(description.contains(&format!("{name}(")), "{name} is named in edit_apply's description");
