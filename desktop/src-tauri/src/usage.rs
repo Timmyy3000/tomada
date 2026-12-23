@@ -16,16 +16,18 @@ pub enum Part {
     Agent,
 }
 
-/// Of the whole computer: `processor` and `card` in percent, `memory` in bytes.
+/// Of the whole computer: `processor` and `card` in percent, `memory` in bytes. No `card` where Windows doesn't count it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 struct Uses {
     processor: f64,
     memory: u64,
-    card: f64,
+    card: Option<f64>,
 }
 
 #[derive(Serialize)]
 struct Card {
+    /// Two can have one name.
+    id: String,
     name: String,
     load: f64,
     memory: u64,
@@ -38,16 +40,21 @@ pub struct Usage {
     parts: BTreeMap<Part, Uses>,
     /// The computer's memory.
     memory: u64,
-    cards: Vec<Card>,
+    /// None where Windows doesn't count what the cards do.
+    cards: Option<Vec<Card>>,
 }
 
 #[derive(Default)]
 pub struct Meter(Mutex<Option<os::Meter>>);
 
-/// What Tomada uses now, since the last time it was asked.
+/// What Tomada uses now, since the last time it was asked. None while its window is minimised: nobody sees it.
 #[tauri::command(async)]
-pub fn usage(meter: tauri::State<'_, Meter>) -> Result<Usage, String> {
+pub fn usage(window: tauri::Window, meter: tauri::State<'_, Meter>) -> Result<Option<Usage>, String> {
     let mut held = meter.0.lock().unwrap_or_else(|e| e.into_inner());
+    if window.is_minimized().unwrap_or(false) {
+        held.take();
+        return Ok(None);
+    }
     if held.is_none() {
         // The first answer is of a moment too.
         let mut new = os::Meter::new()?;
@@ -55,7 +62,7 @@ pub fn usage(meter: tauri::State<'_, Meter>) -> Result<Usage, String> {
         std::thread::sleep(std::time::Duration::from_millis(300));
         *held = Some(new);
     }
-    held.as_mut().expect("just made").read()
+    held.as_mut().expect("just made").read().map(Some)
 }
 
 /// The page is closed. Off the main thread: it may have to wait for a reading to end.
@@ -239,9 +246,10 @@ mod os {
         let mut m = PROCESS_MEMORY_COUNTERS_EX2::default();
         let size = size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
         if unsafe { GetProcessMemoryInfo(p.0, (&raw mut m).cast(), size) }.is_ok() {
-            return m.PrivateWorkingSetSize as u64;
+            // An older Windows takes the structure and leaves the field it doesn't know at 0.
+            return if m.PrivateWorkingSetSize > 0 { m.PrivateWorkingSetSize } else { m.PrivateUsage } as u64;
         }
-        // Before Windows 11: with what it shares.
+        // Or it takes only the first one it had: with what is shared.
         let mut m = PROCESS_MEMORY_COUNTERS::default();
         let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         unsafe { GetProcessMemoryInfo(p.0, &mut m, size) }.map_or(0, |()| m.WorkingSetSize as u64)
@@ -302,24 +310,26 @@ mod os {
             }
             self.last = Some((now, spent));
 
-            let mut cards = Vec::new();
-            if let Some(c) = &self.counts {
-                unsafe { PdhCollectQueryData(c.query) };
+            let mut cards = None;
+            if let Some(c) = self.counts.as_ref().filter(|c| !self.adapters.is_empty() && unsafe { PdhCollectQueryData(c.query) } == 0) {
+                let mut all = Vec::new();
                 let load = c.read(c.load, &ours);
                 let [dedicated, shared] = [c.dedicated, c.shared].map(|k| c.read(k, &ours));
                 for (part, uses) in &mut parts {
-                    uses.card = busiest(load.iter().filter(|(id, ..)| ours.get(id) == Some(part)).map(|(_, luid, of, v)| ((luid, of), v)));
+                    uses.card = Some(busiest(load.iter().filter(|(id, ..)| ours.get(id) == Some(part)).map(|(_, luid, of, v)| ((luid, of), v))));
                 }
                 for a in &self.adapters {
                     let sum = |of: &[(u32, u64, String, f64)]| of.iter().filter(|(_, luid, ..)| *luid == a.luid).map(|(.., v)| *v as u64).sum::<u64>();
                     let own = a.own >= OWN;
-                    cards.push(Card {
+                    all.push(Card {
+                        id: format!("{:x}", a.luid),
                         name: a.name.clone(),
                         load: busiest(load.iter().filter(|(_, luid, ..)| *luid == a.luid).map(|(_, _, of, v)| (of, v))),
                         memory: sum(&dedicated) + if own { 0 } else { sum(&shared) },
                         of: own.then_some(a.own),
                     });
                 }
+                cards = Some(all);
             }
             for uses in parts.values_mut() {
                 uses.processor = uses.processor.min(100.0);
@@ -415,6 +425,6 @@ mod tests {
         let window = usage.parts[&Part::Window];
         assert!(window.processor > 0.0 && window.processor <= 100.0, "{window:?}");
         assert!(window.memory > 100_000 && window.memory < usage.memory, "{window:?} of {}", usage.memory);
-        assert!(usage.cards.iter().all(|c| c.load <= 100.0 && !c.name.is_empty()));
+        assert!(usage.cards.iter().flatten().all(|c| c.load <= 100.0 && !c.name.is_empty()));
     }
 }
