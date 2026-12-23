@@ -133,6 +133,25 @@ fn what_moves_is_blurred_along_its_way_and_stays_in_its_place() {
     assert!(s.frame(15) == sharp);
 }
 
+/// A cut made with keys: it stands, or drifts, and in the next frame it is somewhere else.
+#[test]
+fn a_thing_that_jumps_leaves_no_streak() {
+    let mut s = Studio::new("jump");
+    let keys = |y: i32, middle: i32| json!([{ "at": 0, "value": { "x": middle - 100, "y": y } }, { "at": "10/30", "value": { "x": middle - 100, "y": y } }, { "at": "11/30", "value": { "x": middle + 90, "y": y } }, { "at": 1, "value": { "x": middle + 90, "y": y } }]);
+    s.edit(json!([{ "op": "set_keyframes", "clip": "car", "property": "position", "keys": keys(-40, 0) }, { "op": "set_keyframes", "layer": "box", "property": "position", "keys": keys(120, 140) }]));
+    let sharp: Vec<Vec<u8>> = (9..13).map(|k| s.frame(k)).collect();
+    assert!(sharp[1] != sharp[2]);
+    s.edit(json!([{ "op": "set_shutter", "clip": "car", "shutter": 360 }, { "op": "set_shutter", "layer": "box", "shutter": 360 }]));
+    for (k, sharp) in (9..13).zip(&sharp) {
+        assert!(s.frame(k) == *sharp, "frame {k}");
+    }
+    // What else moves it still blurs it on either side.
+    s.edit(json!([{ "op": "set_keyframes", "clip": "car", "property": "rotation", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 720 }] }]));
+    let turning = s.frame(11);
+    let (there, left) = (row(&turning, 50, 1), row(&sharp[0], 50, 1));
+    assert!(turning != sharp[2] && left[60] > 250 && there[..150].iter().all(|v| *v == 0), "{there:?}");
+}
+
 #[test]
 fn turning_growing_and_fast_things_blur_with_masks_effects_and_fades() {
     let mut s = Studio::new("ways");

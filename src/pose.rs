@@ -8,7 +8,7 @@
 //!
 //! Like the motion evaluator, this uses `+ - * /` and its own sine alone.
 
-use crate::contract::{Animated, Code, Error, KeyValue, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
+use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
 use crate::motion::rig::Span;
 use crate::motion::sin_turns;
 use crate::shutter;
@@ -117,7 +117,8 @@ impl Poser {
     }
 
     pub fn at(&self, frame: i64) -> Result<Pose> {
-        self.when(Time::int(frame).over(self.rate)?)
+        let own = Time::int(frame).over(self.rate)?;
+        self.when(own, own)
     }
 
     /// Where the layer is drawn in output frame `frame` when its keys move it
@@ -130,7 +131,8 @@ impl Poser {
         if own.flat() {
             return Ok(Vec::new());
         }
-        let at = |t: &Time| self.when(*t).unwrap_or(own).map();
+        let time = Time::int(frame).over(self.rate)?;
+        let at = |t: &Time| self.when(*t, time).unwrap_or(own).map();
         let b = self.bounds;
         let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)];
         let times = shutter::moments(frame, self.rate, shutter, |looks| {
@@ -142,15 +144,23 @@ impl Poser {
         Ok(times.iter().map(|t| shutter::inverse(at(t)).map_or(gone, |back| svg::compose(own.map(), back))).collect())
     }
 
-    /// How the layer lies `t` seconds into the timeline.
-    fn when(&self, t: Time) -> Result<Pose> {
+    /// How the layer lies `t` seconds into the timeline, for the frame at `own`:
+    /// of a jump between the two it stays on the frame's side.
+    fn when(&self, t: Time, own: Time) -> Result<Pose> {
         let at = t.minus(self.start)?;
+        let on = |lanes: &[Keyframes], at: Time, own: Time, p: &mut Pose| match at == own {
+            true => read(lanes, |_| at, p),
+            false => {
+                let frame = Time::int(1).over(self.rate)?;
+                read(lanes, |keys| shutter::this_side(keys, own, at, frame), p)
+            }
+        };
         let mut p = self.rest;
-        read(&self.lanes, at, &mut p)?;
+        on(&self.lanes, at, own.minus(self.start)?, &mut p)?;
         p.by = (p.x - self.rest.x, p.y - self.rest.y);
         for (lanes, pivot) in &self.groups {
             let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
-            read(lanes, t, &mut g)?;
+            on(lanes, t, own, &mut g)?;
             g.by = (g.x, g.y);
             // However the groups are nested, and whatever a file asks for, no more than one layer may.
             let most = MAX_SCALE / (p.outer_size * p.scale.0.max(p.scale.1).max(1.0));
@@ -163,10 +173,10 @@ impl Poser {
     }
 }
 
-/// Set what `lanes` have at `at`, in their own seconds.
-fn read(lanes: &[Keyframes], at: Time, p: &mut Pose) -> Result<()> {
+/// Set what `lanes` have, each at the time `at` says for its keys, in their own seconds.
+fn read(lanes: &[Keyframes], at: impl Fn(&[Keyframe]) -> Time, p: &mut Pose) -> Result<()> {
     for lane in lanes {
-        match (lane.property, value_at(&lane.keys, at)?) {
+        match (lane.property, value_at(&lane.keys, at(&lane.keys))?) {
             (Animated::Position, KeyValue::Point { x, y }) => (p.x, p.y) = (x, y),
             (Animated::Scale, KeyValue::Number(v)) => p.scale = (scales(v), scales(v)),
             (Animated::Scale, KeyValue::Point { x, y }) => p.scale = (scales(x), scales(y)),
