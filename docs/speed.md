@@ -5,8 +5,8 @@
 ## Faster and slower
 
 ```json
-{ "op": "set_speed", "clip": "talk", "speed": 2, "pitch": "follow" }
-{ "op": "set_speed", "clip": "talk", "duration": 3, "pitch": "follow" }
+{ "op": "set_speed", "clip": "talk", "speed": 2 }
+{ "op": "set_speed", "clip": "talk", "duration": 3 }
 ```
 
 `speed` is as many times as filmed: 2 is twice as fast, `"1/2"` half as fast, from 1/100 to 100. Or give `duration`, how long the clip is to last, and the speed follows from it exactly. Speed 1 is as filmed again.
@@ -14,7 +14,7 @@
 - **The clip keeps its start** and the stretch of its source it plays. Four seconds at speed 2 last two.
 - **What it is linked with** changes with it, picture and sound, and stays in step to the sample.
 - **Keys, fades and level changes** keep their place in the source, so they come sooner in a faster clip. Mattes and effects that read the time go by the source.
-- **`pitch: "follow"`**: the sound is higher when faster and lower when slower, as from a tape. Keeping the pitch is not built yet, so sound needs `pitch`; a picture alone does not.
+- **The pitch follows:** the sound is higher when faster and lower when slower, as from a tape, and a note in the reply says so. That is `pitch: "follow"`, the only one there is yet, so it can be left out. Keeping the pitch is not built yet, and `keep` is refused.
 - **When a later clip is in the way** the edit is refused, and says how much room is missing. With `push: true` the later clips on those tracks, and all they are linked with, move along by the same time, so a sound that begins before its picture still does; they close up when the clip gets shorter. If one of them cannot move, because something else is in its way, the edit is refused and names it.
 
 ## Backwards
@@ -23,7 +23,7 @@
 { "op": "set_speed", "clip": "talk", "speed": -1 }
 ```
 
-Below 0 the clip goes from the end of what it plays to the beginning: at -1 every sample in the opposite order and the frames the other way round, at -2 twice as fast. In a file whose times are rounded, as to thousandths of a second in MKV and WebM, one frame may show a moment longer or shorter than it did forwards. `source_in` in the state is then where it starts, at the end. At -1 the sound needs no `pitch`. Keys and level changes stay on their moment, so they come in the opposite order too; fades stay at the clip's start and end. Speed 1 makes it the clip it was. The easings `back` and `spring` are not played in reverse: they run past the key they now come to. A `cubic_bezier` that would lie outside what one may be the other way round is refused.
+Below 0 the clip goes from the end of what it plays to the beginning: at -1 every sample in the opposite order and the frames the other way round, at -2 twice as fast. In a file whose times are rounded, as to thousandths of a second in MKV and WebM, one frame may show a moment longer or shorter than it did forwards. `source_in` in the state is then where it starts, at the end. At -1 the pitch stays. Keys and level changes stay on their moment, so they come in the opposite order too; fades stay at the clip's start and end. Speed 1 makes it the clip it was. The easings `back` and `spring` are not played in reverse: they run past the key they now come to. A `cubic_bezier` that would lie outside what one may be the other way round is refused.
 
 Files are read forwards, so a stretch of frames is read at once and shown from its end. In a file with few key frames that means going through parts of it several times: an export takes longer. A live preview shows such a clip from small copies while it plays, softer than it is, and sharp when it stops.
 

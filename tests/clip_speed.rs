@@ -250,10 +250,8 @@ fn what_cannot_be_held_is_refused_with_what_to_do() {
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 0 }), "\"speed\": 0, \"at\": 12, \"duration\": 2");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 0, "at": 1 }), "give at and duration");
     s.refused(json!({ "op": "set_speed", "clip": "a" }), "set_speed needs speed");
-    s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 2 }), "pitch \"follow\"");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 2, "pitch": "keep" }), "pitch \"follow\"");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 2, "duration": 1, "pitch": "follow" }), "not both");
-    s.refused(json!({ "op": "set_speed", "clip": "a", "speed": -2 }), "pitch \"follow\"");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": "-1/101", "pitch": "follow" }), "the same below 0 for backwards");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 101, "pitch": "follow" }), "from 1/100 to 100");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 1, "pitch": "follow" }), "changes nothing");
@@ -946,4 +944,32 @@ fn level_keys_stay_on_the_sound_they_were_set_on() {
         s.edit(json!([at_speed(json!(1))]));
         assert_eq!(s.hash(), before);
     }
+}
+
+/// There is one thing that can become of the pitch yet, so nobody has to ask for it: the reply says what it was.
+#[test]
+fn the_pitch_follows_unasked_and_is_told() {
+    let mut s = Studio::new("unasked");
+    let before = s.hash();
+    let notes = |s: &mut Studio, ops: Value| s.edit(ops)["notes"].to_string();
+    for (op, says) in [(json!({ "speed": 2 }), "higher"), (json!({ "speed": "1/2", "push": true }), "lower"), (json!({ "speed": -2 }), "higher"), (json!({ "duration": 2 }), "higher")] {
+        let whole = |more: Value| {
+            let mut whole = json!({ "op": "set_speed", "clip": "a" });
+            whole.as_object_mut().unwrap().extend(op.as_object().unwrap().clone());
+            whole.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            json!([whole])
+        };
+        let told = notes(&mut s, whole(json!({})));
+        assert!(told.contains("the sound of clip") && told.contains(says) && told.contains("keeping the pitch is not possible yet"), "{op}: {told}");
+        let unasked = s.hash();
+        s.undo();
+        assert_eq!(s.hash(), before);
+        let told = notes(&mut s, whole(json!({ "pitch": "follow" })));
+        assert!(!told.contains("the sound of clip"), "{told}");
+        assert_eq!(s.hash(), unasked, "asked for, it is the same");
+        s.undo();
+    }
+    // Where no pitch changes there is nothing to tell.
+    let told = notes(&mut s, json!([{ "op": "set_speed", "clip": "a", "speed": -1 }]));
+    assert!(!told.contains("the sound of clip"), "{told}");
 }

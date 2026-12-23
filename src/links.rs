@@ -126,7 +126,11 @@ impl<'a> Links<'a> {
             Op::SplitClip { links: Some(_), .. } => set("links"),
             Op::JoinClips { link: Some(_), .. } => set("link"),
             Op::LinkClips { links: Some(_), .. } => set("links"),
-            Op::SetSpeed { .. } => crate::speed::spread(state, op, rev, nth, check),
+            Op::SetSpeed { .. } => {
+                let steps = crate::speed::spread(state, op, rev, nth, check)?;
+                self.said.extend(crate::speed::unasked_pitch(state, op, &steps));
+                Ok(steps)
+            }
             Op::AddClip { sound: Some(sound), .. } if *sound != Sound::On(false) => self.placed(tl, op, *sound, rev, nth, check),
             Op::MoveClip { id, start, delta_frames, alone: false, .. } => {
                 let Some(clip) = find(id) else { return Ok(only(op.clone())) };

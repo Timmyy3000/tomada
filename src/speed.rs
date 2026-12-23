@@ -126,6 +126,16 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
     Ok(made.steps)
 }
 
+/// What to say of sound whose pitch nobody asked about: it follows the speed.
+pub(crate) fn unasked_pitch(state: &State, op: &Op, steps: &[Step]) -> Option<String> {
+    let Op::SetSpeed { pitch: None, .. } = op else { return None };
+    let before = |id: &str| state.timeline.as_ref()?.clips.iter().find(|c| c.id == id)?.speed;
+    let made = steps.iter().filter_map(|s| if let Op::ReplaceClips { clips } = &s.op { Some(clips) } else { None }).flatten();
+    let sound = made.into_iter().find(|c| c.stream == Stream::Audio && c.paced() && c.speed != before(&c.id))?;
+    let pace = sound.pace().as_f64().abs();
+    Some(format!("the sound of clip {:?} is {} with its speed (pitch \"follow\"): keeping the pitch is not possible yet", sound.id, if pace > 1.0 { "higher" } else { "lower" }))
+}
+
 /// Another speed for a clip and those it is linked with, which stay in step.
 fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pitch: Option<Pitch>, push: bool) -> Result<Vec<Step>> {
     if c.still || c.holds() {
@@ -154,7 +164,7 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
             return Err(invalid(format!("clip {:?}, which is linked to {:?}, would start at {} s, before the timeline; move them later first", p.id, c.id, now.start)));
         }
         check(&now)?;
-        if now.stream == Stream::Audio && now.paced() && pitch != Some(Pitch::Follow) {
+        if now.stream == Stream::Audio && now.paced() && pitch.is_some_and(|p| p != Pitch::Follow) {
             return Err(invalid(format!("clip {:?} is sound, and at another speed only pitch \"follow\" is built yet: higher when faster, lower when slower. Give that, or for the picture alone unlink it with link_clips first", p.id)));
         }
         made.push(now);
