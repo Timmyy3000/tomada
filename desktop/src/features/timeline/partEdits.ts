@@ -95,5 +95,8 @@ export function putIn(api: Api, what: Member, path: string | null): Promise<stri
   const { name, group, ...ids } = what;
   const own = group?.slice(group.lastIndexOf("/") + 1);
   const op = group !== undefined && own !== undefined ? ({ type: "renameGroup", path: group, to: path === null ? own : `${path}/${own}` } as const) : ({ type: "group", path, ...ids } as const);
-  return api.getState().tryEdit(op, path === null ? `Took ${name} out of its group. It stays where it is` : `Put ${name} in ${path}`, path === null ? `Take ${name} out` : `Group ${name}`);
+  const s = api.getState();
+  // It goes out of the picture with it: said, or it would seem to be lost.
+  const hidden = s.project && partNamed(s.project.sequence, path)?.hidden;
+  return s.tryEdit(op, path === null ? `Took ${name} out of its group. It stays where it is` : `Put ${name} in ${path}${hidden ? ", which is hidden" : ""}`, path === null ? `Take ${name} out` : `Group ${name}`);
 }

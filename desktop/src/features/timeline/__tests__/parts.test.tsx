@@ -126,6 +126,11 @@ describe("a part of the film on the timeline", () => {
     await waitFor(() => expect(seq().clips.find((c) => c.id === "c-beach")!.group).toBe("Group 1"));
     await user.click(screen.getByRole("button", { name: "Take out" }));
     await waitFor(() => expect(seq().clips.find((c) => c.id === "c-beach")!.group).toBeUndefined());
+    // Into one that is hidden it goes out of sight: that is said.
+    await act(async () => void (await store.getState().edit({ type: "groupState", path: "Group 1", patch: { hidden: true } }, "Hid", "Hide")));
+    await user.click(document.querySelector<HTMLElement>('[aria-haspopup="listbox"][aria-label^="Group"]')!);
+    await user.click(screen.getByRole("option", { name: "Group 1" }));
+    await waitFor(() => expect(store.getState().toast?.text).toMatch(/in Group 1, which is hidden$/));
   });
 
   it("isn't offered by an engine that can't", async () => {
