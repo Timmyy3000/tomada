@@ -3,6 +3,7 @@ import { stackOf } from "./frameStack";
 import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
 import { batchId, filmAt, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
+import { note } from "../host/note";
 import { hash as nameOf } from "../../domain/hash";
 import { PreviewStore, type PreviewFolder } from "./previewStore";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
@@ -1200,9 +1201,11 @@ export class EngineClient implements TomadaClient {
     // A render can take a while; a timeout here doesn't stop the engine, so be generous.
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
     const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
-    const r = this.options.exportEngine
-      ? await this.exportApart<EngineRangeRender>(this.options.exportEngine, "render_range", args, call, output)
-      : await this.mcp.callTool<EngineRangeRender>("render_range", args, call);
+    const r = await this.noted(`export of ${sequenceDuration(p.seq)} frames at ${p.seq.frame.width} x ${p.seq.frame.height}`, () =>
+      this.options.exportEngine
+        ? this.exportApart<EngineRangeRender>(this.options.exportEngine, "render_range", args, call, output)
+        : this.mcp.callTool<EngineRangeRender>("render_range", args, call),
+    );
     const fps = parseTime(r.frame_rate);
     const frames = r.end_frame - r.first_frame;
     return {
@@ -1239,9 +1242,11 @@ export class EngineClient implements TomadaClient {
     const timeoutMs = Math.max(10 * 60_000, (await this.projectCopySize(projectId)) / 5_000);
     const call = { timeoutMs, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
     try {
-      const r = this.options.exportEngine
-        ? await this.exportApart<EngineProjectExport>(this.options.exportEngine, "project_export", args, call, output)
-        : await this.mcp.callTool<EngineProjectExport>("project_export", args, call);
+      const r = await this.noted("editable copy", () =>
+        this.options.exportEngine
+          ? this.exportApart<EngineProjectExport>(this.options.exportEngine, "project_export", args, call, output)
+          : this.mcp.callTool<EngineProjectExport>("project_export", args, call),
+      );
       return { path: stripVerbatim(r.path), bytes: r.bytes, ...(r.left_out.length ? { leftOut: r.left_out.map((m) => m.name) } : {}) };
     } catch (e) {
       if (!(e instanceof EngineError)) throw e;
@@ -1251,6 +1256,22 @@ export class EngineClient implements TomadaClient {
       }
       // The name is one folder in exports/, so the only way out of the workspace is exports/ itself being a link.
       if (e.code === "unsafe_path" && !/already exists|does not exist/.test(e.message)) throw EngineError.own("unsafe_path", "The exports folder leads outside the workspace, so the copy can’t go there.");
+      throw e;
+    }
+  }
+
+  /** `run`, with its start and end in the app's log, how long it took and, when it failed, the code alone. */
+  private async noted<T>(what: string, run: () => Promise<T>): Promise<T> {
+    const from = this.now();
+    const took = () => `${((this.now() - from) / 1000).toFixed(1)} s`;
+    note(`${what} started`);
+    try {
+      const done = await run();
+      note(`${what} done in ${took()}`);
+      return done;
+    } catch (e) {
+      const code = e instanceof EngineError ? e.code : "no code";
+      note(code === "cancelled" ? `${what} cancelled after ${took()}` : `${what} failed after ${took()}: ${code}`);
       throw e;
     }
   }

@@ -4,7 +4,10 @@ import { DesktopEngineClient, startDesktopEngine } from "../desktop";
 import type { ExportResult } from "../client";
 import { ENGINE_CONTRACT, EngineClient } from "../engine/engineClient";
 import type { Host } from "../host/host";
+import { note } from "../host/note";
 import { FakeTransport, initResult, toolResult } from "../engine/__tests__/fakeTransport";
+
+vi.mock("../host/note", () => ({ note: vi.fn() }));
 
 const ROOT = "/home/ana/Tomada";
 
@@ -346,7 +349,12 @@ describe("DesktopEngineClient.exportVideo", () => {
       const os = fakeHost({ removeExportScraps: vi.fn(async () => void exitedWhenRemoved.push(exporter.exited)) });
       const client = new DesktopEngineClient(withProject(), ROOT, os, async () => exporter);
       await client.openProject("Cut.toma");
+      vi.mocked(note).mockClear();
       await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject(error);
+      // The log has when it started and how it ended, by the code alone.
+      const [started, ended] = vi.mocked(note).mock.calls.map(([t]) => t).filter((t) => t.startsWith("export of "));
+      expect(started).toMatch(/^export of \d+ frames at \d+ x \d+ started$/);
+      expect(ended).toMatch(new RegExp(`^export of .* failed after [\\d.]+ s: ${error.code}$`));
       expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
       expect(exitedWhenRemoved).toEqual([true]);
     } finally {
