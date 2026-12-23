@@ -331,13 +331,23 @@ pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Ca
     Ok(p)
 }
 
+/// The stretch of its source between a clip's own ends, end exclusive. Of a
+/// clip that holds a frame, as long as one output frame.
+pub fn source_range(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
+    let until = match clip.holds() {
+        true => clip.source_in.plus(Time::int(1).over(tl.frame_rate)?)?,
+        false => clip.source_at(clip.duration)?,
+    };
+    Ok((clip.source_in, until))
+}
+
 /// The stretch of its source a video clip plays, end exclusive: its own, and
 /// what a dissolve at either end plays past that.
 pub fn plays(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
-    let (mut from, mut until) = (clip.source_in, clip.source_in.plus(clip.duration)?);
+    let (mut from, mut until) = source_range(tl, clip)?;
     let named = |i: Option<usize>| i.is_some_and(|i| tl.clips[i].id == clip.id);
     for w in windows(tl)?.iter().filter(|w| named(w.from) || named(w.to)) {
-        let source = |k: i64| clip.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
+        let source = |k: i64| clip.source_at(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
         (from, until) = (from.min(source(w.first)?), until.max(source(w.end)?));
     }
     Ok((from, until))
@@ -380,7 +390,7 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
         for n in shown {
             let (i, c, _, _, index, covers) = &clips[n];
             // Past the clip's own edge the source holds its first or last frame.
-            let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
+            let source = c.source_at(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
             stack.push((*i, index.frame_at(source)?));
             let covers = match covers {
                 Some(covers) => *covers,
@@ -412,7 +422,7 @@ pub fn video_spans(tl: &Timeline, stacks: &[Stack], first: i64) -> Result<Vec<Vi
         if previous.as_ref() != Some(&clips) {
             let c = s.map(|(i, _)| &tl.clips[i]);
             let source_time = match c {
-                Some(c) => Some(c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
+                Some(c) => Some(c.source_at(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
                 None => None,
             };
             spans.push(VideoSpan {
@@ -644,7 +654,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None, speed: None }
     }
 
     fn state(tl: &Timeline) -> State {

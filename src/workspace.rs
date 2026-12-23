@@ -4580,7 +4580,7 @@ impl Workspace {
             // Files round their times, to a millisecond at most.
             let slack = Time::new(1, 500).expect("a time");
             if from > source.index.time_of(a)?.plus(slack)? || until < source.index.time_of(b)?.plus(slack)? {
-                let (first, last) = source.index.shown(c.source_in, c.source_in.plus(c.duration)?)?;
+                let (first, last) = timeline::source_range(tl, c).and_then(|(a, b)| source.index.shown(a, b))?;
                 let how = if last - first + 1 > cutout::MAX_FRAMES {
                     format!("It is longer than one matte may be, {} frames: split it with split_clip, then call matte_make and set_mask for each part", cutout::MAX_FRAMES)
                 } else {
@@ -4876,7 +4876,7 @@ impl Workspace {
                         // Its id decides its seed.
                         (t.id.clone(), t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
                     });
-                    ((c.media.clone(), c.clear), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
+                    ((c.media.clone(), c.clear, c.speed), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })
                 .collect::<Vec<_>>()
         };
@@ -5163,7 +5163,7 @@ impl Workspace {
                 if clip.stream != Stream::Video {
                     return Err(invalid(format!("clip {id:?} is sound; a matte is made from a video clip")));
                 }
-                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, (clip.source_in, clip.source_in.plus(clip.duration)?))))
+                (Self::media_named(&library, &clip.media)?, Some((timeline::plays(tl, clip)?, timeline::source_range(tl, clip)?)))
             }
             (None, Some(media)) => (Self::media_named(&library, media)?, None),
             _ => return Err(invalid("give clip or media: what to cut out of".into())),

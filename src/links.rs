@@ -40,11 +40,11 @@ pub(crate) struct Links<'a> {
 }
 
 /// The other clips that `clip` is linked with.
-fn partners<'t>(tl: &'t Timeline, clip: &'t Clip) -> impl Iterator<Item = &'t Clip> + 't {
+pub(crate) fn partners<'t>(tl: &'t Timeline, clip: &'t Clip) -> impl Iterator<Item = &'t Clip> + 't {
     tl.clips.iter().filter(move |c| clip.link.is_some() && c.link == clip.link && c.id != clip.id)
 }
 
-fn end(c: &Clip) -> Result<Time> {
+pub(crate) fn end(c: &Clip) -> Result<Time> {
     c.start.plus(c.duration)
 }
 
@@ -54,7 +54,7 @@ fn cut_at(tl: &Timeline, at: &Option<Time>, frame: &Option<i64>) -> Option<Time>
 }
 
 /// `wanted`, or the same with a number, that no clip has.
-fn free_id(tl: &Timeline, wanted: String, taken: &[String]) -> String {
+pub(crate) fn free_id(tl: &Timeline, wanted: String, taken: &[String]) -> String {
     let used = |id: &str| tl.clips.iter().any(|c| c.id == id) || taken.iter().any(|t| t == id);
     let short: String = wanted.chars().take(58).collect();
     std::iter::once(short.clone()).chain((2..).map(|n| format!("{short}-{n}"))).find(|id| !used(id)).expect("one is free")
@@ -89,6 +89,7 @@ impl<'a> Links<'a> {
             Op::SplitClip { links: Some(_), .. } => set("links"),
             Op::JoinClips { link: Some(_), .. } => set("link"),
             Op::LinkClips { links: Some(_), .. } => set("links"),
+            Op::SetSpeed { .. } => crate::speed::spread(state, op, rev, nth, check),
             Op::AddClip { sound: Some(sound), .. } if *sound != Sound::On(false) => self.placed(tl, op, *sound, rev, nth, check),
             Op::MoveClip { id, start, delta_frames, alone: false, .. } => {
                 let Some(clip) = find(id) else { return Ok(only(op.clone())) };
@@ -131,7 +132,7 @@ impl<'a> Links<'a> {
                     // sooner because its file is over, as the sound of many files, they end together.
                     let shorter = if was < old { p } else { clip };
                     let in_step = p.start.minus(p.source_in)? == clip.start.minus(clip.source_in)?;
-                    let over = || Ok::<_, Error>(source_ends(shorter, check)?.is_some_and(|e| shorter.source_in.plus(shorter.duration).is_ok_and(|at| at >= e)));
+                    let over = || Ok::<_, Error>(source_ends(shorter, check)?.is_some_and(|e| shorter.source_at(shorter.duration).is_ok_and(|at| at >= e)));
                     let level = was == old || *edge == Edge::End && in_step && over()?;
                     let mut to = if level { new } else { was.plus(new.minus(old)?)? };
                     if let (true, Edge::End, Some(e)) = (level, edge, source_ends(p, check)?) {
@@ -255,10 +256,10 @@ fn with_links(op: &Op, first: Option<String>, second: Option<String>) -> Op {
 }
 
 /// Where what a clip plays is over in its file. `None`: a picture that holds still never is.
-fn source_ends(c: &Clip, check: &dyn AssetCheck) -> Result<Option<Time>> {
+pub(crate) fn source_ends(c: &Clip, check: &dyn AssetCheck) -> Result<Option<Time>> {
     let info = check.media(&c.media)?;
     Ok(match c.stream {
-        Stream::Video => info.and_then(|m| m.video).filter(|_| !c.still).map(|v| v.end),
+        Stream::Video => info.and_then(|m| m.video).filter(|_| !c.still && !c.holds()).map(|v| v.end),
         Stream::Audio => info.and_then(|m| m.audio).map(|a| a.end),
     })
 }

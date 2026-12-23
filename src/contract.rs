@@ -492,6 +492,16 @@ pub enum Sound {
     Track(u32),
 }
 
+/// What the sound of a clip does while [`Op::SetSpeed`] holds a frame of it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldSound {
+    /// It goes on under the held frame, and the picture is back in step after.
+    On,
+    /// It waits: what is behind moves, and there is silence meanwhile.
+    Pause,
+}
+
 /// One stream of one media file placed on the timeline. It occupies the
 /// half-open interval `start .. start + duration` and plays the source from
 /// `source_in` at its own speed. Picture and sound are separate clips.
@@ -568,6 +578,11 @@ pub struct Clip {
     /// that nobody ever asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Seconds of the source for each second of the clip. Absent: 1, the
+    /// source's own speed, which is never stored. 0 holds the frame at
+    /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Time>,
 }
 
 pub use crate::mask::Mask;
@@ -2059,6 +2074,29 @@ pub enum Op {
         /// Leave the clips it is linked with as they are. Never stored.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         alone: bool,
+    },
+    /// Hold one frame of a video clip: `speed` 0, with `at`, the timeline time
+    /// of the frame, and `duration`. The hold is a clip of its own, with the
+    /// look the clip has then. Never stored: it comes to cuts, a shift and that clip.
+    SetSpeed {
+        clip: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        /// Default `on`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<HoldSound>,
+        /// Later clips on the tracks where room is needed move along.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        push: bool,
+    },
+    /// Move clips by the same time, all at once. What [`Op::SetSpeed`] stores.
+    ShiftClips {
+        clips: Vec<String>,
+        by: Time,
     },
     /// Link clips that belong together, or with `linked` false separate them:
     /// each then has a link of its own. No clip moves. A linked clip that is

@@ -480,12 +480,12 @@ fn find_clip(tl: &Timeline, id: &str) -> Result<usize> {
 fn clock_at(was: &Clip, by: Time, stored: Option<Time>, live: bool) -> Result<Time> {
     match was.still && !live {
         true => Ok(stored.unwrap_or(Time::ZERO)),
-        false => was.source_in.plus(by),
+        false => was.source_at(by),
     }
 }
 
 /// Structural rules, then the canonical order. Pure: replay runs it too.
-fn place_clip(tl: &mut Timeline, clip: Clip) -> Result<()> {
+pub(crate) fn place_clip(tl: &mut Timeline, clip: Clip) -> Result<()> {
     if clip.start.is_negative() || clip.source_in.is_negative() && !clip.still {
         return Err(invalid("start and source_in must not be negative"));
     }
@@ -496,7 +496,8 @@ fn place_clip(tl: &mut Timeline, clip: Clip) -> Result<()> {
         return Err(invalid(format!("track must be between 0 and {MAX_TRACK}")));
     }
     let end = clip.start.plus(clip.duration)?;
-    clip.source_in.plus(clip.duration)?;
+    crate::speed::check(&clip)?;
+    clip.source_at(clip.duration)?;
     for other in tl.clips.iter().filter(|o| o.stream == clip.stream && o.track == clip.track) {
         let other_end = other.start.plus(other.duration)?;
         if clip.start < other_end && other.start < end {
@@ -784,7 +785,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
         let asset = check.kind(&clip.media)?.map(|_| "that is an asset, and a clip plays media: ").unwrap_or_default();
         return Err(invalid(format!("media {:?} is not imported; {asset}call media_import with the file first, a video, a sound or a picture", clip.media)));
     };
-    let source_end = clip.source_in.plus(clip.duration)?;
+    let source_end = clip.source_at(clip.duration)?;
     let mut needs = None;
     let (what, end) = match clip.stream {
         Stream::Video => {
@@ -1561,7 +1562,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone() };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1824,8 +1825,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if b.start != at {
                 return Err(apart(format!("{id:?} ends at {at} s and {next:?} starts at {} s; the second must start where the first ends", b.start)));
             }
-            if a.media != b.media || !(a.still && b.still) && b.source_in != a.source_in.plus(a.duration)? {
-                return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_in.plus(a.duration)?)));
+            if a.media != b.media || !(a.still && b.still) && b.source_in != a.source_at(a.duration)? {
+                return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_at(a.duration)?)));
             }
             // An older history replays as it was written.
             let times = |hash: &String| match check.map(|c| c.effect(hash)) {
@@ -1835,6 +1836,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let by_clock = a.effects.iter().filter_map(|e| e.hash.as_ref()).any(times) || a.mask.as_ref().is_some_and(|m| m.on_picture);
             if check.is_some() && a.still && by_clock && b.source_in != a.source_in.plus(a.duration)? {
                 return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by the time")));
+            }
+            if a.speed != b.speed {
+                return Err(apart("one holds a frame and the other plays".into()));
             }
             if a.clear != b.clear {
                 return Err(apart("one shows the transparency of its video and the other, from an older Tomada, the whole rectangle. Remove the older one and add it again first".into()));
@@ -2385,13 +2389,15 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() {
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: Some(c.track), start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still, clear: c.clear, sound: None, link: c.link }
             } else {
                 Op::RestoreClip { clip: c }
             };
             Ok((Op::RemoveClip { id: id.clone(), alone: false }, inverse))
         }
+        Op::SetSpeed { .. } => Err(invalid("set_speed comes to other edits; it is not one itself")),
+        Op::ShiftClips { clips, by } => crate::speed::shift(timeline(state)?, clips, *by),
         Op::LinkClips { clips, linked, links } => crate::links::apply(timeline(state)?, clips, *linked, links.as_deref(), format!("link-{rev}-{index_in_batch}")),
         Op::SetGain { clip, id, start, end, offset, duration, gain_db, ramp } => {
             let tl = timeline(state)?;

@@ -23,10 +23,20 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
         before.layers.iter().find(|b| b.id() == l.id()).is_none_or(|b| unmet(b).is_none()).then(|| format!("layer {:?}: {why}", l.id()))
     });
     out.extend(few(unheard.collect()));
+    out.extend(left_behind(before, after));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
     out
+}
+
+/// Captions go by the timeline, not by a clip: they stay where they are when a hold moves it.
+fn left_behind(before: &State, after: &State) -> Option<String> {
+    let (was, now) = (before.timeline.as_ref()?, after.timeline.as_ref()?);
+    let new = now.clips.iter().find(|c| c.speed.is_some() && !was.clips.iter().any(|b| b.id == c.id))?;
+    let ends = |tl: &crate::contract::Timeline| tl.clips.iter().filter(|c| (c.stream, c.track) == (new.stream, new.track)).filter_map(|c| c.start.plus(c.duration).ok()).max();
+    let later = now.captions.as_ref()?.cues.iter().filter(|c| c.end > new.start).count();
+    (later > 0 && ends(was) != ends(now)).then(|| format!("{later} captions from {} s on stay where they are, and what they belong to has moved: move them with update_cue", new.start))
 }
 
 fn few(mut notes: Vec<String>) -> Vec<String> {
