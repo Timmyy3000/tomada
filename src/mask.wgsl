@@ -9,6 +9,9 @@ struct M {
 @group(0) @binding(0) var<uniform> m: M;
 @group(0) @binding(1) var one: texture_2d<f32>;
 @group(0) @binding(2) var two: texture_2d<f32>;
+// Only of the pipelines that take more than two.
+@group(0) @binding(3) var three: texture_2d<f32>;
+@group(0) @binding(4) var four: texture_2d<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -211,8 +214,6 @@ fn fs_fill(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // A picture before its own background, which was made soft. Premultiplied.
-@group(0) @binding(3) var three: texture_2d<f32>;
-
 @fragment
 fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let d = pos.xy - plate.centres.xy;
@@ -229,4 +230,60 @@ fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let behind = mixed(three, part * vec2<f32>(textureDimensions(three))) * as_it_is.a;
     let made = select(mix(behind, as_it_is, a), behind, plate.behind.y > 0.5);
     return mix(as_it_is, made, plate.behind.x) * (cover * plate.look.y);
+}
+
+// ---------- the edge: which colours meet there ----------
+//
+// Worked out on a grid no larger than the edge needs. `fs_side` takes what is
+// surely on one side of the mask, the Gaussian of shaders.wgsl spreads it over
+// the edge, and `fs_spread` makes a colour of it again.
+
+// The picture `one` where the soft mask `two` surely shows, or with a.x 1 surely
+// hides: the mean of a.y samples across each pixel. Its weight is the alpha.
+@fragment
+fn fs_side(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let v = textureLoad(two, vec2<i32>(pos.xy), 0).r;
+    let w = smoothstep(0.75, 0.98, select(v, 1.0 - v, m.a.x > 0.5));
+    if (w <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    let n = i32(m.a.y);
+    let to = vec2<f32>(textureDimensions(one)) / vec2<f32>(textureDimensions(two));
+    var sum = vec3<f32>(0.0);
+    for (var y = 0; y < n; y = y + 1) {
+        for (var x = 0; x < n; x = x + 1) {
+            sum = sum + mixed(one, (floor(pos.xy) + (vec2<f32>(f32(x), f32(y)) + 0.5) / f32(n)) * to).rgb;
+        }
+    }
+    return vec4<f32>(sum / f32(n * n), 1.0) * w;
+}
+
+// The colour a side has here, further out from the wide blur of the small
+// picture `two`, a.x times smaller. Alpha: whether anything of it is near.
+@fragment
+fn fs_spread(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let s = textureLoad(one, vec2<i32>(pos.xy), 0) + mixed(two, pos.xy / m.a.x) * 0.01;
+    return vec4<f32>(s.rgb / max(s.a, 0.000001), smoothstep(0.0002, 0.002, s.a));
+}
+
+// The picture `one` without the hidden side's colour `four` where the mask `two`
+// is part see-through, `three` being the colour of the side that shows. What
+// differs from the mix of the two is the picture's own detail, and stays the
+// more, the more shows. a.x: how far; a.y: 1 when the mask is inverted.
+@fragment
+fn fs_own(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(one, vec2<i32>(pos.xy), 0);
+    let at = pos.xy / vec2<f32>(textureDimensions(one));
+    let v = between(two, at * vec2<f32>(textureDimensions(two)));
+    let a = clamp(select(v, 1.0 - v, m.a.y > 0.5), 0.0, 1.0);
+    if (a >= 0.998) {
+        return c;
+    }
+    let field = at * vec2<f32>(textureDimensions(three));
+    let front = mixed(three, field);
+    let back = mixed(four, field);
+    // `c` may be premultiplied; the colours of the sides are as it is.
+    let old = mix(mix(c.rgb, back.rgb, back.a), front.rgb, a);
+    let clean = clamp(front.rgb + a * a * a * (c.rgb - old), vec3<f32>(0.0), vec3<f32>(c.a));
+    return vec4<f32>(mix(c.rgb, clean, m.a.x * front.a), c.a);
 }

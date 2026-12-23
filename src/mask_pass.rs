@@ -25,11 +25,16 @@ pub struct Pipes {
     apart: RenderPipeline,
     small: RenderPipeline,
     fill: RenderPipeline,
+    side: RenderPipeline,
+    spread: RenderPipeline,
+    own: RenderPipeline,
     /// With the picture's own background behind it, made soft.
     pub before: RenderPipeline,
     pub before_added: RenderPipeline,
     pub before_solo: RenderPipeline,
     before_layout: BindGroupLayout,
+    /// For four textures.
+    edge_layout: BindGroupLayout,
 }
 
 /// Which pipeline a pass uses: one here, or the renderer's blur.
@@ -42,12 +47,27 @@ pub enum Pipe {
     Apart,
     Small,
     Fill,
+    Side,
+    Spread,
+    Own,
 }
 
 /// How many times smaller the picture is that fills the deep of the gap, and
 /// the σ of its blur in its own pixels.
 const SMALLER: u32 = 16;
 const WIDE: f64 = 16.0;
+
+/// The widest grid the colours along an edge are worked out on.
+const EDGE_GRID: u32 = 960;
+/// How many times smaller those are for what lies further from the edge.
+const EDGE_SMALLER: u32 = 8;
+
+/// What is known of a mask's edge: the colour of the side the mask is white on
+/// and of the other, and the mask as it was uploaded.
+pub struct Sides {
+    pub white: TextureView,
+    pub black: TextureView,
+}
 
 pub struct Pass {
     pub label: &'static str,
@@ -104,6 +124,10 @@ impl Pipes {
             label: Some("mask before"),
             entries: &[uniform, texture(1), texture(2), texture(3)],
         });
+        let edge_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mask edge"),
+            entries: &[uniform, texture(1), texture(2), texture(3), texture(4)],
+        });
         let of = |layout: &BindGroupLayout| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("mask"),
@@ -111,7 +135,7 @@ impl Pipes {
                 push_constant_ranges: &[],
             })
         };
-        let (whole, whole_before) = (of(&layout), of(&before_layout));
+        let (whole, whole_before, whole_edge) = (of(&layout), of(&before_layout), of(&edge_layout));
         let pipe_in = |whole: &wgpu::PipelineLayout, entry: &str, format, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
@@ -143,6 +167,8 @@ impl Pipes {
         let float = |entry| pipe(entry, TextureFormat::Rgba16Float, None);
         let (load, seed, flood, edge) = (float("fs_load"), float("fs_seed"), float("fs_flood"), float("fs_edge"));
         let (apart, small, fill) = (float("fs_apart"), float("fs_small"), float("fs_fill"));
+        let (side, spread) = (float("fs_side"), float("fs_spread"));
+        let own = pipe_in(&whole_edge, "fs_own", TextureFormat::Rgba16Float, None);
         let before = pipe_in(&whole_before, "fs_before", TextureFormat::Rgba8Unorm, Some(premultiplied_over));
         let plate = pipe("fs_masked", TextureFormat::Rgba8Unorm, Some(over));
         let plate_alpha = pipe("fs_masked_alpha", TextureFormat::Rgba8Unorm, Some(premultiplied_over));
@@ -173,10 +199,14 @@ impl Pipes {
             apart,
             small,
             fill,
+            side,
+            spread,
+            own,
             before,
             before_added,
             before_solo,
             before_layout,
+            edge_layout,
         }
     }
 
@@ -190,6 +220,9 @@ impl Pipes {
             Pipe::Apart => &self.apart,
             Pipe::Small => &self.small,
             Pipe::Fill => &self.fill,
+            Pipe::Side => &self.side,
+            Pipe::Spread => &self.spread,
+            Pipe::Own => &self.own,
         }
     }
 
@@ -216,6 +249,10 @@ impl Pipes {
 
     /// For [`Pipes::before`]: the picture, its mask and its soft background.
     pub fn bind_before(&self, device: &wgpu::Device, uniform: &Buffer, views: [&TextureView; 3]) -> BindGroup {
+        Pipes::bind_all(device, &self.before_layout, uniform, &views)
+    }
+
+    fn bind_all(device: &wgpu::Device, layout: &BindGroupLayout, uniform: &Buffer, views: &[&TextureView]) -> BindGroup {
         let textures = views.iter().zip(1..).map(|(view, binding)| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::TextureView(view),
@@ -226,9 +263,58 @@ impl Pipes {
         };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mask before"),
-            layout: &self.before_layout,
+            layout,
             entries: &std::iter::once(first).chain(textures).collect::<Vec<_>>(),
         })
+    }
+
+    /// The mask's own pixels on the card, for [`Pipes::plan`] and what comes before it.
+    pub fn upload(&self, mask: &Image, lent: &Lent) -> TextureView {
+        (lent.upload)("mask", mask.width, mask.height, &mask.alpha)
+    }
+
+    /// The passes that work out which colours of `picture`, `size` pixels large,
+    /// meet along the edge of a mask, and what they end up as.
+    pub fn sides(&self, mask: &Image, source: &TextureView, picture: &TextureView, size: (u32, u32), lent: &Lent, passes: &mut Vec<Pass>) -> Sides {
+        let less = mask.width.div_ceil(EDGE_GRID);
+        let (w, h) = (mask.width.div_ceil(less), mask.height.div_ceil(less));
+        // A matte's edge is some pixels wide, and wider in a large one.
+        let unit = (mask.height as f64 / 400.0).max(1.0) / less as f64;
+        let add = |label, pipe, (w, h), v: [f64; 4], one: &TextureView, two: &TextureView, passes: &mut Vec<Pass>| {
+            let target = (lent.target)(label, w, h);
+            let data = [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, 0.0, 0.0, 0.0, 0.0];
+            passes.push(Pass { label, pipe, target: target.clone(), bind: self.bind(lent.device, &(lent.uniform)("mask", &data), one, two) });
+            target
+        };
+        let loaded = add("mask on the edge's grid", Pipe::Load, (w, h), [mask.width as f64 / w as f64, mask.height as f64 / h as f64, 0.0, 0.0], source, source, passes);
+        let soft = soften(loaded, (w, h), 1.4 * unit, lent, passes);
+        let across = size.0.div_ceil(w).clamp(1, 4) as f64;
+        let small = (w.div_ceil(EDGE_SMALLER), h.div_ceil(EDGE_SMALLER));
+        let by = [EDGE_SMALLER as f64, 0.0, 0.0, 0.0];
+        let mut side = |hidden: f64| {
+            let sure = add("one side", Pipe::Side, (w, h), [hidden, across, 0.0, 0.0], picture, &soft, passes);
+            let little = add("one side small", Pipe::Small, small, by, &sure, &sure, passes);
+            let near = soften(sure, (w, h), 2.2 * unit, lent, passes);
+            let far = soften(little, small, 2.0 * unit, lent, passes);
+            add("one side spread", Pipe::Spread, (w, h), by, &near, &far, passes)
+        };
+        Sides { white: side(0.0), black: side(1.0) }
+    }
+
+    /// The pass that gives `picture`, `size` pixels large, its own colours along
+    /// the edge of the mask `source`, by `clean` from 0 to 1.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cleaned(&self, mask: &Image, source: &TextureView, sides: &Sides, picture: &TextureView, size: (u32, u32), clean: f64, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
+        let target = (lent.target)("own colours", size.0, size.1);
+        let uniform = (lent.uniform)("mask", &[clean as f32, mask.invert as u8 as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let (front, back) = if mask.invert { (&sides.black, &sides.white) } else { (&sides.white, &sides.black) };
+        passes.push(Pass {
+            label: "own colours",
+            pipe: Pipe::Own,
+            target: target.clone(),
+            bind: Pipes::bind_all(lent.device, &self.edge_layout, &uniform, &[picture, source, front, back]),
+        });
+        target
     }
 
     /// The passes that make `picture`, `w` by `h` pixels as it is framed, soft
@@ -268,12 +354,12 @@ impl Pipes {
     }
 
     /// The passes that work a mask out, in order, and where it ends up.
-    pub fn plan(&self, mask: &Image, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
+    /// `source` is the mask as [`Pipes::upload`] gave it.
+    pub fn plan(&self, mask: &Image, source: &TextureView, lent: &Lent, passes: &mut Vec<Pass>) -> TextureView {
         let fit = mask.fit;
         let (w, h) = (fit.width + 2 * fit.margin, fit.height + 2 * fit.margin);
         let values = |v: [f64; 4]| (lent.uniform)("mask", &[v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32, 0.0, 0.0, 0.0, 0.0]);
         let bind = |v: [f64; 4], one: &TextureView, two: &TextureView| self.bind(lent.device, &values(v), one, two);
-        let source = (lent.upload)("mask", mask.width, mask.height, &mask.alpha);
         let inward = fit.grow < 0.0;
         let mut at = (lent.target)("mask", w, h);
         passes.push(Pass {
@@ -282,8 +368,8 @@ impl Pipes {
             target: at.clone(),
             bind: bind(
                 [mask.width as f64 / w as f64, mask.height as f64 / h as f64, inward as u8 as f64, 0.0],
-                &source,
-                &source,
+                source,
+                source,
             ),
         });
         if fit.grow != 0.0 {

@@ -3875,6 +3875,9 @@ pub struct MatteSheet {
 pub struct MatteMask {
     pub matte: String,
     pub matte_start: Time,
+    /// 1: the person's own colours along the edge.
+    #[serde(default)]
+    pub clean_edge: f64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

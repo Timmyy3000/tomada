@@ -686,6 +686,35 @@ fn blue(rgb: &[u8], x: usize) -> f64 {
 }
 
 #[test]
+fn a_clean_edge_has_nothing_of_the_old_background() {
+    let root = Root::new("clean");
+    red_in_blue(&root);
+    let mut s = Studio::new(&root);
+    let (person, matte) = (s.import("person.mkv"), s.import("matte.mkv"));
+    s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 2 }]));
+    // As it was: along the edge the room shows, over a black page.
+    s.mask(json!({ "matte": matte }));
+    let before = s.frame(5);
+    near(blue(&before, 160), 0.25, 0.02, "blue half way");
+    s.mask(json!({ "matte": matte, "clean_edge": 1 }));
+    let clean = s.frame(5);
+    for x in [156, 158, 160, 162] {
+        let a = (x as f64 - 155.5) / 8.0;
+        assert!(blue(&clean, x) < 0.03, "{} blue at {x}", blue(&clean, x));
+        near(at(&clean, x, 90), a, 0.03, &format!("their own red at {x}"));
+    }
+    // What shows in full, and what is hidden in full, is as it was.
+    for x in [20, 140, 175, 300] {
+        assert_eq!(at(&clean, x, 90), at(&before, x, 90), "{x}");
+        assert_eq!(blue(&clean, x), blue(&before, x), "{x}");
+    }
+    // Half of it, by a key.
+    s.edit(json!([{ "op": "set_keyframes", "clip": "w", "property": "mask", "param": "clean_edge", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }] }]));
+    let half = s.frame(15);
+    near(blue(&half, 160), 0.125, 0.03, "half as blue half way in time");
+}
+
+#[test]
 fn a_soft_background_has_nothing_of_the_person_in_it() {
     let root = Root::new("behind");
     red_in_blue(&root);
@@ -707,7 +736,7 @@ fn a_soft_background_has_nothing_of_the_person_in_it() {
     let rgb = s.frame(5);
     assert!((0..W).all(|x| at(&rgb, x, 90) < 0.02 && blue(&rgb, x) > 0.97));
     // Not soft at all is the picture itself, so a focus pull has no jump.
-    s.mask(json!({ "matte": matte, "background_blur": 0 }));
+    s.mask(json!({ "matte": matte, "clean_edge": 1, "background_blur": 0 }));
     assert!(s.frame(5) == plain);
     s.edit(json!([{ "op": "set_keyframes", "clip": "w", "property": "mask", "param": "background_blur", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 30 }] }]));
     assert!(s.frame(0) == plain);
@@ -716,6 +745,7 @@ fn a_soft_background_has_nothing_of_the_person_in_it() {
     s.refused(json!({ "op": "set_mask", "clip": "w", "mask": { "matte": matte } }), "background_blur");
     s.edit(json!([{ "op": "clear_keyframes", "clip": "w", "property": "mask", "param": "background_blur" }]));
     for (mask, needle) in [
+        (json!({ "matte": matte, "clean_edge": 1.5 }), "clean_edge"),
         (json!({ "matte": matte, "background_blur": 101 }), "background_blur"),
         (json!({ "matte": matte, "background_only": true }), "background_only"),
     ] {

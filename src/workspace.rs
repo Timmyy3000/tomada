@@ -5278,7 +5278,7 @@ impl Workspace {
         let media = self.media_import(project, &matte)?;
         let ((x0, y0, x1, y1), (cell_width, cell_height)) = (made.sheet.part(), made.sheet.cell());
         let out = Matte {
-            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0 },
+            mask: MatteMask { matte: media.hash.clone(), matte_start: covered.0, clean_edge: 1.0 },
             media,
             start: covered.0,
             end: covered.1,
