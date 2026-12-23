@@ -3,7 +3,7 @@ name: Windows check
 # The engine is tested on Linux (ci.yml). This compiles what is only for Windows, without linking or running it.
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [main, "ci/**", "!ci/mac-**"]
     paths: ["src/**", "tests/**", "examples/**", "build.rs", "Cargo.toml", "Cargo.lock", ".github/workflows/windows.yml"]
   workflow_dispatch:
 

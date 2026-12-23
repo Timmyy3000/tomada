@@ -1,0 +1,167 @@
+name: Mac app
+
+# The app for Apple silicon as a .dmg, from the commit the Windows installer is made from and with the same pinned engine,
+# and then a trial of that file on a clean Mac, as a person would use it (desktop/scripts/mac-try.sh). On release branches,
+# on branches of the Mac's own, and by hand: Macs are few, so the ordinary checks don't wait for one. GitHub gives a job up
+# that waits a quarter of an hour for a machine: start the trial again then ("Re-run failed jobs").
+# Signed by Apple's rules and notarised when the secrets for it are there (docs/mac.md), which only main, release branches
+# and version tags can read. Otherwise it is signed by nobody ("ad hoc"), which is enough for a trial.
+on:
+  push:
+    branches: ["release/**", "feat/mac*", "ci/mac-app*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TRIPLE: aarch64-apple-darwin
+
+jobs:
+  build:
+    # An Intel Mac makes the app for Apple silicon: GitHub has more of them, and their Xcode is the settled one.
+    runs-on: macos-15-intel
+    environment: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/v')) && 'mac-signing' || '' }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ffmpeg-pinned
+        id: ffmpeg
+        with:
+          for: macOS-ARM64
+      # The engine at the pin, as in the Windows installer, built once and then restored.
+      - name: Read the engine pin
+        id: pin
+        run: echo "commit=$(jq -r .engineCommit engine-pin.json)" >> "$GITHUB_OUTPUT"
+      - id: engine
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/tomada-engine/tomada-mcp
+          key: tomada-mcp-mac-${{ steps.pin.outputs.commit }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          ref: ${{ steps.pin.outputs.commit }}
+          path: engine-pin
+          persist-credentials: false
+      - if: steps.engine.outputs.cache-hit != 'true'
+        working-directory: engine-pin
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal --target "$TRIPLE"
+          cargo +1.91.1 build --locked --release --bin tomada-mcp --target "$TRIPLE"
+          mkdir -p ~/tomada-engine && cp "target/$TRIPLE/release/tomada-mcp" ~/tomada-engine/
+      - name: The programs beside the app
+        run: |
+          mkdir -p src-tauri/binaries
+          cp ~/tomada-engine/tomada-mcp "src-tauri/binaries/tomada-mcp-$TRIPLE"
+          for f in ffmpeg ffprobe; do cp "${{ steps.ffmpeg.outputs.dir }}/$f" "src-tauri/binaries/$f-$TRIPLE"; done
+          cp macos/ffmpeg-README.txt src-tauri/binaries/ffmpeg-README.txt
+          # The GPL's own text, as FFmpeg's source carries it.
+          curl -fsSL --retry 4 -o src-tauri/binaries/ffmpeg-LICENSE.txt https://raw.githubusercontent.com/FFmpeg/FFmpeg/n9.0.2/COPYING.GPLv3
+          echo "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903  src-tauri/binaries/ffmpeg-LICENSE.txt" | shasum -a 256 --check
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - name: Install the app's Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target "$TRIPLE"
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
+      - run: bun scripts/build-agent.mjs "$TRIPLE"
+      - name: The desktop host's tests
+        working-directory: desktop/src-tauri
+        run: |
+          # They run on this machine, whose programs beside the app no test starts.
+          host=x86_64-apple-darwin
+          for f in tomada-mcp tomada-agent; do touch "binaries/$f-$host"; done
+          # The system's own temporary folder is under /var, where the app rightly opens no project.
+          mkdir -p "$HOME/tomada-tests" && TMPDIR="$HOME/tomada-tests" cargo test --locked
+      - name: Build the app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          KEY: ${{ secrets.APPLE_API_KEY }}
+          KEY_FILE: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          # Tauri signs and notarises when it finds these set, and takes an empty one for a wrong one.
+          if [ -n "$CERTIFICATE" ]; then
+            export APPLE_CERTIFICATE="$CERTIFICATE" APPLE_CERTIFICATE_PASSWORD="$CERTIFICATE_PASSWORD" APPLE_SIGNING_IDENTITY="$IDENTITY"
+            export APPLE_API_ISSUER="$ISSUER" APPLE_API_KEY="$KEY" APPLE_API_KEY_PATH="$RUNNER_TEMP/notary.p8"
+            trap 'rm -f "$RUNNER_TEMP/notary.p8"' EXIT
+            (umask 077 && printf '%s\n' "$KEY_FILE" > "$APPLE_API_KEY_PATH")
+            echo "signed=true" >> "$GITHUB_ENV"
+          fi
+          bunx tauri build --target "$TRIPLE" --bundles app,dmg --config src-tauri/tauri.release.macos.conf.json
+          # Tauri has Apple check the app. The .dmg is what people download, so it is checked too.
+          if [ -n "$CERTIFICATE" ]; then
+            for dmg in src-tauri/target/$TRIPLE/release/bundle/dmg/*.dmg; do
+              xcrun notarytool submit "$dmg" --wait --key "$APPLE_API_KEY_PATH" --key-id "$KEY" --issuer "$ISSUER"
+              xcrun stapler staple "$dmg"
+            done
+          fi
+      - name: macOS would open it
+        if: env.signed == 'true'
+        run: |
+          cd src-tauri/target/$TRIPLE/release/bundle
+          xcrun stapler validate macos/Tomada.app && spctl --assess --type execute -vv macos/Tomada.app
+          xcrun stapler validate dmg/*.dmg && spctl --assess --type open --context context:primary-signature -vv dmg/*.dmg
+      - name: What was made
+        run: |
+          cd src-tauri/target/$TRIPLE/release/bundle
+          ls -lh dmg macos; app=macos/Tomada.app
+          find $app -type f | xargs ls -l
+          plutil -p $app/Contents/Info.plist
+          for f in $app/Contents/MacOS/*; do
+            echo "== $f"; file -b "$f"; otool -l "$f" | grep -A4 LC_BUILD_VERSION | grep minos
+            otool -L "$f" | tail -n +2 | grep -vE '^\s+(/usr/lib|/System)/' || true
+            codesign -d --entitlements - --verbose=2 "$f" 2>&1 | grep -E 'Identifier|flags|Signature|\[Key\]'
+          done
+          codesign --verify --deep --strict --verbose=2 $app
+          spctl --assess --type execute -vv $app || true
+          shasum -a 256 dmg/*.dmg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tomada-mac
+          path: desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  # Install, open, play, export, close and open again, with a picture of the screen at each step.
+  try:
+    needs: build
+    # macOS 26 and 27 don't show the live preview on GitHub's virtual screens (docs/mac.md).
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tomada-mac
+          path: dmg
+      - run: shasum -a 256 dmg/*.dmg && brew install --quiet cliclick
+      - timeout-minutes: 18
+        run: bash desktop/scripts/mac-try.sh dmg/*.dmg "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: tomada-mac-trial
+          path: ${{ runner.temp }}/shots
+          retention-days: 14

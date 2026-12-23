@@ -32,7 +32,7 @@ On GitHub's test machines with macOS 26 and 27 the live preview showed no pictur
 - Tomada tells you about a new version but doesn't install it. To update, drag the new version onto **Applications** and allow it again. It may also tell you about a version that is only out for Windows.
 - There is no version for Intel Macs.
 - If dragging Tomada onto **Applications** does nothing, select Tomada in the window, press Command-C, open your Applications folder and press Command-V.
-- **Settings > Monitoring** can only measure on Windows.
+- **Settings** has no **Monitoring** page.
 - Thumbnails of projects on the start page can be missing.
 - What applies to every system is in the [release notes](https://github.com/Timmyy3000/tomada/releases).
 
@@ -50,7 +50,7 @@ Drag Tomada from Applications to the Trash. Your projects stay in **Documents > 
 
 ## How it is built
 
-`.github/workflows/mac-app.yml` builds the `.dmg` on an Intel Mac, for Apple silicon. The app carries the engine, the agent host and FFmpeg 9.0.2 (GPL 3, a program of its own; its notes are inside the app under `Contents/Resources/licenses`).
+`.github/workflows/mac-app.yml` builds the `.dmg` on an Intel Mac, for Apple silicon, on every release branch and by hand. It takes the pinned engine, as the Windows installer does. Then it tries the file on a clean Mac (`desktop/scripts/mac-try.sh`): install, open, play, export, close and open again, with both agents installed. The files are the run's artifacts `tomada-mac` and `tomada-mac-trial`. The app carries the engine, the agent host and FFmpeg 9.0.2 (GPL 3, a program of its own; its notes are inside the app under `Contents/Resources/licenses`).
 
 Without an Apple developer account the app is signed "ad hoc", which proves that it wasn't damaged but not who made it. The workflow signs and notarises properly as soon as an environment called `mac-signing` has these secrets, which only `main`, release branches and version tags can read:
 
