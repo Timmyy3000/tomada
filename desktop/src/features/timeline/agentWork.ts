@@ -6,6 +6,8 @@ import { PERSON, whoOf } from "../../domain/history";
 import type { BroughtStep } from "../../adapter/client";
 import type { Frames, Project } from "../../domain/types";
 import { useEditorApi, type EditorState } from "../../state/store";
+import { soundName } from "../mixer/levels";
+import { isAudioTrack } from "./trackStyle";
 
 /*
  * An agent at work, as the timeline shows it: what just changed is white with a shimmer and cools down, and a line says
@@ -228,7 +230,7 @@ function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: 
   const by = makerOf(steps);
   // Tomada open twice: the person went on editing in the other one.
   if (by && whoOf(by) === "you") return forgetAgentWork();
-  const work = workOf(from, to, project.media);
+  const work = workOf(from, to, project.media, (t, all) => soundName(t, all.filter(isAudioTrack)));
   if (!work) return;
   if (steps?.length) landings = [...landings, { steps: steps.map((x) => x.revision), marks: work.marks }].slice(-KEPT);
   if (over) return;

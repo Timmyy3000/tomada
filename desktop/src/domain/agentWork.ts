@@ -1,7 +1,7 @@
 import { cuesOf } from "./captions";
 import { groupName, groupsOf, type Layer } from "./layers";
 import { framesText } from "./time";
-import type { Clip, Frames, Id, KeyTrack, MediaAsset, Sequence } from "./types";
+import type { Clip, Frames, Id, KeyTrack, MediaAsset, Sequence, Track } from "./types";
 
 /*
  * What an agent's change did to the film, worked out from the film before and after it: which part of which piece is new
@@ -40,6 +40,9 @@ export interface Work {
 }
 
 export const groupKey = (path: string) => `group:${path}`;
+const trackKey = (id: Id) => `track:${id}`;
+/** What a track is called where a person sees it. */
+export type TrackName = (track: Track, all: readonly Track[]) => string;
 
 type Did = "added" | "took" | "cut" | "moved" | "trimmed" | "keys" | "level" | "changed";
 /** The order they are said in, the first being where the timeline goes. */
@@ -63,13 +66,13 @@ const clipSpan = (c: Clip): Span => ({ start: c.start, end: c.start + c.duration
 /** One thing on the timeline as a person counts them: a picture with its sound, a group or a line of words, a caption. */
 interface Thing {
   name: string;
-  noun: "clip" | "sound" | "text" | "graphic" | "caption";
+  noun: "clip" | "sound" | "text" | "graphic" | "caption" | "track";
   ids: Id[];
   /** What one of its parts is called. */
   part?: Map<Id, string>;
 }
 
-function thingsOf(seq: Sequence, media: readonly MediaAsset[]): Map<string, Thing> {
+function thingsOf(seq: Sequence, media: readonly MediaAsset[], trackName: TrackName): Map<string, Thing> {
   const of = new Map<string, Thing>();
   const names = new Map(media.map((m) => [m.id, m.name]));
   const sounds = new Set(seq.tracks.filter((t) => t.ref.startsWith("A")).map((t) => t.id));
@@ -98,6 +101,7 @@ function thingsOf(seq: Sequence, media: readonly MediaAsset[]): Map<string, Thin
       }
     }
   }
+  for (const t of seq.tracks) of.set(trackKey(t.id), { name: trackName(t, seq.tracks), noun: "track", ids: [trackKey(t.id)] });
   for (const c of cuesOf(seq)) of.set(c.id, { name: c.text, noun: "caption", ids: [c.id] });
   return of;
 }
@@ -265,6 +269,18 @@ function layersChanged(from: Sequence, to: Sequence, work: Work, items: Map<stri
   }
 }
 
+/** A track made louder or quieter: all that is heard of it. */
+function tracksChanged(from: Sequence, to: Sequence, work: Work, items: Map<string, Item>): void {
+  const was = new Map(from.tracks.map((t) => [t.id, t.gainDb ?? 0]));
+  for (const t of to.tracks) {
+    const by = (t.gainDb ?? 0) - (was.get(t.id) ?? t.gainDb ?? 0);
+    const on = by ? to.clips.filter((c) => c.trackId === t.id) : [];
+    if (!on.length) continue;
+    for (const c of on) work.marks.set(c.id, joined(work.marks.get(c.id), { level: true }));
+    items.set(trackKey(t.id), { did: "level", by, start: Math.min(...on.map((c) => c.start)), end: Math.max(...on.map((c) => c.start + c.duration)) });
+  }
+}
+
 /** When a layer moves anew. Only the times of its keys are known here: with those as they were, all of them. */
 function motionMark(old: Layer, l: Layer): Mark {
   const times = (x: Layer) => Object.values(x.keys ?? {}).flat();
@@ -276,12 +292,13 @@ function motionMark(old: Layer, l: Layer): Mark {
 }
 
 /** What `now` has that `from` hasn't. Null when nothing a person would see is different. */
-export function workOf(from: Sequence, now: Sequence, media: readonly MediaAsset[]): Work | null {
+export function workOf(from: Sequence, now: Sequence, media: readonly MediaAsset[], trackName: TrackName = (t) => t.ref): Work | null {
   if (from === now) return null;
   const work: Work = { marks: new Map(), traces: [], says: "", ids: [] };
   const items = new Map<string, Item>();
   clipsChanged(from, now, work, items);
   layersChanged(from, now, work, items);
+  tracksChanged(from, now, work, items);
   const [cues, had] = [new Map(cuesOf(now).map((c) => [c.id, c])), new Map(cuesOf(from).map((c) => [c.id, c]))];
   for (const c of cues.values()) {
     const old = had.get(c.id);
@@ -298,9 +315,11 @@ export function workOf(from: Sequence, now: Sequence, media: readonly MediaAsset
     const says = settings(from, now);
     return says ? { ...work, says } : null;
   }
-  work.ids = [...items.keys()];
-  work.spans = items;
-  const [before, after] = [thingsOf(from, media), thingsOf(now, media)];
+  // A track's clips light up for it, and are where it is.
+  work.ids = [...new Set([...items.keys(), ...work.marks.keys()])];
+  const clips = new Map(now.clips.map((c) => [c.id, clipSpan(c)]));
+  work.spans = new Map(work.ids.flatMap((id) => (items.get(id) ?? clips.get(id) ? [[id, (items.get(id) ?? clips.get(id))!]] : [])));
+  const [before, after] = [thingsOf(from, media, trackName), thingsOf(now, media, trackName)];
   // Its name stays with what was taken out: nothing else says what it was.
   for (const [id, item] of items) if (item.did === "took") work.traces.push({ of: id, start: item.start, end: item.end, name: before.get(id)!.part?.get(id) ?? before.get(id)!.name });
   const said = summed(items, before, after);
@@ -316,10 +335,25 @@ function settings(from: Sequence, now: Sequence): string | null {
     const more = (now.transitions?.length ?? 0) - (from.transitions?.length ?? 0);
     return more > 0 ? (more === 1 ? "added a transition" : `added ${more} transitions`) : more < 0 ? "took out a transition" : "changed a transition";
   }
-  if (!same(from.tracks, now.tracks)) return "changed the tracks";
+  if (!same(from.tracks, now.tracks)) return onTracks(from, now) ?? "changed the tracks";
+  const louder = (now.masterGainDb ?? 0) - (from.masterGainDb ?? 0);
+  if (louder) return `made the whole film ${loudness(louder)}`;
   const rest = ({ clips: _c, layers: _l, layerGroups: _g, graphicsEnd: _e, ...r }: Sequence) => r;
   return same(rest(from), rest(now)) ? null : "changed the film’s settings";
 }
+
+const SWITCHES = { muted: ["muted", "unmuted"], soloed: ["soloed", "stopped soloing"], hidden: ["hid", "showed"], locked: ["locked", "unlocked"] } as const;
+/** One switch of one track, in words. */
+function onTracks(from: Sequence, now: Sequence): string | null {
+  if (now.tracks.length > from.tracks.length) return now.tracks.length === from.tracks.length + 1 ? "added a track" : `added ${now.tracks.length - from.tracks.length} tracks`;
+  if (now.tracks.length < from.tracks.length) return "took out a track";
+  const other = now.tracks.flatMap((t, i) => (same(t, from.tracks[i]) ? [] : [[from.tracks[i]!, t] as const]));
+  if (other.length !== 1) return null;
+  const [was, is] = other[0]!;
+  const key = (Object.keys(SWITCHES) as (keyof typeof SWITCHES)[]).find((k) => was[k] !== is[k]);
+  return key && same({ ...was, [key]: is[key] }, is) ? `${SWITCHES[key][is[key] ? 0 : 1]} ${is.ref}` : null;
+}
+const loudness = (by: number) => `${Math.round(Math.abs(by) * 10) / 10} dB ${by > 0 ? "louder" : "quieter"}`;
 
 /** What was done to one thing. */
 interface Said extends Item {
@@ -374,7 +408,7 @@ function summed(items: ReadonlyMap<string, Item>, before: Map<string, Thing>, af
 
 const LONGEST = 40;
 const q = (name: string) => `“${name.length > LONGEST ? `${name.slice(0, LONGEST - 1).trimEnd()}…` : name}”`;
-const NOUNS: Record<Thing["noun"], string> = { clip: "clips", sound: "sounds", text: "texts", graphic: "graphics", caption: "captions" };
+const NOUNS: Record<Thing["noun"], string> = { clip: "clips", sound: "sounds", text: "texts", graphic: "graphics", caption: "captions", track: "tracks" };
 
 function inWords(said: readonly Said[], fps: number): string {
   const many = (of: readonly Said[]) => `${of.length} ${of.every((s) => s.noun === of[0]!.noun) ? NOUNS[of[0]!.noun] : "pieces"}`;
@@ -402,8 +436,7 @@ function inWords(said: readonly Said[], fps: number): string {
         return by === undefined ? `changed how long ${what} are` : `made ${what} ${longer(by)}`;
       case "level": {
         if (!by) return `changed how loud ${what} ${one ? "is" : "are"}`;
-        const db = Math.round(Math.abs(by) * 10) / 10;
-        return `made ${what} ${db} dB ${by > 0 ? "louder" : "quieter"}`;
+        return `made ${what} ${loudness(by)}`;
       }
       case "keys":
         return `changed how ${what} ${one ? "moves" : "move"}`;

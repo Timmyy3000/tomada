@@ -193,6 +193,16 @@ describe("an agent at work on the timeline", () => {
     expect([...document.querySelectorAll("[data-agent-lit]")].map((el) => el.closest<HTMLElement>("[data-clip-id]")!.dataset.clipId)).toEqual(["c-still"]);
   });
 
+  it("turns the sound of a track white that was made louder, also when its turn is pointed at", async () => {
+    const { agent } = await setup();
+    await agent((seq) => void (seq.tracks.find((t) => t.id === "t-a2")!.gainDb = 3));
+    expect(line()).toHaveTextContent(/^Claude made “.+” 3 dB louder/);
+    expect(lit("c-music")).toHaveAttribute("data-agent-lit", "level");
+    act(() => void vi.advanceTimersByTime(LIT_MS));
+    act(() => lightSteps([1]));
+    expect(lit("c-music")).toHaveAttribute("data-agent-lit", "level");
+  });
+
   it("shows all of a piece again that was added in one step and animated in the next", async () => {
     const { agent } = await setup();
     await agent((seq) => void seq.clips.push({ ...seq.clips.find((c) => c.id === "c-title")!, id: "new", start: 200 }));

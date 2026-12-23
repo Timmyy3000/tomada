@@ -99,6 +99,19 @@ describe("what an agent's change did", () => {
     expect(says(at([]), at([], -4.5))).toBe("made “voice.wav” 4.5 dB quieter");
   });
 
+  it("lights up the sound of a track made louder, by its name, and says what else happened to a track", () => {
+    const on = (id: string, start: number) => clip(id, start, 60, { trackId: "a1", assetId: "voice" });
+    const at = (more: object, all: object = {}) => film([on("s", 30), on("t", 200), clip("p", 0, 90)], [], { tracks: [tracks[0], { ...tracks[1], ...more }], ...all });
+    const now = workOf(at({}), at({ gainDb: -3 }), media, () => "Music")!;
+    expect(now.says).toBe("made “Music” 3 dB quieter");
+    expect([...now.marks]).toEqual([["s", { level: true }], ["t", { level: true }]]);
+    expect(now.span).toEqual([30, 260]);
+    expect([now.spans!.get("t"), now.ids]).toEqual([{ start: 200, end: 260 }, ["track:a1", "s", "t"]]);
+    expect(says(at({ muted: false }), at({ muted: true }))).toBe("muted A1");
+    expect(says(at({ locked: true }), at({ locked: false }))).toBe("unlocked A1");
+    expect(says(at({}), at({}, { masterGainDb: 2 }))).toBe("made the whole film 2 dB louder");
+  });
+
   it("counts many at once, and says at most two things", () => {
     const at = (by: number) => [0, 1, 2].map((i) => clip(`c${i}`, 100 * i + by, 50));
     expect(says(film(at(0)), film(at(-6)))).toBe("moved 3 clips 0.2 s sooner");
@@ -123,7 +136,7 @@ describe("what an agent's change did", () => {
   });
 
   it("says when it was something that isn't a piece", () => {
-    const now = work(film([clip("a", 0, 90)]), film([clip("a", 0, 90)], [], { masterGainDb: -3 }))!;
+    const now = work(film([clip("a", 0, 90)]), film([clip("a", 0, 90)], [], { target: 60 }))!;
     expect(now.says).toBe("changed the film’s settings");
     expect(now.span).toBeUndefined();
   });

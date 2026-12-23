@@ -67,12 +67,14 @@ function Light({ lit, over, width, ppf, wave }: { lit: Lit; over: boolean; width
 
 /** The same for a bar of layers, which can hold many of which only some changed. */
 export function BarLit({ bar, width, ppf }: { bar: LayerBar; width: number; ppf: number }) {
-  const ids = useMemo(() => [...bar.layers.map((l) => l.id), ...(bar.group === undefined ? [] : [groupKey(bar.group)])], [bar]);
-  // One number says whether any of its marks came or went, so a bar draws again only for its own.
-  const which = useAgentWork((s) => (s.marks.size ? ids.reduce((sum, id) => sum + (s.marks.get(id)?.n ?? 0), 0) : 0));
+  // One number says whether any of its marks came or went, so a bar draws again only for its own. Mostly there are none.
+  const which = useAgentWork(({ marks }) => (marks.size ? bar.layers.reduce((sum, l) => sum + (marks.get(l.id)?.n ?? 0), bar.group === undefined ? 0 : (marks.get(groupKey(bar.group))?.n ?? 0)) : 0));
+  return which ? <BarLights bar={bar} width={width} ppf={ppf} which={which} /> : null;
+}
+
+function BarLights({ bar, width, ppf, which }: { bar: LayerBar; width: number; ppf: number; which: number }) {
   const lits = useMemo(() => {
     const steps = new Map<number, Lit & { keys: Frames[]; parts: [Frames, Frames][] }>();
-    if (!which) return [];
     const { marks } = useAgentWork.getState();
     const of = (m: Lit) => {
       const step = steps.get(m.n) ?? { at: m.at, n: m.n, calm: m.calm, keys: [], parts: [] };
@@ -94,7 +96,7 @@ export function BarLit({ bar, width, ppf }: { bar: LayerBar; width: number; ppf:
       const all = spans.length === 1 && spans[0]![0] <= 0 && spans[0]![1] >= bar.end - bar.start;
       return [...(spans.length ? [all ? step : { ...step, parts: spans }] : []), ...(keys.length ? [{ ...step, keys: [...new Set(keys)] }] : [])];
     });
-  }, [which, bar]);
+  }, [which, bar]); // eslint-disable-line react-hooks/exhaustive-deps
   return lits.map((lit) => <PieceLit key={`${lit.n}${lit.keys ? "k" : ""}`} lit={lit} width={width} ppf={ppf} />);
 }
 
