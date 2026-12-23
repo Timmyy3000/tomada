@@ -169,7 +169,7 @@ fn ink_matches(seen: &Inspection) {
 }
 
 fn text(id: &str, text: &str, font: &str, fallback: &[&str], size_px: f64, x: f64, y: f64) -> Op {
-    Op::AddText {
+    Op::AddText { number: None, word_times: Vec::new(), 
         id: Some(id.into()),
         index: None,
         text: text.into(),
@@ -532,7 +532,7 @@ fn with_fallback(mut op: Op, fonts: Vec<String>) -> Op {
 
 /// `update_text` with a new text and, optionally, new ranges.
 fn retext(id: &str, text: &str, ranges: Option<Vec<TextRange>>) -> Op {
-    Op::UpdateText { id: id.into(), text: Some(text.into()), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges }
+    Op::UpdateText { number: None, word_times: None, id: id.into(), text: Some(text.into()), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges }
 }
 
 // ------------------------------------------------------------------ ranges and limits

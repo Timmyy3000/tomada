@@ -264,7 +264,14 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
 
     // Shape. Tracking turns optional ligatures off so every character can be spaced.
     let off = |tag: &[u8; 4]| harfrust::Feature::new(harfrust::Tag::new(tag), 0, ..);
-    let features: Vec<harfrust::Feature> = if spaced(t) { vec![off(b"liga"), off(b"clig")] } else { Vec::new() };
+    let mut features: Vec<harfrust::Feature> = if spaced(t) { vec![off(b"liga"), off(b"clig")] } else { Vec::new() };
+    // A number that counts stands still when its digits are equally wide: the font's own such digits
+    // where it has them, and in any case each in the middle of as much room as the widest takes.
+    if t.number.is_some() {
+        features.push(harfrust::Feature::new(harfrust::Tag::new(b"tnum"), 1, ..));
+    }
+    let digit = |ci: u32| t.number.is_some() && chars[ci as usize].1.is_ascii_digit();
+    let mut widest: Vec<Option<f64>> = vec![None; shapers.len()];
     let mut placed: Vec<Placed> = Vec::new();
     let mut clusters: Vec<Cluster> = Vec::new();
     let mut runs: Vec<Run> = Vec::new();
@@ -287,6 +294,21 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
         let mut starts: Vec<u32> = infos.iter().map(|i| i.cluster).collect();
         starts.sort_unstable();
         starts.dedup();
+        let room = match widest[piece.font] {
+            _ if t.number.is_none() => 0.0,
+            Some(room) => room,
+            None => {
+                let mut most = 0i32;
+                for c in '0'..='9' {
+                    let mut one = harfrust::Buffer::new();
+                    one.push(c as u32, 0);
+                    one.set_direction(harfrust::Direction::LeftToRight);
+                    harfrust::shape(&shaper, &mut one, harfrust::ShapeOptions::new().features(&features)).map_err(|e| Error::new(Code::Render, format!("shaping failed: {e:?}")))?;
+                    most = most.max(one.glyph_positions().iter().map(|p| p.x_advance).sum());
+                }
+                *widest[piece.font].insert(most as f64 * scale)
+            }
+        };
         let mut i = 0;
         while i < infos.len() {
             let value = infos[i].cluster;
@@ -299,6 +321,13 @@ pub fn layout_with(fonts: &[Font], t: &Text) -> Result<Line> {
                 placed.push(Placed { id: infos[i].glyph_id, font: piece.font, x: pen + positions[i].x_offset as f64 * scale, up: positions[i].y_offset as f64 * scale, dx: pen + positions[i].x_offset as f64 * scale - x0 });
                 pen += positions[i].x_advance as f64 * scale;
                 i += 1;
+            }
+            if digit(value) {
+                // Its own width, whatever pair kerning made of it.
+                let own: f64 = placed[first_glyph..].iter().map(|p| faces[p.font].glyph_hor_advance(ttf_parser::GlyphId(p.id as u16)).unwrap_or(0) as f64 * scale).sum();
+                let shift = (room - own) / 2.0;
+                placed[first_glyph..].iter_mut().for_each(|p| (p.x, p.dx) = (p.x + shift, p.dx + shift));
+                pen = x0 + room;
             }
             let next = starts.iter().copied().find(|s| *s > value).unwrap_or(piece.end as u32);
             clusters.push(Cluster { start: value, end: next, font: piece.font, rtl: piece.rtl, x0: x0.min(pen), x1: x0.max(pen), glyphs: first_glyph..placed.len(), advance: pen - x0 });

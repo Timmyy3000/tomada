@@ -54,6 +54,7 @@ pub mod still;
 pub mod store;
 pub mod stroke;
 pub mod svg;
+pub mod telling;
 pub mod text;
 pub mod time;
 pub mod timeline;

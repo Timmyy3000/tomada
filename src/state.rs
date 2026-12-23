@@ -309,7 +309,9 @@ fn validate_text(t: &Text, check: Option<&dyn AssetCheck>) -> Result<()> {
         }
     }
     rig::check_ranges(t)?;
+    crate::telling::check(t)?;
     if let Some(check) = check {
+        crate::telling::check_new(t)?;
         let bounds = shape::boundaries(&t.text);
         for r in &t.ranges {
             for edge in [r.start, r.end] {
@@ -434,6 +436,8 @@ fn staged(state: &State, start: Time, duration: Option<Time>, below_track: Optio
 
 fn add_text_op(t: &Text, index: usize) -> Op {
     Op::AddText {
+        number: t.number,
+        word_times: t.word_times.clone(),
         id: Some(t.id.clone()),
         index: Some(index),
         text: t.text.clone(),
@@ -608,6 +612,7 @@ pub(crate) fn valid_key_value(property: Animated, param: Option<EffectParam>, va
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Mask, _) => return Err(invalid("a mask lane needs param")),
+        (Animated::Number, _) => return Err(invalid("a clip has no number to count: keys of property number are for a text layer with number")),
     })
 }
 
@@ -1275,7 +1280,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((op.clone(), inverse))
         }
-        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, motion, start, duration, below_track, group } => {
+        Op::AddText { id, index, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times, motion, start, duration, below_track, group } => {
             let (id, index) = new_layer_id(state, id, "text", rev, index_in_batch, index)?;
             validate_motion(state, motion, LayerKind::Text)?;
             let mut t = Text {
@@ -1294,6 +1299,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 tracking_px: *tracking_px,
                 ranges: ranges.clone(),
                 motion: motion.clone(),
+                number: *number,
+                word_times: word_times.clone(),
                 staging: staged(state, *start, *duration, *below_track, group)?,
             };
             sort_ranges(&mut t.ranges);
@@ -1304,7 +1311,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             state.layers.insert(index, layer);
             Ok((stored, Op::RemoveLayer { id }))
         }
-        Op::UpdateText { id, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges } => {
+        Op::UpdateText { id, text, font, fallback, size_px, x, y, align, direction, color, opacity, tracking_px, ranges, number, word_times } => {
             let (i, old) = find_text(state, id)?;
             let mut new = old.clone();
             macro_rules! set {
@@ -1316,6 +1323,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 };
             }
             let mut inverse = Op::UpdateText {
+                number: set!(number, |v: &Option<crate::contract::TextNumber>| *v),
+                word_times: set!(word_times, |v: &Vec<Time>| v.clone()),
                 id: id.clone(),
                 text: None,
                 font: set!(font, |v: &String| v.clone()),
@@ -1358,7 +1367,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid("update_text changes nothing"));
             }
             validate_text(&new, check)?;
-            state.layers[i] = Layer::Text(new);
+            let new = Layer::Text(new);
+            staging::check(&new)?;
+            state.layers[i] = new;
             Ok((stored, inverse))
         }
         Op::EditText { id, start, end, text } => {
@@ -1384,7 +1395,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             validate_text(&new, check)?;
             let ranges = (new.ranges != old.ranges).then(|| old.ranges.clone());
             let inverse =
-                Op::UpdateText { id: id.clone(), text: Some(old.text), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges };
+                Op::UpdateText { number: None, word_times: None, id: id.clone(), text: Some(old.text), font: None, fallback: None, size_px: None, x: None, y: None, align: None, direction: None, color: None, opacity: None, tracking_px: None, ranges };
             state.layers[i] = Layer::Text(new);
             Ok((op.clone(), inverse))
         }
@@ -2467,6 +2478,8 @@ mod tests {
                 tracking_px: 4.0,
                 ranges: vec![TextRange { id: "r".into(), start: 0, end: 2 }],
                 motion: motion(),
+                number: None,
+                word_times: vec![Time::ZERO, Time::int(1)],
                 staging: staging(),
             }),
             Layer::Vector(Vector {
@@ -2618,7 +2631,7 @@ mod tests {
     fn text_and_vector_ops_are_undone_by_their_inverses() {
         let r = |id: &str, start, end| TextRange { id: id.into(), start, end };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![] };
-        let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText {
+        let update = |text: Option<&str>, ranges: Option<Vec<TextRange>>, x: Option<f64>| Op::UpdateText { number: None, word_times: None, 
             id: "t".into(),
             text: text.map(str::to_string),
             font: None,
@@ -2635,7 +2648,7 @@ mod tests {
         };
         let path = |d: Option<Option<&str>>, fill: Option<Option<&str>>, opacity| Op::UpdatePath { layer: "v".into(), path: "p".into(), d: d.map(|v| v.map(str::to_string)), fill: fill.map(|v| v.map(str::to_string)), opacity };
         let ops = [
-            Op::AddText {
+            Op::AddText { number: None, word_times: Vec::new(), 
                 id: Some("t".into()),
                 index: None,
                 text: "one two".into(),

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.48.0";
+pub const CONTRACT_VERSION: &str = "0.49.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -200,8 +200,31 @@ pub struct Text {
     /// whole timeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    /// A number in the text, where it says `{number}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<TextNumber>,
+    /// When each word appears, in seconds from the moment the layer does: one
+    /// for each word in the order they are read. The line is laid out whole, so
+    /// nothing moves. Words past the last time appear with it. Empty: all are
+    /// there from the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub word_times: Vec<Time>,
     #[serde(flatten)]
     pub staging: Staging,
+}
+
+/// A number that stands in a text and can count, with keys of property
+/// `number`. Its digits all take the same room, so that what is beside it
+/// stands still.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TextNumber {
+    /// Digits after the point, 0 to 6.
+    #[serde(default)]
+    pub decimals: u32,
+    /// What it is without keys.
+    #[serde(default)]
+    pub value: f64,
 }
 
 // ------------------------------------------------------------------ motion
@@ -523,6 +546,8 @@ pub enum Animated {
     Effect,
     /// A parameter of the clip's mask, named by `param`.
     Mask,
+    /// The number in a text layer. See [`TextNumber`].
+    Number,
 }
 
 /// How a value changes on its way into a key, over the progress `p` from 0
@@ -1976,6 +2001,12 @@ pub enum Op {
         tracking_px: f64,
         #[serde(default)]
         ranges: Vec<TextRange>,
+        /// See [`Text::number`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<TextNumber>,
+        /// See [`Text::word_times`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        word_times: Vec<Time>,
         /// The same as a `set_motion` right after.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motion: Option<Motion>,
@@ -2021,6 +2052,12 @@ pub enum Op {
         tracking_px: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ranges: Option<Vec<TextRange>>,
+        /// `null` takes it away.
+        #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+        number: Option<Option<TextNumber>>,
+        /// An empty list takes them away.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        word_times: Option<Vec<Time>>,
     },
     /// Replaces characters `start .. end` of a text layer with `text`
     /// (`start == end` inserts, an empty `text` deletes). Ranges before the

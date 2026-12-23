@@ -178,6 +178,7 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Mask, _) => return Err(no_mask()),
+        (Animated::Number, KeyValue::Number(v)) => KeyValue::Number(within("number", v, -crate::telling::MAX_NUMBER, crate::telling::MAX_NUMBER)?),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
         (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
@@ -251,6 +252,10 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
         return Err(invalid(format!(
             "an anchor is x and y as fractions of the layer's box, within ±{MAX_ANCHOR}: 0.5, 0.5 is its middle and 0, 0 its top left corner"
         )));
+    }
+    let counts = matches!(layer, Layer::Text(t) if t.number.is_some());
+    if !counts && s.keyframes.iter().any(|l| l.property == Animated::Number) {
+        return Err(invalid(format!("layer {id:?} has no number for keys of property number to count: give a text layer number and {} in its text. To take the number away, clear those keys first", crate::telling::NUMBER)));
     }
     if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
         return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));

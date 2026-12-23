@@ -997,6 +997,7 @@ impl AssetCheck for Check<'_> {
         Ok(k.map(|k| kind_of(&k)))
     }
     fn shape_text(&self, t: &Text) -> Result<()> {
+        let t = &crate::telling::with_every_digit(t);
         let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| asset_bytes(self.0, hash)).collect::<Result<Vec<_>>>()?;
         let fonts: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
         let line = shape::layout(&fonts, t)?;

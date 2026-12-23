@@ -20,6 +20,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::picture::Look;
+use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Side};
@@ -1107,6 +1108,10 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
             }
             (None, None) => field(&mut h, "layer", &layer.stored),
         }
+        // Beside a motion, the frame's number says it already.
+        if let Some(told) = layer.told(frame)?.filter(|_| layer.rig.is_none()) {
+            field(&mut h, "reads", &told.name);
+        }
         if let Some(looks) = layer.looks(Some(frame), &scene.files)? {
             for step in &looks.steps {
                 field(&mut h, "layer effect", &step.identity());
@@ -1237,6 +1242,8 @@ struct Drawn {
     color: [f32; 4],
     /// Present when the layer has a motion and the project a timeline.
     rig: Option<Rig>,
+    /// What its text comes to over time, on a timeline, when that changes.
+    telling: Option<Telling>,
     /// When the layer is on screen. `None`: at every frame.
     span: Option<rig::Span>,
     /// How the layer lies as a whole at a frame. Present on a timeline.
@@ -1310,6 +1317,17 @@ impl Drawn {
         self.poser.as_ref().filter(|p| p.keyed()).map(|p| p.at(frame)).transpose()
     }
 
+    /// What the layer's text reads at an output frame, when it changes with time.
+    fn told(&self, frame: i64) -> Result<Option<Reading>> {
+        let (Some(telling), Some(poser)) = (&self.telling, &self.poser) else { return Ok(None) };
+        telling.at(poser.seconds(frame)?).map(Some)
+    }
+
+    /// Whether the layer is not the same at every frame it is on screen.
+    fn changes(&self) -> bool {
+        self.rig.is_some() || self.telling.is_some() || self.poser.as_ref().is_some_and(|p| p.keyed())
+    }
+
     /// What the layer's effects do at an output frame, or at rest. `None`: it
     /// has none, or is not on screen.
     fn looks(&self, frame: Option<i64>, files: &look::Files) -> Result<Option<Looks>> {
@@ -1368,7 +1386,8 @@ impl Drawn {
             return Ok(Some(Posed { made: Vec::new(), blur: 0.0 }));
         }
         let keyed = self.pose(frame)?;
-        if self.rig.is_none() && keyed.is_none() {
+        let told = self.told(frame)?;
+        if self.rig.is_none() && keyed.is_none() && told.is_none() {
             return Ok(None);
         }
         if keyed.is_some_and(|p| p.flat()) {
@@ -1379,20 +1398,40 @@ impl Drawn {
         // A layer its keys have back where it rests is drawn as at rest, to the bit.
         let keyed = keyed.filter(|p| !p.at_rest());
         let [r, g, b, _] = self.color;
-        Ok(Some(match (&self.rig, &self.laid) {
-            (None, Laid::Text(line)) => {
-                let shapes = line.glyphs.iter().map(|g| match &keyed {
-                    Some(p) => svg::shape_through(&g.outline, svg::compose(p.map(), [g.scale, 0.0, 0.0, -g.scale, g.origin.0, g.origin.1]), view(None)),
-                    None => g.shape.clone(),
-                });
-                Posed { made: vec![Made { shapes: shapes.collect(), color: [r, g, b, alpha as f32], even_odd: false }], blur: 0.0 }
-            }
-            (Some(Rig::Text(rig)), Laid::Text(line)) => {
+        let shown = told.as_ref().and_then(|t| t.shown.as_deref());
+        // The line as it reads now, and the motion made for it.
+        let laid = match (&told, &self.laid, &self.rig) {
+            (Some(told), _, _) => (told.version.rig.as_ref(), Some(&told.version.line)),
+            (None, Laid::Text(line), Some(Rig::Text(rig))) => (Some(rig), Some(line)),
+            (None, Laid::Text(line), _) => (None, Some(line)),
+            _ => (None, None),
+        };
+        if let (None, Some(line)) = laid {
+            let shape = |g: &shape::Glyph| match &keyed {
+                Some(p) => svg::shape_through(&g.outline, svg::compose(p.map(), [g.scale, 0.0, 0.0, -g.scale, g.origin.0, g.origin.1]), view(None)),
+                None => g.shape.clone(),
+            };
+            let made = match shown {
+                None => vec![Made { shapes: line.glyphs.iter().map(shape).collect(), color: [r, g, b, alpha as f32], even_odd: false }],
+                // Each letter as strongly as its word shows; what does not show yet is not there.
+                Some(shown) => line
+                    .clusters
+                    .iter()
+                    .zip(shown)
+                    .filter(|(_, v)| **v > 0.0)
+                    .map(|(c, v)| Made { shapes: line.glyphs[c.glyphs.clone()].iter().map(shape).collect(), color: [r, g, b, (alpha * v) as f32], even_odd: false })
+                    .collect(),
+            };
+            return Ok(Some(Posed { made, blur: 0.0 }));
+        }
+        Ok(Some(match (laid.0, &self.rig, &self.laid) {
+            (Some(rig), _, Laid::Text(_)) => {
+                let line = laid.1.expect("a text has a line");
                 let pose = rig.pose(&self.id, frame)?;
-                let made = rig.shapes(line, &pose, keyed.map(|p| p.map()), whole).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
+                let made = rig.shapes(line, &pose, keyed.map(|p| p.map()), whole, shown).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
                 Posed { made, blur: pose.blur.unwrap_or(0.0) }
             }
-            (rig, Laid::Vector(_, paths)) => {
+            (_, rig, Laid::Vector(_, paths)) => {
                 let trims = match rig {
                     Some(Rig::Paths(rig)) => Some((rig, rig.pose(&self.id, frame)?)),
                     _ => None,
@@ -1453,7 +1492,7 @@ impl Drawn {
 
 impl Scene {
     fn moving(&self) -> bool {
-        self.layers.iter().any(|l| l.span.is_some() || l.stack.is_some() || l.poser.as_ref().is_some_and(|p| p.keyed()))
+        self.layers.iter().any(|l| l.span.is_some() || l.stack.is_some() || l.changes())
     }
 
     /// Per layer, what its motion makes of it at `frame`. See [`Drawn::made`].
@@ -2900,15 +2939,17 @@ impl Workspace {
         let json = serde_json::to_vec(&order::pictured(layer)).expect("a layer serialises");
         let span = rate.map(|rate| pose::span(layer, rate)).transpose()?.flatten();
         let mut drawn = match layer {
-            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, span, poser: None, stack: None, stored: json },
+            Layer::Title(t) => Drawn { id, laid: Laid::Title(text::layout(&assets.bytes(&t.font)?, t)?), color: stored(&t.color, t.opacity)?, rig: None, telling: None, span, poser: None, stack: None, stored: json },
             Layer::Text(t) => {
                 let fonts = std::iter::once(&t.font).chain(&t.fallback).map(|hash| assets.font(hash)).collect::<Result<Vec<_>>>()?;
-                let line = shape::layout_with(&fonts, t)?;
+                let rest = crate::telling::at_rest(t);
+                let line = shape::layout_with(&fonts, &rest)?;
                 let rig = match (&t.motion, rate.zip(span)) {
-                    (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, t, m, span, canvas, rate)?)),
+                    (Some(m), Some((rate, span))) => Some(Rig::Text(TextRig::new(&line, &rest, m, span, canvas, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, span, poser: None, stack: None, stored: json }
+                let telling = rate.and_then(|rate| Telling::new(t, fonts, t.motion.clone().zip(span).map(|(m, span)| (m, span, canvas, rate))));
+                Drawn { id, laid: Laid::Text(line), color: stored(&t.color, t.opacity)?, rig, telling, span, poser: None, stack: None, stored: json }
             }
             Layer::Vector(v) => {
                 let doc = svg::parse(&assets.bytes(&v.svg)?)?;
@@ -2917,7 +2958,7 @@ impl Workspace {
                     (Some(m), Some((rate, span))) => Some(Rig::Paths(PathRig::new(&paths, m, span, rate)?)),
                     _ => None,
                 };
-                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, span, poser: None, stack: None, stored: json }
+                Drawn { id, laid: Laid::Vector(doc, paths), color: [0.0, 0.0, 0.0, v.opacity as f32], rig, telling: None, span, poser: None, stack: None, stored: json }
             }
         };
         let bounds = drawn.line_box(layer);
@@ -5464,6 +5505,19 @@ impl Workspace {
                 seen.line_box = layout.line_box;
             }
             (Laid::Text(line), Layer::Text(t)) => {
+                // As it reads at the frame asked for, or at rest.
+                let told = match asked {
+                    Some(frame) => drawn.told(frame)?,
+                    None => None,
+                };
+                let rest = crate::telling::at_rest(t);
+                let (line, t) = told.as_ref().map_or((line, &rest), |r| (&r.version.line, &r.version.text));
+                let rig = match (&told, &drawn.rig) {
+                    (Some(told), _) => told.version.rig.as_ref(),
+                    (None, Some(Rig::Text(rig))) => Some(rig),
+                    _ => None,
+                };
+                let shown = |i: usize| told.as_ref().and_then(|r| r.shown.as_ref()?.get(i).copied()).unwrap_or(1.0);
                 seen.text = t.text.clone();
                 seen.outline_bounds = line.outline_bounds;
                 seen.line_box = line.line_box;
@@ -5494,7 +5548,7 @@ impl Workspace {
                     }
                 }
                 let measure_all = t.ranges.len() <= MAX_MEASURED_PARTS;
-                if let Some(Rig::Text(rig)) = drawn.rig.as_ref().filter(|_| posed) {
+                if let Some(rig) = rig.filter(|_| posed) {
                     let pose = rig.pose(layer, frame)?;
                     seen.outline_bounds = pose.frame.glyphs.iter().filter_map(|g| g.ink).filter(|_| pose.visible).map(carried).fold(None, union);
                     seen.motion = Some(MotionInspection {
@@ -5512,14 +5566,15 @@ impl Workspace {
                             .glyphs
                             .iter()
                             .zip(&line.clusters)
-                            .map(|(g, c)| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity, squash: g.squash, perspective: g.perspective, outline_bounds: g.ink.map(carried) })
+                            .enumerate()
+                            .map(|(i, (g, c))| ClusterMotion { start: c.start, end: c.end, text: shape::slice(&t.text, c.start, c.end), depth: g.depth, opacity: g.opacity * shown(i), squash: g.squash, perspective: g.perspective, outline_bounds: g.ink.map(carried) })
                             .collect(),
                         paths: Vec::new(),
                         blur_px: pose.blur,
                         fingerprint: format!("{:016x}", rig::with_blur(pose.frame.fingerprint(), pose.blur)),
                     });
                 }
-                if let (None, Some(posed)) = (&drawn.rig, &made) {
+                if let (None, Some(posed)) = (rig, &made) {
                     seen.outline_bounds = posed.bounds();
                 }
                 // Named ranges are measured on the resting line.
