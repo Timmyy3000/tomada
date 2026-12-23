@@ -157,5 +157,6 @@ it("stays behind an image until that has loaded", async () => {
   expect(image).toBeTruthy();
   expect(v.live()).toBe("under");
   fireEvent.load(image);
-  expect(v.live()).toBe("off");
+  // Like a video, it is given a moment to be on screen.
+  await vi.waitFor(() => expect(v.live()).toBe("off"));
 });
