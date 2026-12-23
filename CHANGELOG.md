@@ -7,6 +7,7 @@
 - Contract 0.49.0. A project with either answers `newer_format` in an older engine.
 - The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
 - `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
+- `matte_make`: the refusal that asks for the model download gives the words to repeat once the user agrees, and they hold in any later session too.
 
 ## 0.4.0 (23 December 2026)
 

@@ -2255,7 +2255,7 @@ pub enum Request {
         points: Vec<MatteTouch>,
         /// The user has agreed to download the models.
         #[serde(default)]
-        download: bool,
+        download: Agreed,
     },
     /// The quiet stretches of a media file's sound, from its peak levels.
     MediaSilences {
@@ -3782,7 +3782,24 @@ pub struct MatteOrder {
     pub end: Option<Time>,
     pub person: Option<MattePoint>,
     pub points: Vec<MatteTouch>,
-    pub download: bool,
+    pub download: Agreed,
+}
+
+/// What the user agreed to download.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Agreed {
+    /// Whatever this engine said last. Nothing before it said anything.
+    Said(bool),
+    /// The size as a refusal gave it, such as "140 MB". Whoever can name it
+    /// was told it, by this engine or an earlier one.
+    To(String),
+}
+
+impl Default for Agreed {
+    fn default() -> Self {
+        Agreed::Said(false)
+    }
 }
 
 /// Somebody the models found, and a point on them to ask for them by.

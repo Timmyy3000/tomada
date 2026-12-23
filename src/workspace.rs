@@ -5216,8 +5216,8 @@ impl Workspace {
             Some(models) => (make(models, &|f, doing| job.progress(f, doing))?, models.device()),
             None => {
                 stages.stage(0.0, 0.2);
-                let dir = cutout::models::ready(order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
-                stages.stage(if order.download { 0.2 } else { 0.0 }, 0.99);
+                let dir = cutout::models::ready(&order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
+                stages.stage(if order.download != Agreed::default() { 0.2 } else { 0.0 }, 0.99);
                 let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take();
                 let mut models = Some(held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?);
                 let on_card = models.as_ref().is_some_and(|m| m.on_card());

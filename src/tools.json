@@ -213,13 +213,13 @@
         "start_s": {"minimum": 0, "type": "number", "description": "Default 0"},
         "threshold_db": {"maximum": 0, "minimum": -120, "type": "number", "description": "Peak at or under this is quiet; default -40 dBFS"} } } },
   { "name": "matte_make",
-    "description": "Make a matte (white on people) from a video, for words behind a person or a blurred background. Give clip, or media with start/end. Everyone is cut out unless person picks one. Check sheet.path (cutout over green, likeliest mistakes first, with source times); to correct, repeat with points added (belongs true: missing; false: extra; for wall left along hair put a false point on plain wall). Sheet cell px to source: x = shows.x0 + px*(shows.x1-shows.x0)/cell_width. Then set_mask with the returned mask. At most 3600 frames. The first use is refused with the model download size; repeat with download true once the user agrees.",
+    "description": "Make a matte (white on people) from a video, for words behind a person or a blurred background. Give clip, or media with start/end. Everyone is cut out unless person picks one. Check sheet.path (cutout over green, likeliest mistakes first, with source times); to correct, repeat with points added (belongs true: missing; false: extra; for wall left along hair put a false point on plain wall). Sheet cell px to source: x = shows.x0 + px*(shows.x1-shows.x0)/cell_width. Then set_mask with the returned mask. At most 3600 frames. The first use is refused with the model download size; once the user agrees, repeat with download as the refusal gives it.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal."} },
       "properties": {
         "clip": {"type": "string"},
-        "download": {"type": "boolean", "description": "The user agreed to download models"},
+        "download": {"type": ["string", "boolean"], "description": "The user agreed to this size, as the refusal gave it"},
         "end": {"$ref": "#/$defs/t", "description": "Source time, exclusive"},
         "media": {"type": "string", "description": "Hash, or file name if unique"},
         "person": {"additionalProperties": false, "properties": {"at": {"$ref": "#/$defs/t"}, "x": {"type": "number"}, "y": {"type": "number"}}, "required": ["at", "x", "y"], "type": "object", "description": "Point on their face or chest: source pixels and source time"},
