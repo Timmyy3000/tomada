@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { EditorShell } from "../../../app/EditorShell";
 import { sequenceDuration, withLinked, type EditOp } from "../../../domain/edits";
 import { radiusTarget } from "../../../domain/properties";
+import type { LayerAct } from "../../../domain/layerEdits";
 import type { Project } from "../../../domain/types";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
@@ -780,5 +781,46 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect((await read())!.cues.map((c) => c.id)).toEqual(["q1", "q2"]);
     await run({ type: "setCaptions", captions: null });
     expect(await read()).toBeUndefined();
+  });
+
+  it("keeps a text's number and its words' times through every edit by hand (0.49.0)", async () => {
+    await fresh();
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const status = () => mcp.callTool<{ head_revision: number; state: { layers: Record<string, unknown>[] } }>("project_status", { project: project.id, detail: "full" });
+    const font = await mcp.callTool<{ hash: string }>("asset_import", { project: project.id, path: "DM Sans", kind: "font" });
+    const text = { op: "add_text", font: font.hash, size_px: 90, x: 960, y: 600, align: "center", color: "#ffffff", start: "1", duration: "2" };
+    await mcp.callTool("edit_apply", {
+      project: project.id,
+      expected_revision: (await status()).head_revision,
+      ops: [
+        { ...text, id: "count", text: "{number} %", number: { decimals: 1 } },
+        { op: "set_keyframes", layer: "count", property: "number", keys: [{ at: "0", value: 0 }, { at: "1", value: 100, ease: "ease_out" }] },
+        { ...text, id: "line", text: "one two three", word_times: ["0", "1/2", "1"], y: 800 },
+      ],
+    });
+    project = await a.openProject(project.id);
+    expect(project.sequence.layers!.map((l) => [l.id, l.words, l.start, l.end])).toEqual([["count", "{number} %", 30, 90], ["line", "one two three", 30, 90]]);
+    const raw = async (id: string) => (await status()).state.layers.find((l) => l.id === id)!;
+    const lane = async () => ((await raw("count")).keyframes as { property: string; keys: { at: unknown; value: number }[] }[]).find((l) => l.property === "number")!.keys.map((k) => [String(k.at), k.value]);
+    const act = async (id: string, act: LayerAct) => (project = { ...project, sequence: (await a.applyEdit(project.id, { type: "layers", ids: [id], act })).sequence });
+    for (const id of ["count", "line"]) {
+      await act(id, { do: "words", words: id === "count" ? "up {number} % now" : "one new three four" });
+      await act(id, { do: "size", size: 64 });
+      await act(id, { do: "color", color: "#ff8800" });
+      await act(id, { do: "shift", by: 15 });
+    }
+    expect(await raw("count")).toMatchObject({ text: "up {number} % now", size_px: 64, number: { decimals: 1 }, start: "3/2" });
+    expect(await lane()).toEqual([["0", 0], ["1", 100]]);
+    expect(await raw("line")).toMatchObject({ text: "one new three four", size_px: 64, word_times: ["0", "1/2", "1"], start: "3/2" });
+    // Trimmed at its start, what it does begins with it, as with any other animation.
+    await act("count", { do: "trim", edge: "start", by: 6 });
+    expect(await raw("count")).toMatchObject({ number: { decimals: 1 }, start: "17/10" });
+    expect(await lane()).toEqual([["0", 0], ["1", 100]]);
+    // Without its place the number has nowhere to stand: refused in words a person can use, and nothing is lost.
+    await expect(a.applyEdit(project.id, { type: "layers", ids: ["count"], act: { do: "words", words: "all of it" } })).rejects.toMatchObject({ code: "invalid_op" });
+    expect(await raw("count")).toMatchObject({ text: "up {number} % now", number: { decimals: 1 } });
   });
 });

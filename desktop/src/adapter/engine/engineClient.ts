@@ -26,6 +26,12 @@ import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host
 /** The contract this app speaks: the one in engine-pin.json, so the pin is the only place to change it. */
 export const ENGINE_CONTRACT: string = EXPECTED_ENGINE_CONTRACT;
 
+/**
+ * What the engine tells whoever made an edit that they may not have meant (0.49.0, src/notes.rs): in ids and pixels, for
+ * someone who doesn't see the film. The person does, and nothing was changed besides, which is what Details lists.
+ */
+const FOR_AGENTS = /^(layer "|the sound of clip ")/;
+
 /** Exports go in this folder of the workspace. */
 export const EXPORTS_DIR = "exports";
 
@@ -872,7 +878,8 @@ export class EngineClient implements TomadaClient {
     const fps = p.seq.fps;
     await this.refresh(projectId, p, moves);
     const r = await this.result(p, fps);
-    if (commit.notes?.length) r.notes = commit.notes;
+    const notes = commit.notes?.filter((n) => !FOR_AGENTS.test(n));
+    if (notes?.length) r.notes = notes;
     return r;
   }
 
