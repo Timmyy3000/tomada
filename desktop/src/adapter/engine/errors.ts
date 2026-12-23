@@ -48,7 +48,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   // Effect refusals (0.29), all invalid_op.
   // What is done to one of two linked clips is done to both (0.50.0): the engine's own reason stays under Details.
   { re: /^Clip "[^"]*", which is linked to "[^"]*":/, say: () => "The clip it’s linked to can’t follow. Separate the two to change only this one." },
-  // set_speed (0.50.0).
+  // set_speed (0.51.0).
   { re: /^(?:Clip|A hold of clip) "[^"]*".* needs \S+ s more room before clip/i, say: () => "The next clip is in the way. Let the later clips move along." },
   { re: /^Clip "[^"]*"(?:, which is linked to "[^"]*",)? has to move along to/i, say: () => "The later clips can’t all move along: another clip is in the way of one of them, or of its sound. Move or trim that one first." },
   { re: /^Clip "[^"]*" would be at .* to stay in step, where clip/i, say: () => "Its picture or sound would land on another clip. Move or trim that one first." },

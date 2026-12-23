@@ -170,6 +170,12 @@ export function scheduledRoute(rate: number): ScheduledRoute | null {
   return route;
 }
 
+/** The sound begins again at this rate, where it runs at another and has to be the engine's: a clip at another speed. */
+export function reopenAt(rate: number) {
+  if (ctx && ctx.sampleRate !== rate) reopen("rate");
+  context(rate);
+}
+
 /** Whether the Mixer's per-track meters can read anything: not while scheduled sound plays. */
 export function setTrackMetersUnavailable(v: boolean) {
   tracksUnavailable = v;

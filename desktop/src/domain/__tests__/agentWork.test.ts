@@ -28,6 +28,13 @@ describe("what an agent's change did", () => {
     expect(moved.traces).toEqual([{ of: "t", start: 300, end: 360 }]);
   });
 
+  it("says that a clip goes faster, not that it was trimmed", () => {
+    const after = work(film([clip("a", 0, 90)]), film([clip("a", 0, 45, { speed: 2 })]))!;
+    expect(after.says).toBe("changed how fast “raw.mp4” goes");
+    expect([...after.marks]).toEqual([["a", {}]]);
+    expect(says(film([clip("a", 0, 90)]), film([clip("a", 0, 90, { speed: -1, sourceIn: 90 })]))).toBe("changed how fast “raw.mp4” goes");
+  });
+
   it("lights up only the part that is new, and outlines the part that is gone", () => {
     const from = film([clip("a", 30, 90, { sourceIn: 60 })]);
     const longer = work(from, film([clip("a", 30, 111, { sourceIn: 60 })]))!;

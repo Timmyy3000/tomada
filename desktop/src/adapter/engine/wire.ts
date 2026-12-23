@@ -35,7 +35,7 @@ export interface EngineClip {
   keyframes?: EngineKeyLane[];
   /** Video only (0.48.0, docs/pictures.md): its media is a picture, so it is as long as it is wanted. Its `source_in` is a clock its effects go by, which a trim or split moves (0.49.0) and which may be below 0. The engine sets it. */
   still?: boolean;
-  /** How fast it goes through its source, where that isn't as filmed (0.50.0, docs/speed.md): 0 holds a frame, below 0 goes back from `source_in`. */
+  /** How fast it goes through its source, where that isn't as filmed (0.51.0, docs/speed.md): 0 holds a frame, below 0 goes back from `source_in`. */
   speed?: Time;
   /** Video only (0.50.0): it is drawn with its file's transparency. A clip from before stays without, whatever its file has. */
   clear?: boolean;
@@ -270,7 +270,7 @@ export type EngineOp =
   | { op: "remove_clip"; id: string; alone?: true }
   /** Clips belong together, or each goes by itself (0.50.0, docs/linked-clips.md). Without `alone`, what is done to one is done to both. */
   | { op: "link_clips"; clips: string[]; linked?: false }
-  /** Another speed for a clip and those it is linked with; at 0 the frame at `at` is held (0.50.0, docs/speed.md). */
+  /** Another speed for a clip and those it is linked with; at 0 the frame at `at` is held (0.51.0, docs/speed.md). */
   | { op: "set_speed"; clip: string; speed: Time; at?: Time; duration?: Time; sound?: "on" | "pause"; push?: true; pitch?: "follow" }
   | { op: "add_effect"; clip: string; effect: string; radius: number; id?: string; index?: number }
   | { op: "update_effect"; clip: string; id: string; radius?: number; bypass?: boolean; index?: number }

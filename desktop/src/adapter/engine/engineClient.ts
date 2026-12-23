@@ -638,7 +638,7 @@ export class EngineClient implements TomadaClient {
         return this.keepsLinks ? null : LINKS;
       case "speed":
       case "hold":
-        return this.keepsLinks ? null : CLIP_SPEED;
+        return this.setsSpeed ? null : CLIP_SPEED;
       default:
         return UNSUPPORTED_EDITS[cap] ?? null;
     }
@@ -656,11 +656,17 @@ export class EngineClient implements TomadaClient {
     return !contract || !parseVersion(contract) || compareVersions(contract, version) < 0;
   }
 
-  /** Whether hide and lock are the project's; with an older engine a track's are this client's, for the session. */
+  /** Whether it stores which clips belong together. */
   private get keepsLinks(): boolean {
     return !this.olderThan("0.50.0");
   }
 
+  /** Whether it has set_speed. An engine of 0.50.0 went out without. */
+  private get setsSpeed(): boolean {
+    return !this.olderThan("0.51.0");
+  }
+
+  /** Whether hide and lock are the project's; with an older engine a track's are this client's, for the session. */
   private get keepsState(): boolean {
     return !this.olderThan(STATE_SINCE);
   }
@@ -854,7 +860,7 @@ export class EngineClient implements TomadaClient {
   private async applyEditNow(projectId: Id, op: EditOp, label?: string): Promise<EditResult> {
     const p = await this.require(projectId);
     const plan = newPlan(p);
-    const ops = toEngineOps(op, { ...p, keepsState: this.keepsState, keepsLinks: this.keepsLinks }, plan);
+    const ops = toEngineOps(op, { ...p, keepsState: this.keepsState, keepsLinks: this.keepsLinks, setsSpeed: this.setsSpeed }, plan);
     if (ops.length === 0) {
       if (plan.local.size === 0) return { sequence: structuredClone(p.seq), ...this.historyOf(p), changed: false };
       // Only session-held track settings changed: no engine revision, no undo step.

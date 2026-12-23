@@ -40,14 +40,27 @@ export function percent(c: Clip): number {
   }
   return Math.round(exact * 10) / 10;
 }
+/** The shortest and the longest it can last. */
+export const lengths = (c: Clip) => ({ least: Math.max(1, Math.ceil((played(c) * 100) / SPEEDS.most - 1e-6)), most: Math.floor((played(c) * 100) / SPEEDS.least + 1e-6) });
 /** How long it would last at so many percent. */
-export const lasting = (c: Clip, percent: number): Frames => Math.max(1, Math.round((played(c) * 100) / percent));
+export function lasting(c: Clip, percent: number): Frames {
+  const { least, most } = lengths(c);
+  return Math.min(most, Math.max(least, Math.round((played(c) * 100) / percent)));
+}
+/** The next whole percent, up or down, at which it lasts another number of frames. */
+export function nextPercent(c: Clip, from: number, by: 1 | -1, least: number, most: number): number {
+  const now = lasting(c, from);
+  for (let p = by > 0 ? Math.floor(from) + 1 : Math.ceil(from) - 1; p >= least && p <= most; p += by) if (lasting(c, p) !== now) return p;
+  return from;
+}
 
 /** "80%, backwards", as a section's state and aloud. Null when it goes as filmed. */
 export function speedWords(c: Clip): string | null {
   if (c.speed === undefined) return null;
   if (holds(c)) return "Held frame";
-  return percent(c) === 100 ? "Backwards" : `${percent(c)}%${backwards(c) ? ", backwards" : ""}`;
+  if (percent(c) !== 100) return `${percent(c)}%${backwards(c) ? ", backwards" : ""}`;
+  // So near to as filmed that its length is the same.
+  return backwards(c) ? "Backwards" : null;
 }
 
 export type SpeedOp = { type: "speed"; clipId: Id; duration: Frames; backwards: boolean; push: boolean };
@@ -59,11 +72,16 @@ export const groupOf = (seq: Sequence, c: Clip) => (c.linkId === undefined ? [c]
 /** Where the last of them on a track ends. */
 const lastEnd = (clips: readonly Clip[], trackId: Id) => Math.max(...clips.filter((c) => c.trackId === trackId).map(end));
 /** What comes after them on their tracks (at `from` or later), with all that is linked with, wherever it begins: so a sound that begins before its picture still does. */
-export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames): Clip[] {
+export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames, tracks = group.map((g) => g.trackId)): Clip[] {
   const others = seq.clips.filter((c) => !group.some((g) => g.id === c.id));
-  const on = others.filter((c) => group.some((g) => g.trackId === c.trackId) && c.start >= (from ?? lastEnd(group, c.trackId)));
+  const on = others.filter((c) => tracks.includes(c.trackId) && c.start >= (from ?? lastEnd(group, c.trackId)));
   const links = new Set(on.flatMap((c) => c.linkId ?? []));
   return others.filter((c) => on.includes(c) || (c.linkId !== undefined && links.has(c.linkId)));
+}
+/** What waits behind a held frame: on its own track, and on those of the sound of the clip it was cut from. */
+export function behindHold(seq: Sequence, hold: Clip): Clip[] {
+  const beside = seq.clips.filter((c) => c.trackId === hold.trackId && c.assetId === hold.assetId && (end(c) === hold.start || c.start === end(hold)));
+  return laterThan(seq, [hold], end(hold), [hold.trackId, ...beside.flatMap((c) => groupOf(seq, c).map((p) => p.trackId))]);
 }
 /** How far later clips go when `group` is `made`: as much as the track needs that needs most. */
 function needed(seq: Sequence, group: readonly Clip[], made: readonly Clip[]): Frames {

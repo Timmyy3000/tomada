@@ -108,6 +108,45 @@ describe("the speed of a clip, by hand", () => {
     } else await waitFor(() => expect(clip("c-interview").speed).toBeCloseTo(0.1, 1));
   });
 
+  it("goes a percent at a time by key, and is saved when the key is let go", async () => {
+    const { store, clip, open } = await setup();
+    await open();
+    const slider = screen.getByRole("slider", { name: "Speed" });
+    const was = clip("c-interview").duration;
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    expect(slider).toHaveAttribute("aria-valuetext", "102%");
+    expect(clip("c-interview").duration).toBe(was);
+    await act(async () => void fireEvent.keyUp(slider, { key: "ArrowRight" }));
+    await waitFor(() => expect(clip("c-interview").duration).toBe(Math.round((was * 100) / 102)));
+    expect(screen.getByRole("textbox", { name: "Speed in percent" })).toHaveValue("102");
+    await act(async () => void (await store.getState().undo()));
+    expect(clip("c-interview").duration).toBe(was);
+  });
+
+  it("takes as long the other way round, also at an odd speed", async () => {
+    const { store, user, clip, open } = await setup();
+    await act(async () => void (await store.getState().edit({ type: "speed", clipId: "c-interview", duration: 101, backwards: false, push: true }, "x", "x")));
+    await open();
+    await user.click(screen.getByRole("switch", { name: "Play backwards" }));
+    await waitFor(() => expect(clip("c-interview").speed).toBeLessThan(0));
+    expect(clip("c-interview").duration).toBe(101);
+  });
+
+  it("deletes what isn't locked from the menu, as the key does, and opens no speeds of a locked clip", async () => {
+    const { store, user, clips } = await setup();
+    const track = store.getState().project!.sequence.clips.find((c) => c.id === "c-interview-a")!.trackId;
+    await act(async () => void (await store.getState().edit({ type: "track", trackId: track, patch: { locked: true } }, "x", "x")));
+    fireEvent.contextMenu(box("c-interview"), { button: 2 });
+    const speed = screen.getByRole("menuitem", { name: /^Speed/ });
+    act(() => speed.focus());
+    fireEvent.keyDown(speed, { key: "ArrowRight" });
+    expect(screen.queryByRole("menu", { name: "Speed" })).toBeNull();
+    await user.click(screen.getByRole("menuitem", { name: /^Delete(?!,)/ }));
+    await waitFor(() => expect(clips().some((c) => c.id === "c-interview")).toBe(false));
+    expect(clips().some((c) => c.id === "c-interview-a")).toBe(true);
+  });
+
   it("is in the clip's menu too", async () => {
     const { store, user, clip } = await setup();
     fireEvent.contextMenu(box("c-interview"), { button: 2, clientX: 40, clientY: 40 });

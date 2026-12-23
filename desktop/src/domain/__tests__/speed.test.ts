@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit, clipEnd } from "../edits";
-import { backwards, holds, lasting, percent, room, sourceAt, sourceSpan, speedProblem, speedWords, type SpeedOp } from "../speed";
+import { backwards, behindHold, holds, lasting, lengths, nextPercent, percent, room, sourceAt, sourceSpan, speedProblem, speedWords, type SpeedOp } from "../speed";
 import type { Clip, Sequence, Track } from "../types";
 
 const clip = (id: string, trackId: string, start: number, duration: number, more: Partial<Clip> = {}): Clip => ({ id, trackId, assetId: "m", start, sourceIn: 10, duration, ...more });
@@ -75,6 +75,28 @@ describe("the speed of a clip", () => {
     const long = seq([clip("v", "V1", 0, 60, { linkId: "l" }), clip("s", "A1", 0, 80, { linkId: "l" }), clip("w", "V1", 90, 30), clip("t", "A1", 90, 30)]);
     const then = after(to(30), long);
     expect([then("s").duration, then("w").start, then("t").start]).toEqual([40, 60, 60]);
+  });
+
+  it("doesn't call a clip backwards that only goes a little faster than it reads", () => {
+    const near = clip("x", "V1", 0, 10, { speed: 1.02 });
+    expect([percent(near), speedWords(near), speedWords({ ...near, speed: -1.02 })]).toEqual([100, null, "Backwards"]);
+  });
+
+  it("stays within what the engine takes, and steps to the next percent that makes a difference", () => {
+    const c = clip("x", "V1", 0, 1001);
+    expect(lengths(c)).toEqual({ least: 11, most: 100100 });
+    expect([lasting(c, 10000), lasting(c, 1)]).toEqual([11, 100100]);
+    expect([nextPercent(c, 100, 1, 25, 400), nextPercent(c, 100, -1, 25, 400)]).toEqual([101, 99]);
+    const short = clip("x", "V1", 0, 10);
+    expect([nextPercent(short, 100, 1, 25, 400), lasting(short, nextPercent(short, 100, 1, 25, 400))]).toEqual([106, 9]);
+    expect(nextPercent(c, 400, 1, 25, 400)).toBe(400);
+  });
+
+  it("knows what waits behind a held frame: its sound's track too", () => {
+    const held = applyEdit(seq([...seq().clips.slice(0, 2), clip("next", "A1", 90, 30)]), { type: "hold", clipId: "v", at: 50, duration: 30 }, () => 400);
+    const hold = held.clips.find(holds)!;
+    // The second half with its sound, and a sound by itself behind that.
+    expect(behindHold(held, hold).map((c) => [c.trackId, c.start]).sort()).toEqual([["A1", 120], ["A1", 80], ["V1", 80]]);
   });
 
   it("says what is in the way", () => {

@@ -207,7 +207,8 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       assetId: c.media,
       start: span.start,
       // A picture's is a clock for its effects (0.49.0), not a place in a file.
-      sourceIn: c.still ? 0 : frameAt(parseTime(c.source_in), fps),
+      // At another speed a part of a frame here is several on the timeline: kept as it is.
+      sourceIn: c.still ? 0 : c.speed !== undefined ? toNumber(mul(parseTime(c.source_in), fps)) : frameAt(parseTime(c.source_in), fps),
       duration: span.duration,
       ...(c.still ? { still: true as const } : {}),
       ...(c.speed !== undefined ? { speed: toNumber(parseTime(c.speed)) } : {}),
@@ -518,6 +519,16 @@ export function laneOf(t: KeyTarget): EngineLaneRef {
 }
 
 /**
+ * The time of a key as the engine has it: at another speed keys stand between frames, and are shown on the next one. Any
+ * other time is the frame's.
+ */
+function keyTime(ctx: EditContext, clip: Id, t: KeyTarget, frame: number): Time {
+  const lane = laneOf(t);
+  const keys = ctx.clips.get(clip)?.keyframes?.find((l) => l.property === lane.property && l.effect === lane.effect && l.param === lane.param)?.keys;
+  return keys?.find((k) => frameAt(parseTime(k.at), ctx.fps) === frame)?.at ?? framesToTime(frame, ctx.fps);
+}
+
+/**
  * A Properties value as engine ops, one clip at a time: a key at that frame while the property has keys, else its
  * static value (set_transform, or update_effect for a radius). A clip it doesn't change sends nothing, as the
  * engine refuses an op that changes nothing.
@@ -534,7 +545,7 @@ function valueOps(op: Extract<EditOp, { type: "value" }>, ctx: EditContext): Eng
       const was = keyframesOf(before, t).find((k) => k.at === at);
       const key = keyframesOf(after, t).find((k) => k.at === at)!;
       if (was && JSON.stringify(was.value) === JSON.stringify(key.value)) return [];
-      return [{ op: "set_keyframe", clip: id, ...lane, at: framesToTime(at, ctx.fps), value: toEngineValue(t, key.value) }];
+      return [{ op: "set_keyframe", clip: id, ...lane, at: keyTime(ctx, id, t, at), value: toEngineValue(t, key.value) }];
     }
     if (t.property === "effect") {
       const radius = effectOfTarget(after, t)?.radius;
@@ -617,6 +628,8 @@ export interface EditContext {
   keepsState?: boolean;
   /** The engine keeps which clips belong together (0.50.0). */
   keepsLinks?: boolean;
+  /** The engine has set_speed (0.51.0). */
+  setsSpeed?: boolean;
 }
 
 /** The audio tracks an engine timeline stores as soloed. */
@@ -736,15 +749,20 @@ function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
 /** The most the engine takes in the fraction of a speed. */
 const PARTS = 1_000_000n;
 
-/** The speed at which `c` lasts so many frames: exactly as filmed when that is as long as what it plays. */
-function speedFor(c: EngineClip, frames: number, fps: Rational): Rational {
+/** The speed at which `c` lasts so many frames: exactly as filmed when that is as long as what it plays, and the one it has when it only turns round. */
+function speedFor(c: EngineClip, frames: number, turns: boolean, fps: Rational): Rational {
   const now = parseTime(c.speed ?? 1);
-  const plays = mul(parseTime(c.duration), now.n < 0n ? { n: -now.n, d: now.d } : now);
+  const pace = now.n < 0n ? { n: -now.n, d: now.d } : now;
+  if (turns && spanFrames(parseTime(c.start), parseTime(c.duration), fps).duration === frames) return pace;
+  const plays = mul(parseTime(c.duration), pace);
   if (Math.round(toNumber(plays) * toNumber(fps)) === frames) return rational(1n);
   const lasts = frameTime(frames, fps);
   const speed = mul(plays, { n: lasts.d, d: lasts.n });
-  // A sound's odd length can make a long fraction. Rounded, its end is off by far less than a frame.
-  return speed.n > PARTS || speed.d > PARTS ? rational(BigInt(Math.max(1, Math.round(toNumber(speed) * 10_000))), 10_000n) : speed;
+  if (speed.n <= PARTS && speed.d <= PARTS) return speed;
+  // A sound's odd length can make a long fraction: the nearest with numbers as long as they may be.
+  const exact = toNumber(speed);
+  const d = Math.floor(Number(PARTS) / Math.max(1, exact));
+  return rational(BigInt(Math.max(1, Math.round(exact * d))), BigInt(d));
 }
 
 /** A pair only this client worked out, put down as one first: the engine then keeps the two in step. */
@@ -783,9 +801,9 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       return [{ op: "link_clips", clips: op.clipIds, ...(op.linked ? {} : { linked: false as const }) }];
 
     case "speed": {
-      if (!ctx.keepsLinks) throw unsupported(CLIP_SPEED);
+      if (!ctx.setsSpeed) throw unsupported(CLIP_SPEED);
       const c = clipOf(ctx, op.clipId);
-      const pace = speedFor(c, op.duration, ctx.fps);
+      const pace = speedFor(c, op.duration, op.backwards !== parseTime(c.speed ?? 1).n < 0n, ctx.fps);
       const speed = op.backwards ? { n: -pace.n, d: pace.d } : pace;
       if (eq(speed, parseTime(c.speed ?? 1))) return [];
       const link = ctx.seq.clips.find((x) => x.id === c.id)?.linkId;
@@ -794,7 +812,7 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     }
 
     case "hold": {
-      if (!ctx.keepsLinks) throw unsupported(CLIP_SPEED);
+      if (!ctx.setsSpeed) throw unsupported(CLIP_SPEED);
       const c = clipOf(ctx, op.clipId);
       return [...linkFirst(ctx, c.id), { op: "set_speed", clip: c.id, speed: "0", at: at(op.at), duration: at(op.duration), sound: "pause", push: true }];
     }
@@ -1024,14 +1042,14 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
 
     case "keyframe": {
       const lane = laneOf(op.target);
-      if (op.remove) return [{ op: "remove_keyframe", clip: op.clipId, ...lane, at: at(op.at) }];
+      if (op.remove) return [{ op: "remove_keyframe", clip: op.clipId, ...lane, at: keyTime(ctx, op.clipId, op.target, op.at) }];
       if (!op.set) return [];
       const { value, ease } = op.set;
-      return [{ op: "set_keyframe", clip: op.clipId, ...lane, at: at(op.at), value: toEngineValue(op.target, value), ...(ease ? { ease } : {}) }];
+      return [{ op: "set_keyframe", clip: op.clipId, ...lane, at: keyTime(ctx, op.clipId, op.target, op.at), value: toEngineValue(op.target, value), ...(ease ? { ease } : {}) }];
     }
 
     case "moveKeyframe":
-      return [{ op: "move_keyframe", clip: op.clipId, ...laneOf(op.target), from: at(op.from), to: at(op.to) }];
+      return [{ op: "move_keyframe", clip: op.clipId, ...laneOf(op.target), from: keyTime(ctx, op.clipId, op.target, op.from), to: at(op.to) }];
 
     case "clearKeyframes":
       return [{ op: "clear_keyframes", clip: op.clipId, ...laneOf(op.target) }];

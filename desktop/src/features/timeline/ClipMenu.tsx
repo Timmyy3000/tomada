@@ -8,7 +8,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { showInProperties } from "../properties/parts";
 import { timelineCommands } from "./commands";
 import { PlacedMenu, type MenuPlace } from "./PlacedMenu";
-import { holdAt, isAt, setSpeed, speedTarget, usePush } from "./speedEdits";
+import { holdAt, isAt, setSpeed, speedTarget, turn, usePush } from "./speedEdits";
 import styles from "./TrackMenu.module.css";
 
 /** What is done to the selected clips, where they were clicked with the right button. */
@@ -20,7 +20,8 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
   const row = useRef<HTMLDivElement>(null);
   const [speeds, setSpeeds] = useState<(MenuPlace & { from: HTMLElement }) | null>(null);
   const clip = speedTarget(api, ids);
-  const locked = project?.sequence.tracks.some((t) => t.locked && project.sequence.clips.some((c) => ids.includes(c.id) && c.trackId === t.id));
+  const held = new Set(project?.sequence.tracks.filter((t) => t.locked).map((t) => t.id));
+  const locked = project?.sequence.clips.filter((c) => ids.includes(c.id)).map((c) => held.has(c.trackId)) ?? [];
   const run = (f: () => unknown) => () => {
     onClose();
     back.focus();
@@ -36,10 +37,13 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
     row.current?.querySelector("button")?.focus();
   }, []);
   const name = clip && project ? clipName(project.media, clip, "Clip") : "";
-  const change = (to: number, turned: boolean) => run(() => setSpeed(api, clip!, name, to, turned, usePush.getState().push).then((why) => why && api.getState().notify(why)));
+  const { push } = usePush.getState();
+  const told = (edit: () => Promise<string | null>) => run(() => edit().then((no) => no && api.getState().notify(no)));
   const still = clip && holds(clip) ? "This frame stands still. Its length is in Properties." : null;
   const picture = clip && project?.sequence.tracks.find((t) => t.id === clip.trackId)?.ref.startsWith("V");
-  const why = locked ? "It’s on a locked track." : null;
+  const why = locked.some(Boolean) ? "It’s on a locked track." : null;
+  // As the key does: what isn’t locked goes.
+  const none = locked.length > 0 && locked.every(Boolean) ? "It’s on a locked track." : null;
   return (
     <>
       <PlacedMenu
@@ -49,7 +53,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
         first
         onClose={onClose}
         onKeyDown={(e: KeyboardEvent) => {
-          if (e.key !== "ArrowRight" || !row.current?.contains(document.activeElement)) return;
+          if (e.key !== "ArrowRight" || why || !row.current?.contains(document.activeElement)) return;
           e.preventDefault();
           e.stopPropagation();
           openSpeeds();
@@ -89,7 +93,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
         <MenuItem keys="Shift+Del" reason={why} onClick={run(() => timelineCommands.rippleDelete?.())}>
           Delete, close the gap
         </MenuItem>
-        <MenuItem keys="Del" danger reason={why} onClick={run(() => timelineCommands.delete?.())}>
+        <MenuItem keys="Del" danger reason={none} onClick={run(() => timelineCommands.delete?.())}>
           Delete
         </MenuItem>
       </PlacedMenu>
@@ -114,7 +118,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
               [200, "Double speed"],
             ] as const
           ).map(([to, label]) => (
-            <MenuItem key={to} radio checked={isAt(clip, to)} reason={still} onClick={change(to, backwards(clip))}>
+            <MenuItem key={to} radio checked={isAt(clip, to)} reason={still} onClick={told(() => setSpeed(api, clip, name, to, push))}>
               {label}
             </MenuItem>
           ))}
@@ -122,14 +126,14 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
             Another speed…
           </MenuItem>
           <MenuSeparator />
-          <MenuItem checked={backwards(clip)} reason={still} onClick={change(percent(clip), !backwards(clip))}>
+          <MenuItem checked={backwards(clip)} reason={still} onClick={told(() => turn(api, clip, name, push))}>
             Play backwards
           </MenuItem>
           {picture && (
             <MenuItem
               icon={<></>}
               reason={still ?? (frame > clip.start && frame < clipEnd(clip) ? null : "Move the playhead onto this clip first.")}
-              onClick={run(() => holdAt(api, clip, name).then((no) => no && api.getState().notify(no)))}
+              onClick={told(() => holdAt(api, clip, name))}
             >
               Hold this frame
             </MenuItem>

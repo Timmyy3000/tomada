@@ -1,6 +1,6 @@
 import { create, type StoreApi } from "zustand";
 import { clipEnd, type EditOp } from "../../domain/edits";
-import { backwards, groupOf, holds, laterThan, lasting, percent, speedProblem, type SpeedOp } from "../../domain/speed";
+import { backwards, behindHold, groupOf, holds, lasting, percent, speedProblem, type SpeedOp } from "../../domain/speed";
 import { framesText } from "../../domain/time";
 import type { Clip, Frames, Id } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
@@ -24,8 +24,11 @@ async function speed(api: Api, clip: Clip, op: Omit<SpeedOp, "type" | "clipId">,
   return speedProblem(s.project.sequence, edit) ?? s.tryEdit(edit, label, undo);
 }
 
-export const setSpeed = (api: Api, clip: Clip, name: string, to: number, back: boolean, push: boolean) =>
-  speed(api, clip, { duration: lasting(clip, to), backwards: back, push }, back === backwards(clip) ? `Set the speed of ${name} to ${to}%` : back ? `Turned ${name} to play backwards` : `Turned ${name} to play forwards`, `Set speed of ${name}`);
+export const setSpeed = (api: Api, clip: Clip, name: string, to: number, push: boolean) => speed(api, clip, { duration: lasting(clip, to), backwards: backwards(clip), push }, `Set the speed of ${name} to ${to}%`, `Set speed of ${name}`);
+
+/** The other way round, in the time it takes now. */
+export const turn = (api: Api, clip: Clip, name: string, push: boolean) =>
+  speed(api, clip, { duration: clip.duration, backwards: !backwards(clip), push }, `Turned ${name} to play ${backwards(clip) ? "forwards" : "backwards"}`, `Turn ${name} round`);
 
 export async function setLength(api: Api, clip: Clip, name: string, frames: Frames, push: boolean): Promise<string | null> {
   const says = `Made ${name} ${framesText(frames)} long`;
@@ -34,7 +37,7 @@ export async function setLength(api: Api, clip: Clip, name: string, frames: Fram
   const seq = s.project?.sequence;
   if (!seq) return null;
   const by = frames - clip.duration;
-  const later = push ? laterThan(seq, groupOf(seq, clip)).map((c) => c.id) : [];
+  const later = push ? behindHold(seq, clip).map((c) => c.id) : [];
   const trim: EditOp = { type: "trim", clipId: clip.id, edge: "end", delta: by };
   const move: EditOp[] = later.length ? [{ type: "move", clipIds: later, delta: by }] : [];
   const next = Math.min(...seq.clips.filter((c) => c.trackId === clip.trackId && c.start >= clipEnd(clip)).map((c) => c.start));

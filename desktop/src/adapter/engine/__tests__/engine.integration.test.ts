@@ -864,7 +864,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect([now(v.id)!.start, now(s.id)!.start]).toEqual([7, 0]);
   });
 
-  it("plays a clip faster, backwards and as filmed again, and holds a frame of it (0.50.0)", async () => {
+  it("plays a clip faster, backwards and as filmed again, and holds a frame of it (0.51.0)", async () => {
     await fresh();
     if (a.unsupported("speed")) return;
     const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
@@ -890,6 +890,23 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(on("V").map((c) => [c.start, c.duration, c.sourceIn, c.speed])).toEqual([[0, 8, 0, undefined], [8, 15, 8, 0], [23, 12, 8, undefined], [35, ...was[1]!.slice(1)]]);
     expect(on("A").map((c) => c.start)).toEqual([0, 23, 35]);
     expect(on("V")[2]!.linkId).toBe(on("A")[1]!.linkId);
+  });
+
+  it("changes and removes a key that another speed put between two frames (0.51.0)", async () => {
+    await fresh();
+    if (a.unsupported("speed")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const id = project.sequence.clips.find((c) => c.trackId === "V1")!.id;
+    const keys = () => project.sequence.clips.find((c) => c.id === id)!.keyframes?.[0]?.keys.map((k) => [k.at, k.value]) ?? [];
+    const target = { property: "opacity" } as const;
+    for (const [at, value] of [[0, 100], [15, 50]] as const) await apply({ type: "keyframe", clipId: id, target, at, set: { value } });
+    const { duration } = project.sequence.clips.find((c) => c.id === id)!;
+    await apply({ type: "speed", clipId: id, duration: Math.round(duration / 2), backwards: false, push: true });
+    expect(keys()).toEqual([[0, 100], [8, 50]]);
+    await apply({ type: "keyframe", clipId: id, target, at: 8, set: { value: 30 } });
+    expect(keys()).toEqual([[0, 100], [8, 30]]);
+    await apply({ type: "keyframe", clipId: id, target, at: 8, remove: true });
+    expect(keys()).toEqual([[0, 100]]);
   });
 
   it("keeps the halves of a separated pair apart, and splits past a partner on a locked track (0.50.0)", async () => {
