@@ -17,6 +17,7 @@
 - A sound's level can follow keyframes: ask your agent for a slow build, or for music that sinks away.
 - **Captions in your colours.** `set_caption_style` takes `color`, `outline_color` and `outline_width`, for all captions or for one. The outline lies behind the letters and has round corners. See [captions](docs/captions.md).
 - Move several captions in one edit, in any order. They may overlap between two operations of one `edit_apply`, and only its result is judged. If two still overlap at the end, the refusal names both and their times.
+- Contract 0.51.0. An older engine answers `newer_format` for a project with a clip that has a speed or holds a frame.
 - Contract 0.50.0. An older engine answers `newer_format` for a project with linked clips, a video with transparency, a mask with `background_blur`, `background_only` or `clean_edge`, level keyframes on a sound, or captions with a colour or an outline. So it may for one whose captions overlapped on the way through an edit.
 
 ## 0.4.2 (23 December 2026)

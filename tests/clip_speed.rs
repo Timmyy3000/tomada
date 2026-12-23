@@ -924,3 +924,19 @@ fn sound_read_in_parts_has_no_seam_whatever_the_rate_and_speed() {
         }
     }
 }
+
+#[test]
+fn level_keys_stay_on_the_sound_they_were_set_on() {
+    let mut s = Studio::new("level");
+    s.edit(json!([{ "op": "set_keyframes", "clip": "a-sound", "property": "gain", "keys": [{ "at": 1, "value": 0 }, { "at": 3, "value": -20 }] }]));
+    let before = s.hash();
+    let was = [0.5, 2.0, 3.5].map(|t| s.hears(t).unwrap());
+    for (speed, places) in [(json!(2), [0.25, 1.0, 1.75]), (json!(-1), [3.5, 2.0, 0.5])] {
+        s.edit(json!([at_speed(speed)]));
+        for (at, was) in places.into_iter().zip(was) {
+            close(s.hears(at), was);
+        }
+        s.edit(json!([at_speed(json!(1))]));
+        assert_eq!(s.hash(), before);
+    }
+}
