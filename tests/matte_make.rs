@@ -168,6 +168,7 @@ fn a_clip_is_cut_out_masked_and_made_only_once() {
         made.start,
         made.end
     );
+    assert_eq!(made.media.warnings, [""; 0], "its times are whole milliseconds, and still 29.97 a second");
     assert_eq!(made.people.iter().filter(|p| p.chosen).count(), 1);
     assert!(root.0.join(&made.media.path).is_file() && root.0.join(&made.sheet.path).is_file());
     assert_eq!(made.sheet.frames.len(), 12);
