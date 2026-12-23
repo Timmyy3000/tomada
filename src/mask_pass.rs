@@ -125,7 +125,7 @@ impl Pipes {
         });
         let before_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mask before"),
-            entries: &[uniform, texture(1), texture(2), texture(3)],
+            entries: &[uniform, texture(1), texture(2), texture(3), texture(4)],
         });
         let edge_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mask edge"),
@@ -253,8 +253,8 @@ impl Pipes {
         })
     }
 
-    /// For [`Pipes::before`]: the picture, its mask and its soft background.
-    pub fn bind_before(&self, device: &wgpu::Device, uniform: &Buffer, views: [&TextureView; 3]) -> BindGroup {
+    /// For [`Pipes::before`]: the picture, its mask, its soft background, and the picture before its edge was cleaned.
+    pub fn bind_before(&self, device: &wgpu::Device, uniform: &Buffer, views: [&TextureView; 4]) -> BindGroup {
         Pipes::bind_all(device, &self.before_layout, uniform, &views)
     }
 

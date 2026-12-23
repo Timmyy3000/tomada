@@ -1095,9 +1095,7 @@ impl Renderer {
                     let soft = edge.background.map(|s| s * (fw as f64 / plate.width.max(1.0)).min(1.0));
                     // From nothing to a pixel and a half the soft background comes in, so a focus pull starts at the picture itself.
                     let behind = [soft.map_or(0.0, |s| (s / 1.5).min(1.0)), edge.background_only as u8 as f64, 0.0, 0.0].map(|v| v as f32);
-                    // At the start of a focus pull the picture is as it was filmed, its edge too.
-                    let clean = edge.clean * if soft.is_some() { behind[0] as f64 } else { 1.0 };
-                    let mut own = src.clone();
+                    let (clean, mut own) = (edge.clean, src.clone());
                     if clean > 0.0 {
                         let size = (sw as u32, sh as u32);
                         let sides = self.masks.sides(mask, &source, &src, size, &lent, &mut mask_passes);
@@ -1108,7 +1106,7 @@ impl Renderer {
                     let uniform = buffer("masked plate", bytemuck::cast_slice(&[&data[..], &grid[..], &behind[..]].concat()), wgpu::BufferUsages::UNIFORM);
                     if let Some(sigma) = soft {
                         let behind = self.masks.behind(mask, &src, &shown, (fw, fh), sigma, &lent, &mut mask_passes);
-                        return (self.masks.bind_before(device, &uniform, [&own, &shown, &behind]), part);
+                        return (self.masks.bind_before(device, &uniform, [&own, &shown, &behind, &src]), part);
                     }
                     return (self.masks.bind(device, &uniform, &own, &shown), part);
                 }

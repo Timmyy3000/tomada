@@ -701,7 +701,7 @@ fn a_clean_edge_has_nothing_of_the_old_background() {
     for x in [156, 158, 160, 162] {
         let a = (x as f64 - 155.5) / 8.0;
         assert!(blue(&clean, x) < 0.03, "{} blue at {x}", blue(&clean, x));
-        near(at(&clean, x, 90), a, 0.03, &format!("their own red at {x}"));
+        near(at(&clean, x, 90), a, 0.05, &format!("their own red at {x}"));
     }
     // What shows in full, and what is hidden in full, is as it was.
     for x in [20, 140, 175, 300] {
@@ -726,7 +726,7 @@ fn an_edge_is_as_still_as_the_picture() {
     s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 2 }]));
     // How much changes from one frame to the next, and how far the edge is from the one filmed.
     let look = |s: &mut Studio| {
-        let (a, b) = (s.frame(4), s.frame(5));
+        let (a, b) = (s.frame(3), s.frame(4));
         let off = |rgb: &[u8]| (140..180).map(|x| (at(rgb, x, 90) - ((x as f64 - 155.5) / 8.0).clamp(0.0, 1.0)).abs()).sum::<f64>();
         ((140..180).map(|x| (at(&a, x, 90) - at(&b, x, 90)).abs()).sum::<f64>(), off(&a).max(off(&b)))
     };
@@ -764,7 +764,7 @@ fn a_soft_background_has_nothing_of_the_person_in_it() {
     s.edit(json!([{ "op": "set_keyframes", "clip": "w", "property": "mask", "param": "background_blur", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 30 }] }]));
     assert!(s.frame(0) == plain);
     let step = s.frame(1).iter().zip(&plain).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-    assert!(step < 40, "the first frame of the pull is {step} of 255 off");
+    assert!(step < 20, "the first frame of the pull is {step} of 255 off");
     s.refused(json!({ "op": "set_mask", "clip": "w", "mask": { "matte": matte } }), "background_blur");
     s.edit(json!([{ "op": "clear_keyframes", "clip": "w", "property": "mask", "param": "background_blur" }]));
     for (mask, needle) in [

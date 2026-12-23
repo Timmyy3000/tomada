@@ -227,9 +227,11 @@ fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let shown = between(two, q * plate.grid.xy + vec2<f32>(plate.grid.z, plate.grid.z));
     let a = clamp(select(shown, 1.0 - shown, plate.grid.w > 0.5), 0.0, 1.0);
     let part = q / plate.sizes.zw;
-    let as_it_is = mixed(one, part * plate.sizes.xy);
+    // `four` is the picture as it was, `one` with the colours of its edge cleaned: those are
+    // for before a new background, and at the start of a focus pull it is still the old one.
+    let as_it_is = mixed(four, part * plate.sizes.xy);
     let behind = mixed(three, part * vec2<f32>(textureDimensions(three))) * as_it_is.a;
-    let made = select(mix(behind, as_it_is, a), behind, plate.behind.y > 0.5);
+    let made = select(mix(behind, mixed(one, part * plate.sizes.xy), a), behind, plate.behind.y > 0.5);
     return mix(as_it_is, made, plate.behind.x) * (cover * plate.look.y);
 }
 
