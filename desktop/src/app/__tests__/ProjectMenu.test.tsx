@@ -234,6 +234,25 @@ describe("the project menu", () => {
     expect(within(again).getByRole("button", { name: /^Canvas size:/ })).toHaveTextContent("1080 × 1920");
   });
 
+  it("Project settings says why a size can't be saved, once its field is left", async () => {
+    const user = await editor();
+    await open(user);
+    await user.click(item("Project", "Project settings"));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: /^Canvas size:/ }));
+    await user.click(screen.getByRole("option", { name: "Custom…" }));
+    const wide = within(dialog).getByLabelText("Width in pixels");
+    await user.clear(wide);
+    await user.type(wide, "7");
+    expect(within(dialog).queryByRole("alert")).toBeNull(); // not while it is being typed
+    await user.tab();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^Use 16 to /);
+    expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await user.type(wide, "20");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeEnabled();
+  });
+
   it("Open project goes Home and asks for the project file", async () => {
     const user = await editor();
     const picked = vi.spyOn(HTMLInputElement.prototype, "click");

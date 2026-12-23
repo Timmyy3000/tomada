@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type FocusEvent, type FormEvent, type ReactNode } from "react";
 import { ArrowLeftRight, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
@@ -89,6 +89,12 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
     }
   };
 
+  /** Save changes is off while a value can't be taken, so leaving the field says why. */
+  const left = (e: FocusEvent<HTMLFormElement>) => {
+    const f = (["name", "width", "height", "target"] as const).find((f) => e.target.id === `${id}-${f}`);
+    if (mode === "edit" && f && errors[f]) setShown((s) => ({ ...s, [f]: errors[f] }));
+  };
+
   /** Close or Escape: ask before a changed draft goes. Cancel discards without asking. */
   const dismiss = () => {
     if (pending) return;
@@ -126,7 +132,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
   const blocked = pending || (mode === "edit" && (!dirty || Object.keys(errors).length > 0));
 
   const fields = (
-    <form id={formId} onSubmit={submit} className={styles.form} noValidate>
+    <form id={formId} onSubmit={submit} onBlur={left} className={styles.form} noValidate>
       {row(
         "Name",
         <div className={styles.line}>
