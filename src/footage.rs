@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Clip, Code, Cue, Error, Result, State, Stream, Time, Timeline};
+use crate::contract::{AudioTrack, Clip, Code, Cue, Error, Result, Role, State, Stream, Time, Timeline, VideoTrack};
 use crate::groups::{self, within};
 use crate::state::place_clip;
 
@@ -265,15 +265,84 @@ pub fn settled(state: &State) -> Result<()> {
             return Err(invalid(format!("clip {:?} would be {} and clip {:?}, which it is linked to, {}: linked clips are in one group or in none. Name both, or separate them with link_clips first", first.id, place(first), c.id, place(c))));
         }
     }
-    if let Some(g) = state.layer_groups.iter().find(|g| (g.hidden || g.locked) && any(state, &g.group)) {
-        return Err(invalid(format!("group {:?} has clips or captions in it, and only a group of layers can be hidden or locked yet", g.group)));
-    }
     for g in state.layer_groups.iter().filter(|g| g.anchor.is_some() || !g.keyframes.is_empty()) {
         if any(state, &g.group) {
             return Err(invalid(format!("group {:?} has clips or captions in it, and keyframes and an anchor are for groups of layers only: they would leave the footage where it is. Give the keys to the clips, or to a group inside it that has only layers", g.group)));
         }
     }
     Ok(())
+}
+
+/// Tracks from here on are none of the project's: they hold what is hidden with its group.
+const ASIDE: u32 = 1000;
+
+/// Whether a track is one the project knows.
+pub(crate) fn known(track: u32) -> bool {
+    track < ASIDE
+}
+
+pub(crate) fn hidden(state: &State, path: &Option<String>) -> bool {
+    path.is_some() && groups::around(state, path.as_deref()).any(|g| g.hidden)
+}
+
+/// Whether anything of a hidden group is still where it is seen or heard.
+fn shows(state: &State) -> bool {
+    state.layer_groups.iter().filter(|g| g.hidden).any(|g| clips_in(state, &g.group).any(|c| known(c.track)) || cues_in(state, &g.group).next().is_some())
+}
+
+/// The state as it is seen and heard: the clips of hidden groups on tracks of
+/// their own, hidden and muted, so that whatever leaves out such a track leaves
+/// them out and the film keeps its length; their cues are not there at all.
+/// Only for drawing, mixing and writing files, never to be stored.
+pub fn shown(state: State) -> State {
+    if !shows(&state) {
+        return state;
+    }
+    let mut out = state.clone();
+    let Some(tl) = &mut out.timeline else { return state };
+    for c in tl.clips.iter_mut().filter(|c| known(c.track) && hidden(&state, &c.group)) {
+        c.track += ASIDE;
+        match c.stream {
+            Stream::Video if !tl.video_tracks.iter().any(|t| t.track == c.track) => tl.video_tracks.push(VideoTrack { track: c.track, hidden: true, locked: false }),
+            Stream::Audio if !tl.audio_tracks.iter().any(|t| t.track == c.track) => {
+                tl.audio_tracks.push(AudioTrack { track: c.track, role: Role::Audio, muted: true, solo: false, gain_db: 0.0, duck: None, locked: false })
+            }
+            _ => {}
+        }
+    }
+    tl.clips.sort_by(|a, b| (a.stream, a.track, a.start, &a.id).cmp(&(b.stream, b.track, b.start, &b.id)));
+    // A transition goes on between two that are both hidden or both not.
+    let on: HashMap<&str, u32> = tl.clips.iter().map(|c| (c.id.as_str(), c.track)).collect();
+    tl.transitions.retain(|t| on.get(t.from.as_str()) == on.get(t.to.as_str()));
+    if let Some(track) = &mut tl.captions {
+        track.cues.retain(|c| !hidden(&state, &c.group));
+    }
+    out
+}
+
+/// The state a file for another editor is written from: without the clips of
+/// hidden groups, which it could not mute.
+pub fn written(state: State) -> State {
+    let mut out = shown(state);
+    if let Some(tl) = &mut out.timeline {
+        tl.clips.retain(|c| known(c.track));
+        tl.video_tracks.retain(|t| known(t.track));
+        tl.audio_tracks.retain(|t| known(t.track));
+        let there = |id: &str| tl.clips.iter().any(|c| c.id == id);
+        tl.transitions.retain(|t| there(&t.from) && there(&t.to));
+    }
+    out
+}
+
+/// What to say of groups that an edit hid, whose sound goes with the picture.
+pub(crate) fn silenced(before: &State, after: &State) -> Option<String> {
+    let heard = |c: &&Clip| c.stream == Stream::Audio;
+    let new = |g: &&groups::LayerGroup| g.hidden && !before.layer_groups.iter().any(|b| b.group == g.group && b.hidden) && clips_in(after, &g.group).any(|c| heard(&c));
+    let groups: Vec<&groups::LayerGroup> = after.layer_groups.iter().filter(new).collect();
+    let first = groups.first()?;
+    let count: usize = groups.iter().map(|g| clips_in(after, &g.group).filter(heard).count()).sum();
+    let more = if groups.len() > 1 { format!(" and {} more", groups.len() - 1) } else { String::new() };
+    Some(format!("group {:?}{more} is hidden and its sound is silent with it: {count} sound clip{}. To hide only the picture, leave the sound out of the group or hide its video track", first.group, if count == 1 { "" } else { "s" }))
 }
 
 /// Put clips, cues and layers in a group, or with `None` in none, by their ids.

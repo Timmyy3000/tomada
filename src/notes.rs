@@ -30,6 +30,7 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     let keyed = |c: &Clip| find(&c.keyframes, Animated::Gain).is_some();
     // Its own level was changed under its keys, or it had one when the first key came.
     let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
+    out.splice(0..0, crate::footage::silenced(before, after));
     out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
     if black_end(before).is_none() {
         out.extend(black_end(after));
@@ -145,7 +146,7 @@ fn black_end(state: &State) -> Option<String> {
         return None;
     }
     let dark = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
-    let ends = |stream: Stream| tl.clips.iter().filter(move |c| c.stream == stream).filter_map(|c| Some((c.start.plus(c.duration).ok()?, c)));
+    let ends = |stream: Stream| tl.clips.iter().filter(move |c| c.stream == stream && !crate::footage::hidden(state, &c.group)).filter_map(|c| Some((c.start.plus(c.duration).ok()?, c)));
     let layers = state.layers.iter().filter(shown).filter_map(|l| l.time().and_then(|(start, d)| start.plus(d?).ok()));
     let picture = ends(Stream::Video).filter(|(_, c)| !dark(c.track)).map(|e| e.0).chain(layers).max()?;
     let (sound, clip) = ends(Stream::Audio).max_by_key(|e| e.0)?;

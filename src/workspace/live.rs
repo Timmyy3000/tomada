@@ -109,6 +109,7 @@ impl Workspace {
     pub fn live_film(&mut self, project: &str, revision: Option<i64>) -> Result<Film> {
         let conn = self.open(project)?;
         let (revision, state, _) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library(&conn)?;

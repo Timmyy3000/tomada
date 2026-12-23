@@ -191,7 +191,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     }
     // A hidden group is one note, whatever is in it.
     for g in state.layer_groups.iter().filter(|g| g.hidden) {
-        note(&mut report.dropped, &format!("group {}", g.group), "hidden in the project, so its layers are not in the file".to_string());
+        note(&mut report.dropped, &format!("group {}", g.group), "hidden in the project, so what is in it is not in the file".to_string());
     }
     let hidden: Vec<&Layer> = state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.hidden)).collect();
     if hidden.len() > MAX_HIDDEN_NOTES {

@@ -4226,7 +4226,7 @@ impl Workspace {
         let named = |clip: &str| tracks.is_none_or(|t| t.contains(&track_of[clip]));
         let on = |clip: &str| named(clip) && !unheard.contains(&track_of[clip]);
         let all = timeline::audio_spans(tl, library, first, end)?;
-        let mut silent_tracks: Vec<u32> = all.iter().filter(|s| named(&s.clip) && !on(&s.clip)).map(|s| track_of[s.clip.as_str()]).collect();
+        let mut silent_tracks: Vec<u32> = all.iter().filter(|s| named(&s.clip) && !on(&s.clip)).map(|s| track_of[s.clip.as_str()]).filter(|t| crate::footage::known(*t)).collect();
         silent_tracks.sort();
         silent_tracks.dedup();
         Ok(Heard {
@@ -4668,6 +4668,7 @@ impl Workspace {
         Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
+        let state = crate::footage::shown(state);
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
@@ -4714,6 +4715,7 @@ impl Workspace {
         let master_gain_db = Self::master(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, options.revision)?;
+        let state = crate::footage::shown(state);
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first, end) = Self::sample_range(&state, options.start, options.end)?;
@@ -4759,6 +4761,7 @@ impl Workspace {
         let master_gain_db = Self::master(&MixOptions { master_gain_db, ..MixOptions::default() })?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
+        let state = crate::footage::shown(state);
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         drop(conn);
@@ -4801,6 +4804,7 @@ impl Workspace {
     pub fn audio_prewarm(&mut self, project: &str, revision: i64, start_sample: i64, n_samples: i64, tracks: Option<&[u32]>) -> Result<Prewarm> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, Some(revision))?;
+        let state = crate::footage::shown(state);
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         drop(conn);
@@ -4855,9 +4859,13 @@ impl Workspace {
         let library = self.library(&conn)?;
         let frames = timeline::frames(&state)?;
         let (first_frame, end_frame) = if frames == 0 { (0, 0) } else { timeline::frame_range(&state, start, end)? };
-        let stacks = timeline::stacks(tl, &library, state.canvas, first_frame, end_frame)?;
-        let video = timeline::video_spans(tl, &stacks, first_frame)?;
-        let audio = timeline::audio_spans(tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
+        // What is drawn and heard goes without what is hidden with its group; what there is, with it.
+        let seen = crate::footage::shown(state.clone());
+        let seen_tl = timeline::of(&seen)?;
+        let stacks = timeline::stacks(seen_tl, &library, state.canvas, first_frame, end_frame)?;
+        let video = timeline::video_spans(seen_tl, &stacks, first_frame)?;
+        let mut audio = timeline::audio_spans(seen_tl, &library, timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?)?;
+        audio.retain(|s| !tl.clips.iter().any(|c| c.id == s.clip && crate::footage::hidden(&state, &c.group)));
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
         let duration = timeline::duration(&state)?;
         let mut warnings = timeline::warnings(tl, &library, &clips, &video);
@@ -4918,7 +4926,7 @@ impl Workspace {
             audio,
             gains: timeline::gain_timings(tl)?,
             fades: timeline::fade_timings(tl)?,
-            ducks: timeline::duck_timings(tl)?,
+            ducks: timeline::duck_timings(seen_tl)?,
             tracks: timeline::tracks(tl),
             cues,
             video_tracks: {
@@ -4930,7 +4938,7 @@ impl Workspace {
             hidden_layers: state.layers.iter().filter(|l| order::hidden(&state, l)).map(|l| l.id().to_string()).collect(),
             locked_layers: state.layers.iter().filter(|l| groups::locked(&state, l)).map(|l| l.id().to_string()).collect(),
             groups: groups::listed(&state)?,
-            order: if state.layers.is_empty() { Vec::new() } else { order::spans(&state, &library, &stacks, first_frame)? },
+            order: if state.layers.is_empty() { Vec::new() } else { order::spans(&seen, &library, &stacks, first_frame)? },
         })
     }
 
@@ -4976,6 +4984,7 @@ impl Workspace {
         Self::loudness_asked(options)?;
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         let tl = timeline::of(&state)?;
         let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(&state, start, end)?;
@@ -5082,6 +5091,7 @@ impl Workspace {
     fn render_verify_staged(&mut self, project: &str, revision: Option<i64>, start: Option<Time>, end: Option<Time>) -> Result<Verification> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         let library = self.library(&conn)?;
         let (first_frame, end_frame) = timeline::frame_range(&state, start, end)?;
         if end_frame - first_frame > MAX_RANGE_FRAMES {
@@ -5150,7 +5160,9 @@ impl Workspace {
     fn render_compare_staged(&mut self, project: &str, a: i64, b: i64, start: Option<Time>, end: Option<Time>, clean: bool) -> Result<Comparison> {
         let conn = self.open(project)?;
         let (_, state_a, _) = store::replay(&conn, Some(a))?;
+        let state_a = crate::footage::shown(state_a);
         let (_, state_b, _) = store::replay(&conn, Some(b))?;
+        let state_b = crate::footage::shown(state_b);
         let (tl_a, tl_b) = (timeline::of(&state_a)?, timeline::of(&state_b)?);
         let library = self.library(&conn)?;
         // The range covers whichever version is longer.
@@ -5256,6 +5268,7 @@ impl Workspace {
     pub fn timeline_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool, absolute_media_paths: bool) -> Result<Export> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let state = crate::footage::written(state);
         let library = self.library(&conn)?;
         let pending = self.root.begin(output, "otio", overwrite, &self.kept(&conn, project)?)?;
         let root = self.root.path().to_path_buf();
@@ -5296,6 +5309,8 @@ impl Workspace {
     pub fn captions_export(&mut self, project: &str, output: &str, revision: Option<i64>, overwrite: bool) -> Result<Export> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let whole = timeline::of(&state)?.captions.as_ref().map_or(0, |c| c.cues.len());
+        let state = crate::footage::shown(state);
         let format = match Path::new(output).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) {
             Some(e) if e == "srt" || e == "vtt" => e,
             _ => return Err(Error::new(Code::InvalidRequest, format!("{output:?} must end in .srt or .vtt"))),
@@ -5310,6 +5325,9 @@ impl Workspace {
         report.survived.push(ExportNote { item: "captions".into(), note: format!("{count} cue{} with {} text and timing to the millisecond", if count == 1 { "" } else { "s" }, if count == 1 { "its" } else { "their" }) });
         if track.style != CaptionStyle::default() || track.cues.iter().any(|c| c.style.is_some()) {
             report.dropped.push(ExportNote { item: "captions".into(), note: "caption styles (font, weight, size, position, background, color and outline) are not part of a subtitle file; the player draws the cues its own way".into() });
+        }
+        if whole > count {
+            report.dropped.push(ExportNote { item: "captions".into(), note: format!("{} more are hidden with their group in the project, and their sound is silent, so they are not in the file", whole - count) });
         }
         if track.hidden {
             report.survived.push(ExportNote { item: "captions".into(), note: "the track is hidden in the project, so these cues are not burned into renders; the subtitle file carries them all the same".into() });
@@ -5650,6 +5668,7 @@ impl Workspace {
     pub fn render_pixels(&mut self, project: &str, revision: Option<i64>) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         Ok((state.canvas, self.draw(&conn, &state)?))
     }
 
@@ -5659,6 +5678,7 @@ impl Workspace {
     pub fn render_frame_pixels(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         let library = self.library(&conn)?;
         Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, false)?.rgb.to_vec()))
     }
@@ -5668,6 +5688,7 @@ impl Workspace {
     pub fn render_frame_pixels_clean(&mut self, project: &str, revision: Option<i64>, frame: i64) -> Result<(Canvas, Vec<u8>)> {
         let conn = self.open(project)?;
         let (_, state, _) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         let library = self.library(&conn)?;
         Ok((state.canvas, self.frame_rgb(&conn, &state, &library, frame, true)?.rgb.to_vec()))
     }
@@ -5702,6 +5723,7 @@ impl Workspace {
         let clock = timing::start();
         let conn = self.open(project)?;
         let (revision, mut state, state_hash) = store::replay(&conn, revision)?;
+        state = crate::footage::shown(state);
         let clock = timing::add("prepare: open the project and read its history", clock);
         let version = store::data_version(&conn)?;
         let library = self.library(&conn)?;

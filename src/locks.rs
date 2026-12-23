@@ -7,8 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::contract::{Clip, Code, Duck, Error, Layer, Op, Result, Role, State, Stream, Timeline, Transition, VideoTrack};
-use crate::groups;
+use crate::contract::{Clip, Code, Cue, Duck, Error, Layer, Op, Result, Role, State, Stream, Timeline, Transition, VideoTrack};
+use crate::{footage, groups};
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
@@ -184,6 +184,10 @@ pub struct Held {
 struct Kept {
     tracks: Vec<HeldTrack>,
     layers: HashMap<String, Layer>,
+    /// Those of locked groups, with the transitions of the clips.
+    clips: HashMap<String, Clip>,
+    cues: HashMap<String, Cue>,
+    transitions: Vec<Transition>,
     /// The locked groups.
     groups: Vec<String>,
 }
@@ -216,7 +220,13 @@ fn layer_stays(was: &Layer, now: Option<&Layer>) -> Result<()> {
 impl Held {
     /// Look at what is locked before an edit, unless that is known.
     pub(crate) fn see(&mut self, state: &State) {
-        self.kept.get_or_insert_with(|| Kept {
+        self.kept.get_or_insert_with(|| {
+            let locked: Vec<&str> = state.layer_groups.iter().filter(|g| g.locked).map(|g| g.group.as_str()).collect();
+            let clips: HashMap<String, Clip> = locked.iter().flat_map(|g| footage::clips_in(state, g)).map(|c| (c.id.clone(), c.clone())).collect();
+            Kept {
+            transitions: transitions_of(state, &clips),
+            cues: locked.iter().flat_map(|g| footage::cues_in(state, g)).map(|c| (c.id.clone(), c.clone())).collect(),
+            clips,
             tracks: state.timeline.iter().flat_map(|tl| locked_tracks(tl).map(|t| HeldTrack::new(tl, t))).collect(),
             groups: state.layer_groups.iter().filter(|g| g.locked).map(|g| g.group.clone()).collect(),
             layers: state
@@ -225,6 +235,7 @@ impl Held {
                 .filter(|l| groups::locked(state, l))
                 .map(|l| (l.id().to_string(), l.clone()))
                 .collect(),
+            }
         });
     }
 
@@ -302,8 +313,54 @@ impl Held {
     }
 }
 
+/// The transitions into or out of any of `clips`.
+fn transitions_of(state: &State, clips: &HashMap<String, Clip>) -> Vec<Transition> {
+    if clips.is_empty() {
+        return Vec::new();
+    }
+    let all = state.timeline.iter().flat_map(|tl| &tl.transitions);
+    all.filter(|t| clips.contains_key(&t.from) || clips.contains_key(&t.to)).cloned().collect()
+}
+
 impl Kept {
+    /// The clips and captions of locked groups are the same ones, each as it was.
+    fn footage_stays(&self, after: &State) -> Result<()> {
+        if self.groups.is_empty() {
+            return Ok(());
+        }
+        let refusal = |what: &str, group: &Option<String>| {
+            let group = group.as_deref().unwrap_or_default();
+            Err(invalid(format!("{what} is locked with its group {group:?}; unlock that first with set_group, or the group around it that is locked, in an op of its own")))
+        };
+        let clips = after.timeline.iter().flat_map(|tl| &tl.clips);
+        let now: HashMap<&str, &Clip> = clips.map(|c| (c.id.as_str(), c)).collect();
+        if let Some(c) = self.clips.values().find(|c| now.get(c.id.as_str()) != Some(c)) {
+            return refusal(&format!("clip {:?}", c.id), &c.group);
+        }
+        let cues = after.timeline.iter().filter_map(|tl| tl.captions.as_ref()).flat_map(|c| &c.cues);
+        let there: HashMap<&str, &Cue> = cues.map(|c| (c.id.as_str(), c)).collect();
+        if let Some(c) = self.cues.values().find(|c| there.get(c.id.as_str()) != Some(c)) {
+            return refusal(&format!("caption {:?}", c.id), &c.group);
+        }
+        // Nor did anything come in.
+        for group in &self.groups {
+            if let Some(c) = footage::clips_in(after, group).find(|c| !self.clips.contains_key(&c.id)) {
+                return refusal(&format!("clip {:?} would come into what", c.id), &c.group);
+            }
+            if let Some(c) = footage::cues_in(after, group).find(|c| !self.cues.contains_key(&c.id)) {
+                return refusal(&format!("caption {:?} would come into what", c.id), &c.group);
+            }
+        }
+        if transitions_of(after, &self.clips) != self.transitions {
+            let group = self.clips.values().next().and_then(|c| c.group.clone());
+            return refusal("a transition of a clip", &group);
+        }
+        Ok(())
+    }
+
+    /// Everything on locked tracks and in locked groups that is on the timeline.
     fn tracks_stay(&self, after: &State) -> Result<()> {
+        self.footage_stays(after)?;
         let Some(tl) = &after.timeline else { return Ok(()) };
         self.tracks.iter().find(|t| !t.stays(tl)).map_or(Ok(()), |t| Err(t.refusal()))
     }

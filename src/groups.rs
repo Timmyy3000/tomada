@@ -283,6 +283,61 @@ pub fn span(state: &State, group: &str) -> Result<Option<(Time, Option<Time>)>> 
     Ok(out)
 }
 
+/// One end of a group on its way to `to`, from where it was, if it was anywhere.
+struct Trim {
+    edge: Edge,
+    to: Time,
+    was: Option<Time>,
+}
+
+impl Trim {
+    /// The new start and end of something in the group. `None`: it stays.
+    fn of(&self, what: &str, start: Time, end: Option<Time>) -> Result<Option<(Time, Option<Time>)>> {
+        let (to, was) = (self.to, self.was);
+        let grows = was.is_some_and(|was| if self.edge == Edge::Start { to < was } else { to > was });
+        let gone = || invalid(format!("{what} from {start} s{} and would be gone; remove it or move it first", end.map(|e| format!(" to {e} s")).unwrap_or_default()));
+        Ok(Some(match self.edge {
+            Edge::Start if to < start && !(grows && Some(start) == was) => return Ok(None),
+            Edge::Start if end.is_some_and(|e| e <= to) => return Err(gone()),
+            Edge::Start => (to, end),
+            Edge::End if start >= to => return Err(gone()),
+            // What ended before the edge goes on ending there.
+            Edge::End if end.is_some_and(|e| if grows { Some(e) != was } else { e <= to }) => return Ok(None),
+            Edge::End => (start, Some(to)),
+        }))
+    }
+}
+
+/// Where `trim_group` takes the edge that is at `was`.
+fn trim_to(state: &State, group: &str, was: Option<Time>, to: Option<Time>, delta_frames: Option<i64>) -> Result<Time> {
+    let to = match (to, step(state, None, delta_frames)?) {
+        (Some(_), Some(_)) => return Err(invalid("give to or delta_frames, not both")),
+        (Some(to), None) => to,
+        (None, Some(by)) => was.ok_or_else(|| invalid(format!("group {group:?} has a layer that stays to the end of the timeline, so it has no end to move: give to")))?.plus(by)?,
+        (None, None) => return Err(invalid("trim_group needs to or delta_frames")),
+    };
+    step(state, Some(to), None)?;
+    if was == Some(to) {
+        return Err(invalid("trim_group changes nothing"));
+    }
+    Ok(to)
+}
+
+/// The edits of its clips that a `trim_group` comes to, after its own of the
+/// layers and captions.
+pub(crate) fn trims(state: &State, group: &str, edge: Edge, to: Option<Time>, delta_frames: Option<i64>) -> Result<Vec<Op>> {
+    let Some((from, until)) = span(state, group)? else { return Ok(Vec::new()) };
+    let was = if edge == Edge::Start { Some(from) } else { until };
+    let trim = Trim { edge, to: trim_to(state, group, was, to, delta_frames)?, was };
+    let mut out = Vec::new();
+    for c in footage::clips_in(state, group) {
+        if trim.of(&format!("clip {:?} plays", c.id), c.start, Some(footage::end(c)?))?.is_some() {
+            out.push(Op::TrimClip { id: c.id.clone(), edge, to: Some(trim.to), delta_frames: None, restore: None, shortens: false, source_in: None, alone: false });
+        }
+    }
+    Ok(out)
+}
+
 /// Apply `op` when it is one of a group's: its stored form and its inverse.
 pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
     let live = check_assets.is_some();
@@ -428,51 +483,25 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
         Op::TrimGroup { group, edge, to, delta_frames } => {
             known(state, group)?;
             let (from, until) = span(state, group)?.ok_or_else(|| invalid(format!("group {group:?} has no layers to trim")))?;
-            if footage::any(state, group) {
-                return Err(invalid(format!("group {group:?} has clips or captions in it, and only a group of layers can be trimmed yet")));
-            }
             let was = if *edge == Edge::Start { Some(from) } else { until };
-            let to = match (to, step(state, None, *delta_frames)?) {
-                (Some(_), Some(_)) => return Err(invalid("give to or delta_frames, not both")),
-                (Some(to), None) => *to,
-                (None, Some(by)) => was
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "group {group:?} has a layer that stays to the end of the timeline, so it has no end to move: give to"
-                        ))
-                    })?
-                    .plus(by)?,
-                (None, None) => return Err(invalid("trim_group needs to or delta_frames")),
-            };
-            step(state, Some(to), None)?;
-            if was == Some(to) {
-                return Err(invalid("trim_group changes nothing"));
-            }
-            let grows = was.is_some_and(|was| if *edge == Edge::Start { to < was } else { to > was });
+            let to = trim_to(state, group, was, *to, *delta_frames)?;
+            let trim = Trim { edge: *edge, to, was };
             let layers = each(state, group, |layer| {
                 let (start, end) = times(layer)?;
-                let gone = || {
-                    invalid(format!(
-                        "layer {:?} is on screen from {start} s{} and would be gone; remove it or move it first",
-                        layer.id(),
-                        end.map(|e| format!(" to {e} s")).unwrap_or_default()
-                    ))
-                };
-                let (start, end) = match edge {
-                    Edge::Start if to < start && !(grows && start == from) => return Ok(()),
-                    Edge::Start if end.is_some_and(|e| e <= to) => return Err(gone()),
-                    Edge::Start => (to, end),
-                    Edge::End if start >= to => return Err(gone()),
-                    // A layer that ended before the edge goes on ending there.
-                    Edge::End if end.is_some_and(|e| if grows { Some(e) != was } else { e <= to }) => return Ok(()),
-                    Edge::End => (start, Some(to)),
-                };
+                let Some((start, end)) = trim.of(&format!("layer {:?} is on screen", layer.id()), start, end)? else { return Ok(()) };
                 let duration = end.map(|e| e.minus(start)).transpose()?;
                 staging::retime(layer, start, duration);
                 Ok(())
             })?;
+            // Its clips are trimmed by ops of their own, which come after: see `trims`.
+            let cue = |c: &Cue| -> Result<Option<Cue>> {
+                let new = trim.of(&format!("caption {:?} is on screen", c.id), c.start, Some(c.end))?;
+                Ok(Some(new.map_or_else(|| c.clone(), |(start, end)| Cue { start, end: end.unwrap_or(c.end), ..c.clone() })))
+            };
+            let some = footage::cues_in(state, group).next().is_some();
+            let tl = if some { footage::each(state, group, live, |c| Ok(Some(c.clone())), cue)? } else { None };
             let groups = state.layer_groups.clone();
-            swap(state, layers, groups)
+            settle(state, layers, groups, tl)
         }
         Op::RenameGroup { group, to } => {
             known(state, group)?;

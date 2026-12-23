@@ -58,7 +58,7 @@ The name is the group: there is no other id. A thing named goes to exactly that 
 - A locked track refuses every edit of what is on it, putting it in a group too, and a locked caption track that of a part with captions.
 - **Hidden,** a part is in no picture and **its sound is silent**; the reply says so. Its captions are not drawn and not in `.srt` and `.vtt` files. The film keeps its length, nothing ducks under its sound, and a dissolve between it and a clip outside becomes a cut. This differs from hiding a video track, which leaves the sound.
 - **Locked,** none of it can be edited, and nothing enters or leaves, until it is unlocked with `set_group` in an op of its own.
-- **Trimmed** at one end, a clip, caption or layer that reaches past the new end is cut there; keys, fades and level changes follow as in `trim_clip`. When the group grows, those that were at the old end follow, a clip no further than its file goes. One that would be gone refuses the op.
+- **Trimmed** at one end, a clip, caption or layer that reaches past the new end is cut there; keys, fades and level changes follow as in `trim_clip`. When the group grows, those that were at the old end follow. One that would be gone refuses the op, and so does a clip whose file has no more to play.
 
 ### In the state
 

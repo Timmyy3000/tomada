@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased, with contract 0.51.0
+
+- **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).
+- Such a group is hidden, with its sound silent, locked, trimmed, renamed, taken apart and removed like one of layers.
+- Contract 0.51.0. An older engine answers `newer_format` for a project with clips or captions in a group.
+
 ## Unreleased
 
 - **A soft background without the person in it.** `background_blur` on a mask shows what it hides after all, blurred as if the person were not there: no dark glow round them. One clip, one matte, one number, which takes keys for a focus pull. With `background_only` it goes under words that stand behind the person. See [masks](docs/masks.md).

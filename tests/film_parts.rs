@@ -374,3 +374,139 @@ fn of_many_left_out_a_few_are_named_and_all_counted() {
     let said = done["notes"][0].as_str().unwrap();
     assert!(said.starts_with("LEFT OUT of group \"x\": 17 clips (\"n13\", \"n14\", \"n15\" and 14 more)") && said.len() < 200, "{said}");
 }
+
+#[test]
+fn a_hidden_part_is_neither_seen_nor_heard() {
+    let mut s = Studio::new("hide");
+    parts(&mut s, 3);
+    // Something over the edge of the part on other tracks, and a dissolve into it.
+    let film = s.film.clone();
+    s.edit(json!([
+        { "op": "add_clip", "id": "under", "media": film, "stream": "audio", "track": 1, "start": 0, "source_in": 1, "duration": 12 },
+        { "op": "set_track", "track": 0, "role": "dialogue" },
+        { "op": "set_duck", "track": 1, "by": ["dialogue"], "depth_db": -12 },
+        { "op": "add_transition", "id": "into", "transition": "dissolve", "from": "b2", "to": "a3", "before": "1/2", "after": "1/2" }
+    ]));
+    let (before, was, sound) = (s.hash(), (0..120).step_by(5).map(|k| s.frame(k)).collect::<Vec<_>>(), s.sound());
+    let done = s.edit(json!([{ "op": "set_group", "group": "part 2", "hidden": true }]));
+    let said = done["notes"][0].as_str().unwrap();
+    assert!(said.starts_with("group \"part 2\" is hidden and its sound is silent with it: 2 sound clips"), "{said}");
+
+    // Black where it was, and the rest as before; the dissolve out of it is a cut.
+    for (i, was) in was.iter().enumerate() {
+        let k = i as i64 * 5;
+        let now = s.frame(k);
+        match k {
+            40..80 => assert!(now.iter().all(|v| *v == 0), "frame {k}"),
+            80..85 => assert!(now != *was),
+            _ => assert!(now == *was, "frame {k}"),
+        }
+    }
+    // In its time only the other sound is heard, and it no longer ducks: as with the part's sound removed.
+    let hushed = s.sound();
+    s.edit(json!([{ "op": "set_group", "group": "part 2", "hidden": false }]));
+    assert_eq!(s.hash(), before);
+    s.edit(json!([{ "op": "remove_clip", "id": "a2-sound", "alone": true }, { "op": "remove_clip", "id": "b2-sound", "alone": true }]));
+    assert!(hushed == s.sound() && hushed != sound && hushed.len() == sound.len());
+    s.step("edit_undo");
+    s.edit(json!([{ "op": "set_group", "group": "part 2", "hidden": true }]));
+
+    // What reads the film says the same everywhere.
+    let seen = s.call("timeline_inspect", json!({})).unwrap();
+    assert_eq!(seen["frames"], 120);
+    let numbers = |list: &str| seen[list].as_array().unwrap().iter().map(|t| t["track"].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!((numbers("tracks"), numbers("video_tracks")), (vec![0, 1], vec![0]), "no track that the project does not have");
+    assert!(seen["audio"].as_array().unwrap().iter().all(|a| !a["clip"].as_str().unwrap().contains('2')), "{}", seen["audio"]);
+    assert_eq!(seen["clips"].as_array().unwrap().len(), 13, "the clips are still listed");
+    let group = seen["groups"].as_array().unwrap().iter().find(|g| g["group"] == "part 2").unwrap().clone();
+    assert_eq!((&group["hidden"], group["clips"].as_array().unwrap().len()), (&json!(true), 4));
+    let srt = s.call("captions_export", json!({ "output": "film.srt" })).unwrap();
+    let text = std::fs::read_to_string(s.root.join("film.srt")).unwrap();
+    assert!(text.contains("One 1") && !text.contains("One 2") && srt["report"].to_string().contains("2 more are hidden"), "{srt}");
+    let otio = s.call("timeline_export", json!({ "output": "cut.otio" })).unwrap();
+    let text = std::fs::read_to_string(s.root.join("cut.otio")).unwrap();
+    assert!(text.contains("a1") && !text.contains("\"a2") && !text.contains("\"b2") && otio["report"].to_string().contains("group part 2"), "{otio}");
+    let wav = s.call("render_audio", json!({ "output": "again.wav" })).unwrap();
+    assert!(!wav.to_string().contains("1000"), "{wav}");
+    assert!(s.call("render_verify", json!({})).unwrap()["identical"] == true);
+
+    // Hidden at the end, the film keeps its length and nobody is told of black frames.
+    let done = s.edit(json!([{ "op": "set_group", "group": "part 3", "hidden": true }, { "op": "remove_clip", "id": "under" }]));
+    assert!(!done["notes"].to_string().contains("black"), "{}", done["notes"]);
+    assert_eq!(s.call("timeline_inspect", json!({})).unwrap()["frames"], 120);
+    assert!(s.frame(110).iter().all(|v| *v == 0));
+    s.call("project_replay", json!({})).unwrap();
+}
+
+#[test]
+fn a_locked_part_refuses_every_edit_of_what_is_in_it() {
+    let mut s = Studio::new("lock");
+    parts(&mut s, 3);
+    let film = s.film.clone();
+    s.edit(json!([{ "op": "add_clip", "id": "free", "media": film, "stream": "video", "track": 3, "start": 0, "duration": 1 }, { "op": "set_group", "group": "part 2", "locked": true }]));
+    for op in [
+        json!({ "op": "move_clip", "id": "a2", "start": 50 }),
+        json!({ "op": "split_clip", "id": "b2", "at": 7 }),
+        json!({ "op": "remove_clip", "id": "a2-sound" }),
+        json!({ "op": "set_clip_gain", "clip": "a2-sound", "gain_db": -9 }),
+        json!({ "op": "set_transform", "clip": "a2", "scale": 0.5 }),
+        json!({ "op": "remove_transition", "id": "mix2" }),
+        json!({ "op": "update_cue", "id": "c2", "text": "Other" }),
+        json!({ "op": "remove_cue", "id": "d2" }),
+        json!({ "op": "set_caption_style", "cue": "d2", "size": 20 }),
+        json!({ "op": "set_captions", "captions": null }),
+        json!({ "op": "set_layer", "layer": "title2", "start": 5 }),
+        json!({ "op": "group_range", "group": "part 2", "clips": ["free"] }),
+        json!({ "op": "group_range", "group": null, "clips": ["a2"] }),
+        json!({ "op": "group_range", "group": null, "cues": ["c2"] }),
+        json!({ "op": "move_group", "group": "part 2", "by": 50 }),
+        json!({ "op": "trim_group", "group": "part 2", "edge": "end", "to": 7 }),
+        json!({ "op": "rename_group", "group": "part 2", "to": "other" }),
+        json!({ "op": "remove_group", "group": "part 2" }),
+    ] {
+        let said = s.refused(json!([op]));
+        assert!(said.contains("locked") && said.contains("set_group"), "{op}: {said}");
+    }
+    // What is not in it is free, also on its tracks; it hides, and unlocked it can be edited again.
+    s.edit(json!([{ "op": "set_clip_gain", "clip": "a1-sound", "gain_db": -9 }, { "op": "update_cue", "id": "c1", "text": "Other" }, { "op": "set_group", "group": "part 2", "hidden": true }]));
+    s.edit(json!([{ "op": "set_group", "group": "part 2", "locked": false }, { "op": "remove_clip", "id": "a2" }]));
+    s.edit(json!([{ "op": "set_track", "stream": "video", "track": 3, "locked": true }]));
+    let said = s.refused(json!([{ "op": "group_range", "group": "part 1", "clips": ["free"] }]));
+    assert!(said.contains("video track 3 is locked"), "{said}");
+}
+
+#[test]
+fn a_part_is_trimmed_at_one_end() {
+    let mut s = Studio::new("trim");
+    parts(&mut s, 3);
+    let (whole, t) = (s.hash(), |n: i64, d: i64| Time::new(n, d).unwrap());
+    let cues = |s: &mut Studio| s.state().timeline.unwrap().captions.unwrap().cues.into_iter().map(|c| (c.id, (c.start, c.end))).collect::<std::collections::HashMap<_, _>>();
+    // Its end from 12 to 21/2: into the second picture, its sound, the second caption and the title.
+    let done = s.edit(json!([{ "op": "trim_group", "group": "part 3", "edge": "end", "to": "21/2" }]));
+    assert_eq!((s.at("a3"), s.at("b3"), s.at("b3-sound")), ((t(8, 1), t(10, 1)), (t(10, 1), t(21, 2)), (t(10, 1), t(21, 2))));
+    assert_eq!((cues(&mut s)["c3"], cues(&mut s)["d3"]), ((t(8, 1), t(9, 1)), (t(9, 1), t(21, 2))));
+    assert_eq!(s.state().layers.iter().find(|l| l.id() == "title3").unwrap().time(), Some((t(8, 1), Some(t(5, 2)))));
+    assert_eq!(done["ops"][0], json!({ "op": "trim_group", "group": "part 3", "edge": "end", "to": "21/2" }));
+    let short = s.hash();
+    // Longer again, all that was at the end follows.
+    s.edit(json!([{ "op": "trim_group", "group": "part 3", "edge": "end", "delta_frames": 5 }]));
+    assert_eq!((s.at("b3").1, s.at("b3-sound").1, cues(&mut s)["d3"].1, cues(&mut s)["c3"].1), (t(11, 1), t(11, 1), t(11, 1), t(9, 1)));
+    s.step("edit_undo");
+    assert_eq!(s.hash(), short);
+    s.reopen();
+    s.step("edit_undo");
+    assert_eq!(s.hash(), whole);
+    s.step("edit_redo");
+    assert_eq!(s.hash(), short);
+    s.step("edit_undo");
+    // At the start the clip begins later in its source.
+    s.edit(json!([{ "op": "trim_group", "group": "part 1", "edge": "start", "to": "1/2" }]));
+    let a = s.state().timeline.unwrap().clips.into_iter().find(|c| c.id == "a1").unwrap();
+    assert_eq!((a.start, a.source_in, cues(&mut s)["c1"].0), (t(1, 2), t(1, 2), t(1, 2)));
+    // What would be gone, and what runs into the next part, refuse it.
+    let said = s.refused(json!([{ "op": "trim_group", "group": "part 2", "edge": "end", "to": 5 }]));
+    assert!(said.contains("would be gone"), "{said}");
+    let said = s.refused(json!([{ "op": "trim_group", "group": "part 2", "edge": "end", "to": 9 }]));
+    assert!(said.contains("would overlap") || said.contains("overlap"), "{said}");
+    s.call("project_replay", json!({})).unwrap();
+}
