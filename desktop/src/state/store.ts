@@ -373,6 +373,8 @@ export interface EditorActions {
   holdDraft(commit: () => Promise<void>): () => void;
   /** Saves what is typed and waits for every edit under way: the app is closing. */
   settle(): Promise<void>;
+  /** What closing Tomada now would cut off, in a sentence; null when nothing. */
+  busyWith(): string | null;
   /** Edits still on their way to the project file. */
   editsWaiting(): number;
   /** What puts these text and graphics layers back as they looked before the first change by hand since the project was opened; null when nothing does. */
@@ -1365,6 +1367,17 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       settle: async () => {
         await Promise.all([...drafts].map((commit) => commit()));
         await serial(async () => {});
+      },
+      busyWith: () => {
+        const s = get();
+        const chats = [...s.chats, ...[...rooms.values()].flatMap((r) => r.chats)];
+        if (s.exporting) return "It waits until your export is done.";
+        if (s.projectCopy?.status === "running") return "It waits until your project is copied.";
+        if (chats.some((c) => agentWorking(c.messages))) return "It waits until your agent is done.";
+        if (s.captionJob?.status === "running") return "It waits until your captions are done.";
+        if (s.saveState.kind === "saving") return "It waits until your last change is saved.";
+        if (s.saveState.kind === "failed") return "Your last change isn’t saved yet. Save it or undo it first.";
+        return null;
       },
       layersBack: (layers) => hand.back(layers),
       saveSettings: (patch) => {

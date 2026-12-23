@@ -58,7 +58,7 @@ pub fn play_video(app: tauri::AppHandle, path: String) -> Result<(), String> {
 }
 
 /// The page of a release of Tomada. Only the three numbers of its version come from the webview.
-fn release_page(version: &str) -> Result<String, String> {
+pub fn release_page(version: &str) -> Result<String, String> {
     let parts: Vec<&str> = version.split('.').collect();
     let number = |p: &&str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
     if parts.len() != 3 || !parts.iter().all(number) {

@@ -107,6 +107,14 @@
 .release h3 { margin: 0 0 2px; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); font-weight: var(--weight-semibold); }
 .release p { margin: 0; color: var(--color-text-muted); }
 .release button { flex: none; }
+/* An update on its way: what it does now, and what the person can do. */
+.way { display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-8); max-width: 300px; }
+.way p { text-align: right; }
+.acts { display: flex; gap: var(--space-8); }
+.progress { width: 180px; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--color-rule); accent-color: var(--color-accent); }
+.progress::-webkit-progress-bar { background: var(--color-rule); }
+.progress::-webkit-progress-value { background: var(--color-accent); }
+.back { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 .newer { flex: none; width: 7px; height: 7px; margin-left: auto; border-radius: 50%; background: var(--color-accent); }
 
 .gear { position: relative; display: flex; }

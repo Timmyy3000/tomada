@@ -20,6 +20,7 @@ mod reveal;
 mod scraps;
 mod session;
 mod sidecar;
+mod update;
 mod usage;
 mod video;
 
@@ -246,6 +247,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // No grant outlives the app: picked files are copied in at once, and `outside_media` runs again when a project
         // opens. (Builds before 0.1.0-alpha.1 saved theirs in .persisted-scope, an older workspace among them.)
         // Captures the sidecars' environment now, at startup.
@@ -253,6 +255,7 @@ pub fn run() {
         .manage(outside::Listed::default())
         .manage(outside::Looks::default())
         .manage(usage::Meter::default())
+        .manage(update::Updates::default())
         .setup(|app| {
             log::start(app.handle());
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
@@ -270,7 +273,12 @@ pub fn run() {
             app.manage(projects::Projects::load(app.path().app_config_dir().ok()));
             #[cfg(feature = "dev-app")]
             projects::opened_from_system(app.handle(), &dev_app::project_to_open(), None);
-            projects::opened_from_system(app.handle(), &std::env::args().collect::<Vec<_>>(), std::env::current_dir().ok().as_deref());
+            // After an update the one that was open, not the one this app was once started with, which comes along too.
+            let args = match app.path().app_config_dir().ok().and_then(|d| update::to_reopen(&d)) {
+                Some(project) => vec![String::new(), project],
+                None => std::env::args().collect(),
+            };
+            projects::opened_from_system(app.handle(), &args, std::env::current_dir().ok().as_deref());
             // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
             // capability's static default (Documents/Tomada, keep in sync) goes in it too.
             {
@@ -342,6 +350,10 @@ pub fn run() {
             sidecar::sidecar_kill,
             live::live_open,
             live::live_release,
+            update::update_possible,
+            update::update_download,
+            update::update_stop,
+            update::update_install,
             usage::usage,
             usage::usage_done
         ])

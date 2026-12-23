@@ -1,4 +1,4 @@
-import { convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke, isTauri as tauriRuntime } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -129,6 +129,20 @@ export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 
 /** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
 export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
+
+/** Why an update from inside the app didn't work (src-tauri/src/update.rs). */
+export type UpdateProblem = "offline" | "missing" | "wrong" | "refused" | "stopped";
+/** Whether this Tomada can update itself: an installed one that knows whose signature to ask for. */
+export const updatePossible = (): Promise<boolean> => (isTauri() ? invoke<boolean>("update_possible").catch(() => false) : Promise.resolve(false));
+/** Downloads the installer of a version and checks it. Rejects with an UpdateProblem. Nothing is installed yet. */
+export function updateDownload(version: string, onPercent: (n: number) => void): Promise<void> {
+  const on = new Channel<number>();
+  on.onmessage = onPercent;
+  return invoke("update_download", { version, on });
+}
+export const updateStop = (): Promise<void> => invoke("update_stop");
+/** Closes Tomada, installs what was downloaded and opens it again. Comes back, rejecting, only when Windows refused. */
+export const updateInstall = (): Promise<void> => invoke("update_install");
 
 /** The parts of Tomada that use this computer, and what each does (src-tauri/src/usage.rs). */
 export type UsagePart = "window" | "engine" | "video" | "agent";
