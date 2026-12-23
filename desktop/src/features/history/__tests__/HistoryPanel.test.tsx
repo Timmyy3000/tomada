@@ -194,6 +194,27 @@ describe("the History panel", () => {
     expect(goTo.mock.calls.map((c) => c[1])).toEqual([2, 0]);
   });
 
+  it("keeps the mark on the step gone to, so that a second Enter is for no other", async () => {
+    const { store } = await setup();
+    await remove(store, "c-beach", "beach.mov");
+    const then = clips(store);
+    await remove(store, "c-still", "still.png");
+    await act(async () => void (await store.getState().undo()));
+    await act(async () => void (await store.getState().undo()));
+    await waitFor(() => expect(reads()).toEqual(["- Deleted still.png", "- Deleted beach.mov", "NOW", "Project created"]));
+    act(() => list().focus());
+    const key = (name: string) => act(async () => void fireEvent.keyDown(list(), { key: name }));
+    await key("ArrowDown"); // shows the mark
+    await key("Home");
+    await key("ArrowDown");
+    await key("Enter");
+    await waitFor(() => expect(reads()).not.toContain("- Deleted beach.mov"));
+    expect(clips(store)).toEqual(then);
+    await key("Enter");
+    await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
+    expect(clips(store)).toEqual(then);
+  });
+
   it("goes nowhere else until the step is made and listed", async () => {
     const { store, client } = await setup();
     await three(store);

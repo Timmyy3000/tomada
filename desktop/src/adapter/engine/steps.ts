@@ -120,7 +120,13 @@ export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, R
   /** What a commit that brought a group back made again, and the edit first made of a step made again. */
   const parts = new Map<number, Step[]>();
   const first = new Map<number, number>();
-  const works = (edit: number): number[] => parts.get(edit)?.flatMap((s) => works(s.root)) ?? [first.get(edit) ?? edit];
+  const works = (edit: number): number[] => {
+    const group = parts.get(edit);
+    if (group) return group.flatMap((s) => works(s.root));
+    // What was made again can itself be a group brought back.
+    const from = first.get(edit);
+    return from === undefined || from === edit ? [edit] : works(from);
+  };
   /** `steps` without what is among `there`; of a group brought back, those of its steps that aren't. */
   const without = (steps: Step[], there: ReadonlySet<number>): Step[] =>
     steps.flatMap((s) => (!works(s.root).some((w) => there.has(w)) ? [s] : without(parts.get(s.root) ?? [], there)));

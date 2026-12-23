@@ -73,6 +73,17 @@ it("knows the edits of a group brought back as those first made", () => {
   expect(roots(at(0, [...rows, row(9, "edit", { restores: 2 })]))!.lost).toEqual([]);
 });
 
+it("knows a group brought back, undone and made again past a setting of an empty track", () => {
+  // 1 undone, lost to 3, brought back as 4; that undone, made again past 6 as 7; undone, and lost to 9.
+  const rows = [
+    made, row(1, "edit"), row(2, "undo", { undoes: 1 }), row(3, "edit"), row(4, "edit", { batch_id: batchId.back(3, "x") }), row(5, "undo", { undoes: 4 }),
+    row(6, "edit", { batch_id: batchId.aside("y") }), row(7, "edit", { batch_id: batchId.again(4, "z") }), row(8, "undo", { undoes: 7 }), row(9, "edit"),
+  ];
+  expect(roots(at(0, rows))!.lost).toEqual([[9, 4]]);
+  // Back to where it was in the film: brought back again, its move would be made twice.
+  expect(roots(at(0, [...rows, row(10, "edit", { restores: 7 })]))!.lost).toEqual([]);
+});
+
 it("doesn't guess what was in the film at a step it doesn't know", () => {
   expect(at(5, [row(6, "edit"), row(7, "undo", { undoes: 6 }), row(8, "edit", { restores: 3 })])).toBeNull();
   expect(roots(at(5, [row(6, "edit"), row(7, "edit", { restores: 3 })]))!.done).toEqual([6, 7]);

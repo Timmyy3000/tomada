@@ -124,7 +124,8 @@ export function HistoryPanel() {
       (did) => (going.current = did ? "made" : null),
       () => (going.current = null),
     );
-    setActive(null);
+    // The mark stays with the step gone to: at the top a second Enter would be for another one.
+    setActive(markOf(item));
     setOver(null);
     if (list.current) list.current.scrollTop = 0;
   };
