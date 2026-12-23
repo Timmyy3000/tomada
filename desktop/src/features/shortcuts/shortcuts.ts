@@ -28,6 +28,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     items: [
       { action: "Undo", keys: ["Ctrl+Z"], tab: "Editing" }, // EditorShell
       { action: "Redo", keys: ["Ctrl+Shift+Z", "Ctrl+Y"], tab: "Editing" },
+      { action: "History", keys: ["Ctrl+H"], tab: "Editing" },
       { action: "Split at playhead", keys: ["Ctrl+K", "Ctrl+B"], tab: "Editing" },
       { action: "Split every track", keys: ["Ctrl+Shift+K", "Ctrl+Shift+B"], tab: "Editing" },
       { action: "Delete, close the gap", keys: ["Shift+Delete", "Alt+Backspace"], tab: "Editing" },

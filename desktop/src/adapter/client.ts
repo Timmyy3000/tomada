@@ -1,5 +1,7 @@
 import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
+import type { HistoryPage } from "../domain/history";
+import type { LiveTransport } from "../live/engine";
 import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
 import type { ProviderEvent } from "../../agent-host/events";
@@ -27,6 +29,13 @@ export interface EditResult {
   endedRedo?: boolean;
   /** What an undo took back, whether someone else than the person made it, and how many texts and graphics went with it. */
   undone?: { label?: string; agent: boolean; layers?: number };
+  /**
+   * Bringing it back made everything as it was at a step: which one, whether that took edits out of the film, and how
+   * many edits were made again on top of it, as a second step.
+   */
+  wentBack?: { to: string; tookOut: boolean; then?: number };
+  /** Going to a step was one Redo: it made no step of its own. */
+  redone?: boolean;
   /** What was brought back, by the name of its step or how many there were. */
   brought?: string;
   /** Only this app holds the change: no revision was made, and there is nothing of it to undo. */
@@ -181,6 +190,11 @@ export interface TomadaClient {
   /** Desktop app: keep the engine's picture `url` of `frame` as this project's on Home. */
   keepPicture?(projectId: Id, url: string, frame: number, signal: AbortSignal): Promise<void>;
 
+  /** Desktop app, behind a switch: start the engine that draws the live preview of a project (live/engine.ts). Absent: there is none. */
+  liveEngine?: ((projectId: Id) => Promise<LiveTransport>) | undefined;
+  /** What that engine is to open and draw: the project's file from its root, and the revision shown. Null when the project isn't open, or its files aren't all allowed. */
+  livePicture?(projectId: Id): { project: string; revision: number } | null;
+
   /** Where a text or graphics layer's ink is in a timeline frame, in canvas pixels; null when it draws nothing there. */
   layerBox?(projectId: Id, layerId: Id, frame: number): Promise<{ x0: number; y0: number; x1: number; y1: number; mid?: { x: number; y: number } } | null>;
   /** The same for all that shows in a frame, in one question (docs/engine-process.md, Editing by hand): what isn't in it draws nothing there. Null when this engine can't. */
@@ -242,8 +256,13 @@ export interface TomadaClient {
   redo(projectId: Id): Promise<EditResult | null>;
   /** historyState once the project's whole history has been read, in the background: more may be left to redo than was known. */
   readHistory?(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
-  /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none. */
-  bringBack?(projectId: Id): Promise<EditResult | null>;
+  /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none.
+   * `keep`: only what leaves every later edit in the film. */
+  bringBack?(projectId: Id, keep?: boolean): Promise<EditResult | null>;
+  /** The film's steps, the newest first, a page at a time: `before` is the last page's `next`. Absent: no History. */
+  historyPage?(projectId: Id, before?: number): Promise<HistoryPage>;
+  /** Make everything as it was right after a step, as one new step, or by Redo when that makes just this one again. Null when it is like that already. */
+  goTo?(projectId: Id, step: number): Promise<EditResult | null>;
   historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /**
    * Engine mode: whether the project's head moved past what this client last

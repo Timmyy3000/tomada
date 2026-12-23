@@ -6,6 +6,7 @@ import { ProjectSettingsDialog } from "../features/home/ProjectSettingsDialog";
 import { draftOf, newSettings } from "../features/home/projectSettings";
 import { timelineCommands, type TimelineCommand } from "../features/timeline/commands";
 import { useEditor, useEditorApi, type Theme } from "../state/store";
+import { toggleHistory } from "./layout/commands";
 import { isVisible } from "./layout/model";
 import { useLayout } from "./layout/store";
 import type { PanelId } from "./layout/types";
@@ -24,6 +25,7 @@ const PANELS: [PanelId, string][] = [
   ["media", "Media"],
   ["agent", "Agent"],
   ["properties", "Properties"],
+  ["history", "History"],
 ];
 const THEMES: [Theme, string][] = [
   ["light", "Light"],
@@ -103,10 +105,12 @@ export function ProjectMenu() {
     {
       label: "View",
       items: [
-        ...PANELS.map(([id, label]): Item => ({
+        ...PANELS.filter(([id]) => id !== "history" || s.client.historyPage).map(([id, label]): Item => ({
           label,
           checked: shown(id),
+          ...(id === "history" ? { keys: "Ctrl+H" } : {}),
           run: () => {
+            if (id === "history") return toggleHistory();
             const l = useLayout.getState();
             if (shown(id)) l.hidePanel(id);
             else {

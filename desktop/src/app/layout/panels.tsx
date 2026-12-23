@@ -2,17 +2,19 @@ import { createContext, useCallback, useContext, useLayoutEffect, useState, type
 import { createPortal } from "react-dom";
 import { MediaPanel } from "../../features/media/MediaPanel";
 import { AgentPanel } from "../../features/agent/AgentPanel";
+import { HistoryPanel } from "../../features/history/HistoryPanel";
 import { PropertiesPanel } from "../../features/properties/PropertiesPanel";
 import { PanelBoundary } from "../Failure";
-import { PANELS } from "./model";
+import { ALL_PANELS as PANELS } from "./model";
 import { useLayout } from "./store";
 import type { PanelId } from "./types";
 
-export const PANEL_LABEL: Record<PanelId, string> = { media: "Media", agent: "Agent", properties: "Properties" };
+export const PANEL_LABEL: Record<PanelId, string> = { media: "Media", agent: "Agent", properties: "Properties", history: "History" };
 
 function PanelContent({ panel }: { panel: PanelId }) {
   if (panel === "media") return <MediaPanel docked />;
   if (panel === "agent") return <AgentPanel />;
+  if (panel === "history") return <HistoryPanel />;
   return <PropertiesPanel />;
 }
 

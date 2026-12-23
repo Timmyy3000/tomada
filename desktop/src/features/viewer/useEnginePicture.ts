@@ -21,6 +21,8 @@ const AHEAD_S = { playing: 10, paused: 5 };
  * call at a time, so a stretch begun between two moves of a scrub would keep the next frame waiting.
  */
 const STANDS_MS = 500;
+/** The largest image the page draws itself: what most phones and cameras take. */
+const MOST_IMAGE_PIXELS = 25_000_000;
 /** No input, playback or edit for this long: files the project no longer uses may be deleted. */
 const IDLE_MS = 10_000;
 
@@ -131,8 +133,9 @@ export interface ShownPicture {
  * The engine's picture where the viewer needs it: its own frame at a paused playhead, and prepared stretches to play
  * where something shows that the viewer can't draw (picturePlan.ts).
  * `on`: false while the viewer shows something the engine doesn't have (a source file, a change being tried).
+ * `covered`: the live preview is on screen instead. What was drawn before that is never the last picture afterwards.
  */
-export function useEnginePicture(project: Project, frame: Frames, playing: boolean, on: boolean): ShownPicture {
+export function useEnginePicture(project: Project, frame: Frames, playing: boolean, on: boolean, covered = false): ShownPicture {
   const client = useEditor((s) => s.client);
   const api = useEditorApi();
   const seq = project.sequence;
@@ -143,7 +146,10 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
     const engine = client.enginePicture?.(project.id) ?? null;
     if (!engine) return null;
     const unplayable = new Set(project.media.filter((m) => (unplayableOf(m)?.part ?? "sound") !== "sound").map((m) => m.id));
-    const plan = planOf(engine.state, engine.fps, (media) => !unplayable.has(media));
+    // A photo this large is slow and heavy for the page to draw; the engine draws from a copy as large as it shows.
+    for (const m of project.media) if (m.kind === "image" && (m.width ?? 0) * (m.height ?? 0) > MOST_IMAGE_PIXELS) unplayable.add(m.id);
+    const clear = new Set(project.media.filter((m) => m.clear).map((m) => m.id));
+    const plan = planOf(engine.state, engine.fps, (media) => !unplayable.has(media), (media) => clear.has(media));
     return { engine, plan, stretches: stretchesOf(plan, total, seq.fps) };
   }, [client, project, total, seq.fps, findings]);
 
@@ -157,7 +163,9 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   }
   useEffect(() => () => queue.set(null), [queue]);
 
-  const active = on && source && total > 0 ? source : null;
+  const stale = useRef<ReadonlySet<string>>(new Set());
+  if (covered) stale.current = new Set(queue.stills.keys());
+  const active = on && !covered && source && total > 0 ? source : null;
   const stillKey = active && !playing && frame < total ? active.plan.key(frame, frame + 1) : null;
   // While playing the order only changes from one stretch to the next.
   const playhead = playing ? Math.floor(frame / (STRETCH_S * seq.fps)) * STRETCH_S * seq.fps : frame;
@@ -192,7 +200,7 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
   const prepared = !!active.stretches.find((s) => s.from <= frame && frame < s.to && queue.ready.has(s.key));
   const exact = stillKey === null ? undefined : queue.stills.get(stillKey);
   // Until this frame is drawn: what the viewer draws itself when that is right, else the last engine frame.
-  const last = [...queue.stills.values()].at(-1) ?? null;
+  const last = [...queue.stills].filter(([key]) => !stale.current.has(key)).at(-1)?.[1] ?? null;
   const still = exact ?? (here && !prepared ? last : null);
   const failed = here && (queue.failed.get(here.key) ?? (stillKey === null ? undefined : queue.failed.get(stillKey)));
   const holding = playing && !!here && !prepared;

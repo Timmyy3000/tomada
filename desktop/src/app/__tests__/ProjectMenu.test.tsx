@@ -44,7 +44,7 @@ describe("the project menu", () => {
     expect(within(menu("Edit")).getByText("Ctrl+Shift+K")).toBeInTheDocument();
     await user.hover(item("Project", "View"));
     expect(screen.queryByRole("menu", { name: "Edit" })).toBeNull();
-    expect(labels("View")).toEqual(["Media", "Agent", "Properties", "Fit timeline", "Expand viewer", "Theme", "Reset layout"]);
+    expect(labels("View")).toEqual(["Media", "Agent", "Properties", "History", "Fit timeline", "Expand viewer", "Theme", "Reset layout"]);
     await user.hover(item("Project", "Settings"));
     expect(screen.queryByRole("menu", { name: "View" })).toBeNull();
     // The focus was in View: it stays in the menu, so Delete isn't the timeline's.
@@ -232,6 +232,25 @@ describe("the project menu", () => {
     const again = screen.getByRole("dialog", { name: "Settings" });
     expect(within(again).getByLabelText("Name")).toHaveValue("Renamed cut");
     expect(within(again).getByRole("button", { name: /^Canvas size:/ })).toHaveTextContent("1080 × 1920");
+  });
+
+  it("Project settings says why a size can't be saved, once its field is left", async () => {
+    const user = await editor();
+    await open(user);
+    await user.click(item("Project", "Project settings"));
+    const dialog = screen.getByRole("dialog", { name: "Settings" });
+    await user.click(within(dialog).getByRole("button", { name: /^Canvas size:/ }));
+    await user.click(screen.getByRole("option", { name: "Custom…" }));
+    const wide = within(dialog).getByLabelText("Width in pixels");
+    await user.clear(wide);
+    await user.type(wide, "7");
+    expect(within(dialog).queryByRole("alert")).toBeNull(); // not while it is being typed
+    await user.tab();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/^Use 16 to /);
+    expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeDisabled();
+    await user.type(wide, "20");
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeEnabled();
   });
 
   it("Open project goes Home and asks for the project file", async () => {

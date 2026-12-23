@@ -1,6 +1,7 @@
 import { DEFAULT_FRAME } from "../domain/properties";
 import { applyEdit } from "../domain/edits";
 import { effectProblem } from "../domain/effects";
+import { PERSON, type HistoryRow } from "../domain/history";
 import type { Id, MediaAsset, Project, RecentProject } from "../domain/types";
 import type { ProviderEvent } from "../../agent-host/events";
 import type {
@@ -69,6 +70,8 @@ export class FixtureClient implements TomadaClient {
   private recents: RecentProject[];
   private projects = new Map<Id, Project>();
   private history = new Map<Id, { past: Project["sequence"][]; future: Project["sequence"][] }>();
+  /** The steps as the engine would list them, the newest last, how the film was after each, and what Undo and Redo do next. */
+  private steps = new Map<Id, { rows: HistoryRow[]; states: Project["sequence"][]; done: number[]; undone: number[] }>();
 
   /** Demo transcription's step, in ms; tests make it short. */
   private tick: number;
@@ -187,7 +190,39 @@ export class FixtureClient implements TomadaClient {
     return structuredClone({ imported, rejected });
   }
 
-  async applyEdit(projectId: Id, op: Parameters<TomadaClient["applyEdit"]>[1]) {
+  private stepsOf(id: Id) {
+    let s = this.steps.get(id);
+    if (!s) this.steps.set(id, (s = { rows: [{ id: 0, kind: "create", at: Date.now() }], states: [this.require(id).sequence], done: [], undone: [] }));
+    return s;
+  }
+  private step(id: Id, state: Project["sequence"], row: Pick<HistoryRow, "kind" | "of" | "label">): number {
+    const s = this.stepsOf(id);
+    s.states.push(state);
+    return s.rows.push({ id: s.rows.length, parent: s.rows.length - 1, author: PERSON, at: Date.now(), ...row }) - 1;
+  }
+  async historyPage(projectId: Id, before = Infinity) {
+    const rows = this.stepsOf(projectId).rows.filter((r) => r.id < before).reverse().slice(0, 100);
+    const last = rows.at(-1)?.id ?? 0;
+    return structuredClone({ rows, ...(last > 0 ? { next: last } : {}) });
+  }
+  async goTo(projectId: Id, to: number) {
+    const project = this.require(projectId);
+    const s = this.stepsOf(projectId);
+    // As the engine's client: Redo, when that makes just this one again.
+    let again = s.undone.length ? s.rows[s.undone.at(-1)!]! : undefined;
+    while (again && again.kind !== "edit") again = s.rows[again.of!];
+    if (again?.id === to) return { ...(await this.redo(projectId))!, redone: true };
+    const next = s.states[to]!;
+    if (JSON.stringify(next) === JSON.stringify(project.sequence)) return null;
+    const h = this.historyOf(projectId);
+    h.past.push(project.sequence);
+    h.future = [];
+    s.done.push(this.step(projectId, next, { kind: "edit", of: to }));
+    s.undone = [];
+    return this.show(projectId, next);
+  }
+
+  async applyEdit(projectId: Id, op: Parameters<TomadaClient["applyEdit"]>[1], label?: string) {
     const project = this.require(projectId);
     // The demo refuses what the engine would (0.29 effect caps), with the same plain reason.
     if (op.type === "addEffect" || op.type === "updateEffect" || op.type === "removeEffect") {
@@ -199,8 +234,11 @@ export class FixtureClient implements TomadaClient {
     // An edit that changes nothing (a trim clamped to zero) is not a step to undo.
     if (JSON.stringify(next) === JSON.stringify(project.sequence)) return { ...this.result(projectId, project.sequence), changed: false };
     const h = this.historyOf(projectId);
+    const s = this.stepsOf(projectId);
     h.past.push(project.sequence);
     h.future = [];
+    s.done.push(this.step(projectId, next, { kind: "edit", ...(label ? { label } : {}) }));
+    s.undone = [];
     return this.show(projectId, next);
   }
 
@@ -232,6 +270,8 @@ export class FixtureClient implements TomadaClient {
     const prev = h.past.pop();
     if (!prev) return null;
     h.future.push(project.sequence);
+    const s = this.stepsOf(projectId);
+    s.undone.push(this.step(projectId, prev, { kind: "undo", of: s.done.pop()! }));
     return this.show(projectId, prev);
   }
 
@@ -241,6 +281,8 @@ export class FixtureClient implements TomadaClient {
     const next = h.future.pop();
     if (!next) return null;
     h.past.push(project.sequence);
+    const s = this.stepsOf(projectId);
+    s.done.push(this.step(projectId, next, { kind: "redo", of: s.undone.pop()! }));
     return this.show(projectId, next);
   }
 

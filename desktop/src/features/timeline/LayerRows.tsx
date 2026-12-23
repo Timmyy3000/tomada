@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as Reac
 import { ChevronRight, Shapes, Type } from "lucide-react";
 import { PointerReadout } from "../../components/PointerReadout";
 import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
-import { groupsOf, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
+import { groupsOf, layersTarget, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
@@ -73,7 +73,8 @@ export function useLayerRows(seq: Sequence): { over: PlacedRows; below: Map<numb
   const scale = useEditor((s) => s.rowScale);
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
   return useMemo(() => {
-    const at = (g: LayerBar) => g.layers[0]!.belowTrack;
+    // A group of the project can have layers on both sides of a track: its row goes with its highest.
+    const at = (g: LayerBar) => g.layers.at(-1)!.belowTrack;
     const placed = (under: number | undefined): PlacedRows => {
       const rows = rowsOf(groups.filter((g) => at(g) === under), open);
       return { rows, places: placeRows(rows, scale, ROW_GAP) };
@@ -86,7 +87,7 @@ export function useLayerRows(seq: Sequence): { over: PlacedRows; below: Map<numb
 interface OpenMenu {
   key: string;
   name: string;
-  layers: readonly Layer[];
+  bars: readonly LayerBar[];
   group?: GroupToggle | undefined;
   at: MenuPlace;
   anchor?: HTMLElement;
@@ -119,9 +120,15 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   const api = useEditorApi();
   const root = useRef<HTMLDivElement>(null);
   const selected = useEditor((s) => s.selectedLayerIds);
+  const selectedBar = useEditor((s) => s.selectedLayerBar);
+  /** With a group and the one thing in it both on screen, the one that was meant. */
+  const isSelected = (b: LayerBar) => sameIds(b, selected) && (selectedBar === null || b.key === selectedBar);
   // While something is picked for the agent, the selection stays as it is, as for clips.
   const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
+  const stored = useEditor((s) => s.project?.sequence.layerGroups);
+  /** When a group's own keys are, which move all of it, by its path. */
+  const groupKeys = useMemo(() => new Map((stored ?? []).flatMap((g) => (g.keyframes?.length ? [[g.path, [...new Set(g.keyframes.flatMap((t) => t.keys.map((k) => k.at)))]] as const] : []))), [stored]);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** Let go: it stays where it is until the project says so too, and says nothing any more. */
   const [letGo, setLet] = useState(false);
@@ -168,7 +175,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
           setDrag(left);
           const label = grip === "move" ? moveLabel([bar.label], now.by, seq.fps) : trimLabel(bar.label, grip, now.by, seq.fps);
           // It stays where it was let go until the project says so too.
-          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`, projectId).finally(() => setDrag((d) => (d === left ? null : d)));
+          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), group: bar.group, act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`, projectId).finally(() => setDrag((d) => (d === left ? null : d)));
         },
         () => setDrag(null),
       );
@@ -194,16 +201,17 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
         const y = top + down;
         if ((y > view.y1 || y + height < view.y0) && !(focused && row.bars.some((b) => b.key === focused))) return null;
         const Icon = row.layers.every((l) => l.kind === "text") ? Type : Shapes;
-        const name = row.bars.length === 1 ? row.bars[0]!.label : `all ${row.bars.length} on this row`;
+        const first = row.bars[0]!.label;
+        const name = row.bars.length === 1 ? first : `all ${row.bars.length} on this row`;
         // Its arrow opens every group on it, and closes them once all are open.
         const groups = row.bars.filter((b) => b.items);
         const shut = groups.filter((b) => !open.includes(b.key));
-        const lit = selected.length > 0 && row.bars.some((b) => sameIds(b, selected));
+        const lit = selected.length > 0 && row.bars.some(isSelected);
         const group = groups.length ? { open: !shut.length, toggle: () => (shut.length ? shut : groups).forEach((b) => api.getState().toggleLayerGroup(b.key)) } : undefined;
         return (
           <div key={row.key} className={styles.row} style={{ top: y, height }} data-layer-row={row.inside ? "inside" : "own"}>
             {/* Neither the zoom nor the scroll changes it, so they don't draw it again. */}
-            <Keep deps={[row, open, height, headerWidth, lit, menu]}>
+            <Keep deps={[row, open, height, headerWidth, lit, menu, picking]}>
               {() => (
                 <div className={styles.header} style={{ height, width: headerWidth }} data-head data-inside={row.inside ? "" : undefined} data-on={lit || undefined}>
                   {group && (
@@ -214,15 +222,15 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                   <button
                     type="button"
                     className={styles.kind}
-                    aria-label={`Row of ${name}`}
-                    aria-haspopup="menu"
-                    aria-expanded={menu?.key === row.key}
-                    title={`${name}. Click for its menu.`}
-                    onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget })}
+                    aria-label={`${picking ? "Pick row" : "Row"} of ${name}`}
+                    aria-haspopup={picking ? undefined : "menu"}
+                    aria-expanded={picking ? undefined : menu?.key === row.key}
+                    title={picking ? `Pick ${name}` : `${name}. Click for its menu.`}
+                    onClick={(e) => (picking ? api.getState().completePick(layersTarget(row.bars.length === 1 ? first : `${first} and ${row.bars.length - 1} more`, row.layers)) : setMenu(menu?.key === row.key ? null : { key: row.key, name, bars: row.bars, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget }))}
                   >
                     <Icon size={row.inside ? 13 : 15} aria-hidden />
                   </button>
-                  <HeadSwitch name={name} layers={row.layers} group={row.inside} />
+                  <HeadSwitch name={name} bars={row.bars} group={row.inside} />
                 </div>
               )}
             </Keep>
@@ -239,10 +247,12 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                 <Bar
                   key={bar.key}
                   bar={bar}
+                  keys={bar.group === undefined ? undefined : groupKeys.get(bar.group)}
+                  by={drag && bar.layers.every((l) => drag.layers.has(l.id)) ? drag.by : 0}
                   ppf={ppf}
                   fps={fps}
                   headerWidth={headerWidth}
-                  selected={sameIds(bar, selected)}
+                  selected={isSelected(bar)}
                   open={!!bar.items && open.includes(bar.key)}
                   sticks={timeToX(bar.start, ppf) < view.left}
                   picking={picking}
@@ -260,21 +270,21 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
           {drag.readout.says}
         </PointerReadout>
       )}
-      {menu && <LayerMenu name={menu.name} layers={menu.layers} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} back={menu.back} onClose={closeMenu} />}
+      {menu && <LayerMenu name={menu.name} bars={menu.bars} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} back={menu.back} onClose={closeMenu} />}
     </div>
   );
 });
 
-const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
+const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; /** When the group's own keys are, and how far a hand has moved them. */ keys: readonly Frames[] | undefined; by: Frames; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
-  const onSelect = () => !picking && api.getState().selectLayers(bar.layers.map((l) => l.id));
+  const onSelect = () => (picking ? api.getState().completePick(layersTarget(bar.label, bar.layers)) : api.getState().selectLayers(bar.layers.map((l) => l.id), bar.key));
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
   const width = Math.max(3, timeToX(bar.end - bar.start, ppf) - 2);
   // A bar too short for both edges and a middle only moves; Properties trims it.
   const zone = trimZoneWidth(width);
   const many = bar.layers.length > 1 && !bar.colors;
   const [hidden, locked] = [stateOf(bar.layers, "hidden"), stateOf(bar.layers, "locked")];
-  const what = `${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}`;
+  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}`;
   return (
     <div
       className={css.bar}
@@ -286,6 +296,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
       aria-label={what}
       title={width < COUNT_MIN ? bar.label : undefined}
       data-layer-bar={bar.key}
+      data-name={bar.label}
       data-layers={bar.layers.map((l) => l.id).join(" ")}
       data-tone={bar.layers.every((l) => l.kind === "text") ? "text" : undefined}
       data-selected={selected || undefined}
@@ -298,11 +309,13 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
         // From the keyboard there is no pointer: the menu goes under the bar.
         const r = e.currentTarget.getBoundingClientRect();
         const at = e.button === 2 ? { x: e.clientX, y: e.clientY } : { x: Math.max(r.left, 0), y: r.bottom + 4 };
-        onMenu({ key: bar.key, name: bar.label, layers: bar.layers, group: onToggle && { open, toggle: onToggle }, at, back: e.currentTarget });
+        onMenu({ key: bar.key, name: bar.label, bars: [bar], group: onToggle && { open, toggle: onToggle }, at, back: e.currentTarget });
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.stopPropagation(); // the lane behind starts a marquee or clears the selection
+        // The composer takes the keyboard back once something is picked: the bar doesn't.
+        if (picking) e.preventDefault();
         onSelect();
         // Its edge zones trim it, the rest moves it.
         if (!picking) onGrab(e, bar, ((e.target as HTMLElement).dataset.edge as Grip | undefined) ?? "move");
@@ -332,6 +345,10 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
           </span>
         )}
       </span>
+      {/* As a title's keys, at its foot. */}
+      {keys?.map((at) => (
+        <span key={at} className={styles.keyframe} style={{ left: timeToX(at + by - bar.start, ppf) }} data-group-key aria-hidden />
+      ))}
       {!picking && locked === false && zone > 0 && (
         <>
           <span className={styles.handle} style={{ width: zone }} data-edge="start" aria-hidden />

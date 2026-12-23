@@ -1,7 +1,9 @@
 import { dissolveAt } from "../../domain/transitions";
 import { stackOf } from "./frameStack";
-import { batchId, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
+import { rowName, type HistoryPage, type HistoryRow } from "../../domain/history";
+import { batchId, filmAt, nextRedo, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
+import { note } from "../host/note";
 import { hash as nameOf } from "../../domain/hash";
 import { PreviewStore, type PreviewFolder } from "./previewStore";
 import { pinOf, PreviewAudio, type PreviewPin } from "./previewAudio";
@@ -9,14 +11,14 @@ import { sequenceDuration } from "../../domain/edits";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
 import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
-import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, layersOf, mergeLocal, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
+import { CAPTION_FONT, exportOutsideRoot, graphicsEnd, LAYER_STATE, layerGroupsOf, layersOf, mergeLocal, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
 import { parseTime, toNumber, type Rational, framesToTime } from "./time";
 import { enginePeaks } from "../peakSource";
 import type { Peaks } from "../../features/media/peaks";
 import type { LineTransport } from "./transport";
-import type { EngineClip, EngineCommit, EngineMedia, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
+import type { EngineClip, EngineCommit, EngineLayerGroup, EngineMedia, EngineOp, EnginePeaks, EngineProjectExport, EngineRangeRender, EngineRedo, EngineStatus, EngineTimeline, EngineUndo, MediaNotice, RevisionNotice, TimelineDiff } from "./wire";
 import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host/engineVersion";
 
 /** The only engine contract this client speaks. */
@@ -154,7 +156,7 @@ const PEAKS_TIMEOUT_MS = 60_000;
 /** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
 const PICTURE_TIMEOUT_MS = 120_000;
 
-type SideEngine = "peaks" | "agent" | "picture" | "layers";
+type SideEngine = "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
 
 /** The engine's own picture of a project at the revision shown (render_png, render_range). */
 export interface EnginePicture {
@@ -191,12 +193,41 @@ interface Watch {
 
 type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
 
+/** How many steps History asks for at once. */
+const HISTORY_PAGE = 100;
+
+/** A step in history_list's pages (contract 0.45.0). */
+interface EngineStep {
+  revision: number;
+  parent?: number;
+  kind: string;
+  undoes?: number;
+  redoes?: number;
+  restores?: number;
+  label?: string;
+  author?: string;
+  at?: string;
+  changes?: NonNullable<HistoryRow["changes"]>;
+}
+function historyRow(s: EngineStep): HistoryRow {
+  const of = s.undoes ?? s.redoes ?? s.restores;
+  const at = s.at === undefined ? NaN : Date.parse(s.at);
+  return { id: s.revision, kind: s.kind, ...(s.parent === undefined ? {} : { parent: s.parent }), ...(of === undefined ? {} : { of }), ...(s.label ? { label: s.label } : {}), ...(s.author ? { author: s.author } : {}), ...(Number.isNaN(at) ? {} : { at }), ...(s.changes ? { changes: s.changes } : {}) };
+}
+
 /** The edits `steps` made, once more, in the order given. */
 const opsOf = (ops: ReadonlyMap<number, EngineOp[]>, steps: readonly Step[]): EngineOp[] => steps.flatMap((s) => ops.get(s.root) ?? []);
 
 /** An edit that only sets how a track with nothing on it is (muted, hidden, its colour): no reason to end Redo. */
 const setsEmptyTrack = (seq: Sequence, op: EditOp): boolean =>
   op.type === "batch" ? op.ops.length > 0 && op.ops.every((o) => setsEmptyTrack(seq, o)) : op.type === "track" && !seq.clips.some((c) => c.trackId === op.trackId);
+
+/** What a status calls the step gone back to. */
+const stepName = (revision: number, row: Row | undefined): string =>
+  revision === 0 ? "the start" : row?.kind === "edit" && row.label ? `\u201c${rowName({ id: revision, kind: row.kind, label: row.label, ...(row.author ? { author: row.author } : {}) })}\u201d` : "an earlier step";
+
+/** Whether a group brought back leaves what was done since in the film: a step in it that went back doesn't. */
+const keepsLater = (g: Lost): boolean => g.steps.every((s) => s.restores === undefined);
 
 let counter = 0;
 const defaultId = () =>
@@ -350,10 +381,11 @@ export class EngineClient implements TomadaClient {
   /**
    * An agent's Tomada tool call (agent-host/bridge.ts), run on an engine of its own. Never this client's: the watch
    * skips this client's own edits, so the open timeline catches the agent's like any other client's (project_watch).
+   * Each provider has its own, whose name the engine keeps with its steps: History says whose they are.
    */
-  agentTools(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal): Promise<unknown> {
+  agentTools(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal, provider?: "claude" | "codex"): Promise<unknown> {
     if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
-    const engine = this.sideEngine("agent", "agent's engine");
+    const engine = this.sideEngine(provider ? `agent-${provider}` : "agent", "agent's engine");
     if (!engine) return Promise.reject(new EngineError("unsupported", "Tomada's tools need an engine of their own, which this app can't start."));
     return engine.then((m) => m.forward(method, params, signal));
   }
@@ -381,6 +413,11 @@ export class EngineClient implements TomadaClient {
   lengthOf(projectId: Id): { fps: number; total: number } | null {
     const seq = this.open.get(projectId)?.seq;
     return seq ? { fps: seq.fps, total: sequenceDuration(seq) } : null;
+  }
+
+  livePicture(projectId: Id): { project: string; revision: number } | null {
+    const o = this.open.get(projectId);
+    return o && !this.held(o) ? { project: o.rel, revision: o.head } : null;
   }
 
   private previewStore: Promise<PreviewStore> | null = null;
@@ -807,7 +844,9 @@ export class EngineClient implements TomadaClient {
     if (waiting) await this.steps(p).catch(() => null);
     const id = this.newId();
     const r = await this.commit(projectId, p, ops, label, setsEmptyTrack(p.seq, op) ? batchId.aside(id) : id, plan.local);
-    if (waiting && !r.canRedo && this.stepsAt(p)?.lost.length) r.endedRedo = true;
+    const lost = waiting && !r.canRedo ? this.stepsAt(p)?.lost.at(-1) : undefined;
+    // With a step in it that went back, this edit would leave the film: that is no offer to make beside it.
+    if (lost && keepsLater(lost)) r.endedRedo = true;
     return r;
   }
 
@@ -860,7 +899,10 @@ export class EngineClient implements TomadaClient {
   private async learn(p: Open, mcp: McpClient = this.mcp): Promise<Map<number, EngineOp[]>> {
     const { revisions } = await mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel });
     const { rows } = this.visits.get(p.rel)!;
-    for (const { ops: _ops, ...row } of revisions) rows.set(row.revision, row);
+    for (const { ops, ...row } of revisions) {
+      const back = ops?.find((o) => (o as { op: string }).op === "restore_state") as unknown as { revision: number } | undefined;
+      rows.set(row.revision, back && row.kind === "edit" ? { ...row, restores: back.revision } : row);
+    }
     return new Map(revisions.map((r) => [r.revision, r.ops ?? []]));
   }
 
@@ -900,23 +942,84 @@ export class EngineClient implements TomadaClient {
   }
 
   /**
-   * What was undone and is out of Redo's reach, made again as one step: the last that still fits. Null when there is
-   * nothing left to bring back.
+   * One new step that makes everything as it was at `revision`; what came after it stays in the history, and one undo
+   * takes the step back. Null when it is all like that already.
    */
-  bringBack(projectId: Id): Promise<EditResult | null> {
+  private async restore(projectId: Id, p: Open, revision: number, batch: string): Promise<EditResult | null> {
+    let r: Pick<EngineUndo, "revision" | "state_hash">;
+    try {
+      r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash">>("edit_undo", { project: p.rel, expected_revision: p.head, to: revision, batch_id: batch });
+    } catch (e) {
+      if (e instanceof EngineError && e.code === "invalid_op" && /\bchanges nothing\b/.test(e.message)) return null;
+      throw e;
+    }
+    const rows = this.visits.get(p.rel)?.rows ?? new Map<number, Row>();
+    const then = filmAt(rows, revision).edits;
+    const tookOut = [...filmAt(rows, p.head).edits].some((e) => !then.has(e) && rows.get(e)?.restores === undefined);
+    this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, batch_id: batch, restores: revision, state_hash: r.state_hash });
+    const fps = p.seq.fps;
+    await this.refresh(projectId, p);
+    return { ...(await this.result(p, fps)), wentBack: { to: stepName(revision, rows.get(revision)), tookOut } };
+  }
+
+  goTo(projectId: Id, revision: number): Promise<EditResult | null> {
+    return this.inOrder(async () => {
+      const p = await this.require(projectId);
+      if (this.historyOf(p).canRedo) await this.steps(p).catch(() => null);
+      // Redo makes the step of the newest undo again. Only when that is this very one is it the same as going there.
+      if (p.history.canRedo && nextRedo(this.visits.get(p.rel)!.rows, p.head)?.edit === revision) {
+        const r = await this.redoNow(projectId);
+        if (r) return { ...r, redone: true };
+      }
+      return this.restore(projectId, p, revision, this.newId());
+    });
+  }
+
+  /** A page of the project's steps, the newest first. Read beside whatever else the engine is asked: an old one takes it a moment. */
+  async historyPage(projectId: Id, before?: number): Promise<HistoryPage> {
+    const p = await this.require(projectId);
+    const mcp = (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp;
+    const page = await mcp.callTool<{ steps?: EngineStep[]; next?: number }>("history_list", { project: p.rel, limit: HISTORY_PAGE, ...(before === undefined ? {} : { before }) });
+    return { rows: (page.steps ?? []).map(historyRow), ...(page.next === undefined ? {} : { next: page.next }) };
+  }
+
+  /**
+   * A group's steps made again, the first made first. One that went back decides all before it, and only the engine
+   * makes such a step: the last of those is made by itself, then the rest as one step. Null when all is so already.
+   */
+  private async makeAgain(projectId: Id, p: Open, ops: ReadonlyMap<number, EngineOp[]>, again: readonly Step[], label: string, by: number): Promise<EditResult | null> {
+    const i = again.findLastIndex((s) => s.restores !== undefined);
+    const rest = again.slice(i + 1);
+    const went = i < 0 ? null : await this.restore(projectId, p, again[i]!.restores!, batchId.back(by, this.newId(), rest.length ? i + 1 : undefined));
+    try {
+      const r = await this.commitRest(projectId, p, opsOf(ops, rest), label, batchId.back(by, this.newId()));
+      return r && went ? { ...r, wentBack: { ...went.wentBack!, then: rest.length } } : (r ?? went);
+    } catch (e) {
+      // What is made stays made, and is shown; the rest can still be brought back.
+      if (went && e instanceof EngineError && e.code === "invalid_op") return { ...went, brought: i === 0 ? "one step" : `${i + 1} steps` };
+      throw e;
+    }
+  }
+
+  /**
+   * What was undone and is out of Redo's reach, made again as one step: the last that still fits. Null when there is
+   * nothing left to bring back. `keep`: only what leaves every later edit in the film.
+   */
+  bringBack(projectId: Id, keep = false): Promise<EditResult | null> {
     return this.inOrder(async () => {
       const p = await this.require(projectId);
       const ops = await this.learn(p);
       const now = this.stepsAt(p);
       if (!now) return null;
+      if (keep) now.lost = now.lost.filter(keepsLater);
       let first: unknown = null;
       const bring = async ({ by, steps }: Lost): Promise<EditResult | null> => {
         const again = [...steps].reverse();
         const names = again.flatMap((s) => s.label ?? []);
         try {
           const name = again.length === 1 ? names[0] : undefined;
-          const r = await this.commitRest(projectId, p, opsOf(ops, again), name ?? `Bring back ${again.length} steps`, batchId.back(by, this.newId()));
-          return r && { ...r, brought: name ? `\u201c${name}\u201d` : again.length === 1 ? "one step" : `${again.length} steps` };
+          const r = await this.makeAgain(projectId, p, ops, again, name ?? `Bring back ${again.length} steps`, by);
+          return r && { ...r, brought: r.brought ?? (name ? `\u201c${name}\u201d` : again.length === 1 ? "one step" : `${again.length} steps`) };
         } catch (e) {
           // Something changed since stands in its way: it stays, and the ones before it may fit.
           if (!(e instanceof EngineError) || e.code !== "invalid_op") throw e;
@@ -997,7 +1100,8 @@ export class EngineClient implements TomadaClient {
       const undone = (await this.steps(p))?.undone ?? [];
       const ops = undone.length ? await this.learn(p) : new Map<number, EngineOp[]>();
       for (const step of undone.reverse()) {
-        const r = await this.commitRest(projectId, p, opsOf(ops, [step]), step.label, batchId.again(step.root, this.newId()));
+        const mark = batchId.again(step.root, this.newId());
+        const r = step.restores === undefined ? await this.commitRest(projectId, p, opsOf(ops, [step]), step.label, mark) : await this.restore(projectId, p, step.restores, mark);
         if (r) return r;
       }
       this.visits.get(p.rel)!.idle = p.head;
@@ -1013,7 +1117,8 @@ export class EngineClient implements TomadaClient {
       }
       throw e;
     }
-    this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", state_hash: redo.state_hash });
+    const undo = nextRedo(this.visits.get(p.rel)?.rows ?? new Map(), p.head)?.undo;
+    this.note(projectId, { revision: redo.revision, parent: p.head, kind: "redo", redoes: undo ?? null, state_hash: redo.state_hash });
     const fps = p.seq.fps;
     const moves = p.trackMoves.get(redo.redone_revision);
     if (moves) p.trackMoves.set(redo.revision, moves);
@@ -1096,9 +1201,11 @@ export class EngineClient implements TomadaClient {
     // A render can take a while; a timeout here doesn't stop the engine, so be generous.
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
     const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
-    const r = this.options.exportEngine
-      ? await this.exportApart<EngineRangeRender>(this.options.exportEngine, "render_range", args, call, output)
-      : await this.mcp.callTool<EngineRangeRender>("render_range", args, call);
+    const r = await this.noted(`export of ${sequenceDuration(p.seq)} frames at ${p.seq.frame.width} x ${p.seq.frame.height}`, () =>
+      this.options.exportEngine
+        ? this.exportApart<EngineRangeRender>(this.options.exportEngine, "render_range", args, call, output)
+        : this.mcp.callTool<EngineRangeRender>("render_range", args, call),
+    );
     const fps = parseTime(r.frame_rate);
     const frames = r.end_frame - r.first_frame;
     return {
@@ -1135,9 +1242,11 @@ export class EngineClient implements TomadaClient {
     const timeoutMs = Math.max(10 * 60_000, (await this.projectCopySize(projectId)) / 5_000);
     const call = { timeoutMs, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };
     try {
-      const r = this.options.exportEngine
-        ? await this.exportApart<EngineProjectExport>(this.options.exportEngine, "project_export", args, call, output)
-        : await this.mcp.callTool<EngineProjectExport>("project_export", args, call);
+      const r = await this.noted("editable copy", () =>
+        this.options.exportEngine
+          ? this.exportApart<EngineProjectExport>(this.options.exportEngine, "project_export", args, call, output)
+          : this.mcp.callTool<EngineProjectExport>("project_export", args, call),
+      );
       return { path: stripVerbatim(r.path), bytes: r.bytes, ...(r.left_out.length ? { leftOut: r.left_out.map((m) => m.name) } : {}) };
     } catch (e) {
       if (!(e instanceof EngineError)) throw e;
@@ -1147,6 +1256,22 @@ export class EngineClient implements TomadaClient {
       }
       // The name is one folder in exports/, so the only way out of the workspace is exports/ itself being a link.
       if (e.code === "unsafe_path" && !/already exists|does not exist/.test(e.message)) throw EngineError.own("unsafe_path", "The exports folder leads outside the workspace, so the copy can’t go there.");
+      throw e;
+    }
+  }
+
+  /** `run`, with its start and end in the app's log, how long it took and, when it failed, the code alone. */
+  private async noted<T>(what: string, run: () => Promise<T>): Promise<T> {
+    const from = this.now();
+    const took = () => `${((this.now() - from) / 1000).toFixed(1)} s`;
+    note(`${what} started`);
+    try {
+      const done = await run();
+      note(`${what} done in ${took()}`);
+      return done;
+    } catch (e) {
+      const code = e instanceof EngineError ? e.code : "no code";
+      note(code === "cancelled" ? `${what} cancelled after ${took()}` : `${what} failed after ${took()}: ${code}`);
       throw e;
     }
   }
@@ -1267,8 +1392,10 @@ export class EngineClient implements TomadaClient {
     p.storedSolo = storedSolos(p.timeline);
     const end = graphicsEnd(p.state.layers, p.fps);
     p.seq = { ...withLocalTracks(toSequence(p.timeline, p.canvas, p.fps, p.name), this.localTracks.get(p.rel), p.storedSolo, this.keepsState), ...(end ? { graphicsEnd: end } : {}) };
-    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), p.state.layer_groups);
+    const groups = layerGroupsOf(p.state.layer_groups as EngineLayerGroup[] | undefined, p.fps);
+    const layers = layersOf(p.state.layers, p.fps, sequenceDuration(p.seq), groups);
     if (layers.length) p.seq.layers = layers;
+    if (groups.length) p.seq.layerGroups = groups;
   }
 
   /* ------------------------------------------------------ live refresh */

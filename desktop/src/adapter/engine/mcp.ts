@@ -1,3 +1,4 @@
+import { note } from "../host/note";
 import { version } from "../../../package.json";
 import type { LackingOriginal } from "../client";
 import type { LineTransport } from "./transport";
@@ -165,7 +166,12 @@ export class McpClient {
         body = undefined;
       }
     }
-    if (result.isError === true) throw toolError(name, body);
+    if (result.isError === true) {
+      const error = toolError(name, body);
+      // The code alone: its words can name files.
+      note(`engine error: ${error.code} in ${name}`);
+      throw error;
+    }
     if (body === undefined) throw new EngineError("protocol", `${name}: the engine’s reply has no content.`);
     return body as T;
   }
@@ -212,6 +218,7 @@ export class McpClient {
         this.pending.delete(id);
         // The engine stops it too: otherwise it runs on, and every later call waits behind it.
         cancel();
+        note(`engine error: no answer within ${Math.round(ms / 1000)} s`);
         reject(new EngineError("timeout", `The engine didn’t answer ${method === "tools/call" ? String(params.name) : method} within ${Math.round(ms / 1000)} s.`));
       }, ms);
       this.pending.set(id, { resolve, reject, timer });

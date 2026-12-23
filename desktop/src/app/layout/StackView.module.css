@@ -39,14 +39,17 @@
 .actions { margin-left: auto; display: flex; align-items: center; gap: 2px; flex: none; }
 .header[data-side="left"] .actions { gap: 0; }
 .header[data-side="right"] .tabs[data-single] .tab { padding-left: var(--space-8); }
-.slot { display: contents; }
+.slot, .both { display: contents; }
+/* With History open beside them. */
+.header[data-many] .tab { padding: 0 var(--space-12); }
 /* Narrow, with five buttons beside them, two tabs' names still show whole. */
 @container (max-width: 400px) {
   .actions { gap: 0; }
-  .tab { padding: 0 10px; }
+  .tab, .header[data-many] .tab { padding: 0 10px; }
 }
 @container (max-width: 340px) {
-  .tab { padding: 0 6px; }
+  .tab, .header[data-many] .tab { padding: 0 6px; }
+  .header[data-many] .both { display: none; }
 }
 
 /* The body clips the panel to the card's corners; the stack itself does not clip, so header menus

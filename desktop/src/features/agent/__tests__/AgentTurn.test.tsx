@@ -1,12 +1,15 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { demoAgentTurn } from "../../../adapter/fixtures";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { AgentPanel } from "../AgentPanel";
 
 vi.setConfig({ testTimeout: 20_000 });
+// jsdom draws no canvas: the orb as what it is told.
+vi.mock("thinking-orbs", () => ({ ThinkingOrb: ({ state, paused }: { state: string; paused: boolean }) => <i data-testid="orb" data-state={state} data-paused={paused} /> }));
+afterEach(() => vi.unstubAllGlobals());
 
 async function setup() {
   const store = createEditorStore(new FixtureClient({ agentTurn: demoAgentTurn(), transcribeTick: 1 }));
@@ -42,6 +45,22 @@ describe("an agent turn in the panel", () => {
     const first = screen.getByText("Moving the screen recording to 00:12.");
     expect(first.tagName).toBe("P");
     expect(first.nextElementSibling).toBe(screen.getByText("Moved the demo 4 seconds earlier. Captions and music are unchanged."));
+  });
+
+  it("thinks with the orb: it moves while the agent works, waits with a question, and goes with the turn", async () => {
+    const { user } = await setup();
+    expect(screen.getByTestId("orb")).toHaveAttribute("data-paused", "false");
+    const ask = await screen.findByRole("group", { name: "Read a file outside the workspace" });
+    expect(screen.getByTestId("orb")).toHaveAttribute("data-paused", "true");
+    await user.click(within(ask).getByRole("button", { name: "Allow" }));
+    await screen.findByText("1 edit on the timeline");
+    expect(screen.queryByTestId("orb")).toBeNull();
+  });
+
+  it("keeps the orb still with fewer animations in Windows", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(prefers-reduced-motion: reduce)", media: query, addEventListener() {}, removeEventListener() {} }));
+    await setup();
+    expect(screen.getByTestId("orb")).toHaveAttribute("data-paused", "true");
   });
 
   it("answers only the running turn's question, though a new session's ids start again", async () => {

@@ -91,18 +91,46 @@ function drawPoster(url: string): Promise<string> {
   });
 }
 
+/** An image small enough to keep hundreds of, with its transparency. */
+function drawImage(url: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (crossOrigin(url)) img.crossOrigin = "anonymous";
+    img.onerror = () => reject(new Error("Can’t decode"));
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = Math.min(WIDTH, img.naturalWidth);
+        c.height = Math.max(1, Math.round((c.width * img.naturalHeight) / img.naturalWidth));
+        const g = c.getContext("2d");
+        if (!g) return reject(new Error("No canvas"));
+        g.imageSmoothingQuality = "high";
+        g.drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob((blob) => (blob ? resolve(URL.createObjectURL(blob)) : reject(new Error("No image"))), "image/webp", 0.85);
+      } catch (e) {
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    };
+    img.src = url;
+  });
+}
+
+/** Marks an image's key: what it is isn't told from its name. */
+const IMAGE = "image:";
+const draw = (key: string) => (key.startsWith(IMAGE) ? drawImage(key.slice(IMAGE.length)) : drawPoster(key));
+
 /** A poster is one decoded frame: a file that takes longer is stuck, not slow. */
 export const POSTER_TIMEOUT_MS = 15_000;
 /** A failed poster is tried again on the next ask after this long: a moved file may be back, and a failure is quick. */
 export const POSTER_RETRY_MS = 10_000;
-const cache = asyncCache(drawPoster, 2, () => POSTER_TIMEOUT_MS, POSTER_RETRY_MS);
+const cache = asyncCache(draw, 2, () => POSTER_TIMEOUT_MS, POSTER_RETRY_MS);
 
 export type Poster = { state: "audio" } | { state: "loading" } | { state: "failed" } | { state: "ready"; url: string };
 
 /** The URL to draw a poster from, or null when the asset needs none or brings its own. */
 export function posterKey(asset: MediaAsset | undefined): string | null {
-  if (!asset || asset.kind !== "video" || asset.thumbnailUrl || !asset.url || asset.status !== "ready") return null;
-  return asset.url;
+  if (!asset || asset.kind === "audio" || asset.thumbnailUrl || !asset.url || asset.status !== "ready") return null;
+  return asset.kind === "image" ? IMAGE + asset.url : asset.url;
 }
 
 /** What to show for `asset`'s thumbnail. Starts drawing a poster frame on first ask. */
@@ -125,3 +153,8 @@ export function posterUrl(asset: MediaAsset | undefined): string | undefined {
 }
 
 export const posterCache = cache;
+/** A file that failed is there again: its poster is drawn at the next ask. */
+export const retryPoster = (url: string) => {
+  cache.retry(url);
+  cache.retry(IMAGE + url);
+};

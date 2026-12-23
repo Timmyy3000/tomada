@@ -2,6 +2,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import type { ReferenceTarget } from "../../../domain/types";
 import { createEditorStore, selectActiveChat, StoreContext } from "../../../state/store";
 import { AgentHeaderActions, AgentPanel } from "../AgentPanel";
 
@@ -101,6 +102,26 @@ describe("Pick on timeline (composer)", () => {
     const chips = within(screen.getByRole("list", { name: "References" })).getAllByRole("listitem");
     expect(chips.map((c) => c.textContent)).toEqual(["V2, whole track", "0:11 to 0:14"]);
     expect(chips[1]!.querySelector("svg")?.getAttribute("class")).toMatch(/clock/);
+  });
+
+  it("shows a picked group, graphic or caption by its name, and where it starts", async () => {
+    const { store, user, draft } = await setup();
+    const word = { id: "line-we-1", words: "We", start: 30, end: 100 };
+    const targets: ReferenceTarget[] = [
+      { kind: "layers", label: "We are", start: 30, end: 100, layers: [word] },
+      { kind: "layers", label: "Shade", start: 60, end: 100, layers: [{ id: "shade-1", start: 60, end: 100 }] },
+      { kind: "captions", cueId: "q1", label: "First pour", start: 90, end: 120 },
+    ];
+    for (const target of targets) {
+      await user.type(draft(), "@");
+      await user.click(screen.getByRole("option", { name: "Pick on the timeline" }));
+      act(() => store.getState().completePick(target));
+      expect(draft()).toHaveFocus();
+    }
+    const chips = within(screen.getByRole("list", { name: "References" })).getAllByRole("listitem");
+    expect(chips.map((c) => c.textContent)).toEqual(["We are, 0:01", "Shade, 0:02", "First pour, 0:03"]);
+    expect(chips.map((c) => /lucide-(type|shapes|captions)/.exec(c.querySelector("svg")!.getAttribute("class")!)?.[1])).toEqual(["type", "shapes", "captions"]);
+    expect(screen.getByRole("button", { name: "Remove We are" })).toBeInTheDocument();
   });
 
   it("the @ button cancels while picking and sending cancels first", async () => {

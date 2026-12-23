@@ -174,7 +174,7 @@ describe("Claude through the Agent SDK", () => {
     expect(await ended({}, "Not logged in · Please run /login")).toMatchObject({ rejected: "signIn" });
     // A gateway's words for a model it doesn't have (this PC's), and Claude's own.
     for (const none of ["API Error: 400 unknown provider for model claude-nope-9", "There's an issue with the selected model (claude-nope-9). It may not exist or you may not have access to it."]) {
-      expect(await ended({ ANTHROPIC_BASE_URL: "x" }, none)).toMatchObject({ error: "The model claude-nope-9 isn't available to Claude Code here. Choose another model, then send again.", rejected: "model" });
+      expect(await ended({ ANTHROPIC_BASE_URL: "x" }, none)).toMatchObject({ error: "The model Claude Nope 9 isn't available to Claude Code here. Choose another model, then send again.", rejected: "model" });
     }
     const other = await ended({ ANTHROPIC_BASE_URL: "x" }, "Prompt is too long");
     expect([other.error, other.rejected]).toEqual(["Prompt is too long", undefined]);

@@ -6,8 +6,11 @@ import { EngineError } from "./engine/mcp";
 import { ENGINE_BUILD } from "./host/engineVersion";
 import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
-import { spawnAgentHost, spawnEngine } from "./host/tauriTransport";
+import { spawnAgentHost, spawnEngine, spawnLiveEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
+import { LiveEngines } from "../live/ahead";
+import type { LiveTransport } from "../live/engine";
+import { livePreviewOn, onLivePreview } from "../live/setting";
 import type { TomadaClient } from "./client";
 import { withProjectsAnywhere } from "./projects";
 
@@ -42,6 +45,8 @@ export class DesktopEngineClient extends EngineClient {
     exportEngine?: () => Promise<LineTransport>,
     /** Starts the agent host for a project file, on the first agent request. */
     agentHost: (project: string) => Promise<LineTransport> = spawnAgentHost,
+    /** Starts the engine that draws the live preview. */
+    liveEngine?: () => Promise<LiveTransport>,
   ) {
     super(transport, workspace, {
       mediaUrl: (abs) => os.fileUrl(abs),
@@ -54,9 +59,13 @@ export class DesktopEngineClient extends EngineClient {
       ...(exportEngine ? { exportEngine, removeExportScraps: (output: string) => os.removeExportScraps(workspace, output) } : {}),
     });
     this.backgroundExport = !!exportEngine;
-    this.agent = new AgentLink(agentHost, (method, params, signal) => this.agentTools(method, params, signal));
+    this.startLive = liveEngine;
+    this.liveEngine = liveEngine && (() => LIVE_ENGINES.take(liveEngine));
+    this.agent = new AgentLink(agentHost, (method, params, signal, provider) => this.agentTools(method, params, signal, provider));
   }
 
+  readonly liveEngine: ((projectId: string) => Promise<LiveTransport>) | undefined;
+  private readonly startLive: (() => Promise<LiveTransport>) | undefined;
   private readonly agent: AgentLink;
 
   /** Not before a project is open: the agent works in the open project's folder, one host per folder. */
@@ -85,7 +94,15 @@ export class DesktopEngineClient extends EngineClient {
     this.agent.interrupt(chatId);
   }
 
+  /** The live preview's engine starts once this one is there, so that the first picture of a project doesn't wait for it. */
+  override async connect(): ReturnType<EngineClient["connect"]> {
+    const info = await super.connect();
+    if (this.startLive && livePreviewOn()) LIVE_ENGINES.ready(this.startLive);
+    return info;
+  }
+
   override close(): void {
+    if (this.startLive) LIVE_ENGINES.drop(this.startLive);
     this.agent.close();
     super.close();
   }
@@ -240,6 +257,14 @@ export class DesktopEngineClient extends EngineClient {
   }
 }
 
+/** The whole app's: folders that are open share them. */
+const LIVE_ENGINES = new LiveEngines();
+// Turned off, none waits either. The viewer closes the one it has.
+onLivePreview(() => livePreviewOn() || LIVE_ENGINES.drop());
+
+/** The live preview's engine for a folder. */
+const live = (folder: string) => () => spawnLiveEngine(folder);
+
 /**
  * Start the engine for the default workspace, check its contract, and return
  * the connected client. Throws with a readable message when the engine can't
@@ -263,7 +288,7 @@ export async function startDesktopEngine(
   await os.ensureWorkspace(root);
   os.rememberWorkspace(root);
   void os.reportRoots([root]);
-  const client = new DesktopEngineClient(await spawn(root), root, os, () => spawn(root));
+  const client = new DesktopEngineClient(await spawn(root), root, os, () => spawn(root), undefined, live(root));
   try {
     await client.connect();
   } catch (e) {
@@ -277,7 +302,7 @@ export async function startDesktopEngine(
 export async function startDesktop(os: Host = host, spawn: (root: string) => Promise<LineTransport> = spawnEngine): Promise<TomadaClient> {
   const base = await startDesktopEngine(os, spawn);
   const elsewhere = async (folder: string) => {
-    const client = new DesktopEngineClient(await spawn(folder), folder, os, () => spawn(folder));
+    const client = new DesktopEngineClient(await spawn(folder), folder, os, () => spawn(folder), undefined, live(folder));
     try {
       await client.connect();
     } catch (e) {

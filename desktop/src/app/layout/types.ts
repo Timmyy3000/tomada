@@ -6,7 +6,8 @@
  * as tabs in one full-height right column, timeline height following the track count.
  */
 
-export type PanelId = "media" | "agent" | "properties";
+/** History is in the layout only while it is open; the others always are, shown or not. */
+export type PanelId = "media" | "agent" | "properties" | "history";
 export type Side = "left" | "right";
 
 /** One tab group. `active` is always one of `tabs`; `tabs` is never empty. */
@@ -58,7 +59,7 @@ export const LIMITS = {
  * keeps it; other splits are even. Heights clamp toward these minimums when space is short.
  */
 export const STACK = {
-  minHeight: { media: 160, properties: 160, agent: 240 } as Record<PanelId, number>,
+  minHeight: { media: 160, properties: 160, agent: 240, history: 160 } as Record<PanelId, number>,
   /** The divider between two stacks, in CSS px. */
   divider: 8,
   mediaShare: 0.6,

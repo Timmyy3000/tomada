@@ -23,12 +23,13 @@ export type BridgeResult = { cmd: "mcp.result"; callId: string; result?: unknown
 const HIDDEN = new Set(["project_watch", "project_unwatch", "effect_allow"]);
 /** What a provider is told of the tools before it has seen any: the names of things people ask for, and what to ask them first. */
 const INSTRUCTIONS =
-  "Tomada edits the video project open in the app. Read project_status with detail full before the first edit; every edit names the revision it was made on. " +
+  "Tomada edits the video project open in the app. Read project_status with detail \"start\" before the first edit: it says what the project holds, and which fonts and effects there are; detail \"full\" has every setting. Every edit names the revision it was made on. " +
+  "The app shows the main branch alone, and each edit there as soon as it is committed: work on main, in steps the user can follow. What you make on another branch the user never sees. When they ask for a branch or another version, say so and make it on main: in History they can go back to how it was before. " +
   "Besides cutting video and sound you can: put text and vector graphics on the timeline with a start and duration, over the footage or behind it (add_text, add_vector, set_layer), and move, scale, turn and fade them with keyframes. For the font of a text use the user's, or the bundled one: asset_import with path \"DM Sans\" (or \"DM Sans 700\") and kind font. You can also " +
-  "keep graphics that belong together in a group and animate them as one (group, set_group, move_group); show part of a clip through a shape or a matte (set_mask); " +
+  "keep graphics that belong together in a group and animate them as one (group, set_group, move_group). A group's keyframes are for moving several things together: movement and fades of a single title belong on the text itself, on its glow or shadow layer too, because the user can't drag what an animated group carries. You can also show part of a clip through a shape or a matte (set_mask); " +
   "cut people out of a video, for words behind a person or a soft background (matte_make, then set_mask); it needs a download of about 140 MB the first time, so ask the user before you agree to it; " +
   "change colour with colour_adjust and add or write effects (effect_list, effect_create, add_effect), on clips and on text and graphics; hide and lock tracks and layers; and make captions. " +
-  "Look at your work with render_png before you say it is done. Some of this the app shows but can't change by hand yet, so say in your answer what you made and where.";
+  "The layers in edit_apply's reply say where each changed text or graphic came to lie, and in leaves which edges of the picture it goes past: read them first. Then look at your work before you say it is done: render_sheet shows many moments in one picture, render_png one frame. Some of this the app shows but can't change by hand yet, so say in your answer what you made and where.";
 const PROTOCOL = "2025-06-18";
 const MAX_BODY = 16 * 1024 * 1024;
 

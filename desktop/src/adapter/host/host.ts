@@ -21,7 +21,7 @@ import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix
 
 export const MEDIA_DIR = "media";
 export const DEFAULT_WORKSPACE_NAME = "Tomada";
-export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "wav", "m4a"] as const;
+export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "wav", "m4a", "png", "jpg", "jpeg", "webp"] as const;
 const LAST_WORKSPACE_KEY = "tomada.host.lastWorkspace";
 
 export function isTauri(): boolean {
@@ -73,7 +73,7 @@ export async function pickMedia(): Promise<string[]> {
     multiple: true,
     directory: false,
     title: "Choose media",
-    filters: [{ name: "Video and audio", extensions: [...MEDIA_EXTENSIONS] }],
+    filters: [{ name: "Video, sound and images", extensions: [...MEDIA_EXTENSIONS] }],
   });
   if (picked === null) return [];
   return Array.isArray(picked) ? picked : [picked];
@@ -119,6 +119,13 @@ export const revealPath = (path: string): Promise<void> => invoke("reveal_path",
 
 /** Play an MP4 of the workspace in the default player; anything else is refused. */
 export const playVideo = (path: string): Promise<void> => invoke("play_video", { path });
+
+/** Playing video without the graphics card: chosen for the next start, and what this run plays with. Null where there is no such choice. */
+export const videoSetting = (): Promise<{ saved: boolean; now: boolean } | null> => (isTauri() ? ask<{ saved: boolean; now: boolean } | null>("video_setting").catch(() => null) : Promise.resolve(null));
+export const setVideoSetting = (withoutCard: boolean): Promise<void> => ask("set_video_setting", { withoutCard });
+
+/** Show the folder of the app's own log in Explorer (src-tauri/src/log.rs). */
+export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 
 /** Show the workspace folder in Explorer. */
 export const showWorkspace = (): Promise<void> => invoke("show_workspace");

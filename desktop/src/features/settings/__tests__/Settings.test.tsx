@@ -1,13 +1,17 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, PALETTE_KEY, PROVIDERS_KEY, StoreContext, THEME_KEY } from "../../../state/store";
 import { ThemeSync } from "../../../app/App";
 import { SettingsHost, matchesShortcut } from "../SettingsDialog";
 import { REFERENCE_TABS, referenceRows, SHORTCUT_GROUPS, spacedKey } from "../../shortcuts/shortcuts";
 import { SWATCHES } from "../palettes";
+import { livePreviewOn, reloadLivePreview } from "../../../live/setting";
+
+const video = vi.hoisted(() => ({ setting: null as { saved: boolean; now: boolean } | null, set: vi.fn(async () => {}), desktop: false }));
+vi.mock("../../../adapter/host/host", async (real) => ({ ...(await real<object>()), isTauri: () => video.desktop, videoSetting: async () => video.setting, setVideoSetting: video.set }));
 
 let store: ReturnType<typeof createEditorStore>;
 function mount() {
@@ -24,7 +28,12 @@ function mount() {
 const dialog = () => screen.getByRole("dialog", { name: "Settings" });
 const openWithKeys = () => fireEvent.keyDown(document.body, { key: ",", ctrlKey: true });
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  video.setting = null;
+  video.desktop = false;
+  reloadLivePreview();
+});
 afterEach(() => {
   document.documentElement.removeAttribute("data-theme");
   document.documentElement.removeAttribute("data-palette");
@@ -41,6 +50,31 @@ describe("Settings (24)", () => {
     const { bundle } = JSON.parse(readFileSync("src-tauri/tauri.release.conf.json", "utf8")) as { bundle: { icon: string[]; resources: Record<string, string> } };
     expect(bundle.icon).toEqual(["icons/nightly/icon.ico"]);
     expect(bundle.resources["icons/nightly/project.ico"]).toBe("project.ico");
+  });
+
+  it("has the live preview on until it is turned off, which is kept", async () => {
+    video.desktop = true;
+    const user = mount();
+    openWithKeys();
+    const choice = within(dialog()).getByRole("switch", { name: "Live preview" });
+    expect(choice).toHaveAttribute("aria-checked", "true");
+    await user.click(choice);
+    expect(choice).toHaveAttribute("aria-checked", "false");
+    reloadLivePreview();
+    expect(livePreviewOn()).toBe(false);
+  });
+
+  it("offers video without the graphics card where there is that choice, for the next start", async () => {
+    video.setting = { saved: false, now: false };
+    const user = mount();
+    openWithKeys();
+    const choice = await within(dialog()).findByRole("switch", { name: "Play video without the graphics card" });
+    expect(choice).toHaveAttribute("aria-checked", "false");
+    expect(within(dialog()).queryByRole("status")).toBeNull();
+    await user.click(choice);
+    expect(video.set).toHaveBeenCalledWith(true);
+    expect(await within(dialog()).findByRole("status")).toHaveTextContent("start it again");
+    expect(choice).toHaveAttribute("aria-checked", "true");
   });
 
   it("opens with Ctrl+, on General, and Escape closes it with focus back where it was", () => {

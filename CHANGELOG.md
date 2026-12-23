@@ -1,25 +1,39 @@
 # Changelog
 
-## After 0.4.0
+## Unreleased
 
 - The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
 - `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
 
-## Unreleased
+## 0.4.0 (23 December 2026)
 
-- **`glow`** and **`soft_shadow`**, for words, graphics and clips: light that spreads from what is lit, and a shadow that also falls outside a clip smaller than the frame.
-- **`block_wipe`**, a transition in which the next picture opens through a grid of blocks, a little further in every frame. `add_transition` takes it, and any effect file of kind `transition`, with `params`.
-- Effect files can read a wide, smooth blur of their picture with `soft`, and draw past the edge of a clip with `past_edge`.
-- Effects on text and graphics are drawn only where they show, and one that stands still is drawn once and laid over each new frame. An effect file can say how far from the ink it draws with `reach`; `effect_test` warns when that is too little. One without it is drawn from the moment its layer is on screen, also before the first letter appears, so a plate behind words no longer pops in with them.
-- A render names an effect whose loop had to be stopped, in `warnings`.
-- History: a short list of steps in pages, each with who made it, when, and how much it added, removed and changed; `edit_undo` with `to` makes everything as it was at an earlier step, as one new edit. Undo and redo say what they took back. See [history](docs/history.md).
-- For agents, fewer calls to see their work ([looking](docs/looking.md)): `render_png` gives the picture in its reply and needs no file; `render_sheet` shows many frames on one sheet, each with its time, and can choose the ones around cuts, transitions and keys; `edit_apply` says where each changed layer came to lie and which edges it goes past; `project_status` with `detail: "start"` says what a project holds and what fonts and effects there are.
-- **Pictures.** A PNG, JPEG or WebP is imported with `media_import` and placed with `add_clip`, for as long as you like, with its transparency: photos in a sequence, a logo over video. See [pictures](docs/pictures.md).
-- `add_vector` takes a `path` and a `fill` for a shape of your own, so a bar or a circle needs no SVG file.
-- A video with transparency says at import that it is not drawn, and how to keep the cutout with a matte.
-- The server's instructions fit in the 4,096 characters some clients read, and an argument that does not fit is refused by name.
-- Bundled fonts are found however their name is written ("dm sans", "DMSans-700"), and a font that is not found is answered with the names of those there are.
-- Contract 0.48.0. A project with one of the new transitions, with a picture as a clip, or in which somebody went back to an earlier step, answers `newer_format` in an older engine. Tomada 0.2.0 answers `invalid_effect` where a project uses `glow`, `soft_shadow` or another effect with `reach`; use this version or a newer one for it.
+Start anywhere in a film and see the text, graphics and effects play straight away.
+
+- The picture follows as you drag the playhead.
+- Open **History** to see your edits and your agent's. Go back to any step without losing the ones that came after it.
+- Drop a PNG, JPEG or WebP into **Media**. Put it on the timeline as a clip, with its transparency.
+- Move, trim, hide, lock or delete a group your agent made. Drag a word inside it even while the group moves.
+- Your agent can see a picture in the reply, check several frames on one sheet and see where an edit put each layer.
+- Ask for a shape drawn from a path, a glow, a soft shadow or a wipe that reveals the next shot in blocks.
+- The log shows when an export started and ended and how long it took.
+- Live preview uses more memory. You can turn it off in **Settings > General**.
+
+**Keep a copy of your project.** Once you use the new project features, 0.3.1 can't open it again.
+
+Read the [release notes](docs/releases/v0.4.0.md) for how to update and the known limits.
+
+## 0.3.1 (23 December 2026)
+
+You can point your agent at more of the timeline, and Space plays again after you type.
+
+- While you pick something for your agent, choose a group, a word, a graphic, a caption or a whole row, not only a clip.
+- Press the playhead, the timeline or the viewer to leave a text field. Space then plays, and what you typed stays.
+- The moving mark is back in the Agent panel while your agent works.
+- Models show their maker's icon and a normal name, such as Opus 5.6.
+- If your screen flickers or goes black while a film plays, update your graphics driver first. **Play video without the graphics card** in **Settings > General** may help too.
+- Tomada keeps a small log on your PC of what the preview and the engine did. It never holds file names or words from your projects.
+
+Read the [release notes](docs/releases/v0.3.1.md) for how to update and the known limits.
 
 ## 0.3.0 (23 December 2026)
 

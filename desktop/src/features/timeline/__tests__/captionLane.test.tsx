@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack, clampCueEdge, formatTenths } from "../../../domain/captions";
-import { createEditorStore, StoreContext } from "../../../state/store";
+import { createEditorStore, selectActiveChat, StoreContext } from "../../../state/store";
 import { CaptionLane } from "../CaptionLane";
 
 // As the app runs: React calls an updater twice, the second time after the event it came from is over.
@@ -35,6 +35,22 @@ describe("CC lane (18C, 18E)", () => {
     expect(store.getState().selectedCueId).toBe("q2");
     expect(store.getState().frame).toBe(360);
     expect(screen.getByRole("button", { name: "Caption 0:12, This is our first pour." })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("adds a caption, or all of them, to the agent's message while picking, and selects and moves nothing", async () => {
+    const { store, view, user } = await setup();
+    const at = store.getState().frame;
+    act(() => store.getState().startPick());
+    expect(view.container.querySelector("[data-edge]")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Pick caption 0:12, This is our first pour." }));
+    act(() => store.getState().startPick());
+    await user.click(screen.getByRole("button", { name: "Pick all captions" }));
+    expect(selectActiveChat(store.getState())!.draftReferences.map((r) => r.target)).toEqual([
+      { kind: "captions", cueId: "q2", label: "This is our first pour.", start: 360, end: 480 },
+      { kind: "captions", label: "Captions", start: 240, end: 600 },
+    ]);
+    expect([store.getState().selectedCueId, store.getState().frame]).toEqual([null, at]);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("drags an end on whole frames, shows the time, and commits once: 0:16 → 0:15.5, next start unchanged", async () => {

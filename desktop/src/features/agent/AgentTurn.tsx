@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, LoaderCircle, X } from "lucide-react";
+import { ThinkingOrb } from "thinking-orbs";
 import { Button } from "../../components/Button";
 import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
@@ -33,6 +34,7 @@ const STEP_LABEL: Record<string, string> = {
   audio_measure: "Measure loudness",
   audio_prewarm: "Prepare audio",
   render_png: "Render a frame",
+  render_sheet: "Render several frames",
   render_range: "Render a range",
   render_compare: "Compare renders",
   render_verify: "Check a render",
@@ -41,6 +43,11 @@ const STEP_LABEL: Record<string, string> = {
   cache_status: "Check the cache",
   cache_clear: "Clear the cache",
   app_session: "Read the app session",
+  effect_list: "Look through the effects",
+  effect_read: "Read an effect",
+  effect_create: "Write an effect",
+  effect_test: "Try an effect",
+  matte_make: "Cut out a person",
   Read: "Read a file",
   Glob: "Find files",
   Grep: "Search files",
@@ -50,7 +57,7 @@ const STEP_LABEL: Record<string, string> = {
 };
 /** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
 const LOOKS = new Set(
-  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_range render_compare render_verify render_audio render_pcm_window cache_status app_session Read Glob Grep".split(" "),
+  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session Read Glob Grep".split(" "),
 );
 /** Whether asking the same again can't do something twice. */
 export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => LOOKS.has(s.tool) && (!s.server || s.server === "tomada"));
@@ -79,6 +86,9 @@ function Elapsed({ since }: { since: number }) {
   return <span className={styles.time}>{formatCompact(Math.max(0, Math.floor((now - since) / 1000)), 1)}</span>;
 }
 
+/** "Animation effects" is off in Windows: the orb stands still. */
+const fewerAnimations = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
 const count = (n: number) => (n === 1 ? "1 edit" : `${n} edits`);
 
 /** One agent turn: its text as it streams, its questions, and one line for what it does or did. Built only from real events. */
@@ -93,7 +103,7 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
   const again = useChanged(message.id, a);
   const line = (
     <>
-      {working ? <LoaderCircle size={15} className={styles.spin} data-paused={waiting || undefined} aria-hidden /> : landed && <Check size={15} aria-hidden />}
+      {working ? <ThinkingOrb state="composing" size={20} paused={waiting || fewerAnimations()} aria-hidden /> : landed && <Check size={15} aria-hidden />}
       {working ? (
         <span role="status" className={styles.ellipsis}>
           <span key={says} className={styles.says}>

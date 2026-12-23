@@ -4,7 +4,10 @@ import { DesktopEngineClient, startDesktopEngine } from "../desktop";
 import type { ExportResult } from "../client";
 import { ENGINE_CONTRACT, EngineClient } from "../engine/engineClient";
 import type { Host } from "../host/host";
+import { note } from "../host/note";
 import { FakeTransport, initResult, toolResult } from "../engine/__tests__/fakeTransport";
+
+vi.mock("../host/note", () => ({ note: vi.fn() }));
 
 const ROOT = "/home/ana/Tomada";
 
@@ -55,6 +58,32 @@ function engine(contract = ENGINE_CONTRACT) {
 describe("startClient", () => {
   it("uses the demo client outside the desktop app", async () => {
     expect((await startClient(() => false)).mode).toBe("demo");
+  });
+});
+
+describe("the live preview's engine", () => {
+  it("is started ahead of time, one at a time, and none is left when the project is", async () => {
+    const engines: { close: ReturnType<typeof vi.fn> }[] = [];
+    const start = vi.fn(async () => {
+      const e = { send: vi.fn(), onLine: vi.fn(), onExit: vi.fn(), open: vi.fn(async () => null), close: vi.fn(async () => {}) };
+      engines.push(e);
+      return e;
+    });
+    const client = new DesktopEngineClient(engine(), ROOT, fakeHost(), undefined, undefined, start);
+    expect(start).not.toHaveBeenCalled();
+    await client.connect();
+    expect(start).toHaveBeenCalledTimes(1);
+    const live = await client.liveEngine!("a.toma");
+    await client.connect(); // every project that is opened asks for the connection
+    expect(start).toHaveBeenCalledTimes(1);
+    await live.close();
+    expect(engines[0]!.close).toHaveBeenCalled();
+    expect(start).toHaveBeenCalledTimes(1);
+    // The next one to open asks for the connection: one gets ready, and goes with the app.
+    await client.connect();
+    expect(start).toHaveBeenCalledTimes(2);
+    client.close();
+    await vi.waitFor(() => expect(engines[1]!.close).toHaveBeenCalled());
   });
 });
 
@@ -320,7 +349,12 @@ describe("DesktopEngineClient.exportVideo", () => {
       const os = fakeHost({ removeExportScraps: vi.fn(async () => void exitedWhenRemoved.push(exporter.exited)) });
       const client = new DesktopEngineClient(withProject(), ROOT, os, async () => exporter);
       await client.openProject("Cut.toma");
+      vi.mocked(note).mockClear();
       await expect(client.exportVideo("Cut.toma")).rejects.toMatchObject(error);
+      // The log has when it started and how it ended, by the code alone.
+      const [started, ended] = vi.mocked(note).mock.calls.map(([t]) => t).filter((t) => t.startsWith("export of "));
+      expect(started).toMatch(/^export of \d+ frames at \d+ x \d+ started$/);
+      expect(ended).toMatch(new RegExp(`^export of .* failed after [\\d.]+ s: ${error.code}$`));
       expect(os.removeExportScraps).toHaveBeenCalledWith(ROOT, "exports/Cut.mp4");
       expect(exitedWhenRemoved).toEqual([true]);
     } finally {

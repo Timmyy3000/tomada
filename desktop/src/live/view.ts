@@ -18,13 +18,13 @@ void main() { color = vec4(texture(frame, at).rgb, 1.0); }`;
 export class LiveView {
   private gl: WebGL2RenderingContext | null = null;
   private size = "";
+  private program: WebGLProgram | null = null;
+  private texture: WebGLTexture | null = null;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly source: LiveSource,
   ) {
-    canvas.addEventListener("webglcontextlost", this.lost);
-    canvas.addEventListener("webglcontextrestored", this.start);
     this.start();
   }
 
@@ -33,13 +33,12 @@ export class LiveView {
     return this.gl !== null;
   }
 
-  private readonly lost = (e: Event) => {
-    // Without this the browser never gives it back.
-    e.preventDefault();
-    this.gl = null;
-  };
+  /** The canvas's context is lost, and all that was made in it: nothing is drawn until `start`. */
+  lost() {
+    this.gl = this.program = this.texture = null;
+  }
 
-  private readonly start = () => {
+  start() {
     const gl = this.canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false });
     if (!gl) return;
     const program = gl.createProgram();
@@ -49,18 +48,22 @@ export class LiveView {
       gl.shaderSource(shader, text);
       gl.compileShader(shader);
       gl.attachShader(program, shader);
+      // It goes with the program.
+      gl.deleteShader(shader);
     }
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return;
     gl.useProgram(program);
-    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    this.program = program;
+    this.texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     this.size = "";
     this.gl = gl;
     this.source.forget();
-  };
+  }
 
   /** Show the frame that is due, if there is a new one. Call it once per animation frame. */
   tick(): LiveFrame | null {
@@ -84,8 +87,9 @@ export class LiveView {
   }
 
   close() {
-    this.canvas.removeEventListener("webglcontextlost", this.lost);
-    this.canvas.removeEventListener("webglcontextrestored", this.start);
-    this.gl = null;
+    // The canvas stays, with its last picture on it, and may get another view.
+    this.gl?.deleteTexture(this.texture);
+    this.gl?.deleteProgram(this.program);
+    this.gl = this.program = this.texture = null;
   }
 }

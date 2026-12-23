@@ -319,4 +319,16 @@ describe("Action status (decision 0037)", () => {
       expect(status()).toHaveTextContent(elsewhere);
     });
   });
+
+  it("brings back from its button only what leaves the edit in the film; the menu asks for all", async () => {
+    const client = Object.assign(new FixtureClient(), { bringBack: vi.fn(async () => null) });
+    const apply = client.applyEdit.bind(client);
+    client.applyEdit = async (...a) => ({ ...(await apply(...a)), endedRedo: true });
+    const { store } = await setup(client);
+    await act(async () => void (await store.getState().edit({ type: "delete", clipIds: ["c-beach"] }, "Deleted beach.mov")));
+    await act(async () => void fireEvent.click(within(status()).getByRole("button", { name: "Bring back what you undid" })));
+    expect(client.bringBack.mock.lastCall).toEqual(["p-walkthrough", true]);
+    await act(async () => void (await store.getState().bringBack()));
+    expect(client.bringBack.mock.lastCall).toEqual(["p-walkthrough", undefined]);
+  });
 });

@@ -16,15 +16,19 @@ import { usePlayableUrl } from "./playableUrl";
 import { usePlayWatch } from "./usePlayWatch";
 import { LayerPicker } from "./LayerPicker";
 import { isPrepared, useEnginePicture } from "./useEnginePicture";
+import { useLivePicture } from "../../live/useLivePicture";
+import { standsStill, usePictureLog } from "./usePictureLog";
+import { note } from "../../adapter/host/note";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
 /** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
 const CaptureControls = import.meta.env.VITE_PCM_CAPTURE === "1" ? lazy(() => import("./capture/CaptureControls")) : null;
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
-import { posterCache } from "../media/posters";
+import { retryPoster } from "../media/posters";
 import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
+import { leaveField } from "../../app/spaceKey";
 import { ControlBar, SourceHeader, SourceRangeBar } from "./ViewerControls";
 import { FrameMessages, StageLabels } from "./ViewerMessages";
 import { addFromSource, markAt } from "./sourceMarks";
@@ -366,6 +370,8 @@ function ViewerBody({ project }: { project: Project }) {
   const [presented, setPresented] = useState<string | null>(null);
   // A video says it has a frame a little before that is on screen: only then what it replaces may go.
   const [arrived, setArrived] = useState<string | null>(null);
+  /** The engine's still that has loaded. */
+  const [stillHere, setStillHere] = useState<string | null>(null);
   useEffect(() => {
     if (presented === null) return;
     const t = setTimeout(() => setArrived(presented), ARRIVES_MS);
@@ -461,8 +467,23 @@ function ViewerBody({ project }: { project: Project }) {
   const trying = useEditor((s) => !!(s.effectPreview || s.motionPreview || s.transitionPreview));
   // A track hidden only in this app (an engine that can't store it) is still in the engine's picture.
   const stored = api.getState().unsupported("layerState") === null;
+  const theEngines = !isSource && !trying && (stored || !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V")));
+  // The live preview, where there is one, is the whole picture; the rest of this file's pictures step in without it.
+  const live = useLivePicture(project, frame, forward, theEngines);
   // Backwards, as a scrub: single frames, the newest place first. Stretches are drawn ahead, not behind.
-  const engine = useEnginePicture(project, frame, forward, !isSource && !trying && (stored || !seq.tracks.some((t) => t.hidden && t.ref.startsWith("V"))));
+  const prepared = useEnginePicture(project, frame, forward, theEngines, live.covers);
+  const engine = live.covers ? { ...prepared, still: null, holding: false, whole: true, missing: null } : prepared;
+  // Paused where the live picture just went, and the engine's own is being drawn: the live one stays till then, not the
+  // footage without what lies over it.
+  const waiting = live.under && !engine.still && engine.missing === "preparing";
+  // What was on screen before the live picture is not what was there last.
+  useLayoutEffect(() => {
+    if (!live.covers) return;
+    presentedNow.current = lastRight.current = null;
+    setPresented(null);
+    setArrived(null);
+    setStillHere(null);
+  }, [live.covers]);
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
@@ -472,7 +493,9 @@ function ViewerBody({ project }: { project: Project }) {
   // paused frame. Before there is one, what is on screen stays: it never goes black. Sound plays on.
   if ((!forward && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
   const onScreen = lastPresented.current;
-  const layers: ShownLayer[] = engine.holding
+  const layers: ShownLayer[] = live.covers || waiting
+    ? []
+    : engine.holding
     ? lastRight.current
       ? [lastRight.current.layer]
       : !engine.still && onScreen && onTimeline(onScreen) && seq.clips.some((c) => c.id === onScreen.clip.id)
@@ -495,7 +518,7 @@ function ViewerBody({ project }: { project: Project }) {
   // Never black at a cut: until the new top picture has presented a frame, the last one that did stays under it,
   // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
-  const topKey = picture?.asset.kind === "video" ? keyOf(picture) : null;
+  const topKey = picture && picture.asset.kind !== "audio" ? keyOf(picture) : null;
   topKeyNow.current = topKey;
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
   // A prepared picture fills the frame, so what stays under it while it arrives is never seen beside it.
@@ -514,6 +537,7 @@ function ViewerBody({ project }: { project: Project }) {
   const held = forward && topKey && !here && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
   // The first one prepared after a still: that still.
   const under = fills && !here && !held ? engine.last : null;
+  usePictureLog(live.covers ? "live" : isSource ? "source file" : onTop ? "still" : !picture ? "nothing" : onTimeline(picture) && isPrepared(picture.clip) ? "prepared part" : picture.asset.kind, playing, standsStill(forward, engine.holding, !!held, presented === topKey), engine.missing);
   useEffect(() => {
     if (held && presentedNow.current !== topKey) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
     // Once per late cut, not every frame it stays late.
@@ -572,9 +596,10 @@ function ViewerBody({ project }: { project: Project }) {
     .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
     .find((p): p is { asset: MediaAsset; problem: NonNullable<ReturnType<typeof unplayableOf>> } => !!p?.problem);
   const cantHear = pictureProblem?.part === "sound" && carried ? { asset: pictureVideo!, problem: pictureProblem } : (soundProblem ?? null);
-  const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
+  const onElementError = (el: HTMLMediaElement | HTMLImageElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
     if (url) errored.current.add(url);
-    const code = el.error?.code;
+    const code = "error" in el ? el.error?.code : undefined;
+    note(`${element} element error: ${code ?? "no code"}`);
     const v = asset && errorVerdict(code, element);
     if (!v || !asset) return void (url && setFailedUrl(url));
     const report = () => reportUnplayable(asset, asset.kind === "audio" ? { ...v, part: "file" } : v);
@@ -592,7 +617,7 @@ function ViewerBody({ project }: { project: Project }) {
   const loaded = (url: string | undefined) => {
     if (!url || !errored.current.delete(url)) return;
     if (failedUrl === url) setFailedUrl(null);
-    posterCache.retry(url);
+    retryPoster(url);
     peaksCache.retry(url);
   };
 
@@ -636,6 +661,11 @@ function ViewerBody({ project }: { project: Project }) {
 
 
   const empty = !isSource && total === 0;
+  // The viewer's own picture is really on screen, or it has something to say instead: the live one behind it can go.
+  // While it holds the last picture for want of a right one, a failure puts nothing in its place.
+  const saysWhy = !engine.holding && (!!failedAsset || !!cantShow || (engine.missing !== null && typeof engine.missing === "object"));
+  const loadedHere = onTop ? stillHere === onTop : topKey ? arrived === topKey : !waiting && !engine.holding;
+  const ownHere = empty || saysWhy || loadedHere;
 
   return (
     <div
@@ -647,6 +677,7 @@ function ViewerBody({ project }: { project: Project }) {
       aria-keyshortcuts="ArrowLeft ArrowRight J K L F"
       data-audio-route={isSource ? undefined : scheduled ? "scheduled" : "elements"}
       onKeyDown={onRootKey}
+      onPointerDownCapture={(e) => !api.getState().picking && leaveField(e)}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.stage) rootRef.current?.focus();
       }}
@@ -700,14 +731,15 @@ function ViewerBody({ project }: { project: Project }) {
             />
           ))}
           {under && !isSource && <img className={styles.still} style={{ zIndex: -1 }} src={under} alt="" data-under />}
-          {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" />}
-          {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={engine.missing === null} />}
+          {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" onLoad={() => setStillHere(onTop)} />}
+          {live.canvas(ownHere)}
+          {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           <FrameMessages
             source={sourceAsset}
             projectId={project.id}
             notAllowed={notAllowed}
-            onAllowed={engine.retry}
+            onAllowed={() => (engine.retry(), live.retry())}
             empty={empty}
             failedAsset={failedAsset}
             drawn={drawn}
@@ -837,7 +869,7 @@ function PictureLayer({
   catchUp?: boolean;
   /** The scheduled sound is held in an underrun's gap: pause where it is, no seek, and go on with the sound. */
   hold?: boolean;
-  onError: (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined) => void;
+  onError: (el: HTMLMediaElement | HTMLImageElement, asset: MediaAsset | undefined, url: string | undefined) => void;
   onLoaded: (url: string | undefined) => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -863,6 +895,12 @@ function PictureLayer({
     events.forEach((e) => el.addEventListener(e, check));
     return () => events.forEach((e) => el.removeEventListener(e, check));
   }, [key, standby, held, url, onPresented]);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const image = layer?.asset.kind === "image" ? layer.asset.url : undefined;
+  // One that waited hidden for its cut has loaded already, and says so no more.
+  useLayoutEffect(() => {
+    if (key && image && !standby && !held && imageRef.current?.complete && imageRef.current.naturalWidth > 0) onPresented(key);
+  }, [key, image, standby, held, onPresented]);
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, carriesSound ? 1 : 0);
   }, [carriesSound]);
@@ -894,7 +932,14 @@ function PictureLayer({
         data-layer={placed ? layer.clip.id : undefined}
         aria-hidden
       />
-      {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" />}
+      {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" ref={imageRef} onLoad={() => {
+        if (key && !standby && !held) onPresented(key);
+        onLoaded(image);
+      }} onError={(e) => {
+        // Nothing better comes: the picture before it doesn't stand in for it.
+        if (key && !standby && !held) onPresented(key);
+        onError(e.currentTarget, layer.asset, image);
+      }} />}
     </>
   );
 }

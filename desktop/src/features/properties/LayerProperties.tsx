@@ -8,7 +8,7 @@ import { PropertyRow } from "../../components/Section";
 import { Slider } from "../../components/Slider";
 import type { Began } from "../../components/useDraft";
 import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
-import { barsFor, groupsOf, type Layer, type LayerBar } from "../../domain/layers";
+import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
 import type { Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
@@ -56,7 +56,8 @@ const iconOf = (bar: LayerBar, size: number) => {
 export function LayerProperties({ project, ids }: { project: Project; ids: Id[] }) {
   const { sequence: seq } = project;
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
-  const path = useMemo(() => barsFor(groups, ids), [groups, ids]);
+  const key = useEditor((s) => s.selectedLayerBar);
+  const path = useMemo(() => barsFor(groups, ids, key), [groups, ids, key]);
   const bar = path?.at(-1);
   if (!bar) {
     const layers = (seq.layers ?? []).filter((l) => ids.includes(l.id));
@@ -64,7 +65,7 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
     if (!layers.length) return null;
     return (
       <Head picture={<Layers size={18} />} name={name} detail={`${tenths(Math.min(...layers.map((l) => l.start)), seq.fps)} to ${tenths(Math.max(...layers.map((l) => l.end)), seq.fps)}`}>
-        <Switches name={name} layers={layers} />
+        <Switches name={name} bars={layers.map((l) => ({ key: l.id, label: "", start: l.start, end: l.end, layers: [l] }))} />
       </Head>
     );
   }
@@ -73,12 +74,12 @@ export function LayerProperties({ project, ids }: { project: Project; ids: Id[] 
 }
 
 /** The eye and lock of these layers. */
-function Switches({ name, layers, group }: { name: string; layers: readonly Layer[]; group?: LayerBar | undefined }) {
-  const { blocked, hidden, locked } = useLayerState(name, layers, group);
+function Switches({ name, bars, group }: { name: string; bars: readonly LayerBar[]; group?: LayerBar | undefined }) {
+  const { hidden, locked } = useLayerState(name, bars, group);
   return (
     <>
-      <HeadSwitch of="eye" on={hidden.now} label={hidden.label} title={hidden.title} disabled={!!blocked} onClick={hidden.toggle} />
-      <HeadSwitch of="lock" on={locked.now} label={locked.label} title={locked.title} disabled={!!blocked} onClick={locked.toggle} />
+      <HeadSwitch of="eye" on={hidden.now} label={hidden.label} title={hidden.title} disabled={!!hidden.why} onClick={hidden.toggle} />
+      <HeadSwitch of="lock" on={locked.now} label={locked.label} title={locked.title} disabled={!!locked.why} onClick={locked.toggle} />
     </>
   );
 }
@@ -86,7 +87,7 @@ function Switches({ name, layers, group }: { name: string; layers: readonly Laye
 /** One bar's. A group's change is one to everything in it, as one undo. */
 function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; parent: LayerBar | undefined }) {
   const api = useEditorApi();
-  const select = (b: LayerBar) => api.getState().selectLayers(b.layers.map((l) => l.id));
+  const select = (b: LayerBar) => api.getState().selectLayers(b.layers.map((l) => l.id), b.key);
   const settled = settledOf(bar);
   const last = settled.at(-1)!;
   const one = !bar.items;
@@ -97,16 +98,16 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   const scale = one ? said(last.scale ?? 100) : 100;
   const opacity = said(opacityOf(bar));
   const locked = bar.layers.some((l) => l.locked);
-  const state = useLayerState(name, bar.layers, parent);
+  const state = useLayerState(name, [bar], parent);
   const blocked = api.getState().unsupported("layers") ?? (locked ? "Locked, so nothing here can change." : null);
   const noMove = carriedReason(bar, "move");
   const noScale = keyedReason(bar, "scale");
   const noOpacity = keyedReason(bar, "opacity");
   const noTurn = keyedReason(bar, "rotation");
   const ids = bar.layers.map((l) => l.id);
-  const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, act: what }, done, undo, project);
+  const act = (what: LayerAct, done: string, undo: string, { project }: { project: string | undefined }) => api.getState().tryEdit({ type: "layers", ids, group: bar.group, act: what }, done, undo, project);
   // Where nothing was typed, the status says why.
-  const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, act: what }, done, undo);
+  const now = (what: LayerAct, done: string, undo: string) => void api.getState().edit({ type: "layers", ids, group: bar.group, act: what }, done, undo);
   const trim = (edge: "start" | "end", by: number) => {
     const longer = (edge === "start") === by < 0;
     if (trimBy(bar, edge, by)) now({ do: "trim", edge, by }, `${longer ? "Extended" : "Shortened"} ${name} by 1 frame at the ${edge}`, `Trim ${name}`);
@@ -167,7 +168,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   return (
     <>
       <Head picture={line || !bar.items ? iconOf(bar, 18) : <Layers size={18} />} name={name} detail={`${kind}, ${tenths(bar.start, seq.fps)} to ${tenths(bar.end, seq.fps)}`}>
-        <Switches name={name} layers={bar.layers} group={parent} />
+        <Switches name={name} bars={[bar]} group={parent} />
         <More name={name}>
           <MenuItem
             icon={<RotateCcw size={16} />}
@@ -179,18 +180,18 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
           </MenuItem>
           <MenuSeparator />
           {([["hidden", state.hidden.now === true ? Eye : EyeOff], ["locked", state.locked.now === true ? LockOpen : Lock]] as const).map(([key, Icon]) => (
-            <MenuItem key={key} icon={<Icon size={16} />} reason={state.blocked} onClick={state[key].toggle}>
+            <MenuItem key={key} icon={<Icon size={16} />} reason={state[key].why} onClick={state[key].toggle}>
               {state[key].verb}
             </MenuItem>
           ))}
           <MenuSeparator />
-          <MenuItem icon={<Trash2 size={16} />} danger keys="Del" reason={blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids }, `Deleted ${name}`, `Delete ${name}`)}>
+          <MenuItem icon={<Trash2 size={16} />} danger keys="Del" reason={blocked} onClick={() => void api.getState().edit({ type: "removeLayers", ids, group: bar.group }, `Deleted ${name}`, `Delete ${name}`)}>
             Delete {bar.items ? "group" : text ? "text" : "graphic"}
           </MenuItem>
         </More>
       </Head>
       <Main>
-        <Why onUnlock={locked && !state.blocked ? state.locked.toggle : undefined}>{blocked}</Why>
+        <Why onUnlock={locked && !state.locked.why ? state.locked.toggle : undefined}>{blocked}</Why>
         <Held by={locked}>
           {text &&
             (words !== undefined ? (

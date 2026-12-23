@@ -3,6 +3,7 @@ import { Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles,
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
+import { Switch } from "../../components/Switch";
 import { Tabs } from "../../components/Tabs";
 import { TextField } from "../../components/TextField";
 import { draftOf, patchOf } from "../home/projectSettings";
@@ -12,6 +13,8 @@ import appIcon from "../../../src-tauri/icons/nightly/128x128.png";
 import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
+import { isTauri, openLogFolder, setVideoSetting, videoSetting } from "../../adapter/host/host";
+import { setLivePreview, useLivePreviewOn } from "../../live/setting";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
@@ -158,16 +161,105 @@ function General() {
         </div>
       </section>
       <NewProjectsFolder />
+      <LivePreview />
+      <VideoWithoutCard />
     </>
   );
 }
 
 function About() {
+  const [problem, setProblem] = useState<string | null>(null);
   return (
-    <div className={styles.about}>
-      <img src={appIcon} alt="" width={52} height={52} />
-      <p className={`selectable ${styles.version}`}>Tomada Nightly {version}</p>
-    </div>
+    <>
+      <div className={styles.about}>
+        <img src={appIcon} alt="" width={52} height={52} />
+        <p className={`selectable ${styles.version}`}>Tomada Nightly {version}</p>
+      </div>
+      {isTauri() && (
+        <section>
+          <Button onClick={() => void openLogFolder().then(() => setProblem(null), (e: Error) => setProblem(e.message))}>Open log folder</Button>
+          <p className={styles.help}>The log stays on this PC. It says what the preview and the engine did and when, never the names of your files or words from your projects.</p>
+          {problem && (
+            <p role="alert" className={styles.problem}>
+              {problem}
+            </p>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+
+/** Desktop app only: the demo has no engine to draw it. */
+function LivePreview() {
+  const on = useLivePreviewOn();
+  const id = useId();
+  if (!isTauri()) return null;
+  return (
+    <section className={styles.row} aria-labelledby={id}>
+      <h3 id={id} className={styles.rowLabel}>
+        Preview
+      </h3>
+      <div className={styles.folderBox}>
+        <div className={styles.switchLine}>
+          <span>Live preview</span>
+          <Switch label="Live preview" checked={on} onChange={setLivePreview} />
+        </div>
+        <p className={styles.help}>Shows text, graphics and effects as you play, with nothing to prepare first. If the preview gives you trouble, turn this off. Tomada then prepares it in parts, as before.</p>
+      </div>
+    </section>
+  );
+}
+
+const WITHOUT_CARD = "Play video without the graphics card";
+
+/** For a screen that flickers or goes black while a film plays. Desktop app on Windows only. */
+function VideoWithoutCard() {
+  const [setting, setSetting] = useState<{ saved: boolean; now: boolean } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const id = useId();
+  useEffect(() => {
+    let here = true;
+    void videoSetting().then((s) => here && setSetting(s));
+    return () => {
+      here = false;
+    };
+  }, []);
+  if (!setting) return null;
+  const choose = async (saved: boolean) => {
+    setProblem(null);
+    try {
+      await setVideoSetting(saved);
+      setSetting({ ...setting, saved });
+    } catch (e) {
+      setProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <section className={styles.row} aria-labelledby={id}>
+      <h3 id={id} className={styles.rowLabel}>
+        Video
+      </h3>
+      <div className={styles.folderBox}>
+        <div className={styles.switchLine}>
+          <span>{WITHOUT_CARD}</span>
+          <Switch label={WITHOUT_CARD} checked={setting.saved} onChange={(on) => void choose(on)} />
+        </div>
+        <p className={styles.help}>
+          Try this if your screen flickers or goes black while a film plays. It gives the processor more work. HEVC video, which many phones record, then can’t play as a file on its own. On the timeline and in exports it still shows.
+        </p>
+        {setting.saved !== setting.now && (
+          <p role="status" className={styles.help}>
+            Close Tomada and start it again to use this.
+          </p>
+        )}
+        {problem && (
+          <p role="alert" className={styles.problem}>
+            {problem}
+          </p>
+        )}
+      </div>
+    </section>
   );
 }
 

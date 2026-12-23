@@ -5,6 +5,8 @@
  * bookkeeping beside the history would drift from it.
  */
 
+import { inFilm, PERSON } from "../../domain/history";
+
 /** A revision, as history_list gives it. */
 export interface Row {
   revision: number;
@@ -12,10 +14,14 @@ export interface Row {
   kind: "edit" | "undo" | "redo" | (string & {});
   /** For an undo: the edit or redo it took back. */
   undoes?: number | null;
+  /** For a redo: the undo it took back. */
+  redoes?: number | null;
   label?: string | null;
   author?: string | null;
   batch_id?: string | null;
   state_hash?: string;
+  /** The step this one made everything as it was at (edit_undo with `to`). */
+  restores?: number;
 }
 
 export interface Step {
@@ -26,6 +32,8 @@ export interface Step {
   label?: string;
   /** Made by someone else than the person: an agent, the app's own too. */
   agent: boolean;
+  /** It went back to this step. Only the engine can make such a step, so it is made again by going there again. */
+  restores?: number;
 }
 
 /** What waited for Redo when an edit ended it. */
@@ -44,7 +52,7 @@ export interface Steps {
 }
 
 /** This client's name to the engine. Its other engines have longer ones: the agent's is not the person. */
-export const PERSON = "tomada-desktop";
+export { PERSON };
 
 /** What this app's commits say of themselves in their batch id, which the engine keeps. */
 export const batchId = {
@@ -52,11 +60,50 @@ export const batchId = {
   aside: (id: string) => `aside-${id}`,
   /** The step `root` made again past such a setting, where the engine's own redo has ended; steps after it would have changed nothing. */
   again: (root: number, id: string) => `again-${root}-${id}`,
-  /** The group an edit had put out of reach, brought back. */
-  back: (by: number, id: string) => `back-${by}-${id}`,
+  /** The group an edit had put out of reach, brought back: all of it, or its first `n` steps. */
+  back: (by: number, id: string, n?: number) => `back-${by}${n === undefined ? "" : `.${n}`}-${id}`,
 };
 
-/** The steps up to `head`, or null when `rows` don't go back from it to where the project was opened. */
+/** The edits in the film right after step `at`, and where the rows known end (domain/history.ts). */
+export const filmAt = (rows: ReadonlyMap<number, Row>, at: number) =>
+  inFilm(
+    {
+      get: (id) => {
+        const r = rows.get(id);
+        if (!r) return undefined;
+        // An undo or redo that doesn't say of what is as good as not known.
+        const of = r.undoes ?? r.redoes ?? r.restores ?? (r.kind === "undo" || r.kind === "redo" ? NaN : undefined);
+        return { id, kind: r.kind, ...(r.parent == null ? {} : { parent: r.parent }), ...(of === undefined ? {} : { of }) };
+      },
+    },
+    at,
+  );
+
+/**
+ * What the engine's own redo takes back at `head`: the newest undo not answered yet, and the edit that comes back with
+ * it. Nothing when an edit came since. The edit is left out when the rows known don't say.
+ */
+export function nextRedo(rows: ReadonlyMap<number, Row>, head: number): { undo: number; edit?: number } | undefined {
+  const answered = new Set<number>();
+  for (let r = rows.get(head); r; r = r.parent == null ? undefined : rows.get(r.parent)) {
+    if (r.kind === "undo" && !answered.has(r.revision)) {
+      let of: Row | undefined = r;
+      while (of && of.kind !== "edit") of = rows.get(of.undoes ?? of.redoes ?? NaN);
+      return { undo: r.revision, ...(of ? { edit: of.revision } : {}) };
+    }
+    if (r.kind === "redo") {
+      const undo = r.undoes ?? r.redoes;
+      if (undo == null) return undefined;
+      answered.add(undo);
+    } else if (r.kind !== "undo") return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The steps up to `head`, or null when `rows` don't go back from it to where the project was opened, or don't say what
+ * was in the film at a step gone back to.
+ */
 export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, Row>): Steps | null {
   const path: Row[] = [];
   let at: number | null | undefined = head;
@@ -68,11 +115,35 @@ export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, R
   if (at != null && at > floor) return null;
 
   const done: Step[] = [];
-  const undone: Step[] = [];
+  let undone: Step[] = [];
   let lost: Lost[] = [];
+  /** What a commit that brought a group back made again, and the edit first made of a step made again. */
+  const parts = new Map<number, Step[]>();
+  const first = new Map<number, number>();
+  const works = (edit: number): number[] => {
+    const group = parts.get(edit);
+    if (group) return group.flatMap((s) => works(s.root));
+    // What was made again can itself be a group brought back.
+    const from = first.get(edit);
+    return from === undefined || from === edit ? [edit] : works(from);
+  };
+  /** `steps` without what is among `there`; of a group brought back, those of its steps that aren't. */
+  const without = (steps: Step[], there: ReadonlySet<number>): Step[] =>
+    steps.flatMap((s) => (!works(s.root).some((w) => there.has(w)) ? [s] : without(parts.get(s.root) ?? [], there)));
+  /** Going back to a step brings its edits back too: made again, they would be in the film twice. False when not all of them are known. */
+  const wentTo = (to: number): boolean => {
+    if (!undone.length && !lost.length) return true;
+    const film = filmAt(rows, to);
+    if (film.unknown !== null) return false;
+    const there = new Set([...film.edits].flatMap(works));
+    undone = without(undone, there);
+    lost = lost.flatMap((g) => ((g.steps = without(g.steps, there)).length ? [g] : []));
+    return true;
+  };
   for (const row of path.reverse()) {
     const id = row.batch_id ?? "";
-    const made: Step = { root: row.revision, at: row.revision, ...(row.label ? { label: row.label } : {}), agent: !!row.author && row.author !== PERSON };
+    const label = row.label || (row.restores === undefined ? "" : "Go back");
+    const made: Step = { root: row.revision, at: row.revision, ...(label ? { label } : {}), agent: !!row.author && row.author !== PERSON, ...(row.restores === undefined ? {} : { restores: row.restores }) };
     if (row.kind === "undo") {
       const i = done.findLastIndex((s) => s.at === row.undoes);
       // Not among the rows known: it was made before the opening, and another client took it back.
@@ -80,14 +151,21 @@ export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, R
     } else if (row.kind === "redo" || id.startsWith("again-")) {
       const root = Number(/^again-(\d+)-/.exec(id)?.[1]);
       const i = undone.findLastIndex((s) => s.root === root);
-      done.push({ ...((i < 0 ? undone.pop() : undone.splice(i)[0]) ?? made), at: row.revision });
+      const again = (i < 0 ? undone.pop() : undone.splice(i)[0]) ?? made;
+      done.push({ ...again, at: row.revision });
+      if (row.kind === "edit") first.set(row.revision, again.root);
+      if (row.restores !== undefined && !wentTo(row.restores)) return null;
     } else if (row.kind === "edit") {
-      const back = /^back-(\d+)-/.exec(id);
+      const back = /^back-(\d+)(?:\.(\d+))?-/.exec(id);
       if (back) {
         const group = lost.find((g) => g.by === Number(back[1]));
         made.agent = !!group?.steps.some((s) => s.agent);
-        lost = lost.filter((g) => g !== group);
+        // The first ones made are the last in it.
+        const left = group && back[2] ? group.steps.slice(0, -Number(back[2])) : [];
+        lost = lost.flatMap((g) => (g !== group ? [g] : left.length ? [{ ...g, steps: left }] : []));
+        if (group && row.restores === undefined) parts.set(row.revision, group.steps);
       }
+      if (row.restores !== undefined && !wentTo(row.restores)) return null;
       done.push(made);
       if (id.startsWith("aside-") || !undone.length) continue;
       lost.push({ by: row.revision, steps: undone.splice(0) });

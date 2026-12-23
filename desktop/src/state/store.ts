@@ -1,11 +1,12 @@
 import { ROW_SCALE } from "../features/timeline/timelineMath";
 import { HandChanges, type LayerPatch } from "../domain/layerEdits";
-import { tookBack } from "./tookBack";
+import { tookBack, wentBackText } from "./tookBack";
 import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { ProviderEvent } from "../../agent-host/events";
+import { modelName } from "../../agent-host/modelName";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
@@ -77,6 +78,9 @@ function savedProviders(): AgentProviders {
 }
 /** The provider a model id belongs to ("claude:opus", "codex:default"). */
 export const providerOf = (modelId: string | null): AgentProviderId | null => (modelId?.startsWith("claude") ? "claude" : modelId?.startsWith("codex") ? "codex" : null);
+/** The exact model an id names: "claude-opus-5-6" of "claude:claude-opus-5-6". None for a provider's own default. */
+const exactModel = (modelId: string): string | undefined => (/:default$/.test(modelId) ? undefined : /^\w+:(.+)$/.exec(modelId)?.[1]);
+
 /** The model and effort the user chose, kept across launches. `label` names it until its provider's list has come. */
 export const MODEL_KEY = "tomada.agentModel";
 interface ModelChoice {
@@ -87,7 +91,8 @@ interface ModelChoice {
 function savedModel(): ModelChoice | null {
   try {
     const m = JSON.parse(saved(MODEL_KEY) ?? "null") as Partial<ModelChoice> | null;
-    return m && typeof m.id === "string" && typeof m.label === "string" && providerOf(m.id) ? { id: m.id, label: m.label, effort: typeof m.effort === "string" ? m.effort : null } : null;
+    // Named anew: an older version kept the provider's own spelling.
+    return m && typeof m.id === "string" && typeof m.label === "string" && providerOf(m.id) ? { id: m.id, label: modelName(m.label, exactModel(m.id)), effort: typeof m.effort === "string" ? m.effort : null } : null;
   } catch {
     return null;
   }
@@ -108,7 +113,7 @@ export function agentView(all: AgentConnection, providers: AgentProviders, catal
     const p = providerOf(own.id);
     if (!p) return [own];
     if (!providers[p].connected) return [];
-    const kept = choice && choice.id !== own.id && providerOf(choice.id) === p ? [{ id: choice.id, label: choice.label, provider: own.provider, efforts: [] }] : [];
+    const kept = choice && choice.id !== own.id && providerOf(choice.id) === p ? [{ id: choice.id, label: choice.label, provider: own.provider, efforts: [], ...(exactModel(choice.id) ? { detail: exactModel(choice.id)! } : {}) }] : [];
     return catalog[p] ?? [own, ...kept];
   });
   return { ...all, status: models.length ? "connected" : "disconnected", models };
@@ -209,6 +214,8 @@ export interface EditorState {
   selectedCueId: Id | null;
   /** The text and graphics layers selected: a word's, a drawing's or a whole group's (domain/layers.ts). */
   selectedLayerIds: Id[];
+  /** Which bar of those layers is meant: a group with one thing in it, or that thing. Null: the innermost. */
+  selectedLayerBar: string | null;
   /** Keys of the layer groups that are open on the timeline. */
   openLayerGroups: string[];
   /** Counts revealSelection. */
@@ -398,8 +405,10 @@ export interface EditorActions {
   /** Resolves true when a step was undone. */
   undo(): Promise<boolean>;
   redo(): Promise<boolean>;
-  /** Make again what was undone before a later edit ended Redo. */
-  bringBack(): Promise<boolean>;
+  /** Make again what was undone before a later edit ended Redo. `keep`: only what leaves that edit in the film. */
+  bringBack(keep?: boolean): Promise<boolean>;
+  /** Makes the film as it was right after a step of its history, as one new step. `name` is what the status calls it. */
+  goTo(step: number, name: string): Promise<boolean>;
   dismissToast(): void;
   /**
    * Engine mode: render the whole timeline to an MP4 in the workspace's exports
@@ -417,7 +426,7 @@ export interface EditorActions {
   /** Put a no-speech or failed attempt away, back to setup. */
   dismissCaptionJob(): void;
   selectCue(id: Id | null): void;
-  selectLayers(ids: Id[]): void;
+  selectLayers(ids: Id[], bar?: string): void;
   toggleLayerGroup(key: string): void;
   /** The timeline scrolls to what is selected: for a selection made elsewhere, in the viewer. */
   revealSelection(): void;
@@ -609,12 +618,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const frame = before && before.fps !== r.sequence.fps ? Math.round((s.frame * r.sequence.fps) / before.fps) : s.frame;
         // The display name follows the title (0.24 set_project_name); cleared, the file's name shows again.
         const name = s.project && before?.title !== r.sequence.title ? (r.sequence.title ?? fileStem(s.project.path)) : s.project?.name;
-        const layers = follow(before?.layers ?? [], r.sequence.layers ?? [], r.sequence.fps, s.selectedLayerIds, s.openLayerGroups);
+        const layers = follow(before?.layers ?? [], r.sequence.layers ?? [], r.sequence.fps, s.selectedLayerIds, s.openLayerGroups, s.selectedLayerBar);
         const cut = s.selectedCut && cutOf(r.sequence, s.selectedCut.from, s.selectedCut.to);
         return {
           project: s.project ? { ...s.project, sequence: r.sequence, name: name!, ...(r.media ? { media: r.media } : {}) } : s.project,
           selectedClipIds: s.selectedClipIds.filter((id) => live.has(id)),
           selectedLayerIds: layers.selected,
+          selectedLayerBar: layers.key,
           openLayerGroups: layers.open,
           // A cut or transition an edit (or undo) took away is no longer selected.
           ...(s.selectedCut && !cut ? { selectedCut: null } : {}),
@@ -806,13 +816,35 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       applyResult(r, toast?.offer || toast?.undoable ? { toast: null } : {});
       return true;
     };
-    const runBringBack = async (): Promise<boolean> => {
+    const runGoTo = async (step: number, name: string): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking || !client.goTo) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.goTo(p.id, step);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) set({ toast: { id: ++toastId, text: "The film is like that already.", undoable: false } });
+      // One Redo: a status that offers a step of its own is over, as after Redo.
+      else if (r.redone) applyResult(r, get().toast?.offer || get().toast?.undoable ? { toast: null } : {});
+      else
+        applyResult(r, {
+          saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
+          toast: { id: ++toastId, text: `Went back to ${name}`, undoable: true, projectId: p.id },
+        });
+      return !!r;
+    };
+    const runBringBack = async (keep?: boolean): Promise<boolean> => {
       const p = get().project;
       if (!p || get().picking || !client.bringBack) return false;
       const mine = session;
       let r: EditResult | null;
       try {
-        r = await client.bringBack(p.id);
+        r = await client.bringBack(p.id, keep);
       } catch (e) {
         if (!sameSession(mine, p.id)) return false;
         const why = plainError(e);
@@ -823,7 +855,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       if (!sameSession(mine, p.id)) return false;
       if (!r) set({ toast: { id: ++toastId, text: "There’s nothing undone left to bring back.", undoable: false } });
-      else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
+      else applyResult(r, { toast: { id: ++toastId, text: r.wentBack ? wentBackText(r.wentBack) : `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
       return !!r;
     };
     const runPlace = async (assetIds: Id[], start: Frames, target?: Id | "new"): Promise<Id[] | null> => {
@@ -1032,6 +1064,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       captionJob: null,
       selectedCueId: null,
       selectedLayerIds: [],
+      selectedLayerBar: null,
       openLayerGroups: [],
       reveals: 0,
       exportProgress: null,
@@ -1400,7 +1433,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }),
       undo: () => serial(runUndo),
       redo: () => serial(runRedo),
-      bringBack: () => serial(runBringBack),
+      bringBack: (keep) => serial(() => runBringBack(keep)),
+      goTo: (step, name) => serial(() => runGoTo(step, name)),
       insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
       insertAtPlayhead: async (assetId) => {
         const added = await get().insertMedia(assetId, { start: get().frame });
@@ -1571,9 +1605,10 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           selectedCueId,
           ...(selectedCueId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
-      selectLayers: (selectedLayerIds) =>
+      selectLayers: (selectedLayerIds, bar) =>
         set({
           selectedLayerIds,
+          selectedLayerBar: bar ?? null,
           ...(selectedLayerIds.length ? { selectedClipIds: [], selectedCueId: null, selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedKey: null, effectPreview: null, motionPreview: null } : {}),
         }),
       revealSelection: () => set((s) => ({ reveals: s.reveals + 1 })),

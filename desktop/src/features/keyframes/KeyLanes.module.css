@@ -25,6 +25,8 @@
 /* Many keys close together: one band, until the zoom tells them apart. */
 .band { --focus-ring-offset: 1px; position: absolute; top: 8px; height: 8px; padding: 0; border: 0; border-radius: 4px; background: color-mix(in srgb, var(--color-accent) 45%, transparent); cursor: zoom-in; }
 .band:hover { background: color-mix(in srgb, var(--color-accent) 65%, transparent); }
+/* While something is picked for the agent the press is for their clip. */
+[data-picking] :is(.band, .key) { pointer-events: none; }
 .keyWrap { position: absolute; top: 12px; width: 0; height: 0; }
 .key {
   --focus-ring-offset: 2px;

@@ -100,8 +100,11 @@ const lerp = (a: KeyValue, b: KeyValue, p: number): KeyValue =>
 
 function keyValueAt(c: Clip, t: KeyTarget, frame: Frames): KeyValue {
   const keys = keyframesOf(c, t);
-  if (keys.length === 0) return baseOf(c, t);
-  const at = frame - c.start;
+  return keys.length ? keysAt(keys, t.property as NumberTarget["property"], frame - c.start) : baseOf(c, t);
+}
+
+/** What keys come to at a time of their own: held before the first and after the last. */
+export function keysAt(keys: readonly AnyKey[], property: KeyTarget["property"], at: Frames): KeyValue {
   const first = keys[0]!;
   const last = keys[keys.length - 1]!;
   if (at <= first.at) return first.value;
@@ -110,7 +113,7 @@ function keyValueAt(c: Clip, t: KeyTarget, frame: Frames): KeyValue {
   const a = keys[i - 1]!;
   const b = keys[i]!;
   const value = lerp(a.value, b.value, eased(b.ease, (at - a.at) / (b.at - a.at)));
-  return typeof value === "number" ? within(DRAWN[t.property as NumberTarget["property"]], value) : value;
+  return typeof value === "number" ? within(DRAWN[property as NumberTarget["property"]], value) : value;
 }
 
 /** A property's value at a timeline frame: keyframes hold before the first and after the last. */

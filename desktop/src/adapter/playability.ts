@@ -19,6 +19,10 @@ export interface Unplayable {
 }
 
 export const CONVERT_FIX = "Convert it to MP4 (H.264 video, AAC sound) and import that.";
+/** Whether this run plays video without the graphics card (Settings > General; src-tauri/src/video.rs says so before the page starts). */
+export const withoutCard = () => (globalThis as { __TOMADA_WITHOUT_CARD__?: boolean }).__TOMADA_WITHOUT_CARD__ === true;
+/** HEVC, and what else only the graphics card decodes, plays again with it. */
+const pictureFix = () => (withoutCard() ? "Turn off “Play video without the graphics card” in Settings > General and start Tomada again, or convert it to MP4 (H.264 video, AAC sound) and import that." : CONVERT_FIX);
 
 const NAMES: Record<string, string> = {
   h264: "H.264", hevc: "HEVC (H.265)", av1: "AV1", vp9: "VP9", vp8: "VP8", mpeg4: "MPEG-4 Part 2", mpeg2video: "MPEG-2", prores: "ProRes", ffv1: "FFV1", dnxhd: "DNxHD", cfhd: "CineForm",
@@ -78,10 +82,12 @@ export function codecVerdict(codecs: Codecs | undefined, kind: MediaKind, canPla
   };
   const picture = kind === "video" ? judge(codecs.video, VIDEO_TYPES) : true;
   const sound = judge(codecs.audio, AUDIO_TYPES);
+  // What never plays here is not the graphics card's doing.
+  const fix = codecs.video && VIDEO_TYPES[codecs.video] ? pictureFix() : CONVERT_FIX;
   if (!picture && !sound) {
-    return { part: "file", reason: `Its ${codecName(codecs.video!)} video and ${codecName(codecs.audio!)} sound can’t be decoded on this computer.`, fix: CONVERT_FIX };
+    return { part: "file", reason: `Its ${codecName(codecs.video!)} video and ${codecName(codecs.audio!)} sound can’t be decoded on this computer.`, fix };
   }
-  if (!picture) return { part: "picture", reason: `Its ${codecName(codecs.video!)} video can’t be decoded on this computer.`, fix: CONVERT_FIX };
+  if (!picture) return { part: "picture", reason: `Its ${codecName(codecs.video!)} video can’t be decoded on this computer.`, fix };
   if (!sound) return { part: "sound", reason: `Its ${codecName(codecs.audio!)} sound can’t be played on this computer. The picture plays without it.`, fix: CONVERT_FIX };
   return null;
 }
@@ -111,14 +117,14 @@ export function errorVerdict(code: number | undefined, element: "picture" | "sou
   return {
     part: "file",
     reason: code === MEDIA_ERR_DECODE ? "This file stopped decoding: this computer can’t read part of it." : "This computer can’t decode this file.",
-    fix: CONVERT_FIX,
+    fix: pictureFix(),
   };
 }
 
 /** 2b. Metadata loaded but no picture size, on a file that has picture. */
 export function metadataVerdict(el: { videoWidth: number; videoHeight: number }, asset: MediaAsset): Unplayable | null {
   if (asset.kind !== "video" || (el.videoWidth > 0 && el.videoHeight > 0)) return null;
-  return { part: "picture", reason: "Its video can’t be decoded on this computer.", fix: CONVERT_FIX };
+  return { part: "picture", reason: "Its video can’t be decoded on this computer.", fix: pictureFix() };
 }
 
 /** What a watch of a playing element saw. Decoded byte counts are Chromium's; undefined elsewhere. */
@@ -140,10 +146,10 @@ export function playVerdict(s: PlaySample, element: "picture" | "sound", asset: 
   if (s.advanced < 0.1) {
     return element === "sound"
       ? { part: "sound", reason: "Its sound doesn’t play on this computer.", fix: CONVERT_FIX }
-      : { part: "file", reason: "This file doesn’t play on this computer.", fix: CONVERT_FIX };
+      : { part: "file", reason: "This file doesn’t play on this computer.", fix: pictureFix() };
   }
   if (element === "picture" && asset.kind === "video" && s.videoBytes === 0) {
-    return { part: "picture", reason: "Its video doesn’t decode on this computer: the picture stays black.", fix: CONVERT_FIX };
+    return { part: "picture", reason: "Its video doesn’t decode on this computer: the picture stays black.", fix: pictureFix() };
   }
   if (asset.hasAudio && s.audioBytes === 0) {
     return { part: "sound", reason: "Its sound doesn’t decode on this computer.", fix: CONVERT_FIX };
@@ -157,9 +163,9 @@ const STORAGE_KEY = "tomada.unplayable.v2";
 
 /**
  * Findings hold for this media stack only: a WebView2 or Chromium update can add a
- * decoder, so remembered findings from another version are dropped.
+ * decoder, and playing without the graphics card takes some away, so remembered findings from another one are dropped.
  */
-export const mediaStackVersion = () => (typeof navigator === "undefined" ? "" : (navigator.userAgent.match(/(?:Chrome|Edg)\/[\d.]+/g) ?? []).join(" "));
+export const mediaStackVersion = () => (typeof navigator === "undefined" ? "" : (navigator.userAgent.match(/(?:Chrome|Edg)\/[\d.]+/g) ?? []).join(" ") + (withoutCard() ? " without the graphics card" : ""));
 const reported = new Map<string, Unplayable>();
 const listeners = new Set<() => void>();
 let loaded = false;

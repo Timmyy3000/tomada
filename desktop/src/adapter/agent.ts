@@ -1,6 +1,7 @@
 import type { ProviderEvent, ProviderId, ProviderModel } from "../../agent-host/events";
 import type { BridgeCall } from "../../agent-host/bridge";
 import type { HostCommand, HostOutput } from "../../agent-host/host";
+import { modelName } from "../../agent-host/modelName";
 import type { AgentConnection, AgentModel, ChatMessage } from "../domain/types";
 import type { AgentSendResult } from "./client";
 import type { LineTransport } from "./engine/transport";
@@ -32,15 +33,18 @@ const modelId = (provider: ProviderId, model: string | null) => `${provider}:${m
 /** What a provider offers before its list has come, or without one: whatever the user's own install is set to. */
 const ownDefault = (provider: ProviderId): AgentModel => ({ id: modelId(provider, null), label: `${PROVIDER_LABEL[provider]} default`, provider: PROVIDER_LABEL[provider], efforts: [], isDefault: true });
 
-const offered = (provider: ProviderId, m: ProviderModel): AgentModel => ({
-  id: modelId(provider, m.model),
-  label: m.name,
-  provider: PROVIDER_LABEL[provider],
-  efforts: m.efforts,
-  ...(m.detail ? { detail: m.detail } : {}),
-  ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
-  ...(m.isDefault ? { isDefault: true as const } : {}),
-});
+function offered(provider: ProviderId, m: ProviderModel): AgentModel {
+  const exact = m.detail ?? m.model;
+  return {
+    id: modelId(provider, m.model),
+    label: modelName(m.name, exact),
+    provider: PROVIDER_LABEL[provider],
+    efforts: m.efforts,
+    ...(exact ? { detail: exact } : {}),
+    ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
+    ...(m.isDefault ? { isDefault: true as const } : {}),
+  };
+}
 
 /** "claude:claude-opus-5-6" → provider claude and that model; "codex:default" has no model of its own. */
 function parseModel(id: string): { provider: ProviderId; model?: string } | null {
@@ -86,6 +90,8 @@ export class AgentLink {
   /** The session each chat has open, where, and as provider|model|effort; and the provider session to resume. */
   private readonly opened = new Map<string, { host: HostRun; key: string }>();
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
+  /** Who each chat asks: the engine keeps it with the steps made for it. */
+  private readonly providers = new Map<string, ProviderId>();
   /** Each chat's own project, as the engine names it: the only one its Tomada calls may name. */
   private readonly projects = new Map<string, string>();
 
@@ -93,7 +99,7 @@ export class AgentLink {
     /** Starts the host for a project file; it works in that file's folder for its life. */
     private readonly spawn: (project: string) => Promise<LineTransport>,
     /** Runs a Tomada tool call the agent made: the engine's MCP result, unchanged. `signal` stops it. */
-    private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
+    private readonly tools: (method: BridgeCall["method"], params: unknown, signal: AbortSignal, provider?: ProviderId) => Promise<unknown> = () => Promise.reject(new Error("Tomada's engine isn't available to the agent.")),
   ) {}
 
   /** Which providers are installed, each with its own default to run; `models` asks for the rest. `project` is the open project's file. */
@@ -137,6 +143,7 @@ export class AgentLink {
     this.projects.set(chatId, name);
     const parsed = parseModel(model.id);
     if (!parsed) return { delivered: false, reason: "Not sent. Choose a model first." };
+    this.providers.set(chatId, parsed.provider);
     const h = this.start(project);
     h.busy.add(chatId);
     try {
@@ -310,7 +317,7 @@ export class AgentLink {
       const stop = new AbortController();
       h.calls.set(c.callId, { chatId: c.chatId, stop });
       try {
-        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, c.params, stop.signal) };
+        answer = { cmd: "mcp.result", callId: c.callId, result: await this.tools(c.method, c.params, stop.signal, this.providers.get(c.chatId)) };
       } catch (e) {
         answer = { cmd: "mcp.result", callId: c.callId, error: e instanceof Error ? e.message : String(e) };
       } finally {

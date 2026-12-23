@@ -4,6 +4,7 @@
 //! and streams the child's stdout lines back over a channel. A script in the webview can't pick the program, its
 //! arguments or its environment, and can only point it at a folder the app was already granted.
 
+use crate::log::{from_engine, note};
 use crate::outside::Listed;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -45,6 +46,18 @@ impl Sidecars {
 
 impl Sidecars {
     /// The app is closing: nothing it started outlives it.
+    /// The process behind an id, while it runs.
+    pub fn pid(&self, id: u32) -> Option<u32> {
+        self.children.lock().unwrap().get(&id).map(CommandChild::pid)
+    }
+
+    /// Write one line to its stdin.
+    pub fn write(&self, id: u32, line: &str) -> Result<(), String> {
+        let mut children = self.children.lock().unwrap();
+        let child = children.get_mut(&id).ok_or("that process has stopped")?;
+        child.write(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
+    }
+
     pub fn kill_all(&self) {
         for (_, child) in self.children.lock().unwrap().drain() {
             let _ = child.kill();
@@ -160,6 +173,7 @@ fn with_bundled_ffmpeg(engine: Command) -> Result<Command, String> {
 /// Start a sidecar for `kind` on `path` and stream it to `on_event`. Returns its id for writing and stopping.
 /// - "engine": tomada-mcp on the workspace folder `path` (`--root <path> --no-app`). It keeps the app's own
 ///   environment, as the app was started (ffmpeg, adapter and GPU settings reach it); the webview can't change that.
+/// - "live": the same program drawing the live preview, on the same folder.
 /// - "agent": tomada-agent on the folder of the project file `path`, with the environment the app started with.
 /// Off the main thread: starting a program can take most of a second, and the window would stand still for it.
 #[tauri::command(async)]
@@ -174,6 +188,12 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
             engine_root = Some(PathBuf::from(&path));
             // The folder as the webview names it: the engine's paths must match the ones the webview builds.
             let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--root", path.as_str(), "--no-app"]);
+            with_bundled_ffmpeg(engine)?
+        }
+        // Draws the live preview (live.rs): reads the project and writes no files.
+        "live" => {
+            work_folder(Path::new(&path), home.as_deref(), &os, &in_scope)?;
+            let engine = app.shell().sidecar("tomada-mcp").map_err(|e| e.to_string())?.args(["--live", "--root", path.as_str(), "--no-app"]);
             with_bundled_ffmpeg(engine)?
         }
         "agent" => {
@@ -198,8 +218,9 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
         app.state::<Listed>().started(id, root);
     }
     state.children.lock().unwrap().insert(id, child);
+    note(&format!("{kind} {id} started"));
     tauri::async_runtime::spawn(async move {
-        let (mut out, mut err) = (Vec::<u8>::new(), Vec::<u8>::new());
+        let (mut out, mut err, mut said) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
         while let Some(event) = rx.recv().await {
             match event {
                 CommandEvent::Stdout(bytes) => {
@@ -211,6 +232,12 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                     }
                 }
                 CommandEvent::Stderr(bytes) => {
+                    said.extend_from_slice(&bytes);
+                    for line in take_lines(&mut said) {
+                        if let Some(text) = from_engine(&line) {
+                            note(&format!("{kind} {id} {text}"));
+                        }
+                    }
                     err.extend_from_slice(&bytes);
                     let over = err.len().saturating_sub(STDERR_TAIL);
                     err.drain(..over);
@@ -221,6 +248,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
                     for line in take_lines(&mut out) {
                         let _ = on_event.send(SidecarEvent::Line { line });
                     }
+                    note(&format!("{kind} {id} ended, exit code {}", p.code.map_or("none".into(), |c| c.to_string())));
                     app.state::<Listed>().ended(id);
                     app.state::<Sidecars>().children.lock().unwrap().remove(&id);
                     let _ = on_event.send(SidecarEvent::Exit { code: p.code, stderr: String::from_utf8_lossy(&err).into_owned() });
@@ -239,16 +267,17 @@ pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, id: 
     if line.contains('\n') {
         return Err("a line can't contain a newline".into());
     }
-    let mut children = state.children.lock().unwrap();
-    let child = children.get_mut(&id).ok_or("that process has stopped")?;
     listed.sent(id, &line);
-    child.write(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
+    state.write(id, &line)
 }
 
 /// Stop a sidecar and what it started. Stopping one that has ended does nothing.
 #[tauri::command]
 pub fn sidecar_kill(state: State<'_, Sidecars>, id: u32) -> Result<(), String> {
     let child = state.children.lock().unwrap().remove(&id);
+    if child.is_some() {
+        note(&format!("process {id} asked to stop"));
+    }
     child.map_or(Ok(()), |c| c.kill().map_err(|e| e.to_string()))
 }
 
