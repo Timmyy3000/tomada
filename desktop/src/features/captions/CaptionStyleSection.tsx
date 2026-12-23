@@ -10,6 +10,7 @@ import { cuesOf, DEFAULT_CAPTION_STYLE, styleOf } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { CaptionStyle, Cue, Sequence } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
+import { ColorField } from "../properties/TextFields";
 import { clock, Fact, Facts, Fold, Head, HeadSwitch, Held, Main, More, tenths, Value, Why } from "../properties/parts";
 import styles from "../properties/parts.module.css";
 
@@ -22,6 +23,9 @@ const WEIGHTS: Option<string>[] = [
 ];
 /** The engine's own (docs/captions.md). */
 const SIZE = { least: 8, most: 400 };
+const OUTLINE = { least: 0, most: 200 };
+/** What an outline begins with when its colour is chosen first. */
+const FIRST_OUTLINE = 4;
 const POSITIONS: Option<CaptionStyle["position"]>[] = [
   { value: "bottom", label: "Bottom" },
   { value: "middle", label: "Middle" },
@@ -47,6 +51,7 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
   const set = (patch: Partial<CaptionStyle>, what: string, to: string) =>
     void api.getState().edit({ type: "captionStyle", ...target, patch }, `Set the ${what} of ${where} to ${to}`, `Set caption ${what}`);
   // Where only the bundled font can be drawn (the engine), it's the one choice; a font an agent imported stays shown.
+  const looks = !api.getState().unsupported("captionLook");
   const fontBlocked = api.getState().unsupported("captionFont");
   const fonts = fontBlocked ? FONTS.filter((f) => f.value === DEFAULT_CAPTION_STYLE.font) : FONTS;
   const fontOptions = fonts.some((f) => f.value === style.font) ? fonts : [...fonts, { value: style.font, label: "Imported font" }];
@@ -55,6 +60,9 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
       <Select label={label} value={value} options={options} onChange={(v) => v !== value && change(v)} />
     </PropertyRow>
   );
+  /** A field that is typed in. Of one scope: what is typed for all captions is saved for all, also when the other is chosen meanwhile. */
+  const save = (patch: Partial<CaptionStyle>, what: string, to: string, { project }: { project: string | undefined }) =>
+    api.getState().tryEdit({ type: "captionStyle", ...target, patch }, `Set the ${what} of ${where} to ${to}`, `Set caption ${what}`, project);
   const name = (options: Option<string>[], v: string) => options.find((o) => o.value === v)?.label ?? v;
 
   const cues = cuesOf(seq);
@@ -108,7 +116,6 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
           {field("Font", style.font, fontOptions, (v) => set({ font: v }, "font", name(fontOptions, v)), fontBlocked ?? undefined)}
           {field("Weight", String(style.weight), WEIGHTS, (v) => set({ weight: Number(v) as CaptionStyle["weight"] }, "weight", name(WEIGHTS, v)))}
           <PropertyRow label="Size">
-            {/* Of one scope: what is typed for all captions is saved for all, also when the other is chosen meanwhile. */}
             <NumberField
               key={scope}
               label="Size in pixels"
@@ -116,9 +123,27 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
               unit="px"
               disabled={!!blocked}
               {...SIZE}
-              onCommit={(size, began) => api.getState().tryEdit({ type: "captionStyle", ...target, patch: { size } }, `Set the size of ${where} to ${size} px`, "Set caption size", began.project)}
+              onCommit={(size, began) => save({ size }, "size", `${size} px`, began)}
             />
           </PropertyRow>
+          {looks && (
+            <>
+              <PropertyRow label="Colour">
+                <ColorField key={`color-${scope}`} color={style.color} disabled={!!blocked} onCommit={(color, began) => save({ color }, "colour", color.toUpperCase(), began)} />
+              </PropertyRow>
+              <PropertyRow label="Outline">
+                <ColorField
+                  key={`outline-${scope}`}
+                  label="Outline colour"
+                  color={style.outlineColor}
+                  unused={!style.outline}
+                  disabled={!!blocked}
+                  onCommit={(outlineColor, began) => save({ outlineColor, ...(style.outline ? {} : { outline: FIRST_OUTLINE }) }, "outline colour", outlineColor.toUpperCase(), began)}
+                />
+                <NumberField key={scope} label="Outline in pixels" value={style.outline} unit="px" disabled={!!blocked} {...OUTLINE} onCommit={(outline, began) => save({ outline }, "outline", outline ? `${outline} px` : "none", began)} />
+              </PropertyRow>
+            </>
+          )}
           {field("Position", style.position, POSITIONS, (v) => set({ position: v }, "position", name(POSITIONS, v)))}
           {field("Behind it", style.background, BACKGROUNDS, (v) => set({ background: v }, "background", name(BACKGROUNDS, v)))}
         </fieldset>

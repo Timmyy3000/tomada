@@ -44,6 +44,11 @@ describe("what only the engine can draw", () => {
     expect([p.engineOnly(0, 120), p.engineOnly(120, 180), p.engineOnly(180, 300)]).toEqual([false, true, false]);
   });
 
+  it("leaves a video drawn with its transparency to the engine, and another clip of the same file to the viewer", () => {
+    const p = plan({ clips: [clip("a", "0", "5"), clip("b", "5", "5", { clear: true })] });
+    expect([p.engineOnly(0, 150), p.engineOnly(150, 300)]).toEqual([false, true]);
+  });
+
   it("takes a layer for just the frames it is on screen", () => {
     const p = plan({ layers: [title()] });
     expect([p.engineOnly(0, 120), p.engineOnly(120, 121), p.engineOnly(149, 150), p.engineOnly(150, 300)]).toEqual([false, true, true, false]);

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, type RefObject, type Dispatch, type SetStateAction } from "react";
+import { pairPlan } from "../../domain/pairs";
 import type { StoreApi } from "zustand";
 import { timelineCommands, type TimelineCommand } from "./commands";
 import type { EditOp } from "../../domain/edits";
@@ -71,6 +72,18 @@ export function useTimelineCommands(
     },
     [api],
   );
+
+  /** Ctrl+L: a clip and its sound apart, or a picture and a sound together. */
+  const pair = useCallback(async () => {
+    const s = api.getState();
+    if (!s.project) return;
+    const plan = pairPlan(s.project.sequence, s.selectedClipIds);
+    if (!plan) return s.notify("Select a clip with its sound to separate them, or a picture and a sound to link them.");
+    const name = who(namesOf(s.project, plan.ids));
+    const did = plan.linked ? await s.edit(plan.op, `Linked ${name}`, `Link ${name}`) : await s.edit(plan.op, `Separated ${name} from its sound`, `Separate ${name} from its sound`);
+    // Apart, a click takes one of them: so is the selection now.
+    if (did && !plan.linked) s.selectClips([plan.ids[0]!]);
+  }, [api]);
 
   // 10D: a finished clip volume drag. Stable, so clips don't render again for it.
   const onGain = useCallback((op: EditOp, label: string) => void api.getState().edit(op, label), [api]);
@@ -147,6 +160,7 @@ export function useTimelineCommands(
       if (e.ctrlKey || e.metaKey) {
         if (e.altKey) return;
         if (k === "k" || k === "b") run(e.shiftKey ? splitAll : split);
+        else if (k === "l" && !e.shiftKey) run(pair);
         else if (k === "a" && !e.shiftKey) run(() => s.project && s.selectClips(s.project.sequence.clips.map((c) => c.id)));
         else if (e.key === "=" || e.key === "+") run(() => s.setZoom(s.zoom * 2));
         else if (e.key === "-") run(() => s.setZoom(s.zoom / 2));
@@ -172,14 +186,14 @@ export function useTimelineCommands(
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [api, split, splitAll, remove, nudge, ripple, range]);
+  }, [api, split, splitAll, remove, nudge, ripple, range, pair]);
 
   useEffect(() => {
-    Object.assign(timelineCommands, { split, splitAll, trimStart: () => ripple("start"), trimEnd: () => ripple("end"), rippleDelete: () => ripple("delete"), delete: remove });
+    Object.assign(timelineCommands, { split, splitAll, trimStart: () => ripple("start"), trimEnd: () => ripple("end"), rippleDelete: () => ripple("delete"), delete: remove, pair });
     return () => {
       for (const k of Object.keys(timelineCommands)) delete timelineCommands[k as TimelineCommand];
     };
-  }, [split, splitAll, ripple, remove]);
+  }, [split, splitAll, ripple, remove, pair]);
 
   /** I / O on the timeline: set the marked range's start or end at the playhead, keeping the other end. */
   const mark = (edge: "in" | "out", at: Frames) =>

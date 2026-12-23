@@ -109,7 +109,8 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   const video = list(timeline.clips).filter((c) => c.stream !== "audio");
   const clips = video.filter((c) => !hiddenTracks.has(c.track));
   const hiddenClips = new Set(video.filter((c) => hiddenTracks.has(c.track)).map((c) => c.id));
-  for (const c of clips) put(c, drawsClip(c) && plays(String(c.media)));
+  // Which clips belong together changes no picture.
+  for (const { link: _link, ...c } of clips) put(c, drawsClip(c) && plays(String(c.media)));
   // What is set on a layer's groups changes its picture and no other's. What the groups are called, and a lock, change none.
   const groups = list(state.layer_groups);
   for (const { group, ...l } of list(state.layers)) {
