@@ -3,11 +3,12 @@
 
     python3 scripts/draft_release.py --tag v0.1.0-alpha.1 --dir out [--dry-run]
 
-`--dir` holds exactly the installer, Tomada_<version>_x64-setup.exe, and
-SHA256SUMS.txt with its hash. The text is docs/releases/<tag>.md.
+`--dir` holds exactly the installer, Tomada_<version>_x64-setup.exe,
+SHA256SUMS.txt with its hash and, once updates are signed, latest.json
+(scripts/update_manifest.py). The text is docs/releases/<tag>.md.
 
 It never publishes. No release for the tag: it makes a draft, marked as a
-pre-release. A draft: its two files are replaced and its text is left as it
+pre-release. A draft: its files are replaced and its text is left as it
 is. A published release, or more than one for the tag: it changes nothing and
 fails. `--dry-run` checks everything and prints what it would do.
 
@@ -17,6 +18,7 @@ lists drafts only to a token that may write.
 import argparse, hashlib, json, os, pathlib, re, subprocess, sys
 
 SUMS = "SHA256SUMS.txt"
+LATEST = "latest.json"
 
 
 def fail(why):
@@ -31,17 +33,27 @@ def gh(*args):
 
 
 def files(tag, folder):
-    """The installer and its checksum file, after checking both."""
+    """The installer, its checksum file and what installed apps read, if it is there, after checking them."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", tag):
         fail(f"{tag!r} is not a version tag")
     installer = folder / f"Tomada_{tag[1:]}_x64-setup.exe"
     found = sorted(p.name for p in folder.iterdir())
-    if found != sorted([installer.name, SUMS]):
+    signed = LATEST in found
+    if found != sorted([installer.name, SUMS] + [LATEST] * signed):
         fail(f"expected {installer.name} and {SUMS} in {folder}, found {', '.join(found) or 'nothing'}")
     digest = hashlib.sha256(installer.read_bytes()).hexdigest()
     if (folder / SUMS).read_text(encoding="ascii") != f"{digest}  {installer.name}\n":
         fail(f"{SUMS} does not match {installer.name}, whose SHA-256 is {digest}")
-    return [str(installer), str(folder / SUMS)]
+    if signed:
+        try:
+            says = json.loads((folder / LATEST).read_text(encoding="ascii"))
+            one = says["platforms"]["windows-x86_64"]
+            good = says["version"] == tag[1:] and says["sha256"] == digest and one["url"].endswith(f"/releases/download/{tag}/{installer.name}") and bool(one["signature"])
+        except (ValueError, KeyError, TypeError):
+            good = False
+        if not good:
+            fail(f"{LATEST} is not for {installer.name}")
+    return [str(installer), str(folder / SUMS)] + [str(folder / LATEST)] * signed
 
 
 def releases(repo, tag):

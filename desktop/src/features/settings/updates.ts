@@ -2,11 +2,12 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { version as own } from "../../../package.json";
 import { devApp } from "../../devApp";
-import { isTauri } from "../../adapter/host/host";
+import { isTauri, updateDownload, updateInstall, updatePossible, updateStop, type UpdateProblem } from "../../adapter/host/host";
 
 /*
- * Whether a newer Tomada is out, from the list of releases GitHub gives anyone. Only looked at: nothing is downloaded or
- * installed, and the request carries nothing of the person's. What it answers is someone else's text, shown as text.
+ * Whether a newer Tomada is out, from the list of releases GitHub gives anyone. The request carries nothing of the
+ * person's. What it answers is someone else's text, shown as text. Nothing is downloaded or installed until the person
+ * says so (update, install); where from, and whose signature it must have, only src-tauri/src/update.rs knows.
  */
 
 const RELEASES = "https://api.github.com/repos/Timmyy3000/tomada/releases?per_page=20";
@@ -32,7 +33,20 @@ interface Updates {
   looking: boolean;
   /** The person asked, and there was no answer. */
   failed: boolean;
+  /** The version before this one, whose installer is the way back. */
+  before: string | null;
+  /** This Tomada can update itself. Else it only knows the download page. */
+  possible: boolean;
+  /** An update the person asked for. */
+  step: Step | null;
 }
+export type Step = { version: string } & (
+  | { at: "loading"; percent: number }
+  /** Here and checked: installing it closes Tomada. */
+  | { at: "ready"; refused?: true }
+  | { at: "installing" }
+  | { at: "failed"; why: Exclude<UpdateProblem, "refused" | "stopped"> }
+);
 
 const read = (key: string): string | null => {
   try {
@@ -81,6 +95,12 @@ export function newestOf(answer: unknown): Release | null {
   return newest;
 }
 
+/** The newest version in GitHub's answer that is older than this one. */
+function olderIn(answer: unknown): string | null {
+  const older = (answer as { tag_name?: unknown }[]).filter((r) => typeof r?.tag_name === "string" && r.tag_name.startsWith("v") && isNewer(own, r.tag_name.slice(1)));
+  return newestOf(older)?.version ?? null;
+}
+
 function remembered(): Pick<Updates, "auto" | "checked" | "newest"> {
   const auto = read(KEYS.auto) !== "off";
   try {
@@ -92,7 +112,8 @@ function remembered(): Pick<Updates, "auto" | "checked" | "newest"> {
   }
 }
 
-export const useUpdates = create<Updates>()(() => ({ ...remembered(), looking: false, failed: false }));
+const fresh = { looking: false, failed: false, before: null, possible: false, step: null };
+export const useUpdates = create<Updates>()(() => ({ ...remembered(), ...fresh }));
 const { getState: get, setState: set } = useUpdates;
 
 /** The newer version that is out, or null. */
@@ -110,9 +131,10 @@ export async function look(quiet = false): Promise<void> {
   try {
     const answer = await fetch(RELEASES, { headers: { accept: "application/vnd.github+json" }, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", signal: AbortSignal.timeout(PATIENCE) });
     if (!answer.ok) throw new Error(`GitHub answered ${answer.status}`);
-    const newest = newestOf(await answer.json());
+    const all: unknown = await answer.json();
+    const newest = newestOf(all);
     const checked = Date.now();
-    set({ checked, newest, looking: false });
+    set({ checked, newest, looking: false, before: olderIn(all) });
     keep(KEYS.last, JSON.stringify({ at: checked, ...newest }));
   } catch {
     set({ looking: false, failed: !quiet });
@@ -143,8 +165,45 @@ export function useDailyLook(): void {
   }, []);
 }
 
+/** Asked once: it can't change while Tomada runs. */
+export const learnPossible = (): Promise<void> => updatePossible().then((possible) => set({ possible: possible && !devApp }));
+
+/** Downloads the installer of `version`, at the person's word. */
+export async function update(version: string): Promise<void> {
+  if (get().step && get().step!.at !== "failed") return;
+  set({ step: { version, at: "loading", percent: 0 } });
+  /** Whether it is still this one: stopped, it is nobody's. */
+  const mine = () => get().step?.version === version && get().step?.at === "loading";
+  try {
+    await updateDownload(version, (percent) => mine() && set({ step: { version, at: "loading", percent } }));
+    if (mine()) set({ step: { version, at: "ready" } });
+  } catch (e) {
+    const why = e as UpdateProblem;
+    if (mine()) set({ step: why === "stopped" ? null : { version, at: "failed", why: why === "offline" || why === "wrong" ? why : "missing" } });
+  }
+}
+
+/** Stops the download, or throws away what was downloaded. */
+export function dropUpdate(): void {
+  set({ step: null });
+  void updateStop().catch(() => {});
+}
+
+/** `settle` saves what is typed and under way; `busy` says what must end first, asked again after it. */
+export async function install(settle: () => Promise<void>, busy: () => string | null): Promise<void> {
+  const step = get().step;
+  if (step?.at !== "ready" || busy()) return;
+  const { version } = step;
+  set({ step: { version, at: "installing" } });
+  // What couldn't be saved is said by `busy`.
+  await settle().catch(() => {});
+  if (busy()) return set({ step: { version, at: "ready" } });
+  // Still here afterwards: Windows didn't start it. The download is kept.
+  await updateInstall().catch(() => set({ step: { version, at: "ready", refused: true } }));
+}
+
 /** For tests: as a new start would have it. */
 export function restartUpdates(): void {
   tried = 0;
-  set({ ...remembered(), looking: false, failed: false });
+  set({ ...remembered(), ...fresh });
 }

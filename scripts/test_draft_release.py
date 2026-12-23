@@ -56,6 +56,15 @@ class DraftRelease(unittest.TestCase):
             self.assertIn(flag, command)
         self.assertEqual([pathlib.Path(p).name for p in command[3:5]], [EXE, "SHA256SUMS.txt"])
 
+    def test_takes_along_what_installed_apps_read_if_it_is_for_this_file(self):
+        says = {"version": TAG[1:], "sha256": hashlib.sha256(b"installer").hexdigest(), "platforms": {"windows-x86_64": {"url": f"https://x/releases/download/{TAG}/{EXE}", "signature": "s"}}}
+        self.put("latest.json", json.dumps(says).encode())
+        [command] = self.run_with()
+        self.assertEqual([pathlib.Path(p).name for p in command[3:6]], [EXE, "SHA256SUMS.txt", "latest.json"])
+        for wrong in ({**says, "version": "0.0.1"}, {**says, "sha256": "0"}, {"version": TAG[1:]}, []):
+            self.put("latest.json", json.dumps(wrong).encode())
+            self.assertIn("latest.json is not for", self.run_with())
+
     def test_a_rerun_replaces_the_drafts_files_and_makes_no_second_release(self):
         [command] = self.run_with(True)
         self.assertEqual(command[:3], ("release", "upload", TAG))

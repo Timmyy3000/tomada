@@ -121,6 +121,11 @@ impl Session {
         write_atomic(&self.record_path(), &serde_json::to_vec_pretty(&record).map_err(std::io::Error::other)?)
     }
 
+    /// The project the app shows, if any.
+    pub fn shown(&self) -> Option<String> {
+        self.projects.lock().unwrap_or_else(|e| e.into_inner()).first().map(|p| p.path.clone())
+    }
+
     /// What the app shows now; written at once.
     pub fn set_projects(&self, projects: Vec<Project>) -> std::io::Result<()> {
         let projects = projects.into_iter().filter(|p| Path::new(&plain(&p.path)).is_absolute()).map(|p| Project { path: plain(&p.path), ..p }).collect();
