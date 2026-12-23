@@ -176,7 +176,7 @@ describe("groups the project has", () => {
     expect(groupsOf([text("t", "Hi", 0, 9, { group: "solo" })], 30)[0]).toMatchObject({ label: "solo", group: "solo", items: [{ label: "Hi" }] });
   });
 
-  const seq = (layers: Layer[], layerGroups: LayerGroup[] = []) => ({ fps: 30, layers: withGroups(layers, layerGroups), layerGroups }) as unknown as Sequence;
+  const seq = (layers: Layer[], layerGroups: LayerGroup[] = []) => ({ fps: 30, clips: [], layers: withGroups(layers, layerGroups), layerGroups }) as unknown as Sequence;
   const state = (s: Sequence) => s.layers!.filter((l) => l.group).map((l) => [!!l.hidden, ownState(l, "hidden")]);
   const media = () => 0;
   const hide = (s: Sequence, groups: string[], ids: string[], hidden: boolean) => applyEdit(s, { type: "layerState", ids, groups, patch: { hidden } }, media as never);
