@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import { dragging } from "../../app/externalChanges";
-import { workOf, type Mark, type Trace } from "../../domain/agentWork";
+import { joined, workOf, type Mark, type Trace } from "../../domain/agentWork";
 import { PERSON, whoOf } from "../../domain/history";
 import type { BroughtStep } from "../../adapter/client";
 import type { Frames, Project } from "../../domain/types";
@@ -87,6 +87,13 @@ function makerOf(steps: readonly BroughtStep[] | undefined): By {
   return names.size === 1 ? steps[0]!.author : null;
 }
 
+/** `marks` and `more`, the marks of one piece joined. */
+const together = (marks: ReadonlyMap<string, Mark>, more: Iterable<readonly [string, Mark]>) => {
+  const out = new Map(marks);
+  for (const [id, m] of more) out.set(id, joined(out.get(id), m));
+  return out;
+};
+
 /** What each update of this project lit up, by its steps: a turn in the chat finds its own among them. The newest last. */
 let landings: { steps: readonly number[]; marks: ReadonlyMap<string, Mark> }[] = [];
 const KEPT = 500;
@@ -94,11 +101,6 @@ const KEPT = 500;
 let looking = 0;
 const LOOK_MS = 4000;
 const looksAround = () => void (looking = Date.now() + LOOK_MS);
-/** Writing somewhere: the timeline stays as it is. A slider is no field. */
-const writing = () => {
-  const el = document.activeElement;
-  return el instanceof HTMLElement && (el.isContentEditable || (el.matches("input, textarea, select") && !el.matches("[type=range]")));
-};
 
 let n = 0;
 let quiet: ReturnType<typeof setTimeout> | undefined;
@@ -171,7 +173,7 @@ export function closeAgentWork(): void {
 /** Lights up what these steps changed, and nothing anyone else did. */
 export function lightSteps(steps: readonly number[]): void {
   const mine = new Set(steps);
-  const marks = new Map(landings.filter((l) => l.steps.every((s) => mine.has(s))).flatMap((l) => [...l.marks]));
+  const marks = together(new Map(), landings.filter((l) => l.steps.every((s) => mine.has(s))).flatMap((l) => [...l.marks]));
   if (marks.size) light(marks, ++n);
 }
 
@@ -199,7 +201,7 @@ function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: 
     last: Date.now(),
     quiet: false,
     traces: [...s.traces, ...placed(work.traces, step)],
-    touched: new Map([...s.touched, ...work.ids.map((id) => [id, work.marks.get(id) ?? {}] as const)]),
+    touched: together(s.touched, work.ids.map((id) => [id, work.marks.get(id) ?? {}] as const)),
     ...(s.following && still && work.span ? { going: { ids: new Set(work.ids), span: work.span } } : {}),
   });
   light(work.marks, step);
@@ -215,7 +217,11 @@ export function useWatchAgentWork(): void {
     landings = [];
     forgetAgentWork();
     // Not the scroll itself: the timeline's own going somewhere is one too.
-    const inTimeline = (e: Event) => e.target instanceof Element && e.target.closest("[data-timeline-scroller]") && looksAround();
+    // Its scrollbars are beside what scrolls.
+    const inTimeline = (e: Event) => e.target instanceof Element && e.target.closest("[data-overlay-scroll]")?.querySelector("[data-timeline-scroller]") && looksAround();
+    // Typing, not where the focus is: after a message is sent it stays in the message box.
+    const typed = (e: Event) => !(e.target instanceof Element && e.target.matches("[type=range]")) && looksAround();
+    window.addEventListener("input", typed, true);
     const events = ["wheel", "pointerdown", "pointerup", "touchmove"] as const;
     for (const e of events) window.addEventListener(e, inTimeline, { capture: true, passive: true });
     const stop = api.subscribe((s, was) => {
@@ -227,7 +233,7 @@ export function useWatchAgentWork(): void {
       if (s.landed && s.landed !== was.landed) {
         // The film doesn't show the change yet: whatever goes wrong here must not keep it from that.
         try {
-          land(s.landed, s.project!, !s.playing && Date.now() >= looking && !writing() && !dragging() && !document.querySelector(":active"));
+          land(s.landed, s.project!, !s.playing && Date.now() >= looking && !dragging() && !document.querySelector(":active"));
         } catch (e) {
           console.warn("Tomada: what an agent changed could not be shown", e);
           forgetAgentWork();
@@ -239,6 +245,7 @@ export function useWatchAgentWork(): void {
     return () => {
       stop();
       looking = 0;
+      window.removeEventListener("input", typed, true);
       for (const e of events) window.removeEventListener(e, inTimeline, { capture: true });
     };
   }, [api]);

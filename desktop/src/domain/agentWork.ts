@@ -154,6 +154,15 @@ export function merged(spans: readonly [Frames, Frames][]): [Frames, Frames][] {
   return out;
 }
 
+/** The marks of two changes to one piece as one: all of it when either was, or when they were of different kinds. */
+export function joined(a: Mark | undefined, b: Mark): Mark {
+  if (!a) return b;
+  if (a.keys && b.keys) return { keys: [...new Set([...a.keys, ...b.keys])] };
+  if (a.keys || b.keys || a.level !== b.level) return {};
+  // Without parts it is all of the piece, or all of its sound.
+  return { ...(a.level ? { level: true } : {}), ...(a.parts && b.parts ? { parts: merged([...a.parts, ...b.parts].map(([x, y]) => [x, y])) } : {}) };
+}
+
 function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<string, Item>): void {
   const was = new Map(from.clips.map((c) => [c.id, c]));
   const is = new Map(to.clips.map((c) => [c.id, c]));

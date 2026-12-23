@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupKey, workOf } from "../agentWork";
+import { groupKey, joined, workOf } from "../agentWork";
 import type { MediaAsset, Sequence } from "../types";
 
 const media = [{ id: "raw", name: "raw.mp4" }, { id: "voice", name: "voice.wav" }] as unknown as MediaAsset[];
@@ -127,4 +127,16 @@ describe("what an agent's change did", () => {
     expect(now.says).toBe("changed the film’s settings");
     expect(now.span).toBeUndefined();
   });
+});
+
+it("joins what two changes lit up of one piece", () => {
+  expect(joined(undefined, { keys: [1] })).toEqual({ keys: [1] });
+  expect(joined({}, { keys: [1] })).toEqual({});
+  expect(joined({ parts: [[0, 5]] }, {})).toEqual({});
+  expect(joined({ keys: [1, 2] }, { keys: [2, 9] })).toEqual({ keys: [1, 2, 9] });
+  expect(joined({ parts: [[0, 5]] }, { parts: [[20, 30], [4, 8]] })).toEqual({ parts: [[0, 8], [20, 30]] });
+  expect(joined({ parts: [[0, 5]] }, { keys: [3] })).toEqual({});
+  expect(joined({ level: true, parts: [[0, 5]] }, { level: true, parts: [[9, 12]] })).toEqual({ level: true, parts: [[0, 5], [9, 12]] });
+  expect(joined({ level: true, parts: [[0, 5]] }, { level: true })).toEqual({ level: true });
+  expect(joined({ level: true }, { parts: [[0, 5]] })).toEqual({});
 });

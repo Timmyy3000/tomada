@@ -193,6 +193,20 @@ describe("an agent at work on the timeline", () => {
     expect([...document.querySelectorAll("[data-agent-lit]")].map((el) => el.closest<HTMLElement>("[data-clip-id]")!.dataset.clipId)).toEqual(["c-still"]);
   });
 
+  it("shows all of a piece again that was added in one step and animated in the next", async () => {
+    const { agent } = await setup();
+    await agent((seq) => void seq.clips.push({ ...seq.clips.find((c) => c.id === "c-title")!, id: "new", start: 200 }));
+    await agent((seq) => void (seq.clips.find((c) => c.id === "new")!.keyframes = [{ property: "scale", keys: [{ at: 0, value: 90, ease: "linear" }, { at: 20, value: 100, ease: "linear" }] }]));
+    const kinds = () => [...document.querySelectorAll<HTMLElement>('[data-clip-id="new"] [data-agent-lit]')].map((el) => el.dataset.agentLit);
+    expect(kinds()).toEqual(["key", "key"]);
+    act(() => void vi.advanceTimersByTime(LIT_MS));
+    act(() => lightSteps([1, 2]));
+    expect(kinds()).toEqual(["all"]);
+    act(() => void vi.advanceTimersByTime(QUIET_MS));
+    fireEvent.click(screen.getByRole("button", { name: "Show them" }));
+    expect(kinds()).toEqual(["all"]);
+  });
+
   it("ends with undo, redo, going back and another project", async () => {
     const { store, agent, first } = await setup();
     const s = store.getState;
@@ -249,33 +263,51 @@ describe("an agent at work on the timeline", () => {
     });
   });
 
-  it("follows only while the person isn't looking around or typing, and no more once the line is closed", async () => {
-    const { store, agent } = await setup();
-    const scroller = screen.getByTestId("timeline-scroller");
-    Object.defineProperties(scroller, { clientWidth: { configurable: true, value: 600 }, clientHeight: { configurable: true, value: 300 } });
-    act(() => store.getState().setZoom(16));
-    act(() => void vi.advanceTimersByTime(5000));
-    const step = (id: string) => agent(move(id, 15));
-    await step("c-title");
-    fireEvent.click(screen.getByRole("button", { name: "Follow" }));
-    const away = async (id: string) => {
-      scroller.scrollLeft = 0;
-      await step(id);
-      return scroller.scrollLeft > 0;
-    };
-    expect(await away("c-still")).toBe(true);
-    fireEvent.wheel(scroller);
-    expect(await away("c-still")).toBe(false);
-    act(() => void vi.advanceTimersByTime(5000));
-    const field = document.body.appendChild(document.createElement("input"));
-    field.focus();
-    expect(await away("c-still")).toBe(false);
-    field.type = "range";
-    expect(await away("c-still")).toBe(true);
-    field.remove();
-    act(() => void vi.advanceTimersByTime(QUIET_MS));
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(await away("c-still")).toBe(false);
+  describe("Follow", () => {
+    /** Followed, with the timeline zoomed in: whether the view goes along with the next change, far from where it is. */
+    async function followed() {
+      const { store, agent } = await setup();
+      const scroller = screen.getByTestId("timeline-scroller");
+      Object.defineProperties(scroller, { clientWidth: { configurable: true, value: 600 }, clientHeight: { configurable: true, value: 300 } });
+      act(() => store.getState().setZoom(16));
+      act(() => void vi.advanceTimersByTime(5000));
+      await agent(move("c-title", 15));
+      fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+      const goes = async () => {
+        scroller.scrollLeft = 0;
+        await agent(move("c-still", 15));
+        return scroller.scrollLeft > 0;
+      };
+      return { scroller, goes };
+    }
+
+    it("waits after a scroll, by the wheel or the scrollbar beside the timeline, and ends with the line", async () => {
+      const { scroller, goes } = await followed();
+      expect(await goes()).toBe(true);
+      for (const look of [() => fireEvent.wheel(scroller), () => fireEvent.pointerUp(scroller.parentElement!.querySelector('[data-axis="x"]')!)]) {
+        look();
+        expect(await goes()).toBe(false);
+        act(() => void vi.advanceTimersByTime(5000));
+      }
+      act(() => void vi.advanceTimersByTime(QUIET_MS));
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(await goes()).toBe(false);
+    });
+
+    it("waits while the person types, not for a field that only has the focus", async () => {
+      const { goes } = await followed();
+      // It stays in the message box while the agent works on what was sent.
+      const field = document.body.appendChild(document.createElement("input"));
+      field.focus();
+      expect(await goes()).toBe(true);
+      fireEvent.input(field, { target: { value: "a" } });
+      expect(await goes()).toBe(false);
+      act(() => void vi.advanceTimersByTime(5000));
+      field.type = "range";
+      fireEvent.input(field, { target: { value: "20" } });
+      expect(await goes()).toBe(true);
+      field.remove();
+    });
   });
 
   it("draws one stretch for keys by the hundred", async () => {
