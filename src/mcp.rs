@@ -59,14 +59,14 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 }
 
 pub fn tools() -> Value {
-    let project = json!({ "type": "string", "description": "Project file path relative to the workspace root, ending in .toma" });
-    let revision = json!({ "type": "integer", "description": "Revision to read. Defaults to the head." });
+    let project = json!({ "type": "string", "description": "The project's .toma file" });
+    let revision = json!({ "type": "integer", "description": "Default: the head" });
     let expected = json!({ "type": "integer", "description": "The head revision this edit was planned against. The edit is refused if the head has moved." });
     let time = |what: &str| json!({ "type": ["string", "integer"], "description": format!("{what}. Seconds, 2 or \"3/2\"") });
     let branch = json!({ "type": "string", "description": "Branch to edit. Default main. Create others with branch_create." });
     let render_branch = json!({ "type": "string", "description": "Render the tip of this branch, read once when the call starts. Not with revision. Default: main's tip." });
-    let range_start = time("Start of the range, widened to a whole frame. Default 0");
-    let range_end = time("End of the range (exclusive), widened to a whole frame. Default the end of the timeline");
+    let range_start = time("Start, widened to a whole frame. Default 0");
+    let range_end = time("End (exclusive), widened to a whole frame. Default the end");
     let region = json!({ "type": "object", "description": "Part of the canvas to look at, in its pixels", "properties": { "x0": { "type": "integer" }, "y0": { "type": "integer" }, "x1": { "type": "integer" }, "y1": { "type": "integer" } }, "required": ["x0", "y0", "x1", "y1"] });
     let drawn_item = json!({ "type": "object" });
     let clean = json!({ "type": "boolean", "description": "Draw without the frame cache" });
@@ -518,7 +518,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
         tool("asset_import", "Embed a PNG, an OTF/TTF font or an SVG from the workspace. For a font, path can name a bundled one, DM Sans or Noto Sans (Greek, Cyrillic, Vietnamese), with a weight (400, 500, 600, 700): DM Sans 700. Returns its hash, which edits refer to. Not an edit. An SVG must be paths only (path and g, viewBox, transforms, fill, fill-rule, opacities, and stroke with stroke-width, butt caps and mitre joins); anything else, such as a gradient, dash, round cap, rect or text, is refused.",
             json!({ "project": project, "path": { "type": "string", "description": "Path from the workspace root, or a bundled font's name" }, "kind": { "enum": ["image", "font", "svg"] } }),
             &["project", "path", "kind"]),
-        tool("edit_apply", &format!("Commit ops as one revision, all or none. Returns the revision, stored ops (with ids) and notes when an op changed more than asked, or nothing and was left out. layers has the box of each changed layer, settled, and canvas edges it leaves. A repeated batch_id gives the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
+        tool("edit_apply", &format!("Commit ops as one revision, all or none. Returns stored ops (with ids), notes on what changed unasked or was left out, and the box of each changed layer, settled, with the canvas edges it leaves. A repeated batch_id gives the first result. Each op is {{\"op\": name, ...fields}}, ? = optional: {}", op_summary(&ops)),
             json!({ "project": project, "expected_revision": expected, "ops": ops,
                     "batch_id": { "type": "string", "description": "Optional retry key, unique per intended edit" },
                     "label": { "type": "string", "description": "Optional short note on why the edit was made" },
@@ -1009,7 +1009,7 @@ mod tests {
         let listed = tools();
         let ops = &listed.as_array().unwrap().iter().find(|t| t["name"] == "edit_apply").unwrap()["inputSchema"]["properties"]["ops"]["items"]["oneOf"];
         let ops: Vec<&str> = ops.as_array().unwrap().iter().map(|o| o["properties"]["op"]["const"].as_str().unwrap()).collect();
-        let known = ["stale_revision", "frame_rate", "source_in", "colour_adjust", "loudness_target"];
+        let known = ["stale_revision", "frame_rate", "source_in", "colour_adjust", "soft_shadow", "block_wipe", "loudness_target"];
         for word in INSTRUCTIONS.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).filter(|w| w.contains('_')) {
             assert!(TOOLS.contains(&word) || ops.contains(&word) || known.contains(&word), "{word} is no tool or operation");
         }
