@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EnginePicture } from "../../../adapter/engine/engineClient";
-import { picturesAt } from "../playback";
+import { continues, picturesAt } from "../playback";
 import { planOf } from "../picturePlan";
 import { NO_ROOM, PictureQueue, type PictureWork } from "../pictureQueue";
 import { stretchesOf, withPrepared } from "../useEnginePicture";
@@ -42,6 +42,15 @@ describe("what only the engine can draw", () => {
     expect(of([]).engineOnly(0, 300)).toBe(false);
     const p = of(["logo"]);
     expect([p.engineOnly(0, 120), p.engineOnly(120, 180), p.engineOnly(180, 300)]).toEqual([false, true, false]);
+  });
+
+  it("leaves a clip at another speed to the engine, and takes no piece at another speed for its going on", () => {
+    const p = plan({ clips: [clip("a", "0", "5"), clip("b", "5", "5", { speed: "2" })] });
+    expect([p.engineOnly(0, 150), p.engineOnly(150, 300)]).toEqual([false, true]);
+    const piece = { assetId: "m", start: 0, sourceIn: 0, duration: 30 };
+    expect(continues({ ...piece, speed: 2 }, { ...piece, start: 30, sourceIn: 60, speed: 2 })).toBe(true);
+    expect(continues({ ...piece, speed: 2 }, { ...piece, start: 30, sourceIn: 30 })).toBe(false);
+    expect(continues(piece, { ...piece, start: 30, sourceIn: 30 })).toBe(true);
   });
 
   it("leaves a video drawn with its transparency to the engine, and another clip of the same file to the viewer", () => {

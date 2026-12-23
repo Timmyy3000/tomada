@@ -31,9 +31,9 @@ export function Section({ title, state, action, open, onToggle, children }: { ti
  * A property: its name, its controls at the right, and the place of its keyframe mark, kept free when it has none so
  * that every row lines up. Why a field wasn't saved takes the line below.
  */
-export function PropertyRow({ label, keys, children, ...rest }: HTMLAttributes<HTMLDivElement> & { label: ReactNode; /** A KeyDiamond. */ keys?: ReactNode }) {
+export function PropertyRow({ label, wide, keys, children, ...rest }: HTMLAttributes<HTMLDivElement> & { label: ReactNode; /** The label takes the room it needs, where the control is small. */ wide?: boolean; /** A KeyDiamond. */ keys?: ReactNode }) {
   return (
-    <div {...rest} className={styles.row}>
+    <div {...rest} className={styles.row} data-wide={wide || undefined}>
       <span className={styles.label}>{label}</span>
       <span className={styles.controls}>{children}</span>
       <span className={styles.keys}>{keys}</span>

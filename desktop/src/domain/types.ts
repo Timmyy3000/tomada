@@ -104,6 +104,8 @@ export interface Clip {
   duration: Frames;
   /** Of an image: the same at every time, so it has no end of its own and `sourceIn` stays 0. */
   still?: true;
+  /** How fast it goes through its file, where that isn't as filmed: 0 holds one frame, below 0 goes back from `sourceIn` (domain/speed.ts). */
+  speed?: number;
   /** Clips sharing a link group move together (picture + its sound). */
   linkId?: Id;
   /*

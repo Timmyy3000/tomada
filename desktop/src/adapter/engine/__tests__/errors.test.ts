@@ -24,6 +24,18 @@ describe("engine errors in plain words", () => {
     noInternals(out.text);
   });
 
+  it("says what stands in the way of another speed", () => {
+    const says = (m: string) => plainEngineError("invalid_op", `ops[0]: ${m}${FOOTER}`).text;
+    const out = [
+      says('clip "talk" would last 8 s and needs 2 s more room before clip "next" at 6 s. Give push true to move the later clips along, or a duration that fits'),
+      says('clip "next-sound", which is linked to "next", has to move along to 4 s, where clip "music" is in the way; move or trim that one first, or unlink it with link_clips'),
+      says('clip "talk-sound" would be at 1 .. 9 s to stay in step, where clip "music" is until 3 s; move or trim that one first'),
+      says('the hold cuts the sound of clip "talk" at 1/2 s, and "talk-sound" fades in until 1 s: hold another frame or for another duration, or shorten the fade with set_fade first'),
+    ];
+    expect(out.map((t) => t.split(/[.:]/)[0])).toEqual(["The next clip is in the way", "The later clips can’t all move along", "Its picture or sound would land on another clip", "The sound fades in or out at this frame"]);
+    out.forEach(noInternals);
+  });
+
   it("strips the op index and the not-committed footer", () => {
     expect(cleanEngineMessage(`ops[12]: something odd happened${FOOTER}`)).toBe("Something odd happened.");
     expect(cleanEngineMessage(`ops[0]: no footer here`)).toBe("No footer here.");

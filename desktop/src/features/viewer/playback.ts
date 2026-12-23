@@ -1,5 +1,6 @@
 import { clipEnd, clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
+import { sourceAt } from "../../domain/speed";
 import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
 import { trace } from "./trace";
@@ -17,7 +18,7 @@ const layerFor = (clip: Clip, asset: MediaAsset, frame: Frames, fps: number): La
   clip,
   asset,
   // Past its own ends a clip runs on in its source (a dissolve); before the file starts it holds the first frame.
-  time: Math.max(0, (frame - clip.start + clip.sourceIn) / fps),
+  time: Math.max(0, sourceAt(clip, frame - clip.start) / fps),
 });
 
 /** Picture layers preview decodes at once (each is a decoding element); the export composites them all. */
@@ -241,13 +242,15 @@ export interface Shown {
   start?: Frames;
   sourceIn?: Frames;
   duration?: Frames;
+  /** Of the clip, where it isn't as filmed. */
+  speed?: number;
 }
 
 /** True when `next` carries straight on from `prev`: same file, adjacent on the timeline, contiguous in the source. */
 export function continues(prev: Shown | undefined, next: Shown | undefined): boolean {
   if (!prev || !next || prev.assetId !== next.assetId) return false;
   if (prev.start === undefined || next.start === undefined) return prev.start === next.start;
-  return prev.start + prev.duration! === next.start && prev.sourceIn! + prev.duration! === next.sourceIn;
+  return prev.speed === next.speed && prev.start + prev.duration! === next.start && prev.sourceIn! + prev.duration! * (prev.speed ?? 1) === next.sourceIn;
 }
 
 /** Whether the change from `prev` to `next` is a cut that needs a seek. */
@@ -257,5 +260,5 @@ export function isCut(prev: Shown | undefined, next: Shown | undefined): boolean
   return !continues(prev, next);
 }
 
-export const shownOf = (layer: { asset: { id: string }; clip?: { start: Frames; sourceIn: Frames; duration: Frames } } | null | undefined): Shown | undefined =>
-  layer ? { assetId: layer.asset.id, ...(layer.clip ? { start: layer.clip.start, sourceIn: layer.clip.sourceIn, duration: layer.clip.duration } : {}) } : undefined;
+export const shownOf = (layer: { asset: { id: string }; clip?: { start: Frames; sourceIn: Frames; duration: Frames; speed?: number } } | null | undefined): Shown | undefined =>
+  layer ? { assetId: layer.asset.id, ...(layer.clip ? { start: layer.clip.start, sourceIn: layer.clip.sourceIn, duration: layer.clip.duration, ...(layer.clip.speed === undefined ? {} : { speed: layer.clip.speed }) } : {}) } : undefined;

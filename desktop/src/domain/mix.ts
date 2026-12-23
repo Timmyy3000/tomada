@@ -79,6 +79,10 @@ export function heard(seq: Sequence, trackId: Id): boolean {
   return isSoundTrack(seq.tracks.find((t) => t.id === trackId)) && isAudible(seq, trackId);
 }
 
+/** Whether a clip that is heard goes at another speed than it was recorded: only the engine plays that. */
+export const heardAtSpeed = (seq: Sequence, at?: Frames): boolean =>
+  seq.clips.some((c) => c.speed !== undefined && heard(seq, c.trackId) && (at === undefined || (at >= c.start && at < clipEnd(c))));
+
 /** The engine's levels, or the demo's per-clip sound in the same terms. */
 export function levelsOf(c: Clip, fps: number, frame: Frames): ClipLevels {
   if (c.levels) return c.levels;
@@ -171,6 +175,8 @@ export function mixAt(seq: Sequence, media: MediaAsset[], frame: Frames): { voic
     if (!isSoundTrack(track)) continue;
     const gain = levelAt(seq, c, t);
     if (gain <= 0) continue;
+    // Only the engine plays sound at another speed (heardAtSpeed); without it there is none, not the wrong one.
+    if (c.speed !== undefined) continue;
     voices.push({ clip: c, asset, time: (frame - c.start + c.sourceIn) / seq.fps, gain });
   }
   voices.sort((a, b) => b.gain - a.gain);

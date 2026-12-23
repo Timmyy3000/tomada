@@ -1,9 +1,10 @@
-import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { memo, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { beginItemDrag } from "../../app/dnd/itemDrag";
 import type { EditOp } from "../../domain/edits";
-import { Link2 } from "lucide-react";
+import { Link2, Pause, Rewind } from "lucide-react";
 import { create } from "zustand";
 import { levelsOf } from "../../domain/mix";
+import { backwards, holds, pace, percent, room, sourceSpan, speedWords } from "../../domain/speed";
 import { formatCompact } from "../../domain/time";
 import type { Clip, Frames, MediaAsset, Track } from "../../domain/types";
 import { clampTrim } from "./editMath";
@@ -23,10 +24,12 @@ export interface ClipHandlers {
   down: (e: ReactPointerEvent<HTMLElement>, clip: Clip) => void;
   trim: (e: ReactPointerEvent<HTMLElement>, clip: Clip, edge: "start" | "end") => void;
   select: (clip: Clip) => void;
+  /** Its menu, under the pointer or, from the keyboard, under the clip. */
+  menu: (e: ReactMouseEvent<HTMLElement>, clip: Clip) => void;
   /** A finished clip volume drag (10D): one edit. */
   gain: (op: EditOp, label: string) => void;
 }
-export const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, gain: () => {} };
+export const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, menu: () => {}, gain: () => {} };
 export const NO_HANDLERS_REF = { current: NO_HANDLERS };
 
 /** A sound clip's side padding and least width keep its box this wide, however short its time (.clip[data-audio]). */
@@ -36,6 +39,8 @@ const usePointed = create<{ link: string | null }>()(() => ({ link: null }));
 
 /** From this width (px) a clip has room for the marks of what is on it. */
 const MARKED = 60;
+/** And from this one for a sign that it stands still or goes back. */
+const SIGNED = 14;
 /** The least a sound clip's shown name takes, by name: measured once, not each time its clip comes into view. */
 const shortestNames = new Map<string, number>();
 
@@ -140,11 +145,20 @@ export const ClipView = memo(function ClipView({
   // The colour chosen for the track, else what the clip is (data-tone). Never changes the video.
   const style = { left: timeToX(start, ppf), width, height, ...(t.color ? { "--clip-tint": colorVar(t.color) } : {}) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
-  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${linked ? `, ${linked}` : ""}${state}`;
+  const speed = speedWords(clip);
+  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${speed ? `, ${speed.charAt(0).toLowerCase()}${speed.slice(1)}` : ""}${linked ? `, ${linked}` : ""}${state}`;
+  // How fast it goes, before its name: 80%, two arrows for backwards, and how long a frame stands still.
+  // On a short clip its sign alone, in the place of the name.
+  const tag = speed && width > SIGNED && (width > MARKED || holds(clip) || backwards(clip)) && (
+    <span className={styles.speed} data-speed aria-hidden>
+      {holds(clip) ? <Pause size={11} strokeWidth={1} fill="currentColor" /> : backwards(clip) && <Rewind size={12} strokeWidth={1} fill="currentColor" />}
+      {width > MARKED && (holds(clip) ? `${(dur / fps).toFixed(2)} s` : percent(clip) !== 100 && `${percent(clip)}%`)}
+    </span>
+  );
   const chain = clip.linkId !== undefined && (pointed || selected) && width > MARKED && <Link2 size={12} className={styles.chain} data-linked aria-hidden />;
   const levels = audio && (over || selected) ? levelsOf(clip, fps, 0) : null;
   const pps = (drawW / dur) * fps;
-  const wave = audio && <Waveform asset={asset} sourceIn={clip.sourceIn} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />;
+  const wave = audio && <Waveform asset={asset} sourceIn={sourceSpan(clip)[0]} pace={pace(clip)} back={backwards(clip)} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />;
   const body = (
     <div
       className={styles.clip}
@@ -180,6 +194,10 @@ export const ClipView = memo(function ClipView({
         }
         on.current.down(e, clip);
       }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        if (!picking) on.current.menu(e, clip);
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter") {
           e.preventDefault();
@@ -192,6 +210,7 @@ export const ClipView = memo(function ClipView({
           {wave}
           {lit && <PieceLit lit={lit} over width={drawW} ppf={drawW / dur} wave={wave} />}
           {/* Hidden by visibility, not display: it keeps its real width, so the measurement above never flickers. */}
+          {!nameHidden && tag}
           <span ref={nameRef} className={styles.name} data-hidden={nameHidden || undefined}>
             {name}
           </span>
@@ -217,7 +236,8 @@ export const ClipView = memo(function ClipView({
         <>
           {!clip.text && <ClipThumb asset={asset} />}
           {lit && <PieceLit lit={lit} over={!clip.text} width={width} ppf={ppf} />}
-          {width >= 18 && <span className={styles.name}>{clip.text?.words || name}</span>}
+          {tag}
+          {width >= 18 && !(tag && width <= MARKED) && <span className={styles.name}>{clip.text?.words || name}</span>}
           {chain}
           <UnplayableMark asset={asset} className={styles.unplayable} />
           {width > MARKED && <ClipFxBadge clip={clip} />}
@@ -261,15 +281,14 @@ function keyframeTimes(clip: Clip): Frames[] {
 
 /** The source left outside the clip on the edge being trimmed, while that makes the clip longer. */
 export function TrimGhost({ clip, asset, edge, delta, ppf }: { clip: Clip; asset: MediaAsset; edge: "start" | "end"; delta: Frames; ppf: number }) {
-  if (clip.still) return null;
+  if (clip.still || holds(clip)) return null;
   const d = clampTrim(clip, edge, delta, asset.duration);
   if (edge === "start" ? d >= 0 : d <= 0) return null;
-  const start = edge === "start" ? clip.start + d : clip.start;
-  const sourceIn = edge === "start" ? clip.sourceIn + d : clip.sourceIn;
-  const dur = edge === "start" ? clip.duration - d : clip.duration + d;
   // The part of the source left outside the clip on the edge being trimmed.
-  const from = edge === "start" ? Math.max(0, start - sourceIn) : start + dur;
-  const to = edge === "start" ? start : start + (asset.duration - sourceIn);
+  const free = room(clip, asset.duration);
+  const until = clip.start + clip.duration;
+  const from = edge === "start" ? Math.max(0, clip.start - free.start) : until + d;
+  const to = edge === "start" ? clip.start + d : until + free.end;
   if (to - from <= 0) return null;
   return <span className={styles.ghost} style={{ left: timeToX(from, ppf), width: timeToX(to - from, ppf) }} aria-hidden />;
 }

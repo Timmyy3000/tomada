@@ -1,3 +1,4 @@
+import { sourceSpan } from "./speed";
 import { cuesOf } from "./captions";
 import { groupName, groupsOf, type Layer } from "./layers";
 import { framesText } from "./time";
@@ -44,9 +45,9 @@ const trackKey = (id: Id) => `track:${id}`;
 /** What a track is called where a person sees it. */
 export type TrackName = (track: Track, all: readonly Track[]) => string;
 
-type Did = "added" | "took" | "cut" | "moved" | "trimmed" | "keys" | "level" | "changed";
+type Did = "added" | "took" | "cut" | "moved" | "trimmed" | "speed" | "keys" | "level" | "changed";
 /** The order they are said in, the first being where the timeline goes. */
-const ORDER: Did[] = ["added", "took", "cut", "moved", "trimmed", "level", "keys", "changed"];
+const ORDER: Did[] = ["added", "took", "cut", "moved", "trimmed", "speed", "level", "keys", "changed"];
 
 interface Item {
   did: Did;
@@ -173,7 +174,7 @@ export function joined(a: Mark | undefined, b: Mark): Mark {
 function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<string, Item>): void {
   const was = new Map(from.clips.map((c) => [c.id, c]));
   const is = new Map(to.clips.map((c) => [c.id, c]));
-  const ends = (c: Clip) => [c.sourceIn, c.sourceIn + c.duration] as const;
+  const ends = sourceSpan;
   /** A clip cut in pieces keeps its id on one of them: the others are of its file, from what it no longer shows. */
   const pieces = new Map<Id, Clip[]>();
   for (const c of to.clips) {
@@ -199,6 +200,11 @@ function clipsChanged(from: Sequence, to: Sequence, work: Work, items: Map<strin
       const all = [c, ...cut].sort((a, b) => a.start - b.start);
       for (const [i, p] of all.entries()) if (i) work.traces.push({ of: c.id, start: p.start, end: p.start, cut: true });
       items.set(c.id, { did: "cut", by: old.duration - all.reduce((sum, p) => sum + p.duration, 0), start: all[1]!.start, end: all[1]!.start });
+      continue;
+    }
+    if (old.speed !== c.speed) {
+      work.marks.set(c.id, {});
+      items.set(c.id, { did: "speed", ...clipSpan(c) });
       continue;
     }
     if (old.start !== c.start || old.duration !== c.duration || old.trackId !== c.trackId) {
@@ -443,6 +449,8 @@ function inWords(said: readonly Said[], fps: number): string {
         if (!by) return `changed how loud ${what} ${one ? "is" : "are"}`;
         return `made ${what} ${loudness(by)}`;
       }
+      case "speed":
+        return `changed how fast ${what} ${one ? "goes" : "go"}`;
       case "keys":
         return `changed how ${what} ${one ? "moves" : "move"}`;
       case "changed":

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
 import { linkWords } from "../../domain/pairs";
+import { ClipMenu } from "./ClipMenu";
+import type { MenuPlace } from "./PlacedMenu";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
 import { useItemDrag } from "../../app/dnd/itemDrag";
 import { leaveField } from "../../app/spaceKey";
@@ -68,6 +70,8 @@ function TimelineBody({ project }: { project: Project }) {
   /** The sound row whose link to the picture row above shows as a chain (either role icon hovered or focused). */
   const [linkHover, setLinkHover] = useState<Id | null>(null);
   const [trackMenu, setTrackMenu] = useState<Id | null>(null);
+  const [clipMenu, setClipMenu] = useState<{ at: MenuPlace; back: HTMLElement } | null>(null);
+  const closeClipMenu = useCallback(() => setClipMenu(null), []);
   const roleButtons = useRef(new Map<Id, HTMLButtonElement>());
 
   const seq = project.sequence;
@@ -382,6 +386,13 @@ function TimelineBody({ project }: { project: Project }) {
     down: onClipPointerDown,
     trim: onTrimPointerDown,
     select: (c) => (api.getState().picking ? pickClip(c) : api.getState().selectClips(withLinked(seq, [c.id]))),
+    menu: (e, c) => {
+      const s = api.getState();
+      if (!s.selectedClipIds.includes(c.id)) s.selectClips(withLinked(seq, [c.id]));
+      const r = e.currentTarget.getBoundingClientRect();
+      // From the keyboard there is no pointer: the menu goes under the clip.
+      setClipMenu({ at: e.button === 2 ? { x: e.clientX, y: e.clientY } : { x: Math.max(r.left, 0), y: r.bottom + 4 }, back: e.currentTarget });
+    },
     gain: onGain,
   };
   const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
@@ -592,6 +603,7 @@ function TimelineBody({ project }: { project: Project }) {
       </OverlayScroll>
       {!empty && <EdgeTab scroller={scrollerRef} heads={heads} ppf={ppf} fps={fps} />}
       {mixer && !empty && <MasterStrip seq={seq} width={heads} loud={loud} setLoud={setLoud} />}
+      {clipMenu && !picking && <ClipMenu at={clipMenu.at} back={clipMenu.back} onClose={closeClipMenu} />}
       {(picking || tool === "razor") && <PointedClip mode={picking ? "pick" : "razor"} frameAt={frameAtClient} />}
     </div>
   );

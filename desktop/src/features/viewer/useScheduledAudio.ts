@@ -1,9 +1,9 @@
 import { useEffect, useRef, type RefObject } from "react";
 import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
-import { heard } from "../../domain/mix";
+import { heard, heardAtSpeed } from "../../domain/mix";
 import type { EditorStore } from "../../state/store";
-import { scheduledRoute, setTrackMetersUnavailable } from "./mixer";
+import { reopenAt, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
 import { sampleOfFrame, Scheduler } from "./scheduler";
 
 /** Debug build for the 0046 gate: a one-shot PCM capture (capture/). Compiled out otherwise. */
@@ -18,7 +18,8 @@ import { trace } from "./trace";
  * Scheduled preview audio behind a switch (decisions 0046, 0047). Off by default: preview sound plays through media
  * elements as before. On (`localStorage["tomada.scheduledAudio"] = "1"`, or a build with VITE_SCHEDULED_AUDIO=1):
  * the timeline's sound comes mixed from the engine, and the picture follows it. Source preview and reverse play
- * keep their element behaviour.
+ * keep their element behaviour. Whatever the switch says, a film where a clip that is heard goes at another speed plays
+ * this way: a media element can't.
  */
 export function scheduledAudioSwitch(): boolean {
   if (import.meta.env.VITE_SCHEDULED_AUDIO === "1") return true;
@@ -56,13 +57,19 @@ export interface AudioDriver {
 }
 
 /**
- * Whether the timeline plays through the scheduler here: the switch is on, the client can, and the one context
+ * Whether the timeline plays through the scheduler here: the switch is on or the film needs it, the client can, and the one context
  * runs (or can be made to run) at the project's sample rate. Decided before Play, never mid-play.
  */
 export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean): boolean {
-  if (isSource || !scheduledAudioSwitch()) return false;
-  const r = api.getState().client.previewAudio?.(project.id);
-  return !!r && !!scheduledRoute(r.pin.rate);
+  const must = !isSource && heardAtSpeed(project.sequence);
+  const r = must || (!isSource && scheduledAudioSwitch()) ? api.getState().client.previewAudio?.(project.id) : null;
+  const rate = r?.pin.rate;
+  const can = rate !== undefined && !!scheduledRoute(rate);
+  // The sound may have begun at the speakers' own rate, before there was such a clip.
+  useEffect(() => {
+    if (must && rate !== undefined && !can) reopenAt(rate);
+  }, [must, rate, can]);
+  return can;
 }
 
 /**

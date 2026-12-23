@@ -97,6 +97,7 @@ export function FrameMessages({
   cantHear,
   hiddenLayers,
   dropped,
+  unheard,
 }: {
   /** The Source file being shown, undefined on the timeline. */
   source: MediaAsset | undefined;
@@ -119,6 +120,8 @@ export function FrameMessages({
   /** Picture layers and sounds the preview leaves out. */
   hiddenLayers: number;
   dropped: number;
+  /** A sound at another speed is here, which only the engine plays, and it isn't playing it. */
+  unheard: boolean;
 }) {
   const api = useEditorApi();
   const engineHasIt = (!!source || trying) && !!api.getState().client.enginePicture;
@@ -155,7 +158,13 @@ export function FrameMessages({
           </span>
         </div>
       )}
-      {!cantShow && !cantHear && !hiddenLayers && dropped > 0 && (
+      {!cantShow && !cantHear && !hiddenLayers && unheard && (
+        <div className={styles.cantHear} role="status" data-unheard>
+          <VolumeX size={14} aria-hidden />
+          <span>The sound of a clip at another speed can’t be played here. It is in the export.</span>
+        </div>
+      )}
+      {!cantShow && !cantHear && !hiddenLayers && !unheard && dropped > 0 && (
         <div className={styles.cantHear} role="status">
           <Volume2 size={14} aria-hidden />
           <span>
