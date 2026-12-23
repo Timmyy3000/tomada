@@ -1,5 +1,10 @@
 # Changelog
 
+## After 0.4.0
+
+- The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
+- `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
+
 ## Unreleased
 
 - **`glow`** and **`soft_shadow`**, for words, graphics and clips: light that spreads from what is lit, and a shadow that also falls outside a clip smaller than the frame.

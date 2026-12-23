@@ -129,7 +129,7 @@ fn over_mcp_the_samples_travel_once() {
     };
     ask(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "player", "version": "0" } }));
     let tools = ask(2, "tools/list", json!({}));
-    assert!(tools["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "render_pcm_window"), "found by capability");
+    assert!(tools["result"]["tools"].as_array().unwrap().iter().all(|t| t["name"] != "render_pcm_window"), "for apps: served by its name, and not shown to agents");
     let reply = ask(3, "tools/call", json!({ "name": "render_pcm_window", "arguments": { "project": P, "revision": revision, "start_sample": 100, "n_samples": 2400, "tracks": [0, 1] } }));
     let result = &reply["result"];
     assert_eq!(result["isError"], false, "{reply}");

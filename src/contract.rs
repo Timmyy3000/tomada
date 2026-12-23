@@ -2585,7 +2585,12 @@ pub enum Request {
     },
 }
 
-/// MCP tool names, one per [`Request`] variant, in listing order.
+/// Tools an app calls by name and an agent has no use for: served like the
+/// others, and left out of `tools/list`.
+pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff"];
+
+/// MCP tool names, one per [`Request`] variant. Those in `tools/list`, which
+/// are all but [`FOR_APPS`], are listed in this order.
 pub const TOOLS: &[&str] = &[
     "project_create",
     "project_status",
