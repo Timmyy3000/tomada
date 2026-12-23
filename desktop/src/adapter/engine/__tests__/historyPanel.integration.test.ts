@@ -54,7 +54,7 @@ describe.skipIf(!BIN)("the film's history (TOMADA_MCP)", { timeout: 60_000 }, ()
     const film = async () => {
       const rows = await steps();
       const byId = new Map(rows.map((r) => [r.id, r]));
-      return [...inFilm(byId, rows[0]!.id).edits].sort((a, b) => a - b).map((n) => byId.get(n)!.label ?? "back");
+      return [...inFilm(byId, rows[0]!.id).edits].sort((a, b) => a - b).map((n) => (byId.get(n)!.of === undefined ? byId.get(n)!.label : "back"));
     };
 
     await agent("claude", "one");
