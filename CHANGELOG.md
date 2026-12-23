@@ -7,7 +7,7 @@
 - An effect that changes over time goes on through a split or a trim of a photo or a logo, as it does on video.
 - A small logo with an effect or a blur has edges as smooth as without.
 - A matte video can mask a photo or a logo, and plays from where the picture starts.
-- Contract 0.49.0. A project with any of these answers `newer_format` in an older engine.
+- Contract 0.49.0. A project with a number, timed words, a matte on a picture, or a picture that was split or trimmed at its start answers `newer_format` in an older engine.
 - The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
 - `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
 - A path in a folder that does not exist says so, with `not_found`. It said `unsafe_path`.

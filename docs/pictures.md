@@ -46,4 +46,4 @@ A group's keys count in seconds of the timeline and a clip's from the clip's own
 - An effect on a small logo is drawn at the size the logo fits the canvas at and made smaller after that. A `radius` or another size in pixels shrinks with it.
 - A picture that 0.4.0 split or trimmed at its start keeps the clock it was given then, which began again at 0.
 
-A project with a picture in it needs contract 0.48.0. An older engine answers `newer_format`.
+A project with a picture in it needs contract 0.48.0, and 0.49.0 once one was split, trimmed at its start or given a matte. An older engine answers `newer_format`.
