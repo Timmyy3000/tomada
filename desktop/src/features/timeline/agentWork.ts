@@ -21,6 +21,10 @@ export const TRACE_MS = 3200;
 export const QUIET_MS = 20_000;
 /** More than this at once is white without a shimmer: each one that moves costs the graphics card a layer. */
 const MOST = 60;
+/** While the film plays, more than this at once is one lit stretch. */
+const FEW = 12;
+/** And it is worked out when the page has a moment, or after this long (ms). */
+const LATE_MS = 500;
 /** A stretch of sound draws its waveform once more: it counts for this many. */
 const LEVEL_COST = 6;
 /** The steps the line lists. */
@@ -60,6 +64,8 @@ interface AgentWork {
   quiet: boolean;
   marks: ReadonlyMap<string, Lit>;
   traces: readonly PlacedTrace[];
+  /** Where many pieces changed at once while the film played. */
+  stretch: { n: number; span: [Frames, Frames] } | null;
   /** Everything it touched, for Show them. */
   touched: ReadonlyMap<string, Mark>;
   /** The timeline goes where it works. */
@@ -68,7 +74,7 @@ interface AgentWork {
   going: { ids: ReadonlySet<string>; span?: Step["span"] } | null;
 }
 
-const NOTHING = { by: undefined, steps: [], count: 0, last: 0, quiet: false, marks: new Map(), traces: [], touched: new Map(), going: null } satisfies Partial<AgentWork>;
+const NOTHING = { by: undefined, steps: [], count: 0, last: 0, quiet: false, marks: new Map(), traces: [], stretch: null, touched: new Map(), going: null } satisfies Partial<AgentWork>;
 export const useAgentWork = create<AgentWork>()(() => ({ ...NOTHING, following: false }));
 const { getState: get, setState: set } = useAgentWork;
 
@@ -161,7 +167,7 @@ function placed(traces: readonly Trace[], step: number): PlacedTrace[] {
 /** Forgets it all: the line was closed, the person went on editing, or another project is open. */
 export function forgetAgentWork(): void {
   clearTimeout(quiet);
-  if (get().steps.length || get().marks.size || get().traces.length) set(NOTHING);
+  if (get().steps.length || get().marks.size || get().traces.length || get().stretch) set(NOTHING);
 }
 
 /** The line was closed: the timeline follows nobody. */
@@ -184,13 +190,18 @@ export function showAgain(ids: readonly string[], span?: Step["span"]): void {
   set({ going: { ids: new Set(ids), span } });
 }
 
-function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: Project, still: boolean): void {
+/**
+ * `late`: the film plays, and shows the change already. Then nothing moves, and nothing is drawn that needs the
+ * timeline as it was. `over`: the person has edited since, so it is only kept for its turn in the chat.
+ */
+function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: Project, still: boolean, { late = false, over = false } = {}): void {
   const by = makerOf(steps);
   // Tomada open twice: the person went on editing in the other one.
   if (by && whoOf(by) === "you") return forgetAgentWork();
   const work = workOf(from, to, project.media);
   if (!work) return;
   if (steps?.length) landings = [...landings, { steps: steps.map((x) => x.revision), marks: work.marks }].slice(-KEPT);
+  if (over) return;
   if (get().steps.length && get().by !== by) forgetAgentWork();
   const step = ++n;
   const s = get();
@@ -200,15 +211,24 @@ function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: 
     count: s.count + 1,
     last: Date.now(),
     quiet: false,
-    traces: [...s.traces, ...placed(work.traces, step)],
+    traces: late ? s.traces : [...s.traces, ...placed(work.traces, step)],
     touched: together(s.touched, work.ids.map((id) => [id, work.marks.get(id) ?? {}] as const)),
     ...(s.following && still && work.span ? { going: { ids: new Set(work.ids), span: work.span } } : {}),
   });
-  light(work.marks, step);
-  if (work.traces.length) setTimeout(() => set((x) => ({ traces: x.traces.filter((t) => t.n !== step) })), TRACE_MS);
+  if (late && work.marks.size > FEW) {
+    set({ stretch: { n: step, span: work.reach! } });
+    setTimeout(() => get().stretch?.n === step && set({ stretch: null }), LIT_MS);
+  } else light(work.marks, step);
+  if (work.traces.length && !late) setTimeout(() => set((x) => ({ traces: x.traces.filter((t) => t.n !== step) })), TRACE_MS);
   clearTimeout(quiet);
   quiet = setTimeout(() => set({ quiet: true }), QUIET_MS);
 }
+
+/** Once the page has drawn what it must, and has a moment. */
+const whenIdle = (then: () => void) => {
+  if (typeof requestIdleCallback === "function") requestIdleCallback(then, { timeout: LATE_MS });
+  else setTimeout(then, 0);
+};
 
 /** Watches the open film for what others do to it. The person's own next edit ends what is shown. */
 export function useWatchAgentWork(): void {
@@ -216,6 +236,13 @@ export function useWatchAgentWork(): void {
   useEffect(() => {
     landings = [];
     forgetAgentWork();
+    /** Counts what ended all that was shown. */
+    let ended = 0;
+    const end = () => {
+      ended++;
+      forgetAgentWork();
+    };
+    let gone = false;
     // Not the scroll itself: the timeline's own going somewhere is one too.
     // Its scrollbars are beside what scrolls.
     const inTimeline = (e: Event) => e.target instanceof Element && e.target.closest("[data-overlay-scroll]")?.querySelector("[data-timeline-scroller]") && looksAround();
@@ -227,22 +254,30 @@ export function useWatchAgentWork(): void {
     const stop = api.subscribe((s, was) => {
       if (s.project?.id !== was.project?.id) {
         landings = [];
+        ended++;
         return closeAgentWork();
       }
       if (s.zoom !== was.zoom) looksAround();
       if (s.landed && s.landed !== was.landed) {
+        const { landed, project } = s;
         // The film doesn't show the change yet: whatever goes wrong here must not keep it from that.
-        try {
-          land(s.landed, s.project!, !s.playing && Date.now() >= looking && !dragging() && !document.querySelector(":active"));
-        } catch (e) {
-          console.warn("Tomada: what an agent changed could not be shown", e);
-          forgetAgentWork();
-        }
-        return;
+        const show = (still: boolean, how?: { late: boolean; over: boolean }) => {
+          try {
+            land(landed, project!, still, how);
+          } catch (e) {
+            console.warn("Tomada: what an agent changed could not be shown", e);
+            forgetAgentWork();
+          }
+        };
+        if (!s.playing) return show(Date.now() >= looking && !dragging() && !document.querySelector(":active"));
+        // Playing, the picture comes first.
+        const before = ended;
+        return whenIdle(() => !gone && api.getState().project?.id === project!.id && show(false, { late: true, over: ended !== before }));
       }
-      if (s.project && s.project.sequence !== was.project!.sequence && s.project.sequence !== s.landed?.to) forgetAgentWork();
+      if (s.project && s.project.sequence !== was.project!.sequence && s.project.sequence !== s.landed?.to) end();
     });
     return () => {
+      gone = true;
       stop();
       looking = 0;
       window.removeEventListener("input", typed, true);

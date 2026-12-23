@@ -310,6 +310,62 @@ describe("an agent at work on the timeline", () => {
     });
   });
 
+  describe("while the film plays", () => {
+    const later = () => act(() => void vi.advanceTimersByTime(600));
+    async function playing() {
+      const all = await setup();
+      act(() => all.store.setState({ playing: true }));
+      return all;
+    }
+
+    it("shows the film first, and what changed after it, without anything that moves or an outline", async () => {
+      const { store, agent, first } = await playing();
+      const was = first.start;
+      // The page is busy: nothing is worked out until it has a moment.
+      const idle: (() => void)[] = [];
+      vi.stubGlobal("requestIdleCallback", (f: () => void) => idle.push(f));
+      await agent(move(first.id, 30));
+      vi.unstubAllGlobals();
+      expect(store.getState().project!.sequence.clips.find((c) => c.id === first.id)!.start).toBe(was + 30);
+      expect(line()).toBeNull();
+      expect(idle).toHaveLength(1);
+      act(() => idle[0]!());
+      expect(line()).toHaveTextContent("Claude moved");
+      expect(lit(first.id)).toBeInTheDocument();
+      expect(traces()).toHaveLength(0);
+      // The style sheet stops every animation of it by this.
+      expect(line()!.closest("[data-film-plays]")).not.toBeNull();
+      act(() => store.setState({ playing: false }));
+      expect(line()!.closest("[data-film-plays]")).toBeNull();
+    });
+
+    it("shows many at once as one stretch, and each of them when asked for again", async () => {
+      const { agent } = await playing();
+      await agent((seq) => void seq.clips.push(...Array.from({ length: 30 }, (_, i) => ({ ...seq.clips.find((c) => c.id === "c-title")!, id: `n${i}`, start: 1000 + i * 10, duration: 8 }))));
+      later();
+      expect([...document.querySelectorAll<HTMLElement>("[data-agent-lit]")].map((el) => el.dataset.agentLit)).toEqual(["stretch"]);
+      act(() => void vi.advanceTimersByTime(LIT_MS));
+      expect(document.querySelector("[data-agent-lit]")).toBeNull();
+      act(() => void vi.advanceTimersByTime(QUIET_MS));
+      fireEvent.click(screen.getByRole("button", { name: "Show it" }));
+      expect(document.querySelectorAll("[data-agent-lit]")).toHaveLength(30);
+    });
+
+    it("shows nothing of what the person has edited since, but keeps it for its turn", async () => {
+      const { store, agent, first } = await playing();
+      const idle: (() => void)[] = [];
+      vi.stubGlobal("requestIdleCallback", (f: () => void) => idle.push(f));
+      await agent(move(first.id, 30));
+      await act(async () => void (await store.getState().edit({ type: "track", trackId: "t-a2", patch: { locked: true } }, "Locked", "Lock")));
+      vi.unstubAllGlobals();
+      act(() => idle[0]!());
+      expect(line()).toBeNull();
+      expect(document.querySelector("[data-agent-lit]")).toBeNull();
+      act(() => lightSteps([1]));
+      expect(lit(first.id)).toBeInTheDocument();
+    });
+  });
+
   it("draws one stretch for keys by the hundred", async () => {
     const { agent } = await setup();
     await agent((seq) => void (seq.clips.find((c) => c.id === "c-still")!.keyframes = [{ property: "scale", keys: Array.from({ length: 200 }, (_, at) => ({ at: at / 2, value: at, ease: "linear" as const })) }]));

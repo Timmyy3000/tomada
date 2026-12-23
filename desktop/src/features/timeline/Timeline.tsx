@@ -385,7 +385,7 @@ function TimelineBody({ project }: { project: Project }) {
   const assets = useMemo(() => new Map(project.media.map((m) => [m.id, m])), [project.media]);
 
   return (
-    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool} onPointerDownCapture={(e) => !api.getState().picking && leaveField(e)}>
+    <div ref={rootRef} className={styles.root} data-dragging={drag?.kind ?? undefined} data-picking={picking ? "" : undefined} data-tool={tool} data-film-plays={playing || undefined} onPointerDownCapture={(e) => !api.getState().picking && leaveField(e)}>
       {/* Zooming step by step changes none of this but the slider, which follows the zoom itself. */}
       <Keep deps={[!!picking, mixer, mixer && seq, loud, empty, fps, duration, fit, closest]}>
         {() => mixer && !picking ? <MixerBar seq={seq} loud={loud} setLoud={setLoud} /> : <TimelineToolbar picking={!!picking} empty={empty} fps={fps} duration={duration} fit={fit} closest={closest} onFitRows={() => fitNow.current()} />}
