@@ -149,6 +149,12 @@ export interface FrameParts {
   runs: (FramePart & { moves: boolean })[];
 }
 
+/** A step made elsewhere, by its revision, and what its maker calls itself. */
+export interface BroughtStep {
+  revision: number;
+  author: string;
+}
+
 export interface TomadaClient {
   /** "demo" is surfaced in the UI so nobody mistakes fixtures for real work. */
   readonly mode: "demo" | "engine";
@@ -270,6 +276,8 @@ export interface TomadaClient {
    * changes nothing this client holds. Absent: changes elsewhere aren't watched.
    */
   changedElsewhere?(projectId: Id): Promise<boolean>;
+  /** The steps the last openProject brought that this client hadn't shown, and who made each. Undefined when that isn't known of every one. */
+  broughtBy?(projectId: Id): BroughtStep[] | undefined;
   /**
    * Engine mode: be told at once when the project changes elsewhere, instead of asking changedElsewhere on a timer.
    * `changed` says something arrived (call changedElsewhere, then openProject); `ended` says notices stopped and

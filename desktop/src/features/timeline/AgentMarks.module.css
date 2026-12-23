@@ -1,0 +1,116 @@
+/*
+ * What an agent just changed: white, with a shimmer that passes three times in the first 4 s, cooling down until it is
+ * gone at 7 s (LIT_MS in agentWork.ts). Only opacity and transform move, so nothing of it is worked out frame by frame.
+ * The white is the design's own in every palette.
+ */
+.lit {
+  position: absolute !important; /* a clip makes its children relative */
+  top: 0;
+  bottom: 0;
+  overflow: hidden;
+  background: var(--color-agent);
+  pointer-events: none;
+  animation: cool 7s linear var(--since) both;
+}
+.lit[data-whole] { border-radius: inherit; }
+/* A light timeline is nearly white itself: there this edge tells it apart, and in the dark it isn't seen. */
+.lit[data-agent-lit="all"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 22%, transparent); }
+.lit::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--look-agent-shimmer);
+  transform: translateX(-100%);
+  animation: shimmer 1.3s cubic-bezier(0.45, 0.05, 0.4, 1) var(--since) 3 both;
+}
+.lit[data-calm]::before { display: none; }
+/* Pictures and sound stay to be seen: the edge and the name's row are white, the shimmer goes over the rest. */
+.lit[data-agent-lit="over"] { background: linear-gradient(var(--color-agent-edge), var(--color-agent-edge)) top / 100% 16px no-repeat; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 22%, transparent), inset 0 0 0 2px var(--color-agent-edge); }
+.lit[data-agent-lit="level"] { background: none; }
+/* On a light timeline white sound needs a darker ground; in the dark this is nothing. */
+.lit[data-wave] { background: linear-gradient(var(--color-agent-ground), var(--color-agent-ground)) 0 15px / 100% 100% no-repeat; }
+.lit[data-wave][data-agent-lit="over"] { background: linear-gradient(var(--color-agent-edge), var(--color-agent-edge)) top / 100% 16px no-repeat, linear-gradient(var(--color-agent-ground), var(--color-agent-ground)) 0 15px / 100% 100% no-repeat; }
+.lit:is([data-agent-lit="over"], [data-agent-lit="level"])::before { opacity: 0.5; }
+/* The waveform once more, in white, where it changed. */
+.wave { position: absolute; top: 0; }
+.wave path { stroke: var(--color-agent-mark) !important; }
+/* The words on the white. What comes after it in a piece is its name and marks. */
+.lit[data-ink] ~ *, .lit[data-ink] ~ * * { color: var(--color-agent-ink); }
+.key {
+  position: absolute !important;
+  z-index: 1;
+  bottom: 2px;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  background: var(--color-agent-mark);
+  box-shadow: 0 0 0 2px var(--color-agent-halo);
+  pointer-events: none;
+  animation: cool 7s linear var(--since) both;
+}
+
+/* Where something was, or what was cut off it. */
+.trace {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-8);
+  overflow: hidden;
+  border: 1.5px dashed color-mix(in srgb, var(--color-text) 34%, transparent);
+  border-radius: var(--radius-clip);
+  color: var(--color-text-dim);
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-leading);
+  font-weight: 500;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: leave 3.2s linear both;
+}
+.trace > span { overflow: hidden; text-overflow: ellipsis; }
+.cut { position: absolute; z-index: 2; width: 5px; border-radius: 3px; background: var(--color-agent-edge); box-shadow: 0 0 0 1px var(--color-agent-rim); pointer-events: none; animation: leave 3.2s linear both; }
+
+@keyframes cool { 0%, 55% { opacity: 1; } 72% { opacity: 0.5; } 100% { opacity: 0; } }
+@keyframes shimmer { to { transform: translateX(100%); } }
+@keyframes leave { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes breathe { 50% { opacity: 0.45; } }
+@keyframes arrive { from { opacity: 0; transform: translateY(4px); } }
+
+/* The line, between the time and the timeline's tools. */
+.line { display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; margin-left: clamp(8px, 7cqw, 96px); }
+.says { display: flex; min-width: 0; }
+.says > div { min-width: 0; }
+.what { display: flex; align-items: center; gap: var(--space-8); min-width: 0; height: 32px; padding: 0 var(--space-8) 0 0; border: 0; border-radius: var(--radius-small); background: none; color: var(--color-text-muted); font: inherit; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); white-space: nowrap; cursor: pointer; }
+.maker { display: flex; flex: none; color: var(--color-text); }
+.maker svg, .edge svg:not(:global(.lucide)) { fill: currentColor; }
+.line[data-agent-line="at work"] .maker { animation: breathe 1.8s ease-in-out infinite; }
+.words { min-width: 0; overflow: hidden; text-overflow: ellipsis; animation: arrive 220ms ease-out; }
+.words b { color: var(--color-text); font-weight: var(--weight-semibold); }
+.when { flex: none; color: var(--color-text-dim); }
+.follow { display: flex; flex: none; align-items: center; gap: 7px; height: 26px; padding: 0 9px; border: 0; border-radius: var(--radius-small); background: var(--color-field); color: var(--color-text-muted); font: inherit; font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-semibold); cursor: pointer; }
+.follow:hover, .follow[data-show] { color: var(--color-text); }
+.follow:hover { background: var(--color-hover); }
+/* The toolbar's own buttons say it by their icon alone. */
+.line .follow.follow[aria-pressed="true"] { background: var(--color-selected); color: var(--color-on-selected); }
+.line .close { width: 26px; height: 26px; }
+@container (max-width: 760px) { .when, .follow > span { display: none; } }
+@container (max-width: 480px) { .line { display: none; } }
+
+.steps { display: flex; flex-direction: column; width: 360px; max-width: calc(100vw - 30px); }
+.step { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-small); background: none; color: var(--color-text-muted); font: inherit; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); text-align: left; white-space: nowrap; cursor: pointer; }
+.step > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.step:is(:hover, :focus-visible) { background: var(--color-hover); color: var(--color-text); }
+.at { flex: none; color: var(--color-text-dim); font-size: var(--type-small-size); }
+.rule { flex: none; height: 1px; margin: 6px 10px; background: var(--color-rule); }
+
+.edge { position: absolute; z-index: 5; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 6px; border: 0; border-radius: var(--radius-small); background: var(--color-agent-edge); color: var(--color-agent-ink); font: inherit; font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-semibold); box-shadow: 0 0 0 1px var(--color-agent-rim); cursor: pointer; }
+.edge[data-side="right"] { padding: 0 6px 0 10px; }
+.edge:hover { background: var(--color-agent-edge-hover); }
+
+/* Fewer animations in Windows: the white only comes and goes. */
+@media (prefers-reduced-motion: reduce) {
+  .lit::before { display: none; }
+  .maker, .words { animation: none !important; }
+}

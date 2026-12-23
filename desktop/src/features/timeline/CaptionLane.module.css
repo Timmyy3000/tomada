@@ -20,6 +20,8 @@
   text-overflow: ellipsis;
   cursor: pointer;
 }
+/* Over what an agent just changed of it. */
+.body > span:last-child { position: relative; }
 .edge {
   position: absolute;
   top: 0;

@@ -6,6 +6,7 @@ import { groupsOf, layersTarget, rowsOf, stateOf, type Layer, type LayerBar, typ
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { BarLit } from "./AgentMarks";
 import { Keep } from "./Keep";
 import { HeadSwitch, LayerMenu, type GroupToggle } from "./LayerState";
 import { movedBy, trimmedTo } from "./names";
@@ -335,6 +336,7 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
       {bar.colors?.slice(0, -1).map((c, i) => (
         <span key={c.at} className={css.color} style={{ left: timeToX(c.at - bar.start, ppf), width: timeToX(bar.colors![i + 1]!.at - c.at, ppf), background: c.color }} aria-hidden />
       ))}
+      <BarLit bar={bar} width={width} ppf={ppf} />
       {/* Stays in view while its bar does, however far the bar began to the left. Only a bar that can begin out of view
           needs it: each sticky name is a layer of its own to the browser, and a film has hundreds. */}
       <span className={css.name} style={sticks ? { position: "sticky", left: headerWidth } : undefined}>

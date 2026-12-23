@@ -18,6 +18,8 @@ import { FEW_SOUNDS } from "../mixer/levels";
 import { MasterStrip, MixerBar, stillLoud, type Loud } from "../mixer/Mixer";
 import { PICTURE_FOLD, PICTURE_FOLD_GAP, PictureFold } from "../mixer/PictureFold";
 import mixerStyles from "../mixer/Mixer.module.css";
+import { AgentTraces, EdgeTab } from "./AgentMarks";
+import { useAgentWork, useWatchAgentWork } from "./agentWork";
 import { Keep } from "./Keep";
 import { EmptyBed } from "./EmptyBed";
 import { ClipView, TrimGhost, MIN_SOUND_BOX, NO_HANDLERS, NO_HANDLERS_REF, type ClipHandlers } from "./ClipView";
@@ -55,6 +57,8 @@ function TimelineBody({ project }: { project: Project }) {
   const picking = useEditor((s) => s.picking);
   // 17G: tracks whose keyframe lanes are open take their room in the row layout.
   const keyLanes = useEditor((s) => s.keyLanes);
+
+  useWatchAgentWork();
 
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -285,29 +289,37 @@ function TimelineBody({ project }: { project: Project }) {
   placeBelow(-Infinity);
   const lastRowBottom = y - gap;
 
-  // Selected in the viewer: its row, and its bar when none of that is in view, come into view.
+  // Selected in the viewer, or what an agent changed: its row, and its bar when none of that is in view, come into view.
   const reveals = useEditor((s) => s.reveals);
+  const going = useAgentWork((s) => s.going);
+  const asked = useRef({ reveals: 0, going });
   useLayoutEffect(() => {
     const el = scrollerRef.current;
-    if (!reveals || !el?.clientHeight) return;
+    const was = asked.current;
+    asked.current = { reveals, going };
+    const work = going !== was.going ? going?.ids : undefined;
+    if ((!work && reveals === was.reveals) || !el?.clientHeight) return;
     const s = api.getState();
     const ids = s.selectedLayerIds;
+    const isIt = (b: { layers: readonly { id: Id }[] }) => (work ? b.layers.some((l) => work.has(l.id)) : ids.length > 0 && b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
     let found: { top: number; height: number; start: Frames; end: Frames } | undefined;
     for (const { rows, places, top } of [{ ...layerRows.over, top: layersTop }, ...layersBelow.map((b) => ({ ...layerRows.below.get(b.track)!, top: b.top }))]) {
       rows.forEach((row, i) => {
-        const bar = row.bars.find((b) => ids.length > 0 && b.layers.length === ids.length && b.layers.every((l) => ids.includes(l.id)));
+        const bar = row.bars.find(isIt);
         if (bar) found = { top: top + places.rows[i]!.top, height: places.rows[i]!.height, start: bar.start, end: bar.end };
       });
     }
     // Its picture, before the sound linked to it.
-    const clip = seq.clips.filter((c) => s.selectedClipIds.includes(c.id)).sort((a, b) => (rowTop.get(a.trackId) ?? 0) - (rowTop.get(b.trackId) ?? 0))[0];
+    const clip = seq.clips.filter((c) => (work ? work.has(c.id) : s.selectedClipIds.includes(c.id))).sort((a, b) => (rowTop.get(a.trackId) ?? 0) - (rowTop.get(b.trackId) ?? 0))[0];
     const track = clip && tracks.find((t) => t.id === clip.trackId);
     if (clip && track && rowTop.has(track.id)) found = { top: rowTop.get(track.id)!, height: rowHeight(track), start: clip.start, end: clip.start + clip.duration };
-    if (!found) return;
-    el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - RULER_HEIGHT, found.top - RULER_HEIGHT, found.top - RULER_HEIGHT + found.height, ROW_GAP);
-    const [x0, x1, wide] = [timeToX(found.start, ppf), timeToX(found.end, ppf), el.clientWidth - heads];
+    const span = work ? going?.span : undefined;
+    if (found) el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - RULER_HEIGHT, found.top - RULER_HEIGHT, found.top - RULER_HEIGHT + found.height, ROW_GAP);
+    const [from, to] = span ?? (found ? [found.start, found.end] : []);
+    if (from === undefined || to === undefined) return;
+    const [x0, x1, wide] = [timeToX(from, ppf), timeToX(to, ppf), el.clientWidth - heads];
     if (x1 <= el.scrollLeft || x0 >= el.scrollLeft + wide) el.scrollLeft = Math.max(0, x0 - wide / 3);
-  }, [reveals]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reveals, going]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const moving = useTrackReorder(api, { tracks, isGhost, rowTop, rowHeight, extent });
   const { reorder, says, moved, reorderRuleY, reorderTrack } = moving;
@@ -567,6 +579,7 @@ function TimelineBody({ project }: { project: Project }) {
             );
           })}
 
+          <AgentTraces heads={heads} ppf={ppf} />
           <DragMarks heads={heads} clips={seq.clips} ppf={ppf} drag={drag} pickDrag={pickDrag} trimClip={trimClip} trimAsset={trimAsset} fileSlot={fileSlot} pending={pending} tracks={tracks} rowTop={rowTop} rowHeight={rowHeight} lastRowBottom={lastRowBottom} />
           {/* The shaft runs from under the ruler to the bottom of the scroll area, even when tracks end early (decision: full height). */}
           {!empty && (
@@ -574,6 +587,7 @@ function TimelineBody({ project }: { project: Project }) {
           )}
         </div>
       </OverlayScroll>
+      {!empty && <EdgeTab scroller={scrollerRef} heads={heads} ppf={ppf} fps={fps} />}
       {mixer && !empty && <MasterStrip seq={seq} width={heads} loud={loud} setLoud={setLoud} />}
       {(picking || tool === "razor") && <PointedClip mode={picking ? "pick" : "razor"} frameAt={frameAtClient} />}
     </div>
