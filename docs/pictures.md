@@ -16,7 +16,21 @@ A PNG, JPEG or WebP file is media like a video, and a picture on the timeline is
 - **Everything a video clip takes, it takes:** `set_transform`, keyframes for position, scale, rotation and opacity, effects, masks and transitions. For a slow push into a photo, two scale keys are enough.
 - **A dissolve** between clips one of which has transparency mixes the two, so that the one going out does not stay in the clear parts of the one coming in. Between others it is as it always was.
 
-It cannot be in a group: those hold text and vector layers.
+## Words over and under it, and a card that moves as one
+
+Text and graphics are drawn over every clip unless they say otherwise. `below_track` puts a layer under the clips of a track: with the picture on track 1, `"below_track": 1` draws the words behind it and in front of track 0. `timeline_inspect` lists the order.
+
+A picture cannot be in a group yet: those hold text and vector layers. To move a card made of a photo and words together, put the words in a group and give the photo keys at the same times with the same easing. A group moves by an offset and scales about the middle of the canvas, and a clip's position is measured from that middle, so with the group at offset `d` and scale `s`, a photo resting at `p` with scale `q` goes to position `d + s·p` and scale `s·q`:
+
+```json
+[{ "op": "set_group", "group": "card", "keyframes": [
+    { "property": "position", "keys": [{ "at": 1, "value": { "x": 0, "y": 0 } }, { "at": 2, "value": { "x": 60, "y": -40 }, "ease": "smooth" }] },
+    { "property": "scale", "keys": [{ "at": 1, "value": 1 }, { "at": 2, "value": 2, "ease": "smooth" }] }] },
+ { "op": "set_keyframes", "clip": "photo", "property": "position", "keys": [{ "at": 1, "value": { "x": -30, "y": 10 } }, { "at": 2, "value": { "x": 0, "y": -20 }, "ease": "smooth" }] },
+ { "op": "set_keyframes", "clip": "photo", "property": "scale", "keys": [{ "at": 1, "value": 0.25 }, { "at": 2, "value": 0.5, "ease": "smooth" }] }]
+```
+
+A group's keys count in seconds of the timeline and a clip's from the clip's own start: for a clip that starts at 3 s, take 3 from each time. An opacity on the group goes on the photo as the same opacity.
 
 ## What is read
 

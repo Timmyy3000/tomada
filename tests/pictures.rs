@@ -327,3 +327,51 @@ fn the_way_to_a_picture_is_told_where_agents_looked() {
     let e = s.call("matte_make", json!({ "clip": "p" })).unwrap_err().message;
     assert!(e.contains("is a picture"), "{e}");
 }
+
+/// A card of a photo and a panel, moved as docs/pictures.md says: the photo stays in its place on the panel.
+#[test]
+fn a_photo_moves_with_the_words_of_its_card() {
+    let mut s = Studio::new("card");
+    let green = s.import("green.png");
+    s.edit(json!([
+        clip("photo", &green, 0, 0, 3),
+        // Rests 80 x 45 about (130, 100): the panel frames it, 10 pixels on every side, and is drawn below it.
+        { "op": "add_vector", "id": "panel", "path": "M80 67.5H180V132.5H80Z", "fill": "#ff0000", "start": 0, "duration": 3, "group": "card", "below_track": 0 },
+        { "op": "set_group", "group": "card", "keyframes": [
+            { "property": "position", "keys": [{ "at": 1, "value": { "x": 0, "y": 0 } }, { "at": 2, "value": { "x": 60, "y": -40 }, "ease": "smooth" }] },
+            { "property": "scale", "keys": [{ "at": 1, "value": 1 }, { "at": 2, "value": 2, "ease": "smooth" }] }] },
+        { "op": "set_keyframes", "clip": "photo", "property": "position", "keys": [{ "at": 1, "value": { "x": -30, "y": 10 } }, { "at": 2, "value": { "x": 0, "y": -20 }, "ease": "smooth" }] },
+        { "op": "set_keyframes", "clip": "photo", "property": "scale", "keys": [{ "at": 1, "value": 0.25 }, { "at": 2, "value": 0.5, "ease": "smooth" }] },
+    ]));
+    for (k, scale) in [(0, 1.0), (30, 1.0), (45, 1.5), (52, 0.0), (60, 2.0), (80, 2.0)] {
+        let rgb = s.frame(k);
+        // Along the middle row of the photo: red, green, red, with as much red on either side.
+        let middle = (0..H).filter(|y| (0..W).any(|x| at(&rgb, x, *y) == [0, 255, 0])).collect::<Vec<_>>();
+        let y = middle[middle.len() / 2];
+        let run = |color: [u8; 3]| (0..W).filter(|x| at(&rgb, *x, y) == color).collect::<Vec<_>>();
+        let (red, green) = (run(RED), run([0, 255, 0]));
+        let (left, right) = (green[0] as i32 - red[0] as i32, *red.last().unwrap() as i32 - *green.last().unwrap() as i32);
+        assert!((left - right).abs() <= 1, "frame {k}: {left} and {right}");
+        assert!(scale == 0.0 || (left as f64 - 10.0 * scale).abs() <= 1.0, "frame {k}: {left} at {scale}");
+    }
+}
+
+/// A transition by an effect file between a clear picture and another shows what is below where both are clear.
+#[test]
+fn a_clear_picture_stays_clear_in_a_block_wipe() {
+    let mut s = Studio::new("wipe");
+    let (green, wide) = (s.import("green.png"), s.import("wide.png"));
+    s.edit(json!([clip("bed", &green, 0, 0, 4), clip("a", &wide, 1, 0, 2), clip("b", &wide, 1, 2, 2),
+        { "op": "set_transform", "clip": "b", "rotation": 180 },
+        { "op": "add_transition", "id": "t", "transition": "block_wipe", "from": "a", "to": "b", "before": "1/2", "after": "1/2" }]));
+    // On the left a is red and b clear, on the right the other way round: every pixel is one or the other.
+    for k in [46, 60, 73] {
+        let rgb = s.frame(k);
+        let pure = |px: [u8; 3]| near(px, RED, 3) || near(px, [0, 255, 0], 3);
+        let odd = (0..W * H).filter(|i| !pure(at(&rgb, i % W, i / W))).count();
+        assert!(odd < W * H / 20, "frame {k}: {odd} pixels are neither");
+    }
+    let rgb = s.frame(60);
+    let left = (0..W / 2).flat_map(|x| (0..H).map(move |y| (x, y))).filter(|(x, y)| near(at(&rgb, *x, *y), [0, 255, 0], 3)).count();
+    assert!(left > W * H / 50, "b has opened, and is clear there: {left}");
+}
