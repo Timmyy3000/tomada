@@ -4,9 +4,10 @@
 //! millisecond, as it went into the sum. Later questions, such as what is in
 //! a peak, are answered from those without mixing again.
 
-use crate::contract::{ClipLevel, ClipLoudest, Time};
-use crate::limiter::Meter;
+use crate::contract::{ClipLevel, ClipLoudest, Result, Time};
+use crate::limiter::{Meter, REACH};
 use crate::peaks;
+use crate::take::{Take, BLOCK};
 
 /// Peaks named at most, and how far apart they are, in seconds (as `1 / n`).
 const PEAKS: usize = 5;
@@ -50,6 +51,8 @@ pub struct Trace {
     highs: Vec<f32>,
     /// Its highest sample, and where on the timeline.
     pub top: (f32, i64),
+    /// The first sample that is no finite number, on the timeline.
+    pub broken: Option<i64>,
 }
 
 impl Trace {
@@ -72,13 +75,36 @@ impl Trace {
             highs[(ms - from) as usize] = high;
             (at, ms) = (next, ms + 1);
         }
-        Trace { clip: clip.into(), track, starts, from, highs, top }
+        let broken = pcm.iter().position(|v| !v.is_finite()).map(|i| start + i as i64 / 2);
+        Trace { clip: clip.into(), track, starts, from, highs, top, broken }
+    }
+
+    /// Goes on with `next`, of the same clip from where this one ends.
+    fn join(&mut self, next: Trace) {
+        let at = (next.from - self.from) as usize;
+        self.highs.resize(self.highs.len().max(at + next.highs.len()), 0.0);
+        // A millisecond can lie on both sides of where they meet.
+        self.highs[at..].iter_mut().zip(&next.highs).for_each(|(h, n)| *h = h.max(*n));
+        if next.top.0 > self.top.0 {
+            self.top = next.top;
+        }
+        self.broken = self.broken.or(next.broken);
     }
 
     /// How high it was within a millisecond or so of sample `n`.
     fn near(&self, n: i64, rate: u32) -> f32 {
         let ms = millisecond(n, rate) - self.from;
         (ms - 1..=ms + 1).filter_map(|i| self.highs.get(usize::try_from(i).ok()?)).fold(0f32, |m, v| m.max(*v))
+    }
+}
+
+/// Adds the traces of the next stretch of a mix to those of what came before.
+pub fn follow(all: &mut Vec<Trace>, next: Vec<Trace>) {
+    for t in next {
+        match all.iter_mut().find(|a| a.clip == t.clip) {
+            Some(a) => a.join(t),
+            None => all.push(t),
+        }
     }
 }
 
@@ -106,14 +132,14 @@ pub fn loudest(traces: &[Trace], rate: u32, factor: f64) -> Vec<ClipLoudest> {
 
 /// The highest moments of a mix, half a second or more apart, as a sample
 /// and an amplitude between samples: the first is the true peak of it all.
-pub fn peaks(pcm: &[f32], rate: u32) -> Vec<(usize, f64)> {
-    let step = (rate as usize / 100).max(1);
+pub fn peaks(mix: &Take) -> Result<Vec<(usize, f64)>> {
+    let step = (mix.rate as usize / 100).max(1);
     let pick = |highs: Vec<(usize, f64)>| {
         let mut highs: Vec<(usize, f64)> = highs.into_iter().filter(|h| h.1 > 0.0).collect();
         highs.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let mut out: Vec<(usize, f64)> = Vec::new();
         for h in highs {
-            if out.iter().all(|o| o.0.abs_diff(h.0) >= rate as usize / APART) {
+            if out.iter().all(|o| o.0.abs_diff(h.0) >= mix.rate as usize / APART) {
                 out.push(h);
                 if out.len() == PEAKS {
                     break;
@@ -122,29 +148,51 @@ pub fn peaks(pcm: &[f32], rate: u32) -> Vec<(usize, f64)> {
         }
         out
     };
-    let samples: Vec<(usize, f64)> = pcm.chunks(step * 2).enumerate().map(|(i, c)| c.iter().enumerate().fold((i * step, 0f64), |m, (j, v)| if v.abs() as f64 > m.1 { (i * step + j / 2, v.abs() as f64) } else { m })).collect();
+    // The highest of each hundredth of a second.
+    let mut samples = vec![(0usize, 0f64); mix.frames.div_ceil(step)];
+    mix.each(|from, pcm| {
+        for (i, frame) in pcm.chunks_exact(2).enumerate() {
+            let (n, high) = (from + i, frame[0].abs().max(frame[1].abs()) as f64);
+            let slot = &mut samples[n / step];
+            if high > slot.1 {
+                *slot = (n, high);
+            }
+        }
+        Ok(())
+    })?;
     let first = pick(samples);
-    let (Some(top), Some(last)) = (first.first(), first.last()) else { return first };
+    let (Some(top), Some(last)) = (first.first(), first.last()) else { return Ok(first) };
     // Between samples nothing under the last of these can take its place;
     // a mix that is quiet but for one moment is not searched to the bottom.
     let floor = last.1.max(top.1 * 1e-3) * (1.0 - 1e-6);
-    let mut highs: Vec<(usize, f64)> = first;
-    for (n, high) in Meter::new().over(pcm, floor) {
-        let n = n as usize;
-        match highs.last_mut() {
-            Some(last) if last.0 / step == n / step && last.1 >= high => {}
-            _ => highs.push((n, high)),
+    let (meter, mut highs) = (Meter::new(), first);
+    for from in (0..mix.frames).step_by(BLOCK) {
+        let to = (from + BLOCK).min(mix.frames);
+        let start = from.saturating_sub(REACH);
+        let pcm = mix.read(start, (to + REACH).min(mix.frames))?;
+        for (n, high) in meter.over(&pcm, from - start, to - start, floor) {
+            let n = start + n;
+            match highs.last_mut() {
+                Some(last) if last.0 / step == n / step && last.1 >= high => {}
+                _ => highs.push((n, high)),
+            }
         }
     }
-    pick(highs)
+    Ok(pick(highs))
 }
 
 /// The stretches where a mix that starts at sample `first` of the timeline
 /// stays quiet for half a second or more, in order.
-pub fn quiet(pcm: &[f32], first: i64, rate: u32) -> Vec<[Time; 2]> {
-    let trace = Trace::new("", 0, first, pcm, first, rate);
+pub fn quiet(mix: &Take, first: i64) -> Result<Vec<[Time; 2]>> {
+    let mut all = Vec::new();
+    mix.each(|from, pcm| {
+        let start = first + from as i64;
+        follow(&mut all, vec![Trace::new("", 0, first, pcm, start, mix.rate)]);
+        Ok(())
+    })?;
+    let Some(trace) = all.first() else { return Ok(Vec::new()) };
     let levels: Vec<i16> = trace.highs.iter().map(|v| peaks::level(*v)).collect();
-    peaks::silences(&levels, peaks::silent_level(QUIET_DB), QUIET_MS).into_iter().map(|(a, b)| [seconds(trace.from + a as i64), seconds(trace.from + b as i64)]).collect()
+    Ok(peaks::silences(&levels, peaks::silent_level(QUIET_DB), QUIET_MS).into_iter().map(|(a, b)| [seconds(trace.from + a as i64), seconds(trace.from + b as i64)]).collect())
 }
 
 #[cfg(test)]
@@ -180,10 +228,10 @@ mod tests {
         for (ms, high) in [(100, 0.4), (300, 0.9), (1000, 0.5), (1100, 0.45), (3000, 0.7)] {
             pcm[ms * 48 * 2] = high;
         }
-        let found = super::peaks(&pcm, 48000);
+        let found = super::peaks(&Take::of(pcm.clone(), 48000)).unwrap();
         assert_eq!(found.iter().map(|p| p.0 / 48).collect::<Vec<_>>(), [300, 3000, 1000]);
-        assert!((found[0].1 - Meter::new().highest(&pcm)).abs() < 1e-12);
-        assert!(super::peaks(&silence(100), 48000).is_empty() && super::peaks(&[], 48000).is_empty());
+        assert!((found[0].1 - crate::audio::peaks(&pcm).1).abs() < 1e-9);
+        assert!([silence(100), Vec::new()].into_iter().all(|pcm| super::peaks(&Take::of(pcm, 48000)).unwrap().is_empty()));
     }
 
     #[test]
@@ -192,6 +240,21 @@ mod tests {
         pcm[1000 * 48 * 2] = 0.5;
         pcm[1300 * 48 * 2] = 0.5;
         let t = |ms| Time::new(ms, 1000).unwrap();
-        assert_eq!(quiet(&pcm, 48000, 48000), [[t(1000), t(2000)], [t(2301), t(4000)]]);
+        assert_eq!(quiet(&Take::of(pcm, 48000), 48000).unwrap(), [[t(1000), t(2000)], [t(2301), t(4000)]]);
+    }
+
+    /// A trace made in stretches, cut inside a millisecond, is the trace of the whole.
+    #[test]
+    fn a_trace_goes_on() {
+        let mut pcm: Vec<f32> = (0..4000).map(|n| ((n * 37) % 101) as f32 / 200.0).collect();
+        pcm[2600] = f32::NAN;
+        pcm[2801] = f32::NEG_INFINITY;
+        let whole = Trace::new("a", 0, 0, &pcm, 100, 44100);
+        let mut all = Vec::new();
+        for (i, c) in pcm.chunks(1234).enumerate() {
+            follow(&mut all, vec![Trace::new("a", 0, 0, c, 100 + i as i64 * 617, 44100)]);
+        }
+        assert_eq!((&all[0].highs, all[0].top, all[0].broken), (&whole.highs, whole.top, Some(1400)));
+        assert_eq!(all.len(), 1);
     }
 }

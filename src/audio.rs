@@ -4,6 +4,7 @@
 //! Everything here is a pure function of its samples, so a preview of a few
 //! samples and a render of the whole programme agree sample for sample.
 
+use crate::limiter::{Highest, Meter, REACH};
 use crate::contract::{KeyEase, KeyValue, Keyframe, Levels, Result, Time, GAIN_DB};
 
 /// Decibels to an amplitude factor.
@@ -216,40 +217,60 @@ fn lufs(mean_square: f64) -> f64 {
 /// Integrated loudness of interleaved stereo, in LUFS: BS.1770-4 with both
 /// channels weighted 1. `None` when no 400 ms block passes the gates.
 pub fn integrated_lufs(pcm: &[f32], rate: u32) -> Option<f64> {
-    let frames = pcm.len() / 2;
-    let (block, step) = (rate as usize * 2 / 5, rate as usize / 10);
-    if block == 0 || step == 0 || frames < block {
-        return None;
-    }
-    // Energy of both weighted channels per 100 ms step; a block is four of them.
-    let mut steps = vec![0f64; frames / step];
-    let mut filters = [k_weighting(rate as f64), k_weighting(rate as f64)];
-    for (i, frame) in pcm.chunks_exact(2).enumerate().take(steps.len() * step) {
-        let mut energy = 0.0;
-        for (channel, filter) in filters.iter_mut().enumerate() {
-            let shelved = filter[0].run(frame[channel] as f64);
-            let y = filter[1].run(shelved);
-            energy += y * y;
-        }
-        steps[i / step] += energy;
-    }
-    let blocks: Vec<f64> = steps.windows(4).map(|w| w.iter().sum::<f64>() / block as f64).collect();
-    let mean = |over: &[f64]| over.iter().sum::<f64>() / over.len() as f64;
-    let loud: Vec<f64> = blocks.iter().copied().filter(|z| *z > 0.0 && lufs(*z) > -70.0).collect();
-    if loud.is_empty() {
-        return None;
-    }
-    let relative = lufs(mean(&loud)) - 10.0;
-    let kept: Vec<f64> = loud.iter().copied().filter(|z| lufs(*z) > relative).collect();
-    (!kept.is_empty()).then(|| lufs(mean(&kept)))
+    let mut all = Loudness::new(rate);
+    all.push(pcm);
+    all.integrated()
 }
 
-/// Taps on each side of a point that the peak estimate reads. With the
-/// window below, the estimate is flat to within 0.01 dB up to 0.44 of the
-/// sample rate (21 kHz at 48 kHz).
-const REACH: usize = 24;
-/// Samples whose loudest is found once, to pass over quiet stretches.
-const STRETCH: usize = 64;
+/// [`integrated_lufs`] of sound that comes in pieces. How it is cut changes nothing.
+pub struct Loudness {
+    filters: [[Biquad; 2]; 2],
+    /// Samples in a step of 100 ms, and in a block of four.
+    step: usize,
+    block: usize,
+    /// Energy of both weighted channels in each whole step, and in the one begun.
+    steps: Vec<f64>,
+    energy: f64,
+    into: usize,
+}
+
+impl Loudness {
+    pub fn new(rate: u32) -> Loudness {
+        Loudness { filters: [k_weighting(rate as f64), k_weighting(rate as f64)], step: rate as usize / 10, block: rate as usize * 2 / 5, steps: Vec::new(), energy: 0.0, into: 0 }
+    }
+
+    pub fn push(&mut self, pcm: &[f32]) {
+        if self.step == 0 {
+            return;
+        }
+        for frame in pcm.chunks_exact(2) {
+            let mut energy = 0.0;
+            for (channel, filter) in self.filters.iter_mut().enumerate() {
+                let shelved = filter[0].run(frame[channel] as f64);
+                let y = filter[1].run(shelved);
+                energy += y * y;
+            }
+            self.energy += energy;
+            self.into += 1;
+            if self.into == self.step {
+                self.steps.push(self.energy);
+                (self.energy, self.into) = (0.0, 0);
+            }
+        }
+    }
+
+    pub fn integrated(&self) -> Option<f64> {
+        let blocks: Vec<f64> = self.steps.windows(4).map(|w| w.iter().sum::<f64>() / self.block as f64).collect();
+        let mean = |over: &[f64]| over.iter().sum::<f64>() / over.len() as f64;
+        let loud: Vec<f64> = blocks.iter().copied().filter(|z| *z > 0.0 && lufs(*z) > -70.0).collect();
+        if loud.is_empty() {
+            return None;
+        }
+        let relative = lufs(mean(&loud)) - 10.0;
+        let kept: Vec<f64> = loud.iter().copied().filter(|z| lufs(*z) > relative).collect();
+        (!kept.is_empty()).then(|| lufs(mean(&kept)))
+    }
+}
 
 /// The three sets of weights that estimate the signal a quarter, a half and
 /// three quarters of the way to the next sample: a sinc under a Kaiser window.
@@ -292,66 +313,42 @@ fn between() -> [[f64; 2 * REACH]; 3] {
 /// samples around it, so it is never more than the sum of the weights'
 /// sizes times the loudest of those samples.
 pub fn peaks(pcm: &[f32]) -> (f64, f64) {
-    let frames = pcm.len() / 2;
-    let weights = between();
-    let most = weights.iter().map(|phase| phase.iter().map(|w| w.abs()).sum::<f64>()).fold(0f64, f64::max);
-    let sample = pcm[..frames * 2].iter().fold(0f64, |m, v| m.max((*v as f64).abs()));
-    // The work is shared between threads by stretch. Each starts from the
-    // highest sample, which every thread's answer is at least, and the
-    // result is the highest any of them found: the same number however the
-    // work is shared.
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-    let mut truth = sample;
-    // One channel at a time, with silence on both sides so every point has all its taps.
-    let mut channel = vec![0f64; frames + 2 * REACH];
-    for side in 0..2 {
-        for (i, frame) in pcm.chunks_exact(2).enumerate() {
-            channel[REACH + i] = frame[side] as f64;
-        }
-        let loudest: Vec<f64> = channel[REACH..REACH + frames].chunks(STRETCH).map(|c| c.iter().fold(0f64, |m, v| m.max(v.abs()))).collect();
-        let (channel, loudest, weights) = (&channel, &loudest, &weights);
-        let share = loudest.len().div_ceil(workers).max(1);
-        let found = std::thread::scope(|scope| {
-            let running: Vec<_> = (0..loudest.len())
-                .step_by(share)
-                .map(|first| {
-                    scope.spawn(move || {
-                        let mut truth = sample;
-                        for stretch in first..(first + share).min(loudest.len()) {
-                            // The taps of a point in this stretch reach no further than the stretches beside it.
-                            let around = loudest[stretch].max(if stretch > 0 { loudest[stretch - 1] } else { 0.0 }).max(loudest.get(stretch + 1).copied().unwrap_or(0.0));
-                            if around * most <= truth {
-                                continue;
-                            }
-                            for i in stretch * STRETCH..((stretch + 1) * STRETCH).min(frames) {
-                                // The point after sample i reads samples i - (REACH - 1) ..= i + REACH.
-                                let taps = &channel[i + 1..i + 1 + 2 * REACH];
-                                for phase in weights {
-                                    let value: f64 = phase.iter().zip(taps).map(|(w, v)| w * v).sum();
-                                    truth = truth.max(value.abs());
-                                }
-                            }
-                        }
-                        truth
-                    })
-                })
-                .collect();
-            running.into_iter().map(|thread| thread.join().expect("a peak worker does not panic")).fold(sample, f64::max)
-        });
-        truth = truth.max(found);
-    }
-    (sample, truth)
+    let mut all = Highest::new(Meter::of(between()));
+    all.push(pcm);
+    all.end();
+    (all.sample, all.truth)
 }
 
 pub fn levels(pcm: &[f32], rate: u32) -> Levels {
-    let (sample, truth) = peaks(pcm);
-    Levels { integrated_lufs: integrated_lufs(pcm, rate), true_peak_dbtp: decibels(truth), sample_peak_dbfs: decibels(sample) }
+    let mut all = Measured::new(rate);
+    all.push(pcm);
+    all.levels()
+}
+
+/// [`levels`] of sound that comes in pieces. How it is cut changes nothing.
+pub struct Measured {
+    loudness: Loudness,
+    highest: Highest,
+}
+
+impl Measured {
+    pub fn new(rate: u32) -> Measured {
+        Measured { loudness: Loudness::new(rate), highest: Highest::new(Meter::of(between())) }
+    }
+
+    pub fn push(&mut self, pcm: &[f32]) {
+        self.loudness.push(pcm);
+        self.highest.push(pcm);
+    }
+
+    pub fn levels(mut self) -> Levels {
+        self.highest.end();
+        Levels { integrated_lufs: self.loudness.integrated(), true_peak_dbtp: decibels(self.highest.truth), sample_peak_dbfs: decibels(self.highest.sample) }
+    }
 }
 
 // ------------------------------------------------------------------ files
 
-/// A 32-bit float stereo WAV file holding `pcm` exactly: a 58-byte header
-/// (`fmt ` of 18 bytes, `fact`, `data`) and the samples, little-endian.
 /// The samples as interleaved 32-bit little-endian floats: the data of a
 /// `.wav` this engine writes, without its header.
 pub fn pcm_bytes(pcm: &[f32]) -> Vec<u8> {
@@ -375,9 +372,18 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
+/// A 32-bit float stereo WAV file holding `pcm` exactly.
 pub fn wav(pcm: &[f32], rate: u32) -> Vec<u8> {
-    let data = (pcm.len() * 4) as u32;
-    let mut out = Vec::with_capacity(WAV_HEADER + pcm.len() * 4);
+    let mut out = wav_header(pcm.len() / 2, rate);
+    out.extend(pcm_bytes(pcm));
+    out
+}
+
+/// What comes before `frames` samples of stereo in such a file: 58 bytes,
+/// `fmt ` of 18 bytes, `fact` and the head of `data`.
+pub fn wav_header(frames: usize, rate: u32) -> Vec<u8> {
+    let data = (frames * 8) as u32;
+    let mut out = Vec::with_capacity(WAV_HEADER);
     out.extend(b"RIFF");
     out.extend((WAV_HEADER as u32 - 8 + data).to_le_bytes());
     out.extend(b"WAVEfmt ");
@@ -391,12 +397,9 @@ pub fn wav(pcm: &[f32], rate: u32) -> Vec<u8> {
     out.extend(0u16.to_le_bytes());
     out.extend(b"fact");
     out.extend(4u32.to_le_bytes());
-    out.extend((pcm.len() as u32 / 2).to_le_bytes());
+    out.extend((frames as u32).to_le_bytes());
     out.extend(b"data");
     out.extend(data.to_le_bytes());
-    for v in pcm {
-        out.extend(v.to_le_bytes());
-    }
     out
 }
 

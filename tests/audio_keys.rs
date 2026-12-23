@@ -176,3 +176,31 @@ fn an_agent_sets_level_keys_over_mcp() {
     let status = call("project_status", json!({ "project": P, "detail": "full" }));
     assert_eq!(status["structuredContent"]["state"]["timeline"]["clips"][0]["keyframes"][0], json!({ "property": "gain", "keys": [{ "at": "1/2", "value": -6.0, "ease": "ease_out" }] }));
 }
+
+/// Keys on music that ducks under a voice: the two levels multiply. And the
+/// first key on a clip that has a level of its own says that it no longer counts.
+#[test]
+fn keys_and_a_duck_multiply() {
+    let root = Root::new("duck");
+    let mut ws = project(&root);
+    let plain = whole(&mut ws);
+    let media = ws.media_import(P, "tone.wav").unwrap().hash;
+    let voice = Op::AddClip { id: Some("voice".into()), media, stream: Stream::Audio, track: 1, start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false };
+    let role = Op::SetTrack { stream: None, hidden: None, locked: None, track: 1, role: Some(tomada::Role::Voiceover), muted: None, gain_db: None, solo: None };
+    let duck = Op::SetDuck { track: 0, by: vec![tomada::Role::Voiceover], depth_db: -12.0, attack: Time::ZERO, recovery: Time::ZERO };
+    let level = Op::SetClipGain { clip: "tone".into(), gain_db: 5.0 };
+    let leveled = ws.edit_apply(P, 1, &[voice, role, duck, level], None, None).unwrap();
+    assert!(!leveled.notes.iter().any(|n| n.contains("property gain")));
+    let keyed = ws.edit_apply(P, 2, &[keys(&[(Time::ZERO, -30.0, KeyEase::Linear), (Time::int(3), 0.0, KeyEase::Linear)])], None, None).unwrap();
+    assert!(keyed.notes.iter().any(|n| n.contains("its own gain_db (5 dB) is not heard")), "{:?}", keyed.notes);
+    let more = ws.edit_apply(P, 3, &[keys(&[(Time::ZERO, -30.0, KeyEase::Linear), (Time::int(3), -1.0, KeyEase::Linear)])], None, None).unwrap();
+    assert!(!more.notes.iter().any(|n| n.contains("property gain")), "said once: {:?}", more.notes);
+    let music = mix(&mut ws, MixOptions { tracks: Some(vec![0]), ..MixOptions::default() });
+    let near = (0..plain.len()).all(|i| {
+        let n = i as i64 / 2;
+        let key = audio::amplitude(-30.0 + 29.0 * (n - 16000) as f64 / (3 * RATE) as f64);
+        let duck = if (RATE..2 * RATE).contains(&n) { audio::amplitude(-12.0) } else { 1.0 };
+        (music[i] as f64 - plain[i] as f64 * key * duck).abs() <= 1e-7
+    });
+    assert!(near);
+}

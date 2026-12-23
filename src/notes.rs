@@ -1,7 +1,7 @@
 //! What an edit did that its author may not have meant, a short line each:
 //! told once, by the edit that brought it about.
 
-use crate::contract::{Animated, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time};
+use crate::contract::{Animated, Clip, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time};
 use crate::{groups, pose, timeline};
 
 /// Most layers named for one reason. The rest are counted.
@@ -25,8 +25,10 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     out.extend(few(unheard.collect()));
     let clips = |s: &'_ State| s.timeline.iter().flat_map(|t| t.clips.clone()).collect::<Vec<_>>();
     let old = clips(before);
-    let overruled = clips(after).into_iter().filter(|c| find(&c.keyframes, Animated::Gain).is_some() && old.iter().any(|b| b.id == c.id && b.gain_db != c.gain_db));
-    out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so gain_db is not heard: change the keys, or clear them with clear_keyframes", c.id)).collect()));
+    let keyed = |c: &Clip| find(&c.keyframes, Animated::Gain).is_some();
+    // Its own level was changed under its keys, or it had one when the first key came.
+    let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
+    out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }

@@ -182,3 +182,123 @@ fn a_measurement_says_when_and_who() {
     let places = made.normalization.unwrap().limiter.unwrap().places;
     assert!(!places.is_empty() && places.iter().all(|p| p.clips[0].clip == "voice"));
 }
+
+/// Files of our own and where they go: name, samples, track, start.
+fn placed(name: &str, rate: u32, sounds: &[(&str, Vec<f32>, u32, Time)]) -> (Root, Workspace) {
+    let root = Root::new(name);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), Some(rate)).unwrap();
+    let ops: Vec<Op> = sounds
+        .iter()
+        .map(|(id, pcm, track, start)| {
+            std::fs::write(root.0.join(format!("{id}.wav")), audio::wav(pcm, rate)).unwrap();
+            let media = ws.media_import(P, &format!("{id}.wav")).unwrap().hash;
+            let duration = Time::new(pcm.len() as i64 / 2, rate as i64).unwrap();
+            Op::AddClip { id: Some((*id).into()), media, stream: Stream::Audio, track: *track, start: *start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false }
+        })
+        .collect();
+    ws.edit_apply(P, 0, &ops, None, None).unwrap();
+    (root, ws)
+}
+
+fn loud(target: f64) -> MixOptions {
+    MixOptions { loudness_target: Some(target), limiter: true, ..MixOptions::default() }
+}
+
+#[test]
+fn a_sample_that_is_no_number_is_refused_and_its_clip_named() {
+    for (name, bad) in [("inf", f32::INFINITY), ("nan", f32::NAN), ("minus", f32::NEG_INFINITY)] {
+        let mut broken = music();
+        broken[48000 * 2 * 3 + 1] = bad;
+        let (_root, mut ws) = placed(name, RATE, &[("voice", voice(), 0, Time::ZERO), ("broken", broken, 1, Time::int(2))]);
+        for options in [loud(-30.0), MixOptions { limiter: false, ..loud(-30.0) }] {
+            let e = ws.render_audio(P, "no.wav", &options).unwrap_err();
+            assert!(e.message.contains("clip \"broken\" on audio track 1") && e.message.contains("at 5 s (3 s into the clip)"), "{e:?}");
+            assert!(!_root.0.join("no.wav").exists());
+        }
+        assert!(ws.audio_measure(P, &MixOptions::default()).unwrap_err().message.contains("broken"));
+        // Where it is not heard it is in no one's way.
+        ws.audio_measure(P, &MixOptions { tracks: Some(vec![0]), ..MixOptions::default() }).unwrap();
+        assert!(mix(&mut ws, MixOptions { tracks: Some(vec![0]), ..loud(-18.0) }).0.normalization.unwrap().limiter.unwrap().reached);
+    }
+}
+
+#[test]
+fn peaks_at_both_ends_and_two_sides_that_differ() {
+    let mut pcm: Vec<f32> = voice().chunks_exact(2).zip(music().chunks_exact(2)).flat_map(|(v, m)| [v[0] * 0.5, m[0] * 2.0]).collect();
+    let last = pcm.len() - 1;
+    (pcm[0], pcm[last]) = (0.95, -0.9);
+    let (_root, mut ws) = placed("ends-sides", RATE, &[("two", pcm.clone(), 0, Time::ZERO)]);
+    let (made, out) = mix(&mut ws, loud(-14.0));
+    let n = made.normalization.unwrap();
+    let l = n.limiter.unwrap();
+    assert!(l.reached, "{l:?}");
+    assert!(audio::levels(&out, RATE).true_peak_dbtp.unwrap() <= -1.0 + 1e-9);
+    // One level for both sides at every sample, so the picture between them stays.
+    let of = |i: usize| (pcm[i].abs() > 1e-3).then(|| out[i] as f64 / pcm[i] as f64);
+    assert!((0..pcm.len() / 2).filter_map(|i| Some((of(i * 2)?, of(i * 2 + 1)?))).all(|(a, b)| (a - b).abs() < 1e-4 * a));
+    assert!(out[0].abs() < 0.9 && out[last].abs() < 0.9);
+}
+
+#[test]
+fn a_film_of_four_tenths_of_a_second() {
+    let mut pcm = voice()[24000 * 2..(24000 + 19200) * 2].to_vec();
+    pcm[9000] = 0.95;
+    let (_root, mut ws) = placed("short", RATE, &[("blip", pcm, 0, Time::ZERO)]);
+    let film = ws.render_range_as(P, "short.mp4", false, &loud(-18.0)).unwrap();
+    assert!(film.normalization.unwrap().limiter.unwrap().reached);
+    assert!(film.warnings.iter().any(|w| w.contains("before it is encoded")), "{:?}", film.warnings);
+    let exact = ws.render_range_as(P, "short.mkv", false, &loud(-18.0)).unwrap();
+    assert!(!exact.warnings.iter().any(|w| w.contains("before it is encoded")));
+}
+
+#[test]
+fn what_is_missing_is_said() {
+    let root = Root::new("missing");
+    let mut ws = project(&root);
+    let said = mix(&mut ws, MixOptions { limiter: false, ..loud(-14.0) }).0.normalization.unwrap();
+    let missing = -14.0 - said.result.integrated_lufs.unwrap();
+    assert!(said.note.as_ref().unwrap().contains(&format!("{} LU are missing", (missing * 100.0).round() / 100.0)), "{:?}", said.note);
+    let l = mix(&mut ws, loud(-6.0)).0.normalization.unwrap();
+    assert!(l.note.is_none() && l.limiter.unwrap().note.unwrap().contains(" LU are missing"));
+}
+
+#[test]
+fn long_lists_are_cut_and_counted() {
+    // Twelve pauses of a second between twenty-six beeps, each louder than the one before.
+    let beep = |n: usize| sound(1, move |t| 0.02 * (n + 1) as f64 * (2.0 * std::f64::consts::PI * 440.0 * t).sin());
+    let ids: Vec<String> = (0..26).map(|n| format!("beep-{n}")).collect();
+    let at = |n: i64| Time::int(if n < 13 { 2 * n } else { 12 + n });
+    let sounds: Vec<(&str, Vec<f32>, u32, Time)> = ids.iter().enumerate().map(|(n, id)| (id.as_str(), beep(n), 0, at(n as i64))).collect();
+    let (_root, mut ws) = placed("lists", RATE, &sounds);
+    let m = ws.audio_measure(P, &MixOptions::default()).unwrap();
+    assert_eq!((m.clips.len(), m.more_clips, m.quiet.len(), m.more_quiet), (20, 6, 10, 2), "{:?}", m.quiet);
+    assert_eq!(m.clips[0].clip, "beep-25");
+    assert!(m.quiet.windows(2).all(|w| w[0][1] < w[1][0]));
+}
+
+/// Long enough to be kept in a file and mixed in several blocks: finished
+/// and measured as it is written, a part of it is that part, and no file is left.
+#[test]
+fn a_long_programme_goes_through_a_file() {
+    let rate = 8000;
+    let pi = std::f64::consts::PI;
+    let long: Vec<f32> = (0..10 * 60 * rate as usize)
+        .flat_map(|n| {
+            let t = n as f64 / rate as f64;
+            let pop = if n % (100 * rate as usize) == 4000 { 0.8 } else { 0.0 };
+            [(0.05 * (2.0 * pi * 300.0 * t).sin() * (0.6 + 0.4 * (2.0 * pi * 0.3 * t).sin()) + pop) as f32; 2]
+        })
+        .collect();
+    let (root, mut ws) = placed("long", rate, &[("long", long, 0, Time::ZERO)]);
+    let (made, out) = mix(&mut ws, loud(-20.0));
+    let n = made.normalization.clone().unwrap();
+    assert!(n.limiter.as_ref().unwrap().reached, "{n:?}");
+    let now = audio::levels(&out, rate);
+    assert_eq!(now.integrated_lufs, n.result.integrated_lufs);
+    assert!(now.true_peak_dbtp.unwrap() <= -1.0 + 1e-9);
+    let (part, some) = mix(&mut ws, MixOptions { start: Some(Time::int(500)), end: Some(Time::int(510)), ..loud(-20.0) });
+    assert_eq!(bits(&some), bits(&out[part.first_sample as usize * 2..part.end_sample as usize * 2]));
+    assert_eq!(ws.audio_measure(P, &MixOptions::default()).unwrap().levels, n.measured);
+    assert!(std::fs::read_dir(&root.0).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+}

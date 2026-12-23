@@ -4076,16 +4076,16 @@ pub struct Loudness {
 
 /// What the true-peak limiter did to a mix. Each peak that would pass the
 /// ceiling is taken down with a look-ahead of 5 ms, held for 10 ms and let go
-/// over about a tenth of a second, both sides of the stereo picture together.
+/// quickly at first and then slower, up to about 0.4 s after a big one, both sides of the stereo picture together.
 /// Samples away from the peaks are the source at one level.
 ///
-/// It takes a moment down by at most 12 dB, and by at most 4 dB on average
+/// It takes a moment down by at most about 12 dB, and by about 4 dB on average
 /// over 400 ms: past that it is heard itself. When the target needs more,
 /// the result is the loudest that keeps to it, `reached` is false and `note`
 /// says which moment is in the way.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Limiting {
-    /// The result is within 0.1 LU of the target.
+    /// The result is within 0.1 LU of the target, over it or under.
     pub reached: bool,
     /// How far the loudest moment was taken down, in decibels. 0 when level alone was enough.
     pub max_reduction_db: f64,
@@ -4160,6 +4160,9 @@ pub struct Normalization {
     /// Present when `limiter` was asked for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limiter: Option<Limiting>,
+    /// How much is missing, when the ceiling kept level alone from the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

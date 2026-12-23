@@ -56,7 +56,7 @@ What does not change: every sample of that clip outside the interval, and every 
 - An audio clip's level can take its values from keys, as the picture's properties do: `set_keyframe`, `move_keyframe`, `remove_keyframe`, `clear_keyframes` and `set_keyframes` with `property: "gain"`. A value is in decibels, from -120 to 24. `at` is seconds from the clip's start. From contract 0.50.0 on.
 - The level is held before the first key and after the last. Between two keys it moves in decibels, with the later key's `ease`, so a steady move sounds steady. An ease that runs past its key, such as `spring`, stays between -120 and 24 dB.
 - Every sample takes the level at its own instant, `sample / rate`. A key may lie between two samples.
-- While a clip has keys, the level of `set_clip_gain` is not used, and a commit that changes it says so in `notes`. It comes back when the last key is removed.
+- While a clip has keys, the level of `set_clip_gain` is not used. A commit that puts the first key on a clip with a level, or changes the level under its keys, says so in `notes`. It comes back when the last key is removed.
 - Fades, level changes and ducks work on top as before: all the factors of a sample are multiplied, and the sample is rounded once.
 - Keys belong to the clip. `move_clip` takes them along, `trim_clip` keeps each on its sound, and `split_clip` leaves both halves every key, so no sample changes; `join_clips` puts them back together. Keys outside the clip still shape the level inside it.
 - Playback (`render_pcm_window`), previews and every export mix through one function, so the app plays the samples the export holds.
@@ -242,7 +242,7 @@ It also says when and who, from contract 0.50.0 on:
 
 `render_audio` with `loudness_target` measures the whole programme first, whatever range is asked for, and applies one level to all of it. If that level would put the true peak over `peak_ceiling` (default -1 dBTP), the level is set by the ceiling instead, `limited_by_ceiling` is true and the result is quieter than the target. `normalization` reports the measurement before and after. Nothing is compressed or limited unless `limiter` is asked for.
 
-`render_range` takes the same `loudness_target`, `peak_ceiling` and `limiter`, so the finished film has the sound `render_audio` gives, to the sample, for the whole film and for any part of it. The numbers are of the sound before it is encoded. AAC in an `.mp4` changes the samples and can put a peak a few tenths of a decibel over the ceiling: ask for `peak_ceiling` -1.5 or -2 where that matters.
+`render_range` takes the same `loudness_target`, `peak_ceiling` and `limiter`, so the finished film has the sound `render_audio` gives, to the sample, for the whole film and for any part of it. The numbers are of the sound before it is encoded. `warnings` says so for an `.mp4`: AAC changes the samples and can put a peak a few tenths of a decibel over the ceiling: ask for `peak_ceiling` -1.5 or -2 where that matters.
 
 ### The limiter: a few loud moments in the way
 
@@ -269,16 +269,20 @@ One pop or one shout can hold a whole mix down, because one level has to keep ev
 - `reached`: the result is within 0.1 LU of the target.
 - `max_reduction_db`: how far the loudest moment was taken down. `limited_s`: how many seconds were taken down by 1 dB or more.
 - `places`: the moments taken down furthest in the whole programme, the worst first, at most five and half a second or more apart. `at` is in timeline seconds, to the millisecond, and `clips` the clips that make up the peak, as in `audio_measure`, at their level before the mix was brought to its loudness.
-- `note`: only when the target is not reached. It says which moment is in the way and what to do about it.
+- `note`: only when the target is not reached. It says how many LU are missing, which moment is in the way and what to do about it. Without `limiter` the note is in `normalization` itself.
 
 How it works:
 
-- Peaks are read at four points per sample, as `true_peak_dbtp` is. The level goes down over the 5 ms before a peak, in a smooth curve, and is all the way down when the peak comes. It is held for 10 ms and comes back over about a tenth of a second. Both sides of the stereo picture move together.
+- Peaks are read at four points per sample, as `true_peak_dbtp` is. The level goes down over the 5 ms before a peak, in a smooth curve, and is all the way down when the peak comes. It is held for 10 ms and then comes back, quickly at first: after a peak 8 dB over it takes about 0.4 s to be all the way back. Both sides of the stereo picture move together.
 - A sample with no such peak near it is the mix at one level, rounded once.
 - The true peak of what was made is measured, and the peaks are held a hair lower until it is at or under `peak_ceiling`.
-- It takes a moment down by at most 12 dB, and by at most 4 dB on average over 400 ms. Past that the limiter would be heard itself: a hole after a pop, or a voice pressed flat. When the target needs more, the result is the loudest mix that keeps to both, `reached` is false and `limited_by_ceiling` is true. These two bounds are a judgement, and have not been checked by ear on many kinds of sound.
-- The whole programme is mixed and limited whatever range is asked for, so a range has the same samples as that range of the whole. The same project gives the same samples on every machine: the level is a whole number of hundredths of a decibel, and the limiter uses no maths library.
+- It takes a moment down by at most about 12 dB, and by at most about 4 dB on average over 400 ms; the last pass, which makes sure of the ceiling, can go a little over. Past that the limiter would be heard itself: a hole after a pop, or a voice pressed flat. When the target needs more, the result is the loudest mix that keeps to both, `reached` is false and `limited_by_ceiling` is true. These two bounds are a judgement, and have not been checked by ear on many kinds of sound.
+- The whole programme is mixed and limited whatever range is asked for, so a range has the same samples as that range of the whole. At one level the limiter gives the same samples on every machine, since it uses no maths library. The level itself is searched for by measuring loudness, which does use one: it is rounded to a hundredth of a decibel, so machines almost always agree on it, and a rare one can land a hundredth beside.
 - It is an option of the call and not part of the project. `render_pcm_window`, and so the app's playback, plays the mix without it.
+
+A clip that holds a sample which is infinite or not a number has no loudness, and neither has a mix with it: `loudness_target` and `audio_measure` refuse it and name the clip and the time.
+
+A long mix is measured and limited in blocks, so an hour takes no more memory than a minute. It waits meanwhile in a scratch file beside the output (for `audio_measure`, in the system's folder for temporary files), 8 bytes a sample: 1.4 GB for an hour at 48 kHz. A range of `render_audio` and `audio_measure` can be 518,400,000 samples long, 3 hours at 48 kHz.
 
 ### How far to trust the numbers
 

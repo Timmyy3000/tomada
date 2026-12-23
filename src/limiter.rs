@@ -5,20 +5,23 @@
 //! whole mix and measures what came out.
 //!
 //! How far a sample is taken down depends on the peaks near it: a peak is
-//! held for [`HOLD`] after it and let go over [`RELEASE`], and the way down is
+//! held for [`HOLD`] after it and then let go by a share of what is left each [`RELEASE`], and the way down is
 //! smoothed over the [`AHEAD`] before it, so that it is all the way down when
-//! the peak comes. Both sides of the stereo picture move together.
+//! the peak comes. The mix is read in blocks, as often as it takes. Both sides of the stereo picture move together.
 //!
-//! The same mix gives the same bits on every machine: peaks are found with
-//! weights made from `+ - * /` and the square root alone, how far a sample is
-//! taken down is counted in whole numbers, and the level is a whole number
-//! of hundredths of a decibel.
+//! At one level the same mix gives the same bits on every machine: peaks are
+//! found with weights made from `+ - * /` and the square root alone, and how
+//! far a sample is taken down is counted in whole numbers. The level itself is
+//! found by measuring loudness, which takes a logarithm and a tangent from the
+//! platform. It is a whole number of hundredths of a decibel, so a last bit
+//! that differs there almost never shows, but it can.
 
 use std::collections::VecDeque;
 
-use crate::audio::{decibels, integrated_lufs, scaled};
-use crate::contract::Levels;
+use crate::audio::{decibels, scaled, Loudness};
+use crate::contract::{Levels, Result};
 use crate::resample::{bessel_i0, sin_pi};
+use crate::take::{Take, BLOCK};
 
 /// How long before a peak the level starts down, how long it is held after,
 /// and how fast it then comes back, in thousandths of a second.
@@ -32,8 +35,9 @@ pub const SUSTAINED_DB: f64 = 4.0;
 /// How near the loudness comes to the target, in LU.
 const NEAR: f64 = 0.05;
 
-/// Samples on each side of a point that its level is worked out from.
-const REACH: usize = 24;
+/// Samples on each side of a point that its level is worked out from. The
+/// estimate is flat to within 0.01 dB up to 0.44 of the sample rate (21 kHz at 48 kHz).
+pub const REACH: usize = 24;
 /// Samples passed over at once where nothing can reach the floor.
 const STRETCH: usize = 64;
 /// All of a sample, in the whole numbers a reduction is counted in.
@@ -54,8 +58,8 @@ pub fn amplitude(db: f64) -> f64 {
     sum * f64::from_bits(((1023 + whole as i64) as u64) << 52)
 }
 
-/// The level of a mix at its samples and at three points between each two,
-/// as [`crate::audio::peaks`] estimates it.
+/// The level of a mix at its samples and at three points between each two:
+/// what [`crate::audio::peaks`] measures, with weights of the same sort.
 pub struct Meter {
     weights: [[f64; 2 * REACH]; 3],
     /// The most a point can be, for a loudest sample of 1.
@@ -63,6 +67,7 @@ pub struct Meter {
 }
 
 impl Meter {
+    /// With weights that are the same bits on every machine.
     pub fn new() -> Meter {
         let beta = 8.0;
         let mut weights = [[0f64; 2 * REACH]; 3];
@@ -78,36 +83,39 @@ impl Meter {
             let sum: f64 = row.iter().sum();
             row.iter_mut().for_each(|w| *w /= sum);
         }
+        Meter::of(weights)
+    }
+
+    pub fn of(weights: [[f64; 2 * REACH]; 3]) -> Meter {
         let most = weights.iter().map(|row| row.iter().map(|w| w.abs()).sum::<f64>()).fold(1.0, f64::max);
         Meter { weights, most }
     }
 
-    /// The samples from which the way to the next one goes over `floor` on
-    /// either side, in order, and how high.
-    pub fn over(&self, pcm: &[f32], floor: f64) -> Vec<(u32, f64)> {
-        let frames = pcm.len() / 2;
-        let pcm = &pcm[..frames * 2];
-        let loudest: Vec<f32> = pcm.chunks(STRETCH * 2).map(|c| c.iter().fold(0f32, |m, v| m.max(v.abs()))).collect();
+    /// Those of the samples `from .. to` of `pcm` from which the way to the
+    /// next one goes over `floor` on either side, in order, and how high.
+    /// Points near the ends read the samples of `pcm` around them, and
+    /// silence past them.
+    pub fn over(&self, pcm: &[f32], from: usize, to: usize, floor: f64) -> Vec<(usize, f64)> {
+        let stretches = (to - from).div_ceil(STRETCH);
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
-        let share = loudest.len().div_ceil(workers).max(1);
-        let loudest = &loudest;
+        let share = stretches.div_ceil(workers).max(1);
         let scan = |first: usize| {
             let mut out = Vec::new();
             // The stretch and the samples its points read on both sides, silence past the ends.
             let mut near = [[0f64; STRETCH + 2 * REACH]; 2];
-            for stretch in first..(first + share).min(loudest.len()) {
-                let beside = |i: Option<usize>| i.and_then(|i| loudest.get(i)).copied().unwrap_or(0.0);
-                let around = loudest[stretch].max(beside(stretch.checked_sub(1))).max(beside(Some(stretch + 1)));
-                if around as f64 * self.most <= floor {
+            for stretch in first..(first + share).min(stretches) {
+                let start = from + stretch * STRETCH;
+                let count = STRETCH.min(to - start);
+                let around = &pcm[start.saturating_sub(REACH) * 2..(start + count + REACH).min(pcm.len() / 2) * 2];
+                if highest_sample(around) * self.most <= floor {
                     continue;
                 }
-                let from = stretch * STRETCH;
                 for (side, near) in near.iter_mut().enumerate() {
-                    for (i, v) in near.iter_mut().enumerate() {
-                        *v = (from + i).checked_sub(REACH).and_then(|n| pcm.get(n * 2 + side)).map_or(0.0, |v| *v as f64);
+                    for (i, v) in near[..count + 2 * REACH].iter_mut().enumerate() {
+                        *v = (start + i).checked_sub(REACH).and_then(|n| pcm.get(n * 2 + side)).map_or(0.0, |v| *v as f64);
                     }
                 }
-                for i in 0..STRETCH.min(frames - from) {
+                for i in 0..count {
                     let mut high = 0f64;
                     for near in &near {
                         high = high.max(near[REACH + i].abs());
@@ -117,23 +125,57 @@ impl Meter {
                         }
                     }
                     if high > floor {
-                        out.push(((from + i) as u32, high));
+                        out.push((start + i, high));
                     }
                 }
             }
             out
         };
+        if stretches <= share {
+            return scan(0);
+        }
         let scan = &scan;
         std::thread::scope(|scope| {
-            let running: Vec<_> = (0..loudest.len()).step_by(share).map(|first| scope.spawn(move || scan(first))).collect();
+            let running: Vec<_> = (0..stretches).step_by(share).map(|first| scope.spawn(move || scan(first))).collect();
             running.into_iter().flat_map(|thread| thread.join().expect("a peak worker does not panic")).collect()
         })
     }
+}
 
-    /// The highest level of a mix, as an amplitude.
-    pub fn highest(&self, pcm: &[f32]) -> f64 {
-        let sample = highest_sample(pcm);
-        self.over(pcm, sample).iter().fold(sample, |m, (_, v)| m.max(*v))
+/// The highest level of a mix that comes in pieces, at its samples and
+/// between them. How it is cut changes nothing.
+pub struct Highest {
+    meter: Meter,
+    /// The end of what came, from [`REACH`] samples before the first point not yet read.
+    held: Vec<f32>,
+    pub sample: f64,
+    pub truth: f64,
+}
+
+impl Highest {
+    pub fn new(meter: Meter) -> Highest {
+        Highest { meter, held: vec![0.0; REACH * 2], sample: 0.0, truth: 0.0 }
+    }
+
+    pub fn push(&mut self, pcm: &[f32]) {
+        self.sample = self.sample.max(highest_sample(pcm));
+        self.read(pcm);
+    }
+
+    fn read(&mut self, pcm: &[f32]) {
+        self.held.extend_from_slice(pcm);
+        self.truth = self.truth.max(self.sample);
+        // A point reads as far ahead as behind.
+        let to = (self.held.len() / 2).saturating_sub(REACH);
+        if to > REACH {
+            self.truth = self.meter.over(&self.held, REACH, to, self.truth).iter().fold(self.truth, |m, (_, v)| m.max(*v));
+            self.held.drain(..(to - REACH) * 2);
+        }
+    }
+
+    /// Nothing more comes: past the end is silence.
+    pub fn end(&mut self) {
+        self.read(&[0.0; REACH * 2]);
     }
 }
 
@@ -141,49 +183,82 @@ fn highest_sample(pcm: &[f32]) -> f64 {
     pcm.iter().fold(0f32, |m, v| m.max(v.abs())) as f64
 }
 
-/// How far down each sample goes, for `each(sample, of ONE)`, those that stay
-/// as they are left out. `over` holds every point that can pass `ceiling` at
-/// `gain`.
-fn reductions(over: &[(u32, f64)], gain: f64, ceiling: f64, frames: usize, rate: u32, mut each: impl FnMut(usize, u64)) {
-    let ms = |n: usize| n * rate as usize / 1000;
-    // Smoothing is two running means one after the other, `width` samples each.
-    let width = (ms(AHEAD) / 2).max(1);
-    let (tail, hold, release) = (2 * width - 2, ms(HOLD).max(2 * width - 2), ms(RELEASE).max(1) as u64);
-    let need = |level: f64| ((1.0 - ceiling / (gain * level)).max(0.0) * ONE as f64).ceil() as u64;
-    let (mut held, mut level): (VecDeque<(usize, u64)>, u64) = (VecDeque::new(), 0);
-    let (mut once, mut twice) = ((vec![0u64; width], 0u64), (vec![0u64; width], 0u64));
-    let (mut next, mut before, mut m) = (0, 0, 0);
-    while m < frames + tail {
-        // A point between two samples takes both down.
-        let here = match over.get(next) {
-            Some((at, high)) if *at as usize == m => {
-                next += 1;
-                need(*high)
+/// How far down each sample goes, worked out as the peaks come.
+struct Way {
+    gain: f64,
+    ceiling: f64,
+    width: usize,
+    /// A sample's reduction is known this many samples later.
+    tail: usize,
+    hold: usize,
+    release: u64,
+    /// The peaks still held, with what each needs, and the way back up.
+    held: VecDeque<(usize, u64)>,
+    level: u64,
+    /// Smoothing is two running means one after the other, `width` samples each.
+    once: (Vec<u64>, u64),
+    twice: (Vec<u64>, u64),
+    before: u64,
+    /// The sample whose peak is read next.
+    at: usize,
+}
+
+impl Way {
+    fn new(gain: f64, ceiling: f64, rate: u32) -> Way {
+        let ms = |n: usize| n * rate as usize / 1000;
+        let width = (ms(AHEAD) / 2).max(1);
+        Way {
+            gain,
+            ceiling,
+            width,
+            tail: 2 * width - 2,
+            hold: ms(HOLD).max(2 * width - 2),
+            release: ms(RELEASE).max(1) as u64,
+            held: VecDeque::new(),
+            level: 0,
+            once: (vec![0; width], 0),
+            twice: (vec![0; width], 0),
+            before: 0,
+            at: 0,
+        }
+    }
+
+    /// Goes on to sample `to`, for `each(sample, of ONE)` of those that go
+    /// down, up to `to - tail`. `over` holds every point up to `to` that can
+    /// pass the ceiling and was not given before.
+    fn go(&mut self, over: &[(usize, f64)], to: usize, mut each: impl FnMut(usize, u64)) {
+        let need = |level: f64| ((1.0 - self.ceiling / (self.gain * level)).max(0.0) * ONE as f64).ceil() as u64;
+        let mut next = 0;
+        while self.at < to {
+            let (m, i) = (self.at, self.at % self.width);
+            // A point between two samples takes both down.
+            let here = match over.get(next) {
+                Some((at, high)) if *at == m => {
+                    next += 1;
+                    need(*high)
+                }
+                _ => 0,
+            };
+            let wanted = here.max(self.before);
+            self.before = here;
+            if self.held.front().is_some_and(|(at, _)| at + self.hold < m) {
+                self.held.pop_front();
             }
-            _ => 0,
-        };
-        let wanted = here.max(before);
-        before = here;
-        if held.front().is_some_and(|(at, _)| at + hold < m) {
-            held.pop_front();
-        }
-        if wanted > 0 {
-            while held.back().is_some_and(|(_, w)| *w <= wanted) {
-                held.pop_back();
+            if wanted > 0 {
+                while self.held.back().is_some_and(|(_, w)| *w <= wanted) {
+                    self.held.pop_back();
+                }
+                self.held.push_back((m, wanted));
             }
-            held.push_back((m, wanted));
-        }
-        level = level.saturating_sub((level + ONE / 50) / release + 1).max(held.front().map_or(0, |(_, w)| *w));
-        once.1 = once.1 + level - std::mem::replace(&mut once.0[m % width], level);
-        twice.1 = twice.1 + once.1 - std::mem::replace(&mut twice.0[m % width], once.1);
-        if twice.1 > 0 && m >= tail && m - tail < frames {
-            each(m - tail, twice.1.div_ceil((width * width) as u64));
-        }
-        m += 1;
-        if level == 0 && twice.1 == 0 && once.1 == 0 && before == 0 && held.is_empty() {
-            match over.get(next) {
-                Some((at, _)) => m = m.max(*at as usize),
-                None => break,
+            self.level = self.level.saturating_sub((self.level + ONE / 50) / self.release + 1).max(self.held.front().map_or(0, |(_, w)| *w));
+            self.once.1 = self.once.1 + self.level - std::mem::replace(&mut self.once.0[i], self.level);
+            self.twice.1 = self.twice.1 + self.once.1 - std::mem::replace(&mut self.twice.0[i], self.once.1);
+            if self.twice.1 > 0 && m >= self.tail {
+                each(m - self.tail, self.twice.1.div_ceil((self.width * self.width) as u64));
+            }
+            self.at += 1;
+            if self.level == 0 && self.twice.1 == 0 && self.once.1 == 0 && self.before == 0 && self.held.is_empty() {
+                self.at = self.at.max(over.get(next).map_or(to, |(at, _)| *at));
             }
         }
     }
@@ -204,6 +279,8 @@ struct Tried {
     /// furthest one with its sample.
     steps: Vec<(u64, u64, usize)>,
     step: usize,
+    /// Samples taken down by a decibel or more.
+    deep: u64,
 }
 
 fn down(reduction: f64) -> f64 {
@@ -239,13 +316,14 @@ impl Tried {
     }
 }
 
-/// A mix brought to a loudness under a ceiling.
+/// How a mix is brought to a loudness under a ceiling: see [`apply`].
 pub struct Limited {
-    pub pcm: Vec<f32>,
     /// The level before limiting, a whole number of hundredths of a decibel.
     pub gain_db: f64,
+    /// The level the peaks are taken down to, as an amplitude.
+    held: f64,
     pub result: Levels,
-    /// The target is reached.
+    /// The result is within 0.1 LU of the target, over it or under.
     pub reached: bool,
     /// Where it was taken down furthest, the worst first. None when no peak was over.
     pub places: Vec<Place>,
@@ -256,38 +334,75 @@ pub struct Limited {
     pub stopped_at: Option<Place>,
 }
 
-/// Brings `pcm`, which measures `loudness` LUFS and peaks at `peak` dBTP, to
-/// `target` LUFS with nothing over `ceiling_db`. `keep_on` is asked before
-/// each try, and an error from it ends the work.
-pub fn limit<E>(pcm: &[f32], rate: u32, (loudness, peak): (f64, f64), target: f64, ceiling_db: f64, mut keep_on: impl FnMut() -> Result<(), E>) -> Result<Limited, E> {
-    let (meter, frames) = (Meter::new(), pcm.len() / 2);
-    let step = (rate as usize * STEP / 1000).max(1);
-    let ceiling = amplitude(ceiling_db);
-    let mut out = vec![0f32; pcm.len()];
-    // The points that can go over, found once for a floor and used for every level it serves.
-    let mut over: (f64, Vec<(u32, f64)>) = (f64::INFINITY, Vec::new());
-    // `held` is the ceiling the peaks are taken to, a hair under the one asked for.
-    let mut attempt = |hundredths: i64, held: f64, out: &mut Vec<f32>| -> Tried {
-        let gain = amplitude(hundredths as f64 / 100.0);
-        if held / gain < over.0 {
-            let floor = held / gain * amplitude(-2.0);
-            over = (floor, meter.over(pcm, floor));
+/// `mix` at a level of `gain`, its peaks taken down to `held`: `each` is
+/// given all of it in order, in pieces, with the reductions in each piece as
+/// samples of the whole.
+fn limited(mix: &Take, meter: &Meter, gain: f64, held: f64, mut each: impl FnMut(&[f32], &[(usize, u64)]) -> Result<()>) -> Result<()> {
+    let mut way = Way::new(gain, held, mix.rate);
+    // Under this no point needs anything. A hair lower, for the rounding.
+    let floor = held / gain * (1.0 - 1e-9);
+    let (mut out, mut downs) = (Vec::new(), Vec::new());
+    let (mut done, mut from) = (0, 0);
+    while done < mix.frames {
+        let to = (from + BLOCK).min(mix.frames);
+        let first = done.min(from.saturating_sub(REACH));
+        let pcm = mix.read(first, (to + REACH).min(mix.frames))?;
+        let mut over = meter.over(&pcm, from - first, to - first, floor);
+        over.iter_mut().for_each(|p| p.0 += first);
+        let last = to == mix.frames;
+        way.go(&over, if last { to + way.tail } else { to }, |n, by| downs.push((n, by)));
+        let known = if last { to } else { to.saturating_sub(way.tail).max(done) };
+        let raw = &pcm[(done - first) * 2..(known - first) * 2];
+        out.clear();
+        out.extend(raw.iter().map(|v| scaled(*v, gain)));
+        for (n, by) in &downs {
+            let factor = gain * ((ONE - by.min(&ONE)) as f64 / ONE as f64);
+            let i = (n - done) * 2;
+            out[i] = scaled(raw[i], factor);
+            out[i + 1] = scaled(raw[i + 1], factor);
         }
-        out.iter_mut().zip(pcm).for_each(|(o, v)| *o = scaled(*v, gain));
-        let mut steps = vec![(0u64, 0u64, 0usize); frames.div_ceil(step)];
-        reductions(&over.1, gain, held, frames, rate, |n, by| {
-            let factor = gain * ((ONE - by.min(ONE)) as f64 / ONE as f64);
-            out[n * 2] = scaled(pcm[n * 2], factor);
-            out[n * 2 + 1] = scaled(pcm[n * 2 + 1], factor);
-            let s = &mut steps[n / step];
-            s.0 += by;
-            if by > s.1 {
-                (s.1, s.2) = (by, n);
+        each(&out, &downs)?;
+        downs.clear();
+        (done, from) = (known, to);
+    }
+    Ok(())
+}
+
+/// All of `mix` as `how` says, in pieces, in order.
+pub fn apply(mix: &Take, how: &Limited, mut each: impl FnMut(&[f32]) -> Result<()>) -> Result<()> {
+    limited(mix, &Meter::new(), amplitude(how.gain_db), how.held, |pcm, _| each(pcm))
+}
+
+/// Finds how to bring `mix`, which measures `loudness` LUFS and peaks at
+/// `peak` dBTP, to `target` LUFS with nothing over `ceiling_db`. `keep_on`
+/// is asked before each try, and an error from it ends the work.
+pub fn limit(mix: &Take, (loudness, peak): (f64, f64), target: f64, ceiling_db: f64, mut keep_on: impl FnMut() -> Result<()>) -> Result<Limited> {
+    let meter = Meter::new();
+    let step = (mix.rate as usize * STEP / 1000).max(1);
+    let ceiling = amplitude(ceiling_db);
+    let decibel = ((1.0 - amplitude(-1.0)) * ONE as f64) as u64;
+    // `held` is the ceiling the peaks are taken to, a hair under the one asked for.
+    let attempt = |hundredths: i64, held: f64, mut highest: Option<&mut Highest>| -> Result<Tried> {
+        let mut steps = vec![(0u64, 0u64, 0usize); mix.frames.div_ceil(step)];
+        let (mut loud, mut deep) = (Loudness::new(mix.rate), 0);
+        limited(mix, &meter, amplitude(hundredths as f64 / 100.0), held, |pcm, downs| {
+            loud.push(pcm);
+            if let Some(highest) = highest.as_mut() {
+                highest.push(pcm);
             }
-        });
-        Tried { lufs: integrated_lufs(out, rate), steps, step }
+            for (n, by) in downs {
+                let s = &mut steps[n / step];
+                s.0 += by;
+                if *by > s.1 {
+                    (s.1, s.2) = (*by, *n);
+                }
+                deep += (*by >= decibel) as u64;
+            }
+            Ok(())
+        })?;
+        Ok(Tried { lufs: loud.integrated(), steps, step, deep })
     };
-    let held = ceiling * (1.0 - 1e-6);
+    let mut held = ceiling * (1.0 - 1e-6);
     // `low` is a level that does no harm and is not loud enough yet, `high` one that is too much.
     let mut low = ((ceiling_db - peak) * 100.0).floor() as i64;
     let mut high: Option<i64> = None;
@@ -295,7 +410,7 @@ pub fn limit<E>(pcm: &[f32], rate: u32, (loudness, peak): (f64, f64), target: f6
     let mut at = ((target - loudness) * 100.0).round() as i64;
     for _ in 0..32 {
         keep_on()?;
-        let tried = attempt(at, held, &mut out);
+        let tried = attempt(at, held, None)?;
         let short = target - tried.lufs.unwrap_or(target);
         let heard = tried.heard();
         if heard.is_none() && short.abs() <= NEAR {
@@ -318,24 +433,19 @@ pub fn limit<E>(pcm: &[f32], rate: u32, (loudness, peak): (f64, f64), target: f6
     }
     // The way down is smooth but not flat, so a point between samples can
     // still land a hair over: measure what was made and hold it lower until none does.
-    let mut held = held;
-    let (tried, truth) = loop {
+    let (tried, highest) = loop {
         keep_on()?;
-        let tried = attempt(low, held, &mut out);
-        let truth = meter.highest(&out);
-        if truth <= ceiling {
-            break (tried, truth);
+        let mut highest = Highest::new(Meter::new());
+        let tried = attempt(low, held, Some(&mut highest))?;
+        highest.end();
+        if highest.truth <= ceiling {
+            break (tried, highest);
         }
-        held *= ceiling / truth * (1.0 - 1e-6);
+        held *= ceiling / highest.truth * (1.0 - 1e-6);
     };
-    let places = tried.worst(5);
-    let gain = amplitude(low as f64 / 100.0);
-    let mut deep = 0u64;
-    let decibel = ((1.0 - amplitude(-1.0)) * ONE as f64) as u64;
-    reductions(&over.1, gain, held, frames, rate, |_, by| deep += (by >= decibel) as u64);
-    let result = Levels { integrated_lufs: tried.lufs, true_peak_dbtp: decibels(truth), sample_peak_dbfs: decibels(highest_sample(&out)) };
-    let reached = tried.lufs.is_some_and(|l| target - l <= 0.1);
-    Ok(Limited { gain_db: low as f64 / 100.0, result, reached, places, seconds: deep as f64 / rate as f64, stopped_at: stopped_at.filter(|_| !reached), pcm: out })
+    let result = Levels { integrated_lufs: tried.lufs, true_peak_dbtp: decibels(highest.truth), sample_peak_dbfs: decibels(highest.sample) };
+    let reached = tried.lufs.is_some_and(|l| (target - l).abs() <= 0.1);
+    Ok(Limited { gain_db: low as f64 / 100.0, held, result, reached, places: tried.worst(5), seconds: tried.deep as f64 / mix.rate as f64, stopped_at: stopped_at.filter(|_| !reached) })
 }
 
 #[cfg(test)]
@@ -358,9 +468,26 @@ mod tests {
             .collect()
     }
 
-    fn bring(pcm: &[f32], rate: u32, target: f64, ceiling: f64) -> Limited {
-        let m = levels(pcm, rate);
-        limit::<()>(pcm, rate, (m.integrated_lufs.unwrap(), m.true_peak_dbtp.unwrap()), target, ceiling, || Ok(())).unwrap()
+    fn bring(pcm: &[f32], rate: u32, target: f64, ceiling: f64) -> (Limited, Vec<f32>) {
+        let (m, mix) = (levels(pcm, rate), Take::of(pcm.to_vec(), rate));
+        let how = limit(&mix, (m.integrated_lufs.unwrap(), m.true_peak_dbtp.unwrap()), target, ceiling, || Ok(())).unwrap();
+        let mut out = Vec::new();
+        apply(&mix, &how, |pcm| Ok(out.extend_from_slice(pcm))).unwrap();
+        assert_eq!(out.len(), pcm.len());
+        (how, out)
+    }
+
+    fn highest(pcm: &[f32], cut: usize) -> f64 {
+        let mut h = Highest::new(Meter::new());
+        pcm.chunks(cut * 2).for_each(|c| h.push(c));
+        h.end();
+        h.truth
+    }
+
+    fn reductions(over: &[(usize, f64)], frames: usize, rate: u32, mut each: impl FnMut(usize, u64)) {
+        let mut way = Way::new(1.0, 1.0, rate);
+        let to = frames + way.tail;
+        way.go(over, to, |n, by| if n < frames { each(n, by) });
     }
 
     #[test]
@@ -375,14 +502,16 @@ mod tests {
     #[test]
     fn the_meter_agrees_with_the_measurement() {
         let pcm = voice(3, 48000, &[(1.0, 0.9)]);
-        assert!((Meter::new().highest(&pcm) / peaks(&pcm).1 - 1.0).abs() < 1e-9);
-        assert_eq!(Meter::new().highest(&[]), 0.0);
+        assert!((highest(&pcm, 48000) / peaks(&pcm).1 - 1.0).abs() < 1e-9);
+        assert_eq!(highest(&[], 1), 0.0);
+        // However it is cut.
+        assert!([1, 7, 30, 4801].iter().all(|cut| highest(&pcm[96000..115200], *cut) == highest(&pcm[96000..115200], 1 << 20)));
         // Every point over a floor is found, whatever is passed over.
-        let all = Meter::new().over(&pcm, -1.0);
+        let all = Meter::new().over(&pcm, 0, pcm.len() / 2, -1.0);
         assert_eq!(all.len(), pcm.len() / 2);
         let some: Vec<_> = all.into_iter().filter(|(_, v)| *v > 0.2).collect();
         assert!(!some.is_empty());
-        assert_eq!(Meter::new().over(&pcm, 0.2), some);
+        assert_eq!(Meter::new().over(&pcm, 0, pcm.len() / 2, 0.2), some);
     }
 
     #[test]
@@ -392,8 +521,8 @@ mod tests {
             let was = levels(&pcm, rate);
             // By level alone it cannot: the bursts are in the way.
             assert!(-1.0 - was.true_peak_dbtp.unwrap() + was.integrated_lufs.unwrap() < -15.0, "{was:?}");
-            let made = bring(&pcm, rate, -14.0, -1.0);
-            let now = levels(&made.pcm, rate);
+            let (made, out) = bring(&pcm, rate, -14.0, -1.0);
+            let now = levels(&out, rate);
             assert!(made.reached && made.stopped_at.is_none(), "{:?} {:?}", made.result, made.places);
             assert!((now.integrated_lufs.unwrap() + 14.0).abs() <= 0.1, "{now:?}");
             assert!(now.true_peak_dbtp.unwrap() <= -1.0 + 1e-9, "{now:?}");
@@ -404,7 +533,7 @@ mod tests {
             // Far from them it is the source at one level.
             let gain = amplitude(made.gain_db);
             let calm = (rate as usize * 7)..(rate as usize * 8);
-            assert!(calm.clone().all(|i| made.pcm[i].to_bits() == scaled(pcm[i], gain).to_bits()));
+            assert!(calm.clone().all(|i| out[i].to_bits() == scaled(pcm[i], gain).to_bits()));
         }
     }
 
@@ -414,7 +543,7 @@ mod tests {
     fn the_level_moves_smoothly_and_only_near_the_peak() {
         let (rate, frames) = (48000, 48000);
         let mut down = vec![0u64; frames];
-        reductions(&[(20000, 2.0)], 1.0, 1.0, frames, rate, |n, by| down[n] = by);
+        reductions(&[(20000, 2.0)], frames, rate, |n, by| down[n] = by);
         assert_eq!((down[20000], down[20001]), (ONE / 2, ONE / 2));
         let first = down.iter().position(|v| *v > 0).unwrap();
         let last = down.iter().rposition(|v| *v > 0).unwrap();
@@ -422,9 +551,9 @@ mod tests {
         assert!(last < 20000 + 48000 * 45 / 100, "{last}");
         assert!(down.windows(2).all(|w| w[0].abs_diff(w[1]) < ONE / 100));
         // At the very start and end of a mix there is a peak to hold too.
-        for at in [0, frames as u32 - 1] {
+        for at in [0, frames - 1] {
             let mut there = 0;
-            reductions(&[(at, 2.0)], 1.0, 1.0, frames, rate, |n, by| if n == at as usize { there = by });
+            reductions(&[(at, 2.0)], frames, rate, |n, by| if n == at { there = by });
             assert_eq!(there, ONE / 2);
         }
     }
@@ -434,7 +563,7 @@ mod tests {
     #[test]
     fn too_much_is_not_done() {
         let pcm = voice(8, 48000, &[(3.0, 1.0)]);
-        let made = bring(&pcm, 48000, -5.0, -1.0);
+        let (made, _) = bring(&pcm, 48000, -5.0, -1.0);
         assert!(!made.reached && made.stopped_at.is_some());
         assert!(made.result.integrated_lufs.unwrap() < -5.1 && made.result.true_peak_dbtp.unwrap() <= -1.0);
         assert!(made.places.iter().all(|p| p.reduction_db <= DEEPEST_DB));
@@ -457,9 +586,52 @@ mod tests {
                 [wave * 0.2 + burst, wave * 0.2 - burst * 0.5]
             })
             .collect();
-        let made = bring(&pcm, 48000, -18.0, -1.0);
+        let (made, out) = bring(&pcm, 48000, -18.0, -1.0);
         assert!(made.reached && made.places[0].reduction_db > 3.0, "{:?}", made.places);
-        let hash = made.pcm.iter().fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3));
+        let hash = out.iter().fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3));
         assert_eq!((made.gain_db, hash), (4.34, 14156071407620660630));
+    }
+
+    /// Longer than a block, with peaks beside where the blocks meet and at
+    /// both ends, and other sound on each side: held everywhere, both sides
+    /// moved alike, and the same samples from memory as from a file.
+    #[test]
+    fn blocks_and_ends_do_not_show() {
+        let frames = 2 * BLOCK + 5000;
+        let mut pcm = Vec::with_capacity(frames * 2);
+        let mut seed = 3u32;
+        for _ in 0..frames {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let v = (seed >> 8) as f32 / (1 << 23) as f32 - 1.0;
+            pcm.extend([v * 0.1, v * v * 0.07]);
+        }
+        for (at, side) in [(0, 0), (BLOCK - 1, 1), (BLOCK, 0), (BLOCK + 200, 1), (2 * BLOCK - 20, 0), (frames - 1, 1)] {
+            pcm[at * 2 + side] = 0.9;
+        }
+        let (made, out) = bring(&pcm, 48000, -20.0, -6.0);
+        assert!(made.reached, "{:?} {:?}", made.result, made.stopped_at);
+        let now = levels(&out, 48000);
+        assert!(now.true_peak_dbtp.unwrap() <= -6.0 + 1e-9, "{now:?}");
+        assert!((now.integrated_lufs.unwrap() - made.result.integrated_lufs.unwrap()).abs() < 1e-9);
+        let gain = amplitude(made.gain_db);
+        for at in [0, 1, BLOCK - 1, BLOCK, BLOCK + 1, frames - 1] {
+            let by = [0, 1].map(|side| out[at * 2 + side] as f64 / (pcm[at * 2 + side] as f64 * gain));
+            assert!((by[0] - by[1]).abs() < 1e-5 && by[0] < 1.0, "{at}: {by:?}");
+        }
+        let mut file = Take::new(frames, 48000, &std::env::temp_dir().join(format!("tomada-limiter-{}.tmp", std::process::id())), true).unwrap();
+        pcm.chunks(9998).for_each(|c| file.push(c).unwrap());
+        let mut same = Vec::new();
+        apply(&file, &made, |pcm| Ok(same.extend_from_slice(pcm))).unwrap();
+        assert!(same.iter().zip(&out).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+
+    /// The shortest thing with a loudness.
+    #[test]
+    fn four_tenths_of_a_second_are_enough() {
+        let mut pcm = voice(1, 48000, &[])[9600 * 2..(9600 + 19200) * 2].to_vec();
+        pcm[2000] = 0.95;
+        let (made, out) = bring(&pcm, 48000, -16.0, -1.0);
+        assert!(made.reached, "{:?}", made.result);
+        assert!(levels(&out, 48000).true_peak_dbtp.unwrap() <= -1.0 + 1e-9);
     }
 }
