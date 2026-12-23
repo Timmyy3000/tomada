@@ -29,7 +29,7 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     out
 }
 
-fn few(mut notes: Vec<String>) -> Vec<String> {
+pub(crate) fn few(mut notes: Vec<String>) -> Vec<String> {
     let more = notes.len().saturating_sub(MOST);
     notes.truncate(MOST);
     if let Some(last) = notes.last_mut().filter(|_| more > 0) {

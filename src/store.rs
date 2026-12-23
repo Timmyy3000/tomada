@@ -1137,6 +1137,8 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     let mut told = false;
     let mut held = crate::locks::Held::default();
     let mut links = crate::links::Links::new(ops);
+    // The clips that came along with the one that was named.
+    let mut along = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         let drawn;
         let refused = |mut e: Error| {
@@ -1203,13 +1205,15 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             if matches!(inv, Op::RestoreTransitions { .. }) {
                 notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
             }
+            along.extend(step.told());
             stored.push(s);
             inverse.push(inv);
         }
     }
     held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
-    let said = crate::notes::of(&base.state, &state);
+    let mut said = crate::notes::few(along);
+    said.extend(crate::notes::of(&base.state, &state));
     told |= !said.is_empty();
     notes.extend(said);
     // A batch that changes nothing at all makes no revision, and nothing to undo.
@@ -1290,7 +1294,13 @@ fn font_named(tx: &Connection, asked: &str) -> Result<String> {
     let mut q = tx.prepare("SELECT hash, name FROM assets WHERE kind = 'font' ORDER BY name, hash").map_err(db)?;
     let fonts: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?.collect::<rusqlite::Result<_>>().map_err(db)?;
     let (family, weight) = crate::captions::font_name(asked);
-    let of_family: Vec<_> = fonts.iter().map(|f| (f, crate::captions::font_name(&f.1))).filter(|(_, n)| n.0 == family).collect();
+    // A family may itself be called after a weight, as Archivo Black is.
+    let whole = crate::captions::plain_name(asked);
+    let named = fonts.iter().map(|f| (f, crate::captions::font_name(&f.1)));
+    let named: Vec<_> = named.filter(|(_, n)| n.0 == family || n.0 == whole).collect();
+    let by_whole = !named.iter().any(|(_, n)| n.0 == family && (weight.is_none() || n.1 == weight)) && named.iter().any(|(_, n)| n.0 == whole);
+    let (family, weight) = if by_whole { (whole, None) } else { (family, weight) };
+    let of_family: Vec<_> = named.into_iter().filter(|(_, n)| n.0 == family).collect();
     let bundled = crate::captions::bundled_named(asked);
     let same: Vec<_> = of_family.iter().filter(|(_, n)| n.1 == weight).map(|(f, _)| *f).collect();
     // A family alone means its one font. Of a bundled one it means the weight that has always stood for it.

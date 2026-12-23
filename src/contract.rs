@@ -1948,8 +1948,8 @@ pub enum Op {
     /// reach before the start of the timeline or outside the source, or
     /// overlap another clip on the track.
     ///
-    /// To trim a picture with its sound, put one `trim_clip` for each clip in
-    /// the same batch: both happen or neither does, and one undo reverses both.
+    /// The clips it is linked with are trimmed too, unless `alone`: see
+    /// [`Clip::link`].
     TrimClip {
         id: String,
         edge: Edge,
@@ -2006,9 +2006,8 @@ pub enum Op {
     /// Refused, with nothing changed, when the cut is not inside the clip or
     /// falls inside one of its fades. Change the fade first.
     ///
-    /// To cut a picture with its sound, put one `split_clip` for each clip
-    /// in the same batch: both happen or neither does, and one undo
-    /// reverses both. Undo stores [`Op::JoinClips`].
+    /// The clips it is linked with are cut at the same time, unless `alone`:
+    /// see [`Clip::link`]. Undo stores [`Op::JoinClips`].
     SplitClip {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

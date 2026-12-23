@@ -374,3 +374,137 @@ fn a_video_with_transparency_keeps_it_with_its_sound() {
     assert!(s.hash() == states[2] && clear(&mut s) == [true; 4], "put back as it was");
     s.call("project_replay", json!({})).unwrap();
 }
+
+/// A picture and two sounds of it, each on a track of its own.
+fn three(name: &str) -> (Studio, String) {
+    let (mut s, media) = Studio::new(name);
+    let a2 = json!({ "op": "add_clip", "id": "a2", "media": media, "stream": "audio", "track": 1, "start": 2, "duration": 6 });
+    s.edit(json!([film("v", &media, json!(2), json!({ "duration": 6 })), a2, { "op": "link_clips", "clips": ["v", "v-sound", "a2"] }]));
+    (s, media)
+}
+
+#[test]
+fn of_three_each_moves_once_however_many_are_named() {
+    let (mut s, _) = three("three");
+    let starts = |s: &mut Studio| ["v", "v-sound", "a2"].map(|id| s.at(id).0);
+    let ends = |s: &mut Studio| ["v", "v-sound", "a2"].map(|id| s.at(id).1);
+    s.edit(json!([{ "op": "move_clip", "id": "a2", "delta_frames": 30 }]));
+    assert_eq!(starts(&mut s), [Time::int(3); 3], "one named");
+    s.edit(json!([{ "op": "move_clip", "id": "v", "delta_frames": 30 }, { "op": "move_clip", "id": "v-sound", "delta_frames": 30 }]));
+    assert_eq!(starts(&mut s), [Time::int(4); 3], "two named");
+    s.edit(json!([{ "op": "move_clip", "id": "v", "delta_frames": 30 }, { "op": "move_clip", "id": "v", "delta_frames": 30 }]));
+    assert_eq!(starts(&mut s), [Time::int(6); 3], "one named twice");
+    s.edit(json!([{ "op": "trim_clip", "id": "v-sound", "edge": "start", "delta_frames": 15 }, { "op": "trim_clip", "id": "a2", "edge": "start", "delta_frames": 15 }, { "op": "trim_clip", "id": "a2", "edge": "end", "delta_frames": -15 }]));
+    assert_eq!((starts(&mut s), ends(&mut s)), ([t(13, 2); 3], [t(23, 2); 3]));
+    s.in_step(2);
+    // Two apart from each other: the third goes with the first that is named.
+    s.edit(json!([{ "op": "move_clip", "id": "v", "delta_frames": 30 }, { "op": "move_clip", "id": "v-sound", "delta_frames": 60 }]));
+    assert_eq!(starts(&mut s), [t(15, 2), t(17, 2), t(15, 2)]);
+}
+
+#[test]
+fn a_change_of_track_is_no_move_in_time() {
+    let (mut s, media) = Studio::new("track");
+    s.edit(json!([film("v", &media, json!(2), json!({}))]));
+    for ops in [json!([{ "op": "move_clip", "id": "v", "start": 5 }, { "op": "move_clip", "id": "v-sound", "track": 2 }]), json!([{ "op": "move_clip", "id": "v-sound", "track": 3 }, { "op": "move_clip", "id": "v", "start": 7 }])] {
+        s.edit(ops);
+        s.in_step(1);
+        assert_eq!(s.at("v").0, s.at("v-sound").0);
+    }
+    assert_eq!((s.at("v").0, s.clip("v-sound").track), (Time::int(7), 3));
+}
+
+/// The middle taken out as it is written by hand: all of the picture first, then all of the sound.
+#[test]
+fn the_middle_is_cut_out_picture_first() {
+    let split = |id: &str, at: i64, new: &str| json!({ "op": "split_clip", "id": id, "at": at, "new_id": new });
+    let remove = |id: &str| json!({ "op": "remove_clip", "id": id });
+    let to = |id: &str| json!({ "op": "move_clip", "id": id, "start": 4 });
+    for (name, removed_at_once) in [("middle", true), ("middle-late", false)] {
+        let (mut s, media) = Studio::new(name);
+        s.edit(json!([film("v", &media, json!(2), json!({ "duration": 7 }))]));
+        let of = |v: &str, a: &str, b: &str| if removed_at_once { vec![split(v, 4, a), split(a, 6, b), remove(a), to(b)] } else { vec![split(v, 4, a), split(a, 6, b)] };
+        let mut ops = of("v", "v2", "v3");
+        ops.extend(of("v-sound", "s2", "s3"));
+        if !removed_at_once {
+            ops.extend([remove("v2"), remove("s2"), to("v3"), to("s3")]);
+        }
+        s.edit(json!(ops));
+        assert_eq!((s.clips().len(), s.with("v"), s.with("v3")), (4, vec!["v-sound".to_string()], vec!["s3".to_string()]), "{name}");
+        s.in_step(2);
+        s.edit(json!([{ "op": "move_clip", "id": "s3", "delta_frames": 30 }]));
+        assert_eq!((s.at("v3").0, s.at("v").0), (Time::int(5), Time::int(2)));
+    }
+}
+
+#[test]
+fn a_sound_that_is_not_cut_goes_with_the_joined_picture() {
+    let (mut s, media) = Studio::new("orphan");
+    s.edit(json!([film("v", &media, json!(0), json!({ "duration": 6 })), { "op": "split_clip", "id": "v", "at": 3, "new_id": "w" }]));
+    // The second sound begins later than its picture, so only the pictures meet.
+    s.edit(json!([{ "op": "trim_clip", "id": "w-sound", "edge": "start", "to": 4, "alone": true }]));
+    let before = s.hash();
+    s.edit(json!([{ "op": "join_clips", "id": "v", "next": "w" }]));
+    assert_eq!(s.with("v").len(), 2);
+    s.edit(json!([{ "op": "move_clip", "id": "v", "start": 1 }]));
+    assert_eq!((s.at("v-sound").0, s.at("w-sound").0), (Time::int(1), Time::int(5)));
+    s.step("edit_undo");
+    s.step("edit_undo");
+    assert_eq!(s.hash(), before);
+}
+
+#[test]
+fn of_three_what_lies_behind_a_cut_goes_with_the_second_part() {
+    let (mut s, _) = three("behind");
+    s.edit(json!([{ "op": "trim_clip", "id": "a2", "edge": "start", "to": 6, "alone": true }]));
+    // One sound is cut too, the other begins after the cut.
+    s.edit(json!([{ "op": "split_clip", "id": "v", "at": 5, "new_id": "w" }]));
+    let mut with = s.with("w");
+    with.sort();
+    assert_eq!((s.with("v"), with), (vec!["v-sound".to_string()], vec!["a2".to_string(), "w-sound".to_string()]));
+    s.step("edit_undo");
+    // One lies before it and one after it, and neither is cut.
+    s.edit(json!([{ "op": "trim_clip", "id": "v-sound", "edge": "end", "to": 4, "alone": true }, { "op": "split_clip", "id": "v", "at": 5, "new_id": "w" }]));
+    assert_eq!((s.with("v"), s.with("w")), (vec!["v-sound".to_string()], vec!["a2".to_string()]));
+    s.call("project_replay", json!({})).unwrap();
+}
+
+#[test]
+fn the_parts_of_a_separated_clip_stay_separated() {
+    let (mut s, media) = Studio::new("parts");
+    s.edit(json!([film("v", &media, json!(0), json!({})), { "op": "link_clips", "clips": ["v", "v-sound"], "linked": false }]));
+    s.edit(json!([{ "op": "split_clip", "id": "v", "at": 4, "new_id": "w" }, { "op": "split_clip", "id": "v-sound", "at": 4, "new_id": "w-sound" }]));
+    let links: std::collections::HashSet<_> = s.clips().into_iter().map(|c| c.link.expect("separated, and not never linked")).collect();
+    assert_eq!(links.len(), 4);
+    s.edit(json!([{ "op": "remove_clip", "id": "w-sound" }]));
+    assert_eq!((s.clips().len(), s.at("w").0), (3, Time::int(4)));
+}
+
+#[test]
+fn a_sound_goes_where_it_can_be_heard() {
+    let (mut s, media) = Studio::new("where");
+    let set = |track: u32, what: Value| { let mut op = json!({ "op": "set_track", "track": track }); what.as_object().unwrap().iter().for_each(|(k, v)| op[k] = v.clone()); op };
+    s.edit(json!([set(0, json!({ "role": "music" })), set(1, json!({ "role": "effects" })), { "op": "set_duck", "track": 1, "by": ["voiceover"], "depth_db": -9 }, set(2, json!({ "muted": true })), set(3, json!({ "locked": true })), film("v", &media, json!(0), json!({}))]));
+    assert_eq!(s.clip("v-sound").track, 4);
+    for (track, why) in [(3, "audio track 3 is locked"), (4, "would overlap \"v-sound\"")] {
+        let said = s.refused(json!([film("w", &media, json!(1), json!({ "track": 1, "sound": track }))]));
+        assert!(said.contains("the sound of \"w\"") && said.contains(why) && said.contains("Give sound another audio track") && !said.contains("alone"), "{said}");
+    }
+    // A track that is named is taken as it is.
+    s.edit(json!([film("w", &media, json!(1), json!({ "sound": 0 }))]));
+    assert_eq!(s.clip("w-sound").track, 0);
+}
+
+#[test]
+fn a_reply_says_who_came_along() {
+    let (mut s, media) = Studio::new("notes");
+    s.edit(json!([film("v", &media, json!(0), json!({}))]));
+    let mut notes = |ops: Value| {
+        let done = s.call("edit_apply", json!({ "expected_revision": s.head, "ops": ops })).unwrap();
+        s.head = done["revision"].as_i64().unwrap();
+        done.get("notes").cloned().unwrap_or(json!([]))
+    };
+    assert_eq!(notes(json!([{ "op": "move_clip", "id": "v", "start": 1 }])), json!(["clip \"v-sound\" moved with \"v\", which it is linked to"]));
+    assert_eq!(notes(json!([{ "op": "move_clip", "id": "v", "start": 2 }, { "op": "move_clip", "id": "v-sound", "start": 2 }])), json!([]), "both named");
+    assert_eq!(notes(json!([{ "op": "remove_clip", "id": "v-sound" }])), json!(["clip \"v\" was removed with \"v-sound\", which it is linked to"]));
+}

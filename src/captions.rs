@@ -25,11 +25,16 @@ pub fn bundled(weight: u16) -> [&'static [u8]; 2] {
     }
 }
 
+/// The name of a font or of its file without what may be written either way.
+pub(crate) fn plain_name(name: &str) -> String {
+    let plain: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
+    plain.strip_suffix(".ttf").or_else(|| plain.strip_suffix(".otf")).unwrap_or(&plain).to_string()
+}
+
 /// The family and the weight in the name of a font or of its file, however it
 /// is written: "DM Sans Bold", "dm-sans 700" and "DMSans-700.ttf" are one.
 pub(crate) fn font_name(name: &str) -> (String, Option<u16>) {
-    let plain: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
-    let plain = plain.strip_suffix(".ttf").or_else(|| plain.strip_suffix(".otf")).unwrap_or(&plain);
+    let plain = plain_name(name);
     // Those that end in another come before it.
     const WORDS: [(&str, u16); 14] = [
         ("extralight", 200),
@@ -50,7 +55,7 @@ pub(crate) fn font_name(name: &str) -> (String, Option<u16>) {
     let numbers = (1..=9).map(|n| (format!("{n}00"), n * 100));
     let words = WORDS.iter().map(|(word, weight)| (word.to_string(), *weight));
     let found = words.chain(numbers).find_map(|(word, weight)| Some((plain.strip_suffix(word.as_str()).filter(|f| !f.is_empty())?.to_string(), weight)));
-    found.map_or_else(|| (plain.to_string(), None), |(family, weight)| (family, Some(weight)))
+    found.map_or_else(|| (plain.clone(), None), |(family, weight)| (family, Some(weight)))
 }
 
 /// What to say of the bundled fonts where a font was not found.
