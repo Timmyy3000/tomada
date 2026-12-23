@@ -174,6 +174,8 @@ struct Source {
     file: PathBuf,
     width: u32,
     height: u32,
+    /// The codec of a video that is drawn with its transparency.
+    clear: Option<String>,
 }
 
 enum Waiting {
@@ -186,13 +188,34 @@ impl Source {
     fn pixels(&self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
     }
+
+    /// The pixels its decoder is reckoned by.
+    fn weight(&self) -> u64 {
+        budget::weight(self.pixels(), self.clear.is_some())
+    }
+
+    /// What its frames are kept in memory under: apart from those of the same
+    /// media as a whole rectangle.
+    fn name(&self) -> String {
+        if self.clear.is_some() { format!("{} clear", self.media) } else { self.media.clone() }
+    }
+
+    /// One of its frames as decoded, for the card.
+    fn picture(&self, frame: &[u8]) -> image::Rgba {
+        image::Rgba { width: self.width, height: self.height, data: Arc::new(image::drawn(frame, self.clear.is_some())) }
+    }
+}
+
+/// The codec to read clip `c` of `video` with its transparency by, when it is drawn with it.
+fn clear_of(c: &Clip, video: &VideoInfo) -> Option<String> {
+    c.clear.then(|| video.codec.clone())
 }
 
 impl Waiting {
     /// What a picture decoder of a live preview takes, in bytes.
     fn takes(&self) -> Option<u64> {
         match self {
-            Waiting::Frames(of, r) => Some(budget::decoder(of.pixels(), r.threads().unwrap_or(budget::THREADS[0]))),
+            Waiting::Frames(of, r) => Some(budget::decoder(of.weight(), r.threads().unwrap_or(budget::THREADS[0]))),
             Waiting::Sound(..) => None,
         }
     }
@@ -351,7 +374,7 @@ impl Warm {
 
     /// What one more decoder of `key` would take, in bytes.
     fn price(&self, key: &Source) -> u64 {
-        budget::decoder(key.pixels(), self.threads)
+        budget::decoder(key.weight(), self.threads)
     }
 
     /// Whether so many picture decoders, which take so many bytes together, are too many to keep.
@@ -1066,6 +1089,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         field(&mut h, "over framed size", &[o.placed.width, o.placed.height].map(f64::to_le_bytes).concat());
         if let Some((width, height)) = o.still {
             field(&mut h, "over picture read at", &[width.to_le_bytes(), height.to_le_bytes()].concat());
+        }
+        if o.placed.clear && o.still.is_none() {
+            field(&mut h, "over with its transparency", &[]);
         }
         if o.placed.mixed {
             field(&mut h, "over mixed with the next", &[]);
@@ -2079,10 +2105,11 @@ impl Workspace {
     /// modified time its stamp records (decision 0044): importing it again
     /// then reads nothing. Several media may have been imported from one
     /// path as its content changed; the one whose stamp matches is the one.
-    /// A file `media_verify` found changed has no stamp, so it is read again.
+    /// A file `media_verify` found changed has no stamp, so it is read again,
+    /// and so is a video that was never asked whether it has transparency.
     fn imported_unchanged(known: &HashMap<String, Vec<(MediaInfo, u64, i64)>>, target: &ImportTarget) -> Option<MediaInfo> {
         let (size, modified) = target.stamp;
-        known.get(&target.relative)?.iter().find(|(_, s, m)| *s == size && *m == nanos(modified)).map(|(info, _, _)| info.clone())
+        known.get(&target.relative)?.iter().find(|(info, s, m)| *s == size && *m == nanos(modified) && !store::unasked(info)).map(|(info, _, _)| info.clone())
     }
 
     /// Import many files at once, reading up to [`import_jobs`] of them side
@@ -2183,6 +2210,7 @@ impl Workspace {
         };
         let (mut info, index) = read.probed?;
         info.hash = hash;
+        store::tell_of_older_clips(conn, &mut info)?;
         store::import_media(conn, &info, &index)?;
         // What the file looked like when it was read, so a later process need
         // not read it all; it is unchanged since, as checked above.
@@ -3225,7 +3253,8 @@ impl Workspace {
             if !files.contains_key(clip) {
                 let (width, height) = size_of(*clip)?;
                 let media = &tl.clips[*clip].media;
-                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height });
+                let clear = library[media].info.video.as_ref().and_then(|v| clear_of(&tl.clips[*clip], v));
+                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear });
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
@@ -3240,7 +3269,7 @@ impl Workspace {
             if let Some(hash) = &m.matte {
                 let info = &library.get(hash).ok_or_else(|| Error::new(Code::NotFound, format!("the matte of clip {:?}, media {hash}, is not imported in this project", tl.clips[clip].id)))?.info;
                 let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
-                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height });
+                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None });
             } else if let Some(laid) = mask::Laid::new(m, |hash| store::asset_bytes(conn, hash))? {
                 scene.masks.insert(clip, laid);
             }
@@ -3540,7 +3569,8 @@ impl Workspace {
                 } else if ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
                     1
                 } else {
-                    let pixels = |of: &Source| of.width as usize * of.height as usize;
+                    // Four bytes to a pixel with transparency where there are three without.
+                    let pixels = |of: &Source| of.width as usize * of.height as usize * if of.clear.is_some() { 4 } else { 3 } / 3;
                     let sharing = stacks[offset..].iter().zip(&passed[offset..]).filter(|(_, passed)| !**passed).map(|(s, _)| s).take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
                     frames_ahead(sharing, pixels(&files[&clip]), mattes.get(&clip).map_or(0, pixels)).max(ahead.contains_key(&clip) as usize)
                 };
@@ -3554,7 +3584,7 @@ impl Workspace {
                     };
                     if !ahead.get(&clip).is_some_and(|a| a.reaches(source)) {
                         let of = &files[&clip];
-                        let (width, height) = (of.width, of.height);
+                        let shape = of.clone();
                         // Which of them go out as they are and which are drawn.
                         let mut uses: HashMap<i64, (bool, bool)> = HashMap::new();
                         let shown = stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
@@ -3565,9 +3595,11 @@ impl Workspace {
                         let frames = rising(uses.keys().copied().collect());
                         let reader = self.reader(of, &library[&of.media], source, *frames.last().expect("the frame itself"), false, these.map(|_| &frames[..]))?;
                         ahead.remove(&clip);
-                        ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, rgb| {
+                        ahead.insert(clip, Ahead::new(reader, frames, waiting, move |frame, read| {
                             let (whole, drawn) = uses.get(&frame).copied().unwrap_or((true, true));
-                            Taken { rgb: whole.then(|| Arc::new(rgb.to_vec())), rgba: drawn.then(|| Arc::new(image::Rgba { width, height, data: Arc::new(image::rgba_of(rgb)) })) }
+                            // One with transparency never goes out as it is.
+                            let clear = shape.clear.is_some();
+                            Taken { rgb: (whole && !clear).then(|| Arc::new(read.to_vec())), rgba: (drawn || clear).then(|| Arc::new(shape.picture(read))) }
                         }));
                     }
                     if let Some(first) = matte_of(clip, source, offset)? {
@@ -3582,7 +3614,7 @@ impl Workspace {
                     continue;
                 }
                 let twice = live && stack[..nth].iter().any(|(c, s)| *s == source && files[c] == files[&clip]);
-                if !twice && !held.contains_key(&(tl.clips[clip].media.clone(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
+                if !twice && !held.contains_key(&(files[&clip].name(), source)) && !readers.get(&clip).is_some_and(|r| r.reaches(source)) {
                     let last = run().max().unwrap_or(source);
                     readers.insert(clip, self.reader(&files[&clip], &library[&tl.clips[clip].media], source, last, preview, None)?);
                 }
@@ -3618,18 +3650,18 @@ impl Workspace {
             let mut read: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
             // One frame of a clip's media or of its matte: from memory, or read now and then kept there.
             let mut take = |of: &Source, frame: i64, reader: Option<&mut FrameReader>| -> Result<Arc<image::Rgba>> {
-                let named = (of.media.clone(), frame);
+                let named = (of.name(), frame);
                 if let Some(picture) = held.get(&named).or_else(|| read.get(&named)) {
                     return Ok(picture.clone());
                 }
                 let clock = timing::start();
                 let rgb = reader.expect("opened above").frame(frame)?;
                 let clock = timing::add("decode: read a source frame", clock);
-                let made = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(image::rgba_of(rgb)) });
+                let made = Arc::new(of.picture(rgb));
                 timing::add("cpu: RGB to RGBA", clock);
                 stall::stage("making the pictures");
                 if remember {
-                    sources.put(&of.media, frame, &made);
+                    sources.put(&of.name(), frame, &made);
                 }
                 if live {
                     read.insert(named, made.clone());
@@ -3776,11 +3808,11 @@ impl Workspace {
         let mut held = HashMap::new();
         let mut missing: Vec<(&Source, i64)> = Vec::new();
         for (of, frame) in wanted {
-            match self.sources.get(&of.media, *frame).filter(|_| remember) {
+            match self.sources.get(&of.name(), *frame).filter(|_| remember) {
                 Some(picture) => {
-                    held.insert((of.media.clone(), *frame), picture);
+                    held.insert((of.name(), *frame), picture);
                 }
-                None if missing.iter().any(|(m, f)| (&m.media, f) == (&of.media, frame)) => {}
+                None if missing.iter().any(|(m, f)| (m.name(), f) == (of.name(), frame)) => {}
                 None => missing.push((of, *frame)),
             }
         }
@@ -3820,7 +3852,7 @@ impl Workspace {
         let mut asked = Vec::new();
         for (of, frame) in &missing {
             let media = &library[&of.media];
-            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone() });
+            asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone(), clear: of.clear.clone() });
         }
         let (made, started) = media::frames_at_once(&asked, self.warm.live)?;
         self.frame_starts += started;
@@ -3828,9 +3860,9 @@ impl Workspace {
         for ((of, frame), data) in missing.into_iter().zip(made) {
             let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(data) });
             if remember {
-                self.sources.put(&of.media, frame, &picture);
+                self.sources.put(&of.name(), frame, &picture);
             }
-            held.insert((of.media.clone(), frame), picture);
+            held.insert((of.name(), frame), picture);
         }
         Ok(held)
     }
@@ -3842,7 +3874,7 @@ impl Workspace {
         if let Some(wanted) = among {
             let clock = timing::start();
             self.frame_starts += 1;
-            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref());
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref());
             timing::add("decode: start a decoder", clock);
             return reader;
         }
@@ -3873,9 +3905,9 @@ impl Workspace {
         self.frame_starts += 1;
         if self.warm.live {
             stall::stage("starting a decoder");
-            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads);
+            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads, of.clear.as_deref());
         }
-        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref());
+        let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref());
         timing::add("decode: start a decoder", clock);
         reader
     }
@@ -4845,7 +4877,7 @@ impl Workspace {
                         // Its id decides its seed.
                         (t.id.clone(), t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
                     });
-                    (c.media.clone(), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
+                    ((c.media.clone(), c.clear), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })
                 .collect::<Vec<_>>()
         };
@@ -5214,7 +5246,7 @@ impl Workspace {
         let (matte, sheet) = (self.root.short(&folder.join(format!("{name}.mkv"))), self.root.short(&folder.join(format!("{name}.png"))));
         let kept = self.kept_of(&conn, project, &library);
 
-        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height };
+        let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None };
         self.ask_matrices(&library, std::iter::once(&source))?;
         let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..index.clone() };
         let job = self.job.clone();

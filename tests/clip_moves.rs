@@ -64,7 +64,7 @@ fn clip(ws: &mut Workspace, id: &str) -> Clip {
 }
 
 fn to(id: &str, start: Option<Time>, delta_frames: Option<i64>, track: Option<u32>) -> Op {
-    Op::MoveClip { id: id.into(), start, delta_frames, track }
+    Op::MoveClip { id: id.into(), start, delta_frames, track, alone: false }
 }
 
 /// A project with three audio clips and two video clips. `a` holds a source
@@ -74,7 +74,7 @@ fn project(root: &Root) -> (Workspace, i64) {
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
     let media: Vec<String> = (0..3).map(|i| ws.media_import(P, &format!("{i}.wav")).unwrap().hash).collect();
     let picture = ws.media_import(P, "picture.mkv").unwrap().hash;
-    let add = |id: &str, media: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false };
+    let add = |id: &str, media: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
     let ops = vec![
         add("a", &media[0], Stream::Audio, 0, Time::ZERO, t(1, 4), Time::int(2)),
         add("b", &media[1], Stream::Audio, 1, Time::int(1), Time::ZERO, Time::int(1)),

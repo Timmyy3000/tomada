@@ -802,3 +802,249 @@ fn a_soft_background_has_nothing_of_the_person_in_it() {
     let rgb = s.frame(5);
     assert!(at(&rgb, 140, 90) < 0.03 && blue(&rgb, 140) > 0.96 && at(&rgb, 250, 90) > 0.97);
 }
+
+/// The person of `red_in_blue` in place of the white clip, and their matte.
+fn person_and_matte(s: &mut Studio, root: &Root) -> (String, String) {
+    red_in_blue(root);
+    let (person, matte) = (s.import("person.mkv"), s.import("matte.mkv"));
+    s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 2 }]));
+    (person, matte)
+}
+
+/// The most that two frames differ at any pixel, of 255.
+fn apart(a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+}
+
+#[test]
+fn a_matte_the_other_way_round_cleans_the_same_edge() {
+    let root = Root::new("inverted");
+    let mut s = Studio::new(&root);
+    let (_, matte) = person_and_matte(&mut s, &root);
+    let a = "clip((X-155.5)/8,0,1)";
+    root.media("other.mkv", &format!("color=black:size={W}x{H}:rate=30:duration=2,format=rgb24"), &format!("geq=r='255*(1-{a})':g='255*(1-{a})':b='255*(1-{a})'"));
+    let other = s.import("other.mkv");
+    for more in [json!({ "clean_edge": 1 }), json!({ "clean_edge": 1, "background_blur": 45 }), json!({ "background_blur": 45, "background_only": true })] {
+        let with = |matte: &String, invert: bool| {
+            let mut m = more.clone();
+            m["matte"] = json!(matte);
+            m["invert"] = json!(invert);
+            m
+        };
+        s.mask(with(&matte, false));
+        let plain = s.frame(5);
+        s.mask(with(&other, true));
+        let off = apart(&s.frame(5), &plain);
+        assert!(off <= 4, "{more}: {off} of 255 off");
+    }
+}
+
+#[test]
+fn a_person_who_fills_the_frame_leaves_nothing_to_fill_from() {
+    let root = Root::new("fills");
+    let mut s = Studio::new(&root);
+    person_and_matte(&mut s, &root);
+    let plain = s.frame(5);
+    let white = s.import("white.mkv");
+    // There is no background at all: the picture stays, and nothing goes black.
+    for mask in [json!({ "matte": white, "background_blur": 45 }), json!({ "matte": white, "background_blur": 45, "background_only": true }), json!({ "matte": white, "clean_edge": 1 })] {
+        s.mask(mask.clone());
+        let off = apart(&s.frame(5), &plain);
+        assert!(off <= 1, "{mask}: {off} of 255 off");
+    }
+    // All but a strip on a large canvas: it is filled from there, over the whole width.
+    let edge = "255*gte(X,6)";
+    root.media("most.mkv", &format!("color=black:size={W}x{H}:rate=30:duration=2,format=rgb24"), &format!("geq=r='{edge}':g='{edge}':b='{edge}'"));
+    root.media("strip.mkv", &format!("color=black:size={W}x{H}:rate=30:duration=2,format=rgb24"), &format!("geq=r='{edge}':g=0:b='255-{edge}'"));
+    let (most, strip) = (s.import("most.mkv"), s.import("strip.mkv"));
+    s.edit(json!([{ "op": "set_canvas", "width": 2560, "height": 1440 }, { "op": "remove_clip", "id": "w" },
+        { "op": "add_clip", "id": "w", "media": strip, "stream": "video", "track": 1, "start": 0, "duration": 2 },
+        { "op": "set_mask", "clip": "w", "mask": { "matte": most, "background_blur": 20, "background_only": true } }]));
+    let (_, rgb) = s.ws.render_frame_pixels(P, Some(s.head), 5).unwrap();
+    for x in [10, 400, 900, 1300, 2000, 2550] {
+        let [r, _, b]: [u8; 3] = rgb[(700 * 2560 + x) * 3..][..3].try_into().unwrap();
+        assert!(r < 12 && b > 240, "{r} red and {b} blue at {x}");
+    }
+}
+
+#[test]
+fn a_background_alone_never_shows_the_person() {
+    let root = Root::new("alone");
+    let mut s = Studio::new(&root);
+    let (_, matte) = person_and_matte(&mut s, &root);
+    for blur in [0.0, 1e-200, 0.5, 2.0, 5.0, 45.0] {
+        s.mask(json!({ "matte": matte, "background_blur": blur, "background_only": true }));
+        let rgb = s.frame(5);
+        let red = (0..W).map(|x| at(&rgb, x, 90)).fold(0.0, f64::max);
+        assert!(red < 0.12, "blurred by {blur}: {red} of their red");
+        assert!((170..W).all(|x| at(&rgb, x, 90) < 0.02 && blue(&rgb, x) > 0.97), "blurred by {blur}: where they stood");
+    }
+}
+
+#[test]
+fn a_value_too_small_to_see_is_none() {
+    let root = Root::new("tiny");
+    let mut s = Studio::new(&root);
+    let (_, matte) = person_and_matte(&mut s, &root);
+    s.mask(json!({ "matte": matte }));
+    let plain = s.frame(5);
+    s.mask(json!({ "matte": matte, "feather": 1e-200 }));
+    assert_eq!(s.frame(5), plain);
+    s.edit(json!([{ "op": "set_mask", "clip": "w", "mask": null }]));
+    let whole = s.frame(5);
+    s.mask(json!({ "matte": matte, "clean_edge": 1, "background_blur": 1e-200 }));
+    assert_eq!(s.frame(5), whole);
+    s.edit(json!([{ "op": "set_mask", "clip": "w", "mask": null }, { "op": "add_effect", "clip": "w", "effect": "blur", "radius": 1e-200 }]));
+    assert!(apart(&s.frame(5), &whole) <= 1);
+}
+
+#[test]
+fn a_drawn_shape_has_no_filmed_edge() {
+    let root = Root::new("drawn");
+    let mut s = Studio::new(&root);
+    let (_, matte) = person_and_matte(&mut s, &root);
+    s.refused(json!({ "op": "set_mask", "clip": "w", "mask": { "path": "M0 0H100V100H0Z", "feather": 20, "clean_edge": 1 } }), "clean_edge is for a matte");
+    s.mask(json!({ "path": "M0 0H100V100H0Z" }));
+    s.refused(json!({ "op": "set_keyframes", "clip": "w", "property": "mask", "param": "clean_edge", "keys": [{ "at": 0, "value": 1 }] }), "clean_edge is for a matte");
+    // Asked for with grow, it says what comes of that, once.
+    let grown = json!([{ "op": "set_mask", "clip": "w", "mask": { "matte": matte, "clean_edge": 1, "grow": -1 } }]);
+    let told = s.edit(grown).notes;
+    assert!(told.iter().any(|n| n.contains("grow and clean_edge")), "{told:?}");
+    let told = s.edit(json!([{ "op": "set_transform", "clip": "w", "x": 3 }])).notes;
+    assert!(told.is_empty(), "{told:?}");
+}
+
+#[test]
+fn what_is_clear_in_the_picture_darkens_nothing() {
+    let root = Root::new("clear");
+    let mut s = Studio::new(&root);
+    red_in_blue(&root);
+    let matte = s.import("matte.mkv");
+    // The person of the others, and left of x = 100 the picture itself is clear.
+    let a = "clip((X-155.5)/8,0,1)";
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", &format!("color=black:size={W}x{H}:rate=30:duration=2,format=rgba,geq=r='255*{a}':g=0:b='255*(1-{a})':a='255*gte(X,100)'")])
+        .args(["-c:v", "ffv1", "-pix_fmt", "bgra"])
+        .arg(root.0.join("clear.mkv"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let clear = s.import("clear.mkv");
+    s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": clear, "stream": "video", "track": 1, "start": 0, "duration": 2 }]));
+    s.mask(json!({ "matte": matte, "clean_edge": 1, "background_blur": 45 }));
+    let rgb = s.frame(5);
+    for x in [103, 110, 130, 150] {
+        assert!(blue(&rgb, x) > 0.97 && at(&rgb, x, 90) < 0.03, "{} blue at {x}", blue(&rgb, x));
+    }
+    assert!(blue(&rgb, 90) < 0.01, "clear stays clear");
+    // Beside a clear place the edge has its own colour too.
+    s.mask(json!({ "matte": matte, "clean_edge": 1 }));
+    let rgb = s.frame(5);
+    for x in [158, 160, 162] {
+        assert!(blue(&rgb, x) < 0.03, "{} blue at {x}", blue(&rgb, x));
+        near(at(&rgb, x, 90), (x as f64 - 155.5) / 8.0, 0.05, "their own red");
+    }
+}
+
+#[test]
+fn a_soft_background_goes_through_a_dissolve_and_a_transition() {
+    let root = Root::new("mixes");
+    let mut s = Studio::new(&root);
+    let (person, matte) = person_and_matte(&mut s, &root);
+    let made = Command::new("ffmpeg").args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x00ff00:s=320x180:d=1,format=rgba", "-frames:v", "1"]).arg(root.0.join("green.png")).status().unwrap();
+    assert!(made.success());
+    let green = s.import("green.png");
+    let mask = json!({ "matte": matte, "clean_edge": 1, "background_blur": 45 });
+    let cut = json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 1 },
+        { "op": "set_mask", "clip": "w", "mask": mask }, { "op": "add_clip", "id": "g", "media": green, "stream": "video", "track": 1, "start": 1, "duration": 1 }]);
+    s.edit(cut);
+    let (first, second) = (s.frame(5), s.frame(45));
+    // With a picture on one side the two are added up, each as strongly as it is there.
+    s.edit(json!([{ "op": "add_transition", "id": "t", "transition": "dissolve", "from": "w", "to": "g", "before": "1/2", "after": "1/2" }]));
+    let half = s.frame(30);
+    let off = half.iter().zip(first.iter().zip(&second)).map(|(h, (a, b))| (*h as i32 - (*a as i32 + *b as i32) / 2).abs()).max().unwrap();
+    assert!(off <= 3, "half-way: {off} of 255 off");
+    // An effect file draws the two on canvases of their own.
+    s.edit(json!([{ "op": "remove_transition", "id": "t" }, { "op": "add_transition", "id": "b", "transition": "block_wipe", "from": "w", "to": "g", "before": "1/2", "after": "1/2" }]));
+    let rgb = s.frame(30);
+    let of = |k: usize| [(&rgb, &first), (&rgb, &second)][k];
+    let same = |k: usize| (0..W * H).filter(|i| (0..3).all(|c| of(k).0[i * 3 + c].abs_diff(of(k).1[i * 3 + c]) <= 3)).count();
+    assert!(same(0) > W * H / 10 && same(1) > W * H / 10 && same(0) + same(1) > W * H * 8 / 10, "{} and {} of {}", same(0), same(1), W * H);
+}
+
+#[test]
+fn a_small_slow_matte_does_nearly_as_well() {
+    let root = Root::new("small");
+    let mut s = Studio::new(&root);
+    person_and_matte(&mut s, &root);
+    root.media("small.mkv", "color=black:size=160x90:rate=15:duration=2,format=rgb24", "geq=r='255*clip((X-77.5)/4,0,1)':g='255*clip((X-77.5)/4,0,1)':b='255*clip((X-77.5)/4,0,1)'");
+    let small = s.import("small.mkv");
+    s.mask(json!({ "matte": small, "clean_edge": 1 }));
+    for k in [4, 5] {
+        let rgb = s.frame(k);
+        for x in [154, 157, 160, 163, 166] {
+            near(at(&rgb, x, 90), ((x as f64 - 155.5) / 8.0).clamp(0.0, 1.0), 0.12, &format!("red at {x}, frame {k}"));
+            assert!(blue(&rgb, x) < 0.05, "{} blue at {x}", blue(&rgb, x));
+        }
+    }
+}
+
+#[test]
+fn the_new_fields_go_through_cuts_undo_the_preview_and_an_export() {
+    let root = Root::new("through");
+    let mut s = Studio::new(&root);
+    let (_, matte) = person_and_matte(&mut s, &root);
+    let bare = s.state_hash();
+    s.mask(json!({ "matte": matte, "clean_edge": 0.8, "background_blur": 20 }));
+    s.edit(json!([{ "op": "set_keyframes", "clip": "w", "property": "mask", "param": "background_blur", "keys": [{ "at": 0, "value": 0 }, { "at": 2, "value": 40 }] }]));
+    let (whole, frames) = (s.state_hash(), [5, 29, 30, 50].map(|k| s.frame(k)));
+    s.edit(json!([{ "op": "split_clip", "id": "w", "at": 1, "new_id": "v" }]));
+    for (k, was) in [5, 29, 30, 50].into_iter().zip(&frames) {
+        assert!(s.frame(k) == *was, "frame {k} of the two halves");
+    }
+    s.edit(json!([{ "op": "join_clips", "id": "w", "next": "v" }]));
+    assert_eq!(s.state_hash(), whole);
+    for _ in 0..4 {
+        s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    }
+    assert_eq!(s.state_hash(), bare);
+    for _ in 0..4 {
+        s.head = s.ws.edit_redo(P, s.head).unwrap().revision;
+    }
+    assert_eq!(s.state_hash(), whole);
+    s.ws.project_replay(P).unwrap();
+    // An export is its frames, and the live preview shows them.
+    assert!(s.ws.render_verify(P, Some(s.head), None, None).unwrap().identical);
+    let film = s.ws.live_film(P, None).unwrap();
+    for (k, was) in [5, 29, 30, 50].into_iter().zip(&frames) {
+        let live = s.ws.live_frame(&film, k, (W as u32, H as u32)).unwrap();
+        let live: Vec<u8> = live.chunks_exact(live.len() / (W * H)).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        assert!(apart(&live, was) <= 2, "frame {k} live: {} of 255 off", apart(&live, was));
+    }
+    s.ws.live_rest();
+}
+
+#[test]
+fn the_edge_and_the_blur_hold_little_of_the_card_at_4k() {
+    let root = Root::new("large");
+    let mut s = Studio::new(&root);
+    let a = "clip((X-1866)/96,0,1)";
+    let large = |file: &str, filter: &str| root.media(file, "color=black:size=3840x2160:rate=30:duration=0.1,format=rgb24", filter);
+    large("large.mkv", &format!("geq=r='255*{a}':g=0:b='255*(1-{a})'"));
+    large("matte.mkv", &format!("geq=r='255*{a}':g='255*{a}':b='255*{a}'"));
+    let (person, matte) = (s.import("large.mkv"), s.import("matte.mkv"));
+    s.edit(json!([{ "op": "set_canvas", "width": 3840, "height": 2160 }, { "op": "remove_clip", "id": "w" },
+        { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": "1/15" }]));
+    let mut held = |more: Value| {
+        let mut mask = more;
+        mask["matte"] = json!(matte);
+        s.mask(mask);
+        s.ws.live_rest();
+        s.ws.render_frame_pixels(P, Some(s.head), 1).unwrap();
+        s.ws.live_card() >> 20
+    };
+    let (plain, clean, soft) = (held(json!({})), held(json!({ "clean_edge": 1 })), held(json!({ "clean_edge": 1, "background_blur": 5 })));
+    eprintln!("on the card at 4K: {plain} MB with a matte, {clean} MB with a clean edge, {soft} MB with a small blur as well");
+    assert!(clean <= plain + 100 && soft <= plain + 260, "{plain}, {clean} and {soft} MB");
+}

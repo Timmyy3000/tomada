@@ -171,7 +171,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     assert_eq!(created["state"]["timeline"], json!({ "frame_rate": "30", "audio_rate": 48000, "clips": [] }));
     let founder = mcp.call("media_import", json!({ "project": p, "path": "founder.mp4" }));
     let screen = mcp.call("media_import", json!({ "project": p, "path": "screen.mp4" }));
-    assert_eq!(founder["video"], json!({ "width": 320, "height": 180, "frames": 96, "frame_rate": "24000/1001", "codec": "h264", "start": "0", "end": "1001/250" }));
+    assert_eq!(founder["video"], json!({ "width": 320, "height": 180, "frames": 96, "frame_rate": "24000/1001", "codec": "h264", "start": "0", "end": "1001/250", "clear": false }));
     assert_eq!((&founder["audio"]["sample_rate"], &founder["audio"]["channels"]), (&json!(48000), &json!(2)));
     assert_eq!(founder["hash"], sha(&std::fs::read(root.file("founder.mp4")).unwrap()));
     assert_eq!(screen["video"]["frame_rate"], "60");
@@ -393,7 +393,7 @@ fn first_cut_moves_the_insert_and_keeps_both_versions() {
     assert_eq!(sdk.render_range(q, "replayed-2.mkv", Some(2), None, None, false, false).unwrap().file_sha256, r2["file_sha256"].as_str().unwrap());
 
     // Each version keeps living on its own line.
-    let m = sdk.edit_apply(p, 1, &[Op::MoveClip { id: "insert".into(), start: None, delta_frames: Some(3), track: None }], None, None).unwrap();
+    let m = sdk.edit_apply(p, 1, &[Op::MoveClip { id: "insert".into(), start: None, delta_frames: Some(3), track: None, alone: false }], None, None).unwrap();
     assert_eq!((m.revision, m.parent), (3, 1));
     let u = sdk.edit_undo_on(p, "earlier", 2).unwrap();
     assert_eq!((u.revision, u.undone_revision, u.state_hash.as_str()), (4, 2, v1["state_hash"].as_str().unwrap()), "undo on a branch undoes that branch's edit");
@@ -416,7 +416,7 @@ fn titles_scaling_and_ntsc_timing_share_the_same_path() {
     let small = ws.media_import(p, "small.mp4").unwrap();
     assert!(small.audio.is_none());
     let font = ws.asset_import(p, "Inter-Bold.otf", tomada::AssetKind::Font).unwrap().hash;
-    let add = |id: &str, media: &str, stream, track, start, source_in, duration| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false };
+    let add = |id: &str, media: &str, stream, track, start, source_in, duration| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
     assert_eq!(ws.edit_apply(p, 0, &[add("mute", &small.hash, Stream::Audio, 0, Time::ZERO, Time::ZERO, t(1, 2))], None, None).unwrap_err().code, Code::InvalidOp);
     // Clip times that sit between NTSC frames, a quarter-size insert and a gap at the head.
     ws.edit_apply(
