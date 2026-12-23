@@ -7,6 +7,7 @@ import { backwards, holds, percent } from "../../domain/speed";
 import { useEditor, useEditorApi } from "../../state/store";
 import { showInProperties } from "../properties/parts";
 import { timelineCommands } from "./commands";
+import { groupChosen } from "./partEdits";
 import { PlacedMenu, type MenuPlace } from "./PlacedMenu";
 import { holdAt, isAt, setSpeed, speedTarget, turn, usePush } from "./speedEdits";
 import styles from "./TrackMenu.module.css";
@@ -41,6 +42,7 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
   const told = (edit: () => Promise<string | null>) => run(() => edit().then((no) => no && api.getState().notify(no)));
   const still = clip && holds(clip) ? "This frame stands still. Its length is in Properties." : null;
   const picture = clip && project?.sequence.tracks.find((t) => t.id === clip.trackId)?.ref.startsWith("V");
+  const several = new Set(project?.sequence.clips.filter((c) => ids.includes(c.id)).map((c) => c.linkId ?? c.id)).size > 1;
   const why = locked.some(Boolean) ? "It’s on a locked track." : null;
   // As the key does: what isn’t locked goes.
   const none = locked.length > 0 && locked.every(Boolean) ? "It’s on a locked track." : null;
@@ -87,6 +89,14 @@ export function ClipMenu({ at, back, onClose }: { at: MenuPlace; /** What has th
                 Speed
               </MenuItem>
             </div>
+          </>
+        )}
+        {several && !api.getState().unsupported("group") && (
+          <>
+            <MenuSeparator />
+            <MenuItem keys="Ctrl+G" onClick={run(() => groupChosen(api))}>
+              Group
+            </MenuItem>
           </>
         )}
         <MenuSeparator />

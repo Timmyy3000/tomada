@@ -26,10 +26,12 @@ export interface ClipHandlers {
   select: (clip: Clip) => void;
   /** Its menu, under the pointer or, from the keyboard, under the clip. */
   menu: (e: ReactMouseEvent<HTMLElement>, clip: Clip) => void;
+  /** A double click: inside the part it is in. */
+  open: (clip: Clip) => void;
   /** A finished clip volume drag (10D): one edit. */
   gain: (op: EditOp, label: string) => void;
 }
-export const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, menu: () => {}, gain: () => {} };
+export const NO_HANDLERS: ClipHandlers = { down: () => {}, trim: () => {}, select: () => {}, menu: () => {}, open: () => {}, gain: () => {} };
 export const NO_HANDLERS_REF = { current: NO_HANDLERS };
 
 /** A sound clip's side padding and least width keep its box this wide, however short its time (.clip[data-audio]). */
@@ -59,6 +61,8 @@ export const ClipView = memo(function ClipView({
   dimmed,
   lifted,
   linked,
+  part,
+  closed = false,
   silent,
   picking,
   tool,
@@ -82,6 +86,9 @@ export const ClipView = memo(function ClipView({
   lifted?: boolean;
   /** What it is linked to, in words. */
   linked?: string | undefined;
+  /** The part of the film it is in, and whether that goes as one now. */
+  part?: string | undefined;
+  closed?: boolean;
   silent: boolean;
   picking: boolean;
   /** The volume line takes drags only with the Selection tool; with the razor the click splits. */
@@ -146,7 +153,7 @@ export const ClipView = memo(function ClipView({
   const style = { left: timeToX(start, ppf), width, height, ...(t.color ? { "--clip-tint": colorVar(t.color) } : {}) } as CSSProperties;
   const state = t.hidden ? ", hidden" : silent ? (t.muted ? ", muted" : ", not heard while another track is soloed") : "";
   const speed = speedWords(clip);
-  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${speed ? `, ${speed.charAt(0).toLowerCase()}${speed.slice(1)}` : ""}${linked ? `, ${linked}` : ""}${state}`;
+  const label = `${picking ? "Pick " : ""}${name}, ${t.ref}, ${formatCompact(start, fps)} to ${formatCompact(start + dur, fps)}${t.locked ? ", locked" : ""}${speed ? `, ${speed.charAt(0).toLowerCase()}${speed.slice(1)}` : ""}${linked ? `, ${linked}` : ""}${part !== undefined ? `, in the group ${part}` : ""}${state}`;
   // How fast it goes, before its name: 80%, two arrows for backwards, and how long a frame stands still.
   // On a short clip its sign alone, in the place of the name.
   const tag = speed && width > SIGNED && (width > MARKED || holds(clip) || backwards(clip)) && (
@@ -156,7 +163,7 @@ export const ClipView = memo(function ClipView({
     </span>
   );
   const chain = clip.linkId !== undefined && (pointed || selected) && width > MARKED && <Link2 size={12} className={styles.chain} data-linked aria-hidden />;
-  const levels = audio && (over || selected) ? levelsOf(clip, fps, 0) : null;
+  const levels = audio && !closed && (over || selected) ? levelsOf(clip, fps, 0) : null;
   const pps = (drawW / dur) * fps;
   const wave = audio && <Waveform asset={asset} sourceIn={sourceSpan(clip)[0]} pace={pace(clip)} back={backwards(clip)} from={from} to={to} width={drawW} ppf={drawW / dur} fps={fps} height={height} top={lay.waveTop} />;
   const body = (
@@ -175,6 +182,7 @@ export const ClipView = memo(function ClipView({
       data-selected={selected || undefined}
       data-dim={dimmed || undefined}
       data-lifted={lifted || undefined}
+      data-part={part !== undefined || undefined}
       data-locked={t.locked || undefined}
       data-audio={audio || undefined}
       data-film={(!audio && !clip.text) || undefined}
@@ -194,6 +202,7 @@ export const ClipView = memo(function ClipView({
         }
         on.current.down(e, clip);
       }}
+      onDoubleClick={() => !picking && on.current.open(clip)}
       onContextMenu={(e) => {
         e.preventDefault();
         if (!picking) on.current.menu(e, clip);
@@ -247,7 +256,7 @@ export const ClipView = memo(function ClipView({
         </>
       )}
       {/* Trim zones on every unlocked clip: no visible handle, the resize cursor on hover (item 29). */}
-      {!t.locked && !picking && edgeZone > 0 && (
+      {!t.locked && !picking && !closed && edgeZone > 0 && (
         <>
           <span className={styles.handle} style={{ width: edgeZone }} data-edge="start" onPointerDown={(e) => on.current.trim(e, clip, "start")} aria-hidden />
           <span className={styles.handle} style={{ width: edgeZone }} data-edge="end" onPointerDown={(e) => on.current.trim(e, clip, "end")} aria-hidden />

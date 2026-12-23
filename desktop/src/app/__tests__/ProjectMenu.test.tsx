@@ -39,7 +39,7 @@ describe("the project menu", () => {
     await open(user);
     expect(labels("Project")).toEqual(["Back to Home", "New project", "Open project", "Project settings", "Export", "Edit", "View", "Keyboard shortcuts", "Settings"]);
     await user.hover(item("Project", "Edit")); // pointing at one opens it
-    expect(labels("Edit")).toEqual(["Undo", "Redo", "Split at playhead", "Split every track", "Trim start to playhead", "Trim end to playhead", "Separate picture and sound", "Delete, close the gap", "Delete"]);
+    expect(labels("Edit")).toEqual(["Undo", "Redo", "Split at playhead", "Split every track", "Trim start to playhead", "Trim end to playhead", "Separate picture and sound", "Group", "Ungroup", "Delete, close the gap", "Delete"]);
     expect(item("Edit", "Split at playhead")).toHaveAttribute("aria-keyshortcuts", "Control+K");
     expect(within(menu("Edit")).getByText("Ctrl+Shift+K")).toBeInTheDocument();
     await user.hover(item("Project", "View"));

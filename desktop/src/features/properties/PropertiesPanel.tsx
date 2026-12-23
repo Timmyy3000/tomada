@@ -5,7 +5,9 @@ import { useEditor } from "../../state/store";
 import { CaptionStyleSection } from "../captions/CaptionStyleSection";
 import { isPictureClip } from "../effects/parts";
 import { AssetProperties } from "./AssetProperties";
+import { partNamed } from "../../domain/parts";
 import { ClipProperties } from "./ClipProperties";
+import { PartProperties } from "./PartProperties";
 import { CutProperties } from "./CutProperties";
 import { LayerProperties } from "./LayerProperties";
 import { MultiProperties } from "./MultiProperties";
@@ -21,7 +23,10 @@ export function PropertiesPanel() {
   const transitionId = useEditor((s) => s.selectedTransitionId);
   const cueId = useEditor((s) => s.selectedCueId);
   const layerIds = useEditor((s) => s.selectedLayerIds);
+  const selectedPart = useEditor((s) => s.selectedPart);
   if (!project) return null;
+  const part = partNamed(project.sequence, selectedPart);
+  if (part) return <Panel kind="part"><PartProperties project={project} part={part} /></Panel>;
   const transition = transitionId ? project.sequence.transitions?.find((t) => t.id === transitionId) : undefined;
 
   const clips = selectedClipIds.map((id) => project.sequence.clips.find((c) => c.id === id)).filter((c): c is Clip => c !== undefined);
@@ -47,7 +52,7 @@ export function PropertiesPanel() {
 }
 
 /** What is open at first, for a kind that has little else to show. */
-const FIRST: Record<string, string> = { layers: "inside", caption: "style", several: "selected", media: "uses" };
+const FIRST: Record<string, string> = { part: "inside", layers: "inside", caption: "style", several: "selected", media: "uses" };
 
 /** The panel, with the section left open for this kind of selection. */
 function Panel({ kind, children }: { kind: string; children: ReactNode }) {

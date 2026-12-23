@@ -1,3 +1,4 @@
+import { heldBy } from "./layers";
 import { eased } from "./easing";
 import { clipEnd, isAudible } from "./edits";
 import { soundOf, valueAt } from "./properties";
@@ -79,9 +80,12 @@ export function heard(seq: Sequence, trackId: Id): boolean {
   return isSoundTrack(seq.tracks.find((t) => t.id === trackId)) && isAudible(seq, trackId);
 }
 
+/** A part of the film that is hidden is silent, and nothing ducks under it. */
+const silenced = (seq: Sequence, c: Clip) => heldBy(seq.layerGroups, c.group, "hidden");
+
 /** Whether a clip that is heard goes at another speed than it was recorded: only the engine plays that. */
 export const heardAtSpeed = (seq: Sequence, at?: Frames): boolean =>
-  seq.clips.some((c) => c.speed !== undefined && heard(seq, c.trackId) && (at === undefined || (at >= c.start && at < clipEnd(c))));
+  seq.clips.some((c) => c.speed !== undefined && heard(seq, c.trackId) && !silenced(seq, c) && (at === undefined || (at >= c.start && at < clipEnd(c))));
 
 /** The engine's levels, or the demo's per-clip sound in the same terms. */
 export function levelsOf(c: Clip, fps: number, frame: Frames): ClipLevels {
@@ -101,7 +105,7 @@ function duckWeight(seq: Sequence, track: Track, duck: TrackDuck, n: number, rat
   const r = Math.floor(duck.recovery * rate);
   let w = 0;
   for (const c of seq.clips) {
-    if (c.trackId === track.id || !heard(seq, c.trackId)) continue;
+    if (c.trackId === track.id || !heard(seq, c.trackId) || silenced(seq, c)) continue;
     const role = seq.tracks.find((t) => t.id === c.trackId)!.role;
     if (!duck.by.includes(role)) continue;
     const [first, end] = span(c, seq.fps, rate);
@@ -114,7 +118,7 @@ function duckWeight(seq: Sequence, track: Track, duck: TrackDuck, n: number, rat
 
 /** The linear level of a sound clip at timeline second t: 0 outside it or when its track isn't heard. */
 export function levelAt(seq: Sequence, c: Clip, t: number, rate = MIX_RATE): number {
-  if (!heard(seq, c.trackId)) return 0;
+  if (!heard(seq, c.trackId) || silenced(seq, c)) return 0;
   const [first, end] = span(c, seq.fps, rate);
   const n = Math.floor(t * rate);
   const i = n - first;

@@ -106,6 +106,8 @@ export interface Clip {
   still?: true;
   /** How fast it goes through its file, where that isn't as filmed: 0 holds one frame, below 0 goes back from `sourceIn` (domain/speed.ts). */
   speed?: number;
+  /** The group of the project it is in, as a layer's: names from the outermost in, with a slash between (domain/parts.ts). */
+  group?: string;
   /** Clips sharing a link group move together (picture + its sound). */
   linkId?: Id;
   /*
@@ -272,6 +274,8 @@ export interface Cue {
   heard?: string;
   /** This caption's own style, over the track's. Absent: the track's. */
   style?: Partial<CaptionStyle>;
+  /** The group of the project it is in, as a clip's. */
+  group?: string;
 }
 
 export interface CaptionTrack {

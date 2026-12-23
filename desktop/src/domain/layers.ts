@@ -48,6 +48,8 @@ export interface Layer {
   belowTrack?: number;
   /** The group the project keeps it in: names from the outermost in, with a slash between. */
   group?: string;
+  /** The outermost of those, where it holds clips or captions too: the timeline shows that as a bar of its own (parts.ts). */
+  part?: string;
   /** Not drawn, in the picture or an export: by itself, or with a group it is in. */
   hidden?: boolean;
   /** Edits skip it: by itself, or with a group it is in. */
@@ -76,6 +78,8 @@ export interface LayerGroup {
 export const groupName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** Whether `path` is `group` or a group in it. */
 export const within = (path: string | undefined, group: string) => path === group || !!path?.startsWith(`${group}/`);
+/** Whether something is hidden (or locked) with a group it is in. */
+export const heldBy = (groups: readonly LayerGroup[] | undefined, path: string | undefined, flag: LayerFlag): boolean => path !== undefined && !!groups?.some((g) => g[flag] && within(path, g.path));
 /** Hidden or locked by itself, whatever its groups are. */
 export const ownState = (l: Layer, flag: LayerFlag): boolean => l.held?.[flag]?.own ?? !!l[flag];
 
@@ -228,6 +232,9 @@ export const targetsOf = (bars: readonly LayerBar[]): LayerTargets => ({
   groups: bars.flatMap((b) => (b.group === undefined ? [] : [b.group])),
 });
 
+/** The outermost group whose bar a layer is under: not the part of the film it is in, which has a bar of its own. */
+const shownIn = (l: Layer): string | undefined => (l.group === undefined || l.group === l.part ? undefined : l.group.split("/", l.part === undefined ? 1 : 2).join("/"));
+
 /** The groups of one film, worked out once for all who show them. */
 const known = new WeakMap<readonly Layer[], { fps: number; groups: LayerBar[] }>();
 
@@ -316,10 +323,10 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
 
   // The same first name, without a pause.
   const pause = Math.round(GAP_S * fps);
-  let named = groupBy(layers.filter((l) => !l.group), (l) => `${l.belowTrack ?? ""}|${(nameOf(l.id)[0] ?? l.id).toLowerCase()}`)
+  let named = groupBy(layers.filter((l) => shownIn(l) === undefined), (l) => `${l.belowTrack ?? ""}|${l.part ?? ""}|${(nameOf(l.id)[0] ?? l.id).toLowerCase()}`)
     .flatMap((family) => runs(family, (end, next) => next.start <= end + pause))
     .map((run) => raw((nameOf(run[0]!.id)[0] ?? "").toLowerCase(), inOrder(run)));
-  const level = (g: Raw) => g.layers[0]!.belowTrack;
+  const level = (g: Raw) => `${g.layers[0]!.belowTrack ?? ""}|${g.layers[0]!.part ?? ""}`;
   // Drawn in the middle of another, while it shows: a part of it under another name.
   const around = (g: Raw) => named.find((h) => h !== g && h.lo < g.lo && g.hi < h.hi && level(h) === level(g) && overlap(h, g));
   for (const g of [...named].sort((a, b) => a.hi - a.lo - (b.hi - b.lo))) {
@@ -330,7 +337,7 @@ function workOut(layers: readonly Layer[], fps: number): LayerBar[] {
 
   // A moment made of numbered parts, as a chat bar and its messages b1, b2, …: those drawn next over it, while it shows,
   // and with them what comes on before the last of them does.
-  const groups: LayerBar[] = groupBy(layers.filter((l) => l.group), (l) => l.group!.split("/", 1)[0]!).map((of) => stored(of[0]!.group!.split("/", 1)[0]!, of));
+  const groups: LayerBar[] = groupBy(layers.filter((l) => shownIn(l) !== undefined), (l) => shownIn(l)!).map((of) => stored(shownIn(of[0]!)!, of));
   for (let i = 0; i < named.length; i++) {
     const g = named[i]!;
     const over: Raw[] = [];

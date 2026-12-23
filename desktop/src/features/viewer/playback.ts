@@ -1,5 +1,6 @@
 import { clipEnd, clipsAt } from "../../domain/edits";
 import { mixAt, type Voice } from "../../domain/mix";
+import { heldBy } from "../../domain/layers";
 import { sourceAt } from "../../domain/speed";
 import { covers, placedAt } from "../../domain/properties";
 import { isAudioTrack } from "../timeline/trackStyle";
@@ -32,7 +33,7 @@ export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): L
   const out: Layer[] = [];
   for (const clip of clipsAt(seq, frame)) {
     const track = seq.tracks.find((t) => t.id === clip.trackId);
-    if (!track || isAudioTrack(track) || track.hidden) continue;
+    if (!track || isAudioTrack(track) || track.hidden || heldBy(seq.layerGroups, clip.group, "hidden")) continue;
     const asset = media.find((m) => m.id === clip.assetId);
     if (!asset || asset.kind === "audio") continue;
     out.push(layerFor(clip, asset, frame, seq.fps));
@@ -53,7 +54,8 @@ export function withDissolve(layers: Layer[], seq: Sequence, media: MediaAsset[]
   if ((i < 0) === (j < 0)) return layers;
   const clip = seq.clips.find((c) => c.id === (i < 0 ? d.from : d.to));
   const asset = clip && media.find((m) => m.id === clip.assetId);
-  if (!clip || !asset || asset.kind === "audio") return layers;
+  // With a side that is hidden it is a cut.
+  if (!clip || !asset || asset.kind === "audio" || heldBy(seq.layerGroups, clip.group, "hidden")) return layers;
   const at = i < 0 ? j : i + 1;
   return [...layers.slice(0, at), layerFor(clip, asset, frame, seq.fps), ...layers.slice(at)];
 }

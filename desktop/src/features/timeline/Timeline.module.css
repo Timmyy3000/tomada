@@ -231,6 +231,8 @@
 .clip > .thumbEmpty { display: flex; align-items: center; padding-left: var(--space-8); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip[data-audio] .name { flex: none; max-width: 100%; }
+/* In a part of the film: a line in the colour of the part's bar. */
+.clip[data-part]::before { content: ""; position: absolute; z-index: 1; inset: auto 0 0; height: 3px; background: var(--color-accent); pointer-events: none; }
 /* Before its name: how fast it goes, where that isn't as filmed. */
 .speed { display: inline-flex; align-items: center; flex: none; min-height: var(--type-small-leading); gap: 3px; font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
 /* Beside its name while the pair is pointed at or selected: it belongs together with another clip. */

@@ -44,6 +44,18 @@ describe("what only the engine can draw", () => {
     expect([p.engineOnly(0, 120), p.engineOnly(120, 180), p.engineOnly(180, 300)]).toEqual([false, true, false]);
   });
 
+  it("names another picture when a part of the film is hidden, and none for being in one", () => {
+    const clips = [clip("a", "0", "5"), clip("b", "5", "5", { group: "fight" })];
+    const timeline = { captions: { cues: [{ id: "c", start: "6", end: "7", text: "Hi", group: "fight" }] } };
+    const free = plan({ clips: [clip("a", "0", "5"), clip("b", "5", "5")], timeline: { captions: { cues: [{ id: "c", start: "6", end: "7", text: "Hi" }] } } });
+    const shown = plan({ clips, timeline });
+    const hidden = plan({ clips, timeline, more: { layer_groups: [{ group: "fight", hidden: true }] } });
+    expect([shown.engineOnly(0, 300), hidden.engineOnly(0, 300)]).toEqual([false, false]);
+    expect(shown.key(180, 210)).toBe(free.key(180, 210));
+    expect(hidden.key(180, 210)).not.toBe(shown.key(180, 210));
+    expect(hidden.key(0, 60)).toBe(shown.key(0, 60));
+  });
+
   it("leaves a clip at another speed to the engine, and takes no piece at another speed for its going on", () => {
     const p = plan({ clips: [clip("a", "0", "5"), clip("b", "5", "5", { speed: "2" })] });
     expect([p.engineOnly(0, 150), p.engineOnly(150, 300)]).toEqual([false, true]);

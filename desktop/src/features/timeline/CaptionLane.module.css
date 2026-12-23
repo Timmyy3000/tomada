@@ -1,6 +1,10 @@
 /* The captions row: cues look like graphics. */
 .cue { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-graphic); color: var(--clip-ink); }
 .cue[data-selected] { background: var(--clip-selected); box-shadow: inset 0 0 0 1.5px var(--color-accent); color: var(--clip-selected-ink); }
+/* In a part of the film, as a clip; hidden with it, or stepped back while another part is open. */
+.cue[data-part] { overflow: hidden; }
+.cue[data-part]::before { content: ""; position: absolute; z-index: 1; inset: auto 0 0; height: 3px; background: var(--color-accent); pointer-events: none; }
+.cue[data-away] { opacity: 0.38; }
 [data-picking] .cue:hover { box-shadow: inset 0 0 0 1.5px var(--color-accent); }
 .body {
   display: block;

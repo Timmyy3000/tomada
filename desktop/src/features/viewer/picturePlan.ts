@@ -107,10 +107,13 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   const tracksKnown = tracks.every((t) => only(t, ["track", "hidden", "locked"]));
   const hiddenTracks = new Set(tracks.filter((t) => t.hidden).map((t) => t.track));
   const video = list(timeline.clips).filter((c) => c.stream !== "audio");
-  const clips = video.filter((c) => !hiddenTracks.has(c.track));
-  const hiddenClips = new Set(video.filter((c) => hiddenTracks.has(c.track)).map((c) => c.id));
-  // Which clips belong together changes no picture.
-  for (const { link: _link, ...c } of clips) put(c, drawsClip(c) && plays(String(c.media)));
+  const hiddenGroups = list(state.layer_groups).filter((g) => g.hidden).map((g) => String(g.group));
+  /** Not in the picture: by its track, or with a group it is in. */
+  const away = (c: Json) => hiddenTracks.has(c.track) || (typeof c.group === "string" && hiddenGroups.some((g) => within(c.group as string, g)));
+  const clips = video.filter((c) => !away(c));
+  const hiddenClips = new Set(video.filter(away).map((c) => c.id));
+  // Which clips belong together, and to what part of the film, changes no picture.
+  for (const { link: _link, group: _group, ...c } of clips) put(c, drawsClip(c) && plays(String(c.media)));
   // What is set on a layer's groups changes its picture and no other's. What the groups are called, and a lock, change none.
   const groups = list(state.layer_groups);
   for (const { group, ...l } of list(state.layers)) {
@@ -120,7 +123,7 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
     put({ ...l, ...(hidden ? { hidden } : {}), ...(moved.length ? { groups: moved } : {}) }, hidden, hidden ? NEVER : undefined);
   }
   const captions = isObj(timeline.captions) ? timeline.captions : null;
-  for (const c of list(captions?.cues)) put(c, true);
+  for (const { group, ...c } of list(captions?.cues)) if (!away({ group })) put(c, true);
   const transitions = list(timeline.transitions).filter((t) => !hiddenClips.has(t.from) && !hiddenClips.has(t.to));
   const dissolves = transitions.filter(drawsTransition);
   for (const t of transitions) if (!dissolves.includes(t)) put(t, false);

@@ -10,6 +10,7 @@ import { cuesOf, DEFAULT_CAPTION_STYLE, styleOf } from "../../domain/captions";
 import { formatCompact } from "../../domain/time";
 import type { CaptionStyle, Cue, Sequence } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
+import { GroupRow } from "../properties/GroupRow";
 import { ColorField } from "../properties/TextFields";
 import { clock, Fact, Facts, Fold, Head, HeadSwitch, Held, Main, More, tenths, Value, Why } from "../properties/parts";
 import styles from "../properties/parts.module.css";
@@ -99,6 +100,7 @@ export function CaptionStyleSection({ seq, cue }: { seq: Sequence; cue: Cue }) {
             </Fact>
           </Facts>
         </Held>
+        <GroupRow seq={seq} group={cue.group} member={{ name: "the caption", cueIds: [cue.id] }} disabled={!!blocked} />
       </Main>
       <Fold id="style" title="Style" state={[name(fontOptions, style.font), name(WEIGHTS, String(style.weight)), `${style.size} px`].join(", ")}>
         <Tabs

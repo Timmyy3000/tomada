@@ -6,7 +6,10 @@ import { clipEnd, withLinked } from "../../domain/edits";
 import { pairPlan } from "../../domain/pairs";
 import type { Clip, Project } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
+import { partIn } from "../../domain/parts";
+import { groupChosen } from "../timeline/partEdits";
 import { clipKind } from "./ClipProperties";
+import { GroupThem } from "./GroupRow";
 import { clock, Fact, Facts, Fold, Head, Item, Items, Main, More, pairFrom, seconds, Seconds, tenths, Value } from "./parts";
 import styles from "./parts.module.css";
 
@@ -46,6 +49,7 @@ export function MultiProperties({ project, clips, count }: { project: Project; c
             </Button>
           </div>
         )}
+        {count > 1 && !clips.some((c) => partIn(seq, c.group)) && !api.getState().unsupported("group") && <GroupThem onGroup={() => void groupChosen(api)} />}
       </Main>
       <Fold id="selected" title="Selected" state={count}>
         <Items label="Selected">
