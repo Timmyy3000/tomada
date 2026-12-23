@@ -14,6 +14,8 @@ export interface Layer {
   words?: string;
   /** The number in it that counts; `words` has the one it ends at. */
   count?: Count;
+  /** When its words arrive one by one, in frames and parts of them from `start` (domain/arrivals.ts). Absent: all at once. */
+  arrives?: Frames[];
   /** On screen for [start, end). */
   start: Frames;
   end: Frames;

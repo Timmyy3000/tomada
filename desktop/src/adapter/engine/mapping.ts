@@ -120,7 +120,7 @@ function countOf(text: string, { decimals = 0, value = 0, separator: by }: Engin
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
 export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null };
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[] };
   const read = (layers as Raw[]).map((l): Layer => {
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
@@ -147,6 +147,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       opacity: (l.opacity ?? 1) * 100,
       ...(l.text !== undefined ? { words: count ? atRest(count) : l.text } : {}),
       ...(count ? { count } : {}),
+      ...(l.word_times?.length ? { arrives: l.word_times.map((t) => toNumber(parseTime(t)) * toNumber(fps)) } : {}),
       ...(l.size_px !== undefined ? { size: l.size_px } : {}),
       ...(l.color !== undefined ? { color: l.color } : {}),
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),

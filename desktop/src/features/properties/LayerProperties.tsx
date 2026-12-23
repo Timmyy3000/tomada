@@ -7,11 +7,13 @@ import { minus, NumberField, said } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
 import { Select } from "../../components/Select";
 import { Slider } from "../../components/Slider";
+import { Tabs } from "../../components/Tabs";
 import type { Began } from "../../components/useDraft";
 import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
+import { arrivalsOf, spread, wordsIn } from "../../domain/arrivals";
 import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
-import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
-import type { Id, Project, Sequence } from "../../domain/types";
+import { barsFor, groupsOf, type Layer, type LayerBar } from "../../domain/layers";
+import type { Frames, Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
@@ -88,6 +90,30 @@ function Switches({ name, bars, group }: { name: string; bars: readonly LayerBar
 
 /** Ten thousand, as each separator writes it. */
 const THOUSANDS = (["none", "comma", "point", "space"] as const).map((separator) => ({ value: separator, label: written(10_000, { decimals: 0, separator }) }));
+
+const ARRIVE = [{ value: "at once", label: "All at once" }, { value: "by word", label: "Word by word" }] as const;
+
+/** Whether a text's words arrive together or one by one, and when each does. Their times are dragged on the timeline. */
+function WordsSection({ id, layer, fps, disabled, onArrive }: { id: string; layer: Layer; fps: number; disabled: boolean; onArrive: (times: Frames[]) => void }) {
+  const api = useEditorApi();
+  const words = wordsIn(layer);
+  const at = arrivalsOf(layer);
+  const when = (t: Frames) => layer.start + Math.round(t);
+  /** The one that came last. */
+  const on = useEditor((s) => (at && layer.start <= s.frame && s.frame < layer.end ? at.reduce((best, t, i) => (when(t) <= s.frame && (best < 0 || t >= at[best]!) ? i : best), -1) : -1));
+  return (
+    <Fold id={id} title="Words" state={at ? `One by one, ${Number(((Math.max(...at) - Math.min(...at)) / fps).toFixed(1))} s` : "All at once"}>
+      <Tabs choice label="How the words arrive" className={css.arrive} value={at ? "by word" : "at once"} options={[...ARRIVE]} disabled={disabled} onChange={(v) => onArrive(v === "at once" ? [] : spread(words.length, layer.end - layer.start, fps))} />
+      {at && (
+        <Items label="Words">
+          {words.map((w, i) => (
+            <Item key={i} name={w} detail={clock(when(at[i]!), fps)} now={i === on} onClick={() => api.getState().seek(when(at[i]!))} />
+          ))}
+        </Items>
+      )}
+    </Fold>
+  );
+}
 
 /** From where to where a number counts, for how long, and how it is written. */
 function CountSection({ count: c, fps, most, disabled, set }: { count: Count; fps: number; most: number; disabled: boolean; set: (set: Partial<Count>, what: string, began?: { project: string | undefined }) => Promise<string | null> }) {
@@ -267,6 +293,15 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
       </Main>
       <Held by={locked}>
         {count && <CountSection count={count} fps={seq.fps} most={bar.end - bar.start} disabled={!!blocked} set={setCount} />}
+        {text && bar.layers.length === 1 && wordsIn(last).length > 1 && (
+          <WordsSection
+            id={count ? "words" : "inside"}
+            layer={last}
+            fps={seq.fps}
+            disabled={!!blocked}
+            onArrive={(times) => now({ do: "arrive", times }, times.length ? `The words of ${name} arrive one by one` : `The words of ${name} arrive all at once`, `Change how the words of ${name} arrive`)}
+          />
+        )}
         {bar.items && (
           <Fold id="inside" title={line ? "Words" : "In this group"} state={`${bar.items.length}`}>
             <Items label={line ? "Words" : "In this group"}>

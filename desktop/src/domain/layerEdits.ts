@@ -19,6 +19,8 @@ export type LayerAct =
   | { do: "words"; words: string }
   /** What is given of a number that counts. */
   | { do: "count"; set: Partial<Count> }
+  /** When each word arrives, from the layer's start; none: all at once. */
+  | { do: "arrive"; times: Frames[] }
   /** px */
   | { do: "size"; size: number }
   /** #rrggbb */
@@ -57,6 +59,7 @@ export interface LayerPatch {
   /** Of a text with a number in it, the engine's own, with a place for that. */
   words?: string;
   count?: Partial<Omit<Count, "before" | "after">>;
+  arrives?: Frames[];
   size?: number;
   tracking?: number;
   color?: string;
@@ -93,6 +96,7 @@ export function patched(l: Layer, p: LayerPatch): Layer {
     const count = { ...l.count, ...p.count, ...(words === undefined ? {} : around(words)) };
     Object.assign(given, { count, words: atRest(count) });
   }
+  if (p.arrives) Object.assign(given, { arrives: p.arrives.length ? p.arrives : undefined });
   const [dx, dy] = [(x ?? l.x) - l.x, (y ?? l.y) - l.y];
   return {
     ...l,
@@ -194,7 +198,10 @@ function trimThing(thing: LayerBar, start: Frames, end: Frames): LayerChange[] {
     const from = begins.get(l.start)!;
     // To where the next state begins, when one does as it ends.
     const to = l.open && end === thing.end ? l.end : Math.max(from + 1, l.end === thing.end ? end : (begins.get(l.end) ?? at(l.end)));
-    return { id: l.id, patch: { ...(from !== l.start ? { start: from } : {}), ...(to !== l.end ? { end: to } : {}), ...(l.moves?.length ? { retime } : {}) } };
+    // A word that would arrive when the text is gone would never be seen: they all arrive that much sooner.
+    const last = Math.max(0, ...(l.arrives ?? []));
+    const arrives = last > 0 && last >= to - from ? l.arrives!.map((t) => Math.floor((t * (to - from - 1)) / last)) : undefined;
+    return { id: l.id, patch: { ...(from !== l.start ? { start: from } : {}), ...(to !== l.end ? { end: to } : {}), ...(l.moves?.length ? { retime } : {}), ...(arrives ? { arrives } : {}) } };
   });
 }
 
@@ -232,6 +239,8 @@ export function changesTo(bar: LayerBar, act: LayerAct): LayerChange[] {
       const says = before !== undefined || after !== undefined;
       return bar.layers.flatMap((l) => (l.count ? [{ id: l.id, patch: { ...(says ? { words: textOf({ ...l.count, ...act.set }) } : {}), ...(Object.keys(count).length ? { count } : {}) } }] : []));
     }
+    case "arrive":
+      return all(bar, () => ({ arrives: act.times }));
     case "size": {
       // The size it settles in; a state that is bigger or smaller on the way there stays so by as much.
       const now = last.size ?? act.size;

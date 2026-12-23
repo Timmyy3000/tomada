@@ -249,7 +249,7 @@ function layersChanged(from: Sequence, to: Sequence, work: Work, items: Map<stri
       continue;
     }
     // What its groups do to it is said of them.
-    const split = ({ keys, path, moves, animation, held: _h, carried: _c, start: _s, end: _e, ...rest }: Layer) => ({ rest, motion: [keys, path, l.open ? undefined : moves, animation] });
+    const split = ({ keys, path, moves, animation, arrives, held: _h, carried: _c, start: _s, end: _e, ...rest }: Layer) => ({ rest, motion: [keys, path, l.open ? undefined : moves, animation, arrives] });
     const [a, b] = [split(old), split(l)];
     const whole = !same(a.rest, b.rest);
     if (!whole && same(a.motion, b.motion)) continue;
@@ -283,6 +283,10 @@ function tracksChanged(from: Sequence, to: Sequence, work: Work, items: Map<stri
 
 /** When a layer moves anew. Only the times of its keys are known here: with those as they were, all of them. */
 function motionMark(old: Layer, l: Layer): Mark {
+  // Words that arrive at another time.
+  const words = l.arrives?.filter((t, i) => t !== old.arrives?.[i]);
+  if (words?.length && words.length < (l.arrives?.length ?? 0)) return { keys: [...new Set(words)] };
+  if (!same(old.arrives, l.arrives)) return {};
   const times = (x: Layer) => Object.values(x.keys ?? {}).flat();
   const before = new Set(times(old));
   const all = times(l).length ? times(l) : (l.moves ?? []).map(([a]) => Math.round(a));

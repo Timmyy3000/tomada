@@ -146,3 +146,12 @@ it("changes a number that counts: its keys, how it is written, or the words arou
   expect(layersOf([still], FPS, 300)[0]).toMatchObject({ words: "7 %", count: { from: 7, to: 7, takes: 0 } });
   expect(ops({ to: 20, takes: 60 }, still)).toEqual([lane([{ at: "0", value: 7, ease: "linear" }, { at: "2", value: 20, ease: "ease_out" }])]);
 });
+
+it("sends when words arrive, and leaves the engine's own times of the ones that stay", () => {
+  const l: RawLayer = { id: "l", kind: "text", text: "one two three", word_times: ["0", "1/7", "1"], start: "1", duration: "4" };
+  const was = layersOf([l], FPS, 300)[0]!.arrives!;
+  expect(was.map((t) => Math.round(t * 100) / 100)).toEqual([0, 4.29, 30]);
+  expect(layerOps({ id: "l", patch: { arrives: [was[0]!, was[1]!, 45] } }, l, FPS)).toEqual([{ op: "update_text", id: "l", word_times: ["0", "1/7", "3/2"] }]);
+  expect(layerOps({ id: "l", patch: { arrives: [] } }, l, FPS)).toEqual([{ op: "update_text", id: "l", word_times: [] }]);
+  expect(layerOps({ id: "l", patch: { arrives: was } }, l, FPS)).toEqual([]);
+});

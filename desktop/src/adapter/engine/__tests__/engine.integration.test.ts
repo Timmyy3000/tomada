@@ -833,6 +833,14 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect((await raw("count")).number).not.toHaveProperty("separator");
     expect(await lane()).toEqual([["0", 500], ["6/5", 12500.5]]);
     await act("count", { do: "count", set: { before: "up ", after: " % now" } });
+    // One word later, all at once, and one by one again.
+    await act("line", { do: "arrive", times: [0, 21, 30] });
+    expect(await raw("line")).toMatchObject({ word_times: ["0", "7/10", "1"] });
+    expect(project.sequence.layers!.find((l) => l.id === "line")!.arrives).toEqual([0, 21, 30]);
+    await act("line", { do: "arrive", times: [] });
+    expect(project.sequence.layers!.find((l) => l.id === "line")!.arrives).toBeUndefined();
+    await act("line", { do: "arrive", times: [0, 5, 10, 15] });
+    expect(await raw("line")).toMatchObject({ word_times: ["0", "1/6", "1/3", "1/2"] });
     // Without its place the number has nowhere to stand: refused in words a person can use, and nothing is lost.
     await expect(a.applyEdit(project.id, { type: "layers", ids: ["count"], act: { do: "words", words: "all of it" } })).rejects.toMatchObject({ code: "invalid_op" });
     expect(await raw("count")).toMatchObject({ text: "up {number} % now", number: { decimals: 2 } });

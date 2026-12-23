@@ -275,7 +275,7 @@ export type EngineOp =
   | { op: "set_master_gain"; gain_db: number }
   | { op: "set_clip_gain"; clip: string; gain_db: number }
   | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
-  | { op: "update_text"; id: string; text?: string; number?: EngineNumber; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
+  | { op: "update_text"; id: string; text?: string; number?: EngineNumber; word_times?: Time[]; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean }
   | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean }

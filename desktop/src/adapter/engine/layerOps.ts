@@ -14,6 +14,7 @@ export interface RawLayer {
   kind?: string;
   text?: string;
   number?: EngineNumber | null;
+  word_times?: Time[];
   color?: string;
   opacity?: number;
   x?: number;
@@ -50,7 +51,7 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
   const to = { x: p.x === undefined ? x : round(p.x), y: p.y === undefined ? y : round(p.y) };
 
   const lanes = new Map<string, Key[]>();
-  const own: Record<string, string | number | EngineNumber> = {};
+  const own: Record<string, string | number | EngineNumber | Time[]> = {};
   const put = (key: string, now: string | number | undefined, then: string | number | undefined) => {
     if (then !== undefined && then !== now) own[key] = then;
   };
@@ -63,6 +64,12 @@ export function layerOps({ id, patch: p }: LayerChange, raw: RawLayer | undefine
     put("size_px", raw.size_px, p.size !== undefined ? round(p.size) : raw.size_px && round(raw.size_px * grow));
     put("tracking_px", raw.tracking_px, p.tracking !== undefined ? round(p.tracking) : raw.tracking_px && round(raw.tracking_px * grow));
   } else if (grow !== 1) put("scale", was, factor(was * grow));
+  if (text && p.arrives) {
+    const was = raw.word_times ?? [];
+    // One that stays keeps the engine's own time, which can be between two frames.
+    const is = p.arrives.map((t, i) => (was[i] !== undefined && Math.abs(toNumber(parseTime(was[i]!)) * toNumber(fps) - t) < 1e-6 ? was[i]! : say(frameTime(Math.round(t), fps))));
+    if (JSON.stringify(is) !== JSON.stringify(was)) own.word_times = is;
+  }
   if (raw.number && p.count) {
     const { decimals, separator, from, to: last, takes } = p.count;
     const now = raw.number;

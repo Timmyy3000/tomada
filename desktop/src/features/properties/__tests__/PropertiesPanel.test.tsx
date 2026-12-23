@@ -178,7 +178,7 @@ describe("a number that counts", () => {
     expect(screen.getByRole("heading", { name: "10,000 views" })).toBeInTheDocument();
     expect(screen.getByText(/^Number, /)).toBeInTheDocument();
     expect(screen.getByLabelText("Words after the number")).toHaveValue(" views");
-    expect(screen.queryByLabelText("Words")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Words" })).toBeNull();
     expect(screen.getByLabelText("To")).toHaveValue("10000");
     await open(user, "Counts");
     expect(screen.getByRole("button", { name: /^Counts/ })).toHaveTextContent("0 to 10,000 in 2 s");
@@ -220,4 +220,30 @@ describe("a number that counts", () => {
     for (const label of ["Words before the number", "From", "To", "Takes in seconds", "Decimals"]) expect(screen.getByLabelText(label)).toBeDisabled();
     expect(screen.queryByRole("button", { name: /^Thousands/ })).toBeNull();
   });
+});
+
+it("switches a text between all at once and word by word, and lists when each word is there", async () => {
+  const client = new FixtureClient();
+  const project = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
+  project.sequence.layers = [{ id: "l", kind: "text", words: "one two three", start: 30, end: 150, x: 960, y: 600, size: 90, color: "#ffffff", opacity: 100 }];
+  const store = createEditorStore(client);
+  await store.getState().openProject("p-walkthrough");
+  render(
+    <StoreContext.Provider value={store}>
+      <PropertiesPanel />
+    </StoreContext.Provider>,
+  );
+  act(() => store.getState().selectLayers(["l"]));
+  const user = userEvent.setup({ delay: null });
+  const times = () => store.getState().project!.sequence.layers![0]!.arrives;
+  expect(screen.getByRole("radio", { name: "All at once" })).toBeChecked();
+  expect(screen.queryByRole("list", { name: "Words" })).toBeNull();
+  await user.click(screen.getByRole("radio", { name: "Word by word" }));
+  await waitFor(() => expect(times()).toEqual([0, 12, 24]));
+  const rows = within(screen.getByRole("list", { name: "Words" })).getAllByRole("button");
+  expect(rows.map((r) => r.textContent)).toEqual(["one0:01.00", "two0:01.40", "three0:01.80"]);
+  await user.click(rows[2]!);
+  expect(store.getState().frame).toBe(54);
+  await user.click(screen.getByRole("radio", { name: "All at once" }));
+  await waitFor(() => expect(times()).toBeUndefined());
 });

@@ -82,6 +82,12 @@ describe("what an agent's change did", () => {
     expect(work(layer(320), layer(330))!.marks.get("t")).toEqual({ keys: [30] });
   });
 
+  it("lights up the word that arrives at another time, and all of a text whose words now come one by one", () => {
+    const at = (arrives?: number[]) => film([], [text("t", "one two three", 0, 90, arrives ? { arrives } : {})]);
+    expect(work(at([0, 10, 20]), at([0, 15, 20]))!.marks.get("t")).toEqual({ keys: [15] });
+    expect(work(at(), at([0, 15, 20]))!.marks.get("t")).toEqual({});
+  });
+
   it("finds a group's own keys by the group, and doesn't light up what is in it", () => {
     const layers = [text("a", "One", 0, 60, { group: "Page" }), text("b", "Two", 0, 60, { group: "Page", y: 200 })];
     const at = (value: number) => film([], layers, { layerGroups: [{ path: "Page", keyframes: [{ property: "scale", keys: [{ at: 12, value, ease: "linear" }] }] }] });
