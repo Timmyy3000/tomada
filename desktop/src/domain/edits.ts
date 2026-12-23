@@ -1,4 +1,5 @@
-import { layersAfter, type LayerAct } from "./layerEdits";
+import { groupChange, groupsAfter, layersAfter, type LayerAct } from "./layerEdits";
+import { flagged, ownState, withGroups, within as inGroup } from "./layers";
 import { applyEffectOp, effectsOf } from "./effects";
 import { clearKeyframes, editValue, effectOfTarget, keyframeAt, moveKeyframe, patchClip, radiusTarget, removeKeyframe, resetSection, setKeyframe, shiftKeyframes, type ClipPatch } from "./properties";
 import type { LevelChange } from "./mix";
@@ -66,11 +67,11 @@ export type EditOp =
   | { type: "captionStyle"; cueId?: Id; patch: Partial<CaptionStyle> | null }
   /** The CC track's eye and lock. */
   | { type: "captionTrack"; patch: { hidden?: boolean; locked?: boolean } }
-  /** The eye and lock of text and graphics layers: a word's, or everything in a group. */
-  | { type: "layerState"; ids: Id[]; patch: { hidden?: boolean; locked?: boolean } }
+  /** The eye and lock of text and graphics layers: a word's, or of whole `groups` of the project, by path. */
+  | { type: "layerState"; ids: Id[]; groups?: string[]; patch: { hidden?: boolean; locked?: boolean } }
   /** Text and graphics changed by hand (domain/layerEdits.ts). Worked out from the layers as they are when it is applied. */
-  | { type: "layers"; ids: Id[]; act: LayerAct }
-  | { type: "removeLayers"; ids: Id[] }
+  | { type: "layers"; ids: Id[]; /** All of this group of the project, as one. */ group?: string | undefined; act: LayerAct }
+  | { type: "removeLayers"; ids: Id[]; group?: string | undefined }
   /** Project settings (engine 0.24): null clears the title or the target. Nothing is trimmed or padded. */
   | { type: "settings"; patch: SettingsPatch }
   /**
@@ -178,15 +179,28 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     case "captionTrack":
       return applyCaptionOp(seq, op);
     case "layers":
-      return { ...seq, layers: layersAfter(seq, op.ids, op.act) };
+    {
+      const change = op.group === undefined ? null : groupChange(seq, op.group, op.act);
+      const layers = layersAfter(seq, op.ids, op.act, op.group);
+      return { ...seq, layers, ...(change && change !== "nothing" && seq.layerGroups ? { layerGroups: groupsAfter(seq.layerGroups, op.group!, change) } : {}) };
+    }
     case "removeLayers": {
       const { layers, ...rest } = seq;
-      const left = layers?.filter((l) => !op.ids.includes(l.id));
-      return left?.length ? { ...rest, layers: left } : rest;
+      const left = layers?.filter((l) => !op.ids.includes(l.id) && !(op.group !== undefined && inGroup(l.group, op.group)));
+      const groups = op.group === undefined ? rest.layerGroups : rest.layerGroups?.filter((g) => !inGroup(g.path, op.group!));
+      return { ...rest, ...(groups ? { layerGroups: groups } : {}), ...(left?.length ? { layers: left } : {}) };
     }
     case "layerState": {
-      const ids = new Set(op.ids);
-      return seq.layers ? { ...seq, layers: seq.layers.map((l) => (ids.has(l.id) ? { ...l, ...op.patch } : l)) } : seq;
+      if (!seq.layers) return seq;
+      const { onGroups, onLayers } = flagged(seq.layers, seq.layerGroups ?? [], op, op.patch);
+      const now = new Map((seq.layerGroups ?? []).map((g) => [g.path, g]));
+      for (const [path, patch] of onGroups) {
+        const { hidden, locked, ...rest } = { ...(now.get(path) ?? { path }), ...patch };
+        now.set(path, { ...rest, ...(hidden ? { hidden } : {}), ...(locked ? { locked } : {}) });
+      }
+      const groups = [...now.values()];
+      const layers = seq.layers.map((l) => (onLayers.has(l.id) ? { ...l, held: undefined, hidden: ownState(l, "hidden"), locked: ownState(l, "locked"), ...onLayers.get(l.id) } : l));
+      return { ...seq, layers: withGroups(layers as typeof seq.layers, groups), ...(groups.length ? { layerGroups: groups } : {}) };
     }
     case "move": {
       const ids = new Set(op.clipIds);

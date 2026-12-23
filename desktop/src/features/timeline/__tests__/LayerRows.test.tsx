@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { layersOf } from "../../../adapter/engine/mapping";
+import { layerGroupsOf, layersOf } from "../../../adapter/engine/mapping";
+import type { EngineLayerGroup } from "../../../adapter/engine/wire";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { Project } from "../../../domain/types";
 import { createEditorStore, StoreContext, useEditor } from "../../../state/store";
@@ -22,13 +23,14 @@ const RAW = [
 ];
 const BOXES: Record<string, Box> = { "line-are-3": { x0: 400, y0: 100, x1: 600, y1: 200 }, "line-we-2": { x0: 100, y0: 100, x1: 300, y1: 200 }, "shade-1": { x0: 0, y0: 0, x1: 1920, y1: 500 }, "under-1": { x0: 700, y0: 700, x1: 900, y1: 800 } };
 
-async function setup(blocked: string | null = null, raw: object[] = RAW, set: object[] = []) {
+async function setup(blocked: string | null = null, raw: object[] = RAW, groups: EngineLayerGroup[] = []) {
   const client = new FixtureClient();
   if (blocked) client.unsupported = (cap) => (cap === "layerState" ? blocked : null);
   const layerBox = vi.fn(async (_p: string, id: string, _frame: number) => BOXES[id] ?? null);
   Object.assign(client, { layerBox });
   const kept = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
-  kept.sequence.layers = layersOf(raw, FPS, 960, set);
+  kept.sequence.layerGroups = layerGroupsOf(groups, FPS);
+  kept.sequence.layers = layersOf(raw, FPS, 960, kept.sequence.layerGroups);
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   store.setState({ frame: 60, zoom: 8 });
@@ -439,29 +441,68 @@ describe("text and graphics on the timeline", () => {
     expect(more("Delete graphic")).toHaveAttribute("aria-disabled", "true");
   });
 
-  it("leaves what an animated group carries where it is, by any way, and says why; its words and colour can change", async () => {
+  it("moves what an animated group carries by hand in the picture, and says why it can't by number or in time", async () => {
     const { store } = await setup(null, RAW.map((l) => ({ ...l, group: "page/line" })), [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "0", value: 2 }] }] }]);
     const why = "It moves with its group. Ask the agent to change it.";
     const layers = () => JSON.stringify(store.getState().project!.sequence.layers);
-    const before = layers();
+    let before = layers();
     const pull = async (press: () => void) => {
       press();
       fireEvent.pointerMove(window, { clientX: 600, clientY: 150 });
       await act(async () => void fireEvent.pointerUp(window, { clientX: 600, clientY: 150 }));
     };
-    // In the picture it is only selected: no corners, and a pull does nothing.
+    // In the picture: at twice the size, half as far by the word's own numbers.
     click(500, 150);
     await vi.waitFor(() => expect(store.getState().selectedLayerIds).toEqual(["line-are-3"]));
+    store.setState({ snapping: false });
+    await vi.waitFor(() => expect(document.querySelector("[data-corner]")).toBeTruthy());
+    expect(document.querySelector("[data-turn]")).toBeTruthy();
+    const x = () => store.getState().project!.sequence.layers!.find((l) => l.id === "line-are-3")!.x;
+    const was = x();
     await pull(() => click(500, 150));
-    expect(document.querySelector("[data-corner]")).toBeNull();
+    await vi.waitFor(() => expect(x()).toBeCloseTo(was + 50, 5));
+    before = layers();
     fireEvent.click(bar(/^Transform/));
     for (const field of ["Position X in pixels", "Position Y in pixels", "Size in pixels", "Scale in percent"]) expect(screen.getByLabelText(field)).toBeDisabled();
     expect(screen.getByLabelText("Words")).toBeEnabled();
     expect(screen.getByLabelText("Colour")).toBeEnabled();
-    // On the timeline.
-    await pull(() => fireEvent.pointerDown(bar(/^We are, 3 layers/), { button: 0, clientX: 500 }));
+    // On the timeline: the line in the page. The page itself, whose keys they are, moves as one.
+    await pull(() => fireEvent.pointerDown(bar(/^line, 5 layers/), { button: 0, clientX: 500 }));
     expect(JSON.stringify(store.getState().toast)).toContain(why);
     expect(layers()).toBe(before);
+    const edit = vi.spyOn(store.getState().client, "applyEdit");
+    await pull(() => fireEvent.pointerDown(bar(/^page, 5 layers/), { button: 0, clientX: 500 }));
+    expect(edit.mock.calls.at(-1)![1]).toMatchObject({ type: "layers", group: "page", act: { do: "shift" } });
+  });
+
+  describe("a group the project has", () => {
+    const PAGE = RAW.map((l) => (l.id.startsWith("line-") ? { ...l, group: l.id === "line-are-3" ? "page/end" : "page" } : l));
+
+    it("is one row that opens in place", async () => {
+      await setup(null, PAGE);
+      expect(bar(/^page, 3 layers/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /^We, / })).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Open page" }));
+      expect(bar(/^We, 2 layers/)).toBeTruthy();
+      expect(bar(/^end, text/)).toBeTruthy();
+    });
+
+    it("is hidden and locked as one, and a word in it says whose it is", async () => {
+      const { store } = await setup(null, PAGE);
+      const edit = vi.spyOn(store.getState().client, "applyEdit");
+      await userEvent.click(screen.getByRole("button", { name: "Hide page" }));
+      expect(edit.mock.calls.at(-1)![1]).toEqual({ type: "layerState", ids: [], groups: ["page"], patch: { hidden: true } });
+      await vi.waitFor(() => expect(screen.getByRole("button", { name: "Show page" })).toBeTruthy());
+      await userEvent.click(screen.getByRole("button", { name: "Open page" }));
+      const word = screen.getByRole("button", { name: "Show We" });
+      expect(word.title).toBe("Hidden with page. Show page to show it.");
+      expect(word.getAttribute("aria-disabled")).toBe("true");
+      const n = edit.mock.calls.length;
+      await userEvent.click(word);
+      expect(edit.mock.calls.length).toBe(n);
+      await userEvent.click(screen.getByRole("button", { name: "Show page" }));
+      await vi.waitFor(() => expect(screen.getByRole("button", { name: "Hide We" })).toBeTruthy());
+    });
   });
 
   describe("by hand on the timeline", () => {

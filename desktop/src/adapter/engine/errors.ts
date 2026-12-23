@@ -88,6 +88,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn’t change that text: it would break a styled part of it." },
   // Hide and lock (0.41).
   { re: /^(Video|Audio) track (\d+) is locked; unlock it/i, say: ([stream, n]) => `${trackName(stream!, n!)} is locked. Unlock it first.` },
+  { re: /^(?:Layer "[^"]*" is locked with its group|Group) "([^"]*)"(?: is locked|; unlock that first)/i, say: ([group]) => `The group "${group}" is locked. Unlock it first.` },
   { re: /^Layer "[^"]*" is locked; unlock it/i, say: () => "That text or graphic is locked. Unlock it first." },
   {
     // Any refusal of a file by what it holds: "…. The engine reads MP4, … and OGG files, and … under one of those names,

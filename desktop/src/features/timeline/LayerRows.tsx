@@ -73,7 +73,8 @@ export function useLayerRows(seq: Sequence): { over: PlacedRows; below: Map<numb
   const scale = useEditor((s) => s.rowScale);
   const groups = useMemo(() => groupsOf(seq.layers ?? [], seq.fps), [seq.layers, seq.fps]);
   return useMemo(() => {
-    const at = (g: LayerBar) => g.layers[0]!.belowTrack;
+    // A group of the project can have layers on both sides of a track: its row goes with its highest.
+    const at = (g: LayerBar) => g.layers.at(-1)!.belowTrack;
     const placed = (under: number | undefined): PlacedRows => {
       const rows = rowsOf(groups.filter((g) => at(g) === under), open);
       return { rows, places: placeRows(rows, scale, ROW_GAP) };
@@ -86,7 +87,7 @@ export function useLayerRows(seq: Sequence): { over: PlacedRows; below: Map<numb
 interface OpenMenu {
   key: string;
   name: string;
-  layers: readonly Layer[];
+  bars: readonly LayerBar[];
   group?: GroupToggle | undefined;
   at: MenuPlace;
   anchor?: HTMLElement;
@@ -168,7 +169,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
           setDrag(left);
           const label = grip === "move" ? moveLabel([bar.label], now.by, seq.fps) : trimLabel(bar.label, grip, now.by, seq.fps);
           // It stays where it was let go until the project says so too.
-          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`, projectId).finally(() => setDrag((d) => (d === left ? null : d)));
+          void api.getState().edit({ type: "layers", ids: bar.layers.map((l) => l.id), group: bar.group, act: now.act }, label, `${grip === "move" ? "Move" : "Trim"} ${bar.label}`, projectId).finally(() => setDrag((d) => (d === left ? null : d)));
         },
         () => setDrag(null),
       );
@@ -218,11 +219,11 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                     aria-haspopup="menu"
                     aria-expanded={menu?.key === row.key}
                     title={`${name}. Click for its menu.`}
-                    onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, layers: row.layers, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget })}
+                    onClick={(e) => setMenu(menu?.key === row.key ? null : { key: row.key, name, bars: row.bars, group, at: underHead(e.currentTarget), anchor: e.currentTarget, back: e.currentTarget })}
                   >
                     <Icon size={row.inside ? 13 : 15} aria-hidden />
                   </button>
-                  <HeadSwitch name={name} layers={row.layers} group={row.inside} />
+                  <HeadSwitch name={name} bars={row.bars} group={row.inside} />
                 </div>
               )}
             </Keep>
@@ -260,7 +261,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
           {drag.readout.says}
         </PointerReadout>
       )}
-      {menu && <LayerMenu name={menu.name} layers={menu.layers} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} back={menu.back} onClose={closeMenu} />}
+      {menu && <LayerMenu name={menu.name} bars={menu.bars} group={menu.group} at={menu.at} anchor={menu.anchor ?? null} back={menu.back} onClose={closeMenu} />}
     </div>
   );
 });
@@ -298,7 +299,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
         // From the keyboard there is no pointer: the menu goes under the bar.
         const r = e.currentTarget.getBoundingClientRect();
         const at = e.button === 2 ? { x: e.clientX, y: e.clientY } : { x: Math.max(r.left, 0), y: r.bottom + 4 };
-        onMenu({ key: bar.key, name: bar.label, layers: bar.layers, group: onToggle && { open, toggle: onToggle }, at, back: e.currentTarget });
+        onMenu({ key: bar.key, name: bar.label, bars: [bar], group: onToggle && { open, toggle: onToggle }, at, back: e.currentTarget });
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;

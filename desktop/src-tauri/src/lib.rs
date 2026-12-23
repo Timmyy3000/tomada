@@ -12,6 +12,7 @@
 
 #[cfg(feature = "dev-app")]
 mod dev_app;
+mod live;
 mod outside;
 mod projects;
 mod reveal;
@@ -317,7 +318,8 @@ pub fn run() {
             reveal::play_video,
             sidecar::sidecar_start,
             sidecar::sidecar_write,
-            sidecar::sidecar_kill
+            sidecar::sidecar_kill,
+            live::live_open
         ])
         .build(context)
         .expect("error while running Tomada")

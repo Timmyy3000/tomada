@@ -1,0 +1,286 @@
+/**
+ * The page's hand on the live preview's engine (docs/live-preview.md of the engine): starts it, opens the project, asks
+ * for the newest place only, and says which picture is on screen. Whatever goes wrong here is never an error the user
+ * sees: `covers` goes false and the viewer shows what it shows without a live engine.
+ */
+import { layout, SharedFrames, StreamFrames, type LiveFrame, type LiveSource } from "./frames";
+import { LiveView } from "./view";
+
+/** The live engine's process. */
+export interface LiveTransport {
+  send(line: string): Promise<void> | void;
+  onLine(cb: (line: string) => void): unknown;
+  onExit(cb: (code: number | null, stderrTail: string) => void): unknown;
+  close(): Promise<void> | void;
+  /** Send the `open` line `id`, with `bytes` of memory shared with this page: that memory, or null for a local connection. */
+  open(id: number, line: string, bytes: number): Promise<ArrayBuffer | null>;
+}
+
+/** What the viewer should show. */
+export interface LivePlace {
+  /** The project's file, from the engine's root. */
+  project: string;
+  revision: number;
+  frame: number;
+  playing: boolean;
+  /** Frames in a second. */
+  fps: number;
+  /** The film's own size, and the size the viewer shows it at, in device pixels. */
+  film: { width: number; height: number };
+  view: { width: number; height: number };
+}
+
+/** The largest frames asked for, in pixels: full HD, of which the ring holds enough. */
+const MOST_PIXELS = 1920 * 1080;
+/** While a paused playhead moves, the next place waits for the picture of the last, else a scrub faster than the engine shows nothing. No longer than this (ms). */
+const PATIENCE_MS = 1500;
+/**
+ * A picture asked for that doesn't come (ms): the one before may be from before an edit, so it stands no longer than
+ * this, and the viewer shows its own. One that comes after all is shown.
+ */
+const LATE_MS = 4000;
+/** Starting again: this often, and not for places that failed in a row. */
+const MOST_STARTS = 3;
+const MOST_FAILURES = 3;
+
+const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
+const fit = (w: number, h: number, scale: number) => ({ width: even(w * Math.min(1, scale)), height: even(h * Math.min(1, scale)) });
+
+/** The largest frame to open for, and the one to ask for: the viewer's size, never more than the film's own. */
+export function sizes(film: LivePlace["film"], view: LivePlace["view"]) {
+  const most = fit(film.width, film.height, Math.sqrt(MOST_PIXELS / (film.width * film.height)));
+  const asked = fit(film.width, film.height, view.width / film.width);
+  return { most, asked: { width: Math.min(most.width, asked.width), height: Math.min(most.height, asked.height) } };
+}
+
+type Said = { id: number; opened?: { stream?: string }; ended?: object; failed?: { code: string; message: string } };
+type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean };
+
+export class LiveEngine {
+  /** The frame on screen, of the open project. Null before the first. */
+  shown: LiveFrame | null = null;
+  readonly counts = { shown: 0, skipped: 0, failed: 0 };
+  /** How the frames come, once a project is open. */
+  way: "shared memory" | "local connection" | null = null;
+
+  private engine: LiveTransport | null = null;
+  private starting = false;
+  private starts = 0;
+  private failures = 0;
+  private ids = 0;
+  private wanted: LivePlace | null = null;
+  /** What is open: ready once the engine has said so and its frames have a way here. */
+  private opened: { key: string; id: number; ready: boolean } | null = null;
+  private asked: Request | null = null;
+  private source: LiveSource | null = null;
+  private view: LiveView | null = null;
+  private stream: AbortController | null = null;
+  private closed = false;
+  /** The project whose picture `shown` is. */
+  private of: string | null = null;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly start: () => Promise<LiveTransport>,
+    /** Called when `covers` or the frame on screen may have changed. */
+    private readonly changed: () => void,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
+
+  /** Whether the canvas has the picture to show: the newest right one there is. */
+  get covers(): boolean {
+    return !this.closed && !!this.engine && !!this.wanted && !!this.shown && this.of === this.wanted.project && this.failures === 0 && !!this.view?.works;
+  }
+
+  /** Show this place, or nothing (null): something the engine doesn't have, or a viewer nobody sees. */
+  show(place: LivePlace | null) {
+    if (this.closed) return;
+    const was = this.wanted;
+    this.wanted = place;
+    if (!place) {
+      if (was && this.asked) this.send({ do: "rest", id: ++this.ids });
+      this.asked = null;
+      return this.changed();
+    }
+    // An edit, or another project, may well draw what the last one could not.
+    if (was?.revision !== place.revision || was.project !== place.project) this.failures = 0;
+    if (this.of !== null && this.of !== place.project) [this.of, this.shown] = [null, null];
+    this.go();
+    this.changed();
+  }
+
+  /** Try again what could not be drawn: what stood in the way is gone. */
+  retry() {
+    this.failures = 0;
+    this.asked = null;
+    this.go();
+  }
+
+  /** On every animation frame, with the frame the sound is at. */
+  tick(frame: number) {
+    const w = this.wanted;
+    if (this.closed || !w || !this.view || !this.source) return;
+    if (this.asked?.play) {
+      // Back, or far ahead: a jump, which the engine is asked for anew.
+      const { frame: last } = this.asked;
+      if (frame < last || frame > last + w.fps) {
+        this.wanted = { ...w, frame };
+        return this.go();
+      }
+      this.asked.frame = frame;
+      this.source.at(frame);
+    }
+    const f = this.view.tick();
+    if (f) {
+      if (this.shown && f.request === this.shown.request && f.frame > this.shown.frame) this.counts.skipped += f.frame - this.shown.frame - 1;
+      this.counts.shown++;
+      this.shown = f;
+      this.of = w.project;
+      this.failures = 0;
+      if (this.asked?.id === f.request) Object.assign(this.asked, { answered: true, since: this.now() });
+      this.changed();
+    }
+    this.watch(frame);
+    // What a scrub left waiting.
+    if (!w.playing) this.go();
+  }
+
+  /** Step aside for a picture that is overdue: a first one, or while playing the next the clock has reached. */
+  private watch(frame: number) {
+    const a = this.asked;
+    const due = a && (!a.answered || (a.play && !!this.shown && frame > this.shown.frame));
+    if (!due) return void (a?.play && a.answered && (a.since = this.now()));
+    if (a.late || this.now() - a.since < LATE_MS) return;
+    a.late = true;
+    this.fail();
+  }
+
+  close() {
+    this.closed = true;
+    this.stream?.abort();
+    this.view?.close();
+    void this.engine?.close();
+    this.engine = null;
+  }
+
+  private send(line: object) {
+    // A write that fails is a process that ended: onExit tells.
+    void Promise.resolve(this.engine?.send(JSON.stringify(line))).catch(() => {});
+  }
+
+  /** Bring the engine to what is wanted, by one step. */
+  private go() {
+    const w = this.wanted;
+    if (!w || this.closed || this.failures >= MOST_FAILURES) return;
+    if (!this.engine) return void this.begin();
+    const { most, asked } = sizes(w.film, w.view);
+    const film = `${w.project} ${most.width}x${most.height}`;
+    if (this.opened?.key !== film) return void this.open(film, w.project, most);
+    if (!this.opened.ready || !this.source) return;
+    const key = `${w.revision} ${asked.width}x${asked.height}`;
+    const last = this.asked;
+    if (last && last.key === key && last.play === w.playing) {
+      if (w.playing ? w.frame >= last.frame && w.frame <= last.frame + w.fps : w.frame === last.frame) return;
+      if (!w.playing && !last.answered && this.now() - last.since < PATIENCE_MS) return;
+    }
+    const id = ++this.ids;
+    this.asked = { id, key, play: w.playing, frame: w.frame, since: this.now(), answered: false };
+    this.source.ask(id, w.frame);
+    this.send({ do: w.playing ? "play" : "show", id, frame: w.frame, revision: w.revision, ...asked });
+  }
+
+  private async begin() {
+    if (this.starting || this.starts >= MOST_STARTS) return;
+    this.starting = true;
+    this.starts++;
+    try {
+      const engine = await this.start();
+      if (this.closed) return void engine.close();
+      this.engine = engine;
+      engine.onLine((line) => this.engine === engine && this.hear(line));
+      engine.onExit(() => {
+        if (this.engine !== engine) return;
+        this.stopped();
+        this.changed();
+        this.go();
+      });
+    } catch {
+      // No such engine, or one that can't start: the viewer goes on without it.
+      this.starts = MOST_STARTS;
+    } finally {
+      this.starting = false;
+    }
+    this.go();
+  }
+
+  private stopped() {
+    this.engine = null;
+    // Its picture stands still from now on: the viewer's own plays until a new engine has drawn one.
+    this.shown = null;
+    this.opened = this.asked = null;
+    this.source = null;
+    this.stream?.abort();
+  }
+
+  private async open(key: string, project: string, size: { width: number; height: number }) {
+    const engine = this.engine!;
+    const id = ++this.ids;
+    const mine = { key, id, ready: false };
+    this.opened = mine;
+    this.asked = null;
+    const memory = await engine.open(id, JSON.stringify({ do: "open", id, project, ...size }), layout(size.width, size.height)?.bytes ?? 0).catch(() => null);
+    if (this.opened !== mine || this.closed) return;
+    if (memory) this.use(new SharedFrames(memory), "shared memory");
+    this.go();
+  }
+
+  private use(source: LiveSource, way: NonNullable<LiveEngine["way"]>) {
+    if (this.way !== way) console.info(`Tomada: live preview through ${way}`);
+    this.way = way;
+    this.view?.close();
+    this.source = source;
+    this.view = new LiveView(this.canvas, source);
+  }
+
+  private hear(line: string) {
+    let said: Said;
+    try {
+      said = JSON.parse(line) as Said;
+    } catch {
+      return;
+    }
+    if (said.opened && said.id === this.opened?.id) {
+      const mine = this.opened;
+      if (said.opened.stream) {
+        const frames = new StreamFrames((frame) => this.send({ do: "at", frame }));
+        this.use(frames, "local connection");
+        const stop = (this.stream = new AbortController());
+        const read = async (from: string) => {
+          const { body } = await fetch(from, { signal: stop.signal });
+          if (body) await frames.read(body);
+        };
+        void read(said.opened.stream)
+          .catch(() => {})
+          .finally(() => {
+            // A connection that ended without another having been asked for: open again.
+            if (this.opened !== mine || this.closed) return;
+            this.opened = null;
+            this.fail();
+          });
+      }
+      mine.ready = true;
+      this.go();
+    } else if (said.failed && said.id === this.opened?.id) {
+      this.opened = null;
+      this.fail();
+    } else if (said.failed && said.id === this.asked?.id) this.fail();
+  }
+
+  /** This place, or the opening, can't be had: the viewer shows its own picture, and the next place is tried. */
+  private fail() {
+    this.counts.failed++;
+    this.failures++;
+    if (this.asked) this.asked.answered = true;
+    this.changed();
+  }
+}

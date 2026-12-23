@@ -1,0 +1,5 @@
+/* The live picture fills the film's frame: over the viewer's own layers, under text boxes, handles and messages. */
+.live { position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 4; }
+/* The viewer's own picture is on its way: the last live one stays behind it, so the frame never goes black. */
+.live[data-live="under"] { z-index: -2; }
+.live[data-live="off"] { visibility: hidden; z-index: -2; }
