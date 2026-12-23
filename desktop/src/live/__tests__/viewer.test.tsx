@@ -127,7 +127,7 @@ it("stays behind while playing over a part the engine can't draw either: never b
   const picture: EnginePicture = {
     state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] }, layers: [{ id: "t", kind: "text", text: "Words" }] },
     fps: { n: 30n, d: 1n },
-    frame: () => new Promise(() => {}),
+    frame: async (frame) => `still-${frame}.png`,
     stretch,
     drawn: async () => new Map(),
     room: async () => ({ removed: [], fits: true }),
