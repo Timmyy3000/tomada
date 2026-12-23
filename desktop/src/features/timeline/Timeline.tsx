@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isAudible, sequenceDuration, withLinked } from "../../domain/edits";
+import { linkWords } from "../../domain/pairs";
 import type { Clip, Frames, Id, Project, Track } from "../../domain/types";
 import { useItemDrag } from "../../app/dnd/itemDrag";
 import { leaveField } from "../../app/spaceKey";
@@ -327,6 +328,7 @@ function TimelineBody({ project }: { project: Project }) {
   // With the mixer open the tracks show even without clips: their levels are in their heads.
   const empty = duration === 0 && !preview && !(mixer && seq.tracks.length > 0);
   // A picture row directly above a sound row holding its linked sound shows a link between their role icons (10D).
+  const linkedTo = useMemo(() => linkWords(seq), [seq.clips, seq.tracks]); // eslint-disable-line react-hooks/exhaustive-deps
   const linkUp = useMemo(() => {
     const links = new Map<Id, Id>();
     tracks.forEach((t, i) => {
@@ -565,6 +567,7 @@ function TimelineBody({ project }: { project: Project }) {
                       selected={selected.includes(c.id)}
                       dimmed={dimmed}
                       lifted={drag?.kind === "move" && !!drag.plan && drag.ids.includes(c.id)}
+                      linked={linkedTo.get(c.id)}
                       silent={silent}
                       picking={!!picking}
                       tool={tool}

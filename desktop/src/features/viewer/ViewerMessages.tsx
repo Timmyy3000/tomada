@@ -86,6 +86,7 @@ export function StageLabels({
 /** Over the frame: what takes the picture's place, and what the preview leaves out. */
 export function FrameMessages({
   source,
+  trying,
   projectId,
   notAllowed,
   onAllowed,
@@ -100,6 +101,8 @@ export function FrameMessages({
 }: {
   /** The Source file being shown, undefined on the timeline. */
   source: MediaAsset | undefined;
+  /** An effect, a motion or a transition is being tried: only this window's own player draws it, not the engine. */
+  trying: boolean;
   projectId: Id;
   /** The project's effect files wait for the person's word. */
   notAllowed: boolean;
@@ -119,7 +122,7 @@ export function FrameMessages({
   dropped: number;
 }) {
   const api = useEditorApi();
-  const engineHasIt = !!source && !!api.getState().client.enginePicture;
+  const engineHasIt = (!!source || trying) && !!api.getState().client.enginePicture;
   return (
     <>
       {source?.kind === "audio" && (
@@ -140,11 +143,10 @@ export function FrameMessages({
           <MonitorX size={24} aria-hidden />
           {/* The engine plays it on the timeline; only the file on its own can't be shown. */}
           <strong className={styles.cantTitle}>
-            This {COMPUTER} can’t play {cantShow.asset.name}
-            {engineHasIt && " on its own"}
+            {engineHasIt && trying ? `${cantShow.asset.name} can’t show this before you apply it` : `This ${COMPUTER} can’t play ${cantShow.asset.name}${engineHasIt ? " on its own" : ""}`}
           </strong>
-          <span>{cantShow.problem.reason}</span>
-          <span>{engineHasIt ? "It still plays on the timeline and in exports." : cantShow.problem.fix}</span>
+          {!(engineHasIt && trying) && <span>{cantShow.problem.reason}</span>}
+          <span>{engineHasIt ? (trying ? "Apply it to see it here and in exports. You can undo it." : "It still plays on the timeline and in exports.") : cantShow.problem.fix}</span>
         </div>
       )}
       {!cantShow && !whole && hiddenLayers > 0 && (

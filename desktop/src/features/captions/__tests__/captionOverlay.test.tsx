@@ -22,6 +22,32 @@ describe("Viewer caption (18C, 18F)", () => {
     expect(text.style.fontWeight).toBe("600");
   });
 
+  it("draws the outline outside the letters, in project pixels, and none without a width", () => {
+    const outlined = { ...track, style: { ...track.style, color: "#ffd400", outlineColor: "#cc0000", outline: 9.6 }, cues: [track.cues[0]!, { ...track.cues[1]!, style: { outline: 0 } }] };
+    const text = () => screen.getByTestId("viewer-caption").firstElementChild as HTMLElement;
+    // As a browser breaks it: "We started " on the first line, 90 px tall, the rest on the second.
+    let at = 0;
+    vi.spyOn(window, "getComputedStyle").mockReturnValue({ lineHeight: "90px", font: "" } as CSSStyleDeclaration);
+    vi.spyOn(document, "createRange").mockReturnValue({
+      selectNodeContents: () => (at = 0),
+      setStart: (_: Node, i: number) => (at = i),
+      setEnd() {},
+      getClientRects: () => [at < 11 ? { left: 20 + at * 10, right: 30 + at * 10, top: 5, bottom: 85 } : { left: (at - 11) * 10, right: (at - 10) * 10, top: 95, bottom: 175 }],
+    } as unknown as Range);
+    const { rerender } = render(<CaptionOverlay seq={seq(outlined)} frame={12} />);
+    expect(text().style.color).toBe("rgb(255, 212, 0)");
+    // Every line's outline is under every line's letters.
+    const groups = [...text().querySelectorAll("g")];
+    expect(groups.map((g) => g.getAttribute("fill"))).toEqual(["#cc0000", "#ffd400"]);
+    for (const g of groups) expect([...g.children].map((l) => [l.textContent, l.getAttribute("x")])).toEqual([["We started", "20"], ["with a sketch.", "0"]]);
+    expect(groups[0]).toHaveAttribute("stroke", "#cc0000");
+    expect(text().style.getPropertyValue("--cap-outline")).toBe("calc(0.005 * 100cqw)");
+    expect(text()).toHaveAttribute("data-outlined");
+    rerender(<CaptionOverlay seq={seq(outlined)} frame={45} />);
+    expect(text()).not.toHaveAttribute("data-outlined");
+    expect(text().style.color).toBe("rgb(255, 212, 0)");
+  });
+
   it("uses a cue's own style over the track's, and nothing between cues or when hidden", () => {
     const { rerender } = render(<CaptionOverlay seq={seq(track)} frame={45} />);
     expect(screen.getByTestId("viewer-caption")).toHaveAttribute("data-position", "top");

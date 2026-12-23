@@ -1,11 +1,15 @@
 import { Layers, Trash2 } from "lucide-react";
+import { keyLabel } from "../../platform";
+import { Button } from "../../components/Button";
 import { MenuItem } from "../../components/Menu";
 import { clipName } from "../../domain/clips";
 import { clipEnd, withLinked } from "../../domain/edits";
+import { pairPlan } from "../../domain/pairs";
 import type { Clip, Project } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
 import { clipKind } from "./ClipProperties";
-import { clock, Fact, Facts, Fold, Head, Item, Items, Main, More, seconds, Seconds, tenths, Value } from "./parts";
+import { clock, Fact, Facts, Fold, Head, Item, Items, Main, More, pairFrom, seconds, Seconds, tenths, Value } from "./parts";
+import styles from "./parts.module.css";
 
 /** Several clips. A picture and its linked sound are one of `count`. */
 export function MultiProperties({ project, clips, count }: { project: Project; clips: Clip[]; count: number }) {
@@ -14,6 +18,7 @@ export function MultiProperties({ project, clips, count }: { project: Project; c
   const { fps } = seq;
   const start = Math.min(...clips.map((c) => c.start));
   const end = Math.max(...clips.map(clipEnd));
+  const pair = pairPlan(seq, clips.map((c) => c.id));
   const order = new Map(seq.tracks.map((t, i) => [t.id, i]));
   const height = (c: Clip) => order.get(c.trackId) ?? 0;
   // The picture stands for its sound.
@@ -33,7 +38,16 @@ export function MultiProperties({ project, clips, count }: { project: Project; c
           </MenuItem>
         </More>
       </Head>
-      <Main />
+      <Main>
+        {pair?.linked && !api.getState().unsupported("link") && (
+          <div className={styles.unlock}>
+            <span>A picture and a sound</span>
+            <Button title={`What you do to one is done to both  ${keyLabel("Ctrl+L")}`} onClick={(e) => void pairFrom(e.currentTarget, pair.ids[0]!)}>
+              Link them
+            </Button>
+          </div>
+        )}
+      </Main>
       <Fold id="selected" title="Selected" state={count}>
         <Items label="Selected">
           {each.map((c) => {

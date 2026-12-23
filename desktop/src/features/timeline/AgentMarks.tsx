@@ -1,5 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { Bot, ChevronLeft, ChevronRight, Crosshair, Pencil, X } from "lucide-react";
+import { HISTORY_KEYS, keyLabel } from "../../platform";
 import { toggleHistory } from "../../app/layout/commands";
 import { isVisible } from "../../app/layout/model";
 import { useLayout } from "../../app/layout/store";
@@ -243,7 +244,7 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
                   }}
                 >
                   <span>All steps in History</span>
-                  <span className={css.at}>Ctrl+H</span>
+                  <span className={css.at}>{keyLabel(HISTORY_KEYS)}</span>
                 </button>
               </>
             )}

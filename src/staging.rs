@@ -179,6 +179,7 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Mask, _) => return Err(no_mask()),
         (Animated::Number, KeyValue::Number(v)) => KeyValue::Number(within("number", v, -crate::telling::MAX_NUMBER, crate::telling::MAX_NUMBER)?),
+        (Animated::Gain, _) => return Err(invalid("a layer makes no sound: keys of property gain are for an audio clip")),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
         (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
@@ -312,6 +313,7 @@ impl Lane {
             (Animated::Effect, Some(e), Some(_)) => return Err(invalid(format!("layer {id:?} has no effect {e:?}"))),
             (Animated::Effect, ..) => return Err(invalid("an effect lane needs effect (the effect's id) and param")),
             (Animated::Mask, ..) => return Err(no_mask()),
+            (Animated::Gain, ..) => return Err(invalid("a layer makes no sound: keys of property gain are for an audio clip")),
             (_, None, None) => {}
             _ => {
                 return Err(invalid(

@@ -759,6 +759,7 @@ function ViewerBody({ project }: { project: Project }) {
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           <FrameMessages
             source={sourceAsset}
+            trying={!isSource && trying}
             projectId={project.id}
             notAllowed={notAllowed}
             onAllowed={() => (engine.retry(), live.retry())}

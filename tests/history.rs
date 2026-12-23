@@ -147,20 +147,24 @@ fn a_list_says_who_when_what_and_how_much() {
     );
     let ms: i64 = root.sql().query_row("SELECT at FROM steps WHERE revision = 0", [], |r| r.get(0)).unwrap();
     assert!(ms >= began.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let eight: Vec<String> = (0..8).map(|i| format!("add_clip s{i}")).chain(["and 6 more".to_string()]).collect();
+    // An undo and the edit it took back say the same.
+    let word = steps[5]["did"].clone();
+    assert!(word[0].as_str().unwrap().starts_with("add_"), "{word}");
     assert_eq!(
         steps[0],
-        json!({ "revision": 7, "parent": 6, "kind": "redo", "redoes": 6, "label": "voice, music and effects", "author": "the person", "changes": { "video_clips": { "added": 2 }, "audio_clips": { "added": 12 } } })
+        json!({ "revision": 7, "parent": 6, "kind": "redo", "redoes": 6, "label": "voice, music and effects", "did": eight, "author": "the person", "changes": { "video_clips": { "added": 2 }, "audio_clips": { "added": 12 } } })
     );
     assert_eq!(
         steps[2],
-        json!({ "revision": 5, "parent": 4, "kind": "undo", "undoes": 2, "label": "a word", "author": "the person", "changes": { "layers": { "removed": 2 }, "cues": { "removed": 1 }, "other": ["audio_tracks", "caption_track"] } })
+        json!({ "revision": 5, "parent": 4, "kind": "undo", "undoes": 2, "label": "a word", "did": word, "author": "the person", "changes": { "layers": { "removed": 2 }, "cues": { "removed": 1 }, "other": ["audio_tracks", "caption_track"] } })
     );
     assert_eq!(
         steps[4],
-        json!({ "revision": 3, "parent": 2, "kind": "edit", "did": ["update_vector a", "remove_layer b", "split_clip v0", "set_project_name"], "author": "the person", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
+        json!({ "revision": 3, "parent": 2, "kind": "edit", "did": ["update_vector a (x)", "remove_layer b", "split_clip v0", "set_project_name (name)"], "author": "the person", "undone": true, "changes": { "video_clips": { "added": 1, "changed": 1 }, "layers": { "removed": 1, "changed": 1 }, "other": ["name"] } })
     );
     assert_eq!(steps[7], json!({ "revision": 0, "kind": "create", "changes": {} }));
-    assert!(list.to_string().len() < 3000, "{} bytes", list.to_string().len());
+    assert!(list.to_string().len() < 4000, "{} bytes", list.to_string().len());
 
     // In pages, by the revision a page ends at.
     let first = s.page(json!({ "limit": 3 }));
@@ -511,7 +515,36 @@ fn a_step_without_a_label_says_what_it_did() {
     let steps = s.page(json!({ "limit": 10 }))["steps"].clone();
     let many = json!(["remove_clip s0", "remove_clip s1", "remove_clip s2", "remove_clip s3", "remove_clip s4", "remove_clip s5", "remove_clip s6", "remove_clip s7", "and 4 more"]);
     assert_eq!((&steps[0]["did"], &steps[1]["did"]), (&many, &many), "an undo says what it took back");
-    assert_eq!(steps[2]["did"], json!(["add_vector a", "update_vector a", "set_track 1", "set_project_name"]));
-    // One with a label has that, and the first step did nothing.
-    assert!(steps[3].get("did").is_none() && steps[4].get("did").is_none());
+    assert_eq!(steps[2]["did"], json!(["add_vector a", "update_vector a (x, y)", "set_track 1 (muted)", "set_project_name (name)"]));
+    // One with a label has them beside it, and the first step did nothing.
+    assert!(steps[3]["label"].is_string() && steps[3]["did"].is_array() && steps[4].get("did").is_none());
+}
+
+/// Whoever tells a person what an undo did reads it here: the fields that changed, and no others.
+#[test]
+fn a_step_names_the_fields_it_changed() {
+    let root = Root::new("fields");
+    let mut s = Studio::new(&root);
+    let (media, _) = film(&mut s);
+    let font = s.call("asset_import", json!({ "path": "DM Sans", "kind": "font" })).unwrap()["hash"].clone();
+    let video = json!({ "op": "add_effect", "clip": "v0", "effect": "colour_adjust", "id": "look" });
+    s.edit(Some("a title"), json!([{ "op": "add_text", "id": "subtitle", "text": "one", "font": font, "size_px": 20, "x": 5, "y": 30, "color": "#ffffff" }, video]));
+    assert!(!media.is_empty());
+    let mut did = |s: &mut Studio, label: Option<&str>, ops: Value| {
+        s.edit(label, ops);
+        let of = |s: &mut Studio| s.page(json!({ "limit": 1 }))["steps"][0]["did"].clone();
+        let made = of(s);
+        s.go("edit_undo", json!({}));
+        assert_eq!(of(s), made, "an undo says the same");
+        made
+    };
+    // The size is given and is what it was.
+    let text = json!([{ "op": "update_text", "id": "subtitle", "color": "#ff0000", "size_px": 20, "y": 40 }]);
+    assert_eq!(did(&mut s, Some("make it red"), text), json!(["update_text subtitle (color, y)"]));
+    let look = json!([{ "op": "update_effect", "clip": "v0", "id": "look", "params": { "temperature": 2, "contrast": 1 } }, { "op": "set_transform", "clip": "v0", "scale": 0.5, "opacity": 1 }]);
+    assert_eq!(did(&mut s, None, look), json!(["update_effect v0 (temperature)", "set_transform v0 (scale)"]));
+    let keys = |property: &str, value: Value| json!({ "op": "set_keyframes", "clip": "v0", "property": property, "keys": [{ "at": 0, "value": value }] });
+    let keyed = json!([keys("scale", json!(1)), keys("opacity", json!(0.5)), { "op": "set_keyframe", "clip": "v0", "property": "effect", "effect": "look", "param": "exposure", "at": 0, "value": 1 }]);
+    assert_eq!(did(&mut s, None, keyed), json!(["set_keyframes v0 (scale, opacity)", "set_keyframe v0 (exposure)"]));
+    assert_eq!(did(&mut s, None, json!([{ "op": "set_mask", "clip": "v0", "mask": { "path": "M0 0H9V9Z" } }, { "op": "move_clip", "id": "v0", "start": 90 }])), json!(["set_mask v0", "move_clip v0"]));
 }

@@ -3,8 +3,9 @@
  * apart, wrapped at spaces to 90% of the frame, the block 8% of the height from the bottom or top. None: a black
  * shadow at 50%, 4% of the size down and softened by 6%. Box: one black rectangle at 60% behind all the lines, 0.25 ×
  * size out from the widest line and the block on every side, its corners rounded by 0.2 × size. It is drawn behind
- * the text and takes no room, so the wrap and the text's place are the same with and without it. The same in both
- * app themes.
+ * the text and takes no room, so the wrap and the text's place are the same with and without it. An outline is behind
+ * the letters too, so they stay as wide as they are: the shadow is of both, and the box is that much larger. The same in
+ * both app themes.
  */
 .place {
   position: absolute;
@@ -24,13 +25,32 @@
   top: calc(-1 * var(--cap-rise));
   display: inline-block;
   max-width: 100%;
-  color: var(--color-viewer-white);
   line-height: 1.25;
   text-align: center;
   white-space: pre-line;
   overflow-wrap: normal;
   /* The engine softens by a sigma of 0.06 × size; a CSS blur is two sigmas. */
   text-shadow: 0 0.04em 0.12em color-mix(in srgb, var(--color-viewer-black) 50%, transparent);
+}
+/* The words themselves give the places of the lines, and are what is read out; what shows is drawn over them. */
+.text[data-outlined] {
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+}
+.drawn {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  /* As the text's: here the length is the sigma itself. */
+  filter: drop-shadow(0 0.04em 0.06em color-mix(in srgb, var(--color-viewer-black) 50%, transparent));
+}
+.text[data-background="box"] .drawn { filter: none; }
+/* A stroke lies half inside the letters: twice as wide and under them, all that shows is outside. */
+.outline {
+  stroke-width: calc(2 * var(--cap-outline));
+  stroke-linejoin: round;
 }
 .text[data-background="box"] {
   isolation: isolate;
@@ -41,7 +61,8 @@
   position: absolute;
   z-index: -1;
   /* The box stays on the line boxes, which the text was raised from. */
-  inset: calc(var(--cap-rise) - 0.25em) -0.25em calc(-1 * var(--cap-rise) - 0.25em);
+  --cap-pad: calc(0.25em + var(--cap-outline, 0px));
+  inset: calc(var(--cap-rise) - var(--cap-pad)) calc(-1 * var(--cap-pad)) calc(-1 * var(--cap-rise) - var(--cap-pad));
   border-radius: 0.2em;
   background: color-mix(in srgb, var(--color-viewer-black) 60%, transparent);
 }

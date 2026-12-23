@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0 (24 December 2026)
+
+A clip and its sound stay together as you edit.
+
+- Move, trim, split or delete either one and the other follows.
+- Hold **Alt** and drag an edge to start the sound before the picture.
+- Choose colours and outlines for one caption or all of them.
+- Ask for a blurred background without a shadow of the person in it.
+- Lay a transparent ProRes 4444 or VP9 video over your footage, with its sound, from one file.
+- Ask your agent to find loud peaks and show you which clips they come from.
+- Ask for YouTube loudness on export, or for music that swells and sinks when you want it to.
+- See how much of your processor, memory and graphics card Tomada uses in **Settings > Monitoring**.
+
+**Keep a copy of your project before you edit.** Moving, trimming or splitting a clip with its sound links them, so this affects most projects you edit. Once a project uses linked clips, transparent video, the new cutout settings, volume keyframes or captions with a colour or outline, 0.4.2 can't open it. Undoing the edit won't change that.
+
+Read the [release notes](docs/releases/v0.5.0.md) for how to update and the known limits.
+
 ## 0.4.2 (23 December 2026)
 
 The newest Codex works in the Agent panel, and Tomada can tell you when there's a new version.

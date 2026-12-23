@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { pairPlan } from "../domain/pairs";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { Menu, MenuItem, MenuSeparator, menuSurface } from "../components/Menu";
 import { devApp } from "../devApp";
@@ -78,6 +79,7 @@ export function ProjectMenu() {
   const returnTo = useRef<HTMLElement | null>(null);
 
   const shown = (p: PanelId) => isVisible(layout, p) && (p !== "media" || railTool === "media");
+  const pairing = s.project && !s.unsupported("link") ? pairPlan(s.project.sequence, s.selectedClipIds) : null;
   const timeline = (c: TimelineCommand) => ({ disabled: !timelineCommands[c], run: () => timelineCommands[c]?.() });
   const items: Item[] = [
     { label: "Back to Home", run: () => s.goHome() },
@@ -98,6 +100,7 @@ export function ProjectMenu() {
         { label: "Split every track", keys: "Ctrl+Shift+K", ...timeline("splitAll") },
         { label: "Trim start to playhead", keys: "Q", ...timeline("trimStart") },
         { label: "Trim end to playhead", keys: "W", ...timeline("trimEnd") },
+        { label: pairing && pairing.linked ? "Link picture and sound" : "Separate picture and sound", keys: "Ctrl+L", ...timeline("pair"), ...(pairing ? {} : { disabled: true }) },
         "separator",
         { label: "Delete, close the gap", keys: "Shift+Del", ...timeline("rippleDelete") },
         { label: "Delete", keys: "Del", danger: true, ...timeline("delete") },
