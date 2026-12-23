@@ -86,6 +86,21 @@ A layer scales and turns about its anchor, which is its middle unless `set_layer
 
 With this, `scale` keys from `{ "x": 0, "y": 1 }` to 1 grow a bar out of its left end. `{ "x": 0, "y": 0 }` is the top left corner; values outside 0 to 1 lie outside the layer. The anchor moves with the layer.
 
+## A part that fades to black as one
+
+Several clips, titles and logos that fade together show through each other when each has its own opacity keys. When what they fade to is black, lay a black shape over all of them and let it come up instead:
+
+```json
+[
+  { "op": "add_vector", "id": "to-black", "path": "M0 0H1920V1080H0Z", "fill": "#000000", "x": 0, "y": 0, "start": 57, "duration": 1 },
+  { "op": "set_keyframes", "layer": "to-black", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": "9/10", "value": 1 }] },
+  { "op": "set_fade", "clip": "voice", "fade_out": 1 },
+  { "op": "set_fade", "clip": "music", "fade_out": 1 }
+]
+```
+
+The path is as large as the canvas. The last key comes a little before the shape ends, so that the last frame is all black. A sound has its own fade. Captions lie over everything, so they stay as they are: end them before the fade. To fade in from black, turn the values round and use `fade_in`.
+
 ## Easing
 
 | `ease` | from 0 to 1 over the progress p |

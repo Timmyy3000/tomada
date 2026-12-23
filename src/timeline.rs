@@ -331,14 +331,27 @@ pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Ca
     Ok(p)
 }
 
+/// The stretch of its source between a clip's own ends, from its earliest
+/// time to its latest, which is exclusive. Of a
+/// clip that holds a frame, as long as one output frame.
+pub fn source_range(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
+    let until = match clip.holds() {
+        true => clip.source_in.plus(Time::int(1).over(tl.frame_rate)?)?,
+        false => clip.source_at(clip.duration)?,
+    };
+    Ok((clip.source_in.min(until), until.max(clip.source_in)))
+}
+
 /// The stretch of its source a video clip plays, end exclusive: its own, and
 /// what a dissolve at either end plays past that.
 pub fn plays(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
-    let (mut from, mut until) = (clip.source_in, clip.source_in.plus(clip.duration)?);
+    let (mut from, mut until) = source_range(tl, clip)?;
     let named = |i: Option<usize>| i.is_some_and(|i| tl.clips[i].id == clip.id);
     for w in windows(tl)?.iter().filter(|w| named(w.from) || named(w.to)) {
-        let source = |k: i64| clip.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
-        (from, until) = (from.min(source(w.first)?), until.max(source(w.end)?));
+        let source = |k: i64| clip.source_at(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
+        for at in [source(w.first)?, source(w.end)?] {
+            (from, until) = (from.min(at), until.max(at));
+        }
     }
     Ok((from, until))
 }
@@ -380,8 +393,7 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
         for n in shown {
             let (i, c, _, _, index, covers) = &clips[n];
             // Past the clip's own edge the source holds its first or last frame.
-            let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
-            stack.push((*i, index.frame_at(source)?));
+            stack.push((*i, c.frame_at(index, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?));
             let covers = match covers {
                 Some(covers) => *covers,
                 // What an effect file makes of two pictures can be see-through anywhere.
@@ -412,7 +424,7 @@ pub fn video_spans(tl: &Timeline, stacks: &[Stack], first: i64) -> Result<Vec<Vi
         if previous.as_ref() != Some(&clips) {
             let c = s.map(|(i, _)| &tl.clips[i]);
             let source_time = match c {
-                Some(c) => Some(c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
+                Some(c) => Some(c.source_at(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
                 None => None,
             };
             spans.push(VideoSpan {
@@ -447,8 +459,14 @@ pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Re
         let info = lookup(library, c)?.info.audio.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no audio index", c.media)))?;
         // Output sample n plays source sample n + offset, counted at the timeline's rate: a
         // whole-sample shift. A source at another rate is resampled before it gets here.
-        let offset = c.source_in.minus(c.start)?.minus(info.start)?.times(rate)?.floor();
-        spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: a + offset });
+        // At another speed so is what comes of that.
+        let heard = c.source_in.minus(info.start)?;
+        let first = match c.backwards() {
+            false => a + heard.over(c.pace())?.minus(c.start)?.times(rate)?.floor(),
+            // Its first sample is the last before `source_in`, and from there it goes down.
+            true => heard.over(Time::ZERO.minus(c.pace())?)?.plus(c.start)?.times(rate)?.ceil() - 1 - a,
+        };
+        spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: first, speed: c.speed });
     }
     Ok(spans)
 }
@@ -644,7 +662,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None, speed: None, group: None }
     }
 
     fn state(tl: &Timeline) -> State {

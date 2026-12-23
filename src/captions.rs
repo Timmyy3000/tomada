@@ -187,6 +187,7 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn
         if cue.end <= cue.start {
             return Err(invalid(format!("cue {:?} ends at {} s, not after its start at {} s", cue.id, cue.end, cue.start)));
         }
+        crate::groups::check_path(cue.group.as_deref())?;
         if let Some(s) = &cue.style {
             valid_cue_style(s)?;
         }

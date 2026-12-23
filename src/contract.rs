@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.50.0";
+pub const CONTRACT_VERSION: &str = "0.52.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -492,6 +492,26 @@ pub enum Sound {
     Track(u32),
 }
 
+/// What becomes of the pitch of sound that is played faster or slower.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Pitch {
+    /// It stays. Not built yet.
+    Keep,
+    /// Higher when faster and lower when slower, as from a tape.
+    Follow,
+}
+
+/// What the sound of a clip does while [`Op::SetSpeed`] holds a frame of it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldSound {
+    /// It goes on under the held frame, and the picture is back in step after.
+    On,
+    /// It waits: what is behind moves, and there is silence meanwhile.
+    Pause,
+}
+
 /// One stream of one media file placed on the timeline. It occupies the
 /// half-open interval `start .. start + duration` and plays the source from
 /// `source_in` at its own speed. Picture and sound are separate clips.
@@ -568,6 +588,17 @@ pub struct Clip {
     /// that nobody ever asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Seconds of the source for each second of the clip. Absent: 1, the
+    /// source's own speed, which is never stored. Sound with a speed is
+    /// higher or lower by as much, as from a tape. Below 0 it goes backwards from
+    /// `source_in`, which is then the end of what it plays. 0 holds the frame at
+    /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Time>,
+    /// The group it is in, a path as a layer's: a part of the film that is
+    /// moved as one. See [`Op::GroupRange`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 pub use crate::mask::Mask;
@@ -936,6 +967,9 @@ pub struct Cue {
     /// This cue's own style fields, over the track's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<CueStyle>,
+    /// The group it is in, a path as a layer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// How captions look. Sizes are pixels at the canvas size.
@@ -1373,6 +1407,31 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         keyframes: Vec<Keyframes>,
     },
+    /// Puts clips, captions and layers in a group, a part of the film that is
+    /// then moved, hidden, locked, trimmed or removed as one. `group: null`
+    /// takes them out of the one they are in. Clips linked with one that is
+    /// named go along.
+    ///
+    /// With `start` and `end` it takes all that lies wholly between them, and
+    /// says what does not. The stored form names each thing.
+    GroupRange {
+        group: Option<String>,
+        /// Timeline seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+        /// Cut the clips that lie over `start` or `end` there.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        split: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clips: Vec<String>,
+        /// Captions, by the ids of their cues.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+    },
     /// Moves everything in a group: on the canvas by `dx`, `dy` pixels, and in
     /// time by `by` seconds or `delta_frames`. The group's own keys go along.
     MoveGroup {
@@ -1385,6 +1444,14 @@ pub enum Op {
         by: Option<Time>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         delta_frames: Option<i64>,
+        /// Make room: what comes later on the tracks of the group's clips, and
+        /// captions after its own, move along by the same time, with all they
+        /// are linked with and the whole of the groups they are in.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        push: bool,
+        /// Set by the engine for `push`: what moves along. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        along: Option<Box<crate::footage::Along>>,
     },
     /// Moves one end of a group in time. A layer that is on screen past the
     /// new end is cut there; one at the old end follows when the group grows.
@@ -1430,6 +1497,9 @@ pub enum Op {
         /// Everything set on groups.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         groups: Vec<LayerGroup>,
+        /// Clips and captions of the group.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        footage: Option<Box<crate::footage::Footage>>,
     },
     /// Puts a layer back exactly as it was, in place of the one with its id
     /// or, when there is none, at `index`. What the engine stores to undo an
@@ -2116,6 +2186,44 @@ pub enum Op {
         /// Leave the clips it is linked with as they are. Never stored.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         alone: bool,
+    },
+    /// Play a clip and those it is linked with faster, slower or, below 0,
+    /// backwards: `speed` as many times as filmed, or `duration`, the time it is to last. It keeps its start
+    /// and what of the source it plays. Keys, fades and level changes keep their
+    /// place in the source.
+    ///
+    /// Or hold one frame of a video clip: `speed` 0, with `at`, the timeline time
+    /// of the frame, and `duration`. The hold is a clip of its own, with the
+    /// look the clip has then.
+    ///
+    /// Never stored: it comes to [`Op::ReplaceClips`], or to cuts, a shift and that clip.
+    SetSpeed {
+        clip: String,
+        /// Of the sound, when it goes faster or slower.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pitch: Option<Pitch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration: Option<Time>,
+        /// Default `on`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sound: Option<HoldSound>,
+        /// Later clips on the tracks where room is needed move along.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        push: bool,
+    },
+    /// Put these in the place of the clips with the same ids, all at once.
+    /// What [`Op::SetSpeed`] stores.
+    ReplaceClips {
+        clips: Vec<Clip>,
+    },
+    /// Move clips by the same time, all at once. What [`Op::SetSpeed`] stores.
+    ShiftClips {
+        clips: Vec<String>,
+        by: Time,
     },
     /// Link clips that belong together, or with `linked` false separate them:
     /// each then has a link of its own. No clip moves. A linked clip that is
@@ -3335,6 +3443,11 @@ pub struct GroupState {
     pub set: LayerGroup,
     /// Its layers by id, in paint order, those of groups inside it too.
     pub layers: Vec<String>,
+    /// Its clips and captions by id, in order of time on each track.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<String>,
     /// When the first of them appears and the last goes, in timeline seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Time>,
@@ -3733,8 +3846,12 @@ pub struct AudioSpan {
     pub media: String,
     /// Zero-based source sample played at `first_sample`, counted at the
     /// timeline's sample rate: for a resampled clip this is a sample of the
-    /// converted sound, not of the file.
+    /// converted sound, not of the file, and for one with a speed of the sound
+    /// at that speed. Backwards, the ones after it are those before that sample.
     pub source_first_sample: i64,
+    /// The clip's, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Time>,
 }
 
 /// Where one level change lands on the output samples.

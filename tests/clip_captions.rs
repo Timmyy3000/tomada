@@ -145,8 +145,8 @@ fn set_captions_assigns_ids_sorts_and_accepts_no_cues() {
     let head = made(&mut ws);
     let given = Captions {
         cues: vec![
-            Cue { id: String::new(), start: Time::int(2), end: Time::int(3), text: "Later".into(), heard: Some("later".into()), style: None },
-            Cue { id: "first".into(), start: Time::ZERO, end: Time::int(1), text: "First".into(), heard: None, style: None },
+            Cue { id: String::new(), start: Time::int(2), end: Time::int(3), text: "Later".into(), heard: Some("later".into()), style: None, group: None },
+            Cue { id: "first".into(), start: Time::ZERO, end: Time::int(1), text: "First".into(), heard: None, style: None, group: None },
         ],
         source: Some(tomada::CaptionSource { track: 0, stamp: "abc".into() }),
         ..Default::default()
@@ -350,7 +350,7 @@ fn cue_times_are_bounded_and_a_cue_at_the_limit_still_works() {
     let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
     assert!(refused(&mut ws, head, &[cue("a", Time::ZERO, far, "Far")]).contains("at most 1000000 s"));
     assert!(refused(&mut ws, head, &[cue("a", Time::ZERO, t(1, 10_000_000), "Fine")]).contains("denominator"));
-    let track = Captions { cues: vec![Cue { id: "a".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None }], ..Default::default() };
+    let track = Captions { cues: vec![Cue { id: "a".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None, group: None }], ..Default::default() };
     assert!(refused(&mut ws, head, &[Op::SetCaptions { captions: Some(track) }]).contains("at most 1000000 s"));
 
     // A cue that ends at the limit, and one near the start: renders, inspection and exports work.

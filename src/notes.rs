@@ -1,7 +1,7 @@
 //! What an edit did that its author may not have meant, a short line each:
 //! told once, by the edit that brought it about.
 
-use crate::contract::{Animated, Clip, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time};
+use crate::contract::{Animated, Clip, Cue, KeyValue, Keyframe, Keyframes, Layer, State, Stream, Time, Timeline};
 use crate::{groups, pose, timeline};
 
 /// Most layers named for one reason. The rest are counted.
@@ -23,6 +23,7 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
         before.layers.iter().find(|b| b.id() == l.id()).is_none_or(|b| unmet(b).is_none()).then(|| format!("layer {:?}: {why}", l.id()))
     });
     out.extend(few(unheard.collect()));
+    out.extend(left_behind(before, after));
     let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
     let old = clips(before);
     let hardened = clips(after).into_iter().filter(hardened).filter(|c| !old.iter().any(|b| b.id == c.id && self::hardened(b)));
@@ -30,11 +31,42 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     let keyed = |c: &Clip| find(&c.keyframes, Animated::Gain).is_some();
     // Its own level was changed under its keys, or it had one when the first key came.
     let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
+    out.splice(0..0, crate::footage::darkened(before, after));
     out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
     out
+}
+
+/// Captions go by the timeline, not by a clip: those a hold or a speed took the words from under, or the
+/// picture where there is no sound.
+fn left_behind(before: &State, after: &State) -> Option<String> {
+    let (was, now) = (before.timeline.as_ref()?, after.timeline.as_ref()?);
+    if !now.clips.iter().any(|c| was.clips.iter().find(|b| b.id == c.id).map_or(c.speed.is_some(), |b| b.speed != c.speed)) {
+        return None;
+    }
+    let cues = &was.captions.as_ref()?.cues;
+    let stream = if was.clips.iter().any(|c| c.stream == Stream::Audio) { Stream::Audio } else { Stream::Video };
+    let has = |c: &Clip, t: Time| c.start <= t && c.start.plus(c.duration).is_ok_and(|end| t < end);
+    let at = |tl: &Timeline, t: Time| -> Vec<(String, Time)> {
+        let there = tl.clips.iter().filter(|c| c.stream == stream && has(c, t));
+        there.filter_map(|c| Some((c.media.clone(), if c.still { Time::ZERO } else { c.source_at(t.minus(c.start).ok()?).ok()? }))).collect()
+    };
+    let lost = |t: Time| {
+        let there = at(now, t);
+        // Under a held frame that covers it, it has gone nowhere.
+        let covered = now.clips.iter().any(|c| c.holds() && c.stream == stream && has(c, t));
+        let elsewhere = |(media, from): &(String, Time)| now.clips.iter().any(|c| c.stream == stream && c.media == *media && !c.holds() && c.shows_at(*from).is_ok_and(|t| has(c, t)));
+        at(was, t).iter().any(|w| !there.contains(w) && (!covered || elsewhere(w)))
+    };
+    let middle = |c: &Cue| c.start.plus(c.end).and_then(|both| both.over(Time::int(2))).is_ok_and(lost);
+    let track = now.captions.as_ref().filter(|t| !t.hidden)?;
+    // One that this edit put in its place is where it was wanted.
+    let kept = track.cues.iter().filter(|c| cues.iter().any(|b| (&b.id, b.start, b.end) == (&c.id, c.start, c.end)));
+    let left: Vec<&Cue> = kept.filter(|c| lost(c.start) || middle(c)).collect();
+    let first = left.first()?;
+    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue", left.len(), first.start))
 }
 
 fn hardened(clip: &Clip) -> bool {
@@ -145,7 +177,7 @@ fn black_end(state: &State) -> Option<String> {
         return None;
     }
     let dark = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
-    let ends = |stream: Stream| tl.clips.iter().filter(move |c| c.stream == stream).filter_map(|c| Some((c.start.plus(c.duration).ok()?, c)));
+    let ends = |stream: Stream| tl.clips.iter().filter(move |c| c.stream == stream && !crate::footage::hidden(state, &c.group)).filter_map(|c| Some((c.start.plus(c.duration).ok()?, c)));
     let layers = state.layers.iter().filter(shown).filter_map(|l| l.time().and_then(|(start, d)| start.plus(d?).ok()));
     let picture = ends(Stream::Video).filter(|(_, c)| !dark(c.track)).map(|e| e.0).chain(layers).max()?;
     let (sound, clip) = ends(Stream::Audio).max_by_key(|e| e.0)?;

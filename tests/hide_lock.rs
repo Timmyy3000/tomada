@@ -180,7 +180,7 @@ fn what_is_hidden_is_in_no_picture_and_covers_nothing() {
     // A hidden group is one note, whatever is in it.
     s.edit(json!([layer(json!({ "group": "g" })), { "op": "set_group", "group": "g", "hidden": true }]));
     let report = serde_json::to_string(&s.ws.timeline_export(P, "cut.otio", Some(s.head), true, false).unwrap().report).unwrap();
-    assert!(report.contains(r#"{"item":"group g","note":"hidden in the project, so its layers are not in the file"}"#) && !report.contains("\"dot\""), "{report}");
+    assert!(report.contains(r#"{"item":"group g","note":"hidden in the project, so what is in it is not in the file"}"#) && !report.contains("\"dot\""), "{report}");
     s.undo();
     // Of what is not in the file the report says only that, once.
     s.edit(json!([{ "op": "set_transform", "clip": "blue", "x": 3 }, { "op": "split_clip", "id": "blue", "at": 1, "new_id": "blue2" },
