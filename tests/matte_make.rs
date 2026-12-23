@@ -257,7 +257,7 @@ fn a_clip_is_cut_out_masked_and_made_only_once() {
     let again = ws.matte_make_with(P, &order, &mut Never).unwrap();
     assert!(again.reused && again.mask == made.mask && again.sheet == made.sheet);
     // A note 0.4.1 left beside the matte says nothing of its edge, and it is asked for all the same.
-    let note = std::fs::read_dir(root.join("mattes")).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "json") && std::fs::read_to_string(f).unwrap().contains(&made.mask.matte)).unwrap();
+    let note = std::fs::read_dir(root.0.join("mattes")).unwrap().map(|f| f.unwrap().path()).find(|f| f.extension().is_some_and(|e| e == "json") && std::fs::read_to_string(f).unwrap().contains(&made.mask.matte)).unwrap();
     let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&note).unwrap()).unwrap();
     old["mask"].as_object_mut().unwrap().remove("clean_edge").unwrap();
     std::fs::write(&note, serde_json::to_vec(&old).unwrap()).unwrap();
