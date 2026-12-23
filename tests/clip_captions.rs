@@ -507,3 +507,34 @@ fn a_batch_of_cue_edits_is_judged_by_its_result() {
     }
     assert_eq!(ws.project_replay(P).unwrap().state_hash, states[3]);
 }
+
+#[test]
+fn several_overlaps_on_the_way_and_a_snapshot_after_them() {
+    let root = Root::new("several");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let to = |id: &str, start: i64, end: i64| Op::UpdateCue { id: id.into(), start: Some(t(start, 2)), end: Some(t(end, 2)), text: None };
+    let four = ["a", "b", "c", "d"].iter().zip(0..).map(|(id, i)| cue(id, t(i, 2), t(i + 1, 2), "Word")).collect::<Vec<_>>();
+    let first = ws.edit_apply(P, head, &four, None, None).unwrap();
+    // One over two others at the end is refused, by the pair that comes first.
+    let said = refused(&mut ws, first.revision, &[to("a", 0, 3)]);
+    assert!(said.contains("cue \"a\" runs from 0 s to 3/2 s and cue \"b\" from 1/2 s to 1 s"), "{said}");
+    // On the way the first lies over all of them, then each over the next.
+    let spread = ws.edit_apply(P, first.revision, &[to("a", 0, 8), to("b", 2, 8), to("c", 4, 8), to("d", 6, 8), to("a", 0, 2), to("b", 2, 4), to("c", 4, 6)], None, None).unwrap();
+    let mut rev = spread.revision;
+    // Enough edits for a snapshot between that batch and here.
+    for i in 0..40 {
+        rev = ws.edit_apply(P, rev, &[Op::UpdateCue { id: "a".into(), start: None, end: None, text: Some(format!("Take {i}")) }], None, None).unwrap().revision;
+    }
+    let last = ws.project_status(P, None).unwrap().state_hash;
+    drop(ws);
+    let mut ws = root.workspace();
+    // Back to before the batch, back past that, and to the batch itself.
+    let before = ws.edit_restore(P, rev, first.revision, None).unwrap();
+    assert_eq!(before.state_hash, first.state_hash);
+    let undone = ws.edit_undo(P, before.revision).unwrap();
+    assert_eq!(undone.state_hash, last);
+    let there = ws.edit_restore(P, undone.revision, spread.revision, None).unwrap();
+    assert_eq!(there.state_hash, spread.state_hash);
+    assert_eq!(ws.project_replay(P).unwrap().state_hash, spread.state_hash);
+}

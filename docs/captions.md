@@ -160,9 +160,9 @@ way in either order:
 If two still overlap at the end, nothing of the batch is done, and the
 refusal names both cues with their starts and ends. Each cue by itself must
 be right after every operation, with its end after its start: to move one
-past its old end, give `start` and `end` together. New in contract 0.50.0. A
-project with a batch whose cues overlapped on the way answers `newer_format`
-in an older engine.
+past its old end, give `start` and `end` together. New in contract 0.50.0. An
+older engine may answer `newer_format` for a project with a batch whose cues
+overlapped on the way: it does when it has to go through that batch again.
 
 **When the timeline changes**
 Cues are on timeline time, not on clips. Moving, trimming or removing clips
@@ -222,7 +222,8 @@ outline of the next. It moves no text and changes no line break.
 
 With `background: none` a shadow of the text and its outline, black at
 50% opacity, softened by 6% of `size` and moved down by 4% of it, is drawn
-under it. With `box` one rounded rectangle, black at 60% opacity, is drawn
+under it. Where the outlines of two letters or lines meet, their shadow is
+one, no darker than elsewhere. With `box` one rounded rectangle, black at 60% opacity, is drawn
 behind all the lines. Its exact geometry, in canvas pixels, which a viewer
 that draws captions itself should copy:
 

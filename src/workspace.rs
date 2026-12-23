@@ -1150,8 +1150,8 @@ struct Assets<'a> {
 /// Chinese or Japanese is many megabytes to read and check.
 type Fonts = HashMap<String, shape::Font>;
 
-/// Most caption cues kept laid out.
-const MAX_CUES_LAID: usize = 200;
+/// Most bytes of caption cues kept laid out.
+const MAX_CUE_BYTES: usize = 32 << 20;
 
 /// Most bytes of fonts kept.
 const MAX_FONT_BYTES: usize = 64 << 20;
@@ -1219,14 +1219,20 @@ impl CueDrawn {
 
     /// Its backing (black at 60%) or its shadow (black at 50%, softened),
     /// then the outline of all its letters and the letters, over `over` pictures.
-    fn groups(&self, over: usize) -> Vec<Group<'_>> {
+    /// `cast` is what [`outline_shadow`](crate::captions::Laid::outline_shadow) made.
+    fn groups<'a>(&'a self, cast: &'a [text::Shape], over: usize) -> Vec<Group<'a>> {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
             out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: 0.06 * self.laid.size, over, looks: None });
+            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: self.laid.softness(), over, looks: None });
+        }
+        if !cast.is_empty() {
+            // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
+            let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5 };
+            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false }], blur: self.laid.softness(), over, looks: Some(looks) });
         }
         let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false };
         let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false });
@@ -3040,7 +3046,7 @@ impl Workspace {
                     }
                     let fonts: Vec<&[u8]> = imported.iter().map(|h| read[h].as_slice()).chain(crate::captions::bundled(style.weight)).collect();
                     let laid = Arc::new(crate::captions::lay(&fonts, cue, &style, canvas)?);
-                    if self.cues.len() >= MAX_CUES_LAID {
+                    if self.cues.values().map(|l| l.bytes()).sum::<usize>() + laid.bytes() > MAX_CUE_BYTES {
                         self.cues.clear();
                     }
                     self.cues.insert(key, laid.clone());
@@ -3067,11 +3073,10 @@ impl Workspace {
     fn composite_ahead(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>) -> Result<Drawing> {
         let clock = timing::start();
         let made = scene.made(frame)?;
+        let cues: Vec<(&CueDrawn, Vec<text::Shape>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| (c, c.laid.outline_shadow())).collect();
         let mut groups = scene.groups(&made, scene.looks(frame)?, seats);
         timing::add("cpu: pose the layers", clock);
-        if let Some(frame) = frame {
-            groups.extend(scene.captions.iter().filter(|c| c.covers(frame)).flat_map(|c| c.groups(over.len())));
-        }
+        groups.extend(cues.iter().flat_map(|(c, cast)| c.groups(cast, over.len())));
         let plates: Vec<Plate> = over
             .iter()
             .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })

@@ -29,6 +29,11 @@ impl Drop for Studio {
 impl Studio {
     /// Three seconds of a picture, with no caption yet.
     fn new(name: &str) -> Studio {
+        Studio::high(name, H)
+    }
+
+    /// On a canvas of another height, with the picture in its middle.
+    fn high(name: &str, height: usize) -> Studio {
         let dir = std::env::temp_dir().join(format!("tomada-caption-colour-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -39,7 +44,7 @@ impl Studio {
         }
         let ws = Workspace::with_cache(&dir, CacheConfig { dir: Some(dir.join("cache")), ..Default::default() }).unwrap();
         let mut s = Studio { ws, dir, head: 0 };
-        s.call("project_create", json!({ "width": W, "height": H, "frame_rate": 30 })).unwrap();
+        s.call("project_create", json!({ "width": W, "height": height, "frame_rate": 30 })).unwrap();
         let media = s.call("media_import", json!({ "path": "backdrop.png" })).unwrap()["hash"].clone();
         s.edit(json!([{ "op": "add_clip", "id": "v", "media": media, "stream": "video", "track": 0, "start": 0, "duration": 3 }]));
         s
@@ -258,4 +263,70 @@ fn the_box_goes_round_the_outline() {
     assert!(rows.abs_diff(94) <= 2, "{rows} rows");
     let blue: Vec<usize> = (0..H).filter(|y| (0..W).any(|x| is(shown[y * W + x], BLUE))).collect();
     assert!(blue[0] > changed[0] + 9 && blue.last().unwrap() + 9 < *changed.last().unwrap(), "the outline is inside the box");
+}
+
+#[test]
+fn a_shadow_is_no_darker_where_two_outlines_meet() {
+    let mut s = Studio::new("shadow");
+    let bare = s.frame(10);
+    // White on white, so that all that is darker than the picture is shadow. Letters and lines are closer than their outlines are wide.
+    s.edit(json!([{ "op": "add_cue", "start": 0, "end": 1, "text": "HHoH\nHoHH" }, { "op": "set_caption_style", "size": 70, "position": "middle", "outline_color": "#ffffff", "outline_width": 9 }]));
+    let shown = s.frame(10);
+    let part = |i: usize| (0..3).map(|c| shown[i][c] as f64 / bare[i][c] as f64).fold(f64::INFINITY, f64::min);
+    let least = (0..W * H).map(part).fold(f64::INFINITY, f64::min);
+    // Black at half: never under half of the picture, but for rounding, and not far from it where the shadow is whole.
+    assert!((0.48..0.8).contains(&least), "{least}");
+}
+
+#[test]
+fn what_lies_past_the_edge_still_reaches_in() {
+    // On a higher canvas the same caption is in the same place round the middle, and more of it shows. What
+    // both show is the same: no letter, outline or shadow is missing for being off the picture.
+    let (mut low, mut high) = (Studio::new("low"), Studio::high("high", H + 200));
+    for s in [&mut low, &mut high] {
+        s.edit(json!([{ "op": "add_cue", "id": "a", "start": 0, "end": 1, "text": "HH\ngj\nHH\ngj\nHH" }, { "op": "set_caption_style", "position": "middle" }]));
+    }
+    let mut far = 0;
+    // The lines past the edge go from just inside to well outside, and with the widest outline all of the picture is covered.
+    for (size, width) in [(36, 1), (40, 1), (44, 2), (46, 1), (48, 3), (50, 1), (52, 2), (56, 1), (60, 1), (90, 20), (110, 200)] {
+        let look = json!([{ "op": "set_caption_style", "size": size, "outline_color": "#ffffff", "outline_width": width }]);
+        low.edit(look.clone());
+        high.edit(look);
+        let (a, b) = (low.frame(10), high.frame(10));
+        let off = (0..W * H).map(|i| (0..3).map(|c| a[i][c].abs_diff(b[i + 100 * W][c])).max().unwrap()).max().unwrap();
+        assert!(off <= 1, "size {size}, {width} wide: {off} off");
+        far += b[..100 * W].iter().filter(|p| **p == [255; 3]).count();
+    }
+    assert!(far > 0, "some of it is past the edge");
+}
+
+#[test]
+fn the_widest_outline_at_the_edge_covers_what_it_reaches() {
+    for position in ["bottom", "top"] {
+        let mut s = Studio::new(position);
+        s.edit(json!([{ "op": "add_cue", "start": 0, "end": 1, "text": "i" }, { "op": "set_caption_style", "size": 30, "position": position }]));
+        let whole: Vec<bool> = s.frame(10).iter().map(|p| *p == [255; 3]).collect();
+        s.edit(json!([{ "op": "set_caption_style", "outline_color": "#1020ff", "outline_width": 200 }]));
+        let shown = s.frame(10);
+        for (i, far) in distances(&whole).into_iter().enumerate().filter(|(i, far)| !whole[*i] && *far > 3.0) {
+            // The dot of an i lies a little nearer than its whole pixels say.
+            let at = (i % W, i / W);
+            assert!(far > 199.0 || is(shown[i], BLUE), "{position}: {:?} at {at:?}, {far:.1} away", shown[i]);
+            assert!(far < 203.0 || !is(shown[i], BLUE), "{position}: outline at {at:?}, {far:.1} away");
+        }
+    }
+}
+
+#[test]
+fn a_null_for_the_whole_track_is_the_default() {
+    let mut s = Studio::new("null");
+    let cues = json!([{ "id": "a", "start": 0, "end": 1, "text": "One" }]);
+    s.edit(json!([{ "op": "set_captions", "captions": { "cues": cues } }]));
+    let plain = s.hash();
+    let nulls = json!({ "font": null, "weight": null, "size": null, "position": null, "background": null, "color": null, "outline_color": null, "outline_width": null });
+    s.edit(json!([{ "op": "set_caption_style", "size": 30 }, { "op": "set_captions", "captions": { "cues": cues, "style": nulls } }]));
+    assert_eq!(s.hash(), plain);
+    // One it does not know is refused still.
+    let unknown = json!({ "tool": "edit_apply", "args": { "project": P, "expected_revision": s.head, "ops": [{ "op": "set_captions", "captions": { "cues": cues, "style": { "colour": "#ffffff" } } }] } });
+    assert!(serde_json::from_value::<Request>(unknown).unwrap_err().to_string().contains("colour"));
 }

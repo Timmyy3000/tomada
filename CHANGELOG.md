@@ -4,7 +4,7 @@
 
 - **Captions in your colours.** `set_caption_style` takes `color`, `outline_color` and `outline_width`, for all captions or for one. The outline lies behind the letters and has round corners. See [captions](docs/captions.md).
 - Move several captions in one edit, in any order. They may overlap between two operations of one `edit_apply`, and only its result is judged. If two still overlap at the end, the refusal names both and their times.
-- Contract 0.50.0. A project whose captions have a colour or an outline, or whose captions overlapped on the way through an edit, answers `newer_format` in an older engine.
+- Contract 0.50.0. A project whose captions have a colour or an outline answers `newer_format` in an older engine, and so may one whose captions overlapped on the way through an edit.
 
 ## 0.4.2 (23 December 2026)
 

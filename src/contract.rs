@@ -914,12 +914,13 @@ pub struct Cue {
 }
 
 /// How captions look. Sizes are pixels at the canvas size.
+/// A field that is absent or `null` has its default.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "CueStyle")]
 pub struct CaptionStyle {
     /// An imported font's media hash, drawn as it is. Absent: the bundled
     /// DM Sans at `weight`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
     /// 400, 500, 600 or 700: the weight of the bundled DM Sans.
     pub weight: u16,
@@ -928,19 +929,41 @@ pub struct CaptionStyle {
     pub background: CaptionBackground,
     /// `#rrggbb` of the letters. Absent: white. An engine older than
     /// contract 0.50.0 has no such field, nor the two below.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     /// `#rrggbb` of the outline. Absent: black.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub outline_color: Option<String>,
     /// How far the outline reaches past the letters, in pixels. Absent or 0: no outline.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub outline_width: Option<f64>,
 }
 
 impl Default for CaptionStyle {
     fn default() -> CaptionStyle {
         CaptionStyle { font: None, weight: 600, size: 72.0, position: CaptionPosition::Bottom, background: CaptionBackground::None, color: None, outline_color: None, outline_width: None }
+    }
+}
+
+impl From<CueStyle> for CaptionStyle {
+    fn from(given: CueStyle) -> CaptionStyle {
+        CaptionStyle::default().under(&given)
+    }
+}
+
+impl CaptionStyle {
+    /// This style with the fields that `own` has over it.
+    pub fn under(&self, own: &CueStyle) -> CaptionStyle {
+        CaptionStyle {
+            font: own.font.clone().or_else(|| self.font.clone()),
+            weight: own.weight.unwrap_or(self.weight),
+            size: own.size.unwrap_or(self.size),
+            position: own.position.unwrap_or(self.position),
+            background: own.background.unwrap_or(self.background),
+            color: own.color.clone().or_else(|| self.color.clone()),
+            outline_color: own.outline_color.clone().or_else(|| self.outline_color.clone()),
+            outline_width: own.outline_width.or(self.outline_width),
+        }
     }
 }
 

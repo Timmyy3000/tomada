@@ -55,17 +55,7 @@ fn invalid(msg: impl Into<String>) -> Error {
 
 /// A cue's style: its own fields over the track's.
 pub fn style_of(track: &CaptionStyle, cue: &Cue) -> CaptionStyle {
-    let own = cue.style.clone().unwrap_or_default();
-    CaptionStyle {
-        font: own.font.or_else(|| track.font.clone()),
-        weight: own.weight.unwrap_or(track.weight),
-        size: own.size.unwrap_or(track.size),
-        position: own.position.unwrap_or(track.position),
-        background: own.background.unwrap_or(track.background),
-        color: own.color.or_else(|| track.color.clone()),
-        outline_color: own.outline_color.or_else(|| track.outline_color.clone()),
-        outline_width: own.outline_width.or(track.outline_width),
-    }
+    cue.style.as_ref().map_or_else(|| track.clone(), |own| track.under(own))
 }
 
 /// The imported fonts a cue is drawn with, in fallback order: its own font,
@@ -240,8 +230,9 @@ pub struct Laid {
     /// One shape a glyph, behind all the letters. Empty without an outline.
     pub outline: Vec<Shape>,
     pub outline_color: [u8; 3],
-    /// Of the letters, or of their outline when they have one.
+    /// Of the letters. That of an outline is the outline, moved down by `drop`.
     pub shadow: Vec<Shape>,
+    pub drop: f64,
     pub backing: Option<Shape>,
     pub size: f64,
 }
@@ -309,16 +300,45 @@ fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Cmd> {
     ]
 }
 
-/// The outline of every glyph that shows on the canvas or whose shadow does.
-/// A glyph's is worked out once, however often it comes.
-fn outlines(lines: &[crate::shape::Line], reach: f64, drop: f64, canvas: Canvas) -> Vec<Shape> {
+impl Laid {
+    /// How soft the shadow is: the standard deviation of its blur.
+    pub fn softness(&self) -> f64 {
+        softness(self.size)
+    }
+
+    /// The shadow of the outline, when that is what casts it. Made for each frame, for it is as large as the outline.
+    pub fn outline_shadow(&self) -> Vec<Shape> {
+        if self.backing.is_some() {
+            return Vec::new();
+        }
+        self.outline.iter().map(|s| crate::outline::moved(s, 0.0, self.drop)).collect()
+    }
+
+    /// Bytes it takes, near enough: its edges and the letters' own curves.
+    pub fn bytes(&self) -> usize {
+        let of = |s: &Shape| std::mem::size_of_val(&s.segs[..]) + std::mem::size_of::<Shape>();
+        let glyphs = self.lines.iter().flat_map(|l| &l.glyphs);
+        let letters: usize = glyphs.map(|g| of(&g.shape) + std::mem::size_of_val(&g.outline[..]) + std::mem::size_of_val(g)).sum();
+        letters + self.outline.iter().chain(&self.shadow).chain(&self.backing).map(of).sum::<usize>()
+    }
+}
+
+fn softness(size: f64) -> f64 {
+    0.06 * size
+}
+
+/// The outline of every glyph of which it or its shadow shows on the canvas.
+/// `round` is how far that shadow goes past the outline. A glyph's is worked
+/// out once, however often it comes.
+fn outlines(lines: &[crate::shape::Line], reach: f64, round: f64, canvas: Canvas) -> Vec<Shape> {
     let mut made: HashMap<(usize, u32), Shape> = HashMap::new();
     let mut out = Vec::new();
     for line in lines {
         for cluster in &line.clusters {
             for g in line.glyphs[cluster.glyphs.clone()].iter().filter(|g| !g.shape.is_empty()) {
                 let b = g.shape.bounds;
-                if b.x1 + reach <= 0.0 || b.x0 - reach >= canvas.width as f64 || b.y1 + reach + drop <= 0.0 || b.y0 - reach >= canvas.height as f64 {
+                let far = reach + round;
+                if b.x1 + far <= 0.0 || b.x0 - far >= canvas.width as f64 || b.y1 + far <= 0.0 || b.y0 - far >= canvas.height as f64 {
                     continue;
                 }
                 let shape = made.entry((cluster.font, g.id)).or_insert_with(|| {
@@ -351,9 +371,9 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     let lines = at(0.0, 0.0)?;
     let reach = style.outline_width.unwrap_or(0.0);
     let drop = 0.04 * size;
-    let outline = if reach > 0.0 { outlines(&lines, reach, drop, canvas) } else { Vec::new() };
+    let outline = if reach > 0.0 { outlines(&lines, reach, drop + 3.0 * softness(size) + 1.0, canvas) } else { Vec::new() };
     let (shadow, backing) = match style.background {
-        CaptionBackground::None if reach > 0.0 => (outline.iter().map(|s| crate::outline::moved(s, 0.0, drop)).collect(), None),
+        CaptionBackground::None if reach > 0.0 => (Vec::new(), None),
         CaptionBackground::None => (at(0.0, drop)?.into_iter().flat_map(|l| l.glyphs).map(|g| g.shape).collect(), None),
         CaptionBackground::Box => {
             // One rectangle around the widest line and the whole block, padded by
@@ -368,7 +388,7 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     };
     // Every style kept has been read once before.
     let read = |c: &Option<String>, other: [u8; 3]| c.as_deref().and_then(parse_color).unwrap_or(other);
-    Ok(Laid { lines, color: read(&style.color, [255; 3]), outline, outline_color: read(&style.outline_color, [0; 3]), shadow, backing, size })
+    Ok(Laid { lines, color: read(&style.color, [255; 3]), outline, outline_color: read(&style.outline_color, [0; 3]), shadow, drop, backing, size })
 }
 
 /// `h:mm:ss,mmm` (SRT) or `hh:mm:ss.mmm` (WebVTT) of a millisecond count.
