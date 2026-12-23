@@ -14,3 +14,13 @@ A published version can't be changed or used again. To repair the packages alone
 ## How publishing is allowed
 
 npm trusts the workflow `npm-publish.yml` of this repository, in the environment `npm`, for each package (npm's "trusted publisher"). So there is no token to keep, and npm shows from which commit a version was made. The environment runs on `main` alone and asks the owner first. A new package, for another system, has to be published once by hand before npm can trust a workflow for it.
+
+npm forgets a trusted publisher that hasn't published anything within two days of being set up. So set it up right before a release. The owner does it on npmjs.com, signed in with two factors, for each package: **Settings > Trusted Publisher > GitHub Actions**, with
+
+| Field | Value |
+|---|---|
+| Organization or user | `Timmyy3000` |
+| Repository | `tomada` |
+| Workflow filename | `npm-publish.yml` |
+| Environment name | `npm` |
+| Allowed actions | also `npm publish` |
