@@ -13,7 +13,8 @@ packages:
   "**": { access: $all, proxy: npmjs }
 log: { type: stdout, format: pretty, level: warn }
 YAML
-nohup npx -y verdaccio@7.2.0 --config "$dir/config.yaml" --listen 127.0.0.1:4873 > "$dir/log.txt" 2>&1 &
+# Itself it comes from npm, whatever registry this shell was told to use.
+npm_config_registry=https://registry.npmjs.org/ nohup npx -y verdaccio@6.11.5 --config "$dir/config.yaml" --listen 127.0.0.1:4873 > "$dir/log.txt" 2>&1 &
 for _ in $(seq 90); do curl -fs http://127.0.0.1:4873/-/ping > /dev/null && break; sleep 1; done
 curl -fs http://127.0.0.1:4873/-/ping > /dev/null || { cat "$dir/log.txt"; exit 1; }
 # npm wants a token before it publishes anywhere; this registry takes any.
