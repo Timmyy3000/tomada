@@ -51,6 +51,7 @@ pub mod pictures;
 pub mod render;
 pub mod resample;
 pub mod session;
+pub mod speech;
 pub mod shape;
 pub mod small;
 mod speed;

@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.52.0";
+pub const CONTRACT_VERSION: &str = "0.53.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2525,6 +2525,31 @@ pub enum Request {
         #[serde(default)]
         download: Agreed,
     },
+    /// What is said in a media file, word by word with times, written down on
+    /// this machine; or what is said on the timeline, from files that were
+    /// written down before. Kept in the project, and no edit.
+    Transcribe {
+        project: String,
+        /// A media file, by SHA-256 or by a file name only one media has.
+        /// Times are source seconds, as `source_in` counts them.
+        #[serde(default)]
+        media: Option<String>,
+        /// Or one clip with sound: the words it plays, on timeline seconds.
+        /// Neither: those of every clip that is heard.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Without `media`: default the head.
+        #[serde(default)]
+        revision: Option<i64>,
+        /// The words from here on, in the seconds the reply has.
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// The user has agreed to download the models.
+        #[serde(default)]
+        download: Agreed,
+    },
     /// The quiet stretches of a media file's sound, from its peak levels.
     MediaSilences {
         project: String,
@@ -2928,6 +2953,7 @@ pub const TOOLS: &[&str] = &[
     "media_peaks",
     "media_silences",
     "matte_make",
+    "transcribe",
     "branch_create",
     "timeline_inspect",
     "render_range",
@@ -4086,6 +4112,71 @@ pub struct MatteOrder {
     pub person: Option<MattePoint>,
     pub points: Vec<MatteTouch>,
     pub download: Agreed,
+}
+
+/// What to write down. See [`Request::Transcribe`].
+#[derive(Clone, Debug, Default)]
+pub struct SpeechOrder {
+    pub media: Option<String>,
+    pub clip: Option<String>,
+    pub revision: Option<i64>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub download: Agreed,
+}
+
+/// The words of a file, or of the timeline as it plays them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Transcript {
+    pub summary: String,
+    /// The file's words, or those of each clip that says something, by when it starts.
+    pub said: Vec<Said>,
+    /// There are more words: ask again with this as `start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<Time>,
+    /// Files heard on the timeline that were not written down yet, by name:
+    /// their words are missing here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_transcribed: Vec<String>,
+    /// Nothing had to be listened to.
+    pub reused: bool,
+    /// To be shown with the words, as the model's licence asks.
+    pub credit: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Said {
+    pub media: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<u32>,
+    pub words: Vec<Heard>,
+}
+
+/// A word: `[text, start, end, sure]` or `[text, start, end, sure, mark]`.
+/// `start` and `end` are whole thousandths of a second, and `sure` is how
+/// sure the model was, in percent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Heard {
+    Marked(String, i64, i64, u8, Mark),
+    Plain(String, i64, i64, u8),
+}
+
+/// What there is to say of a word.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// A sound of thinking, such as um.
+    Filler,
+    /// Said again at once: the next word is the same.
+    Repeat,
+    /// The model wrote it as a word that was not finished.
+    BrokenOff,
+    /// The clip begins or ends inside it.
+    Cut,
 }
 
 /// What the user agreed to download.

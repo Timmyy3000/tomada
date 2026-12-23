@@ -95,7 +95,7 @@ How it works, and what it costs:
 
 ## The app beside the server
 
-An agent's own server and the desktop app are two programs. So that "edit the project I have open" works, the app leaves two small records in the per-user Tomada folder and the server reads them. The server never writes those records. The only thing it may write in that folder is a `models` folder of speech models, and only when `TOMADA_MODELS` is unset and a call asks for a download (on macOS, or with `TOMADA_HOME` set; see [captions.md](captions.md)).
+An agent's own server and the desktop app are two programs. So that "edit the project I have open" works, the app leaves two small records in the per-user Tomada folder and the server reads them. The server never writes those records. The only thing it may write in that folder is a `models` folder of models for cutouts and speech, and only when `TOMADA_MODELS` is unset and a call asks for a download (on macOS, or with `TOMADA_HOME` set; see [speech.md](speech.md)).
 
 The folder is `%APPDATA%\Tomada` on Windows, `~/Library/Application Support/Tomada` on macOS, and `$XDG_CONFIG_HOME/tomada` (or `~/.config/tomada`) elsewhere. The environment variable `TOMADA_HOME` names another.
 

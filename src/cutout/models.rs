@@ -24,11 +24,11 @@ use crate::contract::{Agreed, Code, Error, Result};
 
 /// One file to download: where it is kept in the models folder, where it
 /// comes from, pinned, and what it must be.
-struct Source {
-    path: &'static str,
-    url: &'static str,
-    sha256: &'static str,
-    bytes: u64,
+pub(crate) struct Source {
+    pub path: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub bytes: u64,
 }
 
 macro_rules! sam {
@@ -148,8 +148,8 @@ fn io(what: &str, path: &Path, e: std::io::Error) -> Error {
 
 /// The files still to download. One is in place when it is there at its
 /// size: it is only put there after its checksum passed.
-fn missing(dir: &Path, runtime: &'static Runtime) -> Vec<&'static Source> {
-    let mut out: Vec<&Source> = FILES
+fn missing(dir: &Path, files: &'static [Source], runtime: &'static Runtime) -> Vec<&'static Source> {
+    let mut out: Vec<&Source> = files
         .iter()
         .filter(|s| !std::fs::metadata(dir.join(s.path)).is_ok_and(|m| m.is_file() && m.len() == s.bytes))
         .collect();
@@ -159,29 +159,54 @@ fn missing(dir: &Path, runtime: &'static Runtime) -> Vec<&'static Source> {
     out
 }
 
-/// Have the models in place: as they are, or downloaded when `download`
-/// says the user agreed. Gives their folder.
-pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
-    static RUNTIME_HERE: Option<Runtime> = RUNTIME;
+/// The models of one tool, and what is said of them. Every tool shares the
+/// models folder and the runtime in it, which a process loads once.
+pub(crate) struct Need {
+    pub tool: &'static str,
+    pub files: &'static [Source],
+    /// Why there is nothing to run them, and what to do instead.
+    pub nowhere: &'static str,
+    /// What is missing, what it is for, and the size as `{size}`.
+    pub offer: &'static str,
     /// Whether this engine has said what the download is.
-    static SAID: AtomicBool = AtomicBool::new(false);
-    let runtime = RUNTIME_HERE.as_ref().ok_or_else(|| Error::new(Code::Unsupported, "matte_make cannot run its models on this kind of machine. A matte made elsewhere works here: import the video with media_import and give it to set_mask as matte"))?;
+    pub said: AtomicBool,
+}
+
+static CUTOUTS: Need = Need {
+    tool: "matte_make",
+    files: FILES,
+    nowhere: "matte_make cannot run its models on this kind of machine. A matte made elsewhere works here: import the video with media_import and give it to set_mask as matte",
+    offer: "The cutout models are not on this machine. To cut people out of a video Tomada needs a {size} download from huggingface.co and the makers of ONNX Runtime",
+    said: AtomicBool::new(false),
+};
+
+/// Have the cutout models in place: as they are, or downloaded when
+/// `download` says the user agreed. Gives their folder.
+pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    have(&CUTOUTS, download, progress, cancelled)
+}
+
+/// [`ready`] for the models of any tool.
+pub(crate) fn have(need: &'static Need, download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    static RUNTIME_HERE: Option<Runtime> = RUNTIME;
+    let runtime = RUNTIME_HERE.as_ref().ok_or_else(|| Error::new(Code::Unsupported, need.nowhere))?;
     let dir = folder()?;
-    let todo = missing(&dir, runtime);
+    let todo = missing(&dir, need.files, runtime);
     if todo.is_empty() {
         return Ok(dir);
     }
     let size = format!("{} MB", todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000));
     let phrase = phrase(&size, &todo);
-    if !agreed(&SAID, download, &phrase) {
+    if !agreed(&need.said, download, &phrase) {
         let early = match download {
             Agreed::Said(false) => "",
             Agreed::Said(true) => "download: true counts only once the user has been told the size. ",
             Agreed::To(_) => "download is not what stands for the files missing now. ",
         };
-        return Err(Error::new(Code::NotFound, format!("{early}The cutout models are not on this machine. To cut people out of a video Tomada needs a {size} download from huggingface.co and the makers of ONNX Runtime, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: {phrase:?}. That holds in any session", dir.display())));
+        let offer = need.offer.replace("{size}", &size);
+        return Err(Error::new(Code::NotFound, format!("{early}{offer}, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call {} again with download: {phrase:?}. That holds in any session", dir.display(), need.tool)));
     }
-    let all: Vec<&Source> = FILES.iter().chain([&runtime.archive]).collect();
+    let all: Vec<&Source> = need.files.iter().chain([&runtime.archive]).collect();
     fetch(&dir, &all, Some(runtime), progress, cancelled)?;
     Ok(dir)
 }
@@ -369,7 +394,7 @@ fn unpack(archive: &Path, library: &Path) -> Result<()> {
 }
 
 /// Load ONNX Runtime, once per process.
-fn load(dir: &Path) -> Result<()> {
+pub(crate) fn load(dir: &Path) -> Result<()> {
     static LOADED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
     let library = dir.join(RUNTIME.expect("checked by ready").library);
     LOADED
@@ -377,7 +402,7 @@ fn load(dir: &Path) -> Result<()> {
             ort::init_from(&library)
                 .map_err(|e| {
                     format!(
-                        "the model runtime {} does not load: {e}. Delete the folder {}, restart Tomada, and call matte_make again: it offers the download anew",
+                        "the model runtime {} does not load: {e}. Delete the folder {}, restart Tomada, and try again: it offers the download anew",
                         library.display(),
                         dir.display()
                     )
@@ -577,7 +602,7 @@ fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'s
     let coming = std::thread::spawn(move || {
         let clock = crate::timing::start();
         // A file that was damaged since it was downloaded is not the card's fault.
-        let made = make().map_err(|e| damaged(&dir, FILES, file).unwrap_or_else(|| failed(&format!("loading {file}"), e)));
+        let made = make().map_err(|e| damaged(&dir, FILES, CUTOUTS.tool, file).unwrap_or_else(|| failed(&format!("loading {file}"), e)));
         crate::timing::add(file, clock);
         made
     });
@@ -589,7 +614,7 @@ fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'s
 
 /// Whether the files of model `file` are no longer what was downloaded. Then
 /// they are deleted, so that the next call offers the download again.
-fn damaged(dir: &Path, files: &[Source], file: &str) -> Option<Error> {
+pub(crate) fn damaged(dir: &Path, files: &[Source], tool: &str, file: &str) -> Option<Error> {
     let own = |s: &&Source| s.path.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest == "_data");
     let bad: Vec<PathBuf> = files
         .iter()
@@ -602,9 +627,9 @@ fn damaged(dir: &Path, files: &[Source], file: &str) -> Option<Error> {
     }
     let left = bad.iter().filter(|p| std::fs::remove_file(p).is_err() && p.exists()).count();
     let next = if left == 0 {
-        "It was deleted. Call matte_make again: it offers the download anew".to_string()
+        format!("It was deleted. Call {tool} again: it offers the download anew")
     } else {
-        format!("Delete the folder {}, restart Tomada, and call matte_make again: it offers the download anew", dir.display())
+        format!("Delete the folder {}, restart Tomada, and call {tool} again: it offers the download anew", dir.display())
     };
     Some(Error::new(Code::NotFound, format!("the model file {} is damaged. {next}", bad[0].display())))
 }
@@ -958,10 +983,10 @@ mod tests {
         for (path, body) in [("m/a.onnx", "model"), ("m/a.onnx_data", "weights"), ("m/b.onnx", "0ther")] {
             std::fs::write(dir.join(path), body).unwrap();
         }
-        assert!(damaged(&dir, &files, "m/a.onnx").is_none(), "sound files: the card's fault");
+        assert!(damaged(&dir, &files, "matte_make", "m/a.onnx").is_none(), "sound files: the card's fault");
         // The same size, but not the same.
         std::fs::write(dir.join("m/a.onnx_data"), "weighty").unwrap();
-        let e = damaged(&dir, &files, "m/a.onnx").unwrap();
+        let e = damaged(&dir, &files, "matte_make", "m/a.onnx").unwrap();
         assert!(e.code == Code::NotFound && e.message.contains("a.onnx_data") && e.message.contains("download"), "{e}");
         assert!(!dir.join("m/a.onnx_data").exists() && dir.join("m/a.onnx").exists() && dir.join("m/b.onnx").exists());
         let _ = std::fs::remove_dir_all(&dir);
