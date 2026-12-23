@@ -790,6 +790,12 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(ops(move(["v"]), pair("l1").slice(0, 1))).toEqual([{ op: "move_clip", id: "v", delta_frames: 30 }]);
   });
 
+  it("splits both at one moment, and leaves a partner that isn't under the cut to the engine", () => {
+    const split = (clips: EngineClip[]) => ops({ type: "split", clipIds: ["v"], at: 30 }, clips);
+    expect(split(pair("l1")).map((o) => o.op)).toEqual(["split_clip", "split_clip"]);
+    expect(split(pair("l1", "4"))).toEqual([{ op: "split_clip", id: "v", frame: 30, new_id: "v-30" }]);
+  });
+
   it("puts a pair of an older project down as one with its first edit, once", () => {
     const both: EditOp = { type: "move", clipIds: ["v", "s"], delta: 30 };
     expect(ops(both, pair())).toEqual([{ op: "link_clips", clips: ["v", "s"] }, { op: "move_clip", id: "v", delta_frames: 30 }, { op: "move_clip", id: "s", delta_frames: 30 }]);

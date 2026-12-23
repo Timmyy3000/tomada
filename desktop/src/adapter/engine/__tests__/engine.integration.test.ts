@@ -783,6 +783,71 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(await read()).toBeUndefined();
   });
 
+  it("keeps which clips belong together, separates them and links them again (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return; // the pinned engine is older
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const of = (stream: "V" | "A") => project.sequence.clips.filter((c) => c.trackId.startsWith(stream)).sort((x, y) => x.start - y.start);
+    const starts = () => [of("V").map((c) => c.start), of("A").map((c) => c.start)];
+    const [v, s] = [of("V")[0]!, of("A")[0]!];
+    const together = () => of("V").every((c, i) => c.linkId !== undefined && c.linkId === of("A")[i]?.linkId);
+    expect(v.linkId).toMatch(/^linked-/);
+    expect(together()).toBe(true);
+    // Both named: each does what is said, once.
+    await apply({ type: "move", clipIds: [v.id, s.id], delta: 30 });
+    expect(starts()).toEqual([[30], [30]]);
+    // One named: it alone, and they stay a pair at their distance.
+    await apply({ type: "move", clipIds: [s.id], delta: 4 });
+    expect(starts()).toEqual([[30], [34]]);
+    expect(together()).toBe(true);
+    await apply({ type: "move", clipIds: [v.id, s.id], delta: -10 });
+    expect(starts()).toEqual([[20], [24]]);
+    await apply({ type: "trim", clipId: v.id, edge: "end", delta: -2 });
+    expect(of("V")[0]!.duration).toBe(v.duration - 2);
+    expect(of("A")[0]!.duration).toBe(s.duration);
+    // Separated, and nothing moves; also by their names they are no pair any more.
+    await apply({ type: "link", clipIds: [v.id, s.id], linked: false });
+    expect([of("V")[0]!.linkId, of("A")[0]!.linkId]).toEqual([undefined, undefined]);
+    expect(starts()).toEqual([[20], [24]]);
+    const { client: b } = await start();
+    expect((await b.openProject(project.id)).sequence.clips.every((c) => c.linkId === undefined)).toBe(true);
+    b.close();
+    await apply({ type: "link", clipIds: [v.id, s.id], linked: true });
+    expect(together()).toBe(true);
+    expect(starts()).toEqual([[20], [24]]);
+    // Split together: two pairs.
+    await apply({ type: "split", clipIds: [v.id], at: 34 });
+    expect(starts()).toEqual([[20, 34], [24, 34]]);
+    expect(together()).toBe(true);
+    expect(new Set(of("V").map((c) => c.linkId)).size).toBe(2);
+    await a.undo(project.id);
+    await a.undo(project.id);
+    project = await a.openProject(project.id);
+    expect(project.sequence.clips.every((c) => c.linkId === undefined)).toBe(true);
+  });
+
+  it("puts a pair an older agent made down as one with its first edit, and deletes one of two (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return;
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const status = () => mcp.callTool<{ head_revision: number; state: { timeline: { clips: { id: string; link?: string }[] } } }>("project_status", { project: project.id, detail: "full" });
+    const add = { op: "add_clip", media: clip().id, start: "20", source_in: "0", duration: "1/2" };
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: (await status()).head_revision, ops: [{ ...add, id: "vA", stream: "video", track: 0 }, { ...add, id: "aA", stream: "audio", track: 0 }] });
+    project = await a.openProject(project.id);
+    expect(project.sequence.clips.find((c) => c.id === "aA")!.linkId).toBe("link-vA");
+    // Moved apart they would no longer be found by their place: so they are put down as a pair.
+    project = { ...project, sequence: (await a.applyEdit(project.id, { type: "move", clipIds: ["aA"], delta: 6 })).sequence };
+    const pair = project.sequence.clips.filter((c) => c.id === "vA" || c.id === "aA");
+    expect(pair.map((c) => c.linkId)).toEqual([pair[0]!.linkId, pair[0]!.linkId]);
+    expect(pair[0]!.linkId).toMatch(/^linked-/);
+    const { sequence } = await a.applyEdit(project.id, { type: "delete", clipIds: ["aA"] });
+    expect(sequence.clips.map((c) => c.id)).toContain("vA");
+    expect(sequence.clips.find((c) => c.id === "vA")!.linkId).toBeUndefined();
+  });
+
   it("keeps a text's number and its words' times through every edit by hand (0.49.0)", async () => {
     await fresh();
     const t = await spawnEngine(BIN!, root);

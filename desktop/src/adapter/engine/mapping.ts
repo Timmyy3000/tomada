@@ -680,12 +680,13 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
 function deedOf(o: EngineOp): string | undefined {
   if (o.op === "move_clip" || o.op === "remove_clip") return o.op;
   if (o.op === "trim_clip") return `trim ${o.edge}`;
-  return o.op === "split_clip" ? `split ${o.frame}` : undefined;
+  return o.op === "split_clip" ? "split" : undefined;
 }
 
 /**
  * An edit of the app names every clip it is for, and the engine would take a partner along that isn't named (one on a
- * locked track, say): such an op says that it is for its clip alone. A pair only this client worked out is put down
+ * locked track, say): such an op says that it is for its clip alone. Not a split: of a partner that isn't under the cut
+ * the engine knows which half it goes on with. A pair only this client worked out is put down
  * as one first: once its clips are elsewhere nothing else would tell.
  */
 function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
@@ -708,7 +709,7 @@ function forPairs(ops: EngineOp[], ctx: EditContext): EngineOp[] {
     // Deleting it needs no link, and a locked clip can't be given one.
     const put = !kept && o.op !== "remove_clip" && !said.has(id) && !pair.some((c) => locked.has(c.trackId));
     if (put) first.set(ui.get(id)!.linkId!, { op: "link_clips", clips: pair.map((c) => c.id) });
-    return (kept || put) && pair.some((c) => !named.has(`${deed} ${c.id}`)) ? ({ ...o, alone: true } as EngineOp) : o;
+    return (kept || put) && o.op !== "split_clip" && pair.some((c) => !named.has(`${deed} ${c.id}`)) ? ({ ...o, alone: true } as EngineOp) : o;
   });
   return [...first.values(), ...out];
 }
