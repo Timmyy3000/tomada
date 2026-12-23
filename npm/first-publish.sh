@@ -30,7 +30,14 @@ done
 [ "$(ls "$dir"/*.tgz | wc -l)" = $((${#files[@]} + 1)) ] || { echo "error: a package that tomada doesn't name" >&2; exit 1; }
 
 # The integrity npm has for a package's version, or nothing.
-there() { curl -fsS "$registry${1/\//%2f}" 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(s?JSON.parse(s).versions?.[process.argv[1]]?.dist.integrity??"":""))' "$version"; }
+there() {
+  local code; code=$(curl -sS -o "$work/said" -w '%{http_code}' "$registry${1/\//%2f}")
+  case $code in
+    200) node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).versions?.[process.argv[2]]?.dist.integrity??"")' "$work/said" "$version" ;;
+    404) ;;
+    *) echo "error: the registry answered $code for $1" >&2; return 1 ;;
+  esac
+}
 ours() { echo "sha512-$(openssl dgst -sha512 -binary "$1" | base64 -w0)"; }
 
 one() {
