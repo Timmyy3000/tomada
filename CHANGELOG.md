@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
 - **A number that counts.** Put `{number}` in a text layer, give it `number`, and set keys of property `number`: from 0 to 100 is one layer and two keys. With `separator` it is written 1,250, 1.250 or 1 250. See [text that changes with time](docs/changing-text.md).
 - **Words on the beat.** `word_times` gives each word of a line the moment it appears. It stays one line to edit: change a word, and those after it make room.
 - An effect that changes over time goes on through a split or a trim of a photo or a logo, as it does on video.
 - A small logo with an effect or a blur has edges as smooth as without.
 - A matte video can mask a photo or a logo, and plays from where the picture starts.
+- Contract 0.50.0. A project saved by this version answers `newer_format` in an older engine when it holds a video with transparency.
 - Contract 0.49.0. A project with a number, timed words, a matte on a picture, or a picture that was split or trimmed at its start answers `newer_format` in an older engine.
 - The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
 - `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
