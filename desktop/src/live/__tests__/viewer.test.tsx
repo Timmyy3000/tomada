@@ -121,3 +121,41 @@ it("keeps the live picture until the engine's own frame has loaded, and never sh
   fireEvent.load(v.still()!);
   expect(v.live()).toBe("off");
 });
+
+it("stays behind while playing over a part the engine can't draw either: never black", async () => {
+  const stretch = vi.fn<EnginePicture["stretch"]>(async () => Promise.reject(new Error("can't be drawn")));
+  const picture: EnginePicture = {
+    state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] }, layers: [{ id: "t", kind: "text", text: "Words" }] },
+    fps: { n: 30n, d: 1n },
+    frame: () => new Promise(() => {}),
+    stretch,
+    drawn: async () => new Map(),
+    room: async () => ({ removed: [], fits: true }),
+    prune: async () => {},
+  };
+  const v = await shown({ enginePicture: () => picture });
+  v.draw(v.lines.at(-1)!.frame);
+  await vi.waitFor(() => expect(v.live()).toBe("covers"));
+  act(() => v.store.setState({ playing: true }));
+  await vi.waitFor(() => expect(v.lines.at(-1)!.do).toBe("play"));
+  act(() => v.exit());
+  await vi.waitFor(() => expect(stretch).toHaveBeenCalled());
+  await act(async () => void (await new Promise((r) => setTimeout(r, 50))));
+  expect(v.footage()).toEqual([]);
+  expect(v.live()).toBe("under");
+});
+
+it("stays behind an image until that has loaded", async () => {
+  const v = await shown();
+  act(() =>
+    v.store.setState((s) => ({ project: { ...s.project!, media: s.project!.media.map((m) => (m.kind === "video" ? { ...m, kind: "image" as const, url: "picture.png" } : m)) } })),
+  );
+  v.draw(v.lines.at(-1)!.frame);
+  await vi.waitFor(() => expect(v.live()).toBe("covers"));
+  act(() => v.exit());
+  const image = document.querySelector<HTMLImageElement>('img[src="picture.png"]')!;
+  expect(image).toBeTruthy();
+  expect(v.live()).toBe("under");
+  fireEvent.load(image);
+  expect(v.live()).toBe("off");
+});

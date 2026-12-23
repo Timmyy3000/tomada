@@ -40,7 +40,7 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
     let said = "";
     const engine = new LiveEngine(el, () => client.liveEngine!(project.id), () => {
       // While playing, the playhead renders each frame already: only what changes for the viewer.
-      const now = `${engine.covers} ${api.getState().playing ? "" : `${engine.shown?.frame} ${engine.shown?.revision}`}`;
+      const now = `${engine.covers} ${engine.blank} ${api.getState().playing ? "" : `${engine.shown?.frame} ${engine.shown?.revision}`}`;
       if (now !== said) redraw();
       said = now;
     });

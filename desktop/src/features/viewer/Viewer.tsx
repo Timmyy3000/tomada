@@ -367,6 +367,9 @@ function ViewerBody({ project }: { project: Project }) {
   const [presented, setPresented] = useState<string | null>(null);
   // A video says it has a frame a little before that is on screen: only then what it replaces may go.
   const [arrived, setArrived] = useState<string | null>(null);
+  /** The images on screen that have loaded, by their layer's key. */
+  const [imagesHere, setImagesHere] = useState<ReadonlySet<string>>(new Set());
+  const imageHere = useCallback((key: string) => setImagesHere((s) => (s.has(key) ? s : new Set(s).add(key))), []);
   /** The engine's still that has loaded. */
   const [stillHere, setStillHere] = useState<string | null>(null);
   useEffect(() => {
@@ -480,6 +483,7 @@ function ViewerBody({ project }: { project: Project }) {
     setPresented(null);
     setArrived(null);
     setStillHere(null);
+    setImagesHere(new Set());
   }, [live.covers]);
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
@@ -657,7 +661,10 @@ function ViewerBody({ project }: { project: Project }) {
 
   const empty = !isSource && total === 0;
   // The viewer's own picture is really on screen, or it has something to say instead: the live one behind it can go.
-  const ownHere = !!failedAsset || !!cantShow || notAllowed || empty || (engine.missing !== null && typeof engine.missing === "object") || (onTop ? stillHere === onTop : topKey ? arrived === topKey : !waiting && !engine.holding);
+  // While it holds the last picture for want of a right one, a failure puts nothing in its place.
+  const saysWhy = !engine.holding && (!!failedAsset || !!cantShow || (engine.missing !== null && typeof engine.missing === "object"));
+  const loadedHere = onTop ? stillHere === onTop : topKey ? arrived === topKey : picture?.asset.kind === "image" ? imagesHere.has(keyOf(picture)) : !waiting && !engine.holding;
+  const ownHere = empty || saysWhy || loadedHere;
 
   return (
     <div
@@ -709,6 +716,7 @@ function ViewerBody({ project }: { project: Project }) {
               standby={!!l && !shownLayers.includes(l) && l !== held}
               held={!!l && l === held}
               onPresented={markPresented}
+              onImage={imageHere}
               seq={seq}
               frame={frame}
               fade={dissolve && onTimeline(l) && l.clip.id === dissolve.to ? dissolve.w : 1}
@@ -829,6 +837,7 @@ function PictureLayer({
   standby,
   held,
   onPresented,
+  onImage,
   seq,
   frame,
   fade,
@@ -848,6 +857,8 @@ function PictureLayer({
   held: boolean;
   /** Called with this layer's key once it is shown and has its frame: the held picture can go. */
   onPresented: (key: string) => void;
+  /** The same for an image, or that it can't be shown. */
+  onImage: (key: string) => void;
   seq: Sequence;
   frame: Frames;
   /** A dissolve's weight on its incoming picture, 1 otherwise. */
@@ -886,6 +897,12 @@ function PictureLayer({
     events.forEach((e) => el.addEventListener(e, check));
     return () => events.forEach((e) => el.removeEventListener(e, check));
   }, [key, standby, held, url, onPresented]);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const image = layer?.asset.kind === "image" ? layer.asset.url : undefined;
+  // One that waited hidden for its cut has loaded already, and says so no more.
+  useLayoutEffect(() => {
+    if (key && image && !standby && !held && imageRef.current?.complete && imageRef.current.naturalWidth > 0) onImage(key);
+  }, [key, image, standby, held, onImage]);
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, carriesSound ? 1 : 0);
   }, [carriesSound]);
@@ -917,7 +934,7 @@ function PictureLayer({
         data-layer={placed ? layer.clip.id : undefined}
         aria-hidden
       />
-      {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" />}
+      {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" ref={imageRef} onLoad={() => key && !standby && onImage(key)} onError={() => key && !standby && onImage(key)} />}
     </>
   );
 }

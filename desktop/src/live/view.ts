@@ -24,11 +24,7 @@ export class LiveView {
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly source: LiveSource,
-    /** The page lost the canvas's picture (false), or can draw it again (true). */
-    private readonly changed: (works: boolean) => void = () => {},
   ) {
-    canvas.addEventListener("webglcontextlost", this.lost);
-    canvas.addEventListener("webglcontextrestored", this.back);
     this.start();
   }
 
@@ -37,19 +33,12 @@ export class LiveView {
     return this.gl !== null;
   }
 
-  private readonly lost = (e: Event) => {
-    // Without this the browser never gives it back.
-    e.preventDefault();
+  /** The canvas's context is lost, and all that was made in it: nothing is drawn until `start`. */
+  lost() {
     this.gl = this.program = this.texture = null;
-    this.changed(false);
-  };
+  }
 
-  private readonly back = () => {
-    this.start();
-    if (this.gl) this.changed(true);
-  };
-
-  private readonly start = () => {
+  start() {
     const gl = this.canvas.getContext("webgl2", { antialias: false, alpha: false, depth: false });
     if (!gl) return;
     const program = gl.createProgram();
@@ -74,7 +63,7 @@ export class LiveView {
     this.size = "";
     this.gl = gl;
     this.source.forget();
-  };
+  }
 
   /** Show the frame that is due, if there is a new one. Call it once per animation frame. */
   tick(): LiveFrame | null {
@@ -98,8 +87,6 @@ export class LiveView {
   }
 
   close() {
-    this.canvas.removeEventListener("webglcontextlost", this.lost);
-    this.canvas.removeEventListener("webglcontextrestored", this.back);
     // The canvas stays, with its last picture on it, and may get another view.
     this.gl?.deleteTexture(this.texture);
     this.gl?.deleteProgram(this.program);

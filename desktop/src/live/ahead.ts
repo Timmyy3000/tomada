@@ -35,6 +35,8 @@ export class LiveEngines {
     };
     try {
       const engine = await (mine ?? start());
+      // One that broke down is not in use any more.
+      engine.onExit(left);
       return {
         ...engine,
         close: async () => {

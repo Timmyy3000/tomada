@@ -78,6 +78,8 @@ export class LiveEngine {
   private view: LiveView | null = null;
   private stream: AbortController | null = null;
   private closed = false;
+  /** The canvas lost its picture, and has had none since: there is nothing on it to stay behind another. */
+  blank = false;
   private memory: ArrayBuffer | null = null;
   /** Set by who calls tick: called when there may be something to draw again (`busy`). */
   wake: () => void = () => {};
@@ -90,16 +92,33 @@ export class LiveEngine {
     /** Called when `covers` or the frame on screen may have changed. */
     private readonly changed: () => void,
     private readonly now: () => number = () => performance.now(),
-  ) {}
+  ) {
+    // Heard for as long as the canvas is here, with an engine or between two: a driver that starts again takes both.
+    canvas.addEventListener("webglcontextlost", this.lost);
+    canvas.addEventListener("webglcontextrestored", this.restored);
+  }
+
+  private readonly lost = (e: Event) => {
+    // Without this the browser never gives it back.
+    e.preventDefault();
+    this.blank = true;
+    this.view?.lost();
+    this.drop();
+    this.asked = null;
+    this.changed();
+  };
+
+  private readonly restored = () => {
+    this.view?.start();
+    // The picture is asked for anew: its frame may be gone.
+    this.asked = null;
+    this.go();
+    this.changed();
+  };
 
   /** Whether the canvas has the picture to show: the newest right one there is. */
   get covers(): boolean {
     return !this.closed && !!this.engine && !!this.wanted && !!this.shown && this.of === this.wanted.project && this.failures === 0 && !!this.view?.works;
-  }
-
-  /** The canvas lost its picture and has none to stay behind another. */
-  get blank(): boolean {
-    return !!this.view && !this.view.works;
   }
 
   /** Whether tick has anything to do: it plays, or a picture asked for is still to come. */
@@ -162,6 +181,7 @@ export class LiveEngine {
       if (this.shown && f.request === this.shown.request && f.frame > this.shown.frame) this.counts.skipped += f.frame - this.shown.frame - 1;
       this.counts.shown++;
       this.shown = f;
+      this.blank = false;
       this.of = w.project;
       // Frames drawn before the one that can't be don't make it right.
       if (!this.asked?.failed) this.failures = 0;
@@ -189,6 +209,8 @@ export class LiveEngine {
 
   close() {
     this.closed = true;
+    this.canvas.removeEventListener("webglcontextlost", this.lost);
+    this.canvas.removeEventListener("webglcontextrestored", this.restored);
     this.stream?.abort();
     this.letGo();
     void this.engine?.close();
@@ -285,13 +307,9 @@ export class LiveEngine {
     this.way = way;
     this.letGo();
     this.source = source;
-    this.view = new LiveView(this.canvas, source, (works) => {
-      // The canvas is empty now. Once it can be drawn on again the picture is asked for anew: its frame may be gone.
-      this.drop();
-      this.asked = null;
-      if (works) this.go();
-      this.changed();
-    });
+    this.view = new LiveView(this.canvas, source);
+    // What was asked for meanwhile was asked of the source before.
+    this.asked = null;
   }
 
   private hear(line: string) {

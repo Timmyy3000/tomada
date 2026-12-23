@@ -284,6 +284,53 @@ describe("the live preview's engine", () => {
     expect(e.live.covers).toBe(true);
   });
 
+  it("hears a canvas lost and restored between two engines, and draws on it with the next", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    let go: () => void = () => {};
+    e.start.mockImplementationOnce(() => new Promise((r) => (go = () => r(e.transport))));
+    e.exit();
+    const lost = new Event("webglcontextlost", { cancelable: true });
+    e.canvas.dispatchEvent(lost);
+    // Else the browser never gives it back.
+    expect(lost.defaultPrevented).toBe(true);
+    expect(e.live.blank).toBe(true);
+    e.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    // It can be drawn on, but nothing has been yet.
+    expect(e.live.blank).toBe(true);
+    go();
+    await settled();
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+    expect(e.live.blank).toBe(false);
+  });
+
+  it("asks again in the new memory when another place was asked for before it came", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    // Another shape of the film: its opening is answered before its memory is there.
+    const open_ = e.transport.open;
+    let give: () => void = () => {};
+    e.transport.open = async (id, line) => {
+      e.lines.push(JSON.parse(line));
+      await new Promise<void>((r) => (give = r));
+      return open_(id, line, layout(1920, 1080)!.bytes);
+    };
+    e.live.show({ ...place, film: { width: 1080, height: 1920 } });
+    e.say({ id: e.last().id, opened: { frames: 300, frame_rate: "30" } });
+    const { id } = e.last();
+    give();
+    await settled();
+    expect(e.last()).toMatchObject({ do: "show", frame: 10 });
+    expect(e.last().id).toBeGreaterThan(id);
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.shown!.request).toBe(e.last().id);
+  });
+
   it("has something to do only while it plays or a picture is still to come", async () => {
     const e = await open();
     expect(e.live.wake).toHaveBeenCalled();

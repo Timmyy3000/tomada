@@ -5,12 +5,13 @@ import type { LiveTransport } from "../engine";
 /** A folder's engines: how they are started, and those that run. */
 function folder() {
   const running = new Set<LiveTransport>();
+  const exits: (() => void)[] = [];
   const start = vi.fn(async () => {
-    const e: LiveTransport = { send: () => {}, onLine: () => {}, onExit: () => {}, open: async () => null, close: async () => void running.delete(e) };
+    const e: LiveTransport = { send: () => {}, onLine: () => {}, onExit: (cb) => exits.push(() => cb(1, "")), open: async () => null, close: async () => void running.delete(e) };
     running.add(e);
     return e;
   });
-  return { start, running };
+  return { start, running, exits };
 }
 const settled = () => new Promise((r) => setTimeout(r, 0));
 
@@ -51,6 +52,20 @@ it("counts each one taken: closing one of two leaves the other's place", async (
   await two.close();
   engines.ready(a.start);
   expect(a.start).toHaveBeenCalledTimes(3);
+});
+
+it("counts one that broke down no more, and only once", async () => {
+  const engines = new LiveEngines();
+  const a = folder();
+  const mine = await engines.take(a.start);
+  a.exits[0]!();
+  engines.ready(a.start);
+  expect(a.start).toHaveBeenCalledTimes(2);
+  const next = await engines.take(a.start);
+  await mine.close();
+  engines.ready(a.start);
+  expect(a.start).toHaveBeenCalledTimes(2);
+  await next.close();
 });
 
 it("closes another folder's waiting one when a project elsewhere opens, and counts none that can't start", async () => {
