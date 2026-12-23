@@ -5,7 +5,7 @@ import { EditorShell } from "../../../app/EditorShell";
 import { sequenceDuration, withLinked, type EditOp } from "../../../domain/edits";
 import { radiusTarget } from "../../../domain/properties";
 import type { LayerAct } from "../../../domain/layerEdits";
-import type { Project } from "../../../domain/types";
+import type { Clip, Project } from "../../../domain/types";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
@@ -824,6 +824,43 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await a.undo(project.id);
     project = await a.openProject(project.id);
     expect(project.sequence.clips.every((c) => c.linkId === undefined)).toBe(true);
+  });
+
+  it("changes one of a pair on purpose, and believes the state over the names (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const [v, s] = ["V", "A"].map((stream) => project.sequence.clips.find((c) => c.trackId.startsWith(stream))!) as [Clip, Clip];
+    const now = (id: string) => project.sequence.clips.find((c) => c.id === id);
+    // An edge dragged with Alt.
+    await apply({ type: "batch", ops: [{ type: "trim", clipId: s.id, edge: "end", delta: -5 }] });
+    expect([now(v.id)!.duration, now(s.id)!.duration]).toEqual([v.duration, s.duration - 5]);
+    expect(now(v.id)!.linkId).toBe(now(s.id)!.linkId);
+    // To another track by itself, which then goes: the sound stays.
+    const row = { ...project.sequence.tracks.find((t) => t.id === "V1")!, id: "t-new", ref: "V2" };
+    await apply({ type: "batch", ops: [{ type: "insert", id: "low", clip: { trackId: "V1", assetId: clip().id, start: 200, sourceIn: 0, duration: 10 } }, { type: "addTrack", track: row, index: 0 }, { type: "move", clipIds: [v.id, s.id], delta: 0, tracks: { [v.id]: "t-new" } }] });
+    expect([now(v.id)!.trackId, now(s.id)!.trackId, now(s.id)!.start]).toEqual(["V2", "A1", 0]);
+    await apply({ type: "removeTrack", trackId: "V2" });
+    expect([now(v.id), now(s.id)?.linkId, !!now(s.id)]).toEqual([undefined, undefined, true]);
+    await a.undo(project.id);
+    project = await a.openProject(project.id);
+    expect(now(v.id)!.linkId).toBe(now(s.id)!.linkId);
+    // Alt+click and Delete.
+    await apply({ type: "delete", clipIds: [s.id] });
+    expect([!!now(v.id), !!now(s.id)]).toEqual([true, false]);
+    await a.undo(project.id);
+    // Separated by an agent: X and X-sound by their names, and no pair.
+    expect(s.id).toBe(`${v.id}-sound`);
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, ops: [{ op: "link_clips", clips: [v.id, s.id], linked: false }] });
+    project = await a.openProject(project.id);
+    expect([now(v.id)!.linkId, now(s.id)!.linkId]).toEqual([undefined, undefined]);
+    await apply({ type: "move", clipIds: [v.id], delta: 7 });
+    expect([now(v.id)!.start, now(s.id)!.start]).toEqual([7, 0]);
   });
 
   it("puts a pair an older agent made down as one with its first edit, and deletes one of two (0.50.0)", async () => {
