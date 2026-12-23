@@ -14,6 +14,7 @@ import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
 import { isTauri, openLogFolder, setVideoSetting, videoSetting } from "../../adapter/host/host";
+import { setLivePreview, useLivePreviewOn } from "../../live/setting";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
@@ -160,6 +161,7 @@ function General() {
         </div>
       </section>
       <NewProjectsFolder />
+      <LivePreview />
       <VideoWithoutCard />
     </>
   );
@@ -185,6 +187,27 @@ function About() {
         </section>
       )}
     </>
+  );
+}
+
+/** Desktop app only: the demo has no engine to draw it. */
+function LivePreview() {
+  const on = useLivePreviewOn();
+  const id = useId();
+  if (!isTauri()) return null;
+  return (
+    <section className={styles.row} aria-labelledby={id}>
+      <h3 id={id} className={styles.rowLabel}>
+        Preview
+      </h3>
+      <div className={styles.folderBox}>
+        <div className={styles.switchLine}>
+          <span>Live preview</span>
+          <Switch label="Live preview" checked={on} onChange={setLivePreview} />
+        </div>
+        <p className={styles.help}>Shows text, graphics and effects as you play, with nothing to prepare first. If the preview gives you trouble, turn this off. Tomada then prepares it in parts, as before.</p>
+      </div>
+    </section>
   );
 }
 

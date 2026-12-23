@@ -7,6 +7,7 @@ import { Viewer } from "../../features/viewer/Viewer";
 import { createEditorStore, StoreContext } from "../../state/store";
 import type { LiveTransport } from "../engine";
 import { MadeUpEngine } from "../madeUp";
+import { reloadLivePreview, setLivePreview } from "../setting";
 
 const gl = new Proxy({}, { get: (_, p: string) => (p === "getProgramParameter" ? () => true : /^[A-Z_0-9]+$/.test(p) ? 1 : () => ({})) });
 beforeEach(() => {
@@ -17,6 +18,8 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
 });
 afterEach(() => {
+  localStorage.removeItem("tomada.livePreview");
+  reloadLivePreview();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -26,11 +29,12 @@ async function shown(more: Partial<TomadaClient> = {}) {
   const ring = new MadeUpEngine(1920, 1080);
   let hear: (line: string) => void = () => {};
   let exit: () => void = () => {};
+  const close = vi.fn();
   const engine: LiveTransport = {
     send: (line) => void lines.push(JSON.parse(line)),
     onLine: (cb) => (hear = cb),
     onExit: (cb) => (exit = () => cb(1, "")),
-    close: () => {},
+    close,
     open: async (id) => {
       queueMicrotask(() => hear(JSON.stringify({ id, opened: { frames: 300, frame_rate: "30" } })));
       return ring.memory;
@@ -49,6 +53,9 @@ async function shown(more: Partial<TomadaClient> = {}) {
   return {
     store,
     lines,
+    start,
+    close,
+    canvas: () => container.querySelector("canvas[data-live]"),
     exit: () => exit(),
     still: () => container.querySelector("img[src^=still]"),
     under: () => container.querySelector("[data-under]"),
@@ -73,6 +80,21 @@ it("draws the viewer's own picture until the live one is there, and then only th
   await vi.waitFor(() => expect(v.lines.at(-1)!.do).toBe("play"));
   expect(v.live()).toBe("covers");
   expect(screen.queryByText("Preparing preview…")).toBeNull();
+});
+
+it("is put away at once when it is turned off, and taken up again when it is turned on", async () => {
+  const v = await shown();
+  v.draw(v.lines.at(-1)!.frame);
+  await vi.waitFor(() => expect(v.live()).toBe("covers"));
+  act(() => setLivePreview(false));
+  expect(v.canvas()).toBeNull();
+  expect(v.close).toHaveBeenCalled();
+  // The viewer's own picture, as without a live engine.
+  expect(v.footage().length).toBeGreaterThan(0);
+  const started = v.start.mock.calls.length;
+  act(() => setLivePreview(true));
+  await vi.waitFor(() => expect(v.start.mock.calls.length).toBe(started + 1));
+  expect(v.live()).toBe("off");
 });
 
 it("goes on with its own picture when the engine stops, the last live one behind it", async () => {
