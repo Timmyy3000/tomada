@@ -277,11 +277,11 @@ fn a_clip_goes_faster_and_slower_with_its_sound() {
     s.edit(json!([at_speed(json!(2))]));
     let clips = s.clips();
     assert!(clips.iter().all(|c| (&c["start"], &c["source_in"], &c["duration"], &c["speed"]) == (&json!("1"), &json!("1"), &json!("3/2"), &json!("2"))), "{clips:?}");
-    assert_eq!([29, 30, 31, 45, 74, 75].map(|k| s.shows(k)), [None, Some(30), Some(32), Some(60), Some(118), None]);
+    assert_eq!([29, 30, 31, 45, 74].map(|k| s.shows(k)), [None, Some(30), Some(32), Some(60), Some(118)]);
     for (at, want) in [(1.25, 1.5), (2.0, 3.0), (2.4, 3.8)] {
         close(s.hears(at), want);
     }
-    assert_eq!(s.hears(2.51), None);
+    assert!(s.ws.render_frame_pixels(P, None, 75).is_err(), "the film ends with it, at 5/2 s");
     // Half as fast, from there: each frame twice.
     s.edit(json!([at_speed(json!("1/2"))]));
     assert_eq!([30, 31, 32, 33, 209].map(|k| s.shows(k)), [30, 30, 31, 31, 119].map(Some));
