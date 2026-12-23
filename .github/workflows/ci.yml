@@ -23,7 +23,7 @@ env:
   # A panic names its file and line without it, and it makes the test programs three times as large.
   CARGO_PROFILE_DEV_DEBUG: 0
   # The unit tests that need ffmpeg or a graphics driver.
-  NEEDS_TOOLS: test(/^(cutout::tests|media::probe_tests|render::tests)::/) | test(=effects::tests::a_budget_ends_a_loop_the_checks_never_saw)
+  NEEDS_TOOLS: test(/^(cutout::tests|media::probe_tests|render::tests)::/) | test(=effects::tests::a_budget_ends_a_loop_the_checks_never_saw) | test(=effects::tests::a_pixel_of_a_layer_is_the_same_in_any_window)
 
 jobs:
   # What this commit needs (scripts/ci_plan.py).
