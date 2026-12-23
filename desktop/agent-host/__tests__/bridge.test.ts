@@ -51,7 +51,7 @@ describe("Tomada's MCP endpoint in the agent host", () => {
   it("answers the handshake itself, and a notification with 202", async () => {
     const { calls, session } = await setup(() => ({ result: {} }));
     const { post, rpc } = session("c1");
-    expect((await rpc("initialize", { protocolVersion: "2025-03-26" })).result).toEqual({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "tomada", version: "agent" }, instructions: expect.stringMatching(/detail "start".*set_group.*matte_make.*ask the user.*add_effect.*edit_apply.*render_sheet/s) });
+    expect((await rpc("initialize", { protocolVersion: "2025-03-26" })).result).toEqual({ protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "tomada", version: "agent" }, instructions: expect.stringMatching(/detail "start".*main branch alone.*History.*set_group.*matte_make.*ask the user.*add_effect.*edit_apply.*render_sheet/s) });
     expect((await post({ jsonrpc: "2.0", method: "notifications/initialized" })).status).toBe(202);
     expect((await rpc("ping")).result).toEqual({});
     expect((await rpc("resources/list")).error?.code).toBe(-32601);
