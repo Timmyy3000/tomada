@@ -18,7 +18,7 @@ check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; bad=$((bad + 1
 running() { pgrep -fl "$app/Contents/MacOS"; }
 swiftc -o "$RUNNER_TEMP/ax" "$repo/desktop/scripts/mac-ax.swift" || echo "no ax"
 ax() { limited 40 "$RUNNER_TEMP/ax" tomada-desktop "$@"; }
-begin() { open "$@"; for _ in $(seq 40); do running | grep -q desktop && break; sleep 0.5; done; sleep 10; }
+begin() { limited 60 /usr/bin/open "$@"; for _ in $(seq 40); do running | grep -q desktop && break; sleep 0.5; done; sleep 10; }
 quit() { keys 'keystroke "q" using command down'; for _ in $(seq 20); do running > /dev/null || break; sleep 0.5; done; }
 
 echo "== this Mac"; sw_vers; spctl --status
@@ -30,7 +30,7 @@ cp "$dmg" ~/Downloads/Tomada.dmg
 xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" ~/Downloads/Tomada.dmg
 open ~/Downloads/Tomada.dmg; sleep 8; shot dmg-open; ls /Volumes/
 # The drag a person makes, from the one icon to the other.
-place() { osascript -e "tell application \"Finder\" to tell container window of disk \"Tomada\" to get {item 1 of bounds, item 2 of bounds} & position of item \"$1\" of disk \"Tomada\"" | tr -d ' '; }
+place() { osascript -e 'tell application "Finder"' -e 'set b to bounds of container window of disk "Tomada"' -e "set p to position of item \"$1\" of disk \"Tomada\"" -e 'return ((item 1 of b) as text) & "," & (item 2 of b) & "," & (item 1 of p) & "," & (item 2 of p)' -e 'end tell'; }
 drag() {
   IFS=, read -r wx wy x y <<< "$(place Tomada.app)"; IFS=, read -r _ _ ax ay <<< "$(place Applications)"
   echo "window at $wx,$wy; Tomada at $x,$y; Applications at $ax,$ay"
@@ -44,10 +44,13 @@ if [ -d "$app" ]; then echo "ok   dragged to Applications"; else
 fi
 [ -x "$app/Contents/MacOS/tomada-desktop" ] || { echo "no app, so nothing to try"; exit 1; }
 xattr -l "$app" | grep quarantine; spctl --assess --type execute -vv "$app"
-open "$app"; echo "open said $?"; sleep 12; shot first-start
+# It waits for the person's answer, so not here.
+/usr/bin/open "$app" & sleep 12; shot first-start
 osascript -e 'tell application "System Events" to get {name, description of static texts, name of buttons} of (windows of (every process whose name contains "CoreServicesUIAgent"))' 2>&1
-keys 'key code 53'; sleep 2
+"$RUNNER_TEMP/ax" CoreServicesUIAgent dump | head -20
+"$RUNNER_TEMP/ax" CoreServicesUIAgent press Done & sleep 12; kill %2 2>/dev/null; keys 'key code 53'; sleep 2; shot after-done
 open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 8; shot privacy-and-security
+"$RUNNER_TEMP/ax" "System Settings" press "Open Anyway" & sleep 14; shot open-anyway; kill %3 2>/dev/null
 osascript -e 'tell application "System Settings" to quit' 2>/dev/null; pkill -f "$app"; sleep 2
 # What Open Anyway leaves behind; a machine can't type the password it asks for.
 xattr -dr com.apple.quarantine "$app"
