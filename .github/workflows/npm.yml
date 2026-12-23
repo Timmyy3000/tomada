@@ -27,7 +27,8 @@ jobs:
         include:
           # As in the installer: with the VC runtime inside, and Windows' own C library.
           - { system: win32-x64, os: windows-latest, target: x86_64-pc-windows-msvc, file: tomada-mcp.exe, flags: "-C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib" }
-          - { system: darwin-arm64, os: xcode-27, target: aarch64-apple-darwin, file: tomada-mcp, flags: "" }
+          # Made on an Intel Mac: GitHub has more of them.
+          - { system: darwin-arm64, os: macos-15-intel, target: aarch64-apple-darwin, file: tomada-mcp, flags: "" }
           # On an old system (2026.12.19-1), as a program made on a new one doesn't start on an older one.
           - { system: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, file: tomada-mcp, flags: "", container: "quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7" }
     runs-on: ${{ matrix.os }}
