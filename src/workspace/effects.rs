@@ -115,8 +115,9 @@ fn blur() -> EffectInfo {
 type EffectUsers = Vec<(String, bool, Vec<(String, String)>)>;
 
 /// The clips of `stacks`, the transitions they are in and the layers on screen
-/// in `range`, and the effect files of each that are not bypassed.
-fn effect_users(state: &State, stacks: &[Stack], range: Option<(i64, i64)>) -> Result<EffectUsers> {
+/// in `range`, at one of `these` frames when they are given, and the effect
+/// files of each that are not bypassed.
+fn effect_users(state: &State, stacks: &[Stack], range: Option<(i64, i64)>, these: Option<&HashSet<i64>>) -> Result<EffectUsers> {
     let mut users: EffectUsers = Vec::new();
     let of = |effects: &[Effect]| -> Vec<(String, String)> {
         let drawn = effects.iter().filter(|e| !e.bypass);
@@ -152,7 +153,7 @@ fn effect_users(state: &State, stacks: &[Stack], range: Option<(i64, i64)>) -> R
         };
         if range
             .zip(span)
-            .is_none_or(|((first, end), span)| span.first < end && span.end.is_none_or(|e| e > first))
+            .is_none_or(|((first, end), span)| span.first < end && span.end.is_none_or(|e| e > first) && these.is_none_or(|t| t.iter().any(|k| span.covers(*k))))
         {
             users.push((format!("layer {:?}", layer.id()), false, of(&staging.effects)));
         }
@@ -255,9 +256,9 @@ impl Workspace {
     /// hash; the layers on screen in the output frames `range`, or all of them
     /// at rest. Refused before anything is drawn or read from the cache when
     /// one is not allowed here, or was stopped before.
-    pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>) -> Result<look::Files> {
+    pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>, these: Option<&HashSet<i64>>) -> Result<look::Files> {
         let mut out = look::Files::new();
-        for (what, transition, effects) in effect_users(state, stacks, range)? {
+        for (what, transition, effects) in effect_users(state, stacks, range, these)? {
             for (name, hash) in &effects {
                 if out.contains_key(hash) {
                     continue;
@@ -301,7 +302,7 @@ impl Workspace {
         range: Option<(i64, i64)>,
         stop: impl Fn() -> bool,
     ) -> Result<bool> {
-        let users = effect_users(state, stacks, range)?;
+        let users = effect_users(state, stacks, range, None)?;
         let hashes: BTreeSet<String> = users.into_iter().flat_map(|(.., files)| files).map(|(_, hash)| hash).collect();
         let mut files = Vec::new();
         for hash in hashes {

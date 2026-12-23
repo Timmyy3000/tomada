@@ -2180,3 +2180,54 @@ fn a_transition_is_refused_only_where_it_is_drawn() {
     );
     other.render_frame_pixels_clean(P, Some(hidden), 60).unwrap();
 }
+
+/// The first call an agent makes names each effect once, as an edit would take it.
+#[test]
+fn the_first_call_names_an_effect_once_and_only_what_can_be_used() {
+    let root = Root::new("start");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let start = |ws: &mut Workspace| -> Vec<Value> {
+        let ask = serde_json::from_value(json!({ "tool": "project_status", "args": { "project": P, "detail": "start" } })).unwrap();
+        ws.execute(ask).unwrap()["effects"].as_array().unwrap().clone()
+    };
+    let own = start(&mut ws).len();
+    for i in 0..20 {
+        ws.effect_create(P, Some(&tint(&format!("1.0.{i}"))), None).unwrap();
+    }
+    let listed = start(&mut ws);
+    assert_eq!((listed.len(), listed.iter().filter(|e| e["name"] == "wash").count()), (own + 1, 1), "{listed:?}");
+    assert!(listed.iter().all(|e| e["use_when"].as_str().is_none_or(|w| w.chars().count() <= 82)), "{listed:?}");
+    for i in 0..50 {
+        ws.effect_create(P, Some(&tint("2.0.0").replace("\"wash\"", &format!("\"wash{i}\""))), None).unwrap();
+    }
+    assert_eq!(start(&mut ws).len(), 40);
+    // On a computer that has not allowed them only the engine's own are there.
+    let mut other = root.on("elsewhere");
+    assert_eq!(start(&mut other).len(), own);
+}
+
+/// An effect that is not allowed here, on a clip between the frames of a sheet, is no matter for the sheet.
+#[test]
+fn a_sheet_asks_only_for_the_effects_it_shows() {
+    let root = Root::new("sheet");
+    let mut ws = root.workspace();
+    ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+    let media = ws.media_import(P, "busy.mkv").unwrap().hash;
+    ws.effect_create(P, Some(&tint("1.0.0")), None).unwrap();
+    let edit = ops(json!([
+        { "op": "add_clip", "id": "bed", "media": media, "stream": "video", "track": 0, "start": 0, "duration": 3 },
+        { "op": "add_clip", "id": "short", "media": media, "stream": "video", "track": 1, "start": 1, "duration": 1 },
+        { "op": "add_effect", "clip": "short", "effect": "wash", "id": "w" },
+        { "op": "add_vector", "id": "bar", "path": "M0 0H40V20H0Z", "start": 1, "duration": 1 },
+        { "op": "add_effect", "layer": "bar", "effect": "wash", "id": "w" },
+    ]));
+    ws.edit_apply(P, 0, &edit, None, None).unwrap();
+    let mut other = root.on("elsewhere");
+    let mut sheet = |frames: Value| {
+        let ask = serde_json::from_value(json!({ "tool": "render_sheet", "args": { "project": P, "frames": frames } })).unwrap();
+        other.execute(ask)
+    };
+    sheet(json!([0, 29, 60, 80])).unwrap();
+    assert_eq!(sheet(json!([0, 45, 80])).unwrap_err().code, Code::EffectNotAllowed);
+}

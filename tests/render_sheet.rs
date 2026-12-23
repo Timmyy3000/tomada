@@ -228,3 +228,73 @@ fn the_frames_that_matter_are_found() {
         assert!(e.code == code && e.message.contains(why), "{}", e.message);
     }
 }
+
+/// Sheets of a film with everything a frame can be made of, against each frame alone.
+fn check_film(root: &Root, ws: &mut Workspace, these: &[i64], file: &str) {
+    let said = call(ws, json!({ "frames": these, "output": file, "clean": true })).unwrap();
+    check(root, &said, file, WHOLE);
+}
+
+#[test]
+fn dissolves_mattes_and_large_clips_are_as_in_their_frames() {
+    let (root, mut ws) = film("rich");
+    let ff = |args: &[&str]| {
+        let done = std::process::Command::new("ffmpeg").current_dir(&root.0).args(["-v", "error", "-nostdin", "-y"]).args(args).status().unwrap();
+        assert!(done.success(), "{args:?}");
+    };
+    // Too large to wait for each other in memory, so they are not read ahead in a range.
+    for (name, hue) in [("large1.mp4", "0"), ("large2.mp4", "120")] {
+        ff(&["-f", "lavfi", "-i", &format!("testsrc2=s=6144x3456:r=30:d=3,hue=h={hue}"), "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p", name]);
+    }
+    ff(&["-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=8,format=gray,geq=lum='255*lt(X,40*T)'", "-c:v", "ffv1", "matte.mkv"]);
+    let hash = |ws: &mut Workspace, f: &str| ws.media_import(P, f).unwrap().hash;
+    let (one, two, matte) = (hash(&mut ws, "large1.mp4"), hash(&mut ws, "large2.mp4"), hash(&mut ws, "matte.mkv"));
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "add_transition", "id": "t", "transition": "dissolve", "from": "a", "to": "b", "before": "1/2", "after": "1/2" },
+        { "op": "set_mask", "clip": "a", "mask": { "matte": matte } },
+        { "op": "add_clip", "id": "one", "media": one, "stream": "video", "track": 1, "start": 0, "duration": 3 },
+        { "op": "set_transform", "clip": "one", "scale": 0.3, "x": -100, "y": -50 },
+        { "op": "add_clip", "id": "two", "media": two, "stream": "video", "track": 2, "start": 1, "duration": 2 },
+        { "op": "set_transform", "clip": "two", "scale": 0.3, "x": 100, "y": 50 },
+    ]))
+    .unwrap();
+    ws.edit_apply(P, 1, &ops, None, None).unwrap();
+    check_film(&root, &mut ws, &[2, 20, 46, 55, 60, 70, 74, 80, 88, 100], "rich.png");
+
+    // A cancel is heeded while a decoder is on its way to a frame far ahead.
+    let job = tomada::Job::new();
+    ws.set_job(job.clone());
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        job.cancel();
+        std::time::Instant::now()
+    });
+    let ended = call(&mut ws, json!({ "frames": [1, 88], "clean": true }));
+    let took = stop.join().unwrap().elapsed();
+    if let Err(e) = ended {
+        assert_eq!(e.code, Code::Cancelled, "{}", e.message);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?} after the cancel");
+    }
+}
+
+#[test]
+fn what_no_picture_shows_does_not_stop_a_sheet() {
+    let (root, mut ws) = film("between");
+    std::fs::copy(root.0.join("plate.mp4"), root.0.join("gone.mkv")).unwrap();
+    let mut bytes = std::fs::read(root.0.join("gone.mkv")).unwrap();
+    bytes.push(0);
+    std::fs::write(root.0.join("gone.mkv"), bytes).unwrap();
+    let gone = ws.media_import(P, "gone.mkv").unwrap().hash;
+    // Between the frames asked for: a clip whose file is no longer there, over the others and with a matte that is not either.
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "add_clip", "id": "lost", "media": gone, "stream": "video", "track": 3, "start": "4/3", "duration": "2/3" },
+        { "op": "set_mask", "clip": "lost", "mask": { "matte": gone } },
+    ]))
+    .unwrap();
+    ws.edit_apply(P, 1, &ops, None, None).unwrap();
+    std::fs::remove_file(root.0.join("gone.mkv")).unwrap();
+    check_film(&root, &mut ws, &[0, 39, 60, 100], "between.png");
+    // One that shows it says so.
+    let e = call(&mut ws, json!({ "frames": [0, 45, 100] })).unwrap_err();
+    assert!(e.message.contains("gone.mkv"), "{}", e.message);
+}

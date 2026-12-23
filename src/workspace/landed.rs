@@ -9,6 +9,8 @@ use crate::{groups, order, store, timeline};
 const MOST: usize = 20;
 /// At how many frames of its time a moving layer is looked at to find where it settles.
 const LOOKS: i64 = 13;
+/// How long the layers of one edit are looked at. Those left after that are counted.
+const TIME: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// The layers of `now` that are new or not as they were in `was`.
 fn changed<'a>(was: &State, now: &'a State) -> Vec<&'a Layer> {
@@ -19,9 +21,11 @@ fn changed<'a>(was: &State, now: &'a State) -> Vec<&'a Layer> {
 }
 
 /// The middle of the longest time through which nothing changes, by looks at
-/// even distances: where a layer rests between coming and going. Without such
-/// a time, the last look at which it shows.
-fn settled<T>(looks: &[Option<T>], same: impl Fn(&T, &T) -> bool) -> Option<usize> {
+/// even distances: where a layer rests between coming and going. A rest where
+/// it is `seen` comes before any other: one that waits outside the canvas has
+/// not settled there. Without a rest, the last look at which it shows.
+fn settled<T>(looks: &[Option<T>], same: impl Fn(&T, &T) -> bool, seen: impl Fn(&T) -> bool) -> Option<usize> {
+    let seen = |i: usize| looks[i].as_ref().is_some_and(&seen);
     let mut best: Option<(usize, usize)> = None;
     let mut from = 0;
     for i in 0..looks.len() {
@@ -29,11 +33,14 @@ fn settled<T>(looks: &[Option<T>], same: impl Fn(&T, &T) -> bool) -> Option<usiz
         if !holds {
             from = i;
         }
-        if holds && best.is_none_or(|(a, b)| i - from > b - a) {
+        if holds && best.is_none_or(|(a, b)| (seen(i), i - from) > (seen(b), b - a)) {
             best = Some((from, i));
         }
     }
-    best.map(|(a, b)| (a + b) / 2).or_else(|| looks.iter().rposition(Option::is_some))
+    // One that only ever rests outside, and is seen on its way, is looked at on its way.
+    let moving = (0..looks.len()).rev().find(|i| seen(*i));
+    let rest = best.filter(|(a, _)| seen(*a) || moving.is_none()).map(|(a, b)| (a + b) / 2);
+    rest.or(moving).or_else(|| looks.iter().rposition(Option::is_some))
 }
 
 impl Workspace {
@@ -41,25 +48,29 @@ impl Workspace {
     /// many more there are than are told. The edit is made already: what
     /// cannot be said is left out and is no error.
     pub(super) fn where_landed(&mut self, project: &str, commit: &Commit, states: Option<BeforeAfter>) -> (Vec<LandedLayer>, usize) {
-        self.landed_in(project, commit, states).unwrap_or_default()
+        let again = |ws: &mut Workspace| -> Result<BeforeAfter> {
+            let conn = ws.open(project)?;
+            Ok((store::replay(&conn, Some(commit.parent))?.1, store::replay(&conn, Some(commit.revision))?.1))
+        };
+        let Some((was, now)) = states.or_else(|| again(self).ok()) else { return Default::default() };
+        let layers = changed(&was, &now);
+        let told = self.landed_in(project, &now, &layers[..layers.len().min(MOST)]).unwrap_or_default();
+        // Whatever the reason, what is not told is counted.
+        let more = layers.len() - told.len();
+        (told, more)
     }
 
-    fn landed_in(&mut self, project: &str, commit: &Commit, states: Option<BeforeAfter>) -> Result<(Vec<LandedLayer>, usize)> {
+    fn landed_in(&mut self, project: &str, now: &State, layers: &[&Layer]) -> Result<Vec<LandedLayer>> {
         let conn = self.open(project)?;
-        let (was, now) = match states {
-            Some(states) => states,
-            None => (store::replay(&conn, Some(commit.parent))?.1, store::replay(&conn, Some(commit.revision))?.1),
-        };
-        let mut layers = changed(&was, &now);
-        let more = layers.len().saturating_sub(MOST);
-        layers.truncate(MOST);
         let rate = now.timeline.as_ref().map(|tl| tl.frame_rate);
-        let total = if rate.is_some() { timeline::frames(&now)? } else { 0 };
+        let total = if rate.is_some() { timeline::frames(now)? } else { 0 };
         let mut fonts = std::mem::take(&mut self.fonts);
         let mut assets = Assets::new(&conn, &mut fonts);
-        let told = layers.into_iter().filter_map(|layer| self.landed_layer(&mut assets, &now, layer, rate, total).ok()).collect();
+        let since = std::time::Instant::now();
+        let in_time = layers.iter().enumerate().take_while(|(i, _)| *i == 0 || since.elapsed() < TIME);
+        let told = in_time.filter_map(|(_, layer)| self.landed_layer(&mut assets, now, layer, rate, total).ok()).collect();
         self.fonts = fonts;
-        Ok((told, more))
+        Ok(told)
     }
 
     fn landed_layer(&mut self, assets: &mut Assets, state: &State, layer: &Layer, rate: Option<Time>, total: i64) -> Result<LandedLayer> {
@@ -78,7 +89,8 @@ impl Workspace {
                 .collect::<Result<Vec<_>>>()?;
             let near = |a: f64, b: f64, by: f64| (a - b).abs() < by;
             let same = |(a, p): &(Rect, f64), (b, q): &(Rect, f64)| near(a.x0, b.x0, 0.5) && near(a.y0, b.y0, 0.5) && near(a.x1, b.x1, 0.5) && near(a.y1, b.y1, 0.5) && near(*p, *q, 0.01);
-            let at = settled(&looks, same);
+            let (width, height) = (state.canvas.width as f64, state.canvas.height as f64);
+            let at = settled(&looks, same, |(b, _)| b.x1 > 0.0 && b.y1 > 0.0 && b.x0 < width && b.y0 < height);
             out.frame = at.map(|i| frames[i]);
             at.and_then(|i| looks[i].as_ref().map(|l| l.0))
         } else {
@@ -102,11 +114,15 @@ mod tests {
 
     #[test]
     fn a_layer_settles_where_it_stays_longest() {
-        let at = |looks: &[i32]| settled(&looks.iter().map(|v| (*v >= 0).then_some(*v)).collect::<Vec<_>>(), |a, b| a == b);
+        // From 100 on it is outside the canvas.
+        let at = |looks: &[i32]| settled(&looks.iter().map(|v| (*v >= 0).then_some(*v)).collect::<Vec<_>>(), |a, b| a == b, |v| *v < 100);
         assert_eq!(at(&[1, 2, 3, 5, 5, 5, 5, 5, 2, 1]), Some(5), "in, rest, out");
         assert_eq!(at(&[0, 0, 3, 5, 5, 5]), Some(4), "the longer rest");
         assert_eq!(at(&[1, 2, 3, 4]), Some(3), "never at rest: as it ends");
         assert_eq!(at(&[1, 2, 3, -1, -1]), Some(2), "and still shows");
         assert_eq!((at(&[-1, -1]), at(&[]), at(&[7])), (None, None, Some(0)));
+        assert_eq!(at(&[100, 100, 100, 100, 100, 50, 20, 20]), Some(6), "waiting outside is not where it settles");
+        assert_eq!(at(&[100, 100, 100, 50, 20, 100, 100]), Some(4), "never at rest inside: where it was last seen");
+        assert_eq!(at(&[100, 100, 100]), Some(1), "never seen at all");
     }
 }

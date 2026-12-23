@@ -2762,7 +2762,8 @@ pub struct Applied {
     /// in paint order; at most 20.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<LandedLayer>,
-    /// How many more it changed than `layers` has.
+    /// How many more it changed than `layers` has: past the first 20, not
+    /// measured in the time there is for that, or not to be measured.
     #[serde(default, skip_serializing_if = "nothing")]
     pub more_layers: usize,
 }

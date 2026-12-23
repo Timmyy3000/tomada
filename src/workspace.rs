@@ -2858,6 +2858,10 @@ impl Workspace {
         if let Some(drawn) = self.laid.get(&key) {
             return Ok(drawn.clone());
         }
+        // What is kept for frames has the layers of one state, and those asked for since: not without end.
+        if self.laid.len() > 4 * state.layers.len() + 1000 {
+            self.laid.clear();
+        }
         let drawn = Arc::new(Self::lay_with(assets, layer, state, rate)?);
         self.laid.insert(key, drawn.clone());
         Ok(drawn)
@@ -2993,7 +2997,7 @@ impl Workspace {
         self.effects.spent.clear();
         let state = &*order::shown(state);
         let mut scene = self.scene(conn, state)?;
-        scene.files = self.effect_files(conn, state, &[], None)?;
+        scene.files = self.effect_files(conn, state, &[], None, None)?;
         self.composite(&scene, None, &[], &vec![Some(0); scene.layers.len()], None)
     }
 
@@ -3123,7 +3127,12 @@ impl Workspace {
         let clock = timing::start();
         stall::stage("laying the frame out");
         let tl = timeline::of(state)?;
-        let stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
+        let mut stacks = timeline::stacks(tl, library, state.canvas, first, end)?;
+        // A frame nobody asked for is passed by, as if it were in the cache, and shows nothing: a
+        // clip that is in none of the others need not have its file, nor its effects be allowed.
+        let passed: Vec<bool> = (first..end).map(|k| these.is_some_and(|t| !t.contains(&k))).collect();
+        stacks.iter_mut().zip(&passed).filter(|(_, passed)| **passed).for_each(|(stack, _)| stack.clear());
+        let stacks = stacks;
         stall::clips(stacks.first().map_or(0, Vec::len));
         let clock = timing::add("prepare: find the clips of each frame", clock);
         let mut scene = self.scene(conn, state)?;
@@ -3153,7 +3162,7 @@ impl Workspace {
         }
         let clock = timing::add("prepare: check the media files", clock);
         stall::stage("reading the effect files");
-        let effect_files = self.effect_files(conn, state, &stacks, Some((first, end)))?;
+        let effect_files = self.effect_files(conn, state, &stacks, Some((first, end)), these)?;
         scene.files = effect_files.clone();
         stall::stage("placing the clips");
         // The matte each masked clip reads, a file like any other.
@@ -3258,8 +3267,6 @@ impl Workspace {
         // compositing, but reaching it again would cost a seek.
         let preview = end - first == 1;
         let remember = preview && !clean;
-        // One nobody asked for is passed by, as if it were in the cache.
-        let passed: Vec<bool> = (first..end).map(|k| these.is_some_and(|t| !t.contains(&k))).collect();
         let kept: Vec<bool> = stacks.iter().zip(&direct).zip(&passed).map(|((stack, direct), passed)| !passed && (!direct || (preview && !stack.is_empty()))).collect();
         let mut keys: Vec<Option<Key>> = vec![None; stacks.len()];
         // The decoder named in the keys: the one an earlier process noted, until something decodes.
@@ -3470,7 +3477,7 @@ impl Workspace {
             for (nth, (clip, source)) in stack.iter().copied().enumerate().filter(|(_, (clip, _))| !stills.contains_key(clip)) {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
-                let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
+                let run = || stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
                 // Read on a thread beside this one, or here: a clip stays with what it began with.
                 let waiting = if preview || readers.contains_key(&clip) {
                     0
@@ -3478,10 +3485,12 @@ impl Workspace {
                     1
                 } else {
                     let pixels = |of: &Source| of.width as usize * of.height as usize;
-                    let sharing = stacks[offset..].iter().take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
+                    let sharing = stacks[offset..].iter().zip(&passed[offset..]).filter(|(_, passed)| !**passed).map(|(s, _)| s).take_while(|s| s.iter().any(|(c, _)| *c == clip)).map(Vec::len).max().unwrap_or(1);
                     frames_ahead(sharing, pixels(&files[&clip]), mattes.get(&clip).map_or(0, pixels)).max(ahead.contains_key(&clip) as usize)
                 };
-                if waiting > 0 {
+                // Of frames apart from each other only those are read, however large, on a thread that
+                // a cancel can end while it is still on its way to the next.
+                if waiting > 0 || (these.is_some() && !preview) {
                     let rising = |mut frames: Vec<i64>| {
                         frames.sort_unstable();
                         frames.dedup();
@@ -3492,7 +3501,7 @@ impl Workspace {
                         let (width, height) = (of.width, of.height);
                         // Which of them go out as they are and which are drawn.
                         let mut uses: HashMap<i64, (bool, bool)> = HashMap::new();
-                        let shown = stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
+                        let shown = stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f)));
                         for (i, frame) in shown.filter(|(i, _)| *i == 0 || !expected[offset + i]) {
                             let of = uses.entry(frame).or_default();
                             (of.0, of.1) = (of.0 || direct[offset + i], of.1 || !direct[offset + i]);
@@ -3535,7 +3544,7 @@ impl Workspace {
                 let (clip, source) = stack[0];
                 let clock = timing::start();
                 let rgb = &match ahead.get_mut(&clip) {
-                    Some(ahead) => ahead.frame(source)?.whole()?,
+                    Some(ahead) => ahead.frame_unless(source, &|| job.check())?.whole()?,
                     None => Arc::new(readers.get_mut(&clip).expect("opened above").frame(source)?.to_vec()),
                 };
                 timing::add("decode: read a source frame", clock);
@@ -3577,7 +3586,7 @@ impl Workspace {
                 }
                 let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)) };
                 let clock = timing::start();
-                let made = ahead.frame(source)?.drawn(files[&clip].width, files[&clip].height)?;
+                let made = ahead.frame_unless(source, &|| job.check())?.drawn(files[&clip].width, files[&clip].height)?;
                 timing::add("decode: wait for a source frame", clock);
                 Ok(made)
             };
@@ -3605,7 +3614,7 @@ impl Workspace {
                                 let mut size = (mattes[&clip].width, mattes[&clip].height);
                                 let before = kept_mattes.iter().find(|(of, f, _)| live && *f == frame && Some(of) == m.matte.as_ref()).map(|(_, _, made)| made.clone());
                                 let alpha = match (matte_ahead.get_mut(&clip), held.get(&(m.matte.clone().unwrap_or_default(), frame)).or(before.as_ref())) {
-                                    (Some(ahead), _) => ahead.frame(frame)?,
+                                    (Some(ahead), _) => ahead.frame_unless(frame, &|| job.check())?,
                                     (None, Some(matte)) => {
                                         size = (matte.width, matte.height);
                                         Arc::new(mask::brightness(&matte.data, 4))

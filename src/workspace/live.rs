@@ -239,7 +239,7 @@ impl Workspace {
     pub fn live_prepare(&mut self, film: &Film) {
         let _ = self.scene(&film.conn, &film.state);
         if let Ok(stacks) = timeline::of(&film.state).and_then(|tl| timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)) {
-            let _ = self.effect_files(&film.conn, &film.state, &stacks, Some((0, film.frames)));
+            let _ = self.effect_files(&film.conn, &film.state, &stacks, Some((0, film.frames)), None);
         }
     }
 

@@ -135,6 +135,13 @@ fn a_logo_lies_over_video_and_lets_it_through() {
         assert!(near(at(&rgb, 80, 20), solid, 1) && near(at(&rgb, 300, 20), BLUE, 1), "{solid:?}: {:?} {:?}", at(&rgb, 80, 20), at(&rgb, 300, 20));
         s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
     }
+    // A live preview shows the same, and keeps no decoder for the picture.
+    let film = s.ws.live_film(P, None).unwrap();
+    let live = s.ws.live_frame(&film, 10, (W as u32, H as u32)).unwrap();
+    assert!(live.chunks_exact(live.len() / (W * H)).zip(s.frame(10).chunks_exact(3)).all(|(a, b)| near(a[..3].try_into().unwrap(), b.try_into().unwrap(), 2)));
+    s.ws.live_ahead(&film, 10, || false).unwrap();
+    assert!(s.ws.live_held().0 <= 1, "{:?}", s.ws.live_held());
+    s.ws.live_rest();
     // A film with it renders like its frames.
     let range = s.ws.render_range(P, "r.mkv", None, Some(Time::ZERO), Some(Time::int(1)), false, true).unwrap();
     let clean = s.ws.render_range_clean(P, "c.mkv", None, Some(Time::ZERO), Some(Time::int(1)), false, true).unwrap();

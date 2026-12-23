@@ -125,6 +125,11 @@ fn a_moving_layer_is_measured_where_it_settles() {
     let boxes = s.call("layer_inspect", json!({ "frame": told["frame"] }));
     assert_eq!(boxes["items"][0]["bounds"], told["bounds"]);
 
+    // Waiting outside for longer than it rests inside, it is judged by where it rests.
+    let slide = json!([{ "at": 0, "value": at(-200) }, { "at": 3, "value": at(-200) }, { "at": "13/4", "value": at(100) }]);
+    let done = s.edit(json!([keys("position", slide)]));
+    assert_eq!((&done["layers"][0]["bounds"], done["layers"][0].get("outside")), (&bounds(100.0, 50.0), None));
+
     // Its group is moved: the layers in it are told, by where that takes them.
     let ops = json!([{ "op": "set_layer", "layer": "a", "group": "g" }]);
     s.edit(ops);
@@ -156,7 +161,9 @@ fn words_and_long_lists() {
 
     let many: Vec<Value> = (0..25).map(|i| s.put(&format!("m{i}"), i as f64, 0.0)).collect();
     let done = s.edit(json!(many));
-    assert_eq!((done["layers"].as_array().unwrap().len(), &done["more_layers"]), (20, &json!(5)));
+    let (told, more) = (done["layers"].as_array().unwrap().len(), done["more_layers"].as_u64().unwrap() as usize);
+    // Those there was no time for are among the rest.
+    assert!((1..=20).contains(&told) && told + more == 25, "{told} and {more}");
 }
 
 /// A shape without a file: stored as an SVG of the project, so the op kept is one every engine knows.

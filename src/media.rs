@@ -1452,8 +1452,21 @@ impl<T: Clone + Send + 'static> Ahead<T> {
     }
 
     pub fn frame(&mut self, frame: i64) -> Result<T> {
+        self.frame_unless(frame, &|| Ok(()))
+    }
+
+    /// [`Ahead::frame`], asking `stop` now and then while the decoder is on
+    /// its way there. Its error ends the wait, and with this the decoder.
+    pub fn frame_unless(&mut self, frame: i64, stop: &dyn Fn() -> Result<()>) -> Result<T> {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
         while self.held.as_ref().is_none_or(|(at, _)| *at < frame) {
-            let next = self.made.as_ref().and_then(|made| made.recv().ok());
+            let next = loop {
+                match self.made.as_ref().map(|made| made.recv_timeout(std::time::Duration::from_millis(50))) {
+                    Some(Err(Timeout)) => stop()?,
+                    Some(Ok(next)) => break Some(next),
+                    _ => break None,
+                }
+            };
             self.held = Some(next.ok_or_else(|| err(format!("the decoder stopped before source frame {frame}")))??);
             self.coming.pop();
         }
