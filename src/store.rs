@@ -500,6 +500,9 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
     let steps = (start..end).rev().map(|i| {
         let rev = &all[chain[i] as usize];
         let (at, changes) = notes.remove(&rev.revision).unwrap_or_default();
+        // An undo is spoken of as the edit it took back.
+        let of = rev.undoes.and_then(|edit| all.get(edit as usize)).unwrap_or(rev);
+        let label = of.label.clone();
         HistoryStep {
             revision: rev.revision,
             parent: rev.parent,
@@ -508,7 +511,8 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
             redoes: rev.redoes,
             restores: goes_back_to(&rev.ops).filter(|_| rev.kind != RevisionKind::Undo),
             batch_id: rev.batch_id.clone(),
-            label: rev.label.clone().or_else(|| all.get(rev.undoes? as usize)?.label.clone()),
+            did: if label.is_none() { crate::history::did(&of.ops) } else { Vec::new() },
+            label,
             author: author(&tx, rev.revision),
             at: at.and_then(crate::history::moment),
             undone: taken_back.contains(&rev.revision) && !there.contains(&rev.revision),
@@ -1121,11 +1125,19 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     let mut nothing = None;
     let mut held = crate::locks::Held::default();
     for (i, op) in ops.iter().enumerate() {
+        let drawn;
         let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
         let transitions = transitions_of(&state);
         let refused = |mut e: Error| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
+        };
+        let op = match with_file(&tx, op).map_err(refused)? {
+            Some(made) => {
+                drawn = made;
+                &drawn
+            }
+            None => op,
         };
         let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
             Ok(done) => done,
@@ -1175,6 +1187,33 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
     Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, Some((base.state, state))))
+}
+
+/// A shape given as a path: the same op with an SVG of the project in its
+/// place, stored with the edit. What is kept is an op every engine knows.
+fn with_file(tx: &Connection, op: &Op) -> Result<Option<Op>> {
+    let Op::AddVector { svg, path, fill, x, y, scale, .. } = op else { return Ok(None) };
+    let wrong = |why: &str| Err(Error::new(Code::InvalidOp, format!("add_vector {why}")));
+    let Some(d) = path else {
+        if fill.is_some() {
+            return wrong("takes fill with path; the paths of an SVG have their own, and update_path changes it");
+        }
+        if svg.is_empty() {
+            return wrong("needs path, SVG path data such as \"M0 0H200V80H0Z\", or svg, the hash of an SVG from asset_import");
+        }
+        return Ok(None);
+    };
+    if !svg.is_empty() {
+        return wrong("takes svg or path, not both");
+    }
+    let (file, corner) = svg::file_of(d, fill.as_deref().unwrap_or("#ffffff"))?;
+    let hash = embed(tx, "shape.svg", AssetKind::Svg, file.as_bytes())?.hash;
+    let mut made = op.clone();
+    if let Op::AddVector { svg, path, fill, x: left, y: top, .. } = &mut made {
+        (*svg, *path, *fill) = (hash, None, None);
+        (*left, *top) = (x + corner.0 * scale, y + corner.1 * scale);
+    }
+    Ok(Some(made))
 }
 
 /// Keep the notes of a commit for a retry of its batch, beside the history as
@@ -1501,6 +1540,14 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
     if bytes.len() as u64 > MAX_ASSET_BYTES {
         return Err(Error::new(Code::InvalidRequest, format!("asset is {} bytes; the limit for an embedded asset is {MAX_ASSET_BYTES}", bytes.len())));
     }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
+    let info = embed(&tx, name, kind, bytes)?;
+    tx.commit().map_err(db)?;
+    Ok(info)
+}
+
+/// [`import_asset`] as part of a larger change.
+fn embed(tx: &Connection, name: &str, kind: AssetKind, bytes: &[u8]) -> Result<AssetInfo> {
     let (width, height) = match kind {
         AssetKind::Image => {
             let img = image::decode_png(bytes)?;
@@ -1516,7 +1563,6 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
         }
     };
     let hash = sha256_hex(bytes);
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db)?;
     let known: Option<String> = tx.query_row("SELECT kind FROM assets WHERE hash = ?1", [&hash], |r| r.get(0)).optional().map_err(db)?;
     let kind_name = match kind {
         AssetKind::Font => "font",
@@ -1529,7 +1575,6 @@ pub fn import_asset(conn: &mut Connection, name: &str, kind: AssetKind, bytes: &
             return Err(Error::new(Code::InvalidRequest, format!("embedding this asset would pass the project budget of {MAX_EMBEDDED_BYTES} bytes ({used} used)")));
         }
         tx.execute("INSERT INTO assets VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![hash, kind_name, name, bytes, width, height]).map_err(db)?;
-        tx.commit().map_err(db)?;
     } else if known.as_deref() != Some(kind_name) {
         return Err(Error::new(Code::InvalidRequest, "these bytes are already embedded as a different kind"));
     }

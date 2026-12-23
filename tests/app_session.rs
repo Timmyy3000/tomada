@@ -272,7 +272,7 @@ fn an_agent_edits_the_project_the_user_has_open() {
     write_session(home.path(), 31, json!([{ "path": other.file("open.toma"), "branch": "main", "revision": 0 }]));
 
     let mut mcp = Mcp::start(home.path(), cwd.path(), &["--no-cache"]);
-    assert!(mcp.instructions.contains("call app_session first"));
+    assert!(mcp.instructions.contains("app_session is only for the project they have open"));
     let listed = mcp.request("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     let listed = tools.iter().find(|t| t["name"] == "app_session").unwrap();

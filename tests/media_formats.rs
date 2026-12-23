@@ -37,7 +37,7 @@ const PICTURE: [&str; 4] = ["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:du
 const SOUND: [&str; 4] = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1"];
 
 fn clip(hash: &str, stream: Stream) -> Op {
-    Op::AddClip { id: Some("a".into()), media: hash.into(), stream, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None }
+    Op::AddClip { id: Some("a".into()), media: hash.into(), stream, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false }
 }
 
 /// Every container the engine takes, picture and sound, is still imported, drawn and heard.
@@ -69,7 +69,7 @@ fn every_accepted_format_still_imports() {
         ("aiff.wav", sound(&["-f", "aiff"])),
         ("w64.wav", sound(&["-f", "w64"])),
     ];
-    assert!(tomada::media::EXTENSIONS.iter().all(|e| files.iter().any(|(name, _)| name.ends_with(e))), "one of each");
+    assert!(tomada::media::EXTENSIONS.iter().filter(|e| !tomada::still::EXTENSIONS.contains(e)).all(|e| files.iter().any(|(name, _)| name.ends_with(e))), "one of each");
     for (name, args) in &files {
         ffmpeg(&args.iter().map(String::as_str).collect::<Vec<_>>(), &root.0.join(name));
     }
@@ -153,7 +153,7 @@ fn a_file_that_points_to_others_is_refused_and_not_followed() {
     ws.media_import("p.toma", "real.mp4").unwrap();
     // By every name the engine takes, since the name is no guide to the content.
     for (list, text) in &lists {
-        for extension in ["mp4", "mkv", "wav"] {
+        for extension in ["mp4", "mkv", "wav", "png", "webp"] {
             let name = format!("{list}.{extension}");
             std::fs::write(root.0.join(&name), text).unwrap();
             let e = ws.media_import("p.toma", &name).expect_err(&name);

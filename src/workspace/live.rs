@@ -39,6 +39,8 @@ impl Workspace {
     pub fn live_limit(&mut self, limit: u64) {
         let shares = budget::shares(limit);
         (self.warm.most, self.warm.threads) = (shares.decoders, budget::THREADS[0]);
+        self.live_shares = (shares.decoders, shares.pictures);
+        self.pictures.limit(shares.pictures);
         self.sources.limit(shares.frames);
         self.small.limit(shares.copies);
     }
@@ -50,7 +52,8 @@ impl Workspace {
         let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
         let mut turns: Vec<(Time, bool, u64)> = Vec::new();
         for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c)) {
-            for hash in std::iter::once(&c.media).chain(c.mask.as_ref().and_then(|m| m.matte.as_ref())) {
+            // A picture that holds still takes no decoder.
+            for hash in Some(&c.media).filter(|_| !c.still).into_iter().chain(c.mask.as_ref().and_then(|m| m.matte.as_ref())) {
                 let Some(video) = library.get(hash).and_then(|media| media.info.video.as_ref()) else { continue };
                 let pixels = u64::from(video.width) * u64::from(video.height);
                 turns.push((c.start.minus(Time::int(AHEAD_SECONDS))?, true, pixels));
@@ -93,6 +96,12 @@ impl Workspace {
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library(&conn)?;
+        // A film with pictures in it keeps room for them, taken from the decoders.
+        let (decoders, pictures) = self.live_shares;
+        if self.warm.live {
+            let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
+            self.warm.most = decoders - if some { pictures as u64 } else { 0 };
+        }
         self.warm.threads = self.live_threads(&state, &library)?;
         Ok(Film { project: project.to_string(), revision, conn, state, library, frames, frame_rate })
     }
@@ -132,7 +141,7 @@ impl Workspace {
             }
             let c = &tl.clips[*clip];
             let matte = mask::matte_frame(c, &film.library, *source)?.map(|(_, frame)| frame).zip(c.mask.as_ref().and_then(|m| m.matte.as_ref()));
-            for (frame, hash) in std::iter::once((*source, &c.media)).chain(matte) {
+            for (frame, hash) in Some((*source, &c.media)).filter(|_| !c.still).into_iter().chain(matte) {
                 let Some(media) = film.library.get(hash) else { continue };
                 let Some(video) = media.info.video.as_ref() else { continue };
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
@@ -238,7 +247,7 @@ impl Workspace {
     pub fn live_prepare(&mut self, film: &Film) {
         let _ = self.scene(&film.conn, &film.state);
         if let Ok(stacks) = timeline::of(&film.state).and_then(|tl| timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)) {
-            let _ = self.effect_files(&film.conn, &film.state, &stacks, Some((0, film.frames)));
+            let _ = self.effect_files(&film.conn, &film.state, &stacks, Some((0, film.frames)), None);
         }
     }
 
@@ -250,13 +259,14 @@ impl Workspace {
             for (k, stack) in (0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)?) {
                 for (clip, source) in stack {
                     let c = &tl.clips[clip];
-                    for (hash, source) in std::iter::once((c.media.clone(), source)).chain(mask::matte_frame(c, &film.library, source)?) {
+                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still).into_iter().chain(mask::matte_frame(c, &film.library, source)?) {
                         plan.entry((hash, source.div_euclid(PIECE) * PIECE)).or_insert((k, k)).1 = k;
                     }
                 }
             }
             self.small_plan = Some((film.project.clone(), film.revision, plan));
         }
+        self.live_pictures(film, frame)?;
         let plan = self.small_plan.as_ref().map(|(_, _, plan)| plan).expect("made above");
         let away = |(first, last): &(i64, i64)| (first - frame).max(frame - last).max(0);
         let near: HashMap<(String, i64), i64> = plan.iter().map(|(key, shown)| (key.clone(), away(shown))).collect();
@@ -275,6 +285,28 @@ impl Workspace {
             pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix });
         }
         self.small.want(pieces, near);
+        Ok(())
+    }
+
+    /// Have the film's pictures read beside the preview, those nearest to `frame` first.
+    fn live_pictures(&mut self, film: &Film, frame: i64) -> Result<()> {
+        let tl = timeline::of(&film.state)?;
+        let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
+        let mut near: Vec<(i64, Wanted)> = Vec::new();
+        let mut folders = HashMap::new();
+        for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.still && !hidden(c)) {
+            let (first, end) = (timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.start.plus(c.duration)?)?);
+            let Some(info) = film.library.get(&c.media).map(|m| &m.info).filter(|_| first < end) else { continue };
+            let (Some(video), Ok(file)) = (info.video.clone(), self.locate_in(info, &mut folders)) else { continue };
+            // As it is at the first of its frames that comes.
+            let placed = timeline::placed_at_frame(tl, i, &film.library, film.state.canvas, frame.clamp(first, end - 1))?;
+            let size = still_size_of(c, &video, &placed);
+            // Those ahead before those behind.
+            let away = if end <= frame { film.frames + frame - end } else { (first - frame).max(0) };
+            near.push((away, Wanted { media: c.media.clone(), file, video, size }));
+        }
+        near.sort_by_key(|(away, _)| *away);
+        self.pictures.want(near.into_iter().map(|(_, wanted)| wanted).collect());
         Ok(())
     }
 
@@ -313,6 +345,7 @@ impl Workspace {
         self.small.halt();
         self.warm.clear();
         self.sources.clear();
+        self.pictures.clear();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release();
         }
@@ -324,6 +357,12 @@ impl Workspace {
     pub fn live_memory(&self) -> (u64, u32, usize, usize) {
         let kept = self.warm.kept.lock().unwrap_or_else(|e| e.into_inner());
         (kept.iter().filter_map(|(k, _)| k.takes()).sum(), self.warm.threads, self.sources.held().0, self.small.held().1)
+    }
+
+    /// Bytes and pictures held of clips that hold still, and files read for them. For tests.
+    #[doc(hidden)]
+    pub fn pictures_held(&self) -> (usize, usize, usize) {
+        self.pictures.held()
     }
 
     /// Bytes of textures held on the graphics card between frames. For tests.

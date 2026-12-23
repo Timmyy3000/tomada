@@ -19,7 +19,7 @@ use crate::live::budget;
 use crate::contract::{AudioInfo, Code, Error, MediaInfo, Result, Time, VideoInfo};
 
 /// Containers `media_import` accepts, by file extension.
-pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg"];
+pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg", "png", "jpg", "jpeg", "webp"];
 
 /// The demuxers a source file may be read with: those of [`EXTENSIONS`], and
 /// no other. FFmpeg goes by a file's content, not its name, and some formats
@@ -44,7 +44,7 @@ fn ffprobe(args: &[&str], file: &Path) -> Command {
     c
 }
 
-const READS: &str = "The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, and MPEG-TS, AVI, AIFF and W64 under one of those names, by what they hold and not by their name, and never playlists or other files that point to more files. Convert it to one of those and import that";
+const READS: &str = "The engine reads MP4, MOV, M4V, M4A, MKV, WebM, WAV, MP3, FLAC, AAC and OGG files, PNG, JPEG and WebP pictures, and MPEG-TS, AVI, AIFF and W64 under one of those names, by what they hold and not by their name, and never playlists or other files that point to more files. Convert it to one of those and import that";
 
 /// What went wrong with `file`, in FFmpeg's words, or in ours when it is not
 /// one of the containers the engine reads.
@@ -183,7 +183,7 @@ pub struct Index {
 /// Whether how `video` is read turns on what its file says of its matrix.
 /// Below [`HD`] lines the decoded frames tell as much, except of VP8.
 pub fn asks_matrix(video: &VideoInfo) -> bool {
-    video.height >= HD || video.codec == "vp8"
+    video.still.is_none() && (video.height >= HD || video.codec == "vp8")
 }
 
 /// What files say of their videos' matrices, for indexes made before that
@@ -336,11 +336,61 @@ impl Drop for Counting {
     }
 }
 
+/// Name `file` as the input of a command that reads it as a picture of the
+/// kind found in it, and as nothing else.
+fn still_input(c: &mut Command, file: &Path, demuxer: &str) {
+    c.args(["-max_pixels", "64000000", "-f", demuxer, "-protocol_whitelist", "file", "-i"]).arg(file);
+}
+
+/// What ffprobe says of a picture file's one stream.
+pub(crate) fn still_stream(file: &Path, demuxer: &str) -> Result<Value> {
+    let mut c = Command::new(program("TOMADA_FFPROBE", "ffprobe"));
+    c.args(["-v", "error", "-show_streams", "-of", "json"]);
+    still_input(&mut c, file, demuxer);
+    let said: Value = serde_json::from_slice(&output_of(c, "reading", Some(file))?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
+    let first = said["streams"].as_array().and_then(|s| s.first()).cloned();
+    first.ok_or_else(|| err(format!("{:?} holds no picture", file.file_name().unwrap_or_default().to_string_lossy())))
+}
+
+/// A picture file's rows from the top as they lie in it, RGBA8 with straight alpha.
+pub(crate) fn still_rows(file: &Path, demuxer: &str, width: usize, height: usize, mut each: impl FnMut(usize, &[u8])) -> Result<()> {
+    let mut c = ffmpeg();
+    // One cut off half-way is refused, not filled up with grey.
+    c.args(["-noautorotate", "-xerror", "-err_detect", "explode"]);
+    still_input(&mut c, file, demuxer);
+    // JPEG and WebP are BT.601 at every size. RGB is passed as it is.
+    c.args(["-map", "0:v:0", "-vf", "scale=in_color_matrix=bt601:flags=accurate_rnd+full_chroma_int+bitexact,format=rgba", "-frames:v", "1", "-f", "rawvideo", "-"]);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = spawn(c)?;
+    let mut stdout = std::io::BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
+    let mut row = vec![0u8; width * 4];
+    let read = (0..height).try_for_each(|y| stdout.read_exact(&mut row).map(|_| each(y, &row)));
+    if read.is_err() {
+        let _ = child.kill();
+    }
+    // What it says at its end counts as much as what it gave.
+    drop(stdout);
+    let sound = child.wait().is_ok_and(|status| status.success());
+    read.ok().filter(|_| sound).ok_or_else(|| err(format!("{:?} cannot be read as a picture: it is damaged, or an animation", file.file_name().unwrap_or_default().to_string_lossy())))
+}
+
+/// Whether a stream's pictures have transparency: by the format of their
+/// pixels, or for WebM, whose decoder leaves it out, by its own tag.
+pub(crate) fn has_alpha(s: &Value) -> bool {
+    let format = s["pix_fmt"].as_str().unwrap_or("");
+    let tagged = s["tags"].as_object().is_some_and(|t| t.iter().any(|(k, v)| k.eq_ignore_ascii_case("alpha_mode") && v == "1"));
+    tagged || ["yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "vuya", "ayuv"].iter().any(|with| format.starts_with(with))
+}
+
 /// Read a file's streams and index its video timestamps. The video's frame
 /// times come from its packets when its codec allows (see
 /// [`ONE_FRAME_PER_PACKET`]) and from decoding it otherwise; the sound is
 /// decoded to count its samples, side by side with the video.
 pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Result<(MediaInfo, Index)> {
+    // A picture by what it holds, whatever its name says.
+    if let Some(demuxer) = crate::still::demuxer(file) {
+        return crate::still::probe(file, demuxer, hash, name, path, bytes);
+    }
     let c = ffprobe(&["-show_streams", "-of", "json"], file);
     let streams: Value = serde_json::from_slice(&output_of(c, "reading", Some(file))?).map_err(|e| err(format!("ffprobe output is unreadable: {e}")))?;
     let streams = streams["streams"].as_array().cloned().unwrap_or_default();
@@ -392,6 +442,15 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
             if s["sample_aspect_ratio"].as_str().is_some_and(|a| a != "1:1" && a != "0:1") {
                 warnings.push("pixels are not square; the stored pixel grid is used as is".to_string());
             }
+            if has_alpha(s) {
+                // FFmpeg's own decoders of these two leave the transparency out.
+                let decoder = match s["codec_name"].as_str() {
+                    Some("vp9") => "-c:v libvpx-vp9 ",
+                    Some("vp8") => "-c:v libvpx ",
+                    _ => "",
+                };
+                warnings.push(format!("this video has transparency, which is not drawn: it shows as a whole rectangle. To keep the cutout, write its transparency to a grey video (ffmpeg {decoder}-i {name:?} -vf alphaextract -c:v ffv1 matte.mkv), media_import that too, and give its hash to set_mask as matte"));
+            }
             let nominal = nominal.unwrap_or(Time::ZERO);
             let deltas: Vec<i64> = pts.windows(2).map(|w| w[1] - w[0]).collect();
             if deltas.iter().any(|d| *d != deltas[0]) {
@@ -405,6 +464,7 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
                 codec: text(s, "codec_name"),
                 start: ticks(pts[0])?,
                 end: ticks(pts[pts.len() - 1] + last)?,
+                still: None,
             };
             index = Index { time_base: Some(tb), pts, matrix: Some(matrix_of(s)) };
             Some(info)
@@ -1397,8 +1457,21 @@ impl<T: Clone + Send + 'static> Ahead<T> {
     }
 
     pub fn frame(&mut self, frame: i64) -> Result<T> {
+        self.frame_unless(frame, &|| Ok(()))
+    }
+
+    /// [`Ahead::frame`], asking `stop` now and then while the decoder is on
+    /// its way there. Its error ends the wait, and with this the decoder.
+    pub fn frame_unless(&mut self, frame: i64, stop: &dyn Fn() -> Result<()>) -> Result<T> {
+        use std::sync::mpsc::RecvTimeoutError::Timeout;
         while self.held.as_ref().is_none_or(|(at, _)| *at < frame) {
-            let next = self.made.as_ref().and_then(|made| made.recv().ok());
+            let next = loop {
+                match self.made.as_ref().map(|made| made.recv_timeout(std::time::Duration::from_millis(50))) {
+                    Some(Err(Timeout)) => stop()?,
+                    Some(Ok(next)) => break Some(next),
+                    _ => break None,
+                }
+            };
             self.held = Some(next.ok_or_else(|| err(format!("the decoder stopped before source frame {frame}")))??);
             self.coming.pop();
         }
@@ -1690,12 +1763,15 @@ mod probe_tests {
             }
         }
         let encoder = media.find("impl Encoder").unwrap();
-        assert_eq!(media[..encoder].matches("\"-i\"").count(), 1, "`input` alone");
+        assert_eq!(media[..encoder].matches("\"-i\"").count(), 2, "`input` and `still_input` alone");
+        // Both read from the disk and from nowhere else, and a picture as what was found in it.
+        assert_eq!(media[..encoder].matches("\"-protocol_whitelist\", \"file\", \"-i\"]").count(), 2);
+        assert_eq!(media[..encoder].matches("\"-max_pixels\", \"64000000\", \"-f\", demuxer, \"-protocol_whitelist\"").count(), 1);
         // Two of raw pictures and sound, and one of a matte's frames on its pipe.
         assert_eq!(media[encoder..].matches("\"-i\"").count(), 3);
         assert_eq!(media[encoder..].matches("\"-f\", \"matroska\", \"-i\", \"-\"").count(), 1);
         assert_eq!(media[encoder..].matches("\"-f\", \"rawvideo\"").count() + media[encoder..].matches("\"-f\", \"f32le\"").count(), 2);
-        assert_eq!(media.matches("Command::new(").count(), 3, "ffmpeg, ffprobe and the decoder's version");
+        assert_eq!(media.matches("Command::new(").count(), 4, "ffmpeg, ffprobe twice and the decoder's version");
     }
 
     #[test]

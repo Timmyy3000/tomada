@@ -74,7 +74,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             // Source position of the clip's first frame, expressed at the timeline rate.
             let source = c.source_in.plus(Time::int(first).over(fps)?.minus(c.start)?)?.times(fps)?;
             let exact = c.start.times(fps)?.is_integer() && c.duration.times(fps)?.is_integer() && source.is_integer();
+            let still = media.info.video.as_ref().is_some_and(|v| v.still.is_some());
             let available = match (&media.info.video, &media.info.audio) {
+                _ if still => Value::Null,
                 (Some(v), _) if v.frame_rate.is_positive() => {
                     let r = v.frame_rate;
                     range(v.start.times(r)?.as_f64(), v.end.minus(v.start)?.times(r)?.as_f64(), r.as_f64())
@@ -93,9 +95,11 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             cursor = end;
 
             let place = format!("{label} frames {first} .. {end}, source from {} s", c.source_in);
-            let mixed = *stream == Stream::Video && media.info.video.as_ref().is_some_and(|v| v.frame_rate != fps);
+            let mixed = *stream == Stream::Video && media.info.video.as_ref().is_some_and(|v| v.frame_rate != fps && v.still.is_none());
             if !exact {
                 note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada"));
+            } else if still {
+                note(&mut report.approximated, &c.id, format!("{label} frames {first} .. {end}, a picture that holds still; cut points are exact, and the receiving editor chooses how it holds a picture"));
             } else if mixed {
                 let native = media.info.video.as_ref().map(|v| v.frame_rate).unwrap_or(Time::ZERO);
                 note(&mut report.approximated, &c.id, format!("{place}; cut points are exact, but the media is {native} fps on a {fps} fps timeline and the receiving editor chooses which source frame fills each timeline frame"));

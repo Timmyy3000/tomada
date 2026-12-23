@@ -45,7 +45,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn add(id: &str, media: &str, track: u32) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false }
 }
 
 fn key(clip: &str, property: Animated, at: Time, value: Option<f64>, ease: Option<KeyEase>) -> Op {

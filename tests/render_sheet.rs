@@ -152,3 +152,151 @@ fn the_sheet_comes_back_in_the_reply() {
     assert_eq!((frames(&words).len(), &words["picture"]["width"]), (8, &words["width"]));
     assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), before, "nothing is written");
 }
+
+fn why(of: &Value) -> Vec<(i64, Vec<String>)> {
+    let list = of["frames"].as_array().unwrap().iter();
+    list.map(|f| (f["frame"].as_i64().unwrap(), serde_json::from_value(f["why"].clone()).unwrap())).collect()
+}
+
+#[test]
+fn the_frames_that_matter_are_found() {
+    let (_root, mut ws) = film("moments");
+    let edit = |ws: &mut Workspace, at: i64, ops: Value| {
+        let ops: Vec<Op> = serde_json::from_value(ops).unwrap();
+        ws.edit_apply(P, at, &ops, None, None).unwrap();
+    };
+    let said = |ws: &mut Workspace, args: Value| {
+        let mut args = args;
+        (args["output"], args["overwrite"]) = (json!("m.png"), json!(true));
+        call(ws, args).unwrap()
+    };
+    let is = |frame: i64, why: &[&str]| (frame, why.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+    // a: 0 to 60, b: 60 to 180, and the film goes on with the layer to 240.
+    let cuts = said(&mut ws, json!({ "moments": "cuts" }));
+    assert_eq!(why(&cuts), [is(0, &["first of a"]), is(59, &["last of a", "before b"]), is(60, &["after a", "first of b"]), is(179, &["last of b"]), is(180, &["after b"])]);
+    // A dissolve is seen before, in its middle and after, and not at the cut.
+    edit(&mut ws, 1, json!([{ "op": "add_transition", "id": "t", "transition": "dissolve", "from": "a", "to": "b", "before": "1/3", "after": "1/3" }]));
+    let cuts = said(&mut ws, json!({ "moments": "cuts", "end": 3 }));
+    assert_eq!(why(&cuts), [is(0, &["first of a"]), is(49, &["before t"]), is(60, &["middle of t"]), is(70, &["after t"])]);
+
+    // The layer turns from 90 to 240, with a key beyond its end.
+    let own = said(&mut ws, json!({ "of": "dot" }));
+    assert_eq!(why(&own), [is(90, &["first of dot", "rotation key of dot"]), is(239, &["last of dot"])]);
+    // In a group that moves, and with a clip that has keys.
+    edit(&mut ws, 2, json!([
+        { "op": "set_layer", "layer": "dot", "group": "page/card" },
+        { "op": "set_group", "group": "page", "keyframes": [{ "property": "scale", "keys": [{ "at": 4, "value": 1 }, { "at": 5, "value": 2 }] }] },
+        { "op": "set_keyframes", "clip": "b", "property": "opacity", "keys": [{ "at": 1, "value": 1 }, { "at": 2, "value": 0.5 }] },
+    ]));
+    let keys = said(&mut ws, json!({ "moments": "keys" }));
+    assert_eq!(why(&keys), [
+        is(60, &["first of b"]),
+        is(90, &["first of dot", "rotation key of dot", "opacity key of b"]),
+        is(120, &["scale key of page", "opacity key of b"]),
+        is(150, &["scale key of page"]),
+        is(179, &["last of b"]),
+        is(239, &["last of dot"]),
+    ]);
+    for of in ["page", "page/card", "dot"] {
+        assert_eq!(frames(&said(&mut ws, json!({ "of": of }))), [90, 120, 150, 239], "{of}");
+    }
+    assert_eq!(frames(&said(&mut ws, json!({ "of": "b", "moments": "keys" }))), [60, 90, 120, 179]);
+    assert_eq!(frames(&said(&mut ws, json!({ "moments": "all", "start": 4, "end": 6 }))), [120, 150, 179]);
+
+    // Letters one by one: from the first that moves to the last that stops.
+    ws.asset_import(P, "DM Sans", AssetKind::Font).unwrap();
+    let font = ws.project_status(P, None).unwrap().assets.into_iter().find(|a| a.kind == AssetKind::Font).unwrap().hash;
+    edit(&mut ws, 3, json!([
+        { "op": "add_text", "id": "word", "text": "a bcd", "font": font, "size_px": 30, "x": 50, "y": 50, "start": 1, "duration": 3 },
+        { "op": "set_motion", "layer": "word", "motion": { "opacity": { "base": 0, "tracks": [{ "amount": 1, "start": "1/2", "duration": "1/3", "stagger": "1/10", "ease": "linear" }] } } },
+    ]));
+    assert_eq!(why(&said(&mut ws, json!({ "of": "word" }))), [is(30, &["first of word"]), is(45, &["motion of word"]), is(64, &["motion of word"]), is(119, &["last of word"])]);
+
+    // More than fit: the rest begins where it says.
+    let many: Vec<Value> = (0..100).map(|i| json!({ "at": format!("{i}/30"), "value": 1.0 + i as f64 / 100.0 })).collect();
+    edit(&mut ws, 4, json!([{ "op": "set_keyframes", "layer": "dot", "property": "scale", "keys": many }]));
+    let first = said(&mut ws, json!({ "of": "dot" }));
+    assert_eq!((frames(&first).len(), &first["next_start"]), (60, &json!("5")));
+    let rest = said(&mut ws, json!({ "of": "dot", "start": first["next_start"] }));
+    assert_eq!((frames(&rest)[0], rest.get("next_start")), (150, None));
+
+    for (bad, code, why) in [
+        (json!({ "of": "nobody" }), Code::NotFound, "no layer, clip or group"),
+        (json!({ "of": "a", "moments": "keys" }), Code::InvalidRequest, "nothing of that kind happens"),
+        (json!({ "moments": "cuts", "every": 1 }), Code::InvalidRequest, "chooses the frames itself"),
+        (json!({ "of": "dot", "frames": [1] }), Code::InvalidRequest, "chooses the frames itself"),
+    ] {
+        let e = call(&mut ws, bad).unwrap_err();
+        assert!(e.code == code && e.message.contains(why), "{}", e.message);
+    }
+}
+
+/// Sheets of a film with everything a frame can be made of, against each frame alone.
+fn check_film(root: &Root, ws: &mut Workspace, these: &[i64], file: &str) {
+    let said = call(ws, json!({ "frames": these, "output": file, "clean": true })).unwrap();
+    check(root, &said, file, WHOLE);
+}
+
+#[test]
+fn dissolves_mattes_and_large_clips_are_as_in_their_frames() {
+    let (root, mut ws) = film("rich");
+    let ff = |args: &[&str]| {
+        let done = std::process::Command::new("ffmpeg").current_dir(&root.0).args(["-v", "error", "-nostdin", "-y"]).args(args).status().unwrap();
+        assert!(done.success(), "{args:?}");
+    };
+    // Too large to wait for each other in memory, so they are not read ahead in a range.
+    for (name, hue) in [("large1.mp4", "0"), ("large2.mp4", "120")] {
+        ff(&["-f", "lavfi", "-i", &format!("testsrc2=s=6144x3456:r=30:d=3,hue=h={hue}"), "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p", name]);
+    }
+    ff(&["-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=8,format=gray,geq=lum='255*lt(X,40*T)'", "-c:v", "ffv1", "matte.mkv"]);
+    let hash = |ws: &mut Workspace, f: &str| ws.media_import(P, f).unwrap().hash;
+    let (one, two, matte) = (hash(&mut ws, "large1.mp4"), hash(&mut ws, "large2.mp4"), hash(&mut ws, "matte.mkv"));
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "add_transition", "id": "t", "transition": "dissolve", "from": "a", "to": "b", "before": "1/2", "after": "1/2" },
+        { "op": "set_mask", "clip": "a", "mask": { "matte": matte } },
+        { "op": "add_clip", "id": "one", "media": one, "stream": "video", "track": 1, "start": 0, "duration": 3 },
+        { "op": "set_transform", "clip": "one", "scale": 0.3, "x": -100, "y": -50 },
+        { "op": "add_clip", "id": "two", "media": two, "stream": "video", "track": 2, "start": 1, "duration": 2 },
+        { "op": "set_transform", "clip": "two", "scale": 0.3, "x": 100, "y": 50 },
+    ]))
+    .unwrap();
+    ws.edit_apply(P, 1, &ops, None, None).unwrap();
+    check_film(&root, &mut ws, &[2, 20, 46, 55, 60, 70, 74, 80, 88, 100], "rich.png");
+
+    // A cancel is heeded while a decoder is on its way to a frame far ahead.
+    let job = tomada::Job::new();
+    ws.set_job(job.clone());
+    let stop = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        job.cancel();
+        std::time::Instant::now()
+    });
+    let ended = call(&mut ws, json!({ "frames": [1, 88], "clean": true }));
+    let took = stop.join().unwrap().elapsed();
+    if let Err(e) = ended {
+        assert_eq!(e.code, Code::Cancelled, "{}", e.message);
+        assert!(took < std::time::Duration::from_secs(2), "{took:?} after the cancel");
+    }
+}
+
+#[test]
+fn what_no_picture_shows_does_not_stop_a_sheet() {
+    let (root, mut ws) = film("between");
+    std::fs::copy(root.0.join("plate.mp4"), root.0.join("gone.mkv")).unwrap();
+    let mut bytes = std::fs::read(root.0.join("gone.mkv")).unwrap();
+    bytes.push(0);
+    std::fs::write(root.0.join("gone.mkv"), bytes).unwrap();
+    let gone = ws.media_import(P, "gone.mkv").unwrap().hash;
+    // Between the frames asked for: a clip whose file is no longer there, over the others and with a matte that is not either.
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "add_clip", "id": "lost", "media": gone, "stream": "video", "track": 3, "start": "4/3", "duration": "2/3" },
+        { "op": "set_mask", "clip": "lost", "mask": { "matte": gone } },
+    ]))
+    .unwrap();
+    ws.edit_apply(P, 1, &ops, None, None).unwrap();
+    std::fs::remove_file(root.0.join("gone.mkv")).unwrap();
+    check_film(&root, &mut ws, &[0, 39, 60, 100], "between.png");
+    // One that shows it says so.
+    let e = call(&mut ws, json!({ "frames": [0, 45, 100] })).unwrap_err();
+    assert!(e.message.contains("gone.mkv"), "{}", e.message);
+}

@@ -416,7 +416,7 @@ fn titles_scaling_and_ntsc_timing_share_the_same_path() {
     let small = ws.media_import(p, "small.mp4").unwrap();
     assert!(small.audio.is_none());
     let font = ws.asset_import(p, "Inter-Bold.otf", tomada::AssetKind::Font).unwrap().hash;
-    let add = |id: &str, media: &str, stream, track, start, source_in, duration| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
+    let add = |id: &str, media: &str, stream, track, start, source_in, duration| Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false };
     assert_eq!(ws.edit_apply(p, 0, &[add("mute", &small.hash, Stream::Audio, 0, Time::ZERO, Time::ZERO, t(1, 2))], None, None).unwrap_err().code, Code::InvalidOp);
     // Clip times that sit between NTSC frames, a quarter-size insert and a gap at the head.
     ws.edit_apply(

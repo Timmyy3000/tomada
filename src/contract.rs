@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.47.0";
+pub const CONTRACT_VERSION: &str = "0.48.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -502,6 +502,10 @@ pub struct Clip {
     /// Video clips: which part of the picture shows. See [`Mask`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Mask>,
+    /// Video clips: the media is a picture that holds still, so the clip is as
+    /// long as it is wanted and `source_in` stays 0. The engine sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 pub use crate::mask::Mask;
@@ -1341,8 +1345,12 @@ pub enum Op {
         resampler: Option<String>,
         /// How a video clip's picture is sized to the canvas. Default
         /// `stretch`, which the stored form leaves out. See [`Framing`].
+        /// Of a picture that holds still, `fit`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
+        /// Leave this out. The engine sets it for a picture; see [`Clip::still`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        still: bool,
     },
     /// Sets the level of part of an audio clip, or replaces the level change
     /// that has this `id`. Give the interval on the timeline (`start`, `end`)
@@ -2044,8 +2052,20 @@ pub enum Op {
         /// Position in paint order. Top when omitted.
         #[serde(default)]
         index: Option<usize>,
+        /// The hash of an imported SVG. Or, instead of it, `path`.
+        #[serde(default)]
         svg: String,
+        /// SVG path data in canvas pixels, for a shape without a file. It is
+        /// stored as an SVG of the project, and the op with that.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+        /// The colour of `path`. Default white.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<String>,
+        /// Where the SVG's top left corner lies; of a `path`, how far it is moved.
+        #[serde(default)]
         x: f64,
+        #[serde(default)]
         y: f64,
         #[serde(default = "one_scale")]
         scale: f64,
@@ -2315,6 +2335,12 @@ pub enum Request {
         /// and one frame every so many seconds. Default 12 frames, evenly spread.
         #[serde(default)]
         every: Option<Time>,
+        /// Or the frames of the range at which something happens.
+        #[serde(default)]
+        moments: Option<MomentsOf>,
+        /// Only those of this layer, clip or group; alone, all of its moments.
+        #[serde(default)]
+        of: Option<String>,
         /// Only this part of the canvas of each.
         #[serde(default)]
         region: Option<PixelRect>,
@@ -2630,6 +2656,19 @@ pub struct VideoInfo {
     /// Source seconds of the first frame and of the end of the last frame.
     pub start: Time,
     pub end: Time,
+    /// It is a picture: one frame, for as long as a clip wants it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<Still>,
+}
+
+/// What is known of a picture that holds still.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Still {
+    /// Some of it is transparent, and what is below shows there.
+    pub clear: bool,
+    /// How the file's picture is turned to stand upright, 1 to 8 as EXIF
+    /// counts. `width` and `height` are those of the upright one.
+    pub turned: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -2723,7 +2762,8 @@ pub struct Applied {
     /// in paint order; at most 20.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<LandedLayer>,
-    /// How many more it changed than `layers` has.
+    /// How many more it changed than `layers` has: past the first 20, not
+    /// measured in the time there is for that, or not to be measured.
     #[serde(default, skip_serializing_if = "nothing")]
     pub more_layers: usize,
 }
@@ -2841,6 +2881,10 @@ pub struct HistoryStep {
     /// Its label; of an undo, that of the edit it took back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Of a step without a label: its first operations, each with what it was
+    /// for, such as `update_text title`; of an undo, those it took back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub did: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     /// When it was made, in UTC as RFC 3339. Absent for one made before
@@ -3017,6 +3061,10 @@ pub struct FrameSheet {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<PixelRect>,
     pub frames: Vec<SheetFrame>,
+    /// With `moments`: more were found than a sheet has. Give this as `start`
+    /// for those that follow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<Time>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
     pub reuse: SheetReuse,
@@ -3027,6 +3075,22 @@ pub struct SheetFrame {
     pub frame: i64,
     /// In seconds of the timeline.
     pub time: Time,
+    /// With `moments`: what happens there, such as `first of b`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<String>,
+}
+
+/// Which moments of a timeline a sheet shows.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MomentsOf {
+    /// The last frame before and the first after each edge of a video clip;
+    /// of a transition the frame before it, its middle and the frame after it.
+    Cuts,
+    /// The first and last frame of what has keys or a motion, and each key
+    /// and each start and end of a motion's tracks.
+    Keys,
+    All,
 }
 
 /// How the frames of a sheet were obtained, counted as in [`Reuse`].

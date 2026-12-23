@@ -76,6 +76,14 @@ Import an SVG with `asset_import` (`kind: "svg"`), then place it:
 { "op": "add_vector", "id": "mark", "svg": "<hash>", "x": 64, "y": 56, "scale": 1.5 }
 ```
 
+A plain shape needs no file. `path` is SVG path data in canvas pixels, `fill` its colour (white when left out), and `x` and `y` move it:
+
+```json
+{ "op": "add_vector", "id": "bar", "path": "M0 0H400V80H0Z", "fill": "#ff8000", "x": 64, "y": 600 }
+```
+
+The engine stores it as an SVG of the project and the op with its hash, so older engines open it too. Its one path is called `path`.
+
 `x`, `y` is where the top-left corner of the SVG's `viewBox` goes; `scale` is canvas pixels per viewBox unit.
 
 Each path is selectable by id: its own `id` attribute, or `path-N` by document order (counting from 1) when it has none. `layer_inspect` lists the paths in paint order with their path data, fill, opacity, fill rule, outline bounds and measured ink.
