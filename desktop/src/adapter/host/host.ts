@@ -130,6 +130,19 @@ export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 /** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
 export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
 
+/** The parts of Tomada that use this computer, and what each does (src-tauri/src/usage.rs). */
+export type UsagePart = "window" | "engine" | "video" | "agent";
+/** Of the whole computer: `processor`, `card` and `load` in percent, memory in bytes. A card without an `of` works in the computer's memory. */
+export interface Usage {
+  parts: Partial<Record<UsagePart, { processor: number; memory: number; card: number }>>;
+  memory: number;
+  cards: { name: string; load: number; memory: number; of: number | null }[];
+}
+/** What Tomada uses now, since it was last asked. */
+export const usage = (): Promise<Usage> => ask("usage");
+/** No more questions: the native side lets go of what it counts with. */
+export const usageDone = (): Promise<void> => ask<void>("usage_done").catch(() => {});
+
 /** Show the workspace folder in Explorer. */
 export const showWorkspace = (): Promise<void> => invoke("show_workspace");
 
