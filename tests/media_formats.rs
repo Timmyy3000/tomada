@@ -37,7 +37,7 @@ const PICTURE: [&str; 4] = ["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:du
 const SOUND: [&str; 4] = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1"];
 
 fn clip(hash: &str, stream: Stream) -> Op {
-    Op::AddClip { id: Some("a".into()), media: hash.into(), stream, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some("a".into()), media: hash.into(), stream, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false, clear: false }
 }
 
 /// Every container the engine takes, picture and sound, is still imported, drawn and heard.
@@ -165,7 +165,7 @@ fn a_file_that_points_to_others_is_refused_and_not_followed() {
     for (list, _) in &lists {
         let file = root.0.join(format!("{list}.mp4"));
         assert!(tomada::media::frame_times(&file).is_err() && tomada::media::packet_times(&file).is_err(), "{list}");
-        let mut reader = tomada::media::FrameReader::open(&file, 64, 36, 0, 3, None, None).unwrap();
+        let mut reader = tomada::media::FrameReader::open(&file, 64, 36, 0, 3, None, None, None).unwrap();
         let named = |e: tomada::Error| assert!(e.message.contains(&format!("{list}.mp4")) && e.message.contains("The engine reads MP4, MOV"), "{list}: {}", e.message);
         named(reader.frame(0).err().unwrap_or_else(|| panic!("{list}: no picture of another file")));
         // Its sound, for a mix and for its peaks.

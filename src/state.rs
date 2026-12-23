@@ -777,7 +777,9 @@ fn place_gains(clip: &mut Clip) -> Result<()> {
 
 /// Rules that need the media index. Skipped during replay. Fills in the
 /// clip's resampler: the engine's own when the source is at another rate.
+/// A clip marked `clear` stays so only where its media has transparency.
 fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
+    let clear = std::mem::take(&mut clip.clear);
     let Some(media) = check.media(&clip.media)? else {
         let asset = check.kind(&clip.media)?.map(|_| "that is an asset, and a clip plays media: ").unwrap_or_default();
         return Err(invalid(format!("media {:?} is not imported; {asset}call media_import with the file first, a video, a sound or a picture", clip.media)));
@@ -792,6 +794,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
                 clip.still = true;
                 return Ok(());
             }
+            clip.clear = clear && v.clear == Some(true);
             ("video", v.end)
         }
         Stream::Audio => {
@@ -1548,7 +1551,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             staging::check(&state.layers[i])?;
             Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
         }
-        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing, still } => {
+        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing, still, clear } => {
             let id = id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
             if !valid_id(&id) {
                 return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
@@ -1557,16 +1560,21 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
             if check.is_some() && *still {
                 return Err(invalid("still is set by the engine for a picture; leave it out"));
             }
+            if check.is_some() && *clear {
+                return Err(invalid("clear is set by the engine for a video with transparency; leave it out"));
+            }
             place_gains(&mut clip)?;
             let gains = clip.gains.clone();
             if let Some(check) = check {
+                // Where its media has transparency, a new clip shows it.
+                clip.clear = true;
                 check_media(tl, &mut clip, check)?;
                 // From no place in particular: its own clock starts with it.
                 if clip.still {
@@ -1577,11 +1585,11 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     clip.framing = Some(Framing::Fit);
                 }
             }
-            let (framing, still, source_in) = (clip.framing, clip.still, clip.source_in);
+            let (framing, still, clear, source_in) = (clip.framing, clip.still, clip.clear, clip.source_in);
             let resampler = clip.resampler.clone();
             place_clip(tl, clip)?;
             let stored =
-                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in, duration: *duration, gains, resampler, framing, still };
+                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in, duration: *duration, gains, resampler, framing, still, clear };
             Ok((stored, Op::RemoveClip { id }))
         }
         Op::MoveClip { id, start, delta_frames, track } => {
@@ -1824,6 +1832,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let by_clock = a.effects.iter().filter_map(|e| e.hash.as_ref()).any(times) || a.mask.as_ref().is_some_and(|m| m.on_picture);
             if check.is_some() && a.still && by_clock && b.source_in != a.source_in.plus(a.duration)? {
                 return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by the time")));
+            }
+            if a.clear != b.clear {
+                return Err(apart("one shows the transparency of its video and the other, from an older Tomada, the whole rectangle. Remove the older one and add it again first".into()));
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
                 return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
@@ -2370,7 +2381,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
             let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() {
-                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still }
+                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still, clear: c.clear }
             } else {
                 Op::RestoreClip { clip: c }
             };
@@ -2792,7 +2803,7 @@ mod tests {
             timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }),
             layer_groups: Vec::new(),
         };
-        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false };
+        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
         apply(&mut s, &clip("insert", Stream::Video, 1, t(3, 2), t(1, 3), Time::int(1)), 1, 1, None).unwrap();
         let before = state_hash(&s);

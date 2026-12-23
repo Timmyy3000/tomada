@@ -111,7 +111,7 @@ fn add_clip(id: &str, media: &str, track: u32, start: Time) -> Op {
         duration: Time::int(2),
         gains: vec![],
         resampler: None,
-        framing: None, still: false,
+        framing: None, still: false, clear: false,
     }
 }
 
@@ -2075,7 +2075,7 @@ fn each_side_of_a_transition_is_the_plain_cut() {
         duration: Time::int(2),
         gains: vec![],
         resampler: None,
-        framing: Some(tomada::Framing::Fit), still: false,
+        framing: Some(tomada::Framing::Fit), still: false, clear: false,
     };
     ws.edit_apply(P, head, &[later], None, None).unwrap();
     let plain = edit(
@@ -2135,7 +2135,7 @@ fn a_clips_effect_reaches_past_a_thousand_pixels() {
         duration: Time::int(1),
         gains: vec![],
         resampler: None,
-        framing: Some(tomada::Framing::Fit), still: false,
+        framing: Some(tomada::Framing::Fit), still: false, clear: false,
     };
     ws.edit_apply(P, 0, &[clip], None, None).unwrap();
     let code = "fn effect(uv: vec2f) -> vec4f {\n    let p = uv * size;\n    if (p.x > 0.0 && p.x < 1300.0 && p.y > 0.0 && p.y < size.y) { return vec4f(1.0); }\n    return vec4f(0.0);\n}\n";

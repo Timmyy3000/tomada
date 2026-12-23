@@ -48,7 +48,7 @@ fn build(root: &Root) -> (String, i64) {
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(R as u32)).unwrap();
     let media = ws.media_import(P, "talk.wav").unwrap().hash;
     assert_eq!(ws.media_full_hashes(), 1, "import reads the file whole");
-    let clip = Op::AddClip { id: Some("c".into()), media: media.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(20), gains: vec![], resampler: None, framing: None, still: false };
+    let clip = Op::AddClip { id: Some("c".into()), media: media.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(20), gains: vec![], resampler: None, framing: None, still: false, clear: false };
     (media, ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision)
 }
 

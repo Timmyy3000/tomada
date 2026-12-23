@@ -47,7 +47,7 @@ fn t(n: i64, d: i64) -> Time {
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false }
 }
 
 /// A request that gives every field.
@@ -378,7 +378,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     let [under, wide, tall, top] = ["under.mkv", "wide.mkv", "tall.mkv", "top.mkv"].map(|f| ws.media_import(P, f).unwrap().hash);
     let base = ws.edit_apply(P, 0, &[add("under", &under, Stream::Video, 0, Time::int(2))], None, None).unwrap();
     let below = frame(&mut ws, K);
-    let framed = |id: &str, media: &str, framing: Option<Framing>| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 1, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing, still: false };
+    let framed = |id: &str, media: &str, framing: Option<Framing>| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 1, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing, still: false, clear: false };
     let under_spans = |ws: &mut Workspace| ws.timeline_inspect(P, None, None, None).unwrap().video[0].under.clone();
     // Each case starts from the lower track alone.
     let head = std::cell::Cell::new(base.revision);
@@ -471,7 +471,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     assert!(changed > 10, "the title is drawn: {changed} pixels");
 
     // Framing is refused on sound, and an unknown one never gets in.
-    let sound_free = ws.edit_apply(P, head.get(), &[Op::AddClip { id: Some("s".into()), media: wide.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: Some(Framing::Fit), still: false }], None, None).unwrap_err();
+    let sound_free = ws.edit_apply(P, head.get(), &[Op::AddClip { id: Some("s".into()), media: wide.clone(), stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: Some(Framing::Fit), still: false, clear: false }], None, None).unwrap_err();
     assert!(sound_free.code == Code::InvalidOp && sound_free.message.contains("framing needs a video clip"), "{}", sound_free.message);
 
     // Two halves of a cut keep the framing; they join again only while they are drawn alike.

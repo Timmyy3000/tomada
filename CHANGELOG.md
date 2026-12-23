@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
+- Contract 0.50.0. A project saved by this version answers `newer_format` in an older engine when it holds a video with transparency.
+
 ## 0.4.1 (23 December 2026)
 
 See what your agent changes as it works on your film.

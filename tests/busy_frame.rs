@@ -38,7 +38,7 @@ fn a_frame_of_many_clips_is_the_frame_a_render_draws() {
     let media: Vec<String> = kinds.iter().map(|k| ws.media_import(P, k.0).unwrap().hash).collect();
     let mut ops = Vec::new();
     for i in 0..13usize {
-        ops.push(Op::AddClip { id: Some(format!("c{i}")), media: media[i % 5].clone(), stream: Stream::Video, track: i as u32, start: Time::ZERO, source_in: Time::new(i as i64 % 4, 2).unwrap(), duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false });
+        ops.push(Op::AddClip { id: Some(format!("c{i}")), media: media[i % 5].clone(), stream: Stream::Video, track: i as u32, start: Time::ZERO, source_in: Time::new(i as i64 % 4, 2).unwrap(), duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false });
         ops.push(Op::SetTransform { clip: format!("c{i}"), x: Some(i as f64 * 20.0 - 120.0), y: Some((i % 3) as f64 * 40.0 - 40.0), scale: Some(0.3), rotation: Some(i as f64 * 7.0), opacity: Some(0.9), framing: None });
     }
     // One picture through the brightness of another, as a cutout is.
@@ -84,7 +84,7 @@ fn inset(media: &str, n: u32) -> Vec<Op> {
     let place = |i: u32| {
         let clip = format!("c{i}");
         [
-            Op::AddClip { id: Some(clip.clone()), media: media.into(), stream: Stream::Video, track: i, start: Time::ZERO, source_in: Time::new(i as i64, 10).unwrap(), duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false },
+            Op::AddClip { id: Some(clip.clone()), media: media.into(), stream: Stream::Video, track: i, start: Time::ZERO, source_in: Time::new(i as i64, 10).unwrap(), duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false },
             Op::SetTransform { clip, x: Some(i as f64 * 30.0 - 90.0), y: Some(0.0), scale: Some(0.4), rotation: None, opacity: None, framing: None },
         ]
     };

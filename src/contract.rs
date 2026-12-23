@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.49.0";
+pub const CONTRACT_VERSION: &str = "0.50.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -547,6 +547,11 @@ pub struct Clip {
     /// long as it is wanted and `source_in` stays 0. The engine sets it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub still: bool,
+    /// Video clips: the media is a video with transparency, and it is drawn
+    /// with it. The engine sets it when the clip is added. A clip from before
+    /// contract 0.50.0 has it not, and stays the whole rectangle it was.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear: bool,
 }
 
 pub use crate::mask::Mask;
@@ -1394,6 +1399,10 @@ pub enum Op {
         /// Leave this out. The engine sets it for a picture; see [`Clip::still`].
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         still: bool,
+        /// Leave this out. The engine sets it for a video with transparency;
+        /// see [`Clip::clear`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        clear: bool,
     },
     /// Sets the level of part of an audio clip, or replaces the level change
     /// that has this `id`. Give the interval on the timeline (`start`, `end`)
@@ -2731,6 +2740,12 @@ pub struct VideoInfo {
     /// It is a picture: one frame, for as long as a clip wants it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still: Option<Still>,
+    /// Whether it is a video with transparency. Its colours are taken as
+    /// straight, not as multiplied by it already: files do not say. Absent of
+    /// a picture, and of a video imported before contract 0.50.0, whose file
+    /// was not asked: `media_import` asks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
 }
 
 /// What is known of a picture that holds still.

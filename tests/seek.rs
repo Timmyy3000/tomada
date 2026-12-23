@@ -37,7 +37,7 @@ fn make(file: &Path, rate: &str, input: &[&str], codec: &[&str]) {
 }
 
 fn run(file: &Path, first: i64, last: i64, seek: Option<&media::Seek>) -> Vec<Vec<u8>> {
-    let mut reader = FrameReader::open(file, 160, 90, first, last, seek, None).unwrap();
+    let mut reader = FrameReader::open(file, 160, 90, first, last, seek, None, None).unwrap();
     (first..=last).map(|f| reader.frame(f).unwrap().to_vec()).collect()
 }
 
@@ -108,7 +108,7 @@ fn a_live_decoder_gives_the_same_frames() {
     make(&file, "30", &[], &["-c:v", "libx264", "-g", "30", "-bf", "3", "-pix_fmt", "yuv420p"]);
     let (_, mut index) = media::probe(&file, "hash", "closed.mp4", "closed.mp4", 0).unwrap();
     let whole = run(&file, 0, 60, None);
-    let open = |index: &media::Index, first: i64| FrameReader::open_live(&file, 160, 90, first, 170, index.seek(first, 170), None, "hash", 8).unwrap();
+    let open = |index: &media::Index, first: i64| FrameReader::open_live(&file, 160, 90, first, 170, index.seek(first, 170), None, "hash", 8, None).unwrap();
     for first in [0, 1, 40] {
         let mut reader = open(&index, first);
         assert!(reader.reaches(first) && reader.unfinished());
@@ -131,7 +131,7 @@ fn a_kept_decoder_reads_on() {
     make(&file, "30", &[], &["-c:v", "libx264", "-g", "30", "-bf", "3", "-pix_fmt", "yuv420p"]);
     let (_, index) = media::probe(&file, "hash", "closed.mp4", "closed.mp4", 0).unwrap();
     let whole = run(&file, 0, 179, None);
-    let mut reader = FrameReader::open(&file, 160, 90, 50, 170, index.seek(50, 170).as_ref(), None).unwrap();
+    let mut reader = FrameReader::open(&file, 160, 90, 50, 170, index.seek(50, 170).as_ref(), None, None).unwrap();
     assert!(reader.frame(50).unwrap() == whole[50]);
     assert!(reader.serves(51, 51) && reader.serves(50, 50) && reader.serves(50 + media::WARM_REACH, 170));
     assert!(!reader.serves(49, 49), "it cannot go back");
@@ -155,7 +155,7 @@ fn previews_in_any_order_are_the_frames_a_new_engine_draws() {
     // A canvas of another size, so every frame is drawn and none is passed through.
     ws.project_create_timeline(P, 96, 54, Time::int(30), None).unwrap();
     let hash = ws.media_import(P, "shot.mp4").unwrap().hash;
-    ws.edit_apply(P, 0, &[Op::AddClip { id: None, media: hash, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(6), gains: vec![], resampler: None, framing: None, still: false }], None, None).unwrap();
+    ws.edit_apply(P, 0, &[Op::AddClip { id: None, media: hash, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(6), gains: vec![], resampler: None, framing: None, still: false, clear: false }], None, None).unwrap();
     // Forward by one, a skip ahead, back, far ahead, the same again: one engine keeps its decoders throughout.
     let order = [100i64, 101, 102, 110, 60, 61, 170, 170, 0, 1, 179];
     let kept: Vec<String> = order.iter().map(|f| ws.render_frame_png(P, "kept.png", None, *f, true).unwrap().pixels_sha256).collect();
@@ -203,7 +203,7 @@ fn a_preview_of_a_source_frame_shown_as_it_is_comes_back_from_the_cache() {
     let mut ws = Workspace::with_cache(&dir.0, cache.clone()).unwrap();
     ws.project_create_timeline(P, 160, 90, Time::int(30), None).unwrap();
     let hash = ws.media_import(P, "ntsc.mp4").unwrap().hash;
-    ws.edit_apply(P, 0, &[Op::AddClip { id: None, media: hash, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(5), gains: vec![], resampler: None, framing: None, still: false }], None, None).unwrap();
+    ws.edit_apply(P, 0, &[Op::AddClip { id: None, media: hash, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(5), gains: vec![], resampler: None, framing: None, still: false, clear: false }], None, None).unwrap();
     let mut bare = Workspace::without_cache(&dir.0).unwrap();
     for frame in [0i64, 77, 149] {
         let first = ws.render_frame_png(P, "a.png", None, frame, true).unwrap();

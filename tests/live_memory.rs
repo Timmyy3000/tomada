@@ -85,7 +85,7 @@ fn a_decoder_takes_no_more_than_is_reckoned() {
         let file = root.footage(size, 3);
         let (_, index) = media::probe(&file, "hash", "a.mp4", "a.mp4", 0).unwrap();
         for threads in budget::THREADS {
-            let mut reader = FrameReader::open_live(&file, width, height, 10, 89, index.seek(10, 89), None, "hash", threads).unwrap();
+            let mut reader = FrameReader::open_live(&file, width, height, 10, 89, index.seek(10, 89), None, "hash", threads, None).unwrap();
             reader.frame(40).unwrap();
             // Until it has filled all it fills.
             std::thread::sleep(Duration::from_millis(1500));
@@ -95,6 +95,36 @@ fn a_decoder_takes_no_more_than_is_reckoned() {
             if takes > reckoned {
                 wrong.push((size, threads, mb(takes), mb(reckoned)));
             }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The same with transparency, of which there is more to hold.
+#[test]
+fn a_decoder_with_transparency_takes_no_more_than_is_reckoned() {
+    let root = Root::new("clear");
+    let (width, height) = (1920, 1080);
+    let file = root.0.join("clear.mov");
+    let made = Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=30:duration=2,format=yuva444p10le"])
+        .args(["-c:v", "prores_ks", "-profile:v", "4444"])
+        .arg(&file)
+        .status()
+        .expect("run ffmpeg");
+    assert!(made.success());
+    let (info, index) = media::probe(&file, "hash", "a.mov", "a.mov", 0).unwrap();
+    assert_eq!(info.video.unwrap().clear, Some(true));
+    let mut wrong = Vec::new();
+    for threads in budget::THREADS {
+        let mut reader = FrameReader::open_live(&file, width, height, 10, 59, index.seek(10, 59), None, "hash", threads, Some("prores")).unwrap();
+        reader.frame(40).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        let pixels = u64::from(width) * u64::from(height);
+        let (takes, reckoned) = (programs().0 + pixels * 4, budget::decoder(budget::weight(pixels, true), threads));
+        eprintln!("memory of one decoder with transparency, {threads} threads: {} MB, reckoned {} MB", mb(takes), mb(reckoned));
+        if takes > reckoned {
+            wrong.push((threads, mb(takes), mb(reckoned)));
         }
     }
     assert!(wrong.is_empty(), "{wrong:?}");
@@ -111,7 +141,7 @@ fn plays(root: &Root, file: &Path, clips: u32, limit: u64) -> u64 {
     let mut ops = Vec::new();
     for i in 0..clips {
         let id = format!("c{i}");
-        ops.push(Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: Stream::Video, track: i, start: Time::ZERO, source_in: Time::new(i64::from(i), 4).unwrap(), duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false });
+        ops.push(Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: Stream::Video, track: i, start: Time::ZERO, source_in: Time::new(i64::from(i), 4).unwrap(), duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, clear: false });
         ops.push(Op::SetTransform { clip: id, x: Some(f64::from(i) * 20.0 - 80.0), y: None, scale: Some(0.4), rotation: None, opacity: None, framing: Some(Framing::Fit) });
     }
     let head = ws.edit_apply(&project, 0, &ops, None, None).unwrap().revision;
