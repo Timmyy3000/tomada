@@ -80,6 +80,11 @@ pub struct Plate<'a> {
     /// Which part of the picture shows, on its framed size.
     pub mask: Option<&'a crate::mask::Image>,
     pub steps: &'a [Step],
+    /// The picture has an alpha of its own, and its colours are multiplied by it.
+    pub clear: bool,
+    /// It is drawn together with the next one, each as strongly as it says,
+    /// rather than one over the other: what both leave clear shows what is below.
+    pub mixed: bool,
 }
 
 impl Plate<'_> {
@@ -415,6 +420,11 @@ pub struct Renderer {
     masks: mask_pass::Pipes,
     /// A plate that effect files have drawn on.
     alpha_pipe: wgpu::RenderPipeline,
+    /// A picture with alpha at its framed size, onto nothing.
+    pub(crate) framing_pipe: wgpu::RenderPipeline,
+    /// Plates added up in a layer: opaque ones, and those with alpha.
+    add_pipe: wgpu::RenderPipeline,
+    add_alpha_pipe: wgpu::RenderPipeline,
     /// Effect files compiled so far, by hash.
     compiled: effects::Compiled,
 }
@@ -610,6 +620,11 @@ impl Renderer {
         let fade_pipe = pipeline("paste faded", &tex_layout, "vs_full", "fs_paste_faded", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
         let alpha_pipe = pipeline("plate with alpha", &tex_layout, "vs_full", "fs_plate_alpha", &[], list, F::Rgba8Unorm, Some(premultiplied_over));
 
+        let framing_pipe = pipeline("framing with alpha", &tex_layout, "vs_full", "fs_plate_alpha", &[], list, F::Rgba8Unorm, None);
+        let add_up = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: add };
+        let add_pipe = pipeline("plate added", &tex_layout, "vs_full", "fs_plate", &[], list, F::Rgba16Float, Some(add_up));
+        let add_alpha_pipe = pipeline("plate with alpha added", &tex_layout, "vs_full", "fs_plate_alpha", &[], list, F::Rgba16Float, Some(wgpu::BlendState { color: add, alpha: add }));
+
         let masks = mask_pass::Pipes::new(&device, over, premultiplied_over);
         let adapter = Adapter {
             name: info.name.clone(),
@@ -619,7 +634,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), faults, injected: None, flying: 0, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), faults, injected: None, flying: 0, device, queue, adapter, tex_layout, uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -802,6 +817,7 @@ impl Renderer {
         struct Prepared {
             framed: wgpu::TextureView,
             framing: wgpu::BindGroup,
+            clear: bool,
             across: wgpu::TextureView,
             blur_across: wgpu::BindGroup,
             blurred: wgpu::TextureView,
@@ -854,7 +870,7 @@ impl Renderer {
                     let blur_across = bind("plate blur across", &self.tex_layout, &uniform("plate blur across", [1.0, 0.0]), Some(&framed));
                     let blur_down = bind("plate blur down", &self.tex_layout, &uniform("plate blur down", [0.0, 1.0]), Some(&across));
                     let view = blurred.clone();
-                    prepared.push(Prepared { framed, framing, across, blur_across, blurred, blur_down });
+                    prepared.push(Prepared { framed, framing, clear: plate.clear, across, blur_across, blurred, blur_down });
                     (view, (fw as f64, fh as f64))
                 };
                 // A canvas pixel goes back into the picture by the opposite turn and scale.
@@ -1018,7 +1034,7 @@ impl Renderer {
         mark(&mut enc, "");
         let attach = |view, load| Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, ops: wgpu::Operations { load, store: wgpu::StoreOp::Store } });
         for p in &prepared {
-            for (label, view, pipe, bind) in [("framing", &p.framed, &self.plate_pipe, &p.framing), ("plate blur across", &p.across, &self.blur_pipe, &p.blur_across), ("plate blur down", &p.blurred, &self.blur_pipe, &p.blur_down)] {
+            for (label, view, pipe, bind) in [("framing", &p.framed, if p.clear { &self.framing_pipe } else { &self.plate_pipe }, &p.framing), ("plate blur across", &p.across, &self.blur_pipe, &p.blur_across), ("plate blur down", &p.blurred, &self.blur_pipe, &p.blur_down)] {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some(label), color_attachments: &[attach(view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
                 pass.set_pipeline(pipe);
                 pass.set_bind_group(0, bind, &[]);
@@ -1036,19 +1052,47 @@ impl Renderer {
         }
         mark(&mut enc, "card: masks");
         // What effect files leave has an alpha of its own, premultiplied; a mask applies to either.
-        let plate_pipe = |plate: &Plate| match (plate.mask.is_some(), plate.steps.is_empty()) {
-            (false, true) => &self.plate_pipe,
-            (false, false) => &self.alpha_pipe,
-            (true, true) => &self.masks.plate,
-            (true, false) => &self.masks.plate_alpha,
+        let plate_pipe = |plate: &Plate, added: bool| match (plate.mask.is_some(), plate.steps.is_empty() && !plate.clear, added) {
+            (false, true, false) => &self.plate_pipe,
+            (false, false, false) => &self.alpha_pipe,
+            (true, true, false) => &self.masks.plate,
+            (true, false, false) => &self.masks.plate_alpha,
+            (false, true, true) => &self.add_pipe,
+            (false, false, true) => &self.add_alpha_pipe,
+            (true, true, true) => &self.masks.plate_added,
+            (true, false, true) => &self.masks.plate_alpha_added,
         };
         // Only the pixels a plate can reach are worked out: a small picture costs what it covers.
-        let draw_plate = |p: &mut wgpu::RenderPass, plate: &Plate, plate_bind: &wgpu::BindGroup| {
-            let Some([x, y, width, height]) = plate.reach(w, h) else { return };
+        let draw_one = |p: &mut wgpu::RenderPass, i: usize, added: bool| {
+            let Some([x, y, width, height]) = plates[i].reach(w, h) else { return };
             p.set_scissor_rect(x, y, width, height);
-            p.set_pipeline(plate_pipe(plate));
-            p.set_bind_group(0, plate_bind, &[]);
+            p.set_pipeline(plate_pipe(&plates[i], added));
+            p.set_bind_group(0, &plate_binds[i], &[]);
             p.draw(0..3, 0..1);
+        };
+        // Two that a dissolve mixes are added up on a layer of their own first.
+        let mut mixes: Vec<Option<wgpu::BindGroup>> = (0..plates.len()).map(|_| None).collect();
+        let pairs = (0..plates.len().saturating_sub(1)).filter(|i| plates[*i].mixed);
+        let layers_of: Vec<(usize, wgpu::TextureView)> = pairs.map(|i| (i, tex("two clips mixed", w, h, F::Rgba16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default()))).collect();
+        for (i, view) in &layers_of {
+            let i = *i;
+            {
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("two clips mixed"), color_attachments: &[attach(view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT))], ..Default::default() });
+                draw_one(&mut p, i, true);
+                draw_one(&mut p, i + 1, true);
+            }
+            let uniform = buffer("two clips mixed", bytemuck::cast_slice(&[0f32; 8]), wgpu::BufferUsages::UNIFORM);
+            mixes[i] = Some(bind("two clips mixed", &self.tex_layout, &uniform, Some(view)));
+        }
+        let draw_plate = |p: &mut wgpu::RenderPass, i: usize| {
+            if let Some(mixed) = &mixes[i] {
+                p.set_scissor_rect(0, 0, w, h);
+                p.set_pipeline(&self.paste_pipe);
+                p.set_bind_group(0, mixed, &[]);
+                p.draw(0..3, 0..1);
+            } else if i == 0 || mixes[i - 1].is_none() {
+                draw_one(p, i, false);
+            }
         };
         // The plates below every group go down with the background.
         let mut drawn = stages.first().map_or(plate_binds.len(), |s| s.over.min(plate_binds.len()));
@@ -1063,9 +1107,7 @@ impl Renderer {
                 p.set_bind_group(0, bg_bind, &[]);
                 p.draw(0..3, 0..1);
             }
-            for (plate, plate_bind) in plates.iter().zip(&plate_binds).take(drawn) {
-                draw_plate(&mut p, plate, plate_bind);
-            }
+            (0..drawn).for_each(|i| draw_plate(&mut p, i));
         }
         mark(&mut enc, "card: lay background and clips");
         // The plates from `from` up to `to`, over what is there.
@@ -1074,9 +1116,7 @@ impl Renderer {
                 return;
             }
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("plates"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
-            for (plate, plate_bind) in plates.iter().zip(&plate_binds).take(to).skip(from) {
-                draw_plate(&mut p, plate, plate_bind);
-            }
+            (from..to).for_each(|i| draw_plate(&mut p, i));
         };
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         for (stage, blurred) in stages.iter().zip(&blurred) {
@@ -1217,7 +1257,7 @@ mod tests {
     }
 
     fn plate(image: &Rgba, blur: f64) -> Plate<'_> {
-        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[] }
+        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[], clear: false, mixed: false }
     }
 
     fn square(at: f64, side: f64) -> Shape {
@@ -1268,7 +1308,7 @@ mod tests {
         let mut renderer = Renderer::new().unwrap();
         for i in 0..60u32 {
             let f = |k: u32| ((i * k) % 97) as f64;
-            let plate = Plate { image: &white, width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[] };
+            let plate = Plate { image: &white, width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[], clear: false, mixed: false };
             let [x, y, w, h] = plate.reach(96, 64).unwrap_or([0; 4]);
             let rgb = renderer.render(96, 64, None, std::slice::from_ref(&plate), &[]).unwrap();
             let ink = |px: u32, py: u32| rgb[((py * 96 + px) * 3) as usize] > 0;

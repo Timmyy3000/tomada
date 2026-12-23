@@ -39,7 +39,7 @@ impl Drop for Root {
 }
 
 fn clip(id: &str, media: &str, track: u32, start: Time, source_in: Time, duration: Time) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in, duration, gains: vec![], resampler: None, framing: None }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false }
 }
 
 /// Twelve seconds: the talk on track 0, the music on track 1 from 1/3 s in.

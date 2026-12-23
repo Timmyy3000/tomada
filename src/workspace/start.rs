@@ -69,7 +69,7 @@ impl Workspace {
             let time = video.map(|v| (v.start, v.end)).or(m.audio.as_ref().map(|a| (a.start, a.end)));
             tidy(json!({
                 "name": m.name, "hash": m.hash, "width": video.map(|v| v.width), "height": video.map(|v| v.height),
-                "start": time.map(|t| t.0), "end": time.map(|t| t.1), "sound": m.audio.is_some(),
+                "start": time.map(|t| t.0), "end": time.map(|t| t.1), "sound": m.audio.is_some(), "picture": video.is_some_and(|v| v.still.is_some()),
             }))
         }));
         put(&mut out, "assets", listed(assets, |a| json!({ "name": a.name, "kind": a.kind, "hash": a.hash })));

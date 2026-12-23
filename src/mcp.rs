@@ -17,12 +17,12 @@ const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video o
 Only converting a file, or reading its details, needs no project: ffmpeg is fine for that.\n\
 Paths are relative to the workspace root. When the person names a file or folder, start with that: app_session is only for the project they have open in the Tomada app, when they name none.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
-media_import video and sound files, asset_import fonts, SVGs and a background PNG. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. \
+media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. \
 Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, 2 or \"3/2\"; a frame is 1/frame_rate.\n\
 LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are drawn again.\n\
 CUTS: add_clip places picture and sound as separate clips: add both to keep the sound. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
 add_transition dissolves over a cut. media_silences and media_peaks find pauses and speech; timeline_inspect lists exact frames, samples and warnings.\n\
-PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). \
+PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). A photo or logo (PNG, JPEG, WebP) is a clip as long as you like: the logo on a higher track, small with set_transform. \
 set_mask shows part of a clip by a shape or a matte; matte_make cuts people out and gives the matte.\n\
 TEXT: add_text needs a font: with none given, asset_import path \"DM Sans\", kind font. It is one line; change its words with edit_text, and name parts with set_range.\n\
 SHAPES: add_vector takes path data with a fill for a bar, panel or circle of your own, or places an imported SVG; update_path changes one path.\n\
@@ -216,7 +216,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                  "add_title", &["op", "text", "font", "size_px", "x", "y"]),
             with(json!({ "id": { "type": "string", "description": "Layer to change. Only the fields given are changed." } }), "update_title", &["op", "id"]),
             { "type": "object", "properties": { "op": { "const": "remove_layer" }, "id": { "type": "string" } }, "required": ["op", "id"], "additionalProperties": false },
-            { "type": "object", "description": "Place one stream of an imported media file on the timeline. It occupies start .. start + duration (end exclusive) and plays the source from source_in. Picture and sound are separate clips. Sound must be mono or stereo; at another rate than the timeline's (8000 to 192000 Hz) it is resampled, and the clip then carries a resampler field: never send that field.",
+            { "type": "object", "description": "Place one stream of an imported media file on the timeline. It occupies start .. start + duration (end exclusive) and plays the source from source_in. Picture and sound are separate clips. A photo or logo is a video clip too, as long as you like, transparent where it is: put it on a higher track, then set_transform. Sound must be mono or stereo; at another rate than the timeline's (8000 to 192000 Hz) it is resampled, and the clip then carries a resampler field: never send that field.",
               "properties": { "op": { "const": "add_clip" },
                 "id": { "type": "string", "description": "Optional clip id. Assigned and returned when omitted." },
                 "media": { "type": "string", "description": "hash of an imported media file" },
@@ -225,7 +225,7 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                 "start": time("Timeline position"),
                 "source_in": time("Where in the source the clip begins. Default 0"),
                 "duration": time("Length of the clip"),
-                "framing": { "enum": ["fit", "fill", "stretch"], "description": "Video clips: how the source is sized to the canvas. stretch (default) scales each direction to the canvas and distorts a source of another shape. fit shows the whole picture, centred, with bars where the tracks below show. fill covers the canvas, centred, with the overflow outside it. Change it later with set_transform." },
+                "framing": { "enum": ["fit", "fill", "stretch"], "description": "Video clips: how the source is sized to the canvas. stretch (default for video) scales each direction to the canvas and distorts a source of another shape. fit is the default for a picture. fit shows the whole picture, centred, with bars where the tracks below show. fill covers the canvas, centred, with the overflow outside it. Change it later with set_transform." },
                 "gains": { "type": "array", "description": "Audio clips: level changes the clip starts with, as set_gain stores them.",
                   "items": { "type": "object", "properties": { "id": { "type": "string" }, "offset": time("Seconds from the start of the clip"), "duration": time("Length of the change"),
                       "gain_db": { "type": "number", "minimum": -120, "maximum": 24 }, "ramp": time("Length of each ramp. Default 0") },
@@ -551,8 +551,8 @@ ease is \"linear\", {\"in\": n} (starts slowly, progress to the power n), {\"out
                     "path": { "type": "string", "description": "Vector layers: measure only this path and return its full path data." },
                     "frame": { "type": "integer", "minimum": 0, "description": "Measure the layer at this output frame of the timeline instead of at rest. Not with range or path." } }), &["project"]),
         tool("project_replay", "Rebuild the project from its stored operations alone and verify every revision's state hash on every branch.", json!({ "project": project }), &["project"]),
-        tool("media_import", "Link a video or audio file from the workspace and index it. The file stays where it is: the project keeps its SHA-256, where it was seen, and its exact frame times and sample count. Returns the hash clips refer to, plus size, rates and source duration; audio.sample_rate and audio.channels say what the sound is, and a file with no audio field has no sound to place. Not an edit: the revision does not change. Importing a moved file again relinks it.",
-            json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root (mp4, mov, mkv, webm, wav and similar)" } }),
+        tool("media_import", "Link a video, sound or picture file (PNG, JPEG, WebP) from the workspace and index it. The file stays where it is. Returns the hash clips refer to, plus size, rates and source duration; a file with no audio field has no sound to place. Not an edit. Importing a moved file again relinks it.",
+            json!({ "project": project, "path": { "type": "string", "description": "File path relative to the workspace root (mp4, mov, mkv, webm, wav, png, jpg and similar)" } }),
             &["project", "path"]),
         tool("media_import_many", "media_import for many files in one call: several are read at once, so it takes a fraction of the time. Each path is imported or refused on its own; results lists every path in the order given, with media (what media_import returns) or error. A cancel keeps nothing.",
             json!({ "project": project, "paths": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "type": "string" }, "description": "File paths relative to the workspace root" } }),

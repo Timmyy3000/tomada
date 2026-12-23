@@ -222,6 +222,7 @@ fn check_assets(c: &Clip, check: &dyn AssetCheck) -> Result<()> {
         match check.media(hash)? {
             None => return Err(invalid(format!("matte {hash:?} is not imported; call media_import first"))),
             Some(info) if info.video.is_none() => return Err(invalid(format!("{:?} has no picture to be a matte", info.name))),
+            Some(info) if info.video.as_ref().is_some_and(|v| v.still.is_some()) => return Err(invalid(format!("{:?} is a picture, and a matte is a video: use svg or path for a shape that holds still. A picture's own transparency needs no mask", info.name))),
             Some(_) => {}
         }
     }

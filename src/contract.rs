@@ -502,6 +502,10 @@ pub struct Clip {
     /// Video clips: which part of the picture shows. See [`Mask`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<Mask>,
+    /// Video clips: the media is a picture that holds still, so the clip is as
+    /// long as it is wanted and `source_in` stays 0. The engine sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub still: bool,
 }
 
 pub use crate::mask::Mask;
@@ -1307,8 +1311,12 @@ pub enum Op {
         resampler: Option<String>,
         /// How a video clip's picture is sized to the canvas. Default
         /// `stretch`, which the stored form leaves out. See [`Framing`].
+        /// Of a picture that holds still, `fit`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
+        /// Leave this out. The engine sets it for a picture; see [`Clip::still`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        still: bool,
     },
     /// Sets the level of part of an audio clip, or replaces the level change
     /// that has this `id`. Give the interval on the timeline (`start`, `end`)
@@ -2605,6 +2613,19 @@ pub struct VideoInfo {
     /// Source seconds of the first frame and of the end of the last frame.
     pub start: Time,
     pub end: Time,
+    /// It is a picture: one frame, for as long as a clip wants it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub still: Option<Still>,
+}
+
+/// What is known of a picture that holds still.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Still {
+    /// Some of it is transparent, and what is below shows there.
+    pub clear: bool,
+    /// How the file's picture is turned to stand upright, 1 to 8 as EXIF
+    /// counts. `width` and `height` are those of the upright one.
+    pub turned: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

@@ -389,7 +389,7 @@ fn validate_vector(v: &Vector, check: Option<&dyn AssetCheck>) -> Result<()> {
     }
     if let Some(check) = check {
         if check.kind(&v.svg)? != Some(AssetKind::Svg) {
-            return Err(invalid(format!("svg {:?} is not an imported SVG asset; call asset_import with kind svg first", v.svg)));
+            return Err(invalid(format!("svg {:?} is not an imported SVG asset; call asset_import with kind svg first. A PNG, JPEG or WebP goes over video as a clip: media_import, then add_clip on a higher track", v.svg)));
         }
         for e in &v.paths {
             known_path(check, &v.svg, &e.path)?;
@@ -764,13 +764,19 @@ fn place_gains(clip: &mut Clip) -> Result<()> {
 /// clip's resampler: the engine's own when the source is at another rate.
 fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
     let Some(media) = check.media(&clip.media)? else {
-        return Err(invalid(format!("media {:?} is not imported; call media_import first", clip.media)));
+        let asset = check.kind(&clip.media)?.map(|_| "that is an asset, and a clip plays media: ").unwrap_or_default();
+        return Err(invalid(format!("media {:?} is not imported; {asset}call media_import with the file first, a video, a sound or a picture", clip.media)));
     };
     let source_end = clip.source_in.plus(clip.duration)?;
     let mut needs = None;
     let (what, end) = match clip.stream {
         Stream::Video => {
             let v = media.video.as_ref().ok_or_else(|| invalid(format!("{:?} has no video stream", media.name)))?;
+            if v.still.is_some() {
+                // The same picture at every time: as long as it is wanted, from no place in particular.
+                (clip.still, clip.source_in) = (true, Time::ZERO);
+                return Ok(());
+            }
             ("video", v.end)
         }
         Stream::Audio => {
@@ -1506,7 +1512,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             staging::check(&state.layers[i])?;
             Ok((op.clone(), Op::SetMotion { layer: layer.clone(), motion: before }))
         }
-        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing } => {
+        Op::AddClip { id, media, stream, track, start, source_in, duration, gains, resampler, framing, still } => {
             let id = id.clone().unwrap_or_else(|| format!("clip-{rev}-{index_in_batch}"));
             if !valid_id(&id) {
                 return Err(invalid("id must be 1 to 64 characters of a-z, A-Z, 0-9, '-' or '_'"));
@@ -1515,20 +1521,27 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
-            let framing = clip.framing;
+            if check.is_some() && *still {
+                return Err(invalid("still is set by the engine for a picture; leave it out"));
+            }
             place_gains(&mut clip)?;
             let gains = clip.gains.clone();
             if let Some(check) = check {
                 check_media(tl, &mut clip, check)?;
+                // A photo or a logo keeps its shape unless it is asked to fill or stretch.
+                if clip.still && framing.is_none() {
+                    clip.framing = Some(Framing::Fit);
+                }
             }
+            let (framing, still, source_in) = (clip.framing, clip.still, clip.source_in);
             let resampler = clip.resampler.clone();
             place_clip(tl, clip)?;
             let stored =
-                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in: *source_in, duration: *duration, gains, resampler, framing };
+                Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: *stream, track: *track, start: *start, source_in, duration: *duration, gains, resampler, framing, still };
             Ok((stored, Op::RemoveClip { id }))
         }
         Op::MoveClip { id, start, delta_frames, track } => {
@@ -1601,7 +1614,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                     }
                     let by = new.minus(start)?;
                     clip.start = new;
-                    clip.source_in = was.source_in.plus(by)?;
+                    clip.source_in = if was.still { Time::ZERO } else { was.source_in.plus(by)? };
                     clip.duration = was.duration.minus(by)?;
                     if clip.source_in.is_negative() {
                         return Err(invalid(format!(
@@ -1702,7 +1715,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(invalid(format!("a cut at {at} s is inside the fade out of clip {id:?}, which begins at {} s; cut before it, or shorten it with set_fade first", end.minus(was.fade_out)?)));
             }
             let mut first = Clip { duration: by, fade_out: Time::ZERO, gains: Vec::new(), ..was.clone() };
-            let mut second = Clip { id: new_id.clone(), start: at, source_in: was.source_in.plus(by)?, duration: was.duration.minus(by)?, fade_in: Time::ZERO, gains: Vec::new(), ..was.clone() };
+            let mut second = Clip { id: new_id.clone(), start: at, source_in: if was.still { Time::ZERO } else { was.source_in.plus(by)? }, duration: was.duration.minus(by)?, fade_in: Time::ZERO, gains: Vec::new(), ..was.clone() };
             for g in &was.gains {
                 let until = g.offset.plus(g.duration)?;
                 if until <= by {
@@ -1750,7 +1763,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if b.start != at {
                 return Err(apart(format!("{id:?} ends at {at} s and {next:?} starts at {} s; the second must start where the first ends", b.start)));
             }
-            if a.media != b.media || b.source_in != a.source_in.plus(a.duration)? {
+            if a.media != b.media || !(a.still && b.still) && b.source_in != a.source_in.plus(a.duration)? {
                 return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_in.plus(a.duration)?)));
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
@@ -2299,7 +2312,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
             let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() {
-                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None }
+                Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: c.track, start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still }
             } else {
                 Op::RestoreClip { clip: c }
             };
@@ -2692,7 +2705,7 @@ mod tests {
             timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }),
             layer_groups: Vec::new(),
         };
-        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None };
+        let clip = |id: &str, stream, track, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track, start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false };
         apply(&mut s, &clip("talk", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)), 1, 0, None).unwrap();
         apply(&mut s, &clip("insert", Stream::Video, 1, t(3, 2), t(1, 3), Time::int(1)), 1, 1, None).unwrap();
         let before = state_hash(&s);

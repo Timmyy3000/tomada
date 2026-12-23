@@ -16,6 +16,9 @@ pub struct Pipes {
     pub plate: RenderPipeline,
     /// The same for a picture with an alpha of its own, premultiplied.
     pub plate_alpha: RenderPipeline,
+    /// Both, added up in a layer.
+    pub plate_added: RenderPipeline,
+    pub plate_alpha_added: RenderPipeline,
 }
 
 /// Which pipeline a pass uses: one here, or the renderer's blur.
@@ -114,6 +117,14 @@ impl Pipes {
         let (load, seed, flood, edge) = (float("fs_load"), float("fs_seed"), float("fs_flood"), float("fs_edge"));
         let plate = pipe("fs_masked", TextureFormat::Rgba8Unorm, Some(over));
         let plate_alpha = pipe("fs_masked_alpha", TextureFormat::Rgba8Unorm, Some(premultiplied_over));
+        let add = |src_factor| wgpu::BlendComponent {
+            src_factor,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let added = |color| Some(wgpu::BlendState { color: add(color), alpha: add(wgpu::BlendFactor::One) });
+        let plate_added = pipe("fs_masked", TextureFormat::Rgba16Float, added(wgpu::BlendFactor::SrcAlpha));
+        let plate_alpha_added = pipe("fs_masked_alpha", TextureFormat::Rgba16Float, added(wgpu::BlendFactor::One));
         Pipes {
             layout,
             load,
@@ -122,6 +133,8 @@ impl Pipes {
             edge,
             plate,
             plate_alpha,
+            plate_added,
+            plate_alpha_added,
         }
     }
 

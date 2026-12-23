@@ -111,7 +111,7 @@ fn add_clip(id: &str, media: &str, track: u32, start: Time) -> Op {
         duration: Time::int(2),
         gains: vec![],
         resampler: None,
-        framing: None,
+        framing: None, still: false,
     }
 }
 

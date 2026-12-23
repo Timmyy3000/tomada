@@ -772,6 +772,8 @@ struct Over<'a> {
     width: u32,
     height: u32,
     placed: Placed,
+    /// The size a picture that holds still is read at.
+    still: Option<(u32, u32)>,
     /// What its stack does to it, when an effect file is part of it.
     steps: Vec<Step>,
 }
@@ -808,6 +810,12 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         let t = &o.placed.transform;
         field(&mut h, "over transform", &[t.x, t.y, t.scale, t.rotation, t.opacity].map(f64::to_le_bytes).concat());
         field(&mut h, "over framed size", &[o.placed.width, o.placed.height].map(f64::to_le_bytes).concat());
+        if let Some((width, height)) = o.still {
+            field(&mut h, "over picture read at", &[width.to_le_bytes(), height.to_le_bytes()].concat());
+        }
+        if o.placed.mixed {
+            field(&mut h, "over mixed with the next", &[]);
+        }
         if o.placed.blur > 0.0 {
             field(&mut h, "over blur", &o.placed.blur.to_le_bytes());
         }
@@ -1718,7 +1726,11 @@ impl Workspace {
             AssetKind::Svg => &["svg"],
         };
         if !allowed.contains(&extension.as_str()) {
-            let bundled = if kind == AssetKind::Font { format!(". {}", crate::captions::BUNDLED) } else { String::new() };
+            let bundled = match kind {
+                AssetKind::Font => format!(". {}", crate::captions::BUNDLED),
+                _ if crate::still::EXTENSIONS.contains(&extension.as_str()) => ". A picture to put over video, or to show for a while, is a clip: media_import, then add_clip".to_string(),
+                _ => String::new(),
+            };
             return Err(Error::new(Code::InvalidRequest, format!("a {kind:?} asset must be one of {allowed:?}, and {path:?} is not{bundled}")));
         }
         let file = self.root.readable(path, &extension).map_err(|mut e| {
@@ -2720,7 +2732,7 @@ impl Workspace {
         }
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask)| Plate { image, steps, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask)| Plate { image, steps, clear: p.clear, mixed: p.mixed, mask: mask.as_ref(), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
@@ -2912,6 +2924,25 @@ impl Workspace {
             }
         }
         let place = |clip: usize, offset: usize| places[&(clip, if timeline::varies(tl, clip) { first + offset as i64 } else { 0 })];
+        // The pictures among the clips, and the largest each is drawn in all its time.
+        let stills: HashMap<usize, f64> = files
+            .keys()
+            .filter(|clip| tl.clips[**clip].still)
+            .map(|clip| {
+                let c = &tl.clips[*clip];
+                let keyed = c.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys).filter_map(|k| if let KeyValue::Number(v) = k.value { Some(v) } else { None });
+                (*clip, keyed.reduce(f64::max).unwrap_or(c.transform.map_or(1.0, |t| t.scale)))
+            })
+            .collect();
+        // The size a picture is read at for one frame.
+        let still_size = |clip: usize, offset: usize| -> Option<(u32, u32)> {
+            let largest = stills.get(&clip)?;
+            let (p, video) = (place(clip, offset), library[&tl.clips[clip].media].info.video.as_ref()?);
+            // With effects it is drawn at its framed size first.
+            let bare = p.blur == 0.0 && !p.looks;
+            let at = |scale: f64| if bare { (p.width * scale, p.height * scale) } else { (p.width, p.height) };
+            Some(crate::still::size(video, at(*largest), at(p.transform.scale)))
+        };
         // What effect files do to a clip's picture at one frame.
         let steps = |clip: usize, offset: usize| -> Result<Vec<Step>> {
             if !place(clip, offset).looks {
@@ -2974,7 +3005,7 @@ impl Workspace {
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, steps: steps(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
+                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
                 keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
@@ -3011,6 +3042,8 @@ impl Workspace {
         let mut matte_readers: HashMap<usize, FrameReader> = HashMap::new();
         // A shape that holds still is made into pixels once.
         let mut shapes: HashMap<usize, (mask::Values, mask::Fit, Arc<Vec<u8>>)> = HashMap::new();
+        // The pictures of the clips showing now, each as large as it is read.
+        let mut pictured: HashMap<usize, ((u32, u32), Arc<image::Rgba>)> = HashMap::new();
         let job = self.job.clone();
         // The frame the card is drawing while the next is prepared: its number, its key.
         let mut flying: Option<(i64, Option<Key>, Drawing)> = None;
@@ -3108,7 +3141,9 @@ impl Workspace {
             if preview && !direct[offset] {
                 let mut wanted: Vec<(&Source, i64)> = Vec::new();
                 for (clip, source) in stack {
-                    wanted.push((&files[clip], *source));
+                    if !stills.contains_key(clip) {
+                        wanted.push((&files[clip], *source));
+                    }
                     if let Some(frame) = matte_of(*clip, *source)? {
                         wanted.push((&mattes[clip], frame));
                     }
@@ -3120,7 +3155,35 @@ impl Workspace {
             matte_readers.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             matte_ahead.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
-            for (clip, source) in stack.iter().copied() {
+            pictured.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
+            for (clip, _) in stack {
+                let Some(size) = still_size(*clip, offset).filter(|size| pictured.get(clip).is_none_or(|p| p.0 != *size)) else { continue };
+                // Under a name of its own for each size. A clean render has no part in what is remembered.
+                let (of, name) = (&files[clip], format!("{} {}x{}", files[clip].media, size.0, size.1));
+                let made = match self.sources.get(&name, 0).filter(|_| !clean) {
+                    Some(made) => made,
+                    None => {
+                        let clock = timing::start();
+                        let video = library[&of.media].info.video.as_ref().expect("a picture has a size");
+                        let made = Arc::new(crate::still::read(&of.file, video, size)?);
+                        timing::add("decode: read a picture", clock);
+                        if !clean {
+                            self.sources.put(&name, 0, &made);
+                        }
+                        made
+                    }
+                };
+                pictured.insert(*clip, (size, made));
+            }
+            // One may have a matte all the same: the frame of it that belongs to the picture's one.
+            for (clip, source) in stack.iter().copied().filter(|(clip, _)| stills.contains_key(clip)) {
+                let Some(frame) = matte_of(clip, source)? else { continue };
+                let of = &mattes[&clip];
+                if !held.contains_key(&(of.media.clone(), frame)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(frame)) {
+                    matte_readers.insert(clip, self.reader(of, &library[&of.media], frame, frame, preview, None)?);
+                }
+            }
+            for (clip, source) in stack.iter().copied().filter(|(clip, _)| !stills.contains_key(clip)) {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);
@@ -3216,6 +3279,9 @@ impl Workspace {
                 Ok(made)
             };
             let mut picture = |clip: usize, source: i64| {
+                if let Some((_, made)) = pictured.get(&clip) {
+                    return Ok(made.clone());
+                }
                 let Some(ahead) = ahead.get_mut(&clip) else { return take(&files[&clip], source, readers.get_mut(&clip)) };
                 let clock = timing::start();
                 let made = ahead.frame(source)?.drawn(files[&clip].width, files[&clip].height)?;
@@ -4648,6 +4714,9 @@ impl Workspace {
             _ => return Err(invalid("give clip or media: what to cut out of".into())),
         };
         let video = info.video.clone().ok_or_else(|| invalid(format!("{:?} has no picture", info.name)))?;
+        if video.still.is_some() {
+            return Err(invalid(format!("{:?} is a picture; people are cut out of video", info.name)));
+        }
         let index = &library[&info.hash].index;
         let ((start, end), own) = clip.unwrap_or(((video.start, video.end), (video.start, video.end)));
         let given = |(start, end): (Time, Time)| (order.start.unwrap_or(start).max(video.start), order.end.unwrap_or(end).min(video.end));

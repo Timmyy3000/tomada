@@ -88,8 +88,8 @@ struct OwnGroup {
 }
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
-/// scale, rotation, opacity and blur.
-type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8]);
+/// scale, rotation, opacity and blur, and whether it is clear and mixed.
+type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 2]);
 
 /// A whole frame to draw, owned, so that a thread can be left behind with it.
 pub struct Frame {
@@ -114,6 +114,7 @@ impl Frame {
                         p.steps.to_vec(),
                         p.mask.cloned(),
                         [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
+                        [p.clear, p.mixed],
                     )
                 })
                 .collect(),
@@ -137,7 +138,9 @@ impl Frame {
         let plates: Vec<Plate> = self
             .plates
             .iter()
-            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur])| Plate {
+            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed])| Plate {
+                clear: *clear,
+                mixed: *mixed,
                 image,
                 width: *width,
                 height: *height,
@@ -336,7 +339,7 @@ impl Renderer {
         use wgpu::TextureUsages as U;
         let target = |label: &str, format| (make.tex)(label, width, height, format, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING).create_view(&Default::default());
         let uniform = |label: &str, data: &[f32]| (make.buffer)(label, bytemuck::cast_slice(data), wgpu::BufferUsages::UNIFORM);
-        // First the picture at its framed size, opaque.
+        // First the picture at its framed size, opaque unless it is clear in places itself.
         let (w, h) = (width as f32, height as f32);
         let framing = [
             1.0,
@@ -360,9 +363,9 @@ impl Renderer {
         runs.push(Run {
             label: "framing",
             target: framed.clone(),
-            pipe: self.plate_pipe.clone(),
+            pipe: if plate.clear { self.framing_pipe.clone() } else { self.plate_pipe.clone() },
             bind: (make.bind)("framing", &self.tex_layout, &uniform("framing", &framing), Some(picture)),
-            clear: wgpu::Color::BLACK,
+            clear: if plate.clear { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK },
         });
         // A picture too large for the card is held smaller, and blurred less by as much.
         let held_at = (width as f64 / plate.width.max(1.0)).min(height as f64 / plate.height.max(1.0)).min(1.0);

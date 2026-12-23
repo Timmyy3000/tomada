@@ -1,0 +1,322 @@
+//! Pictures as clips: a photo or a logo is imported like a video and placed
+//! on a video track for as long as it is wanted. Needs ffmpeg and a graphics adapter.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{json, Value};
+use tomada::{CacheConfig, Code, Request, Time, Workspace};
+
+const P: &str = "film.toma";
+const W: usize = 320;
+const H: usize = 180;
+
+struct Root(PathBuf);
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ffmpeg(root: &Path, args: &[&str]) {
+    let done = Command::new("ffmpeg").current_dir(root).args(["-hide_banner", "-nostdin", "-v", "error", "-y"]).args(args).status().expect("run ffmpeg");
+    assert!(done.success(), "{args:?}");
+}
+
+struct Studio {
+    ws: Workspace,
+    root: Root,
+    head: i64,
+}
+
+impl Studio {
+    /// A blue video of four seconds, and pictures: a logo whose right half is clear, a photo, and more.
+    fn new(name: &str) -> Studio {
+        let dir = std::env::temp_dir().join(format!("tomada-pictures-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = Root(dir.canonicalize().unwrap());
+        ffmpeg(&root.0, &["-f", "lavfi", "-i", "color=c=0x0000ff:s=320x180:r=30:d=4", "-c:v", "ffv1", "-pix_fmt", "bgr0", "blue.mkv"]);
+        let half = |w: u32, h: u32| format!("color=c=0xff0000:s={w}x{h}:d=1,format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='255*lt(X,{})'", w / 2);
+        ffmpeg(&root.0, &["-f", "lavfi", "-i", &half(40, 20), "-frames:v", "1", "logo.png"]);
+        ffmpeg(&root.0, &["-f", "lavfi", "-i", &half(320, 180), "-frames:v", "1", "wide.png"]);
+        ffmpeg(&root.0, &["-f", "lavfi", "-i", "color=c=0x00ff00:s=320x180:d=1,format=rgba", "-frames:v", "1", "green.png"]);
+        let cache = CacheConfig { dir: Some(root.0.join("cache")), ..Default::default() };
+        let mut ws = Workspace::with_cache(&root.0, cache).unwrap();
+        ws.project_create_timeline(P, W as u32, H as u32, Time::int(30), None).unwrap();
+        Studio { ws, root, head: 0 }
+    }
+
+    fn call(&mut self, tool: &str, mut args: Value) -> tomada::Result<Value> {
+        args["project"] = json!(P);
+        let request: Request = serde_json::from_value(json!({ "tool": tool, "args": args })).expect("a call a client may send");
+        self.ws.execute(request)
+    }
+
+    fn import(&mut self, file: &str) -> String {
+        self.call("media_import", json!({ "path": file })).unwrap()["hash"].as_str().unwrap().to_string()
+    }
+
+    fn edit(&mut self, ops: Value) -> Value {
+        let done = self.call("edit_apply", json!({ "expected_revision": self.head, "ops": ops })).unwrap();
+        self.head = done["revision"].as_i64().unwrap();
+        done
+    }
+
+    fn refused(&mut self, ops: Value) -> String {
+        self.call("edit_apply", json!({ "expected_revision": self.head, "ops": ops })).unwrap_err().message
+    }
+
+    /// The pixels of a frame, the same with the cache as without it.
+    fn frame(&mut self, k: i64) -> Vec<u8> {
+        let (_, clean) = self.ws.render_frame_pixels_clean(P, None, k).unwrap();
+        for _ in 0..2 {
+            assert!(self.ws.render_frame_pixels(P, None, k).unwrap().1 == clean, "frame {k} from the cache");
+        }
+        clean
+    }
+
+    fn clips(&mut self) -> Vec<Value> {
+        let state = self.call("project_status", json!({ "detail": "full" })).unwrap()["state"].clone();
+        state["timeline"]["clips"].as_array().unwrap().clone()
+    }
+}
+
+/// A pixel, with what FFmpeg makes of pure blue called pure blue.
+fn at(rgb: &[u8], x: usize, y: usize) -> [u8; 3] {
+    let px: [u8; 3] = rgb[(y * W + x) * 3..][..3].try_into().unwrap();
+    px.map(|v| if v == 254 { 255 } else { v })
+}
+
+fn near(a: [u8; 3], b: [u8; 3], by: i32) -> bool {
+    a.iter().zip(b).all(|(a, b)| (*a as i32 - b as i32).abs() <= by)
+}
+
+const BLUE: [u8; 3] = [0, 0, 255];
+const RED: [u8; 3] = [255, 0, 0];
+
+fn clip(id: &str, media: &str, track: u32, start: i64, duration: i64) -> Value {
+    json!({ "op": "add_clip", "id": id, "media": media, "stream": "video", "track": track, "start": start, "duration": duration })
+}
+
+#[test]
+fn a_logo_lies_over_video_and_lets_it_through() {
+    let mut s = Studio::new("logo");
+    let (blue, logo) = (s.import("blue.mkv"), s.import("logo.png"));
+    // Longer than any source: a picture is as long as it is wanted. It keeps its shape.
+    let done = s.edit(json!([clip("v", &blue, 0, 0, 4), clip("logo", &logo, 1, 0, 60), { "op": "set_transform", "clip": "logo", "scale": 0.5, "x": 60, "y": -40 }]));
+    assert_eq!((&done["ops"][1]["still"], &done["ops"][1]["framing"]), (&json!(true), &json!("fit")));
+    // 40 x 20 fits the canvas at 320 x 160; half of that about (220, 50).
+    let rgb = s.frame(30);
+    assert_eq!((at(&rgb, 150, 50), at(&rgb, 215, 50)), (RED, RED), "its solid half");
+    assert_eq!((at(&rgb, 226, 50), at(&rgb, 290, 50)), (BLUE, BLUE), "its clear half");
+    assert_eq!((at(&rgb, 135, 50), at(&rgb, 180, 95)), (BLUE, BLUE), "beside it");
+    // Where the video has ended it is over black.
+    let rgb = s.frame(1000);
+    assert_eq!((at(&rgb, 180, 50), at(&rgb, 260, 50)), (RED, [0; 3]));
+
+    // Filling the canvas it still covers nothing where it is clear, and words can go under and over it.
+    let wide = s.import("wide.png");
+    s.edit(json!([{ "op": "remove_clip", "id": "logo" }, clip("wide", &wide, 1, 0, 4),
+        { "op": "add_vector", "id": "under", "path": "M0 60H320V80H0Z", "fill": "#00ff00", "start": 0, "duration": 4, "below_track": 1 },
+        { "op": "add_vector", "id": "over", "path": "M0 120H320V140H0Z", "fill": "#ffff00", "start": 0, "duration": 4 }]));
+    let rgb = s.frame(10);
+    assert_eq!([(80, 20), (240, 20), (80, 70), (240, 70), (80, 130), (240, 130)].map(|(x, y)| at(&rgb, x, y)), [RED, BLUE, RED, [0, 255, 0], [255, 255, 0], [255, 255, 0]]);
+    // Faded, blurred, masked and with an effect, it is still clear where it was.
+    for (ops, solid) in [
+        (json!([{ "op": "set_transform", "clip": "wide", "opacity": 0.5 }]), [128, 0, 127]),
+        (json!([{ "op": "add_effect", "clip": "wide", "effect": "blur", "radius": 6 }]), RED),
+        (json!([{ "op": "add_effect", "clip": "wide", "effect": "colour_adjust", "params": { "saturation": 1 } }]), RED),
+        (json!([{ "op": "set_mask", "clip": "wide", "mask": { "path": "M0 0H320V40H0Z" } }]), RED),
+    ] {
+        s.edit(ops);
+        let rgb = s.frame(10);
+        assert!(near(at(&rgb, 80, 20), solid, 1) && near(at(&rgb, 300, 20), BLUE, 1), "{solid:?}: {:?} {:?}", at(&rgb, 80, 20), at(&rgb, 300, 20));
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    }
+    // A film with it renders like its frames.
+    let range = s.ws.render_range(P, "r.mkv", None, Some(Time::ZERO), Some(Time::int(1)), false, true).unwrap();
+    let clean = s.ws.render_range_clean(P, "c.mkv", None, Some(Time::ZERO), Some(Time::int(1)), false, true).unwrap();
+    assert_eq!(range.frame_hashes, clean.frame_hashes);
+}
+
+#[test]
+fn a_picture_is_cut_and_trimmed_like_a_clip_without_an_end() {
+    let mut s = Studio::new("cut");
+    let green = s.import("green.png");
+    // A place in its source means nothing.
+    let mut op = clip("p", &green, 0, 2, 2);
+    op["source_in"] = json!(7);
+    s.edit(json!([op, { "op": "set_keyframes", "clip": "p", "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": 2, "value": 2 }] }]));
+    // Outward at both ends, far past what a source would have.
+    s.edit(json!([{ "op": "trim_clip", "id": "p", "edge": "start", "to": 0 }, { "op": "trim_clip", "id": "p", "edge": "end", "to": 90 }]));
+    let c = &s.clips()[0];
+    assert_eq!((&c["start"], &c["duration"], &c["source_in"], &c["still"]), (&json!("0"), &json!("90"), &json!("0"), &json!(true)));
+    assert_eq!(c["keyframes"][0]["keys"][0]["at"], json!("2"), "keys stay where they were in time");
+    // In two and whole again, and undone to the start.
+    let whole = s.clips();
+    s.edit(json!([{ "op": "split_clip", "id": "p", "at": 30, "new_id": "q" }]));
+    assert_eq!(s.clips()[1]["source_in"], json!("0"));
+    s.edit(json!([{ "op": "trim_clip", "id": "q", "edge": "start", "to": 31 }, { "op": "trim_clip", "id": "q", "edge": "start", "to": 30 }]));
+    s.edit(json!([{ "op": "join_clips", "id": "p", "next": "q" }]));
+    assert_eq!(s.clips(), whole);
+    while let Ok(done) = s.call("edit_undo", json!({ "expected_revision": s.head })) {
+        s.head = done["revision"].as_i64().unwrap();
+    }
+    assert!(s.clips().is_empty());
+    s.call("edit_redo", json!({ "expected_revision": s.head })).unwrap();
+    s.call("project_replay", json!({})).unwrap();
+    // Taken away and put back by undo it is a picture still.
+    s.head += 1;
+    s.edit(json!([{ "op": "clear_keyframes", "clip": "p", "property": "scale" }, { "op": "set_transform", "clip": "p", "framing": "stretch" }]));
+    s.edit(json!([{ "op": "remove_clip", "id": "p" }]));
+    s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!(s.clips()[0]["still"], json!(true));
+    s.edit(json!([{ "op": "trim_clip", "id": "p", "edge": "end", "to": 500 }]));
+
+    let blue = s.import("blue.mkv");
+    let mut wrong = clip("x", &blue, 1, 0, 1);
+    wrong["still"] = json!(true);
+    for (op, why) in [
+        (wrong, "still is set by the engine"),
+        (clip("x", &blue, 1, 0, 9), "shorten the clip"),
+        (json!({ "op": "add_clip", "media": green, "stream": "audio", "start": 0, "duration": 1 }), "no audio"),
+        (json!({ "op": "set_mask", "clip": "p", "mask": { "matte": green } }), "a matte is a video"),
+    ] {
+        let said = s.refused(json!([op]));
+        assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test]
+fn a_dissolve_with_a_clear_picture_mixes_both() {
+    let mut s = Studio::new("dissolve");
+    let (blue, wide, green) = (s.import("blue.mkv"), s.import("wide.png"), s.import("green.png"));
+    // Track 0: green throughout. Track 1: the half red picture to blue video, and back to the picture.
+    s.edit(json!([clip("bed", &green, 0, 0, 6), clip("a", &wide, 1, 0, 2), clip("b", &blue, 1, 2, 2), clip("c", &wide, 1, 4, 2),
+        { "op": "add_transition", "id": "in", "transition": "dissolve", "from": "a", "to": "b", "before": "1/2", "after": "1/2" },
+        { "op": "add_transition", "id": "out", "transition": "dissolve", "from": "b", "to": "c", "before": "1/2", "after": "1/2" }]));
+    let green = [0, 255, 0];
+    for (k, solid, clear) in [
+        (44, RED, green),
+        (60, [128, 0, 128], [0, 128, 128]),
+        (80, BLUE, BLUE),
+        (120, [128, 0, 128], [0, 128, 128]),
+        // Nearly over, the video is nearly gone from under the clear half: it does not vanish at the end.
+        (134, [247, 0, 8], [0, 247, 8]),
+        (136, RED, green),
+    ] {
+        let rgb = s.frame(k);
+        assert!(near(at(&rgb, 80, 90), solid, 2) && near(at(&rgb, 240, 90), clear, 2), "frame {k}: {:?} and {:?}", at(&rgb, 80, 90), at(&rgb, 240, 90));
+    }
+    // The same with an effect on one side, and a blur and a mask on the other.
+    s.edit(json!([{ "op": "add_effect", "clip": "a", "effect": "colour_adjust", "params": { "saturation": 1 } },
+        { "op": "set_mask", "clip": "b", "mask": { "path": "M0 0H320V180H0Z" } }, { "op": "add_effect", "clip": "c", "effect": "blur", "radius": 3 }]));
+    for k in [60, 120] {
+        let rgb = s.frame(k);
+        assert!(near(at(&rgb, 80, 90), [128, 0, 128], 2) && near(at(&rgb, 240, 90), [0, 128, 128], 2), "frame {k}: {:?} and {:?}", at(&rgb, 80, 90), at(&rgb, 240, 90));
+    }
+    let boxes = s.call("layer_inspect", json!({ "frame": 60 })).unwrap();
+    assert_eq!(boxes["items"].as_array().unwrap().len(), 3);
+}
+
+/// A JPEG as a phone writes one held upright: lying, with a note of how it is to be turned.
+fn turned(root: &Path, from: &str, to: &str, orientation: u8) {
+    let jpeg = std::fs::read(root.join(from)).unwrap();
+    let mut out = jpeg[..2].to_vec();
+    out.extend([0xff, 0xe1, 0, 34]);
+    out.extend(b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0");
+    out.extend([orientation, 0, 0, 0, 0, 0, 0]);
+    out.extend(&jpeg[2..]);
+    std::fs::write(root.join(to), out).unwrap();
+}
+
+#[test]
+fn a_photo_stands_upright_whatever_its_format() {
+    let mut s = Studio::new("photo");
+    // Four colours, one to a corner: red, green, blue, white from the top left.
+    let corners = "color=c=red:s=1600x1200:d=1,format=rgb24,geq=r='255*(lt(X,800)*lt(Y,600)+gte(X,800)*gte(Y,600))':g='255*(gte(X,800))':b='255*gte(Y,600)'";
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", corners, "-frames:v", "1", "-q:v", "2", "-pix_fmt", "yuvj420p", "photo.jpg"]);
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", corners, "-frames:v", "1", "-c:v", "libwebp", "-quality", "95", "photo.webp"]);
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", corners, "-frames:v", "1", "-pix_fmt", "rgb48be", "deep.png"]);
+    let (red, green, blue, white) = (RED, [0, 255, 0], BLUE, [255, 255, 255]);
+    // Top left, top right, bottom left, bottom right as they are to be seen.
+    let mut files = vec![("photo.jpg".to_string(), [red, green, blue, white]), ("photo.webp".into(), [red, green, blue, white]), ("deep.png".into(), [red, green, blue, white])];
+    for (o, seen) in [
+        (1, [red, green, blue, white]),
+        (2, [green, red, white, blue]),
+        (3, [white, blue, green, red]),
+        (4, [blue, white, red, green]),
+        (5, [red, blue, green, white]),
+        (6, [blue, red, white, green]),
+        (7, [white, green, blue, red]),
+        (8, [green, white, red, blue]),
+    ] {
+        let name = format!("turned{o}.jpg");
+        turned(&s.root.0, "photo.jpg", &name, o);
+        files.push((name, seen));
+    }
+    for (name, seen) in files {
+        let info = s.call("media_import", json!({ "path": name })).unwrap();
+        let upright = !name.starts_with("turned") || name.as_bytes()[6] < b'5';
+        let size = [&info["video"]["width"], &info["video"]["height"]].map(|v| v.as_u64().unwrap());
+        assert_eq!(size, if upright { [1600, 1200] } else { [1200, 1600] }, "{name}");
+        assert_eq!(info["video"]["still"]["clear"], json!(false));
+        let mut op = clip("p", info["hash"].as_str().unwrap(), 0, 0, 1);
+        op["framing"] = json!("stretch");
+        s.edit(json!([op]));
+        let rgb = s.frame(0);
+        let got = [(40, 40), (280, 40), (40, 140), (280, 140)].map(|(x, y)| at(&rgb, x, y));
+        assert!(got.iter().zip(seen).all(|(a, b)| near(*a, b, 6)), "{name}: {got:?} for {seen:?}");
+        s.edit(json!([{ "op": "remove_clip", "id": "p" }]));
+    }
+}
+
+#[test]
+fn a_large_photo_is_drawn_smoothly_and_kept_small() {
+    let mut s = Studio::new("large");
+    // Lines one pixel wide: drawn small, they are an even grey.
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=black:s=6400x3600:d=1,format=gray,geq=lum='255*mod(X,2)'", "-frames:v", "1", "lines.png"]);
+    let lines = s.import("lines.png");
+    s.edit(json!([clip("p", &lines, 0, 0, 2), { "op": "set_keyframes", "clip": "p", "property": "scale", "keys": [{ "at": 0, "value": 0.3 }, { "at": 1, "value": 1 }] }]));
+    for k in [0, 7, 15, 40] {
+        let rgb = s.frame(k);
+        let row: Vec<u8> = (120..200).map(|x| at(&rgb, x, 90)[0]).collect();
+        assert!(row.iter().all(|v| (126..=130).contains(v)), "frame {k}: {row:?}");
+    }
+    assert!(s.ws.source_frames_held().0 < 1 << 20, "{:?}", s.ws.source_frames_held());
+
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=black:s=9000x8000:d=1,format=gray", "-frames:v", "1", "huge.png"]);
+    let e = s.call("media_import", json!({ "path": "huge.png" })).unwrap_err();
+    assert!(e.code == Code::Media && e.message.contains("smaller copy"), "{}", e.message);
+}
+
+#[test]
+fn the_way_to_a_picture_is_told_where_agents_looked() {
+    let mut s = Studio::new("told");
+    std::fs::write(s.root.0.join("broken.png"), &std::fs::read(s.root.0.join("wide.png")).unwrap()[..200]).unwrap();
+    std::fs::write(s.root.0.join("words.jpg"), "no picture").unwrap();
+    std::fs::copy(s.root.0.join("logo.png"), s.root.0.join("really a png.jpg")).unwrap();
+    for (file, why) in [("broken.png", "damaged"), ("words.jpg", "PNG, JPEG and WebP")] {
+        let e = s.call("media_import", json!({ "path": file })).unwrap_err();
+        assert!(e.message.contains(why), "{file}: {}", e.message);
+    }
+    assert_eq!(s.call("media_import", json!({ "path": "really a png.jpg" })).unwrap()["video"]["codec"], json!("png"));
+    let asset = s.call("asset_import", json!({ "path": "logo.png", "kind": "image" })).unwrap()["hash"].clone();
+    let e = s.call("asset_import", json!({ "path": "logo.png", "kind": "svg" })).unwrap_err().message;
+    let vector = s.refused(json!([{ "op": "add_vector", "svg": asset, "x": 0, "y": 0 }]));
+    for said in [&e, &vector] {
+        assert!(said.contains("media_import") && said.contains("add_clip"), "{said}");
+    }
+    // The same file as an asset and as media.
+    let hash = s.import("logo.png");
+    assert_eq!(json!(hash), asset);
+    s.edit(json!([clip("p", &hash, 0, 0, 1)]));
+    let start = s.call("project_status", json!({ "detail": "start" })).unwrap();
+    assert!(start["media"].as_array().unwrap().iter().any(|m| m["name"] == "logo.png" && m["picture"] == json!(true)));
+    let cut = s.call("timeline_export", json!({ "output": "cut.otio" })).unwrap();
+    assert!(cut["report"]["approximated"].to_string().contains("holds still"), "{cut}");
+    let e = s.call("matte_make", json!({ "clip": "p" })).unwrap_err().message;
+    assert!(e.contains("is a picture"), "{e}");
+}

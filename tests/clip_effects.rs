@@ -42,7 +42,7 @@ impl Drop for Root {
 }
 
 fn add(id: &str, media: &str, stream: Stream, track: u32) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream, track, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false }
 }
 
 fn blur(clip: &str, id: Option<&str>, radius: f64) -> Op {
