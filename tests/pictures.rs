@@ -159,12 +159,12 @@ fn a_picture_is_cut_and_trimmed_like_a_clip_without_an_end() {
     // Outward at both ends, far past what a source would have.
     s.edit(json!([{ "op": "trim_clip", "id": "p", "edge": "start", "to": 0 }, { "op": "trim_clip", "id": "p", "edge": "end", "to": 90 }]));
     let c = &s.clips()[0];
-    assert_eq!((&c["start"], &c["duration"], &c["source_in"], &c["still"]), (&json!("0"), &json!("90"), &json!("0"), &json!(true)));
+    assert_eq!((&c["start"], &c["duration"], &c["source_in"], &c["still"]), (&json!("0"), &json!("90"), &json!("-2"), &json!(true)));
     assert_eq!(c["keyframes"][0]["keys"][0]["at"], json!("2"), "keys stay where they were in time");
     // In two and whole again, and undone to the start.
     let whole = s.clips();
     s.edit(json!([{ "op": "split_clip", "id": "p", "at": 30, "new_id": "q" }]));
-    assert_eq!(s.clips()[1]["source_in"], json!("0"));
+    assert_eq!((&s.clips()[0]["source_in"], &s.clips()[1]["source_in"]), (&json!("-2"), &json!("28")), "its own clock goes on");
     s.edit(json!([{ "op": "trim_clip", "id": "q", "edge": "start", "to": 31 }, { "op": "trim_clip", "id": "q", "edge": "start", "to": 30 }]));
     s.edit(json!([{ "op": "join_clips", "id": "p", "next": "q" }]));
     assert_eq!(s.clips(), whole);
@@ -194,6 +194,42 @@ fn a_picture_is_cut_and_trimmed_like_a_clip_without_an_end() {
         let said = s.refused(json!([op]));
         assert!(said.contains(why), "{said}");
     }
+}
+
+#[test]
+fn an_effect_goes_on_through_a_split_or_a_trim() {
+    let mut s = Studio::new("clock");
+    let green = s.import("green.png");
+    let clock = "/* tomada effect\n{ \"name\": \"clock\", \"version\": \"1\", \"description\": \"d\", \"use_when\": \"u\", \"fails_when\": \"f\",\n\"kind\": \"filter\", \"inputs\": [\"picture\", \"time\"], \"params\": [] }\n*/\nfn effect(uv: vec2f) -> vec4f { return vec4f(vec3f((time + 2.0) / 8.0), sample(uv).a); }\n";
+    s.call("effect_create", json!({ "source": clock })).unwrap();
+    s.edit(json!([clip("p", &green, 0, 2, 4), { "op": "add_effect", "clip": "p", "effect": "clock" }]));
+    let shown = |s: &mut Studio| -> Vec<Vec<u8>> { [60, 86, 90, 120, 124, 179].map(|k| s.frame(k)).to_vec() };
+    let whole = shown(&mut s);
+    assert!(whole.windows(2).all(|w| w[0] != w[1]), "it changes");
+    let first = s.clips();
+    s.edit(json!([{ "op": "split_clip", "id": "p", "at": 3, "new_id": "q" }, { "op": "split_clip", "id": "q", "at": 4, "new_id": "r" }]));
+    assert!(shown(&mut s) == whole, "in three");
+    // Outward, where there was nothing, the clock runs back; what was there stays.
+    s.edit(json!([{ "op": "trim_clip", "id": "p", "edge": "start", "to": 1 }, { "op": "trim_clip", "id": "r", "edge": "start", "to": 5 }, { "op": "trim_clip", "id": "r", "edge": "start", "to": 4 }]));
+    assert!(shown(&mut s) == whole, "trimmed");
+    assert!(s.frame(30) != s.frame(59));
+    // One that does not go on from the other is not made one with it unseen.
+    let apart = s.refused(json!([{ "op": "remove_clip", "id": "q" }, { "op": "move_clip", "id": "r", "start": 3 }, { "op": "join_clips", "id": "p", "next": "r" }]));
+    assert!(apart.contains("does not go on in time"), "{apart}");
+    for op in [json!({ "op": "split_clip", "id": "p", "at": 2, "source_in": 9 }), json!({ "op": "trim_clip", "id": "p", "edge": "start", "to": 2, "source_in": 9 })] {
+        assert!(s.refused(json!([op])).contains("set by the engine"));
+    }
+    // Every step back and forth, and from the log alone.
+    let last = s.clips();
+    for _ in 0..2 {
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    }
+    assert_eq!(s.clips(), first);
+    for _ in 0..2 {
+        s.head = s.call("edit_redo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    }
+    assert_eq!(s.clips(), last);
+    s.call("project_replay", json!({})).unwrap();
 }
 
 #[test]
@@ -415,7 +451,7 @@ fn each_pixel_counts_for_what_of_it_shows() {
 
 #[test]
 fn half_a_picture_is_refused_and_more_than_one_is_not() {
-    let mut s = Studio::new("cut");
+    let mut s = Studio::new("half");
     ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "3", "whole.jpg"]);
     ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "-c:v", "libwebp", "whole.webp"]);
     ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "whole.png"]);

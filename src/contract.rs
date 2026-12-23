@@ -1915,6 +1915,14 @@ pub enum Op {
         /// unreadable stored inverse is reported as newer.) Leave out.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shortens: bool,
+        /// Set by the engine when it trims the start of a picture: its
+        /// `source_in` from then on. A picture has a clock of its own, which
+        /// effects that read the time go by; it may be below 0 where the
+        /// picture was drawn out to before it began. Without it, as engines
+        /// older than contract 0.49.0 stored such a trim, the clock starts
+        /// again at 0. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_in: Option<Time>,
     },
     /// Cuts a clip in two at a time on the timeline. Nothing that is seen or
     /// heard changes: the two clips together play exactly what the one
@@ -1950,6 +1958,10 @@ pub enum Op {
         frame: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         new_id: Option<String>,
+        /// Set by the engine when it cuts a picture: the `source_in` of the
+        /// second clip, as for [`Op::TrimClip`]. Leave out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_in: Option<Time>,
     },
     /// Makes one clip of two that a cut separates: `next` must start where
     /// `id` ends, on the same track, from the same media, and go on in the

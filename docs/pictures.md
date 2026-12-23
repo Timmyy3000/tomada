@@ -10,7 +10,8 @@ A PNG, JPEG or WebP file is media like a video, and a picture on the timeline is
 ]}}
 ```
 
-- **It is as long as you like.** A picture has no end of its own: `duration` is any length, `source_in` means nothing, and `trim_clip` goes outward without limit. `split_clip` and `join_clips` work as on video.
+- **It is as long as you like.** A picture has no end of its own: `duration` is any length, and `trim_clip` goes outward without limit. `split_clip` and `join_clips` work as on video.
+- **It has a clock of its own**, for effects that read the time. It starts at 0 with the clip, whatever `source_in` you give, and a trim or a split changes no frame: `source_in` in the state says where the clock stands at the clip's start, below 0 when the start was trimmed outward.
 - **It keeps its shape.** A picture is placed with `framing` `fit`: as large as fits the canvas, whole. `scale` is of that size. `fill` covers the canvas, and `stretch`, the default of a video, distorts.
 - **Transparency is kept.** What is on lower tracks, and layers placed with `below_track`, show through. Blur, effects, masks and opacity keep it too. A mask on a picture is a shape; a matte is a video and is refused.
 - **Everything a video clip takes, it takes:** `set_transform`, keyframes for position, scale, rotation and opacity, effects, masks and transitions. For a slow push into a photo, two scale keys are enough.
@@ -43,7 +44,7 @@ A group's keys count in seconds of the timeline and a clip's from the clip's own
 ## Known limits
 
 - An effect on a small logo is drawn at the size the logo fits the canvas at and scaled down after that, so its edges can look jagged. Blur alone too. Without effects a small logo is smooth.
-- An effect that changes over time starts again after a picture is split, or trimmed at its start.
+- A picture that 0.4.0 split or trimmed at its start keeps the clock it was given then, which began again at 0.
 - A matte video cannot mask a picture; a shape can.
 
 A project with a picture in it needs contract 0.48.0. An older engine answers `newer_format`.

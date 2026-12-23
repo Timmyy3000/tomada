@@ -743,5 +743,7 @@ describe("an image (0.48.0)", () => {
   it("is a clip that says so", () => {
     const tl = { frame_rate: "30", audio_rate: 48000, clips: [{ id: "l", media: logo.hash, stream: "video" as const, track: 1, start: "2", source_in: "0", duration: "60", framing: "fit" as const, still: true }] };
     expect(toSequence(tl, { width: 1920, height: 1080 }, fps).clips[0]).toMatchObject({ start: 60, duration: 1800, sourceIn: 0, still: true, framing: "fit" });
+    const drawnOut = { ...tl, clips: [{ ...tl.clips[0]!, source_in: "-2" }] };
+    expect(toSequence(drawnOut, { width: 1920, height: 1080 }, fps).clips[0]).toMatchObject({ start: 60, duration: 1800, sourceIn: 0, still: true });
   });
 });

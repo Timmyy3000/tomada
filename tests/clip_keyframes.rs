@@ -155,7 +155,7 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
 
     // Trimming the start keeps each key on its picture: a key at 1 s is at 2/3 s
     // after 1/3 s is trimmed, and a key that ends up before the clip is kept.
-    let trimmed = ws.edit_apply(P, at_rest.revision, &[Op::TrimClip { id: "v".into(), edge: tomada::Edge::Start, to: Some(t(1, 3)), delta_frames: None, restore: None, shortens: false }], None, None).unwrap();
+    let trimmed = ws.edit_apply(P, at_rest.revision, &[Op::TrimClip { id: "v".into(), edge: tomada::Edge::Start, to: Some(t(1, 3)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
     let scale_lane = lanes(&mut ws, "v").into_iter().find(|l| l.property == Animated::Rotation).unwrap();
     assert_eq!(scale_lane.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [t(-1, 3), t(2, 3)]);
     assert_eq!(frame(&mut ws, trimmed.revision, 20), seen[2], "frame 20 shows the same picture of the same moment");
@@ -172,7 +172,7 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
     let untrimmed = ws.edit_undo(P, trimmed.revision).unwrap();
 
     // A split keeps every key on both halves, the second's shifted; they join again.
-    let split = ws.edit_apply(P, untrimmed.revision, &[Op::SplitClip { id: "v".into(), at: Some(t(1, 2)), frame: None, new_id: Some("v2".into()) }], None, None).unwrap();
+    let split = ws.edit_apply(P, untrimmed.revision, &[Op::SplitClip { id: "v".into(), at: Some(t(1, 2)), frame: None, new_id: Some("v2".into()), source_in: None }], None, None).unwrap();
     let second = lanes(&mut ws, "v2").into_iter().find(|l| l.property == Animated::Opacity).unwrap();
     assert_eq!(second.keys.iter().map(|k| k.at).collect::<Vec<_>>(), [t(-1, 2), t(1, 2)]);
     for k in [10, 20, 30] {
