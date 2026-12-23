@@ -36,8 +36,8 @@ export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): L
     const asset = media.find((m) => m.id === clip.assetId);
     if (!asset || asset.kind === "audio") continue;
     out.push(layerFor(clip, asset, frame, seq.fps));
-    // Through the clear parts of an image what is below shows.
-    if (!asset.clear && covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
+    // Through the clear parts of an image or a video what is below shows.
+    if (!asset.clear && !clip.clear && covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
   }
   return out.reverse();
 }
@@ -242,13 +242,15 @@ export interface Shown {
   start?: Frames;
   sourceIn?: Frames;
   duration?: Frames;
+  /** Of the clip, where it isn't as filmed. */
+  speed?: number;
 }
 
 /** True when `next` carries straight on from `prev`: same file, adjacent on the timeline, contiguous in the source. */
 export function continues(prev: Shown | undefined, next: Shown | undefined): boolean {
   if (!prev || !next || prev.assetId !== next.assetId) return false;
   if (prev.start === undefined || next.start === undefined) return prev.start === next.start;
-  return prev.start + prev.duration! === next.start && prev.sourceIn! + prev.duration! === next.sourceIn;
+  return prev.speed === next.speed && prev.start + prev.duration! === next.start && prev.sourceIn! + prev.duration! * (prev.speed ?? 1) === next.sourceIn;
 }
 
 /** Whether the change from `prev` to `next` is a cut that needs a seek. */
@@ -258,5 +260,5 @@ export function isCut(prev: Shown | undefined, next: Shown | undefined): boolean
   return !continues(prev, next);
 }
 
-export const shownOf = (layer: { asset: { id: string }; clip?: { start: Frames; sourceIn: Frames; duration: Frames } } | null | undefined): Shown | undefined =>
-  layer ? { assetId: layer.asset.id, ...(layer.clip ? { start: layer.clip.start, sourceIn: layer.clip.sourceIn, duration: layer.clip.duration } : {}) } : undefined;
+export const shownOf = (layer: { asset: { id: string }; clip?: { start: Frames; sourceIn: Frames; duration: Frames; speed?: number } } | null | undefined): Shown | undefined =>
+  layer ? { assetId: layer.asset.id, ...(layer.clip ? { start: layer.clip.start, sourceIn: layer.clip.sourceIn, duration: layer.clip.duration, ...(layer.clip.speed === undefined ? {} : { speed: layer.clip.speed }) } : {}) } : undefined;

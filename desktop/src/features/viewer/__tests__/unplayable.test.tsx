@@ -47,6 +47,21 @@ describe("a file this computer can't decode is said, never a silent black viewer
     expect(screen.getByText(/^This computer can’t decode this file/)).toBeInTheDocument();
   });
 
+  it("while an effect is tried on a file only the engine draws, it says to apply it, not to convert the file", async () => {
+    const { store, shown } = await setup();
+    const clip = pictureAt(store.getState().project!.sequence, store.getState().project!.media, 0)!.clip;
+    (store.getState().client as { enginePicture?: unknown }).enginePicture = () => null;
+    act(() => {
+      reportUnplayable(shown, errorVerdict(3, "picture")!);
+      store.getState().setEffectPreview({ clipId: clip.id, effects: [], label: "Blur" });
+    });
+    expect(screen.getByText(`${shown.name} can’t show this before you apply it`)).toBeInTheDocument();
+    expect(overlay()).not.toBeInTheDocument();
+    expect(screen.queryByText(/Convert it/)).not.toBeInTheDocument();
+    act(() => store.getState().setEffectPreview(null));
+    expect(screen.queryByText(/before you apply it/)).not.toBeInTheDocument();
+  });
+
   it("on a network error it keeps the old message, not a decoding one", async () => {
     const { video } = await setup();
     Object.defineProperty(video, "error", { configurable: true, value: { code: 2 } });

@@ -1,6 +1,7 @@
+import { eased } from "./easing";
 import { clipEnd, isAudible } from "./edits";
 import { soundOf, valueAt } from "./properties";
-import type { Clip, Frames, Id, MediaAsset, Sequence, Track, TrackRole } from "./types";
+import type { Clip, Ease, Frames, Id, MediaAsset, Sequence, Track, TrackRole } from "./types";
 
 /*
  * The level of every sound clip at an instant, as the engine mixes it
@@ -26,6 +27,13 @@ export interface LevelChange {
   ramp: number;
 }
 
+/** A key of a clip's level (property gain). Seconds from the clip's start; it can lie before or after the clip. */
+export interface LevelKey {
+  at: number;
+  db: number;
+  ease: Ease;
+}
+
 /** A clip's levels in seconds, as the engine stores them. */
 export interface ClipLevels {
   gains: LevelChange[];
@@ -33,6 +41,8 @@ export interface ClipLevels {
   fadeOut: number;
   /** Whole-clip gain (set_clip_gain, contract 0.16.0). */
   gainDb: number;
+  /** In time order, never empty. While there are any, `gainDb` isn't heard. */
+  keys?: LevelKey[];
 }
 
 /** A track that goes down while clips on tracks with these roles play (set_duck). Seconds. */
@@ -48,6 +58,16 @@ export const MIX_RATE = 48_000;
 export const MAX_VOICES = 8;
 
 const amp = (db: number) => 10 ** (db / 20);
+
+/** The clip's own level at `sec` from its start, in dB: its keys', as the engine reads them (docs/audio.md), or its gain. */
+export function clipDbAt(lv: ClipLevels, sec: number): number {
+  if (!lv.keys) return lv.gainDb;
+  const after = lv.keys.findIndex((k) => k.at > sec);
+  const [a, b] = [lv.keys.at(after < 0 ? -1 : after - 1)!, lv.keys[after]];
+  if (after === 0) return b!.db;
+  if (!b) return a.db;
+  return Math.min(24, Math.max(-120, a.db + (b.db - a.db) * eased(b.ease, (sec - a.at) / (b.at - a.at))));
+}
 /** The master fader as a linear factor on the sum of the heard tracks (1 when not set). */
 export const masterAmp = (seq: Sequence) => (seq.masterGainDb ? amp(seq.masterGainDb) : 1);
 
@@ -113,7 +133,7 @@ export function levelAt(seq: Sequence, c: Clip, t: number, rate = MIX_RATE): num
     const w = Math.min(1, (i - a + 1) / (r + 1), (b - i) / (r + 1));
     f *= 1 + (amp(g.gainDb) - 1) * w;
   }
-  f *= amp(lv.gainDb);
+  f *= amp(clipDbAt(lv, n / rate - clipStart));
 
   const track = seq.tracks.find((x) => x.id === c.trackId)!;
   // The track's fader, beside the clip's level (engine 0.18). The master level is on the sum: masterAmp.
