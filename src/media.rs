@@ -120,7 +120,9 @@ fn spawn_at(mut c: Command, aside: bool) -> Result<Child> {
     #[cfg(not(windows))]
     let _ = aside;
     let name = c.get_program().to_string_lossy().into_owned();
-    c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE")))
+    // Who started the engine can know a better way (npm/tomada/lib/serve.js).
+    let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE".into());
+    c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. {}", help())))
 }
 
 /// Run to completion and return stdout, or the program's own error text.

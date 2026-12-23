@@ -1,0 +1,81 @@
+import { createHash } from "node:crypto";
+import { createWriteStream, existsSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+export const HERE = dirname(dirname(fileURLToPath(import.meta.url)));
+export const VERSION = JSON.parse(readFileSync(join(HERE, "package.json"), "utf8")).version;
+export const SYSTEM = `${process.platform}-${process.arch}`;
+const EXE = process.platform === "win32" ? ".exe" : "";
+export const exe = (name) => name + EXE;
+
+/** The engine for this computer, from the small package npm chose for it. */
+export function engine() {
+  if (process.env.TOMADA_MCP) return process.env.TOMADA_MCP;
+  try {
+    return require.resolve(`@tomada/${SYSTEM}/${exe("tomada-mcp")}`);
+  } catch {
+    const { optionalDependencies = {} } = JSON.parse(readFileSync(join(HERE, "package.json"), "utf8"));
+    if (optionalDependencies[`@tomada/${SYSTEM}`]) throw new Error(`the package @tomada/${SYSTEM} is missing. It comes with this one unless optional packages are left out: install again without --omit=optional or --no-optional`);
+    const known = Object.keys(optionalDependencies).map((n) => n.replace("@tomada/", ""));
+    throw new Error(`there is no engine for ${SYSTEM} yet, only for ${known.join(", ")}`);
+  }
+}
+
+/** Where this package keeps what it downloads and what it needs to undo a setup. The app doesn't use it. */
+export function home() {
+  const env = process.env;
+  if (env.TOMADA_NPM_HOME) return env.TOMADA_NPM_HOME;
+  if (process.platform === "win32") return join(env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Tomada", "npm");
+  if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "Tomada", "npm");
+  return join(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "tomada", "npm");
+}
+
+/** Ask a yes or no question. Without a person at a terminal the answer is no. */
+export async function ask(question, yes = false) {
+  if (yes) return true;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.log(`${question}\nNobody is here to answer, so nothing was done. Add --yes to agree.`);
+    return false;
+  }
+  const line = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^y(es)?$/i.test((await line.question(`${question} [y/N] `)).trim());
+  } finally {
+    line.close();
+  }
+}
+
+export const megabytes = (bytes) => `${Math.round(bytes / 1e6)} MB`;
+
+/** Download `url` to `file` and keep it only if it is exactly what was expected. */
+export async function download(url, file, { sha256, bytes }) {
+  const answer = await fetch(url, { headers: { "User-Agent": "tomada-npm" } });
+  if (!answer.ok || !answer.body) throw new Error(`${url} answered ${answer.status}`);
+  const hash = createHash("sha256");
+  const to = createWriteStream(file, { flags: "wx" });
+  let done = 0;
+  let shown = -1;
+  try {
+    for await (const part of answer.body) {
+      done += part.length;
+      if (done > bytes) throw new Error("the download is larger than it should be");
+      hash.update(part);
+      if (!to.write(part)) await new Promise((go) => to.once("drain", go));
+      const percent = Math.floor((100 * done) / bytes);
+      if (process.stderr.isTTY && percent !== shown) process.stderr.write(`\r${(shown = percent)}% of ${megabytes(bytes)}`);
+    }
+    await new Promise((go, no) => to.end((e) => (e ? no(e) : go())));
+    if (process.stderr.isTTY) process.stderr.write("\n");
+    const got = hash.digest("hex");
+    if (done !== bytes || got !== sha256) throw new Error(`the download isn't the expected file (SHA-256 ${got}, expected ${sha256}). Nothing of it was kept`);
+  } catch (e) {
+    to.destroy();
+    if (existsSync(file)) rmSync(file, { force: true });
+    throw e;
+  }
+}
