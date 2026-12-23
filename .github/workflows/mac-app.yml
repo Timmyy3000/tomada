@@ -75,7 +75,8 @@ jobs:
           # They run on this machine, whose programs beside the app no test starts.
           host=x86_64-apple-darwin
           for f in tomada-mcp tomada-agent; do touch "binaries/$f-$host"; done
-          cargo test --locked
+          # The system's own temporary folder is under /var, where the app rightly opens no project.
+          mkdir -p "$HOME/tomada-tests" && TMPDIR="$HOME/tomada-tests" cargo test --locked
       - name: Build the app
         env:
           MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -109,7 +110,6 @@ jobs:
           xcrun stapler validate macos/Tomada.app && spctl --assess --type execute -vv macos/Tomada.app
           xcrun stapler validate dmg/*.dmg && spctl --assess --type open --context context:primary-signature -vv dmg/*.dmg
       - name: What was made
-        if: ${{ !cancelled() }}
         run: |
           cd src-tauri/target/$TRIPLE/release/bundle
           ls -lh dmg macos; app=macos/Tomada.app
