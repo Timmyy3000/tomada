@@ -1144,6 +1144,14 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             }
             None => op,
         };
+        let lettered;
+        let op = match with_fonts(&tx, op).map_err(refused)? {
+            Some(made) => {
+                lettered = made;
+                &lettered
+            }
+            None => op,
+        };
         let timed;
         let op = match crate::staging::motion_within(&state, op).map_err(refused)? {
             Some((made, note)) => {
@@ -1233,6 +1241,50 @@ fn with_file(tx: &Connection, op: &Op) -> Result<Option<Op>> {
         (*left, *top) = (x + corner.0 * scale, y + corner.1 * scale);
     }
     Ok(Some(made))
+}
+
+/// A line of text whose fonts are given by name: the same op with their
+/// hashes. A bundled font comes into the project with the edit.
+fn with_fonts(tx: &Connection, op: &Op) -> Result<Option<Op>> {
+    let mut made = op.clone();
+    let asked: Vec<&mut String> = match &mut made {
+        Op::AddText { font, fallback, .. } => std::iter::once(font).chain(fallback).collect(),
+        Op::UpdateText { font, fallback, .. } => font.iter_mut().chain(fallback.iter_mut().flatten()).collect(),
+        _ => return Ok(None),
+    };
+    // Too many are refused as that, whatever they are.
+    if asked.len() > 1 + shape::MAX_FALLBACK {
+        return Ok(None);
+    }
+    for font in asked {
+        if Check(tx).kind(font)?.is_none() {
+            *font = font_named(tx, font)?;
+        }
+    }
+    Ok((made != *op).then_some(made))
+}
+
+/// The hash of the font a person calls `asked`: one of the project by the name
+/// of its file, or a bundled one.
+fn font_named(tx: &Connection, asked: &str) -> Result<String> {
+    let mut q = tx.prepare("SELECT hash, name FROM assets WHERE kind = 'font' ORDER BY name, hash").map_err(db)?;
+    let fonts: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?.collect::<rusqlite::Result<_>>().map_err(db)?;
+    let (family, weight) = crate::captions::font_name(asked);
+    let of_family: Vec<_> = fonts.iter().map(|f| (f, crate::captions::font_name(&f.1))).filter(|(_, n)| n.0 == family).collect();
+    let bundled = crate::captions::bundled_named(asked);
+    let same: Vec<_> = of_family.iter().filter(|(_, n)| n.1 == weight).map(|(f, _)| *f).collect();
+    // A family alone means its one font. Of a bundled one it means the weight that has always stood for it.
+    let found = if same.is_empty() && weight.is_none() && bundled.is_none() { of_family.iter().map(|(f, _)| *f).collect() } else { same };
+    let shown = |of: &[&(String, String)]| of.iter().map(|(hash, name)| format!("{name} ({hash})")).collect::<Vec<_>>().join(", ");
+    match (found.as_slice(), bundled) {
+        ([one], _) => Ok(one.0.clone()),
+        ([], Some((name, bytes))) => Ok(embed(tx, &name, AssetKind::Font, bytes)?.hash),
+        ([], None) => {
+            let here = if fonts.is_empty() { "The project has no font yet".to_string() } else { format!("The project has {}", fonts.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ")) };
+            Err(Error::new(Code::InvalidOp, format!("font {asked:?} is not an imported font asset; call asset_import first, or name one there is. {here}. {}", crate::captions::BUNDLED)))
+        }
+        (several, _) => Err(Error::new(Code::InvalidOp, format!("the project has more than one font {asked:?}; give the hash of one: {}", shown(several)))),
+    }
 }
 
 /// Keep the notes of a commit for a retry of its batch, beside the history as

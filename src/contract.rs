@@ -2003,6 +2003,10 @@ pub enum Op {
     RemoveClip {
         id: String,
     },
+    /// `font` and `fallback` are hashes of imported fonts, or names: that of
+    /// an imported file or of a bundled font, such as "DM Sans 700". Stored
+    /// are the hashes.
+    ///
     /// A line of shaped text. Every character must have a glyph in `font` or
     /// in one of `fallback`; nothing is drawn as a missing-glyph box.
     AddText {

@@ -25,24 +25,54 @@ pub fn bundled(weight: u16) -> [&'static [u8]; 2] {
     }
 }
 
+/// The family and the weight in the name of a font or of its file, however it
+/// is written: "DM Sans Bold", "dm-sans 700" and "DMSans-700.ttf" are one.
+pub(crate) fn font_name(name: &str) -> (String, Option<u16>) {
+    let plain: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
+    let plain = plain.strip_suffix(".ttf").or_else(|| plain.strip_suffix(".otf")).unwrap_or(&plain);
+    // Those that end in another come before it.
+    const WORDS: [(&str, u16); 14] = [
+        ("extralight", 200),
+        ("ultralight", 200),
+        ("semibold", 600),
+        ("demibold", 600),
+        ("extrabold", 800),
+        ("ultrabold", 800),
+        ("thin", 100),
+        ("light", 300),
+        ("regular", 400),
+        ("normal", 400),
+        ("medium", 500),
+        ("bold", 700),
+        ("black", 900),
+        ("heavy", 900),
+    ];
+    let numbers = (1..=9).map(|n| (format!("{n}00"), n * 100));
+    let words = WORDS.iter().map(|(word, weight)| (word.to_string(), *weight));
+    let found = words.chain(numbers).find_map(|(word, weight)| Some((plain.strip_suffix(word.as_str()).filter(|f| !f.is_empty())?.to_string(), weight)));
+    found.map_or_else(|| (plain.to_string(), None), |(family, weight)| (family, Some(weight)))
+}
+
 /// What to say of the bundled fonts where a font was not found.
-pub const BUNDLED: &str = "Bundled fonts need no file: asset_import with kind font takes \"DM Sans\" or \"Noto Sans\" as path, with a weight of 400, 500, 600 or 700, such as \"DM Sans 700\"";
+pub const BUNDLED: &str = "Bundled fonts need no file: add_text, and asset_import with kind font, take \"DM Sans\" or \"Noto Sans\" by name, with a weight of 400, 500, 600 or 700, such as \"DM Sans 700\"";
 
 /// A bundled font by the name `asset_import` takes: "DM Sans" or "Noto Sans", with a weight (400, 500, 600 or 700)
-/// or without, which is 600. Capitals, spaces and hyphens do not matter: "dm sans" and "DMSans-700" are names too.
+/// or without, which is 600. Capitals, spaces and hyphens do not matter, and a weight may be a word: "dm sans",
+/// "DMSans-700" and "DM Sans Bold" are names too.
 /// Its file name and bytes.
 pub fn bundled_named(name: &str) -> Option<(String, &'static [u8])> {
-    let plain: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
-    let (noto, weight) = match (plain.strip_prefix("dmsans"), plain.strip_prefix("notosans")) {
-        (Some(weight), _) => (false, weight),
-        (_, Some(weight)) => (true, weight),
+    // With an ending it is a file, and that one is read.
+    let (family, weight) = font_name(name);
+    let noto = match family.as_str() {
+        _ if name.contains('.') => return None,
+        "dmsans" => false,
+        "notosans" => true,
         _ => return None,
     };
-    let weight = match weight {
-        "" => 600,
-        "400" | "500" | "600" | "700" => weight.parse().ok()?,
-        _ => return None,
-    };
+    let weight = weight.unwrap_or(600);
+    if !(400..=700).contains(&weight) {
+        return None;
+    }
     let [dm, other] = bundled(weight);
     Some(if noto { (format!("NotoSans-{weight}.ttf"), other) } else { (format!("DMSans-{weight}.ttf"), dm) })
 }
