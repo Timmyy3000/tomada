@@ -49,7 +49,7 @@ async function setup(kind: "copy" | "video") {
   let run!: Promise<unknown>;
   act(() => void (run = kind === "copy" ? store.getState().copyProject("Hand off") : store.getState().exportVideo()));
   await act(async () => store.getState().goHome());
-  expect(screen.getByRole("heading", { name: "Start a project" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Last project" })).toBeInTheDocument();
   const end = (f: () => void) => act(async () => (f(), void (await run)));
   return { client, store, end, run: () => act(async () => void (await run)), user: userEvent.setup({ delay: null }) };
 }
@@ -77,7 +77,7 @@ describe("an export or copy seen from Home (20 review)", () => {
 
   const lacks = Object.assign(new EngineError("not_found", "…"), { originals: [{ assetId: "m-product", changed: false }] });
   it.each([
-    ["copy", "fails", lacks, "alert", "Couldn't make the editable copy of First walkthrough. Original media is missing: product.mp4."],
+    ["copy", "fails", lacks, "alert", "Couldn’t make the editable copy of First walkthrough. Original media is missing: product.mp4."],
     ["video", "fails", new EngineError("engine_exited", "gone"), "alert", "First walkthrough: The export stopped before it finished. Nothing was saved. Export again to try once more."],
     ["copy", "is done", COPY, "status", "Made an editable copy of First walkthrough: Hand off."],
     ["video", "is done", VIDEO, "status", "Exported Cut.mp4."],
@@ -86,7 +86,7 @@ describe("an export or copy seen from Home (20 review)", () => {
     await end(() => (result instanceof Error ? client.fail(result) : client.finish(result)));
     expect(screen.getByRole(role)).toHaveTextContent(text);
     await act(() => store.getState().openProject("p-launch"));
-    expect(screen.queryByRole("heading", { name: "Start a project" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Last project" })).toBeNull();
     expect(screen.getByTestId("action-status")).toHaveTextContent(text);
     // The live refresh's own status doesn't take its place, and once it has faded it's gone for good.
     expect(store.getState().toast).toMatchObject({ keep: true });
@@ -106,7 +106,7 @@ describe("an export or copy seen from Home (20 review)", () => {
   it("points to Export only on the project it's from: Home names the files instead", async () => {
     const { client, store, end } = await setup("copy");
     await act(() => store.getState().openProject("p-walkthrough"));
-    expect(screen.getByTestId("action-status")).toHaveTextContent("Copying First walkthrough. Later edits won't be included.");
+    expect(screen.getByTestId("action-status")).toHaveTextContent("Copying First walkthrough. Later edits won’t be included.");
     await end(() => client.fail(lacks));
     expect(screen.getByTestId("action-status")).toHaveTextContent("Original media is missing. Open Export to find it.");
     await act(async () => store.getState().goHome());

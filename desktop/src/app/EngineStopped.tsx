@@ -1,5 +1,7 @@
-import { TriangleAlert } from "lucide-react";
+import { CircleAlert, TriangleAlert } from "lucide-react";
 import { Button } from "../components/Button";
+import { Notice } from "../components/Notice";
+import { useDetails } from "./Details";
 import { useEditor } from "../state/store";
 import styles from "./EngineStopped.module.css";
 
@@ -13,27 +15,34 @@ export function EngineStopped() {
   const saved = useEditor((s) => s.screen === "editor" && s.saveState.kind === "saved");
   const canRestart = useEditor((s) => s.client.restartEngine !== undefined);
   const restart = useEditor((s) => s.restartEngine);
-  if (engine.state === "up") return null;
   const restarting = engine.state === "restarting";
   const error = engine.state === "down" ? engine.error : undefined;
-  const stopped = `The engine stopped.${saved ? " Your edits are saved." : ""}${canRestart ? "" : " Restart Tomada to keep editing."}`;
+  const details = useDetails(error);
+  if (engine.state === "up") return null;
+  const safe = saved ? "Your edits are saved. " : "";
   return (
-    <div className={styles.bar} role="alert">
-      <TriangleAlert size={16} aria-hidden className={styles.icon} />
-      <div className={styles.text}>
-        <p>{restarting ? "Restarting engine…" : error !== undefined ? "Couldn't restart the engine." : stopped}</p>
-        {error && (
-          <details className={styles.details}>
-            <summary>Details</summary>
-            <p className="selectable">{error}</p>
-          </details>
-        )}
-      </div>
-      {canRestart && (
-        <Button variant="primary" disabled={restarting} onClick={() => void restart()}>
-          {error !== undefined ? "Try again" : "Restart engine"}
-        </Button>
-      )}
-    </div>
+    <Notice
+      className={styles.bar}
+      role="alert"
+      kind={error === undefined ? "warn" : "danger"}
+      icon={error === undefined ? <TriangleAlert size={18} /> : <CircleAlert size={18} />}
+      title={restarting ? "Restarting the engine…" : error !== undefined ? "Couldn’t restart the engine" : "The engine stopped"}
+      actions={
+        <>
+          {details.button}
+          {canRestart && (
+            <Button variant="primary" disabled={restarting} onClick={() => void restart()}>
+              {error !== undefined ? "Try again" : "Restart engine"}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <p>
+        {safe}
+        {error !== undefined ? "Close Tomada and open it again if this goes on." : canRestart ? "Editing and playing wait until it runs again." : "Close Tomada and open it again to go on."}
+      </p>
+      {details.words}
+    </Notice>
   );
 }

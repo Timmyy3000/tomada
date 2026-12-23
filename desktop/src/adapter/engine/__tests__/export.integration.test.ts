@@ -112,7 +112,7 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     const withCheck = new EngineClient(t, root, { mediaPresent: async (p) => !p.endsWith("long.mp4") });
     await withCheck.connect();
     await withCheck.openProject(project.id);
-    await expect(withCheck.exportVideo(project.id, { output: "exports/missing.mp4" })).rejects.toMatchObject({ code: "media", message: expect.stringMatching(/^long\.mp4 is missing, so it can't be exported\. Put it back at .*long\.mp4/) });
+    await expect(withCheck.exportVideo(project.id, { output: "exports/missing.mp4" })).rejects.toMatchObject({ code: "media", message: expect.stringMatching(/^long\.mp4 is missing, so it can’t be exported\. Put it back at .*long\.mp4/) });
     expect((await fs.readdir(exportsDir())).filter((e) => e.includes("missing.mp4"))).toEqual([]);
   });
 

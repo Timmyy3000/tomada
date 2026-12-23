@@ -2,59 +2,79 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
   height: 100%;
   min-height: 0;
-  padding: var(--space-12) var(--space-12) var(--space-8);
+  padding: var(--space-12);
   border-radius: var(--radius-panel);
   background: var(--color-viewer);
   color: var(--color-viewer-label);
   outline: none;
   container: viewer / inline-size;
+  /* It is dark in light too, so what stands in it takes the viewer's colours. */
+  --color-field: var(--color-viewer-field);
+  --color-raised: var(--color-viewer-field);
+  --color-hover: var(--color-well-raised);
+  --color-pressed: var(--color-well-rule);
+  --color-rule: var(--color-well-rule);
+  --color-text: var(--color-viewer-label);
+  --color-text-muted: var(--color-viewer-muted);
+  --color-text-dim: var(--color-viewer-dim);
+  --color-icon-off: color-mix(in srgb, var(--color-viewer-muted) 45%, transparent);
+  --color-primary: var(--color-viewer-label);
+  --color-primary-hover: var(--color-viewer-white);
+  --color-primary-pressed: var(--color-viewer-muted);
+  --color-on-primary: var(--color-viewer-black);
+  --focus-ring-color: var(--color-viewer-focus);
 }
 .root[data-expanded] {
   position: fixed;
   inset: 0;
   z-index: 40;
   border-radius: 0;
-  padding: var(--space-16) var(--space-24) var(--space-12);
+  padding: var(--space-12) var(--space-32) 22px;
+  background: var(--color-viewer-canvas);
 }
+.root[data-expanded] .frame::after { border-radius: var(--radius-popover); box-shadow: 0 0 0 var(--space-12) var(--color-viewer-canvas); }
 
-.sourceHeader { display: flex; align-items: center; gap: var(--space-8); height: 32px; flex: none; }
+/* On the picture: what is shown instead of the film, and the way back. */
+.sourceHeader { position: absolute; z-index: 11; top: var(--space-24); left: var(--space-24); right: var(--space-24); display: flex; gap: 6px; pointer-events: none; }
+.sourceHeader > * { pointer-events: auto; }
+.sourceName, .back {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-viewer-black) 66%, transparent);
+  color: var(--color-viewer-label);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.sourceName { min-width: 0; }
+.sourceName > svg { flex: none; }
+.sourceName > span { overflow: hidden; text-overflow: ellipsis; }
+.back { flex: none; }
+.back:hover { background: var(--color-well-raised); }
 .tag {
   display: inline-flex;
   align-items: center;
   height: 24px;
   padding: 0 var(--space-8);
   border-radius: var(--radius-tag);
-  background: var(--color-well-raised);
-  color: var(--color-well-text-muted);
-  font-size: var(--type-meta-size);
-  font-weight: 600;
-}
-.floatTag { position: absolute; top: 2px; left: 2px; z-index: 1; }
-/* Said only once it lasts: a frame that is drawn at once needs no word. */
-.preparing { position: absolute; bottom: 2px; left: 2px; z-index: 1; animation: preparing 0s 400ms both; }
-@keyframes preparing { from { visibility: hidden; } to { visibility: visible; } }
-.playPreview { position: absolute; top: 2px; right: 2px; z-index: 1; }
-.sourceName { color: var(--color-well-text-muted); font-size: var(--type-meta-size); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.flex { flex: 1; }
-.back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: var(--color-well-raised);
+  background: color-mix(in srgb, var(--color-viewer) 85%, transparent);
   color: var(--color-viewer-label);
-  font-size: var(--type-meta-size);
-  font-weight: 600;
-  white-space: nowrap;
+  font-size: var(--type-small-size);
+  font-weight: var(--weight-semibold);
 }
-.back:hover { background: var(--color-well-rule); }
-
+.floatTag { position: absolute; top: var(--space-12); left: var(--space-12); z-index: 1; }
+/* Said only once it lasts: a frame that is drawn at once needs no word. */
+.preparing { position: absolute; bottom: var(--space-12); left: var(--space-12); z-index: 1; animation: preparing 0s 400ms both; }
+@keyframes preparing { from { visibility: hidden; } to { visibility: visible; } }
+.playPreview { position: absolute; top: var(--space-12); right: var(--space-12); z-index: 1; }
 /* The picture keeps its aspect and never stretches; the stage is a size container. */
 .stage {
   position: relative;
@@ -74,10 +94,10 @@
   isolation: isolate;
   /* Blur radii are frame pixels, drawn as fractions of this width (cqw). */
   container-type: inline-size;
-  /* Footage keeps square corners; only the well panel is rounded. */
-  border-radius: 0;
   background: var(--color-viewer-black);
 }
+/* The picture's round corners, drawn over it: footage clipped to them would cost the video its own layer. */
+.frame::after { content: ""; position: absolute; inset: 0; z-index: 10; border-radius: var(--radius-small); box-shadow: 0 0 0 var(--space-12) var(--color-viewer); pointer-events: none; }
 .video {
   position: absolute;
   inset: 0;
@@ -101,7 +121,7 @@
 /* By hand: the box moves it, a corner resizes it. The corner's reach is wider than what is drawn. */
 .picked[data-editable] { pointer-events: auto; cursor: move; touch-action: none; }
 .corner { position: absolute; width: 20px; height: 20px; }
-.corner::before { content: ""; position: absolute; inset: 5px; box-sizing: border-box; border: 2px solid var(--color-accent); border-radius: 2px; background: #fff; }
+.corner::before { content: ""; position: absolute; inset: 5px; box-sizing: border-box; border: 2px solid var(--color-accent); border-radius: 2px; background: var(--color-viewer-white); }
 .corner[data-corner^="n"] { top: -11px; }
 .corner[data-corner^="s"] { bottom: -11px; }
 .corner[data-corner$="w"] { left: -11px; }
@@ -110,7 +130,7 @@
 .corner:is([data-corner="ne"], [data-corner="sw"]) { cursor: nesw-resize; }
 /* Above the box, on a stem: turns it. */
 .turn { position: absolute; left: 50%; bottom: calc(100% + 4px); width: 20px; height: 30px; margin-left: -10px; cursor: grab; }
-.turn::before { content: ""; position: absolute; left: 5px; top: 2px; width: 10px; height: 10px; box-sizing: border-box; border: 2px solid var(--color-accent); border-radius: 50%; background: #fff; }
+.turn::before { content: ""; position: absolute; left: 5px; top: 2px; width: 10px; height: 10px; box-sizing: border-box; border: 2px solid var(--color-accent); border-radius: 50%; background: var(--color-viewer-white); }
 .turn::after { content: ""; position: absolute; left: 9px; top: 12px; bottom: 0; width: 2px; background: var(--color-accent); }
 /* What a drag has lined up with. */
 .line { position: absolute; border: 0 solid var(--color-accent); pointer-events: none; }
@@ -118,9 +138,10 @@
 .line[data-guide="y"] { border-top-width: 1px; }
 /* The words, typed over the text in the picture. */
 .retype { position: absolute; z-index: 1; min-width: 80px; }
-.retype > textarea { display: block; box-sizing: border-box; width: 100%; min-width: max-content; field-sizing: content; margin: 0; padding: 0 4px; border: 2px solid var(--color-accent); border-radius: 3px; background: rgb(0 0 0 / 0.85); color: #fff; font-family: inherit; line-height: 1.2; resize: none; overflow: hidden; white-space: pre; }
+.retype > [role="alert"] { margin-top: var(--space-4); padding: 2px var(--space-8); border-radius: var(--radius-tag); background: color-mix(in srgb, var(--color-viewer-black) 85%, transparent); text-align: start; }
+.retype > textarea { display: block; box-sizing: border-box; width: 100%; min-width: max-content; field-sizing: content; margin: 0; padding: 0 4px; border: 2px solid var(--color-accent); border-radius: 3px; background: color-mix(in srgb, var(--color-viewer-black) 85%, transparent); color: var(--color-viewer-white); font-family: inherit; line-height: 1.2; resize: none; overflow: hidden; white-space: pre; }
 /* The group a selected layer is part of. */
-.around { position: absolute; margin: -9px; padding: 8px; box-sizing: content-box; border: 1px dashed rgb(255 255 255 / 0.75); outline: 1px dashed rgb(0 0 0 / 0.35); border-radius: 4px; pointer-events: none; }
+.around { position: absolute; margin: -9px; padding: 8px; box-sizing: content-box; border: 1px dashed color-mix(in srgb, var(--color-viewer-white) 75%, transparent); outline: 1px dashed color-mix(in srgb, var(--color-viewer-black) 35%, transparent); border-radius: 4px; pointer-events: none; }
 /* A timeline layer: its box is placed in frame percentages; the picture fills it (framing already sized it). */
 .layer {
   position: absolute;
@@ -139,14 +160,16 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-8);
+  gap: 6px;
   padding: var(--space-24);
   text-align: center;
   color: var(--color-well-text-muted);
   font-size: var(--type-meta-size);
-  background: var(--color-viewer);
+  background: var(--color-viewer-empty);
 }
-.cantTitle { color: inherit; font-size: var(--type-ui-size); font-weight: 600; }
+.placeholder > svg { margin-bottom: 6px; }
+.placeholder > span { max-width: 56ch; }
+.cantTitle { color: var(--color-viewer-label); font-size: var(--type-reading-size); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
 .cantHear {
   position: absolute;
   z-index: 10;
@@ -164,41 +187,38 @@
 }
 .cantHear span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.strip { display: flex; align-items: center; gap: var(--space-8); height: 48px; padding: 0 var(--space-4); flex: none; }
-.transport { display: flex; align-items: center; gap: 2px; }
-.wellIcon { color: var(--color-well-text-muted); }
-.wellIcon:hover:not(:disabled) { background: var(--color-well-raised); color: var(--color-viewer-label); }
-.wellIcon[aria-pressed="true"] { background: var(--color-well-raised); color: var(--color-viewer-label); }
-.play {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--color-well-raised);
-  color: var(--color-viewer-label);
+/* Time, the transport between it and the rest, sound and size. */
+.strip { display: flex; align-items: center; gap: var(--space-4); height: 48px; flex: none; }
+.transport { display: flex; align-items: center; gap: var(--space-4); margin: 0 auto; }
+.play { color: var(--color-viewer-label); }
+.end { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-4); }
+/* As wide as with the zoom and the small window, which come later: the transport stays where it is then. */
+@container viewer (min-width: 400px) {
+  .end { min-width: 140px; }
 }
-.play:hover:not(:disabled) { background: var(--color-well-rule); }
-.time { font-size: var(--type-meta-size); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.muted { color: var(--color-well-text-muted); }
+.time { display: inline-flex; gap: var(--space-8); font-size: var(--type-ui-size); font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.total { color: var(--color-viewer-dim); font-weight: var(--weight-regular); }
 
-.scrub { position: relative; flex: 1; min-width: 60px; height: 20px; display: flex; align-items: center; }
-.scrubTrack { position: relative; width: 100%; height: 20px; cursor: pointer; touch-action: none; border-radius: 2px; }
-/* At the narrowest viewer (LIMITS.viewer.minWidth) every transport control must still fit inside the well. */
+/* Between the picture and its controls, taking no room. It shows while the viewer is pointed at or walked through by
+   keyboard, on Source, whose marks it carries, and in the expanded viewer. */
+.scrub { position: relative; z-index: 11; flex: none; height: 16px; margin: -6px 0 -10px; opacity: 0; transition: opacity var(--motion-quick); }
+.root:hover .scrub, .scrub[data-marks], .root[data-expanded] .scrub, :global(html[data-input="keyboard"]) .root:focus-within .scrub { opacity: 1; }
+.root[data-expanded] .scrub { margin: 13px 0 15px; }
+.scrubTrack { position: relative; width: 100%; height: 16px; cursor: pointer; touch-action: none; border-radius: 2px; }
+/* At the narrowest viewer (LIMITS.viewer.minWidth) the length gives way. */
 @container viewer (max-width: 360px) {
-  .strip { gap: var(--space-4); }
-  .scrub { min-width: 32px; }
-  .time .muted { display: none; }
+  .total { display: none; }
 }
-.scrubTrack { --focus-ring-color: var(--color-viewer-focus); }
-.rail, .played { position: absolute; top: 8px; left: 0; height: 4px; border-radius: 2px; }
-.rail { right: 0; background: var(--color-well-rule); }
-.played { background: var(--color-well-text-muted); }
-.band { position: absolute; top: 5px; height: 10px; border-radius: 2px; background: var(--color-accent); opacity: 0.6; }
-.head { position: absolute; top: 2px; width: 2px; height: 16px; margin-left: -1px; border-radius: 1px; background: var(--color-viewer-playhead); }
+.rail, .played { position: absolute; top: 6.5px; left: 0; height: 3px; border-radius: 2px; }
+.rail { right: 0; background: var(--color-well-raised); }
+.played { background: var(--color-viewer-muted); }
+.band { position: absolute; top: 4px; height: 8px; border-radius: 2px; background: var(--color-accent); opacity: 0.6; }
+.head { position: absolute; top: 1px; width: 2px; height: 14px; margin-left: -1px; border-radius: 1px; background: var(--color-viewer-playhead); }
 .handle {
   position: absolute;
   top: 0;
   width: 6px;
-  height: 20px;
+  height: 16px;
   margin-left: -3px;
   border-radius: 3px;
   background: var(--color-viewer-label);
@@ -206,8 +226,10 @@
   touch-action: none;
 }
 .hoverTime {
+  gap: var(--space-4);
   position: absolute;
-  bottom: calc(100% + 8px);
+  z-index: 12;
+  bottom: calc(100% + 4px);
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -221,33 +243,7 @@
   pointer-events: none;
 }
 
-.readout { display: flex; align-items: center; gap: var(--space-8); min-height: 40px; padding: 0 var(--space-4); flex: none; flex-wrap: wrap; }
-.rangeText { color: var(--color-well-text-muted); font-size: var(--type-meta-size); font-variant-numeric: tabular-nums; }
+.readout { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); flex: none; }
+.rangeText { flex: 1; color: var(--color-viewer-muted); font-size: var(--type-ui-size); font-variant-numeric: tabular-nums; }
 .strong { color: var(--color-viewer-label); }
-.mark {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 6px 0 var(--space-8);
-  border: 0;
-  border-radius: var(--radius-small);
-  background: var(--color-well-raised);
-  color: var(--color-viewer-label);
-  font-size: var(--type-meta-size);
-  font-weight: 600;
-}
-.mark:hover { background: var(--color-well-rule); }
-.kbd {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 4px;
-  border: 1px solid var(--color-control-border);
-  border-radius: 5px;
-  background: var(--color-viewer);
-  font: inherit;
-  font-size: 12px;
-}
+.kbd { color: var(--color-viewer-muted); font: inherit; font-weight: var(--weight-regular); }

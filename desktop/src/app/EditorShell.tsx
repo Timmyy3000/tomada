@@ -2,18 +2,17 @@ import { AllowMedia } from "../features/media/AllowMedia";
 import { PanelBoundary } from "./Failure";
 import { ExportHost } from "../features/export/ExportDialog";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ArrowLeft, Check, CircleAlert, Moon, PanelLeftOpen, PanelRightOpen, Sun, Undo2 } from "lucide-react";
+import { CircleAlert, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
 import { WindowControls } from "../components/WindowControls";
 import { useEditor, useEditorApi } from "../state/store";
 import { ActionStatus } from "./ActionStatus";
-import { useResolvedDark, useSwitchTheme } from "./themeTransition";
+import { HomeMark } from "./HomeMark";
 import { RAIL_MEDIA_ID, ToolRail } from "../features/media/ToolRail";
 import { Viewer } from "../features/viewer/Viewer";
 import { Timeline } from "../features/timeline/Timeline";
-import { MixerPanel } from "../features/mixer/MixerPanel";
 import { ShortcutsHost } from "../features/shortcuts/ShortcutsSheet";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
@@ -30,7 +29,7 @@ import { watchExternalChanges } from "./externalChanges";
 
 const REOPEN_ID = { left: "reopen-left", right: "reopen-right" } as const;
 const holdsMedia = (column: Column) => column.stacks.some((s) => s.tabs.includes("media"));
-import { MenuBar } from "./MenuBar";
+import { ProjectMenu } from "./ProjectMenu";
 
 function useWindowSize() {
   const [size, setSize] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
@@ -52,21 +51,24 @@ function withPreview(layout: Layout, live: { target: ResizeTarget; px: number } 
 const isTyping = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 
+/** How far the video is. Two digits wide from the start, so the button never changes its width; 100 is when it is done. */
+function Percent() {
+  const percent = useEditor((s) => Math.min(99, Math.floor(s.exportProgress?.percent ?? 0)));
+  return <span className={styles.percent}>{percent}%</span>;
+}
+
 export function EditorShell() {
   const api = useEditorApi();
   const project = useEditor((s) => s.project);
   const saveState = useEditor((s) => s.saveState);
   const canUndo = useEditor((s) => s.canUndo);
+  const canRedo = useEditor((s) => s.canRedo);
   const undoLabel = useEditor((s) => s.undoLabel);
   const exporting = useEditor((s) => s.exporting);
   const copying = useEditor((s) => s.projectCopy?.status === "running");
   // Why Export is unavailable (demo mode), from the client.
   const exportBlocked = useEditor((s) => s.unsupported("export"));
   const mode = useEditor((s) => s.client.mode);
-  const theme = useEditor((s) => s.theme);
-  const dark = useResolvedDark(theme);
-  const railTool = useEditor((s) => s.railTool);
-  const mixerOpen = useEditor((s) => s.mixerOpen);
   const layout = useLayout((s) => s.layout);
   const { resize, setCollapsed } = useLayout.getState();
   const win = useWindowSize();
@@ -86,7 +88,6 @@ export function EditorShell() {
         : document.getElementById(REOPEN_ID[focusRestore]);
     el?.focus();
   }, [focusRestore]);
-  const switchTheme = useSwitchTheme();
 
   // Engine mode: an agent's edits to this project appear without reopening it, pushed where the engine watches
   // the project and polled otherwise (app/externalChanges.ts).
@@ -183,13 +184,12 @@ export function EditorShell() {
 
   if (!project) return null;
   const s = api.getState();
-  // A column shows when it is open and has a stack to show (Media alone also needs its rail tool).
-  const leftOpen = shownStacks(layout.left, railTool).length > 0;
-  // The Audio mixer takes the right column over while it is open, whatever the column holds.
-  const dockOpen = mixerOpen || shownStacks(layout.right, railTool).length > 0;
+  // A column shows when it is open and has a stack to show.
+  const leftOpen = shownStacks(layout.left).length > 0;
+  const dockOpen = shownStacks(layout.right).length > 0;
   // Dividers say what they resize: the one panel a single stack shows, or the column's panels.
   const dividerLabel = (side: Side) => {
-    const shown = shownStacks(layout[side], railTool);
+    const shown = shownStacks(layout[side]);
     return shown.length === 1 ? `Resize ${PANEL_LABEL[layout[side].stacks[shown[0]!]!.active]} panel` : `Resize ${side} panels`;
   };
   const fit = fitLayout({ width: win.width, height: win.height, layout: withPreview(layout, live), leftVisible: leftOpen, rightVisible: dockOpen });
@@ -203,6 +203,7 @@ export function EditorShell() {
     // Hidden Media drops its gutter too, so the viewer sits one gap from the rail.
     "--media-gutter": leftOpen ? "var(--space-8)" : "0px",
     "--dock-width": `${fit.right}px`,
+    "--dock-gutter": dockOpen ? "var(--space-8)" : "0px",
     "--timeline-height": `${fit.timelineHeight}px`,
     "--timeline-max": `${fit.timelineMax}px`,
   } as CSSProperties;
@@ -211,17 +212,18 @@ export function EditorShell() {
     <PanelHosts>
       <div ref={rootRef} className={styles.window} style={sizes} data-resizing={live?.target}>
         <header className={styles.top} data-tauri-drag-region>
-          <IconButton label="Back to projects" onClick={() => s.goHome()} style={{ width: 40, height: 40 }}>
-            <ArrowLeft size={20} />
+          <HomeMark onClick={() => s.goHome()} />
+          <ProjectMenu />
+          <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  Ctrl+Z`} aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
+            <Undo2 size={17} />
           </IconButton>
-          <MenuBar />
-          <h1 className={styles.title} style={{ margin: 0 }} title={project.path}>
-            {project.name}
-          </h1>
+          <IconButton label="Redo" title="Redo  Ctrl+Shift+Z" aria-keyshortcuts="Control+Shift+Z Control+Y" disabled={!canRedo} onClick={() => void api.getState().redo()}>
+            <Redo2 size={17} />
+          </IconButton>
           <span className={styles.save} data-kind={saveState.kind} role="status">
             {saveState.kind === "saved" && (
               <>
-                <Check size={16} aria-hidden /> Saved
+                Saved
               </>
             )}
             {saveState.kind === "saving" && "Saving…"}
@@ -233,10 +235,6 @@ export function EditorShell() {
               </>
             )}
           </span>
-          {/* Undo lives in the top bar (decision 0037), not the timeline toolbar. */}
-          <IconButton label="Undo" title={`${undoLabel ? `Undo ${undoLabel}` : "Undo"}  Ctrl+Z`} aria-keyshortcuts="Control+Z" disabled={!canUndo} onClick={() => void api.getState().undo()}>
-            <Undo2 size={16} />
-          </IconButton>
           <ActionStatus />
           <span className={styles.spacer} data-tauri-drag-region />
           {mode === "demo" && (
@@ -245,32 +243,51 @@ export function EditorShell() {
           <ShortcutsHost />
           <ExportHost />
           <AllowMedia />
-          <IconButton label={dark ? "Use light theme" : "Use dark theme"} onClick={() => switchTheme(dark ? "light" : "dark")}>
-            {dark ? <Sun size={18} /> : <Moon size={18} />}
-          </IconButton>
+          {(["left", "right"] as const).map((side) => {
+            const isOpen = side === "left" ? leftOpen : dockOpen;
+            // Nothing docked there: nothing to open.
+            if (!isOpen && layout[side].stacks.length === 0) return null;
+            const Icon = side === "left" ? PanelLeft : PanelRight;
+            return (
+              <IconButton
+                key={side}
+                id={REOPEN_ID[side]}
+                label={`${isOpen ? "Hide" : "Open"} ${side} panel`}
+                aria-expanded={isOpen}
+                aria-controls={COLUMN_ID[side]}
+                className={styles.panelButton}
+                onClick={() => setCollapsed(side, isOpen)}
+              >
+                <Icon size={17} />
+              </IconButton>
+            );
+          })}
           <Button
             variant="primary"
-            compact
             disabled={exportBlocked !== null}
-            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won't be included.` : copying ? "Making an editable copy. Later edits won't be included." : "Export a video or an editable copy of the project")}
+            title={exportBlocked ?? (exporting ? `Exporting ${project.name} as it was when you pressed Export. Later edits won’t be included.` : copying ? "Making an editable copy. Later edits won’t be included." : "Export a video or an editable copy of the project")}
+            className={styles.export}
             onClick={() => s.openExport()}
           >
-            {exporting || copying ? "Exporting…" : "Export"}
+            {exporting ? (
+              <>
+                Exporting <Percent />
+              </>
+            ) : copying ? (
+              "Exporting…"
+            ) : (
+              "Export"
+            )}
           </Button>
           <WindowControls className={styles.windowControls} />
         </header>
 
         <nav className={styles.rail} aria-label="Tools">
           <ToolRail />
-          {layout.left.collapsed && layout.left.stacks.length > 0 && !holdsMedia(layout.left) && (
-            <IconButton id={REOPEN_ID.left} className={styles.reopenLeft} label="Open left panel" onClick={() => setCollapsed("left", false)}>
-              <PanelLeftOpen size={16} />
-            </IconButton>
-          )}
         </nav>
         {/* Always mounted, so the panel keeps its state while collapsed or behind another rail tool. */}
         <section id={COLUMN_ID.left} className={styles.media} aria-label="Left panels" hidden={!leftOpen}>
-          <DockColumn side="left" railTool={railTool} onCollapse={collapseAndRefocus} />
+          <DockColumn side="left" onCollapse={collapseAndRefocus} />
         </section>
         {leftOpen && (
           <Splitter
@@ -326,26 +343,9 @@ export function EditorShell() {
         {/* The dock stays mounted while collapsed, so the agent panel never remounts. */}
         {/* Panels live in stable hosts (PanelHosts), so collapsing or docking never remounts them. */}
         <aside id={COLUMN_ID.right} className={styles.dock} aria-label="Right panels" hidden={!dockOpen}>
-          {mixerOpen && (
-            <MixerPanel
-              onCollapse={() => {
-                s.setMixerOpen(false);
-                collapseAndRefocus("right");
-              }}
-            />
-          )}
-          {/* Kept mounted under the mixer: the Agent thread and drafts stay as they are. */}
-          <div className={styles.dockPanels} hidden={mixerOpen}>
-            <DockColumn side="right" railTool={railTool} onCollapse={collapseAndRefocus} />
-          </div>
+          <DockColumn side="right" onCollapse={collapseAndRefocus} />
         </aside>
-        {layout.right.collapsed && layout.right.stacks.length > 0 && (
-          <IconButton id={REOPEN_ID.right} className={styles.reopen} label="Open right panel" onClick={() => setCollapsed("right", false)}>
-            <PanelRightOpen size={16} />
-          </IconButton>
-        )}
-
-        <DockDragLayer railTool={railTool} />
+        <DockDragLayer />
         <DragGhost />
 
       </div>

@@ -11,6 +11,7 @@ import { EngineError, McpClient } from "../mcp";
 import { joinRoot } from "../paths";
 import type { EngineStatus } from "../wire";
 import { levelAt } from "../../../domain/mix";
+import { timelineCommands } from "../../../features/timeline/commands";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
 
@@ -197,7 +198,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     const view = render(createElement(StoreContext.Provider, { value: store }, createElement(EditorShell)));
     try {
       act(() => store.getState().selectClips(withLinked(project.sequence, [project.sequence.clips[0]!.id])));
-      fireEvent.click(screen.getByRole("button", { name: "Delete selection" }));
+      act(() => void timelineCommands.delete!());
       // The engine answers over a real pipe, so wait for it.
       await waitFor(() => expect(store.getState().toast?.text).toMatch(/^Deleted clip\.mp4/));
       // The top-bar Undo (the status's own Undo has no tooltip).

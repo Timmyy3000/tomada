@@ -6,7 +6,7 @@
 
 A part is left out only when nothing it tests has changed since a commit where CI passed: this one on another branch, or
 one before it. The commit just before is not enough, its run may have been red or cancelled. When no such commit is
-found, everything runs. So it does on `main` and `release/**`, by hand, and when a run is started again.
+found, everything runs. So it does on `main`, `feat/redesign` and `release/**`, by hand, and when a run is started again.
 """
 import json, os, re, subprocess, sys
 
@@ -14,9 +14,11 @@ ALL = {"engine": True, "desktop": True}
 # Text that no test, build or program reads: test_ci.py looks for one that does. An .md file elsewhere counts as code
 # (build.rs hashes all of src/).
 WORDS = re.compile(r"docs/.+|[^/]+\.md|\.github/[^/]+\.md|(assets/fonts|desktop|desktop/src/adapter/engine|scripts)/[^/]+\.md")
+# Where others' work comes together, beside release/**: everything runs.
+WHOLE = ("refs/heads/main", "refs/heads/feat/redesign")
 APP = re.compile(r"desktop/.+")
 # What each job is part of. A job that isn't here must always pass.
-PARTS = {"engine-unit": "engine", "engine-build": "engine", "engine-tests": "engine", "desktop": "desktop", "desktop-engine": "desktop"}
+PARTS = {"engine-quick": "engine", "engine-unit": "engine", "engine-tests": "engine", "desktop": "desktop", "desktop-engine": "desktop"}
 
 
 def parts(changed, app_alone):
@@ -31,7 +33,7 @@ def parts(changed, app_alone):
 
 def plan(event, ref, passed, commits, diff):
     """The parts, and why. `passed`: where CI passed; `commits`: this one and all before it; `diff`: what differs from one."""
-    if event not in ("push", "pull_request") or ref == "refs/heads/main" or ref.startswith("refs/heads/release/"):
+    if event not in ("push", "pull_request") or ref in WHOLE or ref.startswith("refs/heads/release/"):
         return dict(ALL), "everything runs here"
     app_alone = event == "push" and ref.startswith(("refs/heads/feat/", "refs/heads/ci/"))
     best, why = dict(ALL), "no commit up to this one passed"

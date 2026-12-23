@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { captionTrack } from "../../../domain/captions";
 import { moveTo, pressItem, releaseAt } from "../../../test/itemDrag";
 import { createEditorStore, StoreContext } from "../../../state/store";
+import { LANE_HEIGHT } from "../../keyframes/KeyLanes";
 import { Timeline } from "../Timeline";
 import { DEFAULT_PANEL_WIDTH, RULER_HEIGHT, timelineScale, timeToX, TRACK_AREA_LEFT } from "../timelineMath";
 import { LIMITS } from "../../../app/layout/types";
@@ -29,17 +30,16 @@ async function setup() {
   return store;
 }
 
-/** Where a drag lands: announced to screen readers only, no bubble on screen. */
+/** What a drag says by the pointer; where it lands is in it for screen readers. */
 const landing = () => {
   const el = screen.getByRole("status");
-  expect(el).toHaveClass("visually-hidden");
+  expect(el).not.toHaveAttribute("data-warn");
   return el;
 };
-/** A refused move: the only drag message shown on screen. */
+/** A refused move says why, as a warning. */
 const refusal = () => {
   const el = screen.getByRole("status");
-  expect(el).not.toHaveClass("visually-hidden");
-  expect(el).toHaveAttribute("data-blocked");
+  expect(el).toHaveAttribute("data-warn");
   return el;
 };
 const clip = (name: RegExp) => screen.getAllByRole("button", { name }).find((el) => el.hasAttribute("data-clip-id"))!;
@@ -59,11 +59,10 @@ describe("Timeline", () => {
     expect(clip(/^product\.mp4, V2, 0:12 to 0:20/)).toBeInTheDocument();
     const timecode = document.querySelector('[aria-live="off"]')!;
     const sizer = timecode.querySelector(".sizer")!;
-    expect(timecode.textContent!.replace(sizer.textContent!, "")).toBe("00:00:00:00 / 00:00:32:00");
+    expect(sizer.nextElementSibling!.textContent).toBe("0:00.00 0:32.00");
     // An invisible all-zero copy holds the width, so the toolbar doesn't shift as the time runs.
-    // It spans value and total: the narrow-"1" slack lands after the total, not before "/" (10D).
     expect(sizer).toHaveAttribute("aria-hidden");
-    expect(sizer.textContent).toBe("00:00:00:00 / 00:00:00:00");
+    expect(sizer.textContent).toBe("0:00.00 0:00.00");
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "true");
   });
 
@@ -231,11 +230,42 @@ describe("Timeline", () => {
 
   it("locked tracks don't move or delete", async () => {
     const store = await setup();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
+    fireEvent.click(screen.getByRole("button", { name: "Track V2 role and colour" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Lock" })));
     press(clip(/^product\.mp4/));
     expect(clip(/^product\.mp4/)).toHaveAttribute("data-locked");
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Delete selection" })));
+    await act(async () => void fireEvent.keyDown(document.body, { key: "Delete" }));
     expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-product")).toBe(true);
+  });
+
+  it("while an edge is dragged in, the clip stays and what goes is drawn over it and its sound; the readout says the rest", async () => {
+    const store = await setup();
+    const el = clip(/^interview-b\.mp4, V1/);
+    const width = el.style.width;
+    const edge = el.querySelector('[data-edge="end"]')!;
+    fireEvent.pointerDown(edge, { button: 0, clientX: 400, clientY: 50 });
+    fireEvent.pointerMove(window, { clientX: 300, clientY: 50 });
+    expect(clip(/^interview-b\.mp4, V1/).style.width).toBe(width);
+    expect([...document.querySelectorAll<HTMLElement>("[data-gone]")].map((g) => g.dataset.gone)).toEqual(["c-interview", "c-interview-a"]);
+    expect(screen.getByRole("status")).toHaveTextContent(/^Ends 0:\d\d\.\d\d[\d.]+ s long, \u2212[\d.]+ s$/);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(document.querySelector("[data-gone]")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(store.getState().canUndo).toBe(false);
+  });
+
+  it("the razor says where it would cut, and picking what it would take, before the press", async () => {
+    const store = await setup();
+    const el = clip(/^interview-b\.mp4, V1/);
+    el.getBoundingClientRect = () => DOMRect.fromRect({ x: 200, y: 60, width: 500, height: 52 });
+    act(() => store.getState().setTool("razor"));
+    fireEvent.pointerMove(el, { clientX: 300, clientY: 80 });
+    expect(screen.getByRole("status")).toHaveTextContent(/^Split at 0:\d\d\.\d\dwith its sound$/);
+    act(() => store.getState().setTool("select"));
+    expect(screen.queryByRole("status")).toBeNull();
+    act(() => store.getState().startPick());
+    fireEvent.pointerMove(el, { clientX: 300, clientY: 80 });
+    expect(screen.getAllByRole("status").map((x) => x.textContent)).toContain("interview-b.mp40:06.00 to 0:24.00");
   });
 
   it("clicking an empty lane clears the selection", async () => {
@@ -251,7 +281,7 @@ describe("Timeline", () => {
     act(() => store.getState().seek(10 * FPS));
     const scroller = screen.getByTestId("timeline-scroller");
     const zoomIn = () => {
-      fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+      fireEvent.keyDown(document.body, { key: "=" });
       return scroller.scrollLeft;
     };
     const anchored = zoomIn();
@@ -265,8 +295,10 @@ describe("Timeline", () => {
 
   it("zoom controls and Shift+Z fit", async () => {
     const store = await setup();
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Zoom in" }));
     expect(store.getState().zoom).toBe(2);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" }); // the menu stays for the next step
     expect(screen.getByRole("button", { name: "Fit to width" })).toHaveAttribute("aria-pressed", "false");
     fireEvent.keyDown(document.body, { key: "Z", shiftKey: true });
     expect(store.getState().zoom).toBe(1);
@@ -298,29 +330,25 @@ describe("Timeline layout stability", () => {
     delete (HTMLElement.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
   });
 
-  it.each([
-    [800, ["Selection tool", "Razor tool", "Trim start to playhead", "Trim end to playhead", "Delete selection", "Snapping", "Mixer", "Fit to width", "Zoom out", "Zoom", "Zoom in", "More timeline options"]],
-    [700, ["Selection tool", "Razor tool", "Trim start to playhead", "Trim end to playhead", "Delete selection", "Snapping", "Mixer", "Fit to width", "Zoom out", "Zoom in", "More timeline options"]],
-    [440, ["Selection tool", "Razor tool", "Snapping", "More timeline options"]],
-  ] as const)("keeps one toolbar row at %i px: the slider goes first, then the secondary actions move to More (decision 10)", async (width, names) => {
-    const real = Element.prototype.getBoundingClientRect;
-    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
-      return this.dataset.testid === "timeline-scroller" ? DOMRect.fromRect({ width, height: 240 }) : real.call(this);
-    };
-    const store = await setup();
+  it("keeps what the toolbar has no button for in its menu", async () => {
+    await setup();
     const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
-    expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim())).toEqual([...names]);
-    // The time always stays.
-    expect(tools).toHaveTextContent("00:00:00:00");
-    if (width === 440) {
-      act(() => store.getState().selectClips(["c-beach"]));
-      fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
-      expect(screen.getByRole("button", { name: /^Zoom in/ })).toBeEnabled();
-      expect(screen.getByRole("button", { name: /^Zoom out/ })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "Audio mixer" })).toBeEnabled(); // Mixer moves here too
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: /^Delete/ })));
-      await waitFor(() => expect(store.getState().project!.sequence.clips.some((c) => c.id === "c-beach")).toBe(false));
-    }
+    // The tools, the trims and the Mixer are in the rail.
+    expect([...tools.querySelectorAll("button, input")].map((el) => el.getAttribute("aria-label"))).toEqual(["Add track", "Row height", "Fit to width", "Zoom", "More timeline options"]);
+    expect(tools).toHaveTextContent("0:00.00");
+    fireEvent.click(screen.getByRole("button", { name: "More timeline options" }));
+    expect(screen.getAllByRole("menuitem").map((el) => el.querySelector(".text")!.textContent)).toEqual(["Split every track", "Zoom in", "Zoom out", "Fit timeline"]);
+    expect(screen.getByRole("menuitem", { name: "Zoom in" })).toBeEnabled();
+    expect(screen.getByRole("menuitem", { name: "Zoom out" })).toBeDisabled();
+    expect(screen.getByRole("menuitemcheckbox", { name: "Snapping" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("changes the rows' height from its own popover", async () => {
+    const store = await setup();
+    fireEvent.click(screen.getByRole("button", { name: "Row height" }));
+    fireEvent.change(screen.getByRole("slider", { name: "Row height" }), { target: { value: "0.5" } });
+    expect(store.getState().rowScale).toBeCloseTo(2 ** 0.5);
+    expect(screen.getByRole("button", { name: "Fit every row" })).toBeEnabled();
   });
 
   it("fits to the scroller's width rounded down, so a fractional width never overflows", async () => {
@@ -364,7 +392,7 @@ describe("Timeline layout stability", () => {
     expect(head.style.left).toBe(before.left);
     expect(head.style.height).toBe(before.height);
     const ppf = timelineScale(DEFAULT_PANEL_WIDTH, 32 * FPS, 1, FPS).pxPerFrame;
-    expect(parseFloat(head.style.transform.slice("translateX(".length))).toBeCloseTo(TRACK_AREA_LEFT + timeToX(10 * FPS, ppf) - 1, 6);
+    expect(parseFloat(head.style.transform.slice("translateX(".length))).toBe(Math.round(TRACK_AREA_LEFT + timeToX(10 * FPS, ppf))); // on a whole pixel
   });
 
 });
@@ -461,7 +489,7 @@ describe("Timeline placement", () => {
     act(() => {
       fireEvent.pointerMove(window, { clientX: 100 + dx, clientY: 100 });
     });
-    const why = "Can't move: street.mov would overlap interview-b.mp4 on V1.";
+    const why = "Can’t move: street.mov would overlap interview-b.mp4 on V1.";
     expect(refusal()).toHaveTextContent(why);
     expect(screen.queryByLabelText(/^New track/)).toBeNull();
     await act(async () => fireEvent.pointerUp(window, { button: 0, clientX: 100 + dx, clientY: 100 }));
@@ -491,7 +519,8 @@ describe("Timeline placement", () => {
 
   it("blocks a move onto a locked track and says why", async () => {
     const store = await setup();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
+    fireEvent.click(screen.getByRole("button", { name: "Track V2 role and colour" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Lock" })));
     const before = store.getState().project!.sequence;
     hover("t-v2");
     startDrag(clip(/^interview-b\.mp4, V1/));
@@ -614,7 +643,6 @@ describe("Timeline split", () => {
     const store = await setup();
     act(() => store.getState().seek(13 * FPS));
     press(clip(/^street\.mov/));
-    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
     const before = store.getState().project!.sequence;
     const el = clip(/^street\.mov/);
     el.focus();
@@ -625,7 +653,8 @@ describe("Timeline split", () => {
 
   it("skips locked tracks with a message", async () => {
     const store = await setup();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
+    fireEvent.click(screen.getByRole("button", { name: "Track V2 role and colour" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Lock" })));
     act(() => store.getState().seek(13 * FPS));
     press(clip(/^product\.mp4/));
     const el = clip(/^product\.mp4/);
@@ -734,47 +763,48 @@ describe("Timeline split", () => {
     noOverlaps(store);
   });
 
-  it("draws flat 144 px icon-only headers: role icon, then visibility or volume, then lock on every row; beds behind the clips", async () => {
+  it("draws flat 76 px heads: the kind, then the eye or the speaker, or the lock while it is locked; beds behind the clips", async () => {
     await setup();
     expect(/\.toolbar\s*{([^}]*)}/.exec(timelineCss)![1]).not.toMatch(/border/);
-    // Undo moved to the editor top bar (decision 0037); the toolbar starts with the tools (0045).
+    // Undo is in the editor top bar (decision 0037), the tools in the rail.
     const tools = screen.getByRole("toolbar", { name: "Timeline tools" });
-    expect(tools.querySelector("button")).toHaveAccessibleName("Selection tool");
+    expect(tools.querySelector("button")).toHaveAccessibleName("Add track");
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     // Headers have no card of their own: the panel colour, no radius.
     const header = /\.header\s*{([^}]*)}/.exec(timelineCss)![1]!;
-    expect(header).toMatch(/background:\s*var\(--color-hover\)/);
+    expect(header).toMatch(/background:\s*var\(--color-panel\)/);
     expect(header).not.toMatch(/border-radius/);
-    // 10D beds: panel fill, radius 8, no border.
+    // Beds: as round as the clips on them, no border.
     const lane = /^\.lane\s*{([^}]*)}/m.exec(timelineCss)![1]!;
-    expect(lane).toMatch(/background:\s*var\(--color-panel\)/);
-    expect(lane).toMatch(/border-radius:\s*var\(--radius-small\)/);
+    expect(lane).toMatch(/background:\s*var\(--clip-bed\)/);
+    expect(lane).toMatch(/border-radius:\s*var\(--radius-clip\)/);
     expect(lane).not.toMatch(/border:/);
     expect(/^\.row\s*{([^}]*)}/m.exec(timelineCss)![1]).not.toMatch(/background/);
     const row = document.querySelector<HTMLElement>('[data-track-id="t-v1"]')!;
     const head = row.querySelector<HTMLElement>(".header")!;
     expect(head.style.width).toBe(`${TRACK_AREA_LEFT}px`);
-    expect(TRACK_AREA_LEFT).toBe(144);
-    // 22H: the grip takes the reserved leading slot (shown on hover or focus), then the role icon.
-    const [grip, ...kids] = [...head.children];
-    expect(grip).toHaveAttribute("aria-label", "Move Video track, V1");
-    expect(kids[0]).toHaveAttribute("aria-label", "Track V1 role and colour");
+    expect(TRACK_AREA_LEFT).toBe(76);
+    const labels = (id: string) => [...document.querySelector(`[data-track-id="${id}"] .header`)!.children].map((k) => k.getAttribute("aria-label"));
+    expect(labels("t-v1")).toEqual(["Track V1 role and colour", "Hide V1"]);
     // The name shows on hover (title) and keyboard focus (data-name).
-    expect(kids[0]).toHaveAttribute("data-name", "V1 · Video");
-    expect(kids.slice(1).map((k) => k.getAttribute("aria-label"))).toEqual(["Hide V1", "Lock V1"]);
+    expect(head.firstElementChild).toHaveAttribute("data-name", "V1 · Video");
     expect(head).not.toHaveTextContent("V1");
+    expect(labels("t-a1")).toEqual(["Track A1 role and colour", "Mute A1"]);
+    // Locked: the lock takes the eye's place, and a click on it unlocks. Everything else is in the kind's menu.
+    fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Lock" })));
+    expect(labels("t-v1")).toEqual(["Track V1 role and colour", "Unlock V1"]);
+    expect(screen.getByRole("button", { name: "Unlock V1" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Hide" })));
+    expect(document.querySelector('[data-track-id="t-v1"] .lane')).toHaveAttribute("data-dim");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Unlock V1" })));
+    expect(labels("t-v1")).toEqual(["Track V1 role and colour", "Show V1"]);
     const sound = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
-    // A1 also carries the link to V1 (decorative), then Mute and Lock: Solo moved to the track menu.
-    expect([...sound.querySelector(".header")!.children].filter((k) => k.hasAttribute("aria-label")).map((k) => k.getAttribute("aria-label"))).toEqual([
-      "Move Audio track, A1",
-      "Track A1 role and colour",
-      "Mute A1",
-      "Lock A1",
-    ]);
     // Sound clips: the name on its own top line, the waveform across the clip below it (10D).
     const soundClip = sound.querySelector<HTMLElement>("[data-clip-id]")!;
     expect(soundClip.querySelector(":scope > svg.wave + .name")).not.toBeNull();
-    expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", "36");
+    expect(soundClip.querySelector("svg.wave")).toHaveAttribute("height", "42");
   });
 
   it("keeps the toolbar and the ruler out of the vertical scroll: only the track rows scroll", async () => {
@@ -798,7 +828,7 @@ describe("Timeline split", () => {
       expect(row.querySelector(".header")).not.toBeNull();
       expect(row.querySelector(".lane")).not.toBeNull();
     }
-    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*26px;/);
+    expect(timelineCss).toMatch(/\.rulerBand\s*{\s*position:\s*sticky;\s*top:\s*0;\s*z-index:\s*4;\s*height:\s*28px;/);
     expect(timelineCss).toMatch(/\.header\s*{\s*position:\s*sticky;\s*left:\s*0;/);
     // Both axes get overlay thumbs; the vertical one starts below the ruler.
     const wrap = scroller.parentElement!;
@@ -807,8 +837,8 @@ describe("Timeline split", () => {
   });
 
   it("lets the minimum timeline height show the toolbar, the ruler and one full track row", () => {
-    // Toolbar 37 + ruler + tallest row 44 + bottom padding 4.
-    expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(37 + RULER_HEIGHT + 44 + 4);
+    // Toolbar 42 + ruler + tallest row 52 + bottom padding 4.
+    expect(LIMITS.timeline.min).toBeGreaterThanOrEqual(42 + RULER_HEIGHT + 52 + 4);
   });
 
   it("runs the playhead shaft from under the ruler to the bottom of the panel, even when the tracks end early", async () => {
@@ -821,7 +851,7 @@ describe("Timeline split", () => {
     expect(band.contains(line)).toBe(false);
     expect(line.style.top).toBe(`${RULER_HEIGHT}px`);
     // Bottom-anchored in the content, which is at least the scroller's height.
-    expect(line.style.bottom).toBe("0px");
+    expect(line.style.bottom).toBe("8px");
     expect(line.parentElement).toBe(scroller.querySelector("[data-timeline-content]"));
     expect(/\.content\s*{([^}]*)}/.exec(timelineCss)![1]).toMatch(/min-height:\s*100%/);
     // No scroller padding, which would make a filled panel scroll by 4 px.
@@ -834,52 +864,40 @@ describe("10D approved changes", () => {
     const store = await setup();
     const before = store.getState().project!.sequence.tracks.map((t) => t.ref);
     fireEvent.click(screen.getByRole("button", { name: "Add track" }));
-    // Only the two kinds (captions start from Text → Captions), each with its icon (dark-headers.png).
-    const items = [screen.getByRole("button", { name: "Add video track" }), screen.getByRole("button", { name: "Add audio track" })];
+    // Only the two kinds (captions start from Captions), each with its icon.
+    const items = [screen.getByRole("menuitem", { name: "Video track" }), screen.getByRole("menuitem", { name: "Sound track" })];
     expect(items[0]!.parentElement!.children).toHaveLength(2);
-    expect(items.map((b) => b.querySelector("svg")!.getAttribute("class"))).toEqual([expect.stringContaining("lucide-film"), expect.stringContaining("lucide-audio-lines")]);
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add audio track" })));
+    expect(items.map((b) => b.querySelector("svg")!.getAttribute("class"))).toEqual([expect.stringContaining("lucide-film"), expect.stringContaining("lucide-music")]);
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Sound track" })));
     const after = store.getState().project!.sequence.tracks;
     expect(after).toHaveLength(before.length + 1);
     // A new sound row goes below the last one, empty, with the default role.
     expect(after.at(-1)).toMatchObject({ role: "audio", ref: expect.stringMatching(/^A\d$/) });
     fireEvent.click(screen.getByRole("button", { name: "Add track" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Add video track" })));
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Video track" })));
     expect(store.getState().project!.sequence.tracks[0]).toMatchObject({ role: "video", ref: expect.stringMatching(/^V\d$/) });
     await act(async () => void (await store.getState().undo()));
     await act(async () => void (await store.getState().undo()));
     expect(store.getState().project!.sequence.tracks.map((t) => t.ref)).toEqual(before);
   });
 
-  it("keeps the link mark between the role icons when keyframe lanes open above (review)", async () => {
+  it("shows a chain between the icons of a picture and its sound while either is pointed at or focused", async () => {
     const store = await setup();
     const a1 = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
-    const linkTop = () => Number.parseFloat(a1.querySelector<HTMLElement>("[class*=link]")!.style.top);
-    const closed = linkTop();
+    const link = () => a1.querySelector<HTMLElement>("[class*=link]");
+    const [picture, sound] = ["V1", "A1"].map((t) => screen.getByRole("button", { name: `Track ${t} role and colour` }));
+    expect(link()).toBeNull();
+    fireEvent.pointerEnter(picture!);
+    expect(link()!.querySelector("svg")).not.toBeNull();
+    fireEvent.pointerLeave(picture!);
+    expect(link()).toBeNull();
+    fireEvent.focus(sound!);
+    // Between them by their real distance: a lane open above pushes A1 down, and the chain up by half of that.
+    const closed = Number.parseFloat(link()!.style.top);
     const v1 = store.getState().project!.sequence.clips.find((c) => c.trackId === "t-v1")!;
     await act(() => store.getState().edit({ type: "keyframe", clipId: v1.id, target: { property: "scale" }, at: 0, set: { value: 100 } }, "x"));
     act(() => store.getState().toggleKeyLanes("t-v1"));
-    // One 36 px lane pushes A1 down: the midpoint between the icons moves up half that from A1's top.
-    expect(linkTop()).toBe(closed - 18);
-  });
-
-  it("shows the link line at rest and a chain while either role icon is hovered or focused", async () => {
-    await setup();
-    const a1 = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
-    const link = () => a1.querySelector<HTMLElement>("[class*=link]")!;
-    expect(link()).not.toHaveAttribute("data-active");
-    expect(link().querySelector("svg")).toBeNull();
-    fireEvent.pointerEnter(screen.getByRole("button", { name: "Track V1 role and colour" }));
-    expect(link()).toHaveAttribute("data-active");
-    expect(link().querySelector("svg")).not.toBeNull();
-    fireEvent.pointerLeave(screen.getByRole("button", { name: "Track V1 role and colour" }));
-    expect(link()).not.toHaveAttribute("data-active");
-    fireEvent.focus(screen.getByRole("button", { name: "Track A1 role and colour" }));
-    expect(link()).toHaveAttribute("data-active");
-    // Light and dark keep the same geometry; only the rest opacity differs (25% / 34%), the chain is 62%.
-    const tokens = readFileSync("src/styles/tokens.css", "utf8");
-    expect(tokens.match(/--link-rest-opacity:\s*([\d.]+)/g)).toEqual(["--link-rest-opacity: 0.25", "--link-rest-opacity: 0.34", "--link-rest-opacity: 0.34"]);
-    expect(/\.link\[data-active\]\s*{([^}]*)}/.exec(timelineCss)![1]).toMatch(/opacity:\s*0\.62/);
+    expect(Number.parseFloat(link()!.style.top)).toBe(closed - LANE_HEIGHT / 2);
   });
 
   it("with no clips shows no rows and no playhead: Import media with no media, a drop hint with some", async () => {
@@ -894,9 +912,9 @@ describe("10D approved changes", () => {
     expect(document.querySelector("[data-playhead-line]")).toBeNull();
     expect(document.querySelector("[data-playhead-head]")).toBeNull();
     const bed = screen.getByTestId("timeline-empty");
-    expect(bed).toHaveTextContent("Import mediaor drop files here");
-    expect(screen.getByRole("button", { name: "Trim start to playhead" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Delete selection" })).toBeDisabled();
+    expect(bed).toHaveTextContent("Drop films, sounds or pictures hereImport");
+    // Nothing to zoom, cut or delete yet.
+    expect(within(screen.getByRole("toolbar", { name: "Timeline tools" })).queryAllByRole("button")).toEqual([]);
     // Zero time and the one-minute guide stay.
     expect(screen.getByText("1:00")).toBeInTheDocument();
   });
@@ -909,8 +927,7 @@ describe("10D approved changes", () => {
     expect(bed).toHaveTextContent("Drag media here to start the cut");
     // Empty: Import media and dropping are the only actions; no Tracks + to add rows that wouldn't show.
     expect(screen.queryByRole("button", { name: "Add track" })).toBeNull();
-    expect(document.querySelector("[data-ruler-band]")).toHaveTextContent("Tracks");
-    expect(screen.queryByRole("button", { name: /Import media/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Import/ })).toBeNull();
     pressItem(asset("m-beach"));
     moveTo(bed, 600);
     // The hover preview replaces the bed with the rows the drop will make: release over whatever is there now.
@@ -920,12 +937,12 @@ describe("10D approved changes", () => {
     expect(screen.queryByTestId("timeline-empty")).toBeNull();
   });
 
-  it("states (decisions 13 and 15): raised on hover, pressed while down, selected toggles stay selected, unavailable at 40%", () => {
-    const css = timelineCss.replace(/\/\*[\s\S]*?\*\//g, "");
-    expect(css).toMatch(/:is\(\.toolbar, \.header, \.rulerCover\) :global\(button\):hover:not\(:disabled\) { background: var\(--color-raised\); }/);
-    expect(css).toMatch(/:is\(\.toolbar, \.header, \.rulerCover\) :global\(button\):active:not\(:disabled\) { background: var\(--color-pressed\); }/);
-    expect(css).toMatch(/:global\(button\[aria-pressed="true"\]\):not\(:active\) { background: var\(--color-selected\); }/);
-    expect(css.indexOf('aria-pressed="true"]):not(:active)')).toBeGreaterThan(css.indexOf(":hover:not(:disabled) { background: var(--color-raised)"));
-    expect(css).toMatch(/\.toolbar :global\(button\):disabled { opacity: 0\.4; }/);
+  it("states: the toolbar's buttons take the shared look, pointed at, pressed and unavailable", () => {
+    const css = (file: string) => readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    const shared = css("src/components/Button.module.css");
+    expect(shared).toMatch(/\.icon:hover:not\(:disabled\) { background: var\(--color-hover\)/);
+    expect(shared).toMatch(/\.icon:active:not\(:disabled\) { background: var\(--color-pressed\)/);
+    expect(shared).toMatch(/\.icon:disabled { color: var\(--color-icon-off\)/);
+    expect(css("src/features/timeline/Timeline.module.css")).not.toMatch(/button\):(hover|active|disabled)/);
   });
 });

@@ -40,7 +40,7 @@ describe("changing text and graphics by hand", () => {
     // An agent has moved it and deleted a word while it was dragged.
     const theirs = layers.filter((l) => l.id !== "line-are-3").map((l) => ({ ...l, y: l.y + 100 }));
     expect(pick(after(group, { do: "grow", by: 2, about: { x: 0, y: 0 } }, theirs), "x", "y")).toEqual([[0, 180], [20, 200], [20, 200]]);
-    expect(() => after(group, { do: "move", dx: 1, dy: 0 }, [text("other-1", "x", 0, 5)])).toThrow("isn't in the project any more");
+    expect(() => after(group, { do: "move", dx: 1, dy: 0 }, [text("other-1", "x", 0, 5)])).toThrow("isn’t in the project any more");
   });
 
   it("fades a group as a whole, a lighter shade staying lighter, also back from nothing", () => {

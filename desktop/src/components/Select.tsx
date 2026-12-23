@@ -8,7 +8,7 @@ export interface Option<T extends string> {
 }
 
 /**
- * A field that picks one of a few options from a list under it (23A menus): a button showing the choice, and a
+ * A field that picks one of a few options from a list under it (as in a menu): a button showing the choice, and a
  * listbox with a check on the current one. Arrow keys, Home and End move, Enter or Space picks, Escape closes the
  * list (and only the list), Tab closes it and moves on.
  */
@@ -77,7 +77,7 @@ export function Select<T extends string>({
   };
 
   return (
-    <div className={`${styles.select} ${className ?? ""}`}>
+    <div className={`${styles.select} ${className || styles.grow}`}>
       <button
         ref={button}
         id={id}
@@ -96,7 +96,7 @@ export function Select<T extends string>({
         }}
       >
         <span className={styles.value}>{options[current]?.label}</span>
-        <ChevronDown size={16} aria-hidden className={styles.chevron} />
+        <ChevronDown size={14} aria-hidden className={styles.chevron} />
       </button>
       {open && (
         <div
@@ -120,8 +120,10 @@ export function Select<T extends string>({
               onPointerEnter={() => setActive(i)}
               onClick={() => pick(i)}
             >
+              <span className={styles.check} aria-hidden>
+                {i === current && <Check size={16} />}
+              </span>
               <span>{o.label}</span>
-              {i === current && <Check size={16} aria-hidden className={styles.check} />}
             </div>
           ))}
         </div>

@@ -1,0 +1,34 @@
+.section { position: relative; flex: none; border-top: 1px solid var(--color-rule); }
+.head { margin: 0; font: inherit; }
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  width: 100%;
+  height: 44px;
+  padding: 0 18px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--type-ui-size);
+  line-height: var(--type-ui-leading);
+  font-weight: var(--weight-semibold);
+  text-align: start;
+  --focus-ring-offset: calc(-1 * var(--stroke-focus));
+}
+.toggle:hover .chevron { color: var(--color-text); }
+.state { flex: 1; min-width: 0; overflow: hidden; color: var(--color-text-muted); font-weight: var(--weight-regular); text-align: end; text-overflow: ellipsis; white-space: nowrap; }
+.chevron { flex: none; color: var(--color-text-dim); transition: transform 120ms var(--ease-out); }
+.toggle[aria-expanded="true"] .chevron { transform: rotate(90deg); }
+/* Beside the chevron; the button under it can't hold another. */
+.action { position: absolute; top: 6px; right: 40px; display: flex; }
+.body { display: flex; flex-direction: column; gap: 2px; padding: 0 18px 14px; }
+
+.row { display: flex; align-items: flex-start; gap: var(--space-8); min-height: 36px; padding: 3px 0; font-size: var(--type-ui-size); line-height: var(--type-ui-leading); }
+/* A list is 4 px higher than a number, the row is not. */
+.row:has([aria-haspopup="listbox"]) { padding-block: 1px; }
+.row:has([aria-haspopup="listbox"]) .label { padding-block: 8px; }
+.label { flex: none; width: 84px; padding: 6px 0; color: var(--color-text-muted); }
+.controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0 6px; flex: 1; min-width: 0; min-height: 30px; }
+.controls input[type="range"] { margin-inline-end: 2px; }
+.keys { display: grid; place-items: center; flex: none; width: 18px; height: 30px; }

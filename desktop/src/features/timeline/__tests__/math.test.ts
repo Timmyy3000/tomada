@@ -20,10 +20,10 @@ import {
   splitPlan,
   splitTargets,
   trimDelta,
-  trimReadout,
   type DragContext,
 } from "../editMath";
-import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime, tickLabelLeft, trimZoneWidth } from "../timelineMath";
+import { byHow, clock, movedBy, spanOf, trimmedTo } from "../names";
+import { rulerSteps, scrollForZoom, timelineScale, timeToX, xToTime, tickLabelLeft, TRACK_AREA_LEFT, trimZoneWidth } from "../timelineMath";
 
 const FPS = 30;
 const project = () => demoProject();
@@ -42,14 +42,24 @@ const ctx = (over: Partial<DragContext> = {}): DragContext => {
   return { seq: p.sequence, media: p.media, playhead: 12 * FPS, snapping: true, threshold: 8, ...over };
 };
 
+it("says times to the frame, and by how much", () => {
+  expect([0, 45 * FPS + 18, 3725 * FPS + 3].map((f) => clock(f, FPS))).toEqual(["0:00.00", "0:45.18", "1:02:05.03"]);
+  expect([0, 1, -12, 36].map((f) => byHow(f, FPS))).toEqual(["0", "+1 frame", "\u221212 frames", "+1.2 s"]);
+  expect(movedBy(58 * FPS + 15, 36, FPS)).toEqual({ says: "+1.2 s", detail: "starts 0:58.15" });
+  // A later start leaves it shorter, whichever way the edge went.
+  expect(trimmedTo("start", 60, 150, 30, FPS)).toEqual({ says: "Starts 0:02.00", detail: "3 s long, \u22121 s" });
+  expect(spanOf(180, 0, FPS)).toEqual({ says: "6 s", detail: "0:00.00 to 0:06.00" });
+});
+
 describe("ruler math", () => {
   it("puts 0:12 at 37.5% of the usable ruler in Fit and ends the cut inside the right edge", () => {
     const sc = timelineScale(1096, 32 * FPS, 1, FPS);
-    // B = 1096 panel − 144 header − 20 px right inset = 932: 29.125 px/s.
-    expect(sc.usable).toBe(932);
-    expect(sc.pxPerFrame * FPS).toBe(29.125);
+    // The panel less the track heads and 10 px at its right.
+    const wide = 1096 - TRACK_AREA_LEFT - 10;
+    expect(sc.usable).toBe(wide);
+    expect(sc.pxPerFrame * FPS).toBeCloseTo(wide / 32, 6);
     expect(timeToX(12 * FPS, sc.pxPerFrame) / sc.usable).toBeCloseTo(0.375, 6);
-    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(932, 6);
+    expect(timeToX(32 * FPS, sc.pxPerFrame)).toBeCloseTo(wide, 6);
   });
 
   it("fits a short cut to the full width, and an empty timeline to 60 s", () => {
@@ -57,15 +67,16 @@ describe("ruler math", () => {
     const short = timelineScale(1096, 6.5 * FPS, 1, FPS);
     expect(timeToX(6.5 * FPS, short.pxPerFrame)).toBeCloseTo(short.usable, 6);
     const empty = timelineScale(1096, 0, 1, FPS);
-    expect(empty.fitFrames).toBe(60 * FPS);
-    expect(rulerSteps(empty.pxPerFrame * FPS)).toEqual({ major: 10, minor: 5 });
+    // With room for all of its last label.
+    expect(timeToX(60 * FPS, empty.pxPerFrame)).toBeCloseTo(empty.usable - 18, 0);
+    expect(rulerSteps(empty.pxPerFrame * FPS, FPS)).toEqual({ major: 5, minor: 1 });
   });
 
-  it("offsets ruler labels like 10D: 4 px in, 10 px past the playhead cap, the last one 34 px before the end", () => {
+  it("puts ruler labels on their marks, 10 px past the playhead cap, the last one where it still has room", () => {
     const ps = 30.125;
-    expect(tickLabelLeft(4 * ps, 16 * ps, 964)).toBe(4);
+    expect(tickLabelLeft(4 * ps, 16 * ps, 964)).toBe(0);
     expect(tickLabelLeft(16 * ps, 16 * ps, 964)).toBe(10);
-    expect(tickLabelLeft(964, 16 * ps, 964)).toBe(-34);
+    expect(tickLabelLeft(964, 16 * ps, 964)).toBe(-18);
   });
 
   it("fits in whole pixels: a fractional panel width never makes the content wider than the panel", () => {
@@ -75,7 +86,7 @@ describe("ruler math", () => {
         expect(Number.isInteger(sc.usable)).toBe(true);
         expect(Number.isInteger(sc.contentWidth)).toBe(true);
         // The scroller content at Fit is TRACK_AREA_LEFT + contentWidth + right inset.
-        if (z === 1) expect(112 + sc.contentWidth + 8).toBeLessThanOrEqual(w);
+        if (z === 1) expect(TRACK_AREA_LEFT + sc.contentWidth + 10).toBeLessThanOrEqual(w);
       }
       // The same whole-pixel width gives the same scale, so sub-pixel resizes don't re-layout.
       expect(timelineScale(w, 32 * FPS, 1, FPS)).toEqual(timelineScale(Math.floor(w), 32 * FPS, 1, FPS));
@@ -89,10 +100,12 @@ describe("ruler math", () => {
     expect(xToTime(1e9, sc.pxPerFrame, 960)).toBe(960);
   });
 
-  it("labels every 4 s with 1 s minor ticks at Fit on a 32 s cut", () => {
+  it("labels every 5 s with 1 s minor ticks at Fit on a 32 s cut, and single frames up close", () => {
     const sc = timelineScale(1096, 32 * FPS, 1, FPS);
-    expect(rulerSteps(sc.pxPerFrame * FPS)).toEqual({ major: 4, minor: 1 });
-    expect(rulerSteps(sc.pxPerFrame * FPS * 8).major).toBeLessThan(4);
+    expect(rulerSteps(sc.pxPerFrame * FPS, FPS)).toEqual({ major: 5, minor: 1 });
+    expect(rulerSteps(sc.pxPerFrame * FPS * 8, FPS)).toEqual({ major: 1, minor: 0.25 });
+    // At 40 px a frame: every fifth frame has its time, each has a mark.
+    expect(rulerSteps(40 * FPS, FPS)).toEqual({ major: 5 / FPS, minor: 1 / FPS });
   });
 
   it("keeps the playhead at the same screen offset when zooming", () => {
@@ -112,10 +125,10 @@ describe("ruler math", () => {
     expect(scrollForZoom({ ...base, frame: 2000, prevScroll: 200 })).toBe(200 * 2);
   });
 
-  it("hides minor ticks below 4 px apart (decision 12) and keeps labelled ticks at least 100 px apart", () => {
+  it("hides minor ticks below 4 px apart (decision 12) and keeps labelled ticks at least 70 px apart", () => {
     for (const pps of [0.5, 3, 10, 29.125, 80, 400]) {
-      const { major, minor } = rulerSteps(pps);
-      expect(major * pps).toBeGreaterThanOrEqual(100);
+      const { major, minor } = rulerSteps(pps, FPS);
+      expect(major * pps).toBeGreaterThanOrEqual(70);
       expect(minor === major || minor * pps >= 4).toBe(true);
     }
   });
@@ -149,7 +162,7 @@ describe("drag math", () => {
     const r = trimDelta(ctx({ snapping: false }), product, "end", 99, 8 * FPS);
     expect(r.delta).toBe(0); // already uses the whole 8 s file
     const shorter = trimDelta(ctx({ snapping: false }), product, "end", -2 * FPS, 8 * FPS);
-    expect(trimReadout(product, "end", shorter.delta, 8 * FPS, FPS)).toBe("End 0:18 · 6 s of 8 s used · 2 s trimmed");
+    expect(trimmedTo("end", product.start, product.start + product.duration + shorter.delta, shorter.delta, FPS)).toEqual({ says: "Ends 0:18.00", detail: "6 s long, \u22122 s" });
   });
 
   it("writes human labels", () => {
@@ -417,7 +430,7 @@ describe("planned moves", () => {
     const { sequence: seq, media } = demoProject();
     const both = ["c-street", "c-product"];
     // 6 s later street (V1, 0:00 to 0:06) would land on the interview; product has room on V2.
-    expect(planMove(seq, both, 6 * FPS, undefined, media)).toEqual({ ok: false, reason: "Can't move: street.mov would overlap interview-b.mp4 on V1." });
+    expect(planMove(seq, both, 6 * FPS, undefined, media)).toEqual({ ok: false, reason: "Can’t move: street.mov would overlap interview-b.mp4 on V1." });
     // The hovered row is ignored too: nothing goes to another row.
     expect(planMove(seq, both, 6 * FPS, { clipId: "c-street", target: "new" }, media).ok).toBe(false);
     // Where both have room (1 s later) they move in time only, even with another row hovered.
@@ -491,7 +504,7 @@ it("makes rows as tall as fits, never too slim for their buttons", () => {
   expect(tall(scale)).toBeLessThanOrEqual(300);
   expect(tall(scale)).toBeGreaterThan(290);
   expect(fitRows(usual, 10)).toBe(0.5);
-  expect(tallRow(30, 0.5)).toBe(24);
+  expect(tallRow(30, 0.5)).toBe(20);
   expect(fitRows(usual, 10_000)).toBe(4);
   expect(fitRows([], 300)).toBe(1);
 });

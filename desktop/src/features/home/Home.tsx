@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { CircleAlert, Ellipsis, Search, Settings, TriangleAlert, X } from "lucide-react";
+import { Check, CircleAlert, Clapperboard, Ellipsis, Film, FolderOpen, FolderSearch, ListX, LoaderCircle, Play, Plus, Search, Settings, TriangleAlert, Upload, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
+import { Chip } from "../../components/Chip";
+import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
+import { Notice } from "../../components/Notice";
+import { TextField } from "../../components/TextField";
 import { DemoBadge } from "../../components/DemoBadge";
 import { Popover } from "../../components/Popover";
 import { WindowControls } from "../../components/WindowControls";
@@ -17,11 +21,9 @@ import { isElsewhere } from "../../adapter/projects";
 import styles from "./Home.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
 
-const PRINTS = ["/demo/street.jpg", "/demo/product.jpg", "/demo/interview.jpg"];
-
 const DEMO_OPEN = "Opening .toma files needs the Tomada engine. Demo mode can only open projects listed under Recent.";
 
-const NO_REVEAL = "Reveal in folder needs the Tomada desktop app. Not available in demo mode.";
+const NO_REVEAL = "Show in folder needs the Tomada desktop app. Not available in demo mode.";
 
 export function Home() {
   const api = useEditorApi();
@@ -33,6 +35,7 @@ export function Home() {
   const mode = useEditor((s) => s.client.mode);
   const defaultFolder = useEditor((s) => s.client.defaultFolder);
   const canReveal = useEditor((s) => !!s.client.revealPath);
+  const agent = useEditor((s) => s.agentProviders.claude.connected || s.agentProviders.codex.connected);
 
   const [query, setQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -41,7 +44,6 @@ export function Home() {
   const [drag, setDrag] = useState<DragVerdict | null>(null);
   const mediaInput = useRef<HTMLInputElement>(null);
   const projectInput = useRef<HTMLInputElement>(null);
-  const searchInput = useRef<HTMLInputElement>(null);
 
   const sorted = useMemo(() => [...recents].sort((a, b) => b.openedAt - a.openedAt), [recents]);
   const visible = useMemo(() => {
@@ -144,10 +146,10 @@ export function Home() {
       if (!client.projectAt) return setNotice(DEMO_OPEN);
       const id = client.projectAt(path);
       if (id !== null) return void api.getState().openProject(id);
-      const showFolder = () => void client.showWorkspace?.().catch(() => setNotice(`The folder didn't open. It's ${client.defaultFolder}.`));
+      const showFolder = () => void client.showWorkspace?.().catch(() => setNotice(`The folder didn’t open. It’s ${client.defaultFolder}.`));
       setNotice(
         <>
-          {path.split(/[\\/]/).pop()} is outside your Tomada workspace, so Tomada can't open it. Move its folder, with the media in it, into {client.defaultFolder}, then open it from there.{" "}
+          {path.split(/[\\/]/).pop()} is outside your Tomada workspace, so Tomada can’t open it. Move its folder, with the media in it, into {client.defaultFolder}, then open it from there.{" "}
           <Button compact onClick={showFolder}>
             Show folder
           </Button>
@@ -179,7 +181,7 @@ export function Home() {
       try {
         await native();
       } catch (e) {
-        setNotice(`The file dialog didn't open. ${e instanceof Error ? e.message : String(e)}`);
+        setNotice(`The file dialog didn’t open. ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         picking.current = false;
       }
@@ -283,7 +285,36 @@ export function Home() {
   };
 
   const errorText = notice ?? homeError;
-  const remedy = notice ? null : homeError && /any more|couldn't be found/.test(homeError) ? "Use Locate… on its card, or remove it from Recent." : homeError && !/newer Tomada|can't read/.test(homeError) ? "Try again, or choose different files." : null;
+  const remedy = notice ? null : homeError && /any more|couldn[’']t be found/.test(homeError) ? "Use Locate file on it, or remove it from the list." : homeError && !/newer Tomada|can[’']t read/.test(homeError) ? "Try again, or choose different files." : null;
+
+  const actions = {
+    open: (r: RecentProject) => void api.getState().openProject(r.id),
+    remove: (r: RecentProject) => void remove(r),
+    reveal: canReveal
+      ? (r: RecentProject) => {
+          api.setState({ homeError: null });
+          setNotice(null);
+          void api.getState().client.revealPath?.(r.path).catch(() => setNotice(`Windows couldn’t show ${r.name}. It may have been moved or deleted.`));
+        }
+      : undefined,
+    locate: (r: RecentProject) => {
+      if (mode === "demo") setNotice(`Locating ${r.name}.toma needs the Tomada engine. Not available in demo mode.`);
+      else chooseProject();
+    },
+  };
+  const folderShown = (r: RecentProject) => sharedNames.has(r.name.toLowerCase()) || isElsewhere(r.id);
+  const searching = query.trim() !== "";
+  const [last, ...rest] = sorted;
+  // While a project opens or is created, everything that would start another waits (dimmed, out of the tab order).
+  const waiting = { inert: !!busy, "data-busy": busy ? "" : undefined };
+  const cards = (list: RecentProject[]) =>
+    list.length > 0 && (
+      <ul className={styles.cards} aria-label="Recent projects">
+        {list.map((r) => (
+          <RecentCard key={r.id} recent={r} showFolder={folderShown(r)} actions={actions} />
+        ))}
+      </ul>
+    );
 
   return (
     <div className={styles.page}>
@@ -293,163 +324,159 @@ export function Home() {
         </div>
         <div className={styles.topRight} data-tauri-drag-region>
           {mode === "demo" && <DemoBadge detail="sample projects, nothing is saved" />}
-          <div className={styles.search}>
-            <Search size={16} aria-hidden className={styles.muted} />
-            <input
-              ref={searchInput}
-              type="search"
-              aria-label="Search projects"
-              placeholder="Search projects"
-              value={query}
-              onChange={(e) => setQuery(e.currentTarget.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && query) {
-                  e.stopPropagation();
-                  setQuery("");
-                }
-              }}
-            />
-            {query && (
-              <IconButton
-                label="Clear search"
-                className={styles.clear}
-                onClick={() => {
-                  setQuery("");
-                  searchInput.current?.focus();
-                }}
-              >
-                <X size={16} aria-hidden />
-              </IconButton>
-            )}
-          </div>
-          <SettingsButton />
+          {!drag && recents.length > 0 && (
+            <>
+              <div className={styles.search}>
+                <TextField
+                  label="Search projects"
+                  placeholder="Search projects"
+                  icon={<Search size={15} />}
+                  value={query}
+                  onChange={(e) => setQuery(e.currentTarget.value)}
+                  onClear={() => setQuery("")}
+                />
+              </div>
+              <div className={styles.topActions} {...waiting}>
+                <Button onClick={chooseProject} aria-keyshortcuts="Control+O">
+                  Open project
+                </Button>
+                <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
+                  <Plus size={15} aria-hidden />
+                  New project
+                </Button>
+              </div>
+            </>
+          )}
+          <span className={styles.gear}>
+            <SettingsButton />
+          </span>
         </div>
         <WindowControls className={styles.windowControls} />
       </header>
 
-      <div className={styles.content}>
-        <OverlayScroll as="main" wrapperClassName={styles.surfaceWrap} className={[styles.surface, drag && styles.dragging, drag?.kind === "invalid" && styles.dragInvalid].filter(Boolean).join(" ")}>
-          {drag ? (
-            <DropState verdict={drag} />
-          ) : (
-            <>
-              {/* While a project opens or is created, its actions wait (dimmed, out of the tab order). */}
-              <section className={styles.start} aria-labelledby="start-heading" inert={!!busy} data-busy={busy ? "" : undefined}>
-                <div className={styles.startLeft}>
-                  <h1 id="start-heading" className={styles.display}>
-                    Start a project
-                  </h1>
-                  <div className={styles.startButtons}>
-                    <Button id="home-new-project" variant="primary" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
-                      New project
-                    </Button>
-                    <Button onClick={chooseProject} aria-keyshortcuts="Control+O">
-                      Open project
-                    </Button>
-                  </div>
-                </div>
-                <div className={styles.startRight}>
-                  <div className={styles.caption}>
-                    <p className={styles.captionTitle}>Drop videos here</p>
-                    <p className={styles.captionText}>Several files become one project.</p>
-                    <Button compact onClick={chooseMedia}>
-                      Choose files…
-                    </Button>
-                  </div>
-                  <Prints />
-                </div>
-              </section>
-
-              {(busy || errorText || removed || work) && (
-                <div className={styles.statusRow}>
-                  {work && <WorkStatus toast={work} />}
-                  {busy && (
-                    <p role="status" className={styles.busy}>
-                      {busy}
-                    </p>
-                  )}
-                  {errorText && (
-                    <div role="alert" className={`${styles.error} selectable`}>
-                      <CircleAlert size={16} aria-hidden />
-                      <span>
-                        {errorText}
-                        {remedy && <> {remedy}</>}
-                      </span>
-                      <IconButton
-                        label="Dismiss message"
-                        className={styles.dismiss}
-                        onClick={() => {
-                          setNotice(null);
-                          api.setState({ homeError: null });
-                        }}
-                      >
-                        <X size={14} aria-hidden />
-                      </IconButton>
-                    </div>
-                  )}
-                  {removed && (
-                    <div role="status" className={styles.undo}>
-                      <span>Removed “{removed.name}” from Recent. The file wasn't touched.</span>
-                      <Button compact variant="quiet" onClick={() => void undoRemove()}>
-                        Undo
-                      </Button>
-                    </div>
-                  )}
+      {drag ? (
+        <DropState verdict={drag} />
+      ) : (
+        <OverlayScroll as="main" wrapperClassName={styles.surfaceWrap} className={styles.surface}>
+          {recents.length === 0 ? (
+            <section className={styles.empty} aria-labelledby="empty-heading" {...waiting}>
+              <Clapperboard size={36} strokeWidth={1.3} aria-hidden />
+              <h1 id="empty-heading" className={styles.title}>
+                Drop videos to start
+              </h1>
+              <p>Several files become one project, ready to cut.</p>
+              <div className={styles.emptyButtons}>
+                <Button variant="primary" onClick={chooseMedia}>
+                  Choose files
+                </Button>
+                <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts="Control+N">
+                  New empty project
+                </Button>
+                <Button onClick={chooseProject} aria-keyshortcuts="Control+O">
+                  Open project
+                </Button>
+              </div>
+              {!agent && (
+                <div className={styles.agent}>
+                  <span>Want an agent to edit with you?</span>
+                  <Button variant="quiet" onClick={() => api.getState().openSettings("providers")}>
+                    Connect Claude Code or Codex
+                  </Button>
                 </div>
               )}
-
-              <section className={styles.recent} aria-labelledby="recent-heading" inert={!!busy} data-busy={busy ? "" : undefined}>
+            </section>
+          ) : searching ? (
+            <section className={styles.recent} aria-labelledby="recent-heading" {...waiting}>
+              {visible.length === 0 ? (
+                <>
+                  <h2 id="recent-heading" className={styles.heading}>
+                    No projects match “{query.trim()}”.
+                  </h2>
+                  <Button className={styles.start} onClick={() => setQuery("")}>
+                    Clear search
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <h2 id="recent-heading" className={`${styles.heading} ${styles.found}`} role="status">
+                    {visible.length === 1 ? "1 project matches" : `${visible.length} projects match`}
+                  </h2>
+                  <div className={styles.grid}>{cards(visible)}</div>
+                </>
+              )}
+            </section>
+          ) : (
+            <>
+              <Hero key={last!.id} recent={last!} showFolder={folderShown(last!)} actions={actions} waiting={waiting} />
+              <section className={styles.recent} aria-labelledby="recent-heading" {...waiting}>
                 <div className={styles.recentHeader}>
                   <h2 id="recent-heading" className={styles.heading}>
                     Recent
                   </h2>
-                  <span className={styles.muted}>{mode === "demo" ? "Videos › Tomada projects" : defaultFolder}</span>
+                  <span>{mode === "demo" ? "Videos › Tomada projects" : defaultFolder}</span>
                 </div>
-                {recents.length === 0 ? (
-                  <div className={styles.empty}>
-                    <p className={styles.captionTitle}>No projects yet</p>
-                    <p className={styles.captionText}>
-                      Drop a few videos anywhere in this window and they become your first project. Or choose New project to start empty. Projects you open show up here.
-                    </p>
+                <div className={styles.grid}>
+                  <div className={styles.drop}>
+                    <div className={styles.dropBox}>
+                      <Clapperboard size={22} strokeWidth={1.6} aria-hidden />
+                      <Button onClick={chooseMedia}>Choose files</Button>
+                    </div>
+                    <p className={styles.cardName}>Start from videos</p>
+                    <p className={styles.cardMeta}>Or drop them anywhere here</p>
                   </div>
-                ) : visible.length === 0 ? (
-                  <div className={styles.empty}>
-                    <p className={styles.captionText}>No projects match “{query.trim()}”.</p>
-                    <Button compact onClick={() => setQuery("")}>
-                      Clear search
-                    </Button>
-                  </div>
-                ) : (
-                  <ul className={styles.grid} aria-label="Recent projects">
-                    {visible.map((r) => (
-                      <RecentCard
-                        key={r.id}
-                        recent={r}
-                        showFolder={sharedNames.has(r.name.toLowerCase()) || isElsewhere(r.id)}
-                        onOpen={() => void api.getState().openProject(r.id)}
-                        onRemove={() => void remove(r)}
-                        onReveal={
-                          canReveal
-                            ? () => {
-                                api.setState({ homeError: null });
-                                setNotice(null);
-                                void api.getState().client.revealPath?.(r.path).catch(() => setNotice(`Windows couldn't show ${r.name}. It may have been moved or deleted.`));
-                              }
-                            : undefined
-                        }
-                        onLocate={() => {
-                          if (mode === "demo") setNotice(`Locating ${r.name}.toma needs the Tomada engine. Not available in demo mode.`);
-                          else chooseProject();
-                        }}
-                      />
-                    ))}
-                  </ul>
-                )}
+                  {cards(rest)}
+                </div>
               </section>
             </>
           )}
         </OverlayScroll>
-      </div>
+      )}
+
+      {(busy || errorText || removed || work) && (
+        <div className={styles.notices}>
+          {work && <WorkStatus toast={work} />}
+          {busy && <Notice role="status" icon={<LoaderCircle size={17} className={styles.spin} />} title={busy} />}
+          {errorText && (
+            <Notice
+              role="alert"
+              kind="danger"
+              className="selectable"
+              icon={<CircleAlert size={17} />}
+              title={
+                <>
+                  {errorText}
+                  {remedy && <> {remedy}</>}
+                </>
+              }
+              actions={
+                <IconButton
+                  label="Dismiss message"
+                  onClick={() => {
+                    setNotice(null);
+                    api.setState({ homeError: null });
+                  }}
+                >
+                  <X size={15} aria-hidden />
+                </IconButton>
+              }
+            />
+          )}
+          {removed && (
+            <Notice
+              role="status"
+              icon={<ListX size={17} />}
+              title={`Removed “${removed.name}” from the list`}
+              actions={
+                <Button variant="quiet" onClick={() => void undoRemove()}>
+                  Undo
+                </Button>
+              }
+            >
+              <p>The file wasn’t touched.</p>
+            </Notice>
+          )}
+        </div>
+      )}
 
       <input
         ref={mediaInput}
@@ -479,7 +506,6 @@ export function Home() {
 
       {dialogOpen && (
         <ProjectSettingsDialog
-          mode="new"
           initial={draftOf("Untitled project")}
           onSubmit={(d) => api.getState().createProject(d.name, defaultFolder, newSettings(d))}
           onClose={() => {
@@ -492,15 +518,15 @@ export function Home() {
   );
 }
 
-/** UX outlined wordmark (brand/wordmark-*.svg, 114 x 28): mark in accent, text in text colour, so custom palettes follow. */
+/** The outlined wordmark (114 x 28), in the text colour. */
 function Wordmark() {
   return (
     <svg width="114" height="28" viewBox="0 0 114 28" aria-hidden className={styles.wordmarkSvg}>
-      <g transform="translate(0 2)" fill="var(--color-accent)">
+      <g transform="translate(0 2)" fill="currentColor">
         <path d="M6 0H18L16.4375 5H13.53L10.0925 16H1Z" />
         <path d="M15 7H27L22 23H10Z" />
       </g>
-      <g fill="var(--color-text)">
+      <g fill="currentColor">
         <path transform="translate(36.0000 22.43) scale(0.011 -0.011)" d="M773 0Q666 -20 563.5 -17.5Q461 -15 380.0 20.5Q299 56 257 133Q220 203 218.0 276.0Q216 349 216 441V891H20V1080H216V1380H456V1080H773V891H456V455Q456 390 457.5 341.0Q459 292 478 261Q514 201 593.0 194.0Q672 187 773 202Z" />
         <path transform="translate(44.7260 22.43) scale(0.011 -0.011)" d="M617 -30Q455 -30 334.0 43.0Q213 116 146.5 244.5Q80 373 80 540Q80 710 148.0 838.0Q216 966 337.0 1038.0Q458 1110 617 1110Q780 1110 901.0 1037.0Q1022 964 1089.0 835.5Q1156 707 1156 540Q1156 372 1088.5 243.5Q1021 115 900.0 42.5Q779 -30 617 -30ZM617 196Q761 196 831.0 292.0Q901 388 901 540Q901 697 830.0 790.5Q759 884 617 884Q520 884 457.5 840.5Q395 797 365.0 719.5Q335 642 335 540Q335 383 406.5 289.5Q478 196 617 196Z" />
         <path transform="translate(57.5220 22.43) scale(0.011 -0.011)" d="M1437 0V656Q1437 767 1382.0 829.5Q1327 892 1233 892Q1175 892 1129.0 865.5Q1083 839 1056.0 787.5Q1029 736 1029 665V0H789V653Q789 766 734.0 829.0Q679 892 584 892Q492 892 436.5 829.0Q381 766 381 665V0H138V1080H351V963Q397 1021 466 1059Q554 1107 664 1107Q785 1107 867 1056Q939 1010 979 935Q1029 1014 1112 1059Q1200 1107 1308 1107Q1487 1107 1582.5 999.5Q1678 892 1678 717V0Z" />
@@ -512,161 +538,180 @@ function Wordmark() {
   );
 }
 
-function Prints({ backing = false }: { backing?: boolean }) {
-  return (
-    <div className={[styles.prints, backing && styles.printsBacking].filter(Boolean).join(" ")} aria-hidden>
-      {PRINTS.map((src, i) => (
-        <div key={src} className={styles.print} data-index={i}>
-          <PrintImage src={src} />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function PrintImage({ src }: { src: string }) {
-  const [broken, setBroken] = useState(false);
-  return <div className={styles.printInset}>{!broken && <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />}</div>;
-}
-
 function DropState({ verdict }: { verdict: DragVerdict }) {
   return (
-    <div className={styles.dropState} role="status" aria-live="assertive">
-      <Prints backing />
-      {verdict.kind === "invalid" ? (
+    <div className={styles.dropState} data-invalid={verdict.kind === "invalid" || undefined} role="status" aria-live="assertive">
+      <Clapperboard size={36} strokeWidth={1.3} aria-hidden />
+      {verdict.kind === "media" ? (
         <>
-          <p className={styles.heading}>{verdict.message}</p>
-          <p className={styles.muted}>Press Esc to cancel.</p>
-        </>
-      ) : verdict.kind === "project" ? (
-        <>
-          <p className={styles.heading}>Drop to open this project</p>
-          <p className={styles.muted}>Press Esc to cancel.</p>
-        </>
-      ) : (
-        <>
-          <p className={styles.heading}>
+          <p className={styles.title}>
             Drop {verdict.count} {verdict.noun} to start a project
           </p>
+          <p>{verdict.hasVideo ? "The first video opens in the viewer. " : ""}Press Esc to cancel.</p>
           {verdict.names.length > 0 && (
-            <OverlayScroll as="ul" className={styles.dropList}>
+            <OverlayScroll as="ul" wrapperClassName={styles.chipsBox} className={styles.chips}>
               {verdict.names.map((n, i) => (
-                <li key={`${n}-${i}`}>{n}</li>
+                <li key={`${n}-${i}`}>
+                  <Chip quiet icon={<Film size={13} />}>
+                    {n}
+                  </Chip>
+                </li>
               ))}
             </OverlayScroll>
           )}
-          <p className={styles.muted}>
-            {verdict.hasVideo ? "The first video opens in the viewer. " : ""}Press Esc to cancel.
-          </p>
+        </>
+      ) : (
+        <>
+          <p className={styles.title}>{verdict.kind === "project" ? "Drop to open this project" : verdict.message}</p>
+          <p>Press Esc to cancel.</p>
         </>
       )}
     </div>
   );
 }
 
-function RecentCard({
-  recent,
-  showFolder,
-  onOpen,
-  onRemove,
-  onReveal,
-  onLocate,
-}: {
-  recent: RecentProject;
-  showFolder: boolean;
-  onOpen: () => void;
-  onRemove: () => void;
+type Actions = {
+  open: (r: RecentProject) => void;
+  remove: (r: RecentProject) => void;
   /** Absent: this client can't show files (demo). */
-  onReveal?: (() => void) | undefined;
-  onLocate: () => void;
-}) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  // A project found in the workspace but not opened this session has no time or length yet.
-  const when = recent.openedAt > 0 ? relativeDay(recent.openedAt) : "In workspace";
-  const length = recent.fps > 0 ? ` · ${formatDuration(recent.duration, recent.fps)}` : "";
-  const meta = `${when}${length}${showFolder ? ` · ${recent.folder}` : ""}`;
-  const onKey = (e: ReactKeyboardEvent) => {
+  reveal: ((r: RecentProject) => void) | undefined;
+  locate: (r: RecentProject) => void;
+};
+type ProjectProps = { recent: RecentProject; showFolder: boolean; actions: Actions };
+
+/** A project found in the workspace but not opened this session has no time or length yet. */
+const when = (r: RecentProject) => (r.openedAt > 0 ? relativeDay(r.openedAt) : "In workspace");
+const lengthOf = (r: RecentProject) => (r.fps > 0 ? formatDuration(r.duration, r.fps) : "");
+const opened = (r: RecentProject) => (r.openedAt > 0 ? `Opened ${when(r).replace(/^(Today|Yesterday)$/, (d) => d.toLowerCase())}` : when(r));
+
+/** A project's menu and its keys: the button, or Shift+F10 on the project. */
+function useProjectMenu({ recent, actions }: { recent: RecentProject; actions: Actions }) {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const onKeyDown = (e: ReactKeyboardEvent) => {
     if (e.key === "F10" && e.shiftKey) {
       e.preventDefault();
-      setMenuOpen(true);
+      setOpen(true);
     }
   };
-  const close = useCallback(() => setMenuOpen(false), []);
+  const item = (run: () => void) => () => {
+    setOpen(false);
+    run();
+  };
+  const menu = (
+    <Popover
+      open={open}
+      onClose={close}
+      placement="below"
+      align="end"
+      label={`${recent.name} options`}
+      trigger={
+        <IconButton label={`More for ${recent.name}`} aria-haspopup="dialog" aria-expanded={open} data-popover-trigger onClick={() => setOpen((o) => !o)} onKeyDown={onKeyDown}>
+          <Ellipsis size={17} aria-hidden />
+        </IconButton>
+      }
+    >
+      <Menu label={recent.name} className={styles.menu}>
+        {recent.missing ? (
+          <MenuItem icon={<FolderSearch size={16} />} onClick={item(() => actions.locate(recent))}>
+            Locate file
+          </MenuItem>
+        ) : (
+          <>
+            <MenuItem icon={<Clapperboard size={16} />} keys="Enter" onClick={item(() => actions.open(recent))}>
+              Open
+            </MenuItem>
+            <MenuItem icon={<FolderOpen size={16} />} reason={actions.reveal ? null : NO_REVEAL} onClick={item(() => actions.reveal?.(recent))}>
+              Show in folder
+            </MenuItem>
+          </>
+        )}
+        <MenuSeparator />
+        <MenuItem icon={<ListX size={16} />} onClick={item(() => actions.remove(recent))}>
+          Remove from list
+        </MenuItem>
+      </Menu>
+    </Popover>
+  );
+  return { menu, onKeyDown };
+}
 
+/** The project opened last, large. */
+function Hero({ recent, showFolder, actions, waiting }: ProjectProps & { waiting: { inert: boolean; "data-busy": string | undefined } }) {
+  const { menu, onKeyDown } = useProjectMenu({ recent, actions });
+  const openIt = () => (recent.missing ? actions.locate(recent) : actions.open(recent));
   return (
-    <li className={styles.card} data-missing={recent.missing || undefined}>
-      <button type="button" className={styles.cardMain} onClick={recent.missing ? onLocate : onOpen} onKeyDown={onKey} title={recent.path} aria-label={recent.missing ? `Locate ${recent.name}` : undefined}>
-        <div className={styles.still}>
-          {recent.thumbnailUrl && <StillImage src={recent.thumbnailUrl} />}
-          {recent.missing && (
-            <span className={styles.missingBadge}>
-              <TriangleAlert size={14} aria-hidden /> Can't find the project file
-            </span>
-          )}
-        </div>
-        <span className={styles.cardName}>{recent.name}</span>
-        <span className={styles.cardMeta}>
+    <section className={styles.hero} aria-label="Last project" data-missing={recent.missing || undefined} {...waiting}>
+      {/* The picture and the name open it too, for the pointer; the button beside them is the one in the tab order. */}
+      <div className={styles.heroStill} onClick={openIt}>
+        <StillImage src={recent.thumbnailUrl} size={40} />
+      </div>
+      <div className={styles.heroSide}>
+        <h1 className={`${styles.title} ${styles.heroTitle}`} onClick={openIt}>
+          {recent.name}
+        </h1>
+        <p>{[opened(recent), lengthOf(recent), showFolder && !recent.missing ? recent.folder : ""].filter(Boolean).join(" · ")}</p>
+        {recent.missing && (
+          <div className={styles.missing}>
+            <p className={styles.warn}>
+              <TriangleAlert size={16} aria-hidden /> Tomada can’t find the project file
+            </p>
+            <p>It was in {recent.folder}. It may have been moved or renamed, or its drive isn’t connected.</p>
+          </div>
+        )}
+        <div className={styles.heroButtons}>
           {recent.missing ? (
             <>
-              Not at {recent.folder} right now. <span className={styles.locate}>Locate…</span>
+              <Button variant="primary" aria-label={`Locate ${recent.name}`} title={recent.path} onClick={() => actions.locate(recent)} onKeyDown={onKeyDown}>
+                <FolderSearch size={15} aria-hidden />
+                Locate file
+              </Button>
+              <Button variant="quiet" onClick={() => actions.remove(recent)}>
+                Remove from list
+              </Button>
             </>
           ) : (
-            meta
+            <Button variant="primary" title={recent.path} onClick={() => actions.open(recent)} onKeyDown={onKeyDown}>
+              <Play size={14} aria-hidden />
+              Continue
+            </Button>
           )}
-        </span>
-      </button>
-      <div className={styles.cardMenu}>
-        <Popover
-          open={menuOpen}
-          onClose={close}
-          placement="below"
-          align="end"
-          label={`${recent.name} options`}
-          trigger={
-            <IconButton label={`More for ${recent.name}`} aria-haspopup="dialog" aria-expanded={menuOpen} data-popover-trigger onClick={() => setMenuOpen((o) => !o)} onKeyDown={onKey} className={styles.menuButton}>
-              <Ellipsis size={16} aria-hidden />
-            </IconButton>
-          }
-        >
-          <div className={styles.menu}>
-            <button
-              type="button"
-              className={styles.menuItem}
-              disabled={!onReveal}
-              title={onReveal ? undefined : NO_REVEAL}
-              aria-describedby={onReveal ? undefined : `reveal-${recent.id}`}
-              onClick={() => {
-                setMenuOpen(false);
-                onReveal?.();
-              }}
-            >
-              Reveal in folder
-            </button>
-            {!onReveal && (
-              <span id={`reveal-${recent.id}`} className={styles.menuNote}>
-                {NO_REVEAL}
-              </span>
-            )}
-            <button
-              type="button"
-              className={styles.menuItem}
-              onClick={() => {
-                setMenuOpen(false);
-                onRemove();
-              }}
-            >
-              Remove from recent
-            </button>
-          </div>
-        </Popover>
+          {/* A missing one shows both of its menu's lines already. */}
+          {!recent.missing && menu}
+        </div>
       </div>
+    </section>
+  );
+}
+
+function RecentCard({ recent, showFolder, actions }: ProjectProps) {
+  const { menu, onKeyDown } = useProjectMenu({ recent, actions });
+  return (
+    <li className={styles.card} data-missing={recent.missing || undefined}>
+      <button
+        type="button"
+        className={styles.cardMain}
+        onClick={() => (recent.missing ? actions.locate(recent) : actions.open(recent))}
+        onKeyDown={onKeyDown}
+        title={recent.path}
+        aria-label={recent.missing ? `Locate ${recent.name}` : undefined}
+      >
+        <span className={styles.still}><StillImage src={recent.thumbnailUrl} size={22} /></span>
+        <span className={styles.cardLine}>
+          <span className={styles.cardName}>{recent.name}</span>
+          <span>{lengthOf(recent)}</span>
+        </span>
+        <span className={styles.cardMeta}>{recent.missing ? "File not found. Locate" : showFolder ? `${when(recent)} · ${recent.folder}` : when(recent)}</span>
+      </button>
+      <div className={styles.cardMenu}>{menu}</div>
     </li>
   );
 }
 
-function StillImage({ src }: { src: string }) {
+/** A project's picture; a film's sign while there is none, or it can't be read. */
+function StillImage({ src, size }: { src: string | undefined; size: number }) {
   const [broken, setBroken] = useState(false);
-  return broken ? null : <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />;
+  return !src || broken ? <Film size={size} strokeWidth={1.4} aria-hidden /> : <img src={src} alt="" draggable={false} onError={() => setBroken(true)} />;
 }
 
 /** Home's gear: opens Settings (24), the same dialog as Edit → Settings… and Ctrl+,. */
@@ -686,26 +731,34 @@ function WorkStatus({ toast }: { toast: Toast }) {
   const { cancellable, progress, cancel, cancelTitle } = useWork();
   const failed = toast.outcome === "failed";
   return (
-    <div className={failed ? `${styles.error} selectable` : styles.undo}>
-      {failed && <CircleAlert size={16} aria-hidden />}
-      <span key={toast.id} role={failed ? "alert" : "status"}>
-        {toast.text}
-      </span>
-      {toast.outcome ? (
-        <IconButton label="Dismiss status" className={styles.dismiss} onClick={() => api.getState().dismissToast()}>
-          <X size={14} aria-hidden />
-        </IconButton>
-      ) : (
-        <>
-          {progress && <ProgressText progress={progress} />}
-          {cancellable && (
-            <Button compact variant="quiet" onClick={cancel} title={cancelTitle}>
+    <Notice
+      {...(failed ? { kind: "danger" as const, className: "selectable" } : {})}
+      icon={failed ? <CircleAlert size={17} /> : toast.outcome ? <Check size={17} /> : <Upload size={17} />}
+      title={
+        <span key={toast.id} role={failed ? "alert" : "status"}>
+          {toast.text}
+        </span>
+      }
+      actions={
+        toast.outcome ? (
+          <IconButton label="Dismiss status" onClick={() => api.getState().dismissToast()}>
+            <X size={15} aria-hidden />
+          </IconButton>
+        ) : (
+          cancellable && (
+            <Button variant="quiet" onClick={cancel} title={cancelTitle}>
               Cancel
             </Button>
-          )}
+          )
+        )
+      }
+    >
+      {!toast.outcome && (
+        <>
+          {progress && <ProgressText progress={progress} />}
           <WorkBar />
         </>
       )}
-    </div>
+    </Notice>
   );
 }

@@ -117,7 +117,7 @@ export function useListWindow(count: number, columns: number, key: string, shape
   useLayoutEffect(() => {
     const at = scroller.current;
     if (!at?.clientHeight || !rows) return;
-    const items = at.querySelectorAll<HTMLElement>("[data-asset-id]");
+    const items = at.querySelectorAll<HTMLElement>("[data-asset-id], [data-row]");
     for (let r = from, i = 0; i + columns < items.length; r++, i += columns) {
       const h = items[i + columns]!.offsetTop - items[i]!.offsetTop;
       if (h > 0) m.heights.set(r, h);

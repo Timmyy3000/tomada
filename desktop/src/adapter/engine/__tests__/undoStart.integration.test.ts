@@ -60,7 +60,7 @@ describe.skipIf(!BIN)("undo and the project's opening (TOMADA_MCP)", { timeout: 
     await s().edit({ type: "delete", clipIds: ["before0"] }, "Deleted a tone", "Delete a tone");
     expect(count("before")).toBe(MANY - 1);
     for (let i = 0; i < 10; i++) await s().undo();
-    expect(s().toast?.text).toBe("That's how it was when you opened it.");
+    expect(s().toast?.text).toBe("That’s how it was when you opened it.");
     expect(count("before")).toBe(MANY);
     await s().edit({ type: "move", clipIds: [`before${MANY - 1}`], delta: 30 }, "Moved a tone", "Move a tone");
     expect(count("before")).toBe(MANY);
@@ -152,7 +152,7 @@ describe.skipIf(!BIN)("undo and the project's opening (TOMADA_MCP)", { timeout: 
     // Only what doesn't fit is left: that is said, and nothing changes.
     const before = await head();
     expect(await s().bringBack()).toBe(false);
-    expect(s().toast?.text).toMatch(/^It doesn't fit with what you changed since\./);
+    expect(s().toast?.text).toMatch(/^It doesn’t fit with what you changed since\./);
     expect(await head()).toBe(before);
 
     // A project just made was never opened: all that was done in it can be taken back.

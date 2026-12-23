@@ -59,9 +59,13 @@ const AUDIO_TYPES: Record<string, string | null> = {
 
 export type CanPlay = (type: string) => string;
 
+/** The answer never changes while the app runs, and every clip on the timeline asks on each draw: one element per type, once. */
+const answers = new Map<string, string>();
 const browserCanPlay: CanPlay = (type) => {
   if (typeof document === "undefined") return "maybe";
-  return document.createElement("video").canPlayType(type);
+  let answer = answers.get(type);
+  if (answer === undefined) answers.set(type, (answer = document.createElement("video").canPlayType(type)));
+  return answer;
 };
 
 /** 1. Up front: a named codec this computer says it can't play. Unknown codecs aren't judged. */
@@ -75,10 +79,10 @@ export function codecVerdict(codecs: Codecs | undefined, kind: MediaKind, canPla
   const picture = kind === "video" ? judge(codecs.video, VIDEO_TYPES) : true;
   const sound = judge(codecs.audio, AUDIO_TYPES);
   if (!picture && !sound) {
-    return { part: "file", reason: `Its ${codecName(codecs.video!)} video and ${codecName(codecs.audio!)} sound can't be decoded on this computer.`, fix: CONVERT_FIX };
+    return { part: "file", reason: `Its ${codecName(codecs.video!)} video and ${codecName(codecs.audio!)} sound can’t be decoded on this computer.`, fix: CONVERT_FIX };
   }
-  if (!picture) return { part: "picture", reason: `Its ${codecName(codecs.video!)} video can't be decoded on this computer.`, fix: CONVERT_FIX };
-  if (!sound) return { part: "sound", reason: `Its ${codecName(codecs.audio!)} sound can't be played on this computer. The picture plays without it.`, fix: CONVERT_FIX };
+  if (!picture) return { part: "picture", reason: `Its ${codecName(codecs.video!)} video can’t be decoded on this computer.`, fix: CONVERT_FIX };
+  if (!sound) return { part: "sound", reason: `Its ${codecName(codecs.audio!)} sound can’t be played on this computer. The picture plays without it.`, fix: CONVERT_FIX };
   return null;
 }
 
@@ -103,10 +107,10 @@ export async function reachable(url: string): Promise<boolean> {
 /** 2a. A media element's error. Network and abort errors aren't about decoding: null. */
 export function errorVerdict(code: number | undefined, element: "picture" | "sound"): Unplayable | null {
   if (code !== MEDIA_ERR_DECODE && code !== MEDIA_ERR_SRC_NOT_SUPPORTED) return null;
-  if (element === "sound") return { part: "sound", reason: "Its sound can't be decoded on this computer.", fix: CONVERT_FIX };
+  if (element === "sound") return { part: "sound", reason: "Its sound can’t be decoded on this computer.", fix: CONVERT_FIX };
   return {
     part: "file",
-    reason: code === MEDIA_ERR_DECODE ? "This file stopped decoding: this computer can't read part of it." : "This computer can't decode this file.",
+    reason: code === MEDIA_ERR_DECODE ? "This file stopped decoding: this computer can’t read part of it." : "This computer can’t decode this file.",
     fix: CONVERT_FIX,
   };
 }
@@ -114,7 +118,7 @@ export function errorVerdict(code: number | undefined, element: "picture" | "sou
 /** 2b. Metadata loaded but no picture size, on a file that has picture. */
 export function metadataVerdict(el: { videoWidth: number; videoHeight: number }, asset: MediaAsset): Unplayable | null {
   if (asset.kind !== "video" || (el.videoWidth > 0 && el.videoHeight > 0)) return null;
-  return { part: "picture", reason: "Its video can't be decoded on this computer.", fix: CONVERT_FIX };
+  return { part: "picture", reason: "Its video can’t be decoded on this computer.", fix: CONVERT_FIX };
 }
 
 /** What a watch of a playing element saw. Decoded byte counts are Chromium's; undefined elsewhere. */
@@ -135,14 +139,14 @@ export function playVerdict(s: PlaySample, element: "picture" | "sound", asset: 
   if (s.played < WATCH_SECONDS) return null;
   if (s.advanced < 0.1) {
     return element === "sound"
-      ? { part: "sound", reason: "Its sound doesn't play on this computer.", fix: CONVERT_FIX }
-      : { part: "file", reason: "This file doesn't play on this computer.", fix: CONVERT_FIX };
+      ? { part: "sound", reason: "Its sound doesn’t play on this computer.", fix: CONVERT_FIX }
+      : { part: "file", reason: "This file doesn’t play on this computer.", fix: CONVERT_FIX };
   }
   if (element === "picture" && asset.kind === "video" && s.videoBytes === 0) {
-    return { part: "picture", reason: "Its video doesn't decode on this computer: the picture stays black.", fix: CONVERT_FIX };
+    return { part: "picture", reason: "Its video doesn’t decode on this computer: the picture stays black.", fix: CONVERT_FIX };
   }
   if (asset.hasAudio && s.audioBytes === 0) {
-    return { part: "sound", reason: "Its sound doesn't decode on this computer.", fix: CONVERT_FIX };
+    return { part: "sound", reason: "Its sound doesn’t decode on this computer.", fix: CONVERT_FIX };
   }
   return null;
 }

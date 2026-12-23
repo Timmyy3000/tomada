@@ -1,13 +1,13 @@
 import { Fragment, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { PointerReadout } from "../../components/PointerReadout";
 import { Splitter } from "../../components/Splitter";
-import type { RailTool } from "../../state/store";
 import { useDockDrag } from "./drag";
 import { PANEL_LABEL } from "./panels";
 import { StackView } from "./StackView";
 import { useLayout } from "./store";
-import { STACK, type Side } from "./types";
-import { fitStackHeights, moveStackDivider, shownStacks, stackMinHeight } from "./model";
+import { STACK, type Layout, type PanelId, type Side } from "./types";
+import { fitStackHeights, moveStackDivider, shownStacks, stackMinHeight, type DockDest } from "./model";
 import styles from "./DockColumn.module.css";
 
 export { shownStacks };
@@ -19,9 +19,9 @@ export { shownStacks };
  * minimum, previews locally and writes shares on release; double-click or Enter evens out the
  * pair. Fills its grid area.
  */
-export function DockColumn({ side, railTool, onCollapse }: { side: Side; railTool: RailTool; onCollapse: (side: Side) => void }) {
+export function DockColumn({ side, onCollapse }: { side: Side; onCollapse: (side: Side) => void }) {
   const column = useLayout((s) => s.layout[side]);
-  const shown = shownStacks(column, railTool);
+  const shown = shownStacks(column);
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(0);
   // A live divider drag: the divider's index (below shown stack n) and the top part's height in px.
@@ -46,7 +46,6 @@ export function DockColumn({ side, railTool, onCollapse }: { side: Side; railToo
   /** Height of stacks 0..n with the dividers between them: a divider's position. */
   const topOf = (h: number[], n: number) => h.slice(0, n + 1).reduce((a, b) => a + b, 0) + STACK.divider * n;
   const write = (next: number[]) => {
-    // Shares of stacks that are not shown (Media hidden behind another rail tool) stay as they are.
     const total = next.reduce((a, b) => a + b, 0);
     if (!(total > 0)) return;
     const all = column.stacks.map((s) => s.share ?? 1 / column.stacks.length);
@@ -97,13 +96,24 @@ export function DockColumn({ side, railTool, onCollapse }: { side: Side; railToo
   );
 }
 
+const COUNT = ["", "one tab", "two tabs", "three tabs"];
+/** Where the panel in the hand would go, in words. */
+function placeOf(layout: Layout, panel: PanelId, dest: DockDest): string {
+  if (dest.kind === "column") return dest.side === "left" ? "On the left" : "On the right";
+  const there = layout[dest.side].stacks[dest.stackIndex]!;
+  if (dest.kind === "tab") return `One panel, ${COUNT[there.tabs.filter((t) => t !== panel).length + 1]}`;
+  // Split off from its own group, it stands beside what is left of that.
+  const beside = there.active === panel ? there.tabs.find((t) => t !== panel) : there.active;
+  return `${dest.edge === "top" ? "Above" : "Below"} ${PANEL_LABEL[beside ?? panel]}`;
+}
+
 /** Ghost, destination preview and drop strips for empty columns, above everything while dragging. */
-export function DockDragLayer({ railTool }: { railTool: RailTool }) {
+export function DockDragLayer() {
   const drag = useDockDrag((s) => s.drag);
   const layout = useLayout((s) => s.layout);
   if (!drag) return null;
   const strip = (side: Side) =>
-    shownStacks(layout[side], railTool).length === 0 ? (
+    shownStacks(layout[side]).length === 0 ? (
       <div
         key={side}
         className={styles.strip}
@@ -129,9 +139,14 @@ export function DockDragLayer({ railTool }: { railTool: RailTool }) {
           {drag.refused && <span className={styles.refusal}>{drag.refused}</span>}
         </div>
       )}
-      <div className={styles.ghost} style={{ transform: `translate(${drag.x + 12}px, ${drag.y + 12}px)` }}>
+      <div className={styles.ghost} style={{ transform: `translate(calc(${drag.x + 17}px - 100%), ${drag.y - 24}px)` }}>
         {PANEL_LABEL[drag.panel]}
       </div>
+      {drag.dest && (
+        <PointerReadout x={drag.x} y={drag.y + 6} detail={drag.dest.kind === "split" && "Esc puts it back"}>
+          {placeOf(layout, drag.panel, drag.dest)}
+        </PointerReadout>
+      )}
     </div>,
     document.body,
   );

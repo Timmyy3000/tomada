@@ -377,6 +377,12 @@ export class EngineClient implements TomadaClient {
     return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
   }
 
+  /** The film's length in frames, and its rate. */
+  lengthOf(projectId: Id): { fps: number; total: number } | null {
+    const seq = this.open.get(projectId)?.seq;
+    return seq ? { fps: seq.fps, total: sequenceDuration(seq) } : null;
+  }
+
   private previewStore: Promise<PreviewStore> | null = null;
 
   /** The engine's own picture of the project as shown, drawn in an engine of its own so edits never wait for it. */
@@ -387,7 +393,7 @@ export class EngineClient implements TomadaClient {
     if (!o || !folder || !url || !this.options.exportEngine) return null;
     const { rel, head: revision, fps } = o;
     if (this.held(o)) {
-      const refuse = () => Promise.reject(EngineError.own("media", "Parts of the picture are missing until you allow this project's files from outside its folder. Choose Allow in Media."));
+      const refuse = () => Promise.reject(EngineError.own("media", "Parts of the picture are missing until you allow this project’s files from outside its folder. Choose Allow in Media."));
       return { state: { ...o.state, canvas: o.canvas, timeline: o.timeline }, fps, frame: refuse, stretch: refuse, drawn: async () => new Map(), room: async () => ({ fits: true, removed: [] }), prune: async () => {} };
     }
     const store = () => {
@@ -397,7 +403,7 @@ export class EngineClient implements TomadaClient {
     };
     const urlOf = (s: PreviewStore, file: string) => {
       const at = url(joinRoot(this.root, `${s.folder}/${file}`));
-      if (!at) throw new EngineError("unsupported", "The preview can't be read here.");
+      if (!at) throw new EngineError("unsupported", "The preview can’t be read here.");
       return at;
     };
     const draw = async (tool: string, file: string, args: object, call: CallOptions) => {
@@ -458,7 +464,7 @@ export class EngineClient implements TomadaClient {
 
   /** The layers' engine, when it draws parts of a frame and says where everything in one lies: its tools say so. */
   private async partsEngine(): Promise<McpClient | null> {
-    const engine = this.closing ? null : await this.sideEngine("layers", "layers' engine");
+    const engine = this.closing ? null : await this.sideEngine("layers", "layers’ engine");
     if (!engine) return null;
     if (this.parts?.engine !== engine) {
       const can = engine.forward("tools/list", {}).then((r) => !!(r as { tools?: { name: string; inputSchema?: { properties?: object } }[] }).tools?.some((t) => t.name === "render_png" && "without" in (t.inputSchema?.properties ?? {})));
@@ -517,7 +523,7 @@ export class EngineClient implements TomadaClient {
 
   private async inspectLayer(projectId: Id, layer: Id, frame?: number): Promise<{ ink_bounds?: Rect | null; mid: { x: number; y: number } | null }> {
     const o = this.open.get(projectId);
-    const engine = this.closing ? null : this.sideEngine("layers", "layers' engine");
+    const engine = this.closing ? null : this.sideEngine("layers", "layers’ engine");
     if (!o || !engine) return { mid: null };
     const r = await (await engine).callTool<{ ink_bounds?: Rect | null; line_box?: Rect | null }>("layer_inspect", { project: o.rel, revision: o.head, layer, ...(frame === undefined ? {} : { frame }) });
     // It turns about its anchor, which is the middle of its box unless an agent moved it.
@@ -530,7 +536,7 @@ export class EngineClient implements TomadaClient {
     const p = await this.require(projectId);
     const r = await this.mcp.callTool<{ notes?: string[] }>("effect_allow", { project: p.rel });
     // Allowed only until that engine stops, and the pictures are drawn by another.
-    if (r.notes?.length) throw EngineError.own("io", `Tomada couldn't save that these effects are allowed, so it can't draw them yet. ${r.notes.join(" ")}`);
+    if (r.notes?.length) throw EngineError.own("io", `Tomada couldn’t save that these effects are allowed, so it can’t draw them yet. ${r.notes.join(" ")}`);
   }
 
   /**
@@ -561,7 +567,7 @@ export class EngineClient implements TomadaClient {
     switch (cap) {
       case "importFiles":
       case "createFromFiles":
-        return "Files dropped from the browser can't reach the engine. Choose files with the Import dialog.";
+        return "Files dropped from the browser can’t reach the engine. Choose files with the Import dialog.";
       case "export":
         return null;
       case "importPaths":
@@ -570,7 +576,7 @@ export class EngineClient implements TomadaClient {
       case "transcribe":
         return "Auto captions are coming later. For now, import an SRT file or ask the agent to add captions.";
       case "exportSettings":
-        return "The engine exports at the project's own size, frame rate and format for now.";
+        return "The engine exports at the project’s own size, frame rate and format for now.";
       case "exportProject":
         return null;
       case "captionFont":
@@ -589,7 +595,7 @@ export class EngineClient implements TomadaClient {
   private layersTooOld(): string | null {
     const contract = this.serverInfo?.contract;
     if (!contract || !this.olderThan(LAYERS_SINCE)) return null;
-    return `This Tomada's engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the agent.`;
+    return `This Tomada’s engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the agent.`;
   }
 
   private olderThan(version: string): boolean {
@@ -626,7 +632,7 @@ export class EngineClient implements TomadaClient {
   async createProject({ name, folder, settings = {} }: NewProject): Promise<Project> {
     const trimmed = name.trim();
     if (!trimmed) throw new EngineError("invalid_request", "Enter a project name.");
-    if (/[\\/:*?"<>|]/.test(trimmed)) throw new EngineError("invalid_request", "Names can't contain \\ / : * ? \" < > |");
+    if (/[\\/:*?"<>|]/.test(trimmed)) throw new EngineError("invalid_request", "Names can’t contain \\ / : * ? \" < > |");
     const dir = this.folderInRoot(folder);
     const rel = dir ? `${dir}/${trimmed}.toma` : `${trimmed}.toma`;
     await this.connect();
@@ -729,7 +735,7 @@ export class EngineClient implements TomadaClient {
   async relinkMedia(projectId: Id, assetId: Id, absPath: string): Promise<MediaAsset> {
     const p = await this.require(projectId);
     const was = p.media.get(assetId);
-    if (!was) throw new EngineError("not_found", "That media isn't in this project any more.");
+    if (!was) throw new EngineError("not_found", "That media isn’t in this project any more.");
     const rel = relativeTo(this.root, absPath);
     if (rel === null) throw EngineError.own("media", `${basename(absPath)} is outside ${this.root}. Copy it into that folder first.`);
     const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
@@ -751,7 +757,7 @@ export class EngineClient implements TomadaClient {
       const name = basename(path);
       const rel = isAbsolute(path) ? relativeTo(this.root, path) : null;
       if (!rel) {
-        rejected.push({ name, reason: `It's outside the project workspace (${this.root}). Copy it into the workspace first.` });
+        rejected.push({ name, reason: `It’s outside the project workspace (${this.root}). Copy it into the workspace first.` });
         continue;
       }
       try {
@@ -1070,19 +1076,19 @@ export class EngineClient implements TomadaClient {
     }: { name?: string; output?: string; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
   ): Promise<ExportResult> {
     const p = await this.require(projectId);
-    if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There's nothing on the timeline to export yet.");
+    if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
     const revision = p.head;
     // A missing original is named before anything starts, as Media names it.
     for (const hash of new Set(p.seq.clips.map((c) => c.assetId))) {
       const m = p.media.get(hash);
       if (!m) continue;
       // Not "missing": the engine would refuse it as not found, though it is there (it's outside this app's root).
-      if (outsideWorkspace(this.root, m.path)) throw EngineError.own("media", `${m.name} can't be exported. ${exportOutsideRoot(stripVerbatim(this.root))}`);
+      if (outsideWorkspace(this.root, m.path)) throw EngineError.own("media", `${m.name} can’t be exported. ${exportOutsideRoot(stripVerbatim(this.root))}`);
       if (!this.options.mediaPresent) continue;
       const abs = mediaPath(this.root, m.path);
       const disk = await this.onDisk(m);
-      if (disk === "other") throw EngineError.own("media", `${m.name} can't be exported: another file has taken its place at ${abs}. Put the original back, or import the new one.`);
-      if (disk === "missing") throw EngineError.own("media", `${m.name} is missing, so it can't be exported. Put it back at ${abs}, or import it again from its new place.`);
+      if (disk === "other") throw EngineError.own("media", `${m.name} can’t be exported: another file has taken its place at ${abs}. Put the original back, or import the new one.`);
+      if (disk === "missing") throw EngineError.own("media", `${m.name} is missing, so it can’t be exported. Put it back at ${abs}, or import it again from its new place.`);
     }
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();
@@ -1140,7 +1146,7 @@ export class EngineClient implements TomadaClient {
         if (originals.length) e.originals = originals;
       }
       // The name is one folder in exports/, so the only way out of the workspace is exports/ itself being a link.
-      if (e.code === "unsafe_path" && !/already exists|does not exist/.test(e.message)) throw EngineError.own("unsafe_path", "The exports folder leads outside the workspace, so the copy can't go there.");
+      if (e.code === "unsafe_path" && !/already exists|does not exist/.test(e.message)) throw EngineError.own("unsafe_path", "The exports folder leads outside the workspace, so the copy can’t go there.");
       throw e;
     }
   }
@@ -1377,7 +1383,7 @@ export class EngineClient implements TomadaClient {
   private async load(rel: string, status: EngineStatus, quick = false): Promise<Project> {
     const timeline = status.state.timeline;
     if (!timeline) {
-      throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can't open it.");
+      throw new EngineError("unsupported", "This project has no video timeline (it was made without a frame rate), so the editor can’t open it.");
     }
     const fps = parseTime(timeline.frame_rate);
     const p: Open = {

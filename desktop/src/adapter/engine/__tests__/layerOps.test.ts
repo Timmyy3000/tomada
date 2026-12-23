@@ -11,7 +11,7 @@ const card: RawLayer = { id: "c", kind: "vector", x: 10, y: 20, scale: 0.5, star
 it("sends only what changes, in the engine's units", () => {
   expect(layerOps({ id: "w", patch: { words: "Hi", color: "#112233", size: 90.0004, opacity: 42 } }, word, FPS)).toEqual([{ op: "update_text", id: "w", opacity: 0.42, text: "Hi", color: "#112233", size_px: 90 }]);
   expect(layerOps({ id: "c", patch: { opacity: 30 } }, card, FPS)).toEqual([{ op: "update_vector", id: "c", opacity: 0.3 }]);
-  expect(() => layerOps({ id: "x", patch: {} }, undefined, FPS)).toThrow("isn't in the project any more");
+  expect(() => layerOps({ id: "x", patch: {} }, undefined, FPS)).toThrow("isn’t in the project any more");
 });
 
 it("moves and grows a layer with its position keyframes", () => {

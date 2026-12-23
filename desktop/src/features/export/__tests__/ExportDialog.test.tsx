@@ -10,11 +10,13 @@ import { ExportHost } from "../ExportDialog";
 import { formatBytes, presetOf, presets, timeLeft } from "../exportMath";
 
 vi.setConfig({ testTimeout: 20_000 });
+/** A job runs on a timer: on a busy PC it takes more than the second a find waits by itself. */
+const SLOW = { timeout: 5000 };
 
 /** The engine's refusals, on the demo client: settings can't change there yet. */
 class EngineLike extends FixtureClient {
   override unsupported(cap: Capability) {
-    if (cap === "exportSettings") return "The engine exports at the project's own size, frame rate and format for now.";
+    if (cap === "exportSettings") return "The engine exports at the project’s own size, frame rate and format for now.";
     return super.unsupported(cap);
   }
 }
@@ -40,28 +42,26 @@ describe("Export: a video (20)", () => {
   it("opens on Video with the project's name, folder, preset and an estimate", async () => {
     await setup();
     expect(screen.getByRole("tab", { name: "Video" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("complementary", { name: "What is exported" })).toHaveTextContent("First walkthroughEntire timeline · 0:321920 × 1080 · 30 fps · Stereo");
-    expect(screen.getByLabelText("Name")).toHaveValue("First walkthrough.mp4");
+    expect(screen.getByRole("complementary", { name: "What is exported" })).toHaveTextContent("First walkthroughWhole timeline, 0:32");
+    expect(screen.getByLabelText("Name")).toHaveValue("First walkthrough");
+    expect(dialog()).toHaveTextContent(".mp4");
     expect(screen.getByLabelText("Name")).toHaveFocus();
     expect(dialog()).toHaveTextContent("Tomada / exports");
-    expect(screen.getByRole("button", { name: /^Preset/ })).toHaveTextContent("Match project");
-    expect(dialog()).toHaveTextContent("MP4 · H.264 · AAC");
-    // The frames' wider spacing around the dot: an en space each side (toHaveTextContent folds it to one space).
-    expect(dialog().textContent).toContain("MP4\u2002·\u2002H.264\u2002·\u2002AAC");
-    // 10 Mbps for 32 s.
-    expect(dialog()).toHaveTextContent("Estimated size · 40 MB");
+    expect(screen.getByRole("radio", { name: "Match project" })).toBeChecked();
+    // Each preset says its size: 10 Mbps for 32 s, then 8 and 4.
+    for (const size of ["40 MB", "32 MB", "16 MB"]) expect(dialog()).toHaveTextContent(size);
   });
 
   it("marks a manual change Custom, and a preset puts its settings back", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: /Settings/ }));
-    expect(screen.getByRole("heading", { name: "Video settings" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
     await pick(user, "Bitrate", "20 Mbps");
-    expect(dialog()).toHaveTextContent("Estimated size · 80 MB");
-    await user.click(screen.getByRole("button", { name: "Done" }));
-    expect(screen.getByRole("button", { name: /^Preset/ })).toHaveTextContent("Custom");
-    await pick(user, "Preset", "720p, smaller file");
-    expect(dialog()).toHaveTextContent("Estimated size · 16 MB");
+    expect(dialog()).toHaveTextContent("About 80 MB");
+    await user.click(screen.getByRole("button", { name: "Back to export" }));
+    expect(screen.getByRole("radio", { name: "Custom" })).toBeChecked();
+    await user.click(screen.getByRole("radio", { name: "720p, smaller file" }));
+    expect(screen.queryByRole("radio", { name: "Custom" })).toBeNull();
     await user.click(screen.getByRole("button", { name: /Settings/ }));
     expect(screen.getByRole("button", { name: /^Resolution/ })).toHaveTextContent("1280 × 720");
     await user.keyboard("{Escape}");
@@ -73,18 +73,17 @@ describe("Export: a video (20)", () => {
     await user.clear(screen.getByLabelText("Name"));
     await user.type(screen.getByLabelText("Name"), "Cut one");
     await user.click(screen.getByRole("button", { name: "Export video" }));
-    expect(await screen.findByRole("heading", { name: "Exporting video" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Exporting" })).toBeInTheDocument();
     expect(dialog()).toHaveTextContent("Cut one.mp4");
-    expect(dialog()).toHaveTextContent("You can keep editing. New changes won’t be included in this export.");
+    expect(dialog()).toHaveTextContent("Edits made now aren’t included.");
     await waitFor(() => expect(screen.getByRole("progressbar", { name: "Exporting video" })).toHaveAttribute("aria-valuenow", "30"));
     await user.click(screen.getByRole("button", { name: "Keep editing" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(store.getState().exporting).toBe(true);
     await waitFor(() => expect(store.getState().exporting).toBe(false));
     act(() => store.getState().openExport());
-    expect(screen.getByRole("heading", { name: "Video exported" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Exported" })).toBeInTheDocument();
     expect(dialog()).toHaveTextContent("Cut one.mp4");
-    expect(dialog()).toHaveTextContent("0:32 · MP4 · 1920 × 1080");
     expect(screen.getByRole("button", { name: "Play video" })).toHaveAttribute("title", "Demo mode writes no file.");
     expect(screen.getByRole("button", { name: "Play video" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Done" }));
@@ -107,14 +106,13 @@ describe("Export: a video (20)", () => {
     await waitFor(() => expect(store.getState().exportStartedAt).toBeNull());
   });
 
-  it("cancels an export: nothing is saved and the form comes back", async () => {
+  it("cancels an export from the card: the card goes at once, and nothing comes up when the cancel lands", async () => {
     const { store, user } = await setup(new FixtureClient({ exportTick: 200 }));
     await user.click(screen.getByRole("button", { name: "Export video" }));
     await user.click(await screen.findByRole("button", { name: "Cancel export" }));
     await waitFor(() => expect(store.getState().exporting).toBe(false));
     expect(store.getState().lastExport).toBeNull();
-    expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(store.getState().toast?.text).toBe("Export cancelled. Nothing was saved.");
   });
 
@@ -128,7 +126,9 @@ describe("Export: a video (20)", () => {
     const { user } = await setup(new Failing());
     await user.click(screen.getByRole("button", { name: "Export video" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("The disk is full.");
-    expect(screen.getByRole("button", { name: "Export video" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Change settings" }));
+    expect(screen.getByRole("heading", { name: "Settings" })).toBeInTheDocument();
   });
 
   it("stops on a missing original, names it and where it's used, until it is found", async () => {
@@ -148,12 +148,10 @@ describe("Export: a video (20)", () => {
 
   it("can't change settings where the engine exports at the project's own, and says so", async () => {
     const { user } = await setup(new EngineLike({ exportTick: 30 }));
-    expect(dialog()).toHaveTextContent("The engine exports at the project's own size, frame rate and format for now.");
-    await user.click(screen.getByRole("button", { name: /^Preset/ }));
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Match project"]);
-    await user.keyboard("{Escape}");
-    expect(dialog()).toHaveTextContent("Estimated size · 40 MB");
-    expect(dialog()).toHaveTextContent("The engine exports at the project's own size, frame rate and format for now.");
+    expect(dialog()).toHaveTextContent("The engine exports at the project’s own size, frame rate and format for now.");
+    expect(screen.getAllByRole("radio").map((o) => o.getAttribute("aria-label"))).toEqual(["Match project"]);
+    expect(dialog()).toHaveTextContent("40 MB");
+    expect(dialog()).toHaveTextContent("The engine exports at the project’s own size, frame rate and format for now.");
     await user.click(screen.getByRole("button", { name: /Settings/ }));
     expect(screen.getByRole("button", { name: /^Bitrate/ })).toBeDisabled();
   });
@@ -169,22 +167,119 @@ describe("Export: a video (20)", () => {
   });
 });
 
+describe("Export: the card", () => {
+  class Failing extends FixtureClient {
+    override async exportVideo(): Promise<never> {
+      throw new Error("The disk is full.");
+    }
+  }
+  /** Someone at work elsewhere in the editor. */
+  const elsewhere = () => document.body.appendChild(document.createElement("button"));
+
+  it("Export pressed on a failed card opens the form, and the card can be closed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { store, user } = await setup(new Failing());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await screen.findByRole("alert");
+    act(() => store.getState().openExport());
+    expect(screen.getByLabelText("Name")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await user.click(await screen.findByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().exportOpen).toBe(false);
+  });
+
+  it("Export pressed on a finished card puts the result away and opens the form", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    act(() => store.getState().openExport());
+    expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
+    expect(store.getState().lastExport).toBeNull();
+  });
+
+  it("a card that ends by itself takes the focus only if it had it", async () => {
+    const { store, user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(screen.getByRole("button", { name: "Keep editing" })).toHaveFocus();
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
+
+    act(() => store.getState().openExport());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    // At work on the timeline, whose keys come from the page itself: Space must not press anything in the card.
+    act(() => (document.activeElement as HTMLElement).blur());
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(document.body).toHaveFocus();
+  });
+
+  it("a job cancelled from the status bar takes its card along", async () => {
+    const { store, user } = await setup(new FixtureClient({ exportTick: 200 }));
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    act(() => store.getState().cancelExport());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("an export that ends leaves the focus in another open dialog", async () => {
+    const { user } = await setup();
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    const other = document.body.appendChild(document.createElement("div"));
+    other.setAttribute("role", "dialog");
+    other.setAttribute("aria-modal", "true");
+    const field = other.appendChild(document.createElement("input"));
+    act(() => field.focus());
+    await screen.findByRole("heading", { name: "Exported" }, SLOW);
+    expect(field).toHaveFocus();
+    other.remove();
+  });
+
+  it("Escape in the settings goes back to the form from the head and the foot too, keeping the name", async () => {
+    const { user } = await setup();
+    await user.type(screen.getByLabelText("Name"), " two");
+    for (const from of ["Close", "Export video"]) {
+      await user.click(screen.getByRole("button", { name: "Settings" }));
+      act(() => screen.getByRole("button", { name: from }).focus());
+      await user.keyboard("{Escape}");
+      expect(screen.getByLabelText("Name")).toHaveValue("First walkthrough two");
+    }
+  });
+
+  it("a copy refused while the focus is elsewhere stays a card until asked for", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    class Slow extends FixtureClient {
+      override exportProject = () => new Promise<never>((_, reject) => setTimeout(() => reject(new EngineError("unsafe_path", '"exports/x" already exists')), 60));
+    }
+    const { user } = await setup(new Slow());
+    await user.click(screen.getByRole("tab", { name: "Editable project" }));
+    await user.click(screen.getByRole("button", { name: "Create copy" }));
+    const other = elsewhere();
+    act(() => other.focus());
+    await screen.findByRole("heading", { name: "Couldn’t make the copy" }, SLOW);
+    expect(screen.getByRole("dialog", { name: "Export" })).not.toHaveAttribute("aria-modal");
+    expect(other).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByLabelText("Folder name")).toBeInTheDocument();
+    other.remove();
+  });
+});
+
 describe("Export: an editable project (20)", () => {
   it("copies every version and the originals into a named folder, without chats or credentials", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("tab", { name: "Editable project" }));
     expect(screen.getByLabelText("Folder name")).toHaveValue("First walkthrough");
     expect(dialog()).toHaveTextContent("Documents / Tomada / First walkthrough");
-    expect(dialog()).toHaveTextContent("Includes every version, the edit history and the original media files.");
-    expect(dialog()).toHaveTextContent("Chat history and credentials are excluded.");
-    expect(await within(dialog()).findByText(/Estimated size · \d/)).toBeInTheDocument();
+    expect(dialog()).toHaveTextContent(/Goes with itEvery version, the whole history and the \d+ original media files/);
+    expect(dialog()).toHaveTextContent("Stays hereChats and sign-ins");
+    expect(await within(dialog()).findByText(/About \d/)).toBeInTheDocument();
     await user.clear(screen.getByLabelText("Folder name"));
     expect(screen.getByRole("button", { name: "Create copy" })).toBeDisabled();
     await user.type(screen.getByLabelText("Folder name"), "Hand off");
     await user.click(screen.getByRole("button", { name: "Create copy" }));
     expect(screen.getByRole("progressbar", { name: "Creating the editable copy" })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
-    expect(dialog()).toHaveTextContent("~/Documents/Tomada/Hand off");
+    expect(await screen.findByRole("heading", { name: "Editable copy made" }, SLOW)).toBeInTheDocument();
+    expect(screen.getByTitle("~/Documents/Tomada/Hand off")).toHaveTextContent(/^Hand off, \d/);
   });
 
   const openCopy = async (user: ReturnType<typeof userEvent.setup>) => {
@@ -195,7 +290,7 @@ describe("Export: an editable project (20)", () => {
   it("goes on after Keep editing, says so when it's done, and shows it on reopening", async () => {
     const { store, user } = await setup();
     await openCopy(user);
-    expect(dialog()).toHaveTextContent("You can keep editing. New changes won’t be included in this copy.");
+    expect(dialog()).toHaveTextContent("Edits made now aren’t included.");
     expect(await screen.findByText("Copying media…")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Keep editing" }));
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -203,19 +298,19 @@ describe("Export: an editable project (20)", () => {
     await waitFor(() => expect(store.getState().projectCopy?.status).toBe("done"));
     expect(store.getState().toast?.text).toBe("Made an editable copy of First walkthrough: First walkthrough.");
     act(() => store.getState().openExport());
-    expect(screen.getByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Editable copy made" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Done" }));
     act(() => store.getState().openExport());
     expect(screen.getByRole("button", { name: "Export video" })).toBeInTheDocument();
   });
 
-  it("cancels: nothing is saved and the form comes back", async () => {
+  it("cancels: nothing is saved and the card goes", async () => {
     const { store, user } = await setup(new FixtureClient({ exportTick: 200 }));
     await openCopy(user);
     await user.click(screen.getByRole("button", { name: "Cancel copy" }));
-    expect(await screen.findByRole("button", { name: "Create copy" })).toBeEnabled();
-    expect(store.getState().projectCopy).toBeNull();
-    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(store.getState().projectCopy).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("says which files were left out", async () => {
@@ -256,9 +351,9 @@ describe("Export: an editable project (20)", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { user } = await setup(refusing(new EngineError("unsafe_path", '"exports/First walkthrough" already exists; choose a new name')));
     await openCopy(user);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the copy. There's already something called First walkthrough there. Choose another folder name.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the copy. There’s already something called First walkthrough there. Choose another folder name.");
     await user.click(screen.getByRole("button", { name: "Create copy" }));
-    expect(await screen.findByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Editable copy made" }, SLOW)).toBeInTheDocument();
   });
 
   const lacks = (changed: boolean, assetId = "m-product") => Object.assign(new EngineError("not_found", "…"), { originals: [{ assetId, changed }] });
@@ -285,7 +380,7 @@ describe("Export: an editable project (20)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Original media changed");
     expect(dialog()).toHaveTextContent("The file has changed since it was imported, and a copy needs the original. Put the original back, then try again.");
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("heading", { name: "Editable copy created" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Editable copy made" }, SLOW)).toBeInTheDocument();
   });
 
   it("opens on the missing original when the copy was refused while the dialog was closed", async () => {
@@ -296,7 +391,7 @@ describe("Export: an editable project (20)", () => {
     const { store, user } = await setup(new Slow());
     await openCopy(user);
     await user.click(screen.getByRole("button", { name: "Keep editing" }));
-    await waitFor(() => expect(store.getState().toast?.text).toBe("Couldn't make the editable copy. Original media is missing. Open Export to find it."));
+    await waitFor(() => expect(store.getState().toast?.text).toBe("Couldn’t make the editable copy. Original media is missing. Open Export to find it."));
     act(() => store.getState().openExport());
     expect(screen.getByRole("alert")).toHaveTextContent("Original media missing");
   });

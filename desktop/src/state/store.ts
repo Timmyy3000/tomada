@@ -5,6 +5,7 @@ import { createContext, useContext } from "react";
 import { isPalette, type Palette } from "../features/settings/palettes";
 import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
+import type { ProviderEvent } from "../../agent-host/events";
 import type { TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
@@ -37,7 +38,7 @@ import type {
 
 export type Theme = "system" | "light" | "dark";
 /** A page of Settings (24): Edit → Settings…, Ctrl+, or Home's gear. */
-export type SettingsPage = "general" | "shortcuts" | "providers";
+export type SettingsPage = "general" | "shortcuts" | "providers" | "about" | "project";
 
 /** The appearance and the colour theme chosen in Settings, kept across launches, each on its own (24A). */
 export const THEME_KEY = "tomada.theme";
@@ -92,6 +93,9 @@ function savedModel(): ModelChoice | null {
   }
 }
 /** Each provider's own list, once it has come. */
+/** How often an answer being written is shown anew. */
+const AGENT_TEXT_MS = 50;
+
 type ModelCatalog = Partial<Record<AgentProviderId, AgentModel[]>>;
 /**
  * The models the composer offers: those of connected providers, by provider. Without its list a provider offers its
@@ -112,7 +116,7 @@ export function agentView(all: AgentConnection, providers: AgentProviders, catal
 
 function savedTheme(): Theme {
   const t = saved(THEME_KEY);
-  return t === "light" || t === "dark" ? t : "system";
+  return t === "light" || t === "system" ? t : "dark";
 }
 function savedPalette(): Palette {
   const p = saved(PALETTE_KEY);
@@ -120,7 +124,11 @@ function savedPalette(): Palette {
 }
 /** Kept for callers of setDockTab; panel placement lives in the layout store. */
 export type DockTab = "agent" | "properties";
-export type RailTool = "media" | "audio" | "text" | "effects" | "more";
+export type RailTool = "media" | "captions" | "effects" | "transitions" | "motion";
+/** The tools whose picks show in the viewer before they are applied. */
+const PREVIEWS: readonly RailTool[] = ["effects", "transitions", "motion"];
+/** A cut or a dissolve picked while one of them is open brings its own forward. */
+const toTransitions = (s: { railTool: RailTool }, picked: unknown) => (picked && PREVIEWS.includes(s.railTool) ? { railTool: "transitions" as const } : {});
 
 
 export interface SourcePreview {
@@ -494,7 +502,7 @@ const COPY_FAILED: Record<string, string> = {
 
 /** Export failures whose generic sentence would describe a frame or an edit instead. */
 const EXPORT_FAILED: Record<string, string> = {
-  render: "Couldn't export. Tomada couldn't render part of the video.",
+  render: "Couldn’t export. Tomada couldn’t render part of the video.",
   timeout: "The export is taking too long. It may still finish, so check the exports folder before exporting again.",
   cancelled: "Export cancelled. Nothing was saved.",
 };
@@ -658,7 +666,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch {
           /* keep what is shown; the message below still applies */
         }
-        const why = "This project changed elsewhere. Showing the latest version; your change wasn't applied.";
+        const why = "This project changed elsewhere. Showing the latest version; your change wasn’t applied.";
         if (tell) tell(why);
         else set({ toast: { id: ++toastId, text: why, undoable: false } });
         return;
@@ -734,7 +742,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const asset = p.media.find((m) => m.id === assetId);
       if (!asset) return false;
       if (asset.status === "missing" || asset.status === "failed") {
-        s.notify(`${asset.name} can't be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn't be read.")}`);
+        s.notify(`${asset.name} can’t be added. ${asset.statusDetail ?? (asset.status === "missing" ? "The file is missing." : "It couldn’t be read.")}`);
         return false;
       }
       const sourceIn = at.sourceIn ?? 0;
@@ -769,7 +777,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         // Nothing before the opening is taken back: whoever made it, the user hasn't seen it being made.
         const h = await client.historyState(p.id).catch(() => null);
         if (!sameSession(mine, p.id)) return false;
-        set({ canUndo: h?.canUndo ?? false, undoLabel: null, toast: { id: ++toastId, text: "That's how it was when you opened it.", undoable: false } });
+        set({ canUndo: h?.canUndo ?? false, undoLabel: null, toast: { id: ++toastId, text: "That’s how it was when you opened it.", undoable: false } });
         return false;
       }
       const told = tookBack(get().project?.sequence ?? r.sequence, r);
@@ -810,11 +818,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const why = plainError(e);
         // An engine that stopped or took too long is another matter than a change in the way.
         if ((e as { code?: string }).code !== "invalid_op") await failed(p.id, e);
-        else set({ toast: { id: ++toastId, text: "It doesn't fit with what you changed since. Undo or delete that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
+        else set({ toast: { id: ++toastId, text: "It doesn’t fit with what you changed since. Undo or delete that first, then bring it back.", undoable: false, detail: why.detail ?? why.text } });
         return false;
       }
       if (!sameSession(mine, p.id)) return false;
-      if (!r) set({ toast: { id: ++toastId, text: "There's nothing undone left to bring back.", undoable: false } });
+      if (!r) set({ toast: { id: ++toastId, text: "There’s nothing undone left to bring back.", undoable: false } });
       else applyResult(r, { toast: { id: ++toastId, text: `Brought back ${r.brought ?? "what you undid"}`, undoable: true, projectId: p.id } });
       return !!r;
     };
@@ -1103,7 +1111,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         try {
           await enterProject(await client.openProject(shown.id));
         } catch (e) {
-          get().notify(`The engine started again, but ${shown.name} didn't open. ${(e as Error).message}`);
+          get().notify(`The engine started again, but ${shown.name} didn’t open. ${(e as Error).message}`);
         }
         // Only now: the live-refresh watch set up again on this bump needs the project open in the new engine.
         set((s) => ({ engineEpoch: s.engineEpoch + 1 }));
@@ -1139,7 +1147,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch (e) {
           // The engine's words for a damaged file or some other kind of file ("not a .toma project file") name none.
           const unreadable = (e as { code?: unknown }).code === "corrupt";
-          set({ homeError: unreadable ? `Tomada can't read ${id.split("/").pop()}. It isn't a Tomada project, or it's damaged.` : (e as Error).message });
+          set({ homeError: unreadable ? `Tomada can’t read ${id.split("/").pop()}. It isn’t a Tomada project, or it’s damaged.` : (e as Error).message });
         } finally {
           set({ busy: null });
         }
@@ -1152,14 +1160,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           void get().lookAgain();
         } catch (e) {
           get().goHome();
-          set({ homeError: `${p.name} didn't open again. ${plainError(e).text}` });
+          set({ homeError: `${p.name} didn’t open again. ${plainError(e).text}` });
         }
       },
       createProject: async (name, folder, settings) => {
         // Errors propagate so the dialog can show them inline and keep the input. One at a time, like
         // every Home entry: the dialog (Ctrl+N) sits outside Home's inert sections, so a create during a
         // slow open would be replaced when the open lands, and left in Recent.
-        if (get().busy) throw new Error("A project is still opening. Try again when it's done.");
+        if (get().busy) throw new Error("A project is still opening. Try again when it’s done.");
         set({ busy: "Creating project…", homeError: null });
         try {
           await enterProject(await client.createProject({ name, folder, ...(settings ? { settings } : {}) }), null, true);
@@ -1284,8 +1292,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             // Other contents: the engine added it as new media (or had it already) and the original is unchanged.
             const known = p.media.some((m) => m.id === fixed.id);
             set((s) => (s.project?.id === p.id && !s.project.media.some((m) => m.id === fixed.id) ? { project: { ...s.project, media: [...s.project.media, fixed] } } : {}));
-            const still = asset.status === "missing" ? "is still missing" : "still can't play here";
-            say(`${fixed.name} isn't the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
+            const still = asset.status === "missing" ? "is still missing" : "still can’t play here";
+            say(`${fixed.name} isn’t the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
             return false;
           }
           set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: s.project.media.map((m) => (m.id === assetId ? fixed : m)) } } : {}));
@@ -1294,7 +1302,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         } catch (e) {
           console.warn("Tomada: couldn't relink media", e);
           const plain = plainError(e);
-          say(plain.own ? plain.text : `Couldn't relink ${asset.name}. ${plain.text}`, plain.detail);
+          say(plain.own ? plain.text : `Couldn’t relink ${asset.name}. ${plain.text}`, plain.detail);
           return false;
         }
       },
@@ -1322,10 +1330,13 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         await serial(async () => {});
       },
       layersBack: (layers) => hand.back(layers),
-      saveSettings: (patch) =>
-        serial(async () => {
+      saveSettings: (patch) => {
+        // Typed for the project on screen now: by the time its turn comes, another may have been opened.
+        const meant = get().project?.id;
+        return serial(async () => {
           const p = get().project;
           if (!p) throw new Error("No project is open.");
+          if (p.id !== meant) throw new Error("Another project is open now. Nothing was saved.");
           const mine = session;
           let r: EditResult;
           try {
@@ -1345,7 +1356,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
             toast: { id: ++toastId, text: "Project settings changed", undoable: true, projectId: p.id },
           });
-        }),
+        });
+      },
       placeAssets: (assetIds, start, target) => serial(() => runPlace(assetIds, start, target)),
       dropFilesOnTimeline: async (paths, start, target) => {
         const p = get().project;
@@ -1355,7 +1367,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (result.imported.length === 0) {
           // The Media panel lists every refusal; say the gist where the drop happened.
           const first = result.rejected[0];
-          get().notify(first ? `Nothing placed: ${first.name} wasn't imported. ${first.reason}` : "Nothing placed: no files were imported.");
+          get().notify(first ? `Nothing placed: ${first.name} wasn’t imported. ${first.reason}` : "Nothing placed: no files were imported.");
           return null;
         }
         // Importing the same bytes twice gives one asset: place it once, in dropped order.
@@ -1398,14 +1410,20 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       // A running export's or copy's status stays until it ends, and comes back when a status that replaced it goes.
       dismissToast: () => set({ toast: readAt(workToast(), shownId()) }),
-      openExport: () => set((s) => (s.project ? { exportOpen: true } : {})),
+      openExport: () => {
+        const s = get();
+        if (!s.project) return;
+        // Pressed again with the card up on a result: the result is put away, and Export opens on the form.
+        if (s.exportOpen && !s.exporting && s.projectCopy?.status !== "running") s.closeExport();
+        set({ exportOpen: true });
+      },
       // A finished export shows until the dialog is closed on it; one finishing while closed shows on reopening.
       closeExport: () => set((s) => ({ exportOpen: false, ...(s.exporting ? {} : { lastExport: null }), ...(s.projectCopy?.status === "running" ? {} : { projectCopy: null }) })),
       exportVideo: async (options) => {
         const s = get();
         const p = s.project;
         if (!p || s.exporting) return null;
-        const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can't export.");
+        const why = client.unsupported("export") ?? (client.exportVideo ? null : "This version of Tomada can’t export.");
         if (why) {
           s.notify(why);
           return null;
@@ -1419,8 +1437,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const abort = apart ? new AbortController() : null;
         exportAbort = abort;
         exportToast = apart
-          ? { id: ++toastId, text: "Later edits won't be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${p.name}.` }
-          : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it's done.`, undoable: false, startedAt: Date.now() };
+          ? { id: ++toastId, text: "Later edits won’t be included.", undoable: false, startedAt: Date.now(), cancellable: true, from: p.id, elsewhere: `Exporting ${p.name}.` }
+          : { id: ++toastId, text: `Exporting ${p.name}… Edits wait until it’s done.`, undoable: false, startedAt: Date.now() };
         set({ exporting: true, exportProgress: null, exportStartedAt: null, lastExport: null, toast: exportToast });
         try {
           const onProgress = (progress: ExportProgress) =>
@@ -1440,7 +1458,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           const code = (e as { code?: unknown } | null)?.code;
           // The generic render/timeout sentences talk about a frame or a change; an export needs its own.
           const words = apart ? EXPORT_FAILED_APART : EXPORT_FAILED;
-          const text = typeof code === "string" && code in words ? words[code]! : plain.own ? plain.text : `Couldn't export. ${plain.text}`;
+          const text = typeof code === "string" && code in words ? words[code]! : plain.own ? plain.text : `Couldn’t export. ${plain.text}`;
           sayOutcome(code === "cancelled" ? "ok" : "failed", p.id, text, code === "cancelled" ? text : `${p.name}: ${text}`, plain.detail ? { detail: plain.detail } : {});
           return null;
         } finally {
@@ -1454,7 +1472,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const s = get();
         const p = s.project;
         if (!p || s.exporting || s.projectCopy?.status === "running") return;
-        const why = client.unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can't make an editable copy.");
+        const why = client.unsupported("exportProject") ?? (client.exportProject ? null : "This version of Tomada can’t make an editable copy.");
         if (why) return s.notify(why);
         const abort = new AbortController();
         copyAbort = abort;
@@ -1468,7 +1486,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         };
         copyToast = {
           id: ++toastId,
-          text: client.backgroundExport ? `Copying ${p.name}. Later edits won't be included.` : `Copying ${p.name}… Edits wait until it's done.`,
+          text: client.backgroundExport ? `Copying ${p.name}. Later edits won’t be included.` : `Copying ${p.name}… Edits wait until it’s done.`,
           undoable: false,
           startedAt: Date.now(),
           cancellable: true,
@@ -1498,7 +1516,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             why = `${what}. Open Export to ${lost.length ? "find it" : "see which"}.`;
             whyElsewhere = `${what}: ${names}.`;
           }
-          end({ ...base, status: "failed", error, ...(originals ? { originals } : {}) }, `Couldn't make the editable copy. ${why}`, `Couldn't make the editable copy of ${p.name}. ${whyElsewhere}`);
+          end({ ...base, status: "failed", error, ...(originals ? { originals } : {}) }, `Couldn’t make the editable copy. ${why}`, `Couldn’t make the editable copy of ${p.name}. ${whyElsewhere}`);
         } finally {
           if (copyAbort === abort) copyAbort = null;
         }
@@ -1510,7 +1528,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const p = s.project;
         if (!p || s.captionJob?.status === "running") return;
         if (p.sequence.captions?.locked) return s.notify("The captions track is locked.");
-        const why = client.unsupported("transcribe") ?? (client.transcribe ? null : "This version of Tomada can't make captions.");
+        const why = client.unsupported("transcribe") ?? (client.transcribe ? null : "This version of Tomada can’t make captions.");
         if (why) return s.notify(why);
         const mine = session;
         const abort = new AbortController();
@@ -1578,7 +1596,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           ...(clipIds.length ? { selectedCut: null, selectedTransitionId: null, transitionPreview: null, selectedCueId: null } : {}),
           // A selected key belongs to its clip.
           ...(s.selectedKey && !clipIds.includes(s.selectedKey.clipId) ? { selectedKey: null } : {}),
-          selectedAssetId: clipIds.length ? (s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? null) : s.selectedAssetId,
+          // Nothing selected is nothing at all: not the file of the clip that was.
+          selectedAssetId: s.project?.sequence.clips.find((c) => c.id === clipIds[0])?.assetId ?? (additive ? s.selectedAssetId : null),
         })),
       selectAsset: (id) => set({ selectedAssetId: id }),
 
@@ -1621,14 +1640,15 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       toggleSnapping: () => set((s) => ({ snapping: !s.snapping })),
       setTool: (tool) => set({ tool }),
 
-      // Leaving Effects drops an unsaved preview, a filter's, a dissolve's or a motion's: its Apply and Cancel go with it.
-      setRailTool: (railTool) => set({ railTool, ...(railTool !== "effects" ? { effectPreview: null, motionPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
+      // Leaving Effects, Transitions and Motion drops an unsaved preview: its Apply and Cancel go with it. From one to
+      // another, the one that is left drops its own.
+      setRailTool: (railTool) => set({ railTool, ...(!PREVIEWS.includes(railTool) ? { effectPreview: null, motionPreview: null, transitionPreview: null, selectedCut: null } : {}) }),
       setEffectPreview: (effectPreview) => set({ effectPreview }),
       setMotionPreview: (motionPreview) => set({ motionPreview }),
       selectCut: (selectedCut) =>
-        set({ selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set((s) => ({ ...toTransitions(s, selectedCut), selectedCut, transitionPreview: null, ...(selectedCut ? { selectedLayerIds: [], selectedClipIds: [], selectedTransitionId: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) })),
       selectTransition: (selectedTransitionId) =>
-        set({ selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) }),
+        set((s) => ({ ...toTransitions(s, selectedTransitionId), selectedTransitionId, transitionPreview: null, ...(selectedTransitionId ? { selectedLayerIds: [], selectedClipIds: [], selectedCut: null, selectedCueId: null, effectPreview: null, motionPreview: null } : {}) })),
       setTransitionPreview: (transitionPreview) => set({ transitionPreview }),
       selectKey: (selectedKey) => set({ selectedKey }),
       toggleKeyLanes: (trackId) => set((s) => ({ keyLanes: s.keyLanes.includes(trackId) ? s.keyLanes.filter((id) => id !== trackId) : [...s.keyLanes, trackId] })),
@@ -1710,8 +1730,31 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }));
         const projectId = s.project.id;
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)));
+        const apply = (e: ProviderEvent) => inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
+        // Text comes in many small pieces: the first shows at once, those that follow together. Whatever else happens
+        // shows what is held first, so that nothing is lost or out of order.
+        let held: Extract<ProviderEvent, { type: "text.delta" }> | null = null;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const release = () => {
+          clearTimeout(timer);
+          timer = undefined;
+          const e = held;
+          held = null;
+          if (e) apply(e);
+        };
+        const gather = () => {
+          const more = held !== null;
+          release();
+          if (more) timer = setTimeout(gather, AGENT_TEXT_MS);
+        };
         const result = await client.sendAgentMessage(projectId, chat.id, message, { id: s.modelId, ...(s.effort ? { effort: s.effort } : {}) }, (e) => {
-          inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
+          if (e.type === "text.delta") {
+            held = held ? { ...held, text: held.text + e.text } : e;
+            if (timer === undefined) gather();
+            return;
+          }
+          release();
+          apply(e);
           if (e.type !== "turn.done" || !provider) return;
           const signedOut = e.rejected === "signIn" ? true : e.status === "completed" ? false : null;
           const providers = get().agentProviders;
@@ -1720,7 +1763,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             // The request comes back as the draft, to send once it's fixed, unless a new one was started.
             inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)));
           }
-        });
+        }).finally(release);
         if (result.delivered) return;
         // Not sent: the reply goes, and the reason takes its place.
         inChat((ms) => [

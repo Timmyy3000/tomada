@@ -183,8 +183,8 @@ export function sourceRange(markIn: Frames | null, markOut: Frames | null, asset
 
 /** Message for a picture that failed to load. */
 export function mediaErrorMessage(asset: MediaAsset): string {
-  if (asset.status === "noPreview" && asset.statusDetail) return `Can't play ${asset.name}. ${asset.statusDetail}`;
-  return asset.url?.startsWith("/demo/") ? "Demo media isn't generated yet. Run bun run fixtures:media." : `Can't play ${asset.name}. The file may have moved.`;
+  if (asset.status === "noPreview" && asset.statusDetail) return `Can’t play ${asset.name}. ${asset.statusDetail}`;
+  return asset.url?.startsWith("/demo/") ? "Demo media isn’t generated yet. Run bun run fixtures:media." : `Can’t play ${asset.name}. The file may have moved.`;
 }
 
 /**

@@ -88,9 +88,9 @@ describe("the app's link to the agent host", () => {
   it("isn't delivered when the provider can't open, and fails a turn the host dropped", async () => {
     const { link, claude, exit } = setup([[{ ask: "Run a command", allowed: [], declined: [] }]]);
     claude.open = async () => {
-      throw new Error("Claude isn't installed (not found on PATH).");
+      throw new Error("Claude isn’t installed (not found on PATH).");
     };
-    expect(await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:opus" }, () => {})).toEqual({ delivered: false, reason: "Not sent. Claude isn't installed (not found on PATH)." });
+    expect(await link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: "claude:opus" }, () => {})).toEqual({ delivered: false, reason: "Not sent. Claude isn’t installed (not found on PATH)." });
 
     const events: ProviderEvent[] = [];
     const turn = link.send("c2", "C:/work/cut.toma", "cut.toma", message("a"), { id: "codex:default" }, (e) => {

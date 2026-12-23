@@ -46,12 +46,12 @@ export const MAX_SIDE = 4096;
 export const MAX_TARGET = 86400;
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a);
-/** "16:9 · Landscape", "9:16 · Portrait", "1:1 · Square"; a ratio with large terms as "1.78:1". */
+/** "16:9, landscape", "9:16, portrait", "1:1, square"; a ratio with large terms as "1.78:1". */
 export function aspectText(w: number, h: number): string {
   const g = gcd(w, h);
   const [a, b] = [w / g, h / g];
   const ratio = a <= 32 && b <= 32 ? `${a}:${b}` : w >= h ? `${+(w / h).toFixed(2)}:1` : `1:${+(h / w).toFixed(2)}`;
-  return `${ratio} · ${w === h ? "Square" : w > h ? "Landscape" : "Portrait"}`;
+  return `${ratio}, ${w === h ? "square" : w > h ? "landscape" : "portrait"}`;
 }
 
 /** "00:30", "1:05", "90", "1:00:00" -> seconds; "" -> null; anything else -> NaN. */

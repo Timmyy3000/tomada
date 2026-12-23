@@ -2,15 +2,12 @@ import { DEFAULT_FRAME, DEFAULT_TEXT } from "../domain/properties";
 import type { MediaAsset, Project, Track, TrackRole } from "../domain/types";
 
 /**
- * The populated timeline from design 10D (dark, 1096 × 363): seven rows, a
- * 32 s cut, the playhead at 16 s and the V2 inset selected. Dev-only: used by
- * conformance.html and the timeline visual checks, never by the app.
- * Captions (the CC row) have no data model yet, so that row is absent.
+ * A full timeline for tests: seven rows, a 32 s cut, the playhead at 16 s and the V2 inset selected. Never used by the app.
  */
 export const FPS = 30;
 const s = (sec: number) => Math.round(sec * FPS);
 
-// Flat grey thumbnails: thumbnail pixels are masked in the comparison.
+// Flat grey thumbnails.
 const THUMB = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="78" height="44"><rect width="78" height="44" fill="#6b6f7a"/></svg>')}`;
 
 function media(id: string, name: string, seconds: number, kind: MediaAsset["kind"] = "video"): MediaAsset {

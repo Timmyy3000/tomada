@@ -1,26 +1,6 @@
-/* 18C/18E CC lane: 26 px, cues of radius 6 with a 2 px accent outline when selected. */
-.icon {
-  position: absolute;
-  top: 50%;
-  left: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  transform: translateY(-50%);
-  color: var(--color-text-muted);
-}
-.lane[data-hidden] .cue { opacity: 0.45; }
-.cue {
-  position: absolute;
-  top: 1px;
-  bottom: 1px;
-  border-radius: 6px;
-  background: var(--color-raised);
-  box-shadow: inset 0 0 0 1px var(--color-rule);
-}
-.cue[data-selected] { box-shadow: inset 0 0 0 2px var(--color-accent); }
+/* The captions row: cues look like graphics. */
+.cue { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-graphic); color: var(--clip-ink); }
+.cue[data-selected] { background: var(--clip-selected); box-shadow: inset 0 0 0 1.5px var(--color-accent); color: var(--clip-selected-ink); }
 .body {
   display: block;
   width: 100%;
@@ -30,16 +10,15 @@
   border: 0;
   border-radius: inherit;
   background: transparent;
-  color: var(--color-text);
-  font: inherit;
-  font-size: 12px;
-  line-height: 24px;
+  color: inherit;
+  font-size: var(--type-small-size);
+  line-height: var(--type-small-leading);
+  font-weight: 500;
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.cue[data-selected] .body { font-weight: 500; }
 .edge {
   position: absolute;
   top: 0;
@@ -50,19 +29,5 @@
 }
 .edge[data-edge="start"] { left: -2px; }
 .edge[data-edge="end"] { right: -2px; }
-.readout {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  z-index: 6;
-  padding: 2px var(--space-8);
-  transform: translateX(-50%);
-  border-radius: var(--radius-tag);
-  background: var(--color-text);
-  color: var(--color-canvas);
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
+/* The edge in hand, across the rows below. */
+.line { position: absolute; z-index: 2; top: -4px; height: 100vh; width: 1px; background: var(--color-accent); pointer-events: none; }

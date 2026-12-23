@@ -8,10 +8,10 @@ import { Timeline } from "../Timeline";
 import { cancelPointer, moveTo, pressItem } from "../../../test/itemDrag";
 import { planInsert } from "../editMath";
 import type { EditOp } from "../../../domain/edits";
-import { defaultRole, isAudioTrack, rangeReadout, rulerPickRange } from "../trackStyle";
+import { defaultRole, isAudioTrack, rulerPickRange } from "../trackStyle";
 
 const { readFileSync } = (await import("node:fs")) as { readFileSync(path: string, encoding: "utf8"): string };
-const timelineCss = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
+const timelineCss = readFileSync("src/features/timeline/TrackMenu.module.css", "utf8");
 const rule = (selector: string) => {
   const at = timelineCss.indexOf(`${selector} {`);
   expect(at).toBeGreaterThanOrEqual(0);
@@ -32,6 +32,12 @@ async function setup() {
 const clip = (name: RegExp) => screen.getAllByRole("button", { name }).find((el) => el.hasAttribute("data-clip-id"))!;
 const trackOf = (store: Awaited<ReturnType<typeof setup>>, id: string) => store.getState().project!.sequence.tracks.find((t) => t.id === id)!;
 
+/** The roles, beside the open menu. */
+const roles = () => {
+  fireEvent.click(screen.getByRole("menuitem", { name: /^Role/ }));
+  return screen.getByRole("menu", { name: "Role" });
+};
+
 describe("Track role and colour menu", () => {
   it("opens from the role icon, tints clips with the chosen colour, and Undo restores", async () => {
     const store = await setup();
@@ -41,13 +47,16 @@ describe("Track role and colour menu", () => {
     fireEvent.click(icon);
     expect(icon).toHaveAttribute("aria-expanded", "true");
     const menu = screen.getByRole("menu", { name: "Track V1 role and colour" });
-    // Current role is checked and focused; video tracks get the five picture roles.
-    const video = within(menu).getByRole("menuitemradio", { name: "Video" });
+    expect(within(menu).getByRole("menuitem", { name: "Lock" })).toHaveFocus();
+    // Its roles open beside it, on the one it has; video tracks get the five picture roles.
+    const list = roles();
+    const video = within(list).getByRole("menuitemradio", { name: "Video" });
     expect(video).toHaveAttribute("aria-checked", "true");
     expect(video).toHaveFocus();
-    expect(within(menu).getAllByRole("menuitemradio").map((el) => el.textContent)).toEqual(
-      expect.arrayContaining(["Video", "B-roll", "Inset", "Image", "Title"]),
-    );
+    expect(within(list).getAllByRole("menuitemradio").map((el) => el.textContent)).toEqual(["Video", "B-roll", "Inset", "Image", "Title"]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Role" })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: /^Role/ })).toHaveFocus();
     // Automatic colour for Video is blue.
     expect(clip(/^interview-b\.mp4, V1/)).toHaveAttribute("data-color", "blue");
     expect(within(menu).getByRole("menuitemradio", { name: "Blue clip colour" })).toHaveAttribute("aria-checked", "true");
@@ -72,7 +81,8 @@ describe("Track role and colour menu", () => {
     const store = await setup();
     fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
     const menu = screen.getByRole("menu");
-    await act(async () => fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Title" })));
+    const list = roles();
+    await act(async () => fireEvent.click(within(list).getByRole("menuitemradio", { name: "Title" })));
     expect(trackOf(store, "t-v1").role).toBe("title");
     expect(store.getState().toast?.text).toBe("Set V1 role to Title");
     expect(clip(/^interview-b\.mp4, V1/)).toHaveAttribute("data-color", "violet");
@@ -91,10 +101,10 @@ describe("Track role and colour menu", () => {
   it("audio tracks offer the audio roles", async () => {
     await setup();
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
-    const names = within(screen.getByRole("menu")).getAllByRole("menuitemradio").map((el) => el.getAttribute("aria-label") ?? el.textContent);
-    expect(names.slice(0, 5)).toEqual(["Audio", "Dialogue", "Voiceover", "Music", "Effects"]);
+    const list = roles();
+    expect(within(list).getAllByRole("menuitemradio").map((el) => el.textContent)).toEqual(["Audio", "Dialogue", "Voiceover", "Music", "Effects"]);
     // UX: Effects has its own icon (Zap); generic Audio keeps AudioLines.
-    const icon = (name: string) => within(screen.getByRole("menu")).getByRole("menuitemradio", { name }).querySelector("svg")!.getAttribute("class");
+    const icon = (name: string) => within(list).getByRole("menuitemradio", { name }).querySelector("svg")!.getAttribute("class");
     expect(icon("Effects")).toContain("lucide-zap");
     expect(icon("Audio")).toContain("lucide-audio-lines");
   });
@@ -102,19 +112,20 @@ describe("Track role and colour menu", () => {
   it("a role change never changes a track's kind: A1 as Music stays an audio track", async () => {
     const store = await setup();
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
-    await act(async () => fireEvent.click(screen.getByRole("menuitemradio", { name: "Music" })));
+    const list = roles();
+    await act(async () => fireEvent.click(within(list).getByRole("menuitemradio", { name: "Music" })));
     const a1 = trackOf(store, "t-a1");
     expect(a1.role).toBe("music");
     expect(isAudioTrack(a1)).toBe(true);
-    // Popover still lists audio roles and Solo, height stays 36, controls stay mute + lock.
+    // The menu still lists audio roles and Solo, height stays 42, the head keeps its speaker.
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
-    expect(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Music" })).toHaveAttribute("aria-checked", "true");
-    expect(within(screen.getByRole("menu")).queryByRole("menuitemradio", { name: "Video" })).toBeNull();
+    expect(screen.getByRole("menuitem", { name: "Solo" })).toBeInTheDocument();
+    expect(within(roles()).getByRole("menuitemradio", { name: "Music" })).toHaveAttribute("aria-checked", "true");
+    expect(within(screen.getByRole("menu", { name: "Role" })).queryByRole("menuitemradio", { name: "Video" })).toBeNull();
     const row = document.querySelector<HTMLElement>('[data-track-id="t-a1"]')!;
-    expect(row.style.height).toBe("36px");
-    expect(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Solo" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Lock A1" })).toBeInTheDocument();
+    expect(row.style.height).toBe("42px");
+    expect(screen.getByRole("button", { name: "Mute A1" })).toBeInTheDocument();
     expect(clip(/^interview-b\.mp4, A1/)).toHaveAttribute("data-audio");
     // Audio drops still land on it, and picture drops don't.
     const { sequence: seq, media } = store.getState().project!;
@@ -131,15 +142,19 @@ describe("Track role and colour menu", () => {
     cancelPointer();
   });
 
-  it("arrow keys move through rows and swatches, Enter on a colour applies and closes, Esc closes and returns focus", async () => {
+  it("arrow keys move through the menu, its roles and its colours, Enter on a colour applies and closes, Esc closes and returns focus", async () => {
     const user = userEvent.setup();
     const store = await setup();
     const icon = screen.getByRole("button", { name: "Track V2 role and colour" });
     await user.click(icon);
+    expect(screen.getByRole("menuitem", { name: "Lock" })).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowRight}");
     expect(screen.getByRole("menuitemradio", { name: "Inset" })).toHaveFocus();
     await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitemradio", { name: "Image" })).toHaveFocus();
-    await user.keyboard("{ArrowDown}{ArrowDown}");
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("menuitem", { name: /^Role/ })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
     expect(screen.getByRole("menuitemradio", { name: "Teal clip colour" })).toHaveFocus();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("menuitemradio", { name: "Blue clip colour" })).toHaveFocus();
@@ -151,9 +166,9 @@ describe("Track role and colour menu", () => {
     await user.keyboard("{End}");
     expect(screen.getByRole("menuitem", { name: /^Delete track/ })).toHaveFocus();
     await user.keyboard("{ArrowUp}");
-    expect(screen.getByRole("menuitem", { name: "Reset to automatic" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Show keyframes" })).toHaveFocus();
     await user.keyboard("{ArrowDown}{ArrowDown}");
-    expect(screen.getByRole("menuitemradio", { name: "Video" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Lock" })).toHaveFocus();
 
     const selectedBefore = store.getState().selectedClipIds;
     await user.keyboard("{Escape}");
@@ -190,14 +205,14 @@ describe("Track role and colour menu", () => {
 });
 
 describe("Solo", () => {
-  it("lives in the track menu (the header's last slot is Lock) and toggles its check and audibility", async () => {
+  it("lives in the track menu and changes what is heard", async () => {
     const store = await setup();
     fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
-    const solo = within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Solo" });
-    expect(solo).toHaveAttribute("aria-checked", "false");
+    const solo = within(screen.getByRole("menu")).getByRole("menuitem", { name: "Solo" });
     expect(solo).toHaveAttribute("title", "Hear only this track");
     await act(async () => fireEvent.click(solo));
-    expect(within(screen.getByRole("menu")).getByRole("menuitemcheckbox", { name: "Solo" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Track A1 role and colour" }));
+    expect(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Stop solo" })).toBeInTheDocument();
     expect(trackOf(store, "t-a1").soloed).toBe(true);
     // The header shows it: a dot on the volume button.
     expect(screen.getByRole("button", { name: "Mute A1" }).querySelector("[class*=soloDot]")).not.toBeNull();
@@ -209,15 +224,14 @@ describe("Solo", () => {
     expect(screen.getByRole("button", { name: "Unmute A1" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("video tracks have eye and lock, audio tracks volume and lock; only sound tracks offer Solo", async () => {
+  it("video tracks have an eye, sound tracks a speaker, both a lock in their menu; only sound tracks offer Solo", async () => {
     await setup();
     expect(screen.getByRole("button", { name: "Hide V1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Lock V1" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Mute A1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Lock A1" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Solo/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
-    expect(within(screen.getByRole("menu")).queryByRole("menuitemcheckbox", { name: "Solo" })).toBeNull();
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Solo" })).toBeNull();
+    expect(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Lock" })).toBeInTheDocument();
   });
 });
 
@@ -234,7 +248,7 @@ describe("Pick on timeline", () => {
 
   it("shows the hint and clicking a clip adds a reference without selecting or seeking", async () => {
     const store = await picking();
-    expect(screen.getByText("Pick a clip or drag a range · Esc to cancel")).toBeInTheDocument();
+    expect(screen.getByText("Pick a clip, or drag a range")).toBeInTheDocument();
     // Locked tracks can still be picked: picking isn't an edit.
     await act(async () => store.getState().edit({ type: "track", trackId: "t-v2", patch: { locked: true } }, "Locked V2"));
     const productClip = clip(/product\.mp4, V2/);
@@ -245,7 +259,7 @@ describe("Pick on timeline", () => {
     expect(store.getState().selectedClipIds).toEqual(["c-street"]);
     expect(store.getState().frame).toBe(100);
     expect(trackOf(store, "t-v2").color).toBeNull();
-    expect(screen.queryByText(/Esc to cancel/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pick a clip/)).not.toBeInTheDocument();
   });
 
   it("clicking a track's role icon picks the track instead of opening the menu", async () => {
@@ -277,7 +291,7 @@ describe("Pick on timeline", () => {
 
     fireEvent.pointerDown(ruler, { button: 0, clientX: 300 });
     fireEvent.pointerMove(window, { clientX: 400 });
-    expect(screen.getByText(/^\d+:\d\d–\d+:\d\d · [\d.]+ s$/)).toBeInTheDocument();
+    expect(screen.getAllByRole("status").map((el) => el.textContent)).toContainEqual(expect.stringMatching(/^[\d.]+ s\d+:\d\d\.\d\d to \d+:\d\d\.\d\d$/));
     fireEvent.pointerUp(window, { button: 0, clientX: 400 });
     expect(store.getState().picking).toBeNull();
     const target = refs(store)[0]!.target;
@@ -290,8 +304,6 @@ describe("Pick on timeline", () => {
     expect(rulerPickRange(420, 330, 30, 40)).toEqual({ kind: "range", start: 330, end: 420, label: "0:11–0:14" });
     expect(rulerPickRange(330, 330, 30, 40)).toBeNull();
     expect(rulerPickRange(330, 331, 30, 1)).toBeNull();
-    expect(rangeReadout(330, 420, 30)).toBe("0:11–0:14 · 3 s");
-    expect(rangeReadout(330, 375, 30)).toBe("0:11–0:12 · 1.5 s");
   });
 });
 
@@ -301,15 +313,13 @@ describe("Track menu colour swatches", () => {
     fireEvent.click(screen.getByRole("button", { name: "Track V1 role and colour" }));
     const selected = screen.getAllByRole("menuitemradio").filter((el) => el.closest('[aria-labelledby^="color-h-"]') && el.getAttribute("aria-checked") === "true");
     expect(selected).toHaveLength(1);
-    // The checkmark stays.
-    expect(selected[0]!.querySelector("svg")).not.toBeNull();
-    // A 2 px ring 2 px out, drawn with box-shadow: no border, width, height or margin change.
+    // A thin ring 2 px out, drawn with box-shadow: no border, width, height or margin change.
     const ring = rule('.swatch[aria-checked="true"]');
-    expect(ring).toMatch(/box-shadow:\s*0 0 0 2px var\(--color-raised\),\s*0 0 0 4px var\(--color-text\)/);
+    expect(ring).toMatch(/box-shadow:\s*0 0 0 2px var\(--color-popover\),\s*0 0 0 3\.5px var\(--color-text\)/);
     expect(ring).not.toMatch(/border|width|height|margin|padding/);
     // Keyboard focus is the global ring (decision 0040), pushed outside the selected ring.
     expect(rule(".swatch")).toMatch(/--focus-ring-offset:\s*2px/);
-    expect(ring).toMatch(/--focus-ring-offset:\s*6px/);
+    expect(ring).toMatch(/--focus-ring-offset:\s*5px/);
   });
 });
 
@@ -317,16 +327,14 @@ describe("Delete track", () => {
   const openMenu = (ref: string) => fireEvent.click(screen.getByRole("button", { name: `Track ${ref} role and colour` }));
   const tracks = (store: Awaited<ReturnType<typeof setup>>) => store.getState().project!.sequence.tracks.map((t) => t.ref);
 
-  it("sits at the bottom after Reset and a separator, destructive, and in the keyboard order", async () => {
+  it("sits at the bottom after a separator, destructive, and in the keyboard order", async () => {
     await setup();
     openMenu("V2");
     const menu = screen.getByRole("menu");
     const del = within(menu).getByRole("menuitem", { name: "Delete track and 3 clips" });
-    const reset = within(menu).getByRole("menuitem", { name: "Reset to automatic" });
-    expect(reset.nextElementSibling).toHaveAttribute("role", "separator");
-    expect(reset.nextElementSibling!.nextElementSibling).toBe(del);
-    expect(del).toHaveClass("deleteRow");
-    expect(del).toHaveAttribute("data-menu-item");
+    expect(del.previousElementSibling).toHaveAttribute("role", "separator");
+    expect(menu.lastElementChild).toBe(del);
+    expect(del).toHaveAttribute("data-danger");
     fireEvent.keyDown(menu, { key: "End" });
     expect(del).toHaveFocus();
   });
@@ -366,20 +374,20 @@ describe("Delete track", () => {
 
   it("is unavailable on a locked track, with the reason", async () => {
     const store = await setup();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Lock V2" })));
+    openMenu("V2");
+    await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Lock" })));
     openMenu("V2");
     const del = screen.getByRole("menuitem", { name: "Delete track and 3 clips" });
     expect(del).toHaveAttribute("aria-disabled", "true");
     expect(del).toHaveAccessibleDescription("V2 is locked. Unlock it to delete it.");
-    // No help paragraph in the menu: the reason is the tooltip, and hidden text for screen readers.
+    // No help paragraph in the menu: the reason is the tooltip.
     expect(del).toHaveAttribute("title", "V2 is locked. Unlock it to delete it.");
-    expect(document.getElementById(del.getAttribute("aria-describedby")!)).toHaveClass("srOnly");
     await act(async () => fireEvent.click(del));
     expect(tracks(store)).toEqual(["V2", "V1", "A1", "A2"]);
   });
 
   it("shows the client's reason when the client can't delete that track (engine: tracks between others)", async () => {
-    const why = "The engine can't remove a track between others yet";
+    const why = "The engine can’t remove a track between others yet";
     class MiddleRefused extends FixtureClient {
       unsupportedEdit(op: EditOp) {
         return op.type === "removeTrack" && op.trackId === "t-v1" ? why : null;
@@ -408,8 +416,11 @@ describe("Delete track", () => {
 
 describe("styles", () => {
   // An undefined CSS-module class renders as class="undefined" and silently loses its look (the old .menuHelp).
-  it.each(["TrackMenu.tsx", "Timeline.tsx"])("every class %s uses exists in Timeline.module.css", (file) => {
-    const css = readFileSync("src/features/timeline/Timeline.module.css", "utf8");
+  it.each([
+    ["TrackMenu.tsx", "TrackMenu"],
+    ...["Timeline.tsx", "TrackHead.tsx", "TimelineToolbar.tsx", "ClipView.tsx", "Ruler.tsx", "LayerRows.tsx", "CaptionLane.tsx", "EmptyBed.tsx"].map((f) => [f, "Timeline"]),
+  ])("every class %s uses exists in %s.module.css", (file, sheet) => {
+    const css = readFileSync(`src/features/timeline/${sheet}.module.css`, "utf8");
     const used = [...new Set([...readFileSync(`src/features/timeline/${file}`, "utf8").matchAll(/styles\.(\w+)/g)].map((m) => m[1]!))];
     expect(used.length).toBeGreaterThan(0);
     expect(used.filter((name) => !new RegExp(`\\.${name}(?![\\w-])`).test(css))).toEqual([]);

@@ -30,13 +30,16 @@ describe("Home", () => {
     expect(await screen.findByRole("note", { name: /^Demo mode\. .*nothing is saved to disk/ })).toHaveTextContent("Demo mode· sample projects, nothing is saved");
   });
 
-  it("lists recents newest first and opens one on Enter", async () => {
+  it("shows the last project large, the rest newest first, and opens with Enter", async () => {
     const user = userEvent.setup();
     renderHome();
     const list = await screen.findByRole("list", { name: "Recent projects" });
     const names = within(list).getAllByRole("listitem").map((li) => li.querySelector(".cardName")?.textContent);
-    expect(names.slice(0, 3)).toEqual(["First walkthrough", "Launch teaser", "Harbor recap"]);
-    within(list).getAllByRole("listitem")[0]!.querySelector("button")!.focus();
+    expect(names.slice(0, 2)).toEqual(["Launch teaser", "Harbor recap"]);
+    const last = screen.getByRole("region", { name: "Last project" });
+    expect(within(last).getByRole("heading", { name: "First walkthrough" })).toBeInTheDocument();
+    expect(last).toHaveTextContent(/Opened /);
+    within(last).getByRole("button", { name: "Continue" }).focus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(store.getState().screen).toBe("editor"));
     expect(store.getState().project?.id).toBe("p-walkthrough");
@@ -61,35 +64,35 @@ describe("Home", () => {
     renderHome();
     await screen.findByText("Launch teaser");
     await user.click(screen.getByRole("button", { name: "More for Launch teaser" }));
-    await user.click(screen.getByRole("button", { name: "Remove from recent" }));
+    await user.click(screen.getByRole("menuitem", { name: "Remove from list" }));
     await waitFor(() => expect(screen.queryByText("Launch teaser")).not.toBeInTheDocument());
-    expect(screen.getByText(/Removed “Launch teaser” from Recent/)).toBeInTheDocument();
+    expect(screen.getByText(/Removed “Launch teaser” from the list/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(await screen.findByText("Launch teaser")).toBeInTheDocument();
   });
 
-  it("menu opens with Shift+F10 and Reveal is disabled with a reason in demo", async () => {
+  it("menu opens with Shift+F10 and Show in folder is off with a reason in demo", async () => {
     const user = userEvent.setup();
     renderHome();
     await screen.findByText("Launch teaser");
     screen.getByText("Launch teaser").closest("button")!.focus();
     await user.keyboard("{Shift>}{F10}{/Shift}");
-    const reveal = screen.getByRole("button", { name: "Reveal in folder" });
-    expect(reveal).toBeDisabled();
+    const reveal = screen.getByRole("menuitem", { name: "Show in folder" });
+    expect(reveal).toHaveAttribute("aria-disabled", "true");
     expect(reveal).toHaveAccessibleDescription(/not available in demo mode/i);
   });
 
   it("a missing project offers Locate and explains demo limits", async () => {
     const user = userEvent.setup();
     renderHome();
-    await screen.findByText("Can't find the project file");
+    await screen.findByText("File not found. Locate");
     await user.click(screen.getByRole("button", { name: "Locate Harbor recap" }));
     expect(screen.getByRole("alert")).toHaveTextContent("needs the Tomada engine");
   });
 
   it("first run shows the drop-target empty state", async () => {
     renderHome(new FixtureClient({ empty: true }));
-    expect(await screen.findByText("No projects yet")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Drop videos to start" })).toBeInTheDocument();
   });
 
   it("Open project explains .toma files need the engine in demo", async () => {
@@ -151,7 +154,7 @@ describe("Home", () => {
 
       await user.type(input, "First walkthrough");
       await user.click(screen.getByRole("button", { name: "Create project" }));
-      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't create the project. A project with this name is already in this folder.");
+      expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t create the project. A project with this name is already in this folder.");
       expect(input).toHaveValue("First walkthrough");
     });
 
@@ -165,7 +168,19 @@ describe("Home", () => {
       await user.click(screen.getByRole("button", { name: "Swap width and height" }));
       expect(screen.getByLabelText("Width in pixels")).toHaveValue("2160");
       expect(screen.getByLabelText("Height in pixels")).toHaveValue("3840");
-      expect(screen.getByText("9:16 · Portrait")).toBeInTheDocument();
+      expect(screen.getByText("9:16, portrait")).toBeInTheDocument();
+    });
+
+    it("Tab goes on from Target duration to Cancel and Create project", async () => {
+      const user = userEvent.setup();
+      renderHome();
+      await screen.findByText("Launch teaser");
+      await user.click(screen.getByRole("button", { name: "New project" }));
+      screen.getByLabelText("Target duration").focus();
+      await user.tab();
+      expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+      await user.tab();
+      expect(screen.getByRole("button", { name: "Create project" })).toHaveFocus();
     });
 
     it("checks a custom size and a target before creating", async () => {

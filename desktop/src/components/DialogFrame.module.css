@@ -1,0 +1,30 @@
+.scrim { position: fixed; inset: 0; z-index: var(--layer-dialog); display: grid; place-items: center; padding: var(--space-16); background: var(--color-scrim); }
+.box {
+  display: flex;
+  flex-direction: column;
+  max-height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-dialog);
+  background: var(--color-dialog);
+  color: var(--color-text);
+  box-shadow: var(--shadow-dialog);
+}
+.head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-8); flex: none; height: 64px; padding: 0 14px 0 var(--space-24); }
+.head[data-alert] { height: auto; padding: var(--space-24) var(--space-24) var(--space-8); }
+.title { min-width: 0; margin: 0; font-size: 18px; line-height: 24px; font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.scroll { flex: 1 1 auto; }
+.body { padding: 0 var(--space-24); }
+.head[data-alert] + .scroll { color: var(--color-text-muted); }
+.body > p { margin: 0 0 var(--space-12); }
+/* Something to say beside the buttons goes first, with margin-inline-end: auto. */
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-8); flex: none; padding: 22px var(--space-24) 20px; }
+.actions[data-alert] { padding-block: var(--space-24); }
+/* It settles into place, and the window behind it dims. From the keyboard it is there at once, and it closes at once. */
+.scrim { transition: opacity 180ms var(--ease-out); }
+.box { transition: transform 180ms var(--ease-out); }
+@starting-style {
+  .scrim { opacity: 0; }
+  .box { transform: translateY(6px); }
+}
+:global(:root[data-input="keyboard"]) :is(.scrim, .box) { transition: none; }

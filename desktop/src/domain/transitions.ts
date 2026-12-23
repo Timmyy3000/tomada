@@ -67,7 +67,7 @@ export function dissolveAt(seq: Sequence, frame: Frames, preview: Transition | n
  * refusals: clips that don't meet, a negative side or both zero, a side longer than its clip, an overlap
  * with the transition at a clip's other end, or a cut that already has one (other than `t` itself).
  */
-export const TITLES = "Titles can't have a transition yet.";
+export const TITLES = "Titles can’t have a transition yet.";
 
 export function transitionProblem(seq: Sequence, t: Transition): string | null {
   const a = seq.clips.find((c) => c.id === t.from);
@@ -75,8 +75,8 @@ export function transitionProblem(seq: Sequence, t: Transition): string | null {
   if (a?.text || b?.text) return TITLES;
   if (!a || !b || !cutOf(seq, t.from, t.to)) return "A transition needs two clips that meet on one picture track.";
   if (t.before < 0 || t.after < 0 || (t.before === 0 && t.after === 0)) return "A transition needs at least one frame.";
-  if (t.before > a.duration) return "It can't start before the first clip does.";
-  if (t.after > b.duration) return "It can't end after the second clip does.";
+  if (t.before > a.duration) return "It can’t start before the first clip does.";
+  if (t.after > b.duration) return "It can’t end after the second clip does.";
   const others = transitionsOf(seq).filter((o) => o.id !== t.id);
   if (others.some((o) => o.from === t.from && o.to === t.to)) return "This cut already has a transition.";
   const into = others.find((o) => o.to === t.from);

@@ -124,7 +124,7 @@ describe("memory", () => {
     const a = video({ codecs: { video: "h264", audio: "aac" } });
     expect(unplayableOf(a, webview2)).toBeNull();
     reportUnplayable(a, errorVerdict(4, "picture")!);
-    expect(unplayableOf(a, webview2)?.reason).toBe("This computer can't decode this file.");
+    expect(unplayableOf(a, webview2)?.reason).toBe("This computer can’t decode this file.");
   });
 
   it("says it with the codec's name when the codec check covers what playback found", () => {

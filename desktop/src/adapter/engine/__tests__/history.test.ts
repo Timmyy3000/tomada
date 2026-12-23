@@ -136,7 +136,7 @@ describe("where Undo stops", () => {
   });
 
   it("doesn't fail with a history that can't be read", async () => {
-    const client = engineAt(5, (id) => toolResult(id, { error: { code: "io", message: "The disk didn't answer" } }, true));
+    const client = engineAt(5, (id) => toolResult(id, { error: { code: "io", message: "The disk didn’t answer" } }, true));
     await client.openProject("p.toma");
     client.showing("p.toma");
     expect(await client.readHistory("p.toma")).toMatchObject({ canUndo: true });
