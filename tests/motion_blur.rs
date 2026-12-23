@@ -146,7 +146,7 @@ fn turning_growing_and_fast_things_blur_with_masks_effects_and_fades() {
     // Each of these is another way the picture and the layer are drawn, and each still blurs.
     for op in [
         json!({ "op": "add_effect", "clip": "car", "effect": "blur", "radius": 4 }),
-        json!({ "op": "set_mask", "clip": "car", "mask": { "shape": "ellipse", "width": 200, "height": 100 } }),
+        json!({ "op": "set_mask", "clip": "car", "mask": { "path": "M100 40H220V130H100Z", "feather": 3 } }),
         json!({ "op": "add_effect", "layer": "box", "effect": "blur", "radius": 4 }),
         json!({ "op": "set_keyframes", "layer": "box", "property": "opacity", "keys": [{ "at": 0, "value": 0.2 }, { "at": 1, "value": 1 }] }),
     ] {
@@ -179,14 +179,17 @@ fn live_and_export_are_the_same_frames() {
     s.edit(json!([{ "op": "set_shutter", "clip": "car", "shutter": 180 }, { "op": "set_shutter", "layer": "box", "shutter": 180 }]));
     s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap();
     let film = ffmpeg(&s.root.0, &["-i", "c.mkv", "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
-    let live = s.ws.live_film(P, None).unwrap();
+    // A live preview keeps no frames.
+    let mut ws = Workspace::without_cache(&s.root.0).unwrap();
+    ws.watch_live();
+    let live = ws.live_film(P, None).unwrap();
     for k in [0, 7, 15, 29, 30, 31] {
         let exported = &film[k as usize * W * H * 3..][..W * H * 3];
         assert!(s.frame(k) == exported, "frame {k}");
-        let shown = s.ws.live_frame(&live, k, (W as u32, H as u32)).unwrap();
+        let shown = ws.live_frame(&live, k, (W as u32, H as u32)).unwrap();
         assert!(shown.chunks_exact(4).zip(exported.chunks_exact(3)).all(|(a, b)| a[..3] == *b), "frame {k} live");
     }
-    s.ws.live_rest();
+    ws.live_rest();
 }
 
 #[test]
