@@ -2,7 +2,7 @@
 
 It's for Macs with **Apple silicon** (M1 or newer) and **macOS 13 or newer**. It doesn't run on Macs with an Intel chip. To check, choose **Apple menu > About This Mac** and look for "Apple M" beside **Chip**.
 
-So far it has only been tried on GitHub's test machines with macOS 15, 26 and 27, never on a Mac on someone's desk. Your report helps a lot.
+So far it has only been tried on GitHub's test machines, never on a Mac on someone's desk. Your report helps a lot.
 
 ## Install it
 
@@ -23,10 +23,15 @@ Only do this with the file from [Tomada's releases](https://github.com/Timmyy300
 
 Tomada uses your own Claude Code or Codex. It finds them when they were installed with their own installer, with Homebrew or with npm. Then choose **Settings > Agent > Connect**. It works with Codex 0.178 to 0.180.
 
+## If the picture stays black
+
+On GitHub's test machines with macOS 26 and 27 the live preview showed no picture. We think that's down to those machines, but we can't be sure yet. If you see a black picture while a film plays, open **Settings > General** and turn off **Live preview**. The film then shows, and exports aren't affected. Please [tell us](#report-a-problem), whichever way it goes.
+
 ## Known not to work
 
 - Tomada tells you about a new version but doesn't install it. To update, drag the new version onto **Applications** and allow it again. It may also tell you about a version that is only out for Windows.
 - There is no version for Intel Macs.
+- If dragging Tomada onto **Applications** does nothing, select Tomada in the window, press Command-C, open your Applications folder and press Command-V.
 - **Settings > Monitoring** can only measure on Windows.
 - Thumbnails of projects on the start page can be missing.
 - What applies to every system is in the [release notes](https://github.com/Timmyy3000/tomada/releases).
