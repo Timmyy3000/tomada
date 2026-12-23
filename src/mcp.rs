@@ -19,7 +19,7 @@ Paths are relative to the workspace root. When the person names a file or folder
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
 Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal; a frame is 1/frame_rate.\n\
-LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are drawn again.\n\
+LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are redrawn.\n\
 CUTS: add_clip with sound true places a file's picture and its sound, linked: an edit of one is one of both. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
 add_transition dissolves over a cut, or opens it in blocks (block_wipe). media_silences and media_peaks find pauses and speech; timeline_inspect lists exact frames, samples and warnings.\n\
 PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). A photo or logo (PNG, JPEG, WebP) is a clip as long as you like: the logo on a higher track, small with set_transform. \
@@ -29,7 +29,7 @@ SHAPES: add_vector takes path data with a fill for a bar, panel or circle of you
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
 GROUPS: layers that belong together, such as a card or a line set word by word, get one group (add_text, add_vector or set_layer). What moves together takes its keys once, on the group with set_group, not on every layer: so does a camera over a page.\n\
-EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, warmth, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. New look: effect_read template, then effect_create and effect_test.\n\
+EFFECTS: add_effect on a clip or layer: blur, colour_adjust (exposure, temperature, contrast, saturation), glow, soft_shadow, or one from effect_list; its numbers take keys. New look: effect_read template, then effect_create and effect_test.\n\
 SOUND: all tracks are summed. set_clip_gain is for a whole clip, set_gain for part of one, such as a word, set_fade for its ends, and keys of property gain, in dB, for a level that moves. For music under a voice, give the voice's track a role with set_track, then set_duck on the music's track. \
 At the end, audio_measure gives loudness and which clip peaks when, and render_range or render_audio with loudness_target (-14 for the web) and limiter sets it.\n\
 CAPTIONS: add_cue burns them in, set_caption_style sets font, colour and outline; captions_export writes .srt or .vtt.\n\
