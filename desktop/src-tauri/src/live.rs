@@ -9,6 +9,9 @@ use tauri::{State, WebviewWindow};
 /// More than the page's ring ever takes (src/live/frames.ts, MOST_BYTES).
 const MOST_BYTES: u64 = 64 << 20;
 
+/// A live engine, and the number of its `open` line.
+type Opening = (u32, i64);
+
 /// `line` as the engine gets it: an `open`, with the memory if there is some. What the webview says of `shared` never counts.
 fn opening(line: &str, shared: Option<(u64, u64)>) -> Result<String, String> {
     let mut open: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
@@ -28,26 +31,36 @@ pub fn live_open(window: WebviewWindow, sidecars: State<'_, Sidecars>, id: u32, 
     opening(&line, None)?;
     let request = serde_json::from_str::<Value>(&line).ok().and_then(|v| v["id"].as_i64()).ok_or("an open line needs an id")?;
     let pid = sidecars.pid(id).ok_or("that process has stopped")?;
-    let shared = if bytes == 0 || bytes > MOST_BYTES { None } else { share(&window, pid, bytes, request) };
+    let shared = if bytes == 0 || bytes > MOST_BYTES { None } else { share(&window, (id, request), pid, bytes) };
     eprintln!("[tomada] live preview: frames through {}", if shared.is_some() { "shared memory" } else { "a local connection" });
     sidecars.write(id, &opening(&line, shared.map(|handle| (handle, bytes)))?)?;
     Ok(shared.is_some())
 }
 
 #[cfg(not(windows))]
-fn share(_: &WebviewWindow, _: u32, _: u64, _: i64) -> Option<u64> {
+fn share(_: &WebviewWindow, _: Opening, _: u32, _: u64) -> Option<u64> {
     None
+}
+
+/// The page no longer reads the memory it got for the line `request` of the engine `id`: this side's hold on it ends too.
+/// Memory made since, for another line or engine, stays.
+#[tauri::command(async)]
+pub fn live_release(window: WebviewWindow, id: u32, request: i64) {
+    #[cfg(windows)]
+    let _ = window.with_webview(move |_| com::release((id, request)));
+    #[cfg(not(windows))]
+    let _ = (window, id, request);
 }
 
 /// Make the memory, post it to the page, and give the process `pid` a handle of its own to it: that handle's number.
 /// WebView2 is only to be called on the window's thread.
 #[cfg(windows)]
-fn share(window: &WebviewWindow, pid: u32, bytes: u64, request: i64) -> Option<u64> {
+fn share(window: &WebviewWindow, opening: Opening, pid: u32, bytes: u64) -> Option<u64> {
     let (done, wait) = std::sync::mpsc::channel();
     window
         .with_webview(move |page| {
             // SAFETY: on the window's thread, with the objects of a page that is open.
-            let made = unsafe { com::share(&page.controller(), &page.environment(), pid, bytes, request) };
+            let made = unsafe { com::share(&page.controller(), &page.environment(), opening, pid, bytes) };
             let _ = done.send(made.map_err(|e| eprintln!("[tomada] live preview: no shared memory, using a local connection: {e}")).ok());
         })
         .ok()?;
@@ -66,10 +79,10 @@ mod com {
 
     thread_local! {
         /// The memory in use. The next `open` takes its place; the page and the engine keep what they have until they let go.
-        static HELD: RefCell<Option<ICoreWebView2SharedBuffer>> = const { RefCell::new(None) };
+        static HELD: RefCell<Option<(super::Opening, ICoreWebView2SharedBuffer)>> = const { RefCell::new(None) };
     }
 
-    pub unsafe fn share(controller: &ICoreWebView2Controller, environment: &ICoreWebView2Environment, pid: u32, bytes: u64, request: i64) -> Result<u64> {
+    pub unsafe fn share(controller: &ICoreWebView2Controller, environment: &ICoreWebView2Environment, opening: super::Opening, pid: u32, bytes: u64) -> Result<u64> {
         let buffer = environment.cast::<ICoreWebView2Environment12>()?.CreateSharedBuffer(bytes)?;
         let mut mapping = HANDLE::default();
         buffer.FileMappingHandle(&mut mapping)?;
@@ -79,9 +92,19 @@ mod com {
         let _ = CloseHandle(engine);
         given?;
         let page = controller.CoreWebView2()?.cast::<ICoreWebView2_17>()?;
-        page.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, &HSTRING::from(format!("{{\"live\":{request}}}")))?;
-        HELD.with(|held| held.replace(Some(buffer)));
+        page.PostSharedBufferToScript(&buffer, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, &HSTRING::from(format!("{{\"live\":{}}}", opening.1)))?;
+        HELD.with(|held| held.replace(Some((opening, buffer))));
         Ok(theirs.0 as usize as u64)
+    }
+
+    /// Call it on the window's thread, as `share` is.
+    pub fn release(opening: super::Opening) {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            if held.as_ref().is_some_and(|(of, _)| *of == opening) {
+                *held = None;
+            }
+        });
     }
 }
 

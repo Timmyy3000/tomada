@@ -5,8 +5,6 @@ import { useEditor, useEditorApi } from "../state/store";
 import { LiveEngine } from "./engine";
 import styles from "./live.module.css";
 
-/** How long the last live picture stays under what the viewer draws itself, while that loads (ms). */
-const STAYS_MS = 1000;
 /** A viewer being resized asks for its new size once it stands still (ms). */
 const RESIZE_MS = 150;
 
@@ -17,8 +15,10 @@ export interface LivePicture {
   here: boolean;
   /** Try again what the engine could not draw. */
   retry: () => void;
-  /** The canvas, for the picture's frame. Null where there is no live preview. */
-  canvas: ReactNode;
+  /** It was the one on screen, and stays behind the viewer's own until that is there. */
+  under: boolean;
+  /** The canvas, for the picture's frame, told whether the viewer's own picture is on screen. Null where there is no live preview. */
+  canvas: (arrived: boolean) => ReactNode;
 }
 
 /**
@@ -45,10 +45,14 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
       said = now;
     });
     live.current = engine;
-    let raf = requestAnimationFrame(function tick() {
-      raf = requestAnimationFrame(tick);
+    // Only while there is something to draw: a paused film costs nothing.
+    let raf = 0;
+    const tick = () => {
+      raf = 0;
       engine.tick(api.getState().frame);
-    });
+      if (engine.busy) engine.wake();
+    };
+    engine.wake = () => void (raf ||= requestAnimationFrame(tick));
     return () => {
       cancelAnimationFrame(raf);
       engine.close();
@@ -92,16 +96,18 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
   const retry = useCallback(() => live.current?.retry(), []);
   const covers = active && !!live.current?.covers;
   const shown = live.current?.shown;
-  const [under, setUnder] = useReducer((_: boolean, now: boolean) => now, false);
-  useEffect(() => {
-    if (covers) return setUnder(true);
-    const t = setTimeout(() => setUnder(false), STAYS_MS);
-    return () => clearTimeout(t);
-  }, [covers]);
+  /** The project whose live picture is still on the canvas, until the viewer's own has taken over. */
+  const behind = useRef<string | null>(null);
+  if (covers) behind.current = project.id;
+  else if (behind.current !== project.id || live.current?.blank) behind.current = null;
   return {
     covers,
     retry,
     here: covers && shown?.frame === at && shown.revision === film.revision,
-    canvas: start ? <canvas ref={canvas} className={styles.live} data-live={covers ? "covers" : under ? "under" : "off"} data-way={live.current?.way ?? undefined} aria-hidden /> : null,
+    under: !covers && behind.current !== null,
+    canvas: (arrived) => {
+      if (arrived && !covers) behind.current = null;
+      return start ? <canvas ref={canvas} className={styles.live} data-live={covers ? "covers" : behind.current ? "under" : "off"} data-way={live.current?.way ?? undefined} aria-hidden /> : null;
+    },
   };
 }

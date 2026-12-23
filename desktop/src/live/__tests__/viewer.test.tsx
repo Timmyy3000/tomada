@@ -1,7 +1,8 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
 import type { TomadaClient } from "../../adapter/client";
+import type { EnginePicture } from "../../adapter/engine/engineClient";
 import { Viewer } from "../../features/viewer/Viewer";
 import { createEditorStore, StoreContext } from "../../state/store";
 import type { LiveTransport } from "../engine";
@@ -20,7 +21,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function shown() {
+async function shown(more: Partial<TomadaClient> = {}) {
   const lines: { do: string; id: number; frame: number; revision: number }[] = [];
   const ring = new MadeUpEngine(1920, 1080);
   let hear: (line: string) => void = () => {};
@@ -36,7 +37,7 @@ async function shown() {
     },
   };
   const start = vi.fn(async () => engine);
-  const client: TomadaClient = Object.assign(new FixtureClient(), { liveEngine: start, livePicture: () => ({ project: "a.toma", revision: 1 }) });
+  const client: TomadaClient = Object.assign(new FixtureClient(), { liveEngine: start, livePicture: () => ({ project: "a.toma", revision: 1 }), ...more });
   const store = createEditorStore(client);
   await store.getState().openProject("p-walkthrough");
   const { container } = render(
@@ -49,6 +50,8 @@ async function shown() {
     store,
     lines,
     exit: () => exit(),
+    still: () => container.querySelector("img[src^=still]"),
+    under: () => container.querySelector("[data-under]"),
     draw: (frame: number) => ring.put({ request: lines.at(-1)!.id, frame, revision: 1, width: 2, height: 2, part: 1, ready: 0, heard: 0 }, new Uint8Array(16)),
     live: () => container.querySelector("canvas[data-live]")!.getAttribute("data-live"),
     footage: () => [...container.querySelectorAll("video")].filter((v) => v.getAttribute("src") && v.style.opacity !== "0"),
@@ -80,4 +83,41 @@ it("goes on with its own picture when the engine stops, the last live one behind
   expect(v.live()).toBe("under");
   expect(v.footage().length).toBeGreaterThan(0);
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps the live picture until the engine's own frame has loaded, and never shows one from before it", async () => {
+  // Words over all of it: only the engine can draw it.
+  let asked: { frame: number; done: (src: string) => void }[] = [];
+  const picture: EnginePicture = {
+    state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [] }, layers: [{ id: "t", kind: "text", text: "Words" }] },
+    fps: { n: 30n, d: 1n },
+    frame: (frame) => new Promise((done) => void asked.push({ frame, done })),
+    stretch: (_from, _to, _key, signal) => new Promise((_done, stopped) => signal.addEventListener("abort", () => stopped(new Error("cancelled")))),
+    drawn: async () => new Map(),
+    room: async () => ({ removed: [], fits: true }),
+    prune: async () => {},
+  };
+  const v = await shown({ enginePicture: () => picture });
+  // The film opens on a still, before there is a live picture.
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  asked[0]!.done("still-first.png");
+  await vi.waitFor(() => expect(v.still()).toBeTruthy());
+  v.draw(v.lines.at(-1)!.frame);
+  await vi.waitFor(() => expect(v.live()).toBe("covers"));
+  act(() => v.store.getState().seek(40));
+  await vi.waitFor(() => expect(v.lines.at(-1)).toMatchObject({ frame: 40 }));
+  v.draw(40);
+  asked = [];
+  act(() => v.exit());
+  // Not the still of the film's opening, nor the footage without its words, nor black.
+  expect(v.still()).toBeNull();
+  expect(v.footage()).toEqual([]);
+  expect(v.live()).toBe("under");
+  await vi.waitFor(() => expect(asked.at(-1)?.frame).toBe(40));
+  asked.at(-1)!.done("still-now.png");
+  await vi.waitFor(() => expect(v.still()?.getAttribute("src")).toMatch(/^still-now/));
+  // It is there, but not loaded.
+  expect(v.live()).toBe("under");
+  fireEvent.load(v.still()!);
+  expect(v.live()).toBe("off");
 });

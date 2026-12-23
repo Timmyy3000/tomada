@@ -8,3 +8,4 @@ public/demo/*.m4a
 public/demo/manifest.json
 screenshots/
 dist-devapp/
+*.tsbuildinfo

@@ -319,7 +319,8 @@ pub fn run() {
             sidecar::sidecar_start,
             sidecar::sidecar_write,
             sidecar::sidecar_kill,
-            live::live_open
+            live::live_open,
+            live::live_release
         ])
         .build(context)
         .expect("error while running Tomada")

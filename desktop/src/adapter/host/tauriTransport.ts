@@ -37,6 +37,7 @@ export function spawnEngine(root: string): Promise<LineTransport> {
 interface WebView2 {
   addEventListener(type: "sharedbufferreceived", cb: (e: SharedBufferEvent) => void): void;
   removeEventListener(type: "sharedbufferreceived", cb: (e: SharedBufferEvent) => void): void;
+  releaseBuffer(memory: ArrayBuffer): void;
 }
 interface SharedBufferEvent {
   additionalData?: { live?: number };
@@ -48,8 +49,14 @@ const BUFFER_WAIT_MS = 2000;
 /** Start `tomada-mcp --live` on the workspace: the engine that draws the live preview (src-tauri/src/live.rs). */
 export async function spawnLiveEngine(root: string): Promise<LiveTransport> {
   const engine = await spawnNative("live", stripVerbatimPrefix(root), "the live preview", "It needs an engine that knows --live.");
+  /** The `open` line each memory came with. */
+  const lines = new WeakMap<ArrayBuffer, number>();
   return {
     ...engine,
+    release(memory) {
+      (window as { chrome?: { webview?: Partial<WebView2> } }).chrome?.webview?.releaseBuffer?.(memory);
+      void invoke("live_release", { id: engine.id, request: lines.get(memory) ?? -1 }).catch(() => {});
+    },
     async open(id, line, bytes) {
       const page = (window as { chrome?: { webview?: Partial<WebView2> } }).chrome?.webview;
       const listens = !!page?.addEventListener;
@@ -65,7 +72,8 @@ export async function spawnLiveEngine(root: string): Promise<LiveTransport> {
         const timer = setTimeout(() => got(null), BUFFER_WAIT_MS);
         const mine = await memory.finally(() => clearTimeout(timer));
         // The engine has it and the page never got it: once more, over a local connection.
-        if (!mine) await invoke("live_open", { id: engine.id, line, bytes: 0 });
+        if (mine) lines.set(mine, id);
+        else await invoke("live_open", { id: engine.id, line, bytes: 0 });
         return mine;
       } finally {
         if (listens) page.removeEventListener?.("sharedbufferreceived", hear);

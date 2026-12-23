@@ -367,6 +367,8 @@ function ViewerBody({ project }: { project: Project }) {
   const [presented, setPresented] = useState<string | null>(null);
   // A video says it has a frame a little before that is on screen: only then what it replaces may go.
   const [arrived, setArrived] = useState<string | null>(null);
+  /** The engine's still that has loaded. */
+  const [stillHere, setStillHere] = useState<string | null>(null);
   useEffect(() => {
     if (presented === null) return;
     const t = setTimeout(() => setArrived(presented), ARRIVES_MS);
@@ -466,8 +468,19 @@ function ViewerBody({ project }: { project: Project }) {
   // The live preview, where there is one, is the whole picture; the rest of this file's pictures step in without it.
   const live = useLivePicture(project, frame, forward, theEngines);
   // Backwards, as a scrub: single frames, the newest place first. Stretches are drawn ahead, not behind.
-  const prepared = useEnginePicture(project, frame, forward, theEngines && !live.covers);
+  const prepared = useEnginePicture(project, frame, forward, theEngines, live.covers);
   const engine = live.covers ? { ...prepared, still: null, holding: false, whole: true, missing: null } : prepared;
+  // Paused where the live picture just went, and the engine's own is being drawn: the live one stays till then, not the
+  // footage without what lies over it.
+  const waiting = live.under && !engine.still && engine.missing === "preparing";
+  // What was on screen before the live picture is not what was there last.
+  useLayoutEffect(() => {
+    if (!live.covers) return;
+    presentedNow.current = lastRight.current = null;
+    setPresented(null);
+    setArrived(null);
+    setStillHere(null);
+  }, [live.covers]);
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
   const dissolve = isSource ? null : dissolveAt(seq, frame, transitionPreview);
@@ -477,7 +490,7 @@ function ViewerBody({ project }: { project: Project }) {
   // paused frame. Before there is one, what is on screen stays: it never goes black. Sound plays on.
   if ((!forward && engine.still) || lastRight.current?.of !== project.id) lastRight.current = null;
   const onScreen = lastPresented.current;
-  const layers: ShownLayer[] = live.covers
+  const layers: ShownLayer[] = live.covers || waiting
     ? []
     : engine.holding
     ? lastRight.current
@@ -643,6 +656,8 @@ function ViewerBody({ project }: { project: Project }) {
 
 
   const empty = !isSource && total === 0;
+  // The viewer's own picture is really on screen, or it has something to say instead: the live one behind it can go.
+  const ownHere = !!failedAsset || !!cantShow || notAllowed || empty || (engine.missing !== null && typeof engine.missing === "object") || (onTop ? stillHere === onTop : topKey ? arrived === topKey : !waiting && !engine.holding);
 
   return (
     <div
@@ -707,8 +722,8 @@ function ViewerBody({ project }: { project: Project }) {
             />
           ))}
           {under && !isSource && <img className={styles.still} style={{ zIndex: -1 }} src={under} alt="" data-under />}
-          {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" />}
-          {live.canvas}
+          {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" onLoad={() => setStillHere(onTop)} />}
+          {live.canvas(ownHere)}
           {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
           <FrameMessages

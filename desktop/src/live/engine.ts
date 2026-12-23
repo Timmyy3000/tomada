@@ -14,6 +14,8 @@ export interface LiveTransport {
   close(): Promise<void> | void;
   /** Send the `open` line `id`, with `bytes` of memory shared with this page: that memory, or null for a local connection. */
   open(id: number, line: string, bytes: number): Promise<ArrayBuffer | null>;
+  /** That memory is not read any more. */
+  release?(memory: ArrayBuffer): void;
 }
 
 /** What the viewer should show. */
@@ -54,7 +56,7 @@ export function sizes(film: LivePlace["film"], view: LivePlace["view"]) {
 }
 
 type Said = { id: number; opened?: { stream?: string }; ended?: object; failed?: { code: string; message: string } };
-type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean };
+type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean; /** The engine can't go on from here: "soon" while frames it drew before still wait. */ failed?: "soon" | "now" };
 
 export class LiveEngine {
   /** The frame on screen, of the open project. Null before the first. */
@@ -76,6 +78,9 @@ export class LiveEngine {
   private view: LiveView | null = null;
   private stream: AbortController | null = null;
   private closed = false;
+  private memory: ArrayBuffer | null = null;
+  /** Set by who calls tick: called when there may be something to draw again (`busy`). */
+  wake: () => void = () => {};
   /** The project whose picture `shown` is. */
   private of: string | null = null;
 
@@ -92,6 +97,21 @@ export class LiveEngine {
     return !this.closed && !!this.engine && !!this.wanted && !!this.shown && this.of === this.wanted.project && this.failures === 0 && !!this.view?.works;
   }
 
+  /** The canvas lost its picture and has none to stay behind another. */
+  get blank(): boolean {
+    return !!this.view && !this.view.works;
+  }
+
+  /** Whether tick has anything to do: it plays, or a picture asked for is still to come. */
+  get busy(): boolean {
+    const [w, a] = [this.wanted, this.asked];
+    if (this.closed || !w || !this.source || !this.view?.works) return false;
+    if (w.playing) return true;
+    if (!a || a.failed || this.failures >= MOST_FAILURES) return false;
+    // A soft first look is followed by the sharp one.
+    return a.frame !== w.frame || !this.shown || this.shown.request !== a.id || this.shown.part !== 1;
+  }
+
   /** Show this place, or nothing (null): something the engine doesn't have, or a viewer nobody sees. */
   show(place: LivePlace | null) {
     if (this.closed) return;
@@ -100,11 +120,13 @@ export class LiveEngine {
     if (!place) {
       if (was && this.asked) this.send({ do: "rest", id: ++this.ids });
       this.asked = null;
+      // Whatever is changed meanwhile, this picture is not shown again as if it were right.
+      this.drop();
       return this.changed();
     }
     // An edit, or another project, may well draw what the last one could not.
     if (was?.revision !== place.revision || was.project !== place.project) this.failures = 0;
-    if (this.of !== null && this.of !== place.project) [this.of, this.shown] = [null, null];
+    if (this.of !== null && this.of !== place.project) this.drop();
     this.go();
     this.changed();
   }
@@ -114,12 +136,17 @@ export class LiveEngine {
     this.failures = 0;
     this.asked = null;
     this.go();
+    this.wake();
+  }
+
+  private drop() {
+    [this.of, this.shown] = [null, null];
   }
 
   /** On every animation frame, with the frame the sound is at. */
   tick(frame: number) {
     const w = this.wanted;
-    if (this.closed || !w || !this.view || !this.source) return;
+    if (this.closed || !w || !this.view?.works || !this.source) return;
     if (this.asked?.play) {
       // Back, or far ahead: a jump, which the engine is asked for anew.
       const { frame: last } = this.asked;
@@ -136,9 +163,14 @@ export class LiveEngine {
       this.counts.shown++;
       this.shown = f;
       this.of = w.project;
-      this.failures = 0;
+      // Frames drawn before the one that can't be don't make it right.
+      if (!this.asked?.failed) this.failures = 0;
       if (this.asked?.id === f.request) Object.assign(this.asked, { answered: true, since: this.now() });
       this.changed();
+    } else if (this.asked?.failed === "soon" && (!this.shown || this.shown.request !== this.asked.id || frame > this.shown.frame)) {
+      // The clock is past the last frame it drew.
+      this.asked.failed = "now";
+      this.fail();
     }
     this.watch(frame);
     // What a scrub left waiting.
@@ -158,9 +190,18 @@ export class LiveEngine {
   close() {
     this.closed = true;
     this.stream?.abort();
-    this.view?.close();
+    this.letGo();
     void this.engine?.close();
     this.engine = null;
+  }
+
+  /** Nothing is read or drawn from here on: the memory the engine shares and the card's go back. */
+  private letGo() {
+    this.view?.close();
+    this.view = null;
+    this.source = null;
+    if (this.memory) this.engine?.release?.(this.memory);
+    this.memory = null;
   }
 
   private send(line: object) {
@@ -176,7 +217,8 @@ export class LiveEngine {
     const { most, asked } = sizes(w.film, w.view);
     const film = `${w.project} ${most.width}x${most.height}`;
     if (this.opened?.key !== film) return void this.open(film, w.project, most);
-    if (!this.opened.ready || !this.source) return;
+    // Without a canvas to draw on nothing is asked for: its return asks.
+    if (!this.opened.ready || !this.source || !this.view?.works) return;
     const key = `${w.revision} ${asked.width}x${asked.height}`;
     const last = this.asked;
     if (last && last.key === key && last.play === w.playing) {
@@ -186,6 +228,7 @@ export class LiveEngine {
     const id = ++this.ids;
     this.asked = { id, key, play: w.playing, frame: w.frame, since: this.now(), answered: false };
     this.source.ask(id, w.frame);
+    this.wake();
     this.send({ do: w.playing ? "play" : "show", id, frame: w.frame, revision: w.revision, ...asked });
   }
 
@@ -214,11 +257,11 @@ export class LiveEngine {
   }
 
   private stopped() {
+    this.letGo();
     this.engine = null;
     // Its picture stands still from now on: the viewer's own plays until a new engine has drawn one.
-    this.shown = null;
+    this.drop();
     this.opened = this.asked = null;
-    this.source = null;
     this.stream?.abort();
   }
 
@@ -229,17 +272,26 @@ export class LiveEngine {
     this.opened = mine;
     this.asked = null;
     const memory = await engine.open(id, JSON.stringify({ do: "open", id, project, ...size }), layout(size.width, size.height)?.bytes ?? 0).catch(() => null);
-    if (this.opened !== mine || this.closed) return;
-    if (memory) this.use(new SharedFrames(memory), "shared memory");
+    if (this.opened !== mine || this.closed) return void (memory && engine.release?.(memory));
+    if (memory) {
+      this.use(new SharedFrames(memory), "shared memory");
+      this.memory = memory;
+    }
     this.go();
   }
 
   private use(source: LiveSource, way: NonNullable<LiveEngine["way"]>) {
     if (this.way !== way) console.info(`Tomada: live preview through ${way}`);
     this.way = way;
-    this.view?.close();
+    this.letGo();
     this.source = source;
-    this.view = new LiveView(this.canvas, source);
+    this.view = new LiveView(this.canvas, source, (works) => {
+      // The canvas is empty now. Once it can be drawn on again the picture is asked for anew: its frame may be gone.
+      this.drop();
+      this.asked = null;
+      if (works) this.go();
+      this.changed();
+    });
   }
 
   private hear(line: string) {
@@ -273,7 +325,11 @@ export class LiveEngine {
     } else if (said.failed && said.id === this.opened?.id) {
       this.opened = null;
       this.fail();
-    } else if (said.failed && said.id === this.asked?.id) this.fail();
+    } else if (said.failed && this.asked && said.id === this.asked.id && !this.asked.failed) {
+      // Playing, the frames before it may still wait: they are shown up to the last.
+      this.asked.failed = this.asked.play ? "soon" : "now";
+      if (!this.asked.play) this.fail();
+    }
   }
 
   /** This place, or the opening, can't be had: the viewer shows its own picture, and the next place is tried. */
@@ -281,6 +337,8 @@ export class LiveEngine {
     this.counts.failed++;
     this.failures++;
     if (this.asked) this.asked.answered = true;
+    // It stays behind what the viewer shows now, and is never taken for the right one again.
+    this.drop();
     this.changed();
   }
 }

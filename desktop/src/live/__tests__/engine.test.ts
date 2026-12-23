@@ -17,6 +17,7 @@ function made() {
     onLine: (cb) => (hear = cb),
     onExit: (cb) => (exit = () => cb(1, "")),
     close: vi.fn(),
+    release: vi.fn(),
     open: async (id, line, bytes) => {
       expect(bytes).toBe(layout(1920, 1080)!.bytes);
       lines.push(JSON.parse(line));
@@ -46,10 +47,12 @@ async function open(first = place) {
   const engine = made();
   let now = 0;
   const start = vi.fn(async () => engine.transport);
-  const live = new LiveEngine(document.createElement("canvas"), start, () => {}, () => now);
+  const canvas = document.createElement("canvas");
+  const live = new LiveEngine(canvas, start, () => {}, () => now);
+  live.wake = vi.fn();
   live.show(first);
   await settled();
-  return { ...engine, live, start, wait: (ms: number) => (now += ms) };
+  return { ...engine, canvas, live, start, wait: (ms: number) => (now += ms) };
 }
 
 describe("the live preview's engine", () => {
@@ -216,6 +219,95 @@ describe("the live preview's engine", () => {
     await settled();
     expect(start).toHaveBeenCalledTimes(1);
     expect(live.covers).toBe(false);
+  });
+
+  it("never shows the picture from before something else was on screen, whatever was edited meanwhile", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+    e.live.show(null);
+    e.live.show({ ...place, revision: 5 });
+    expect(e.live.covers).toBe(false);
+    e.draw(10, e.last().id, 5);
+    e.live.tick(10);
+    expect(e.live.covers).toBe(true);
+  });
+
+  it("never shows the picture from before a failure after the next edit", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    e.live.show({ ...place, frame: 11 });
+    e.say({ id: e.last().id, failed: { code: "render", message: "no" } });
+    e.live.show({ ...place, frame: 11, revision: 5 });
+    expect(e.live.covers).toBe(false);
+  });
+
+  it("plays up to the last frame there is before one that can't be drawn, and then steps aside at once", async () => {
+    const e = await open({ ...place, playing: true });
+    for (const f of [10, 11, 12]) e.draw(f);
+    e.live.tick(10);
+    e.say({ id: e.last().id, failed: { code: "render", message: "no" } });
+    for (const f of [11, 12]) {
+      e.live.tick(f);
+      expect(e.live.shown!.frame).toBe(f);
+      expect(e.live.covers).toBe(true);
+    }
+    e.live.tick(13);
+    expect(e.live.covers).toBe(false);
+    expect(e.live.counts.failed).toBe(1);
+    e.live.tick(14);
+    expect(e.live.counts.failed).toBe(1);
+    // A jump past it is asked for as ever.
+    e.live.tick(100);
+    e.draw(100);
+    e.live.tick(100);
+    expect(e.live.covers).toBe(true);
+  });
+
+  it("steps aside while the canvas is lost, and asks for the picture again once it is back", async () => {
+    const e = await open();
+    e.draw(10);
+    e.live.tick(10);
+    const { id } = e.last();
+    e.canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    expect(e.live.covers).toBe(false);
+    expect(e.live.blank).toBe(true);
+    expect(e.live.busy).toBe(false);
+    e.live.show({ ...place, frame: 12 });
+    expect(e.last().id).toBe(id);
+    e.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(e.last()).toMatchObject({ do: "show", frame: 12 });
+    e.draw(12);
+    e.live.tick(12);
+    expect(e.live.covers).toBe(true);
+  });
+
+  it("has something to do only while it plays or a picture is still to come", async () => {
+    const e = await open();
+    expect(e.live.wake).toHaveBeenCalled();
+    expect(e.live.busy).toBe(true);
+    e.draw(10);
+    e.live.tick(10);
+    expect(e.live.busy).toBe(false);
+    e.live.show({ ...place, frame: 11 });
+    expect(e.live.busy).toBe(true);
+    e.say({ id: e.last().id, failed: { code: "render", message: "no" } });
+    expect(e.live.busy).toBe(false);
+    e.live.show({ ...place, frame: 11, playing: true });
+    expect(e.live.busy).toBe(true);
+    e.live.show(null);
+    expect(e.live.busy).toBe(false);
+  });
+
+  it("gives the memory back when it reads it no more", async () => {
+    const e = await open();
+    e.live.close();
+    expect(e.transport.release).toHaveBeenCalledTimes(1);
+    const again = await open();
+    again.exit();
+    expect(again.transport.release).toHaveBeenCalledTimes(1);
   });
 
   it("rests while nothing is to be shown, and stops with the viewer", async () => {
