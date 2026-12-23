@@ -1738,6 +1738,17 @@ pub fn sampled_fingerprint(file: &Path, size: u64) -> std::io::Result<String> {
 mod probe_tests {
     use super::*;
 
+    /// As far as [`reach`] says for its pixels, however many bytes each takes.
+    #[test]
+    fn a_decoder_is_read_forward_as_far_with_transparency_as_without() {
+        let far = reach(1920 * 1080);
+        for clear in [None, Some("prores")] {
+            let reader = FrameReader::open("none.mov".as_ref(), 1920, 1080, 0, 200, None, None, clear).unwrap();
+            // It stands one before its first frame.
+            assert!(reader.serves(far - 1, 200) && !reader.serves(far, 200), "{clear:?}");
+        }
+    }
+
     /// Every source file is opened by [`input`], with its limits. A new call
     /// that names one itself is found here: only the encoder, whose two inputs
     /// are the engine's own and of a format it states, may write `-i`.
