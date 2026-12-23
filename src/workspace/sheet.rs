@@ -154,6 +154,8 @@ fn cuts(state: &State, of: Option<&str>, out: &mut Happens) -> Result<()> {
     let hidden = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
     let clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c.track)).collect();
     let mut dissolved = HashSet::new();
+    // Of a group, those of every clip in it.
+    let ours = |id: &str| ours(id) || clips.iter().any(|c| c.id == id && of.zip(c.group.as_deref()).is_some_and(|(of, path)| groups::within(path, of)));
     for t in &tl.transitions {
         let Some(from) = clips.iter().find(|c| c.id == t.from) else { continue };
         let cut = from.start.plus(from.duration)?;
@@ -236,7 +238,7 @@ fn keys(state: &State, of: Option<&str>, out: &mut Happens) -> Result<()> {
         }
     }
     let hidden = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
-    for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c.track) && of.is_none_or(|of| of == c.id)) {
+    for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c.track) && of.is_none_or(|of| of == c.id || c.group.as_deref().is_some_and(|path| groups::within(path, of)))) {
         let mut own = Happens { first: out.first.max(frame(c.start)?), end: out.end.min(frame(c.start.plus(c.duration)?)?), at: BTreeMap::new() };
         if !c.keyframes.is_empty() {
             own.note(own.first, format!("first of {}", c.id));
@@ -305,6 +307,7 @@ impl Workspace {
     ) -> Result<FrameSheet> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         let rate = timeline::of(&state)?.frame_rate;
         let library = self.library(&conn)?;
         let Chosen { frames, why, next } = moments.chosen(&state)?;

@@ -182,7 +182,7 @@ fn a_group_is_what_its_layers_say() {
         (json!({ "op": "set_layer", "layer": "c", "group": " a" }), "is not a group"),
         (json!({ "op": "set_layer", "layer": "c", "group": "a/b/c/d/e/f/g/h/i" }), "is not a group"),
         (json!({ "op": "set_layer", "layer": "c", "group": null }), "changes nothing"),
-        (json!({ "op": "set_group", "group": "card", "hidden": true }), "no layer is in a group \"card\""),
+        (json!({ "op": "set_group", "group": "card", "hidden": true }), "nothing is in a group \"card\""),
     ] {
         s.refused(op, says);
     }

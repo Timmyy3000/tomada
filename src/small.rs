@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use crate::image::Rgba;
 use crate::media::{Jpegs, Seek};
@@ -42,6 +43,8 @@ struct Kept {
     todo: VecDeque<Piece>,
     /// Pieces begun, by media and first frame. One that failed is not tried again.
     begun: HashSet<(String, i64)>,
+    /// The piece copied right now.
+    making: Option<(String, i64)>,
     /// How far each piece the film shows is from the playhead, in frames of the film.
     near: HashMap<(String, i64), i64>,
     /// Counts the times that what is wanted ended, with a piece half done.
@@ -152,6 +155,20 @@ impl Small {
         picture(&jpeg)
     }
 
+    /// [`Small::get`], waiting up to `long` for one that is being made.
+    pub fn get_soon(&self, media: &str, frame: i64, long: Duration) -> Option<Rgba> {
+        let piece = (media.to_string(), frame.div_euclid(PIECE) * PIECE);
+        let until = Instant::now() + long;
+        loop {
+            // Asked before it is looked for, as the last one comes just before the piece is done.
+            let coming = self.desk.look().making.as_ref() == Some(&piece) && Instant::now() < until;
+            match self.get(media, frame) {
+                None if coming => std::thread::sleep(Duration::from_millis(4)),
+                found => return found,
+            }
+        }
+    }
+
     /// Frames copied, and the bytes they take.
     pub fn held(&self) -> (usize, usize) {
         let kept = self.desk.look();
@@ -179,6 +196,7 @@ fn work(desk: &Desk) {
     loop {
         let (piece, key, halts) = {
             let mut kept = desk.look();
+            kept.making = None;
             loop {
                 if kept.closed {
                     return;
@@ -192,6 +210,7 @@ fn work(desk: &Desk) {
                             continue;
                         }
                         kept.begun.insert(key.clone());
+                        kept.making = Some(key.clone());
                         break (piece, key, kept.halts);
                     }
                     None => kept = desk.rung.wait(kept).unwrap_or_else(|e| e.into_inner()),

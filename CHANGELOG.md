@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased, with contract 0.52.0
+
+- **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).
+- Such a group is hidden, with its sound silent, locked, trimmed, renamed, taken apart and removed like one of layers.
+- `move_group` with `push` moves what comes later along, whole parts with their captions and titles.
+- Contract 0.52.0. An older engine answers `newer_format` for a project with clips or captions in a group.
+
+## Unreleased, with contract 0.51.0
+
+- **Faster, slower and backwards.** `set_speed` plays a clip with its sound at any speed from 1/100 to 100, backwards below 0, or makes it last exactly as long as you say. The pitch follows, as from a tape. See [speed](docs/speed.md).
+- **Freeze a frame.** `set_speed` with `speed` 0 holds a frame of a clip for as long as you say, from its middle or its end. The sound goes on under it, or waits. See [speed](docs/speed.md).
+- Contract 0.51.0. An older engine answers `newer_format` for a project with a clip that has a speed or holds a frame.
+
+## Unreleased
+
 ## 0.5.0 (24 December 2026)
 
 A clip and its sound stay together as you edit.
