@@ -127,7 +127,7 @@ fn drawn_with_its_transparency(name: &str, overlay: &str) {
     let done = s.edit(json!([clip("o", &over, 1, 0, 4)]));
     assert_eq!(done["ops"][0]["clear"], json!(true));
     near(s.thirds(10), [RED, [128, 0, 0], BLACK], "over nothing");
-    s.edit(json!([clip("b", &blue, 0, 0, 4), { "op": "add_clip", "id": "s", "media": over, "stream": "audio", "track": 0, "start": 0, "duration": 4 }]));
+    s.edit(json!([clip("b", &blue, 0, 0, 4), { "op": "add_clip", "id": "s", "media": over, "stream": "audio", "track": 0, "start": 0, "duration": 3 }]));
     assert!(s.clips().iter().all(|c| c["clear"].is_null() == (c["id"] != "o")), "only the video clip of it is marked");
     near(s.thirds(10), [RED, BOTH, BLUE], "over blue");
 
