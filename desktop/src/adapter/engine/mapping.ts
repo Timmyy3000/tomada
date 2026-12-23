@@ -636,7 +636,7 @@ export interface EditContext {
   keepsLinks?: boolean;
   /** The engine has set_speed (0.51.0). */
   setsSpeed?: boolean;
-  /** Its groups can hold clips and captions (0.51.0). */
+  /** Its groups can hold clips and captions (0.52.0). */
   groupsClips?: boolean;
 }
 

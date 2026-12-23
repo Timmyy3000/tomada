@@ -910,7 +910,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(keys()).toEqual([[0, 100]]);
   });
 
-  it("makes a part of the film, moves, names, hides and locks it, and takes it apart (0.51.0)", async () => {
+  it("makes a part of the film, moves, names, hides and locks it, and takes it apart (0.52.0)", async () => {
     await fresh();
     if (a.unsupported("group")) return;
     const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });

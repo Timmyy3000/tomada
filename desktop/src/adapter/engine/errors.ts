@@ -104,7 +104,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^Replacing characters .* would cut through or empty the named range/i, say: () => "Couldn’t change that text: it would break a styled part of it." },
   // Hide and lock (0.41).
   { re: /^(Video|Audio) track (\d+) is locked; unlock it/i, say: ([stream, n]) => `${trackName(stream!, n!)} is locked. Unlock it first.` },
-  // Groups with clips and captions in them (0.51.0).
+  // Groups with clips and captions in them (0.52.0).
   { re: /^(?:Clip|Caption) "[^"]*" of group "([^"]*)" would (?:start at .* before the timeline|be at)/i, say: ([group]) => `“${group}” can’t go there: another clip or caption is in the way, or the film begins.` },
   { re: /^(?:Clip|Caption) "[^"]*"(?: would come into what)? is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^A transition of a clip is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },

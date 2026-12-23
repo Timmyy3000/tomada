@@ -670,7 +670,7 @@ export class EngineClient implements TomadaClient {
 
   /** Whether its groups can hold clips and captions. */
   private get groupsClips(): boolean {
-    return !this.olderThan("0.51.0");
+    return !this.olderThan("0.52.0");
   }
 
   /** Whether it has set_speed. An engine of 0.50.0 went out without. */

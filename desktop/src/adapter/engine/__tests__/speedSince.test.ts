@@ -12,6 +12,7 @@ describe("the speed of a clip, and groups with clips", () => {
     };
     expect(offered("0.49.0")).toEqual([]);
     expect(offered("0.50.0")).toEqual(["link", "captionLook"]);
-    expect(offered("0.51.0")).toEqual(["speed", "hold", "group", "moveGroup", "link", "captionLook"]);
+    expect(offered("0.51.0")).toEqual(["speed", "hold", "link", "captionLook"]);
+    expect(offered("0.52.0")).toEqual(["speed", "hold", "group", "moveGroup", "link", "captionLook"]);
   });
 });
