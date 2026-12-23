@@ -1,0 +1,37 @@
+name: Mac app trial
+
+# Starts a .dmg that mac-app.yml made on a clean Mac and takes pictures. The run it comes from is in .mac-run.
+on:
+  push:
+    branches: ["ci/mac-try*"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mac-try-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ffmpeg-pinned
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$(cat .mac-run)" --name tomada-mac --dir dmg
+          shasum -a 256 dmg/*.dmg
+          brew install --quiet cliclick
+      - run: bash desktop/scripts/mac-try.sh dmg/*.dmg "$RUNNER_TEMP/shots"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: mac-shots
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
