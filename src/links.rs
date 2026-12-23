@@ -85,7 +85,7 @@ fn cut_at(tl: &Timeline, at: &Option<Time>, frame: &Option<i64>) -> Option<Time>
 }
 
 /// `wanted`, or the same with a number, that no clip has.
-fn free_id(tl: &Timeline, wanted: String, taken: &[String]) -> String {
+pub(crate) fn free_id(tl: &Timeline, wanted: String, taken: &[String]) -> String {
     let used = |id: &str| tl.clips.iter().any(|c| c.id == id) || taken.iter().any(|t| t == id);
     let short: String = wanted.chars().take(58).collect();
     std::iter::once(short.clone()).chain((2..).map(|n| format!("{short}-{n}"))).find(|id| !used(id)).expect("one is free")
@@ -247,7 +247,8 @@ impl<'a> Links<'a> {
                 steps.extend(link.iter().flat_map(|link| relinked(&left, link, id)));
                 Ok(steps)
             }
-            Op::GroupRange { group, clips, cues, layers } => {
+            Op::GroupRange { start, end, split, .. } if start.is_some() || end.is_some() || *split => crate::stretch::spread(self, state, op, rev, nth, check),
+            Op::GroupRange { group, clips, cues, layers, .. } => {
                 // Linked clips are in one group or in none.
                 let mut all = clips.clone();
                 for clip in clips.iter().filter_map(find) {
@@ -259,7 +260,7 @@ impl<'a> Links<'a> {
                         }
                     }
                 }
-                Ok(only(Op::GroupRange { group: group.clone(), clips: all, cues: cues.clone(), layers: layers.clone() }))
+                Ok(only(Op::GroupRange { group: group.clone(), start: None, end: None, split: false, clips: all, cues: cues.clone(), layers: layers.clone() }))
             }
             Op::RemoveClip { id, alone: false } => {
                 let mut steps = only(op.clone());

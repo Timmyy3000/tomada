@@ -284,3 +284,93 @@ fn a_part_is_renamed_and_removed_whole() {
     let said = s.refused(json!([{ "op": "move_group", "group": "part 3", "by": 5 }]));
     assert!(said.contains("audio track 0 is locked"), "{said}");
 }
+
+#[test]
+fn a_stretch_of_time_goes_in_whole_and_what_does_not_is_told_first() {
+    let mut s = Studio::new("range");
+    let film = s.film.clone();
+    // Two shots in 4 .. 8 with their sound, one that begins sooner, whose sound begins sooner still, and music under it all.
+    s.edit(json!([
+        { "op": "add_clip", "id": "early", "media": film, "stream": "video", "track": 0, "start": 0, "duration": 4, "sound": 0 },
+        { "op": "add_clip", "id": "one", "media": film, "stream": "video", "track": 0, "start": 4, "source_in": 4, "duration": 2, "sound": 0 },
+        { "op": "add_clip", "id": "two", "media": film, "stream": "video", "track": 0, "start": 6, "source_in": 6, "duration": 2, "sound": 0 },
+        { "op": "add_clip", "id": "over", "media": film, "stream": "video", "track": 1, "start": 5, "source_in": 9, "duration": 1, "sound": 2 },
+        { "op": "trim_clip", "id": "over-sound", "edge": "start", "to": 3, "alone": true },
+        { "op": "add_clip", "id": "music", "media": film, "stream": "audio", "track": 1, "start": 0, "duration": 12 },
+        { "op": "set_captions", "captions": { "cues": [{ "id": "in", "start": 4, "end": 5, "text": "In" }, { "id": "half", "start": 7, "end": 9, "text": "Half" }, { "id": "before", "start": 0, "end": 4, "text": "Before" }] } },
+        { "op": "add_text", "id": "head", "text": "A", "font": "DM Sans 700", "size_px": 12, "x": 4, "y": 16, "start": 4, "duration": 2, "group": "card/head" },
+        { "op": "add_text", "id": "line", "text": "B", "font": "DM Sans 700", "size_px": 12, "x": 4, "y": 30, "start": 5, "duration": 3, "group": "card" },
+        { "op": "set_group", "group": "card", "keyframes": [{ "property": "opacity", "keys": [{ "at": 4, "value": 0 }, { "at": 5, "value": 1 }] }] },
+        { "op": "add_text", "id": "logo", "text": "L", "font": "DM Sans 700", "size_px": 12, "x": 50, "y": 30 },
+        { "op": "add_text", "id": "mark", "text": "M", "font": "DM Sans 700", "size_px": 12, "x": 50, "y": 10, "start": 4, "duration": 1, "group": "marks" },
+        { "op": "add_text", "id": "late", "text": "M", "font": "DM Sans 700", "size_px": 12, "x": 50, "y": 10, "start": 20, "duration": 1, "group": "marks" }
+    ]));
+    let before = s.hash();
+    let done = s.edit(json!([{ "op": "group_range", "group": "fight", "start": 4, "end": 8 }]));
+    assert_eq!(done["notes"][0], "LEFT OUT of group \"fight\": 3 clips (\"over\", \"music\", \"over-sound\"), 1 caption (\"half\"), 2 layers (\"logo\", \"mark\") not wholly in 4 .. 8 s (2 of them because of what they are linked or grouped with). split true cuts the clips there");
+    assert_eq!(done["notes"][1], "put in group \"fight\": 4 clips (\"one\", \"two\", \"one-sound\" and 1 more), 1 caption (\"in\"), 2 layers (\"head\", \"line\")");
+    // Stored by name; the card goes in whole, with its keys.
+    assert_eq!(
+        done["ops"],
+        json!([{ "op": "rename_group", "group": "card", "to": "fight/card" }, { "op": "group_range", "group": "fight", "clips": ["one", "two", "one-sound", "two-sound"], "cues": ["in"] }])
+    );
+    // The same again puts nothing in.
+    let said = s.refused(json!([{ "op": "group_range", "group": "fight", "start": 4, "end": 8 }]));
+    assert!(said.contains("nothing more lies wholly in 4 .. 8 s") && said.contains("3 clips"), "{said}");
+    // With a batch id, a second time it says the same.
+    let hash = s.hash();
+    s.step("edit_undo");
+    assert_eq!(s.hash(), before);
+    s.step("edit_redo");
+    assert_eq!(s.hash(), hash);
+    s.step("edit_undo");
+
+    // Cut there, all of the picture and sound is in it. Captions and layers are not cut.
+    let args = json!({ "expected_revision": s.head, "batch_id": "cut", "ops": [{ "op": "group_range", "group": "fight", "start": 4, "end": 8, "split": true }] });
+    let first = s.call("edit_apply", args.clone()).unwrap();
+    s.head = first["revision"].as_i64().unwrap();
+    let said = first["notes"][0].as_str().unwrap();
+    assert!(said.starts_with("LEFT OUT of group \"fight\": 1 caption (\"half\"), 2 layers") && !said.contains("split"), "{}", first["notes"]);
+    assert_eq!(s.call("edit_apply", args).unwrap()["notes"], first["notes"], "a retry says the same");
+    let clips = s.state().timeline.unwrap().clips;
+    let t = |n: i64| Time::int(n);
+    for c in &clips {
+        let inside = c.start >= t(4) && c.start.plus(c.duration).unwrap() <= t(8);
+        assert_eq!(c.group.as_deref(), inside.then_some("fight"), "{} at {}", c.id, c.start);
+    }
+    // The music in three pieces and the sound of `over` in two, of which only the later is linked with its picture.
+    assert_eq!((clips.iter().filter(|c| c.track == 1 && c.stream == tomada::Stream::Audio).count(), clips.len()), (3, 12));
+    let link = |id: &str| clips.iter().find(|c| c.id == id).unwrap().link.clone();
+    assert!(link("over") == link("over-sound-from-4") && link("over") != link("over-sound"));
+    s.edit(json!([{ "op": "move_group", "group": "fight", "by": 100 }]));
+    assert_eq!((s.at("one").0, s.at("over-sound-from-4").0, s.at("over-sound")), (t(104), t(104), (t(3), t(4))));
+    s.call("project_replay", json!({})).unwrap();
+    for _ in 0..2 {
+        s.step("edit_undo");
+    }
+    assert_eq!(s.hash(), before);
+
+    for (op, says) in [
+        (json!({ "start": 8, "end": 4 }), "must be after"),
+        (json!({ "start": 4 }), "needs a group and start and end"),
+        (json!({ "start": 4, "end": 8, "clips": ["one"] }), "not both"),
+        (json!({ "start": 30, "end": 31 }), "nothing lies wholly in 30 .. 31 s to put in group \"x\": 1 layer"),
+        (json!({}), "group_range needs clips, cues or layers"),
+    ] {
+        let mut op = op;
+        (op["op"], op["group"]) = (json!("group_range"), json!("x"));
+        let said = s.refused(json!([op]));
+        assert!(said.contains(says), "{said}");
+    }
+}
+
+#[test]
+fn of_many_left_out_a_few_are_named_and_all_counted() {
+    let mut s = Studio::new("many");
+    let film = s.film.clone();
+    let clip = |i: i64| json!({ "op": "add_clip", "id": format!("n{i}"), "media": film, "stream": "video", "track": i, "start": i, "duration": 20 });
+    s.edit(json!((0..30).map(clip).chain([json!({ "op": "add_clip", "id": "in", "media": film, "stream": "audio", "track": 0, "start": 31, "duration": 1 })]).collect::<Vec<_>>()));
+    let done = s.edit(json!([{ "op": "group_range", "group": "x", "start": 0, "end": 32 }]));
+    let said = done["notes"][0].as_str().unwrap();
+    assert!(said.starts_with("LEFT OUT of group \"x\": 17 clips (\"n13\", \"n14\", \"n15\" and 14 more)") && said.len() < 200, "{said}");
+}

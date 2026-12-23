@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.50.0";
+pub const CONTRACT_VERSION: &str = "0.51.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -1384,8 +1384,19 @@ pub enum Op {
     /// then moved, hidden, locked, trimmed or removed as one. `group: null`
     /// takes them out of the one they are in. Clips linked with one that is
     /// named go along.
+    ///
+    /// With `start` and `end` it takes all that lies wholly between them, and
+    /// says what does not. The stored form names each thing.
     GroupRange {
         group: Option<String>,
+        /// Timeline seconds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+        /// Cut the clips that lie over `start` or `end` there.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        split: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         clips: Vec<String>,
         /// Captions, by the ids of their cues.

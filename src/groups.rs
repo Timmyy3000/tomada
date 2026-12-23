@@ -263,7 +263,7 @@ fn step(state: &State, by: Option<Time>, frames: Option<i64>) -> Result<Option<T
 }
 
 /// When a layer is on screen: from, and until, if it ends.
-fn times(layer: &Layer) -> Result<(Time, Option<Time>)> {
+pub(crate) fn times(layer: &Layer) -> Result<(Time, Option<Time>)> {
     let (start, duration) = layer.time().unwrap_or((Time::ZERO, None));
     Ok((start, duration.map(|d| start.plus(d)).transpose()?))
 }
@@ -346,7 +346,10 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 footage: None,
             }
         }
-        Op::GroupRange { group, clips, cues, layers } => {
+        Op::GroupRange { group, start, end, split, clips, cues, layers } => {
+            if start.is_some() || end.is_some() || *split {
+                return Err(invalid("a stretch comes to other edits; it is not one itself"));
+            }
             check_path(group.as_deref())?;
             let names = [("clips", clips), ("cues", cues), ("layers", layers)];
             if names.iter().all(|(_, ids)| ids.is_empty()) {

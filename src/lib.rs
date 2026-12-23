@@ -59,6 +59,7 @@ mod stall;
 pub mod state;
 pub mod still;
 pub mod store;
+mod stretch;
 pub mod stroke;
 pub mod svg;
 pub mod telling;
