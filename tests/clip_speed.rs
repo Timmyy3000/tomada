@@ -310,8 +310,8 @@ fn a_clip_lasts_exactly_as_long_as_it_is_to() {
         close(s.hears(at), at * speed);
     }
     // Any window of it is that of the whole mix, bit for bit, and a mix without the cache.
-    let whole = s.ws.render_pcm_window(P, s.head, 0, 136_000, None, None, true).unwrap().pcm;
-    for first in [0i64, 10_000, 44_000] {
+    let whole: String = [0, 48_000].map(|first| s.ws.render_pcm_window(P, s.head, first, 48_000, None, None, true).unwrap().pcm).concat();
+    for first in [0i64, 10_000, 15_900, 30_000] {
         // Three samples are 24 bytes, and 32 letters.
         let part = s.ws.render_pcm_window(P, s.head, first * 3, 3_000, None, None, false).unwrap().pcm;
         assert!(whole[first as usize * 32..][..32_000] == part[..], "from sample {}", first * 3);
