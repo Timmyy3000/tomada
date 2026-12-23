@@ -1,5 +1,6 @@
 import { dissolveAt } from "../../domain/transitions";
 import { stackOf } from "./frameStack";
+import type { HistoryPage, HistoryRow } from "../../domain/history";
 import { batchId, PERSON, stepsOf, type Lost, type Row, type Step, type Steps } from "./steps";
 import type { EditOp } from "../../domain/edits";
 import { hash as nameOf } from "../../domain/hash";
@@ -154,7 +155,7 @@ const PEAKS_TIMEOUT_MS = 60_000;
 /** A frame waits for the engine to start and for the stretch before it to stop; a stretch can be heavy. */
 const PICTURE_TIMEOUT_MS = 120_000;
 
-type SideEngine = "peaks" | "agent" | "picture" | "layers";
+type SideEngine = "peaks" | "agent" | "agent-claude" | "agent-codex" | "picture" | "layers";
 
 /** The engine's own picture of a project at the revision shown (render_png, render_range). */
 export interface EnginePicture {
@@ -190,6 +191,28 @@ interface Watch {
 }
 
 type History = Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">;
+
+/** How many steps History asks for at once. */
+const HISTORY_PAGE = 100;
+
+/** A step in history_list's pages (contract 0.45.0). */
+interface EngineStep {
+  revision: number;
+  parent?: number;
+  kind: string;
+  undoes?: number;
+  redoes?: number;
+  restores?: number;
+  label?: string;
+  author?: string;
+  at?: string;
+  changes?: NonNullable<HistoryRow["changes"]>;
+}
+function historyRow(s: EngineStep): HistoryRow {
+  const of = s.undoes ?? s.redoes ?? s.restores;
+  const at = s.at === undefined ? NaN : Date.parse(s.at);
+  return { id: s.revision, kind: s.kind, ...(s.parent === undefined ? {} : { parent: s.parent }), ...(of === undefined ? {} : { of }), ...(s.label ? { label: s.label } : {}), ...(s.author ? { author: s.author } : {}), ...(Number.isNaN(at) ? {} : { at }), ...(s.changes ? { changes: s.changes } : {}) };
+}
 
 /** The edits `steps` made, once more, in the order given. */
 const opsOf = (ops: ReadonlyMap<number, EngineOp[]>, steps: readonly Step[]): EngineOp[] => steps.flatMap((s) => ops.get(s.root) ?? []);
@@ -350,10 +373,11 @@ export class EngineClient implements TomadaClient {
   /**
    * An agent's Tomada tool call (agent-host/bridge.ts), run on an engine of its own. Never this client's: the watch
    * skips this client's own edits, so the open timeline catches the agent's like any other client's (project_watch).
+   * Each provider has its own, whose name the engine keeps with its steps: History says whose they are.
    */
-  agentTools(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal): Promise<unknown> {
+  agentTools(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal, provider?: "claude" | "codex"): Promise<unknown> {
     if (this.closing) return Promise.reject(new EngineError("cancelled", "The client is closed."));
-    const engine = this.sideEngine("agent", "agent's engine");
+    const engine = this.sideEngine(provider ? `agent-${provider}` : "agent", "agent's engine");
     if (!engine) return Promise.reject(new EngineError("unsupported", "Tomada's tools need an engine of their own, which this app can't start."));
     return engine.then((m) => m.forward(method, params, signal));
   }
@@ -865,7 +889,10 @@ export class EngineClient implements TomadaClient {
   private async learn(p: Open, mcp: McpClient = this.mcp): Promise<Map<number, EngineOp[]>> {
     const { revisions } = await mcp.callTool<{ revisions: (Row & { ops?: EngineOp[] })[] }>("history_list", { project: p.rel });
     const { rows } = this.visits.get(p.rel)!;
-    for (const { ops: _ops, ...row } of revisions) rows.set(row.revision, row);
+    for (const { ops, ...row } of revisions) {
+      const back = ops?.find((o) => (o as { op: string }).op === "restore_state") as unknown as { revision: number } | undefined;
+      rows.set(row.revision, back && row.kind === "edit" ? { ...row, restores: back.revision } : row);
+    }
     return new Map(revisions.map((r) => [r.revision, r.ops ?? []]));
   }
 
@@ -905,6 +932,57 @@ export class EngineClient implements TomadaClient {
   }
 
   /**
+   * One new step that makes everything as it was at `revision`; what came after it stays in the history, and one undo
+   * takes the step back. Null when it is all like that already.
+   */
+  private async restore(projectId: Id, p: Open, revision: number, batch: string): Promise<EditResult | null> {
+    let r: Pick<EngineUndo, "revision" | "state_hash">;
+    try {
+      r = await this.mcp.callTool<Pick<EngineUndo, "revision" | "state_hash">>("edit_undo", { project: p.rel, expected_revision: p.head, to: revision, batch_id: batch });
+    } catch (e) {
+      if (e instanceof EngineError && e.code === "invalid_op" && /\bchanges nothing\b/.test(e.message)) return null;
+      throw e;
+    }
+    this.note(projectId, { revision: r.revision, parent: p.head, kind: "edit", label: null, batch_id: batch, restores: revision, state_hash: r.state_hash });
+    const fps = p.seq.fps;
+    await this.refresh(projectId, p);
+    return this.result(p, fps);
+  }
+
+  goTo(projectId: Id, revision: number): Promise<EditResult | null> {
+    return this.inOrder(async () => {
+      const p = await this.require(projectId);
+      if (this.historyOf(p).canRedo) await this.steps(p).catch(() => null);
+      return this.restore(projectId, p, revision, this.newId());
+    });
+  }
+
+  /** A page of the project's steps, the newest first. Read beside whatever else the engine is asked: an old one takes it a moment. */
+  async historyPage(projectId: Id, before?: number): Promise<HistoryPage> {
+    const p = await this.require(projectId);
+    const mcp = (await this.sideEngine("peaks", "waveform engine")?.catch(() => undefined)) ?? this.mcp;
+    const page = await mcp.callTool<{ steps?: EngineStep[]; next?: number }>("history_list", { project: p.rel, limit: HISTORY_PAGE, ...(before === undefined ? {} : { before }) });
+    return { rows: (page.steps ?? []).map(historyRow), ...(page.next === undefined ? {} : { next: page.next }) };
+  }
+
+  /**
+   * A group's steps made again, the first made first. One that went back decides all before it, and only the engine
+   * makes such a step: the last of those is made by itself, then the rest as one step. Null when all is so already.
+   */
+  private async makeAgain(projectId: Id, p: Open, ops: ReadonlyMap<number, EngineOp[]>, again: readonly Step[], label: string, by: number): Promise<EditResult | null> {
+    const i = again.findLastIndex((s) => s.restores !== undefined);
+    const rest = again.slice(i + 1);
+    const went = i < 0 ? null : await this.restore(projectId, p, again[i]!.restores!, batchId.back(by, this.newId(), rest.length ? i + 1 : undefined));
+    try {
+      return (await this.commitRest(projectId, p, opsOf(ops, rest), label, batchId.back(by, this.newId()))) ?? went;
+    } catch (e) {
+      // What is made stays made, and is shown; the rest can still be brought back.
+      if (went && e instanceof EngineError && e.code === "invalid_op") return { ...went, brought: i === 0 ? "one step" : `${i + 1} steps` };
+      throw e;
+    }
+  }
+
+  /**
    * What was undone and is out of Redo's reach, made again as one step: the last that still fits. Null when there is
    * nothing left to bring back.
    */
@@ -920,8 +998,8 @@ export class EngineClient implements TomadaClient {
         const names = again.flatMap((s) => s.label ?? []);
         try {
           const name = again.length === 1 ? names[0] : undefined;
-          const r = await this.commitRest(projectId, p, opsOf(ops, again), name ?? `Bring back ${again.length} steps`, batchId.back(by, this.newId()));
-          return r && { ...r, brought: name ? `\u201c${name}\u201d` : again.length === 1 ? "one step" : `${again.length} steps` };
+          const r = await this.makeAgain(projectId, p, ops, again, name ?? `Bring back ${again.length} steps`, by);
+          return r && { ...r, brought: r.brought ?? (name ? `\u201c${name}\u201d` : again.length === 1 ? "one step" : `${again.length} steps`) };
         } catch (e) {
           // Something changed since stands in its way: it stays, and the ones before it may fit.
           if (!(e instanceof EngineError) || e.code !== "invalid_op") throw e;
@@ -1002,7 +1080,8 @@ export class EngineClient implements TomadaClient {
       const undone = (await this.steps(p))?.undone ?? [];
       const ops = undone.length ? await this.learn(p) : new Map<number, EngineOp[]>();
       for (const step of undone.reverse()) {
-        const r = await this.commitRest(projectId, p, opsOf(ops, [step]), step.label, batchId.again(step.root, this.newId()));
+        const mark = batchId.again(step.root, this.newId());
+        const r = step.restores === undefined ? await this.commitRest(projectId, p, opsOf(ops, [step]), step.label, mark) : await this.restore(projectId, p, step.restores, mark);
         if (r) return r;
       }
       this.visits.get(p.rel)!.idle = p.head;

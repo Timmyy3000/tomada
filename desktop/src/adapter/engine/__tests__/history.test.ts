@@ -155,3 +155,57 @@ describe("where Undo stops", () => {
     expect((await client.applyEdit("p.toma", mute)).local).toBeUndefined();
   });
 });
+
+describe("the History panel's steps", () => {
+  function engine(answer: (name: string, args: Record<string, unknown>) => unknown) {
+    const t = new FakeTransport();
+    const calls: [string, Record<string, unknown>][] = [];
+    t.responder = (msg) => {
+      if (msg.method === "initialize") return initResult(msg.id!);
+      const [name, args] = [msg.params?.name as string, (msg.params?.arguments ?? {}) as Record<string, unknown>];
+      if (name === "project_status") {
+        const status = { contract: ENGINE_CONTRACT, revision: 4, head_revision: 4, state_hash: "x", state: { canvas: { width: 1920, height: 1080 }, timeline: { frame_rate: "30", audio_rate: 48000, clips: [clip("c", "0")] } }, media: [], branches: [{ name: "main", tip: 4, can_undo: true, can_redo: false }] };
+        return toolResult(msg.id!, status);
+      }
+      calls.push([name, args]);
+      const out = answer(name, args) as { error?: unknown } | undefined;
+      return out && toolResult(msg.id!, out, !!out.error);
+    };
+    return { client: new EngineClient(t, "/ws", { newId: () => "n" }), calls };
+  }
+
+  it("come a page at a time, each with what it answers and when it was made", async () => {
+    const { client, calls } = engine(() => ({
+      branch: "main",
+      total: 5,
+      next: 1,
+      steps: [
+        { revision: 4, parent: 3, kind: "edit", restores: 1, batch_id: "b", author: "tomada-desktop", at: "2026-12-22T17:03:11.250Z", changes: { video_clips: { removed: 2 } } },
+        { revision: 3, parent: 2, kind: "redo", redoes: 2, label: "A" },
+        { revision: 2, parent: 1, kind: "undo", undoes: 1, label: "A" },
+        { revision: 1, parent: 0, kind: "edit", label: "A", author: "claude-code" },
+      ],
+    }));
+    expect(await client.historyPage("p.toma", 5)).toEqual({
+      next: 1,
+      rows: [
+        { id: 4, parent: 3, kind: "edit", of: 1, author: "tomada-desktop", at: Date.UTC(2026, 11, 22, 17, 3, 11, 250), changes: { video_clips: { removed: 2 } } },
+        { id: 3, parent: 2, kind: "redo", of: 2, label: "A" },
+        { id: 2, parent: 1, kind: "undo", of: 1, label: "A" },
+        { id: 1, parent: 0, kind: "edit", label: "A", author: "claude-code" },
+      ],
+    });
+    expect(calls).toEqual([["history_list", { project: "p.toma", limit: 100, before: 5 }]]);
+  });
+
+  it("are gone back to with one step of the engine's own, and not when all is like that already", async () => {
+    let answer: object = { revision: 5, restored_revision: 1, state_hash: "y" };
+    const { client, calls } = engine((name) => (name === "edit_undo" ? answer : undefined));
+    expect(await client.goTo("p.toma", 1)).toMatchObject({ canUndo: true });
+    expect(calls.at(-1)).toEqual(["edit_undo", { project: "p.toma", expected_revision: 4, to: 1, batch_id: "n" }]);
+    answer = { error: { code: "invalid_op", message: "going back to 1 changes nothing" } };
+    expect(await client.goTo("p.toma", 1)).toBeNull();
+    answer = { error: { code: "stale_revision", message: "stale", head_revision: 6 } };
+    await expect(client.goTo("p.toma", 1)).rejects.toMatchObject({ code: "stale_revision" });
+  });
+});

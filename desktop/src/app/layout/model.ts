@@ -4,7 +4,7 @@
  * reference) when the operation has no effect, so callers can skip re-renders and writes.
  *
  * Invariants:
- * - every PanelId appears exactly once across both columns;
+ * - every PanelId appears exactly once across both columns, but History only while it is open;
  * - no stack is empty;
  * - each stack's `active` is one of its `tabs`;
  * - shares are normalised: a column either has no shares at all, or every stack has a
@@ -12,7 +12,9 @@
  */
 import { DEFAULT_LAYOUT, LIMITS, STACK, type Column, type Layout, type PanelId, type Side, type Stack, firstRunWidths } from "./types";
 
+/** The panels that always have a place. */
 export const PANELS: readonly PanelId[] = ["media", "agent", "properties"];
+export const ALL_PANELS: readonly PanelId[] = [...PANELS, "history"];
 export const SIDES: readonly Side[] = ["left", "right"];
 
 export type DockDest =
@@ -71,8 +73,13 @@ export function setActive(layout: Layout, panel: PanelId): Layout {
   return withStack(shown, at.side, at.stackIndex, { ...stack, active: panel });
 }
 
-/** Make `panel` visible: activate its tab and uncollapse its column. */
+/** Make `panel` visible: activate its tab and uncollapse its column. History, when closed, opens as a tab beside Agent. */
 export function focusPanel(layout: Layout, panel: PanelId): Layout {
+  const agent = panel === "history" && !locate(layout, panel) ? locate(layout, "agent") : null;
+  if (agent) {
+    const stack = layout[agent.side].stacks[agent.stackIndex]!;
+    return focusPanel(withStack(layout, agent.side, agent.stackIndex, { ...stack, tabs: [...stack.tabs, panel] }), panel);
+  }
   const next = setActive(layout, panel);
   const at = locate(next, panel);
   if (!at || !next[at.side].collapsed) return next;
@@ -86,7 +93,18 @@ export function focusPanel(layout: Layout, panel: PanelId): Layout {
  */
 export function hidePanel(layout: Layout, panel: PanelId): Layout {
   if (!isVisible(layout, panel)) return layout;
+  if (panel === "history") return closeHistory(layout);
   return withHidden(hideInPlace(layout, panel), panel, true);
+}
+
+/** Out of the layout: the tab before it shows, and a stack or column it had to itself goes. */
+function closeHistory(layout: Layout): Layout {
+  const at = locate(layout, "history")!;
+  const stack = layout[at.side].stacks[at.stackIndex]!;
+  const strip = stripTabs(layout.hidden, stack);
+  const tabs = stack.tabs.filter((t) => t !== "history");
+  const active = strip[strip.indexOf("history") - 1] ?? strip.find((t) => t !== "history") ?? tabs[0] ?? "history";
+  return normalize(withStack(layout, at.side, at.stackIndex, { ...stack, tabs, active }));
 }
 
 function hideInPlace(layout: Layout, panel: PanelId): Layout {
@@ -272,7 +290,7 @@ function withStack(layout: Layout, side: Side, index: number, stack: Stack): Lay
 /* ---------- Saved-layout validation ---------- */
 
 const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
-const isPanel = (x: unknown): x is PanelId => typeof x === "string" && (PANELS as readonly string[]).includes(x);
+const isPanel = (x: unknown): x is PanelId => typeof x === "string" && (ALL_PANELS as readonly string[]).includes(x);
 
 function readSize(x: unknown, limits: { min: number; max: number }, fallback: number): number {
   if (typeof x !== "number" || !Number.isFinite(x)) return fallback;
@@ -351,7 +369,7 @@ export function checkInvariants(layout: Layout): string[] {
     const n = all.filter((t) => t === p).length;
     if (n !== 1) problems.push(`${p} appears ${n} times`);
   }
-  if (all.length !== PANELS.length) problems.push(`unexpected panels: ${all.join(",")}`);
+  if (all.filter((t) => t !== "history").length !== PANELS.length || all.filter((t) => t === "history").length > 1) problems.push(`unexpected panels: ${all.join(",")}`);
   for (const side of SIDES) {
     const stacks = layout[side].stacks;
     stacks.forEach((s, i) => {

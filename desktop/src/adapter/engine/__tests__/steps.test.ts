@@ -40,3 +40,12 @@ it("says so when it doesn't know the way back to the opening, and follows one br
   expect(roots(at(4, [row(5, "edit")]))).toEqual({ done: [5], undone: [], lost: [] });
   expect(roots(at(0, [made, row(1, "edit"), { ...row(2, "edit"), parent: 0 }, { ...row(3, "edit"), parent: 1 }]))!.done).toEqual([1, 3]);
 });
+
+it("knows a step that went back, and what is left of a group brought back in two parts", () => {
+  const rows = [made, row(1, "edit", { label: "A" }), row(2, "edit", { restores: 0 }), row(3, "edit", { label: "C" }), row(4, "undo", { undoes: 3 }), row(5, "undo", { undoes: 2 }), row(6, "edit", { label: "D" })];
+  expect(at(0, rows)!.lost).toEqual([{ by: 6, steps: [{ root: 3, at: 3, label: "C", agent: false }, { root: 2, at: 2, label: "Go back", agent: false, restores: 0 }] }]);
+  rows.push(row(7, "edit", { batch_id: batchId.back(6, "x", 1), restores: 0 }));
+  expect(roots(at(0, rows))).toEqual({ done: [1, 6, 7], undone: [], lost: [[6, 3]] });
+  rows.push(row(8, "edit", { batch_id: batchId.back(6, "y") }));
+  expect(roots(at(0, rows))).toEqual({ done: [1, 6, 7, 8], undone: [], lost: [] });
+});

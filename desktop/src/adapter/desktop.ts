@@ -61,7 +61,7 @@ export class DesktopEngineClient extends EngineClient {
     this.backgroundExport = !!exportEngine;
     this.startLive = liveEngine;
     this.liveEngine = liveEngine && (() => LIVE_ENGINES.take(liveEngine));
-    this.agent = new AgentLink(agentHost, (method, params, signal) => this.agentTools(method, params, signal));
+    this.agent = new AgentLink(agentHost, (method, params, signal, provider) => this.agentTools(method, params, signal, provider));
   }
 
   readonly liveEngine: ((projectId: string) => Promise<LiveTransport>) | undefined;

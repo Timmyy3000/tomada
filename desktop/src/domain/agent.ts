@@ -27,7 +27,7 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
     case "approval.needed":
       return activity({ asks: [...a.asks, { id: e.approvalId, title: e.title, ...(e.detail ? { detail: e.detail } : {}) }] });
     case "edit.landed":
-      return activity({ edits: a.edits + 1 });
+      return activity({ edits: a.edits + 1, ...(e.revision === undefined ? {} : { landed: [...(a.landed ?? []), e.revision] }) });
     case "turn.done":
       // Whatever was still running or unanswered ended with the turn.
       return activity({

@@ -20,6 +20,32 @@ describe("default layout", () => {
   });
 });
 
+describe("History", () => {
+  it("is in the layout only while it is open: a tab beside Agent, wherever that is", () => {
+    const open = focusPanel(DEFAULT_LAYOUT, "history");
+    ok(open);
+    expect(shape(open).right).toEqual(["agent+properties+history:history"]);
+    expect(validateLayout(JSON.stringify(open))).toEqual(open);
+    expect(shape(hidePanel(open, "history")).right).toEqual(["agent+properties:properties"]);
+    expect(locate(hidePanel(open, "history"), "history")).toBeNull();
+    const agentLeft = movePanel(DEFAULT_LAYOUT, "agent", { kind: "column", side: "left" });
+    expect(shape(focusPanel(agentLeft, "history")).left).toEqual(["media:media", "agent+history:history"]);
+    const shut = { ...DEFAULT_LAYOUT, right: { ...DEFAULT_LAYOUT.right, collapsed: true } };
+    expect(isVisible(focusPanel(shut, "history"), "history")).toBe(true);
+  });
+
+  it("leaves nothing empty behind when it had a stack or a column to itself", () => {
+    const open = focusPanel(DEFAULT_LAYOUT, "history");
+    const below = movePanel(open, "history", { kind: "split", side: "right", stackIndex: 0, edge: "bottom" });
+    ok(below);
+    expect(hidePanel(below, "history")).toEqual({ ...DEFAULT_LAYOUT, right: { ...DEFAULT_LAYOUT.right, stacks: [{ tabs: ["agent", "properties"], active: "properties" }] } });
+    const alone = movePanel(movePanel(open, "agent", { kind: "column", side: "left" }), "properties", { kind: "column", side: "left" });
+    expect(shape(alone).right).toEqual(["history:history"]);
+    ok(hidePanel(alone, "history"));
+    expect(shape(hidePanel(alone, "history")).right).toEqual([]);
+  });
+});
+
 describe("movePanel", () => {
   it("moves Properties to the left as a split, leaving Agent open on the right", () => {
     ok(propsLeft);

@@ -402,6 +402,8 @@ export interface EditorActions {
   redo(): Promise<boolean>;
   /** Make again what was undone before a later edit ended Redo. */
   bringBack(): Promise<boolean>;
+  /** Makes the film as it was right after a step of its history, as one new step. `name` is what the status calls it. */
+  goTo(step: number, name: string): Promise<boolean>;
   dismissToast(): void;
   /**
    * Engine mode: render the whole timeline to an MP4 in the workspace's exports
@@ -808,6 +810,26 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const { toast } = get();
       applyResult(r, toast?.offer || toast?.undoable ? { toast: null } : {});
       return true;
+    };
+    const runGoTo = async (step: number, name: string): Promise<boolean> => {
+      const p = get().project;
+      if (!p || get().picking || !client.goTo) return false;
+      const mine = session;
+      let r: EditResult | null;
+      try {
+        r = await client.goTo(p.id, step);
+      } catch (e) {
+        if (sameSession(mine, p.id)) await failed(p.id, e);
+        return false;
+      }
+      if (!sameSession(mine, p.id)) return false;
+      if (!r) set({ toast: { id: ++toastId, text: "The film is like that already.", undoable: false } });
+      else
+        applyResult(r, {
+          saveState: client.mode === "demo" ? { kind: "unsaved" } : { kind: "saved", at: Date.now() },
+          toast: { id: ++toastId, text: `Went back to ${name}`, undoable: true, projectId: p.id },
+        });
+      return !!r;
     };
     const runBringBack = async (): Promise<boolean> => {
       const p = get().project;
@@ -1405,6 +1427,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       undo: () => serial(runUndo),
       redo: () => serial(runRedo),
       bringBack: () => serial(runBringBack),
+      goTo: (step, name) => serial(() => runGoTo(step, name)),
       insertMedia: (assetId, at) => serial(() => runInsert(assetId, at)),
       insertAtPlayhead: async (assetId) => {
         const added = await get().insertMedia(assetId, { start: get().frame });
