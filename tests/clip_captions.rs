@@ -454,3 +454,56 @@ fn the_box_is_rounded_and_padded_on_every_side() {
     let inside = ((y0 + 8) * W + x0 + 8) * 3 + 2;
     assert!(rgb[inside] + 30 < bare[inside], "inside the box is dark");
 }
+
+#[test]
+fn a_batch_of_cue_edits_is_judged_by_its_result() {
+    let root = Root::new("batch");
+    let mut ws = root.workspace();
+    let head = made(&mut ws);
+    let two = ws.edit_apply(P, head, &[cue("a", Time::ZERO, Time::int(1), "First"), cue("b", Time::int(1), Time::int(2), "Second")], None, None).unwrap().revision;
+    let was = ws.project_status(P, None).unwrap().state_hash;
+    let to = |id: &str, start: Option<Time>, end: Option<Time>| Op::UpdateCue { id: id.into(), start, end, text: None };
+
+    // One edit whose cues overlap at its end is refused whole, with both cues and all their times.
+    let restyled = Op::SetCaptionStyle { cue: None, font: None, weight: None, size: Some(Some(24.0)), position: None, background: None, color: None, outline_color: None, outline_width: None, clear: vec![], reset: false };
+    for ops in [vec![to("a", None, Some(t(3, 2)))], vec![to("a", None, Some(t(3, 2))), restyled]] {
+        let said = refused(&mut ws, two, &ops);
+        assert!(said.contains("cue \"a\" runs from 0 s to 3/2 s and cue \"b\" from 1 s to 2 s"), "{said}");
+        assert!(said.contains("Nothing was committed"), "{said}");
+    }
+    let track = captions(&mut ws).unwrap();
+    let over = Captions { cues: track.cues.iter().cloned().map(|q| Cue { end: q.end.plus(Time::int(1)).unwrap(), ..q }).collect(), ..track };
+    assert!(refused(&mut ws, two, &[Op::SetCaptions { captions: Some(over.clone()) }]).contains("cannot overlap"));
+    assert_eq!((ws.project_status(P, None).unwrap().state_hash, ws.project_status(P, None).unwrap().revision), (was.clone(), two));
+
+    // The first longer and the second later, in the order in which they overlap on the way.
+    let moved = ws.edit_apply(P, two, &[to("a", None, Some(t(3, 2))), to("b", Some(t(3, 2)), Some(Time::int(3)))], None, None).unwrap();
+    let cues = |ws: &mut Workspace| captions(ws).unwrap().cues.into_iter().map(|q| (q.id, q.start, q.end)).collect::<Vec<_>>();
+    assert_eq!(cues(&mut ws), [("a".into(), Time::ZERO, t(3, 2)), ("b".into(), t(3, 2), Time::int(3))]);
+    // The two change places, through one lying wholly on the other. An op left out for changing nothing makes the state again on the way.
+    let swapped = ws
+        .edit_apply(P, moved.revision, &[to("a", Some(t(3, 2)), Some(Time::int(3))), to("a", None, Some(Time::int(3))), to("b", Some(Time::ZERO), Some(t(3, 2)))], None, None)
+        .unwrap();
+    assert!(swapped.notes.iter().any(|n| n.contains("ops[1] was left out")), "{:?}", swapped.notes);
+    assert_eq!(cues(&mut ws), [("b".into(), Time::ZERO, t(3, 2)), ("a".into(), t(3, 2), Time::int(3))]);
+    // A track given with cues over each other, put right by the next op.
+    let given = ws.edit_apply(P, swapped.revision, &[Op::SetCaptions { captions: Some(over) }, to("b", Some(Time::int(2)), Some(Time::int(3)))], None, None).unwrap();
+    assert_eq!(cues(&mut ws), [("a".into(), Time::ZERO, Time::int(2)), ("b".into(), Time::int(2), Time::int(3))]);
+
+    // Undo and redo go through every step to the very states, also in a process that reads the file anew.
+    let states = [was, moved.state_hash, swapped.state_hash, given.state_hash];
+    let mut rev = given.revision;
+    for want in states[..3].iter().rev() {
+        let undone = ws.edit_undo(P, rev).unwrap();
+        assert_eq!(undone.state_hash, *want);
+        rev = undone.revision;
+    }
+    drop(ws);
+    let mut ws = root.workspace();
+    for want in &states[1..] {
+        let redone = ws.edit_redo(P, rev).unwrap();
+        assert_eq!(redone.state_hash, *want);
+        rev = redone.revision;
+    }
+    assert_eq!(ws.project_replay(P).unwrap().state_hash, states[3]);
+}

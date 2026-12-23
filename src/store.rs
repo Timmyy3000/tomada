@@ -1179,7 +1179,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
         stored.push(s);
         inverse.push(inv);
     }
-    held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
     let said = crate::notes::of(&base.state, &state);
     told |= !said.is_empty();

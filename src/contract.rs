@@ -873,7 +873,7 @@ pub struct Timeline {
 }
 
 /// The timeline's caption track: cues on timeline time, in time order and
-/// never overlapping, drawn over everything else unless `hidden`.
+/// never overlapping once an edit is done, drawn over everything else unless `hidden`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Captions {

@@ -39,6 +39,8 @@ until something makes one.
   exclusive, like every other time in the engine. An app that works in
   frames sends frame multiples (`k / frame_rate`).
 - Cues are kept in time order and never overlap. A removed cue leaves a gap.
+  In a batch only its result counts: see [several cues in one
+  edit](#several-cues-in-one-edit).
 - `text` is what is shown. It may hold line breaks (`\n`), but no blank
   line and no break at its start or end, and no other control character.
 - `heard` is what recognition produced, kept apart from corrections. It is
@@ -132,7 +134,7 @@ These ops are refused with `invalid_op` when any of the following holds:
 - a style names a font that is not one imported into the project with
   `asset_import`, whether or not a cue uses it;
 - a cue's end is not after its start;
-- a cue would overlap another;
+- two cues overlap when every operation of the batch is done;
 - a cue id is not 1 to 64 of `a-z A-Z 0-9 - _`, or is in use;
 - a cue named does not exist, or there is no caption track;
 - the track is locked and the op is not `set_caption_track`. To replace or
@@ -143,6 +145,24 @@ These ops are refused with `invalid_op` when any of the following holds:
 - the op changes nothing.
 
 Every op is one undo step. A batch with several cue edits is one step.
+
+### Several cues in one edit
+
+Cues may overlap between two operations of one `edit_apply`, but not at the
+end of it. So a cue can be made longer and the one after it moved out of the
+way in either order:
+
+```jsonc
+"ops": [ { "op": "update_cue", "id": "c1", "end": 3 },
+         { "op": "update_cue", "id": "c2", "start": 3, "end": 5 } ]
+```
+
+If two still overlap at the end, nothing of the batch is done, and the
+refusal names both cues with their starts and ends. Each cue by itself must
+be right after every operation, with its end after its start: to move one
+past its old end, give `start` and `end` together. New in contract 0.50.0. A
+project with a batch whose cues overlapped on the way answers `newer_format`
+in an older engine.
 
 **When the timeline changes**
 Cues are on timeline time, not on clips. Moving, trimming or removing clips

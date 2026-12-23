@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_OUTLINE, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME};
+use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_OUTLINE, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME, State};
 use crate::state::{parse_color, AssetCheck};
 use crate::text::{Cmd, Shape, Xf};
 
@@ -116,8 +116,9 @@ fn valid_cue_style(s: &CueStyle) -> Result<()> {
     Ok(())
 }
 
-/// The caption track as it may be stored: cues in time order that do not
-/// overlap, each with text, and styles in range. Sorts the cues by time.
+/// The caption track as one operation may leave it: cues in time order, each
+/// with text, and styles in range. Sorts the cues by time. Whether cues
+/// overlap is asked of a whole edit, by [`apart`].
 /// Only the cues `bounded` picks are held to [`MAX_CUE_TIME`]: those a live
 /// edit gives times or text to. A replayed revision and a cue an edit does
 /// not touch keep the times an earlier engine stored.
@@ -161,13 +162,25 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn
         if cue.end <= cue.start {
             return Err(invalid(format!("cue {:?} ends at {} s, not after its start at {} s", cue.id, cue.end, cue.start)));
         }
-        if let Some(prev) = i.checked_sub(1).map(|j| &c.cues[j]) {
-            if cue.start < prev.end {
-                return Err(invalid(format!("cue {:?} starts at {} s, before cue {:?} ends at {} s; cues cannot overlap", cue.id, cue.start, prev.id, prev.end)));
-            }
-        }
         if let Some(s) = &cue.style {
             valid_cue_style(s)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an edit that leaves two cues over each other. Between two
+/// operations of a batch they may be: one is made longer, then the next is
+/// moved out of its way. History is not asked again: a step replays through
+/// the same places it went through.
+pub fn apart(state: &State) -> Result<()> {
+    let cues = state.timeline.iter().filter_map(|t| t.captions.as_ref()).flat_map(|c| c.cues.windows(2));
+    for (a, b) in cues.map(|pair| (&pair[0], &pair[1])) {
+        if b.start < a.end {
+            return Err(invalid(format!(
+                "cues cannot overlap: cue {:?} runs from {} s to {} s and cue {:?} from {} s to {} s once every operation is done. Move or shorten one of them in the same edit",
+                a.id, a.start, a.end, b.id, b.start, b.end
+            )));
         }
     }
     Ok(())

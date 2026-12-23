@@ -839,13 +839,18 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
 /// `state` may be partly changed; callers work on a copy.
 pub fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: Option<&dyn AssetCheck>) -> Result<(Op, Op)> {
     match check {
-        Some(check) => apply_new(state, op, rev, index_in_batch, check, &mut locks::Held::default()),
+        Some(check) => {
+            let done = apply_new(state, op, rev, index_in_batch, check, &mut locks::Held::default())?;
+            crate::captions::apart(state)?;
+            Ok(done)
+        }
         None => apply_whole(state, op, rev, index_in_batch, None),
     }
 }
 
-/// [`apply`] for a new edit, the only kind that meets a lock. The ops of one
-/// batch share `held`, which knows what is locked as they go.
+/// [`apply`] for one op of a new edit, the only kind that meets a lock. The
+/// ops of one batch share `held`, which knows what is locked as they go. When
+/// all are done the edit is held to [`apart`](crate::captions::apart).
 pub fn apply_new(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check: &dyn AssetCheck, held: &mut locks::Held) -> Result<(Op, Op)> {
     held.see(state);
     let done = apply_whole(state, op, rev, index_in_batch, Some(check))?;
