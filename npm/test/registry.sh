@@ -19,4 +19,6 @@ for _ in $(seq 90); do curl -fs http://127.0.0.1:4873/-/ping > /dev/null && brea
 curl -fs http://127.0.0.1:4873/-/ping > /dev/null || { cat "$dir/log.txt"; exit 1; }
 # npm wants a token before it publishes anywhere; this registry takes any.
 printf '//127.0.0.1:4873/:_authToken=anyone\n' >> ~/.npmrc
-for file in "$1"/*.tgz; do npm publish "$file" --registry http://127.0.0.1:4873/ --tag latest; done
+cd "$1"
+# With the ./, or npm takes it for a repository on GitHub.
+for file in ./*.tgz; do npm publish "$file" --registry http://127.0.0.1:4873/ --tag latest; done

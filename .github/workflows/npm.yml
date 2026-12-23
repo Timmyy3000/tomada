@@ -38,11 +38,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Built once for each state of the engine and of this file.
+      - id: engine
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target/${{ matrix.target }}/release/${{ matrix.file }}
+          key: npm-engine-${{ matrix.system }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/npm.yml') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
+        if: steps.engine.outputs.cache-hit != 'true'
         with:
           toolchain: 1.91.1
           targets: ${{ matrix.target }}
-      - env:
+      - if: steps.engine.outputs.cache-hit != 'true'
+        env:
           RUSTFLAGS: ${{ matrix.flags }}
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         run: cargo build --locked --release --bin tomada-mcp --target ${{ matrix.target }}
