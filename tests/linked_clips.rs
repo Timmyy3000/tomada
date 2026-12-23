@@ -508,3 +508,24 @@ fn a_reply_says_who_came_along() {
     assert_eq!(notes(json!([{ "op": "move_clip", "id": "v", "start": 2 }, { "op": "move_clip", "id": "v-sound", "start": 2 }])), json!([]), "both named");
     assert_eq!(notes(json!([{ "op": "remove_clip", "id": "v-sound" }])), json!(["clip \"v\" was removed with \"v-sound\", which it is linked to"]));
 }
+
+/// A project that Tomada 0.4.1 wrote, with cuts, trims, undos and a picture cut in two.
+#[test]
+fn a_project_of_0_4_1_is_as_it_was() {
+    let (mut s, _) = Studio::new("older");
+    for ending in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(s.root.join(format!("{P}{ending}")));
+    }
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/made-by-0.4.1.toma"), s.root.join(P)).unwrap();
+    // Every revision comes to the hash that 0.4.1 stored with it.
+    assert_eq!(s.call("project_replay", json!({})).unwrap()["revisions_verified"], json!(15));
+    let status = s.ws.project_status(P, None).unwrap();
+    s.head = status.revision;
+    assert_eq!(status.state_hash, "00461b0122420dd54eebc4326cbf60554883944f55a65faac76ceb1ca9349e13");
+    assert!(s.clips().iter().all(|c| c.link.is_none()));
+    // What lies alike is not linked: an edit of one is one of one, until it is asked for.
+    let (at, stored) = (s.at("v-sound"), s.edit(json!([{ "op": "trim_clip", "id": "v", "edge": "end", "to": 1 }])));
+    assert_eq!((stored.as_array().unwrap().len(), s.at("v-sound")), (1, at));
+    s.step("edit_undo");
+    assert_eq!(s.hash(), "00461b0122420dd54eebc4326cbf60554883944f55a65faac76ceb1ca9349e13");
+}
