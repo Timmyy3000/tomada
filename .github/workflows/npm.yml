@@ -96,12 +96,14 @@ jobs:
             --engine linux-x64=engines/npm-engine-linux-x64/tomada-mcp
           cat packages/tomada/release.json
           mkdir tgz && for d in packages/*/; do npm pack "./$d" --pack-destination tgz; done
-          ls -l tgz
+          (cd tgz && sha256sum ./*.tgz | tee SHA256SUMS)
           for f in tgz/*.tgz; do echo "== $f"; tar -tvzf "$f"; npm publish --dry-run --ignore-scripts "./$f" 2>&1 | grep -vE '^npm (warn|WARN)'; done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-packages
-          path: tgz/*.tgz
+          path: |
+            tgz/*.tgz
+            tgz/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
 

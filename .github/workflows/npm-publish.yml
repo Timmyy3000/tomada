@@ -53,6 +53,7 @@ jobs:
           tar -xzOf "tgz/tomada-$VERSION.tgz" package/package.json > package.json
           jq -e --arg v "$VERSION" '.name == "tomada" and .version == $v and (.optionalDependencies | length > 0 and all(. == $v))' package.json
           jq -r '.optionalDependencies | keys[] | ltrimstr("@")  | gsub("/"; "-")' package.json > engines
+          (cd tgz && sha256sum --check --strict SHA256SUMS && rm SHA256SUMS)
           diff <(ls tgz | sort) <( (echo "tomada-$VERSION.tgz"; sed "s/$/-$VERSION.tgz/" engines) | sort)
           tar -xzOf "tgz/tomada-$VERSION.tgz" package/release.json | tee release.json
           jq -e '.files | length > 0' release.json
