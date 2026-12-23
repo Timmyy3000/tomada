@@ -941,8 +941,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     // Captions sent again stay where they are.
     await apply({ type: "setCaptions", captions: captionTrack([{ id: "q1", start: 0, end: 10, text: "One" }]) });
     await apply({ type: "group", path: "Boss fight", clipIds: later, cueIds: ["q1"] });
-    await apply({ type: "setCaptions", captions: project.sequence.captions! });
-    expect(project.sequence.captions!.cues[0]!.group).toBe("Boss fight");
+    const { captions } = project.sequence;
+    await apply({ type: "setCaptions", captions: { ...captions!, cues: captions!.cues.map((c) => ({ ...c, text: "Two" })) } });
+    expect(project.sequence.captions!.cues[0]).toMatchObject({ text: "Two", group: "Boss fight" });
     await apply({ type: "removeGroup", path: "Boss fight" });
     expect(project.sequence.clips.some((c) => later.includes(c.id))).toBe(false);
   });
