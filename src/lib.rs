@@ -40,6 +40,7 @@ mod paths;
 mod peaks;
 mod pose;
 pub mod picture;
+pub mod pictures;
 pub mod render;
 pub mod resample;
 pub mod session;

@@ -190,15 +190,17 @@ fn the_frames_that_matter_are_found() {
     ]));
     let keys = said(&mut ws, json!({ "moments": "keys" }));
     assert_eq!(why(&keys), [
+        is(60, &["first of b"]),
         is(90, &["first of dot", "rotation key of dot", "opacity key of b"]),
         is(120, &["scale key of page", "opacity key of b"]),
         is(150, &["scale key of page"]),
+        is(179, &["last of b"]),
         is(239, &["last of dot"]),
     ]);
     for of in ["page", "page/card", "dot"] {
         assert_eq!(frames(&said(&mut ws, json!({ "of": of }))), [90, 120, 150, 239], "{of}");
     }
-    assert_eq!(frames(&said(&mut ws, json!({ "of": "b", "moments": "keys" }))), [90, 120]);
+    assert_eq!(frames(&said(&mut ws, json!({ "of": "b", "moments": "keys" }))), [60, 90, 120, 179]);
     assert_eq!(frames(&said(&mut ws, json!({ "moments": "all", "start": 4, "end": 6 }))), [120, 150, 179]);
 
     // Letters one by one: from the first that moves to the last that stops.

@@ -339,7 +339,7 @@ impl Drop for Counting {
 /// Name `file` as the input of a command that reads it as a picture of the
 /// kind found in it, and as nothing else.
 fn still_input(c: &mut Command, file: &Path, demuxer: &str) {
-    c.args(["-f", demuxer, "-protocol_whitelist", "file", "-i"]).arg(file);
+    c.args(["-max_pixels", "64000000", "-f", demuxer, "-protocol_whitelist", "file", "-i"]).arg(file);
 }
 
 /// What ffprobe says of a picture file's one stream.
@@ -355,7 +355,8 @@ pub(crate) fn still_stream(file: &Path, demuxer: &str) -> Result<Value> {
 /// A picture file's rows from the top as they lie in it, RGBA8 with straight alpha.
 pub(crate) fn still_rows(file: &Path, demuxer: &str, width: usize, height: usize, mut each: impl FnMut(usize, &[u8])) -> Result<()> {
     let mut c = ffmpeg();
-    c.arg("-noautorotate");
+    // One cut off half-way is refused, not filled up with grey.
+    c.args(["-noautorotate", "-xerror", "-err_detect", "explode"]);
     still_input(&mut c, file, demuxer);
     // JPEG and WebP are BT.601 at every size. RGB is passed as it is.
     c.args(["-map", "0:v:0", "-vf", "scale=in_color_matrix=bt601:flags=accurate_rnd+full_chroma_int+bitexact,format=rgba", "-frames:v", "1", "-f", "rawvideo", "-"]);
@@ -364,9 +365,13 @@ pub(crate) fn still_rows(file: &Path, demuxer: &str, width: usize, height: usize
     let mut stdout = std::io::BufReader::with_capacity(1 << 20, child.stdout.take().unwrap());
     let mut row = vec![0u8; width * 4];
     let read = (0..height).try_for_each(|y| stdout.read_exact(&mut row).map(|_| each(y, &row)));
-    let _ = child.kill();
-    let _ = child.wait();
-    read.map_err(|_| err(format!("{:?} cannot be read as a picture: it is damaged, or an animation", file.file_name().unwrap_or_default().to_string_lossy())))
+    if read.is_err() {
+        let _ = child.kill();
+    }
+    // What it says at its end counts as much as what it gave.
+    drop(stdout);
+    let sound = child.wait().is_ok_and(|status| status.success());
+    read.ok().filter(|_| sound).ok_or_else(|| err(format!("{:?} cannot be read as a picture: it is damaged, or an animation", file.file_name().unwrap_or_default().to_string_lossy())))
 }
 
 /// Whether a stream's pictures have transparency: by the format of their
@@ -1761,7 +1766,7 @@ mod probe_tests {
         assert_eq!(media[..encoder].matches("\"-i\"").count(), 2, "`input` and `still_input` alone");
         // Both read from the disk and from nowhere else, and a picture as what was found in it.
         assert_eq!(media[..encoder].matches("\"-protocol_whitelist\", \"file\", \"-i\"]").count(), 2);
-        assert_eq!(media[..encoder].matches("\"-f\", demuxer, \"-protocol_whitelist\"").count(), 1);
+        assert_eq!(media[..encoder].matches("\"-max_pixels\", \"64000000\", \"-f\", demuxer, \"-protocol_whitelist\"").count(), 1);
         // Two of raw pictures and sound, and one of a matte's frames on its pipe.
         assert_eq!(media[encoder..].matches("\"-i\"").count(), 3);
         assert_eq!(media[encoder..].matches("\"-f\", \"matroska\", \"-i\", \"-\"").count(), 1);

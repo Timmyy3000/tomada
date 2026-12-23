@@ -14,7 +14,7 @@
 - A video with transparency says at import that it is not drawn, and how to keep the cutout with a matte.
 - The server's instructions fit in the 4,096 characters some clients read, and an argument that does not fit is refused by name.
 - Bundled fonts are found however their name is written ("dm sans", "DMSans-700"), and a font that is not found is answered with the names of those there are.
-- Contract 0.47.0. A project with one of the new transitions, with a picture as a clip, or in which somebody went back to an earlier step, answers `newer_format` in an older engine. Tomada 0.2.0 answers `invalid_effect` where a project uses `glow`, `soft_shadow` or another effect with `reach`; use this version or a newer one for it.
+- Contract 0.48.0. A project with one of the new transitions, with a picture as a clip, or in which somebody went back to an earlier step, answers `newer_format` in an older engine. Tomada 0.2.0 answers `invalid_effect` where a project uses `glow`, `soft_shadow` or another effect with `reach`; use this version or a newer one for it.
 
 ## 0.3.0 (23 December 2026)
 

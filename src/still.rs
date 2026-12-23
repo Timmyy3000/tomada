@@ -8,7 +8,7 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::contract::{Code, Error, MediaInfo, Result, Still, Time, VideoInfo};
 use crate::image::Rgba;
@@ -18,6 +18,8 @@ use crate::media::{self, Index};
 pub const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp"];
 /// The most pixels of a file: FFmpeg holds one whole while it is read.
 const MOST_PIXELS: u64 = 64_000_000;
+/// From here on pictures are read one after the other.
+const MANY_PIXELS: u64 = 16_000_000;
 /// The longest side of a picture kept for drawing. The canvas is at most this.
 pub const LONGEST: u32 = 4096;
 
@@ -97,7 +99,7 @@ fn tag(b: &[u8]) -> Option<u8> {
 /// A picture file's record and index: one frame, on screen at every time.
 pub fn probe(file: &Path, demuxer: &str, hash: &str, name: &str, path: &str, bytes: u64) -> Result<(MediaInfo, Index)> {
     let stream = media::still_stream(file, demuxer)?;
-    let side = |key: &str| stream[key].as_u64().filter(|v| *v > 0).ok_or_else(|| err(format!("{name:?} says nothing of its size: it is damaged")));
+    let side = |key: &str| stream[key].as_u64().filter(|v| *v > 0).ok_or_else(|| err(format!("{name:?} cannot be read: it is damaged, or larger than the {} million pixels a picture may have. Import a smaller copy", MOST_PIXELS / 1_000_000)));
     let (width, height) = (side("width")?, side("height")?);
     if width.saturating_mul(height) > MOST_PIXELS || width.max(height) > 32_000 {
         return Err(err(format!("{name:?} is {width} by {height}; a picture may have {} million pixels. Import a smaller copy", MOST_PIXELS / 1_000_000)));
@@ -144,42 +146,58 @@ pub fn read(file: &Path, video: &VideoInfo, size: (u32, u32)) -> Result<Rgba> {
 
 /// Read row by row, so only the smaller picture is held whole.
 fn decode(file: &Path, demuxer: &str, video: &VideoInfo, (w, h): (u32, u32), mut each: impl FnMut(u8)) -> Result<Rgba> {
+    // FFmpeg holds a picture whole. Of large ones it holds one at a time, whoever asks.
+    static LARGE: Mutex<()> = Mutex::new(());
+    let _one = (u64::from(video.width) * u64::from(video.height) > MANY_PIXELS).then(|| LARGE.lock().unwrap_or_else(|e| e.into_inner()));
     let turned = video.still.map_or(1, |s| s.turned);
     let on_side = turned > 4;
     let swap = |(a, b): (u32, u32)| if on_side { (b, a) } else { (a, b) };
     let ((fw, fh), (sw, sh)) = (swap((video.width, video.height)), swap((w, h)));
     let (fw, sw) = (fw as usize, sw as usize);
     let mut lying = vec![0u8; sw * sh as usize * 4];
-    let column: Vec<usize> = (0..fw).map(|x| x * sw / fw).collect();
-    let mut wide = vec![0u32; sw];
-    column.iter().for_each(|x| wide[*x] += 1);
+    // Along each side a pixel of the file is `small` long and one of the picture `large`: whole
+    // numbers, so each is weighed by exactly as much of it as lies in the other.
+    let share = |at: usize, small: usize, large: usize| {
+        let (from, to) = (at * small, (at + 1) * small);
+        let (one, border) = (from / large, (from / large + 1) * large);
+        (one, (to.min(border) - from) as u64, to.saturating_sub(border) as u64)
+    };
+    let (fh, tall) = (fh as usize, sh as usize);
+    let columns: Vec<_> = (0..fw).map(|x| share(x, sw, fw)).collect();
+    let mut across = vec![[0u64; 4]; sw];
     let mut sums = vec![[0u64; 4]; sw];
-    let (mut at, mut rows) = (0usize, 0u64);
-    let mut close = |at: usize, rows: u64, sums: &mut Vec<[u64; 4]>| {
+    let whole = (fw * fh) as u64;
+    let mut close = |at: usize, sums: &mut Vec<[u64; 4]>| {
         for (x, sum) in sums.iter_mut().enumerate() {
-            let n = rows * wide[x] as u64;
-            // The colours were weighed by alpha out of 255.
-            let color = |v: u64| ((v + n * 255 / 2) / (n * 255)) as u8;
-            let px = [color(sum[0]), color(sum[1]), color(sum[2]), ((sum[3] + n / 2) / n) as u8];
+            // The colours were weighed by alpha out of 255 as well.
+            let color = |v: u64| ((v + whole * 255 / 2) / (whole * 255)) as u8;
+            let px = [color(sum[0]), color(sum[1]), color(sum[2]), ((sum[3] + whole / 2) / whole) as u8];
             lying[(at * sw + x) * 4..][..4].copy_from_slice(&px);
             *sum = [0; 4];
         }
     };
-    media::still_rows(file, demuxer, fw, fh as usize, |y, row| {
-        let to = y * sh as usize / fh as usize;
-        if to != at {
-            close(at, rows, &mut sums);
-            (at, rows) = (to, 0);
-        }
-        rows += 1;
-        for (px, x) in row.chunks_exact(4).zip(&column) {
-            let (sum, a) = (&mut sums[*x], px[3] as u64);
+    media::still_rows(file, demuxer, fw, fh, |y, row| {
+        across.iter_mut().for_each(|sum| *sum = [0; 4]);
+        for (px, (x, here, next)) in row.chunks_exact(4).zip(&columns) {
             each(px[3]);
-            (0..3).for_each(|i| sum[i] += px[i] as u64 * a);
-            sum[3] += a;
+            let a = px[3] as u64;
+            let one = [px[0] as u64 * a, px[1] as u64 * a, px[2] as u64 * a, a];
+            (0..4).for_each(|i| across[*x][i] += one[i] * here);
+            if *next > 0 {
+                (0..4).for_each(|i| across[x + 1][i] += one[i] * next);
+            }
+        }
+        let (at, here, next) = share(y, tall, fh);
+        let mut add = |sums: &mut Vec<[u64; 4]>, by: u64| sums.iter_mut().zip(&across).for_each(|(sum, row)| (0..4).for_each(|i| sum[i] += row[i] * by));
+        add(&mut sums, here);
+        // The last that lies in this row of the picture.
+        if (y + 1) * tall >= (at + 1) * fh {
+            close(at, &mut sums);
+            if next > 0 {
+                add(&mut sums, next);
+            }
         }
     })?;
-    close(at, rows, &mut sums);
     if turned == 1 {
         return Ok(Rgba { width: w, height: h, data: Arc::new(lying) });
     }

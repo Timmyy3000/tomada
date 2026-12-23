@@ -20,6 +20,7 @@ use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
 use crate::paths::{beside, portable_name, room_for, Kept, Root};
 use crate::picture::Look;
+use crate::pictures::{Pictures, Wanted};
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Side};
 use crate::small::Small;
@@ -884,6 +885,10 @@ pub struct Workspace {
     fonts: Fonts,
     /// Source frames of previews, kept to draw them again after an edit.
     sources: Frames,
+    /// Those of clips that hold still.
+    pictures: Pictures,
+    /// What a live preview's decoders may take in a film without pictures, and what pictures get of it.
+    live_shares: (u64, usize),
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
     /// Set while a frame of a live preview is drawn: how large it is to come back.
@@ -984,6 +989,17 @@ enum Under<'a> {
     Still(&'a str),
     /// One decoded frame of a media file, by content hash, as this decoder gives it.
     Video { media: &'a str, frame: i64, width: u32, height: u32, decoder: &'a str },
+}
+
+/// The size a clip that holds still is read at where it lies as `p`: what the largest it is
+/// drawn in all its time needs, halved while it is drawn smaller.
+fn still_size_of(c: &Clip, video: &VideoInfo, p: &Placed) -> (u32, u32) {
+    let keyed = c.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys).filter_map(|k| if let KeyValue::Number(v) = k.value { Some(v) } else { None });
+    let largest = keyed.reduce(f64::max).unwrap_or(c.transform.map_or(1.0, |t| t.scale));
+    // With effects it is drawn at its framed size first.
+    let bare = p.blur == 0.0 && !p.looks;
+    let at = |scale: f64| if bare { (p.width * scale, p.height * scale) } else { (p.width, p.height) };
+    crate::still::size(video, at(largest), at(p.transform.scale))
 }
 
 /// Feed one named field to a key. Lengths go in, so fields cannot run together.
@@ -1691,7 +1707,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), live_shares: (0, 0), laid: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3192,24 +3208,12 @@ impl Workspace {
             }
         }
         let place = |clip: usize, offset: usize| places[&(clip, if timeline::varies(tl, clip) { first + offset as i64 } else { 0 })];
-        // The pictures among the clips, and the largest each is drawn in all its time.
-        let stills: HashMap<usize, f64> = files
-            .keys()
-            .filter(|clip| tl.clips[**clip].still)
-            .map(|clip| {
-                let c = &tl.clips[*clip];
-                let keyed = c.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys).filter_map(|k| if let KeyValue::Number(v) = k.value { Some(v) } else { None });
-                (*clip, keyed.reduce(f64::max).unwrap_or(c.transform.map_or(1.0, |t| t.scale)))
-            })
-            .collect();
+        // The pictures among the clips.
+        let stills: HashSet<usize> = files.keys().filter(|clip| tl.clips[**clip].still).copied().collect();
         // The size a picture is read at for one frame.
         let still_size = |clip: usize, offset: usize| -> Option<(u32, u32)> {
-            let largest = stills.get(&clip)?;
-            let (p, video) = (place(clip, offset), library[&tl.clips[clip].media].info.video.as_ref()?);
-            // With effects it is drawn at its framed size first.
-            let bare = p.blur == 0.0 && !p.looks;
-            let at = |scale: f64| if bare { (p.width * scale, p.height * scale) } else { (p.width, p.height) };
-            Some(crate::still::size(video, at(*largest), at(p.transform.scale)))
+            let video = library[&tl.clips[clip].media].info.video.as_ref().filter(|_| stills.contains(&clip))?;
+            Some(still_size_of(&tl.clips[clip], video, &place(clip, offset)))
         };
         // What effect files do to a clip's picture at one frame.
         let steps = |clip: usize, offset: usize| -> Result<Vec<Step>> {
@@ -3429,7 +3433,7 @@ impl Workspace {
             if preview && !direct[offset] {
                 let mut wanted: Vec<(&Source, i64)> = Vec::new();
                 for (clip, source) in stack {
-                    if !stills.contains_key(clip) {
+                    if !stills.contains(clip) {
                         wanted.push((&files[clip], *source));
                     }
                     if let Some(frame) = matte_of(*clip, *source)? {
@@ -3449,32 +3453,26 @@ impl Workspace {
             pictured.retain(|clip, _| stack.iter().any(|(c, _)| c == clip));
             for (clip, _) in stack {
                 let Some(size) = still_size(*clip, offset).filter(|size| pictured.get(clip).is_none_or(|p| p.0 != *size)) else { continue };
-                // Under a name of its own for each size. A clean render has no part in what is remembered.
-                let (of, name) = (&files[clip], format!("{} {}x{}", files[clip].media, size.0, size.1));
-                let made = match self.sources.get(&name, 0).filter(|_| !clean) {
-                    Some(made) => made,
-                    None => {
-                        let clock = timing::start();
-                        let video = library[&of.media].info.video.as_ref().expect("a picture has a size");
-                        let made = Arc::new(crate::still::read(&of.file, video, size)?);
-                        timing::add("decode: read a picture", clock);
-                        if !clean {
-                            self.sources.put(&name, 0, &made);
-                        }
-                        made
-                    }
+                let of = &files[clip];
+                let video = library[&of.media].info.video.clone().expect("a picture has a size");
+                let clock = timing::start();
+                // A clean render has no part in what is remembered.
+                let made = match clean {
+                    true => Arc::new(crate::still::read(&of.file, &video, size)?),
+                    false => self.pictures.get(&Wanted { media: of.media.clone(), file: of.file.clone(), video, size })?,
                 };
+                timing::add("decode: read a picture", clock);
                 pictured.insert(*clip, (size, made));
             }
             // One may have a matte all the same: the frame of it that belongs to the picture's one.
-            for (clip, source) in stack.iter().copied().filter(|(clip, _)| stills.contains_key(clip)) {
+            for (clip, source) in stack.iter().copied().filter(|(clip, _)| stills.contains(clip)) {
                 let Some(frame) = matte_of(clip, source)? else { continue };
                 let of = &mattes[&clip];
                 if !held.contains_key(&(of.media.clone(), frame)) && !matte_readers.get(&clip).is_some_and(|r| r.reaches(frame)) {
                     matte_readers.insert(clip, self.reader(of, &library[&of.media], frame, frame, preview, None)?);
                 }
             }
-            for (nth, (clip, source)) in stack.iter().copied().enumerate().filter(|(_, (clip, _))| !stills.contains_key(clip)) {
+            for (nth, (clip, source)) in stack.iter().copied().enumerate().filter(|(_, (clip, _))| !stills.contains(clip)) {
                 // One decoder per run of frames with the same clip in them. It stops
                 // at the last frame of the run that is not expected from the cache.
                 let run = || stacks[offset..].iter().enumerate().filter(|(i, _)| !passed[offset + i]).map_while(|(i, s)| s.iter().find(|(c, _)| *c == clip).map(|(_, f)| (i, *f))).filter(|(i, _)| *i == 0 || !expected[offset + i]).map(|(_, f)| f);

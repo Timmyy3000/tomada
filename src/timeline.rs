@@ -261,15 +261,15 @@ fn progress(tl: &Timeline, t: &Transition, cut: Time, k: i64) -> Result<Option<f
 }
 
 /// For clip `clip` going out at output frame `k` in a dissolve with a picture
-/// that is partly transparent, on either side: how strongly it still shows.
-/// The one coming in does not cover it, so it has to fade itself. Between
-/// others it stays as it is under the one coming in, as it always has.
-fn fading(tl: &Timeline, library: &Library, clip: usize, k: i64) -> Result<Option<f64>> {
+/// that holds still, on either side: how strongly it still shows. A photo of
+/// another shape or a logo does not cover it when it comes in, so it has to
+/// fade itself. Between videos it stays as it is under the one coming in, as
+/// it always has.
+fn fading(tl: &Timeline, clip: usize, k: i64) -> Result<Option<f64>> {
     let id = &tl.clips[clip].id;
     for t in tl.transitions.iter().filter(|t| t.from == *id) {
         let Some(to) = tl.clips.iter().position(|c| c.id == t.to) else { continue };
-        let clear = |c: usize| library.get(&tl.clips[c].media).and_then(|m| m.info.video.as_ref()?.still).is_some_and(|s| s.clear);
-        if !(clear(clip) || clear(to)) {
+        if !(tl.clips[clip].still || tl.clips[to].still) {
             continue;
         }
         if let Some(w) = dissolve_weight(tl, to, k)? {
@@ -324,7 +324,7 @@ pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Ca
     if let Some(w) = dissolve_weight(tl, clip, k)? {
         p.transform.opacity *= w;
     }
-    if let Some(w) = fading(tl, library, clip, k)? {
+    if let Some(w) = fading(tl, clip, k)? {
         p.transform.opacity *= w;
         p.mixed = true;
     }

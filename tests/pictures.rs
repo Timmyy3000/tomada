@@ -375,3 +375,97 @@ fn a_clear_picture_stays_clear_in_a_block_wipe() {
     let left = (0..W / 2).flat_map(|x| (0..H).map(move |y| (x, y))).filter(|(x, y)| near(at(&rgb, *x, *y), [0, 255, 0], 3)).count();
     assert!(left > W * H / 50, "b has opened, and is clear there: {left}");
 }
+
+/// Photos of different shapes: what lies beside the one coming in goes little by little, not at the end.
+#[test]
+fn a_dissolve_between_photos_of_other_shapes_leaves_nothing_behind() {
+    let mut s = Studio::new("shapes");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=0xff0000:s=90x180:d=1", "-frames:v", "1", "-pix_fmt", "rgb24", "tall.png"]);
+    let (blue, green, tall) = (s.import("blue.mkv"), s.import("green.png"), s.import("tall.png"));
+    s.edit(json!([clip("a", &green, 0, 0, 2), clip("b", &tall, 0, 2, 2), clip("v", &blue, 0, 4, 2), clip("c", &tall, 0, 6, 2),
+        { "op": "add_transition", "id": "photos", "transition": "dissolve", "from": "a", "to": "b", "before": "1/2", "after": "1/2" },
+        { "op": "add_transition", "id": "film", "transition": "dissolve", "from": "v", "to": "c", "before": "1/2", "after": "1/2" }]));
+    for (first, gone) in [(45, [0, 255, 0]), (165, BLUE)] {
+        for (k, left) in [(first, 1.0), (first + 15, 0.5), (first + 29, 1.0 / 30.0), (first + 30, 0.0)] {
+            let rgb = s.frame(k);
+            let side = gone.map(|v: u8| (v as f64 * left).round() as u8);
+            let middle = [(255.0 * (1.0 - left)).round() as u8, side[1], side[2]];
+            assert!(near(at(&rgb, 20, 90), side, 2) && near(at(&rgb, 160, 90), middle, 2), "frame {k}: {:?} and {:?} for {side:?} and {middle:?}", at(&rgb, 20, 90), at(&rgb, 160, 90));
+        }
+    }
+}
+
+#[test]
+fn each_pixel_counts_for_what_of_it_shows() {
+    let s = Studio::new("shares");
+    // Lines a pixel wide, two thirds as large: each covers one and a half of them.
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=black:s=60x60:d=1,format=gray,geq=lum='255*mod(X,2)'", "-frames:v", "1", "across.png"]);
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=black:s=60x60:d=1,format=gray,geq=lum='255*mod(Y,2)'", "-frames:v", "1", "down.png"]);
+    for (file, across) in [("across.png", true), ("down.png", false)] {
+        let path = s.root.0.join(file);
+        let (info, _) = tomada::media::probe(&path, "", file, file, 0).unwrap();
+        let small = tomada::still::read(&path, info.video.as_ref().unwrap(), (40, 40)).unwrap();
+        let along: Vec<u8> = (0..40).map(|i| small.data[if across { 7 * 40 + i } else { i * 40 + 7 } * 4]).collect();
+        // Black and half of a white one, the other half and black; then white and half a black one, and so on.
+        assert!(along.iter().enumerate().all(|(i, v)| *v == if i % 4 < 2 { 85 } else { 170 }), "{file}: {along:?}");
+        let same = tomada::still::read(&path, info.video.as_ref().unwrap(), (60, 60)).unwrap();
+        assert!((0..60).all(|i| same.data[if across { i } else { i * 60 } * 4] == if i % 2 == 0 { 0 } else { 255 }), "{file} at its own size");
+    }
+}
+
+#[test]
+fn half_a_picture_is_refused_and_more_than_one_is_not() {
+    let mut s = Studio::new("cut");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "3", "whole.jpg"]);
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "-c:v", "libwebp", "whole.webp"]);
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=800x600:d=1", "-frames:v", "1", "whole.png"]);
+    for kind in ["jpg", "png", "webp"] {
+        let bytes = std::fs::read(s.root.0.join(format!("whole.{kind}"))).unwrap();
+        s.import(&format!("whole.{kind}"));
+        std::fs::write(s.root.0.join(format!("half.{kind}")), &bytes[..bytes.len() / 2]).unwrap();
+        let e = s.call("media_import", json!({ "path": format!("half.{kind}") })).unwrap_err();
+        assert!(e.code == Code::Media, "{kind}: {}", e.message);
+    }
+    // Phones write a second, smaller picture after the first, and some write a few bytes of their own.
+    let whole = std::fs::read(s.root.0.join("whole.jpg")).unwrap();
+    for (name, more) in [("two.jpg", &whole[..]), ("tail.jpg", b"SEFH\x01\x02\x03\x04")] {
+        std::fs::write(s.root.0.join(name), [&whole[..], more].concat()).unwrap();
+        s.import(name);
+    }
+    let (green, blue) = (s.import("green.png"), s.import("blue.mkv"));
+    s.edit(json!([clip("p", &green, 0, 0, 1)]));
+    let said = s.refused(json!([{ "op": "set_mask", "clip": "p", "mask": { "matte": blue } }]));
+    assert!(said.contains("holds still") && said.contains("svg or path"), "{said}");
+}
+
+/// A live preview of a film with photos: they take no decoder, are read once and beside it, and a soft frame does not wait.
+#[test]
+fn a_live_preview_reads_a_picture_once() {
+    let mut s = Studio::new("live");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "testsrc2=s=3000x2000:d=1", "-frames:v", "1", "-pix_fmt", "yuvj420p", "photo.jpg"]);
+    let (blue, photo, logo) = (s.import("blue.mkv"), s.import("photo.jpg"), s.import("logo.png"));
+    s.edit(json!([clip("v", &blue, 0, 0, 4), clip("photo", &photo, 1, 1, 3), clip("logo", &logo, 2, 0, 4),
+        { "op": "set_transform", "clip": "logo", "scale": 0.2, "x": 100, "y": -60 },
+        { "op": "set_transform", "clip": "photo", "scale": 0.6 }]));
+    s.ws.watch_live();
+    let film = s.ws.live_film(P, None).unwrap();
+    s.ws.live_copies(&film, 0).unwrap();
+    let begun = std::time::Instant::now();
+    while s.ws.pictures_held().1 < 2 || s.ws.live_copied().0 < 100 {
+        assert!(begun.elapsed() < std::time::Duration::from_secs(60), "{:?} {:?}", s.ws.pictures_held(), s.ws.live_copied());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Scrubbing: a soft frame at once, over a photo as elsewhere.
+    for frame in [100, 40, 80, 10, 60] {
+        assert!(s.ws.live_soft(&film, frame, (W as u32, H as u32)).unwrap().is_some(), "frame {frame}");
+    }
+    for frame in 35..60 {
+        s.ws.live_frame(&film, frame, (W as u32, H as u32)).unwrap();
+    }
+    s.ws.live_ahead(&film, 60, || false).unwrap();
+    let (bytes, count, read) = s.ws.pictures_held();
+    assert_eq!((count, read), (2, 2), "each read once, {bytes} bytes");
+    assert!(s.ws.live_held().0 <= 1, "only the video has a decoder: {:?}", s.ws.live_held());
+    s.ws.live_rest();
+    assert_eq!(s.ws.pictures_held().1, 0);
+}

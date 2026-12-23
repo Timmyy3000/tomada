@@ -247,6 +247,11 @@ pub(crate) fn apply(state: &mut State, op: &Op, assets: Option<&dyn AssetCheck>)
         .position(|c| c.id == *clip)
         .ok_or_else(|| invalid(format!("no clip with id {clip:?}")))?;
     let mut c = tl.clips[i].clone();
+    if assets.is_some() && c.still && mask.as_ref().is_some_and(|m| m.matte.is_some()) {
+        return Err(invalid(format!(
+            "clip {clip:?} is a picture that holds still, and a matte is a video that follows another. Give it a shape with svg or path; to cut it out, import it as a PNG that is transparent where it should be"
+        )));
+    }
     let is_lane = |l: &Keyframes| l.property == Animated::Mask;
     let was: Vec<Keyframes> = c.keyframes.iter().filter(|l| is_lane(l)).cloned().collect();
     let before = std::mem::replace(

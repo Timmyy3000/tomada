@@ -233,6 +233,10 @@ fn keys(state: &State, of: Option<&str>, out: &mut Happens) -> Result<()> {
     let hidden = |track: u32| tl.video_tracks.iter().any(|t| t.track == track && t.hidden);
     for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c.track) && of.is_none_or(|of| of == c.id)) {
         let mut own = Happens { first: out.first.max(frame(c.start)?), end: out.end.min(frame(c.start.plus(c.duration)?)?), at: BTreeMap::new() };
+        if !c.keyframes.is_empty() {
+            own.note(own.first, format!("first of {}", c.id));
+            own.note(own.end - 1, format!("last of {}", c.id));
+        }
         lanes(&c.id, c.start, &c.keyframes, &mut own)?;
         for (k, why) in own.at {
             why.into_iter().for_each(|w| out.note(k, w));
