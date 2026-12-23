@@ -159,7 +159,7 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
   };
   const goTo = (s: Step) => {
     setOpen(false);
-    showAgain(s.ids);
+    showAgain(s.ids, s.span);
     if (!s.span) return;
     if (api.getState().playTarget === "source") api.getState().backToTimeline();
     api.getState().seek(s.span[0]);
@@ -229,7 +229,7 @@ function Line({ fps, by, steps, step, count, last, quiet, following }: { fps: nu
           className={css.follow}
           aria-pressed={following}
           title="The timeline goes where the agent works"
-          onClick={() => useAgentWork.setState({ following: !following, ...(following ? {} : { going: { ids: new Set(step.ids) } }) })}
+          onClick={() => useAgentWork.setState({ following: !following, ...(following ? {} : { going: { ids: new Set(step.ids), span: step.span } }) })}
         >
           <Crosshair size={14} aria-hidden />
           <span>Follow</span>
@@ -259,7 +259,7 @@ export function EdgeTab({ scroller, heads, ppf, fps }: { scroller: RefObject<HTM
   if (!side || !step || !span) return null;
   const at = formatCompact(span[0], fps);
   return (
-    <button type="button" className={css.edge} style={{ top: 42 + RULER_HEIGHT + 2, ...(side === "left" ? { left: heads + 4 } : { right: 14 }) }} data-side={side} aria-label={`Go to where ${shortName(by)} works, ${at}`} onClick={() => showAgain(step.ids)}>
+    <button type="button" className={css.edge} style={{ top: 42 + RULER_HEIGHT + 2, ...(side === "left" ? { left: heads + 4 } : { right: 14 }) }} data-side={side} aria-label={`Go to where ${shortName(by)} works, ${at}`} onClick={() => showAgain(step.ids, span)}>
       {side === "left" && <ChevronLeft size={14} strokeWidth={2.2} aria-hidden />}
       <Maker by={by} size={12} />
       <span>{at}</span>

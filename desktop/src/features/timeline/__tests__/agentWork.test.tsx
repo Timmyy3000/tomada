@@ -100,6 +100,23 @@ describe("an agent at work on the timeline", () => {
     expect(line()).toBeNull();
   });
 
+  it("points to work out of view with a tab at the edge, and goes there: always, when it is followed", async () => {
+    const { store, agent } = await setup();
+    const scroller = screen.getByTestId("timeline-scroller");
+    Object.defineProperties(scroller, { clientWidth: { configurable: true, value: 600 }, clientHeight: { configurable: true, value: 300 } });
+    act(() => store.getState().setZoom(16));
+    const late = store.getState().project!.sequence.clips.find((c) => c.id === "c-still")!;
+    await agent(move(late.id, 30));
+    const tab = screen.getByRole("button", { name: "Go to where Claude works, 0:27" });
+    fireEvent.click(tab);
+    expect(scroller.scrollLeft).toBeGreaterThan(1000);
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole("button", { name: /^Go to where/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Follow" }));
+    await agent((seq) => void (seq.clips.find((c) => c.id === "c-title")!.start += 15));
+    expect(scroller.scrollLeft).toBeLessThan(600);
+  });
+
   it("calls an agent what people call it", () => {
     expect(["tomada-desktop-agent-claude", "codex-mcp-client", "hermes", "tomada-desktop-agent", undefined].map(shortName)).toEqual(["Claude", "Codex", "hermes", "An agent", "An agent"]);
   });

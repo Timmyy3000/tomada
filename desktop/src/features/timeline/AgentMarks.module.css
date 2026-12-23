@@ -8,35 +8,31 @@
   top: 0;
   bottom: 0;
   overflow: hidden;
-  background: #dadae3;
+  background: var(--color-agent);
   pointer-events: none;
   animation: cool 7s linear var(--since) both;
 }
 .lit[data-whole] { border-radius: inherit; }
+/* A light timeline is nearly white itself: there this edge tells it apart, and in the dark it isn't seen. */
+.lit[data-agent-lit="all"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-text) 22%, transparent); }
 .lit::before {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(100deg, rgb(255 255 255 / 0) 6%, rgb(138 170 255 / 0.42) 30%, #fff 50%, rgb(255 158 118 / 0.36) 70%, rgb(255 255 255 / 0) 94%);
+  background: var(--look-agent-shimmer);
   transform: translateX(-100%);
   animation: shimmer 1.3s cubic-bezier(0.45, 0.05, 0.4, 1) var(--since) 3 both;
 }
 .lit[data-calm]::before { display: none; }
 /* Pictures and sound stay to be seen: the edge and the name's row are white, the shimmer goes over the rest. */
-.lit[data-agent-lit="over"] { background: linear-gradient(#ececf0, #ececf0) top / 100% 16px no-repeat; box-shadow: inset 0 0 0 2px #ececf0; }
+.lit[data-agent-lit="over"] { background: linear-gradient(var(--color-agent-edge), var(--color-agent-edge)) top / 100% 16px no-repeat; box-shadow: inset 0 0 0 2px var(--color-agent-edge); }
 .lit[data-agent-lit="level"] { background: none; }
 .lit:is([data-agent-lit="over"], [data-agent-lit="level"])::before { opacity: 0.5; }
 /* The waveform once more, in white, where it changed. */
 .wave { position: absolute; top: 0; }
-.wave path { stroke: #fff !important; }
+.wave path { stroke: var(--color-agent-mark) !important; }
 /* The words on the white. What comes after it in a piece is its name and marks. */
-.lit[data-ink] ~ *, .lit[data-ink] ~ * * { color: #111; }
-/* A light timeline is nearly white itself: there an edge tells it apart. */
-@media (prefers-color-scheme: light) {
-  :global(:root:not([data-theme="dark"])) .lit[data-agent-lit="all"] { box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.22); }
-}
-:global(:root[data-theme="light"]) .lit[data-agent-lit="all"] { box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.22); }
-
+.lit[data-ink] ~ *, .lit[data-ink] ~ * * { color: var(--color-agent-ink); }
 .key {
   position: absolute !important;
   z-index: 1;
@@ -46,8 +42,8 @@
   margin-left: -3.5px;
   transform: rotate(45deg);
   border-radius: 1px;
-  background: #fff;
-  box-shadow: 0 0 0 2px rgb(255 255 255 / 0.25);
+  background: var(--color-agent-mark);
+  box-shadow: 0 0 0 2px var(--color-agent-halo);
   pointer-events: none;
   animation: cool 7s linear var(--since) both;
 }
@@ -71,7 +67,7 @@
   animation: leave 3.2s linear both;
 }
 .trace > span { overflow: hidden; text-overflow: ellipsis; }
-.cut { position: absolute; z-index: 2; width: 5px; border-radius: 3px; background: #ececf0; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25); pointer-events: none; animation: leave 3.2s linear both; }
+.cut { position: absolute; z-index: 2; width: 5px; border-radius: 3px; background: var(--color-agent-edge); box-shadow: 0 0 0 1px var(--color-agent-rim); pointer-events: none; animation: leave 3.2s linear both; }
 
 @keyframes cool { 0%, 55% { opacity: 1; } 72% { opacity: 0.5; } 100% { opacity: 0; } }
 @keyframes shimmer { to { transform: translateX(100%); } }
@@ -105,9 +101,9 @@
 .at { flex: none; color: var(--color-text-dim); font-size: var(--type-small-size); }
 .rule { flex: none; height: 1px; margin: 6px 10px; background: var(--color-rule); }
 
-.edge { position: absolute; z-index: 5; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 6px; border: 0; border-radius: var(--radius-small); background: #ececf0; color: #111; font: inherit; font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-semibold); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.12); cursor: pointer; }
+.edge { position: absolute; z-index: 5; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 6px; border: 0; border-radius: var(--radius-small); background: var(--color-agent-edge); color: var(--color-agent-ink); font: inherit; font-size: var(--type-small-size); line-height: var(--type-small-leading); font-weight: var(--weight-semibold); box-shadow: 0 0 0 1px var(--color-agent-rim); cursor: pointer; }
 .edge[data-side="right"] { padding: 0 6px 0 10px; }
-.edge:hover { background: #fff; }
+.edge:hover { background: var(--color-agent-edge-hover); }
 
 /* Fewer animations in Windows: the white only comes and goes. */
 @media (prefers-reduced-motion: reduce) {

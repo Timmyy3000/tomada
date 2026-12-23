@@ -58,8 +58,8 @@ interface AgentWork {
   touched: ReadonlyMap<string, Mark>;
   /** The timeline goes where it works. */
   following: boolean;
-  /** Where the timeline is asked to go: a new object each time. */
-  going: { ids: ReadonlySet<string> } | null;
+  /** Where the timeline is asked to go: a new object each time. A piece can be long, and `span` is where in the film. */
+  going: { ids: ReadonlySet<string>; span?: Step["span"] } | null;
 }
 
 const NOTHING = { by: undefined, steps: [], count: 0, last: 0, quiet: false, marks: new Map(), traces: [], touched: new Map(), going: null } satisfies Partial<AgentWork>;
@@ -125,10 +125,10 @@ export function forgetAgentWork(): void {
 export const lightAgain = (marks: ReadonlyMap<string, Mark>) => light(marks, ++n);
 
 /** Goes to a step, or to everything it did, and lights that up again. */
-export function showAgain(ids: readonly string[]): void {
+export function showAgain(ids: readonly string[], span?: Step["span"]): void {
   const { touched } = get();
   light(new Map(ids.map((id) => [id, touched.get(id) ?? {}])), ++n);
-  set({ going: { ids: new Set(ids) } });
+  set({ going: { ids: new Set(ids), span } });
 }
 
 function land({ from, to, by }: NonNullable<EditorState["landed"]>, project: Project, still: boolean): void {
@@ -139,7 +139,6 @@ function land({ from, to, by }: NonNullable<EditorState["landed"]>, project: Pro
   if (get().steps.length && get().by !== by) forgetAgentWork();
   const step = ++n;
   const s = get();
-  const ids = new Set(work.ids);
   set({
     by,
     steps: [{ n: step, says: work.says, ids: work.ids, span: work.span }, ...s.steps].slice(0, LISTED),
@@ -148,7 +147,7 @@ function land({ from, to, by }: NonNullable<EditorState["landed"]>, project: Pro
     quiet: false,
     traces: [...s.traces, ...placed(work.traces, step)],
     touched: new Map([...s.touched, ...work.ids.map((id) => [id, work.marks.get(id) ?? {}] as const)]),
-    ...(s.following && still && work.span ? { going: { ids } } : {}),
+    ...(s.following && still && work.span ? { going: { ids: new Set(work.ids), span: work.span } } : {}),
   });
   light(work.marks, step);
   if (work.traces.length) setTimeout(() => set((x) => ({ traces: x.traces.filter((t) => t.n !== step) })), TRACE_MS);

@@ -313,9 +313,11 @@ function TimelineBody({ project }: { project: Project }) {
     const clip = seq.clips.filter((c) => (work ? work.has(c.id) : s.selectedClipIds.includes(c.id))).sort((a, b) => (rowTop.get(a.trackId) ?? 0) - (rowTop.get(b.trackId) ?? 0))[0];
     const track = clip && tracks.find((t) => t.id === clip.trackId);
     if (clip && track && rowTop.has(track.id)) found = { top: rowTop.get(track.id)!, height: rowHeight(track), start: clip.start, end: clip.start + clip.duration };
-    if (!found) return;
-    el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - RULER_HEIGHT, found.top - RULER_HEIGHT, found.top - RULER_HEIGHT + found.height, ROW_GAP);
-    const [x0, x1, wide] = [timeToX(found.start, ppf), timeToX(found.end, ppf), el.clientWidth - heads];
+    const span = work ? going?.span : undefined;
+    if (found) el.scrollTop = scrollTo(el.scrollTop, el.clientHeight - RULER_HEIGHT, found.top - RULER_HEIGHT, found.top - RULER_HEIGHT + found.height, ROW_GAP);
+    const [from, to] = span ?? (found ? [found.start, found.end] : []);
+    if (from === undefined || to === undefined) return;
+    const [x0, x1, wide] = [timeToX(from, ppf), timeToX(to, ppf), el.clientWidth - heads];
     if (x1 <= el.scrollLeft || x0 >= el.scrollLeft + wide) el.scrollLeft = Math.max(0, x0 - wide / 3);
   }, [reveals, going]); // eslint-disable-line react-hooks/exhaustive-deps
 
