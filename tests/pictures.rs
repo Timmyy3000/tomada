@@ -219,6 +219,18 @@ fn an_effect_goes_on_through_a_split_or_a_trim() {
     for op in [json!({ "op": "split_clip", "id": "p", "at": 2, "source_in": 9 }), json!({ "op": "trim_clip", "id": "p", "edge": "start", "to": 2, "source_in": 9 })] {
         assert!(s.refused(json!([op])).contains("set by the engine"));
     }
+    // An exported cut has a picture from its one place on; the clock is told beside it.
+    s.ws.timeline_export(P, "cut.otio", None, false, false).unwrap();
+    let cut: Value = serde_json::from_slice(&std::fs::read(s.root.0.join("cut.otio")).unwrap()).unwrap();
+    let items: Vec<&Value> = cut["tracks"]["children"][0]["children"].as_array().unwrap().iter().filter(|c| c["OTIO_SCHEMA"] == json!("Clip.1")).collect();
+    let told: Vec<(&Value, &Value)> = items.iter().map(|c| (&c["source_range"]["start_time"]["value"], &c["metadata"]["tomada"]["source_in"])).collect();
+    assert_eq!(told, [(&json!(0.0), &json!("-1")), (&json!(0.0), &json!("1")), (&json!(0.0), &json!("2"))]);
+    // An effect that does not read the time holds nothing apart.
+    let mut still = Studio::new("untimed");
+    let green = still.import("green.png");
+    still.edit(json!([clip("p", &green, 0, 0, 6), { "op": "add_effect", "clip": "p", "effect": "colour_adjust", "params": { "exposure": 1 } }, { "op": "split_clip", "id": "p", "at": 2, "new_id": "q" }, { "op": "split_clip", "id": "q", "at": 4, "new_id": "r" }]));
+    still.edit(json!([{ "op": "remove_clip", "id": "q" }, { "op": "move_clip", "id": "r", "start": 2 }, { "op": "join_clips", "id": "p", "next": "r" }]));
+    assert_eq!(still.clips().len(), 1);
     // Every step back and forth, and from the log alone.
     let last = s.clips();
     for _ in 0..2 {

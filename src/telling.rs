@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::contract::{Animated, Canvas, Code, Error, KeyValue, Keyframe, Motion, Result, Text, TextRange, Time};
+use crate::contract::{Animated, Canvas, Code, Error, KeyValue, Keyframe, Motion, Result, Separator, Text, TextNumber, TextRange, Time};
 use crate::motion::rig::{Span, TextRig};
 use crate::shape::{self, Font, Line};
 use crate::timeline::value_at;
@@ -49,14 +49,50 @@ pub(crate) fn check_new(t: &Text) -> Result<()> {
     if t.number.is_none() && t.text.contains(NUMBER) {
         return Err(invalid(format!("the text holds {NUMBER} and the layer has no number: give number, such as {{ \"decimals\": 0 }}, and count with keys of property number")));
     }
+    // What a camera looks at is there at every frame, and what the number shows is not.
+    let target = t.motion.as_ref().and_then(|m| m.camera.as_ref()).map(|c| &c.target);
+    if let (Some(n), Some(target), Some(byte)) = (&t.number, target, t.text.find(NUMBER)) {
+        let at = t.text[..byte].chars().count() as u32;
+        let range = target.range.as_ref().and_then(|id| t.ranges.iter().find(|r| r.id == *id));
+        let counted = longest(n);
+        if target.cluster.is_some() || target.text.as_ref().is_some_and(|text| text.contains(|c| counted.contains(c))) || range.is_some_and(|r| r.start < at + NUMBER.len() as u32 && r.end > at) {
+            return Err(invalid("motion.camera.target: the number changes, so its characters and their count do too. Look at a letter of the words beside it, by text or by a range over it"));
+        }
+    }
     Ok(())
 }
 
 /// The number as it is written.
-fn written(value: f64, decimals: u32) -> String {
-    let s = format!("{value:.*}", decimals as usize);
+fn written(value: f64, n: &TextNumber) -> String {
+    let s = format!("{value:.*}", n.decimals as usize);
     // Nothing is not less than nothing.
-    if s.starts_with('-') && !s.contains(|c: char| ('1'..='9').contains(&c)) { s[1..].to_string() } else { s }
+    let s = if s.starts_with('-') && !s.contains(|c: char| ('1'..='9').contains(&c)) { &s[1..] } else { &s[..] };
+    let Some(separator) = n.separator else { return s.to_string() };
+    let (between, point) = match separator {
+        Separator::Comma => (',', '.'),
+        Separator::Point => ('.', ','),
+        // One that holds what is beside it together, so that the number is one word.
+        Separator::Space => ('\u{a0}', '.'),
+    };
+    let (whole, decimals) = s.split_once('.').map_or((s, None), |(whole, decimals)| (whole, Some(decimals)));
+    let digits = whole.trim_start_matches('-');
+    let mut out = whole[..whole.len() - digits.len()].to_string();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(between);
+        }
+        out.push(digit);
+    }
+    if let Some(decimals) = decimals {
+        out.push(point);
+        out.push_str(decimals);
+    }
+    out
+}
+
+/// The longest a number can come to, which has every character it can.
+fn longest(n: &TextNumber) -> String {
+    written(-1_234_567_890_123.0, n)
 }
 
 /// The text with `number` in its place, its ranges where that leaves them.
@@ -74,20 +110,46 @@ fn with_number(t: &Text, number: &str) -> Text {
     Text { text: t.text.replacen(NUMBER, number, 1), ranges, ..t.clone() }
 }
 
+/// Characters `start .. end` of `shown`, which is `t` with its number in it,
+/// as places in the text that is stored: there the number is all of [`NUMBER`].
+pub fn stored(t: &Text, shown: &Text, start: u32, end: u32) -> (u32, u32) {
+    let Some(byte) = t.text.find(NUMBER).filter(|_| t.number.is_some()) else { return (start, end) };
+    let count = |s: &str| s.chars().count() as u32;
+    let (at, held) = (count(&t.text[..byte]), count(NUMBER));
+    let new = count(&shown.text) + held - count(&t.text);
+    let place = |edge: u32, inside: u32| match edge {
+        e if e <= at => e,
+        e if e >= at + new => e - new + held,
+        _ => inside,
+    };
+    (place(start, at), place(end, at + held))
+}
+
 /// The text as it reads at rest: with the number its keys end at, or its own.
 pub fn at_rest(t: &Text) -> Text {
     let Some(n) = &t.number else { return t.clone() };
     let end = keys(t).and_then(|k| k.last()).map_or(n.value, |k| if let KeyValue::Number(v) = k.value { v } else { n.value });
-    with_number(t, &written(end, n.decimals))
+    with_number(t, &written(end, n))
 }
 
-/// The text with every character a number may be written with, to see that its fonts have them.
+/// The text with the longest number it can show, to see that its fonts have
+/// every character and that there is room for it.
 pub fn with_every_digit(t: &Text) -> Text {
-    if t.number.is_some() { with_number(t, "-0123456789.") } else { t.clone() }
+    t.number.as_ref().map_or_else(|| t.clone(), |n| with_number(t, &longest(n)))
 }
 
 fn keys(t: &Text) -> Option<&[Keyframe]> {
     t.staging.keyframes.iter().find(|l| l.property == Animated::Number).map(|l| &l.keys[..])
+}
+
+/// Whether a word ends at `c`. A no-break space is part of one, as in 1 250.
+fn parts(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{202f}')
+}
+
+/// How many words a text has, its number one of them.
+pub(crate) fn count_words(text: &str) -> usize {
+    text.split(parts).filter(|w| !w.is_empty()).count()
 }
 
 /// The word each cluster of a line belongs to, in the order they are read.
@@ -95,10 +157,10 @@ fn words(text: &str, line: &Line) -> Vec<usize> {
     let (mut word, mut inside) = (0usize, false);
     let mut of = Vec::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_whitespace() {
+        if parts(c) {
             word += inside as usize;
         }
-        inside = !c.is_whitespace();
+        inside = !parts(c);
         of.push(word);
     }
     line.clusters.iter().map(|c| of.get(c.start as usize).copied().unwrap_or(0)).collect()
@@ -148,7 +210,7 @@ impl Telling {
                     None => KeyValue::Number(n.value),
                 };
                 let KeyValue::Number(v) = value else { return Err(Error::new(Code::Corrupt, "a number has a key that is none")) };
-                written(v.clamp(-MAX_NUMBER, MAX_NUMBER), n.decimals)
+                written(v.clamp(-MAX_NUMBER, MAX_NUMBER), n)
             }
         };
         let version = self.version(&number)?;
@@ -197,8 +259,18 @@ mod tests {
     #[test]
     fn a_number_is_written_plainly() {
         for (value, decimals, want) in [(0.0, 0, "0"), (99.6, 0, "100"), (-0.4, 0, "0"), (-0.04, 1, "0.0"), (-3.25, 1, "-3.2"), (1234567.0, 0, "1234567"), (2.0, 2, "2.00")] {
-            assert_eq!(written(value, decimals), want);
+            assert_eq!(written(value, &TextNumber { decimals, ..Default::default() }), want);
         }
+        let all = |value: f64, decimals: u32| [Separator::Comma, Separator::Point, Separator::Space].map(|s| written(value, &TextNumber { decimals, value: 0.0, separator: Some(s) }));
+        assert_eq!(all(999.0, 0), ["999"; 3]);
+        assert_eq!(all(999.6, 0), ["1,000", "1.000", "1\u{a0}000"]);
+        assert_eq!(all(-999.0, 0), ["-999"; 3]);
+        assert_eq!(all(-1250.5, 2), ["-1,250.50", "-1.250,50", "-1\u{a0}250.50"]);
+        assert_eq!(all(0.1234, 4), ["0.1234", "0,1234", "0.1234"], "only before the decimals");
+        assert_eq!(all(-1e12, 0)[0], "-1,000,000,000,000");
+        let n = TextNumber { decimals: 6, value: 0.0, separator: Some(Separator::Comma) };
+        assert!(longest(&n).len() >= written(-MAX_NUMBER, &n).len() && ('0'..='9').all(|d| longest(&n).contains(d)));
+        assert_eq!(count_words("over 1\u{a0}250 films"), 3);
     }
 
     #[test]

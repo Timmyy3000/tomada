@@ -115,6 +115,16 @@ fn a_layer_no_frame_shows_is_told() {
 }
 
 #[test]
+fn a_word_that_does_not_come_is_told() {
+    let mut s = Studio::new("words");
+    let font = s.call("asset_import", json!({ "path": "DM Sans", "kind": "font" })).unwrap()["hash"].clone();
+    let line = |id: &str, times: Value| json!({ "op": "add_text", "id": id, "text": "one {number} three", "number": { "separator": " ", "value": 1250 }, "font": font, "size_px": 40, "x": 10, "y": 80, "start": 1, "duration": 3, "word_times": times });
+    assert_eq!(s.edit(json!([line("a", json!([0, 1, 2]))])), [""; 0]);
+    assert_eq!(s.edit(json!([line("b", json!([0, 1, "7/2"]))])), ["layer \"b\": word 3 comes at 7/2 s, and the layer ends 3 s after it appears"]);
+    assert_eq!(s.edit(json!([line("c", json!([0, 1, 2, 2]))])), ["layer \"c\": word_times has 4 times and the text 3 words"]);
+}
+
+#[test]
 fn sound_that_outlasts_the_picture_is_told() {
     let mut s = Studio::new("sound");
     let (film, tone) = (s.import("film.mkv"), s.import("tone.wav"));

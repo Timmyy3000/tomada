@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **A number that counts.** Put `{number}` in a text layer, give it `number`, and set keys of property `number`: from 0 to 100 is one layer and two keys. See [text that changes with time](docs/changing-text.md).
+- **A number that counts.** Put `{number}` in a text layer, give it `number`, and set keys of property `number`: from 0 to 100 is one layer and two keys. With `separator` it is written 1,250, 1.250 or 1 250. See [text that changes with time](docs/changing-text.md).
 - **Words on the beat.** `word_times` gives each word of a line the moment it appears. It stays one line to edit: change a word, and those after it make room.
 - An effect that changes over time goes on through a split or a trim of a photo or a logo, as it does on video.
 - A small logo with an effect or a blur has edges as smooth as without.

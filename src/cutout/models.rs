@@ -172,26 +172,35 @@ pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> 
         return Ok(dir);
     }
     let size = format!("{} MB", todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000));
-    if !agreed(&SAID, download, &size) {
+    let phrase = phrase(&size, &todo);
+    if !agreed(&SAID, download, &phrase) {
         let early = match download {
             Agreed::Said(false) => "",
             Agreed::Said(true) => "download: true counts only once the user has been told the size. ",
-            Agreed::To(_) => "download names another size than what is missing now. ",
+            Agreed::To(_) => "download is not what stands for the files missing now. ",
         };
-        return Err(Error::new(Code::NotFound, format!("{early}The cutout models are not on this machine. To cut people out of a video Tomada needs a {size} download from huggingface.co and the makers of ONNX Runtime, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: {size:?}. That holds in any session", dir.display())));
+        return Err(Error::new(Code::NotFound, format!("{early}The cutout models are not on this machine. To cut people out of a video Tomada needs a {size} download from huggingface.co and the makers of ONNX Runtime, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: {phrase:?}. That holds in any session", dir.display())));
     }
     let all: Vec<&Source> = FILES.iter().chain([&runtime.archive]).collect();
     fetch(&dir, &all, Some(runtime), progress, cancelled)?;
     Ok(dir)
 }
 
+/// What stands for a yes to these files: their size, and a code made from
+/// their checksums. The size alone is in our documents, and whoever read it
+/// there could agree without asking anyone.
+fn phrase(size: &str, files: &[&Source]) -> String {
+    let sums: String = files.iter().map(|s| s.sha256).collect();
+    format!("{size} {}", &crate::state::sha256_hex(sums.as_bytes())[..6])
+}
+
 /// Whether the user can have agreed: only after what they agree to was said,
-/// by this engine, or by an earlier one when they name the size it gave.
-fn agreed(said: &AtomicBool, download: &Agreed, size: &str) -> bool {
+/// by this engine, or by an earlier one when they repeat the phrase it gave.
+fn agreed(said: &AtomicBool, download: &Agreed, phrase: &str) -> bool {
     let said = said.swap(true, Ordering::Relaxed);
     match download {
         Agreed::Said(yes) => said && *yes,
-        Agreed::To(what) => what == size,
+        Agreed::To(what) => what == phrase,
     }
 }
 
@@ -892,6 +901,11 @@ mod tests {
         let to = |size: &str| agreed(&AtomicBool::new(false), &Agreed::To(size.into()), "141 MB");
         assert!(to("141 MB"));
         assert!(!to("140 MB") && !to("true") && !to(""), "a guess, or another download");
+        // The size alone, which documents tell, is no yes; and other files are another phrase.
+        let all: Vec<&Source> = FILES.iter().collect();
+        let (one, other) = (phrase("141 MB", &all), phrase("141 MB", &all[1..]));
+        assert!(one != other && one.starts_with("141 MB ") && one.len() == 13);
+        assert!(!agreed(&AtomicBool::new(false), &Agreed::To("141 MB".into()), &one) && agreed(&AtomicBool::new(false), &Agreed::To(one.clone()), &one));
     }
 
     #[test]
