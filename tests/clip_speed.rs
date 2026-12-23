@@ -897,6 +897,13 @@ fn a_live_preview_goes_backwards_from_small_copies() {
         assert!(level(&live, 4).abs_diff(*sharp) <= 4, "frame {k}: {} and {sharp}", level(&live, 4));
     }
     assert_eq!(s.ws.frame_decoders_started(), started, "nothing was read from the file");
+    // A copy that is being made is waited for.
+    s.ws.live_closed();
+    s.ws.live_copies(&film, 0).unwrap();
+    s.ws.live_playing(true);
+    let live = s.ws.live_frame(&film, 0, (W as u32, H as u32)).unwrap();
+    assert!(level(&live, 4).abs_diff(sharp[0]) <= 4);
+    let started = s.ws.frame_decoders_started();
     // Stopped, it is sharp again.
     s.ws.live_playing(false);
     let live = s.ws.live_frame(&film, 90, (W as u32, H as u32)).unwrap();

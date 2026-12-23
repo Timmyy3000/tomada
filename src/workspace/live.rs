@@ -80,7 +80,9 @@ impl Workspace {
     /// for clips that go backwards.
     pub fn live_playing(&mut self, playing: bool) {
         (self.warm.playing, self.warm.arriving) = (playing, playing);
-        if playing {
+        // The copies of a clip that goes backwards are what it will be shown from: those in the making go on.
+        let back = self.small_plan.as_ref().is_some_and(|(_, _, plan)| plan.values().any(|(.., back)| *back));
+        if playing && !back {
             self.small.halt();
         }
     }

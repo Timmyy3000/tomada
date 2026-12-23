@@ -106,6 +106,10 @@ const READ_AHEAD_BYTES: usize = 128 << 20;
 /// Samples of a file's sound in memory at once while it is resampled.
 const SOURCE_AT_ONCE: i64 = 1 << 20;
 
+/// How long a frame of a clip that goes backwards waits for a small copy that is being made:
+/// decoders started in the meantime would only hold that up.
+const COPY_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Frames apart from each other that one decoder is asked for: each is a part
 /// of its command, which has an end.
 const APART: usize = 400;
@@ -3664,7 +3668,7 @@ impl Workspace {
                     let matte = matte_of(*clip, *source, offset)?.map(|frame| (&mattes[clip], frame));
                     for ((of, frame), is_matte) in own.map(|o| (o, false)).into_iter().chain(matte.map(|m| (m, true))) {
                         if live_back && c.backwards() {
-                            if let Some(copy) = self.warm.playing.then(|| self.small.get(&of.name(), frame)).flatten() {
+                            if let Some(copy) = self.warm.playing.then(|| self.small.get_soon(&of.name(), frame, COPY_WAIT)).flatten() {
                                 copied.insert((of.name(), frame), Arc::new(copy));
                                 continue;
                             }
@@ -4493,8 +4497,9 @@ impl Workspace {
                 let mut batch: Vec<usize> = if short(span) { (done..spans.len()).filter(|i| short(&spans[*i])).take(PARALLEL_SOUNDS).collect() } else { vec![] };
                 if self.mixing.is_some() {
                     // Two clips of one long file one after the other are read by one decoder.
+                    // What is there from the last batch is not read again.
                     let mut seen = HashSet::new();
-                    batch.retain(|i| seen.insert(&spans[*i].media));
+                    batch.retain(|i| !ahead.contains_key(i) && seen.insert(&spans[*i].media));
                 }
                 if batch.len() > 1 {
                     ahead.extend(self.sounds_together(&batch.iter().map(|i| (*i, &library[&spans[*i].media].info, spans[*i].speed, from(&spans[*i]), reach(&spans[*i]).1)).collect::<Vec<_>>(), tl.audio_rate, clean)?);
