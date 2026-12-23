@@ -65,7 +65,7 @@
 /* One agent turn */
 .agentTurn { display: flex; flex-direction: column; gap: 18px; }
 .line { display: flex; align-items: center; gap: var(--space-8); min-height: 24px; color: var(--color-text-muted); }
-.line > svg { flex: none; }
+.line > :is(svg, canvas) { flex: none; }
 .time { margin-inline-start: auto; color: var(--color-text-dim); font-variant-numeric: tabular-nums; }
 .activity > summary { border-radius: var(--radius-tag); cursor: pointer; list-style: none; }
 .activity > summary::-webkit-details-marker { display: none; }
