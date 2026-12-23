@@ -17,6 +17,7 @@ export function Popover({
   align = "start",
   offset = 0,
   gap = GAP,
+  passive = false,
   label,
 }: {
   open: boolean;
@@ -29,6 +30,8 @@ export function Popover({
   offset?: number;
   /** From the button, in px, where it isn't the usual 5. */
   gap?: number | undefined;
+  /** It opened by being pointed at, while the keyboard is elsewhere: Escape closes it and still goes where it was meant. */
+  passive?: boolean;
   label: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -77,6 +80,7 @@ export function Popover({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (passive) return onClose();
         e.stopPropagation();
         onClose();
         ref.current?.querySelector<HTMLElement>("[data-popover-trigger]")?.focus();
@@ -93,7 +97,7 @@ export function Popover({
       document.removeEventListener("pointerdown", onDown);
       document.removeEventListener("keydown", onKey, true);
     };
-  }, [open, onClose]);
+  }, [open, onClose, passive]);
   return (
     <div className={styles.anchor} ref={ref}>
       {trigger}

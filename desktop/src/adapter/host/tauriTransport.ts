@@ -57,7 +57,7 @@ export async function spawnLiveEngine(root: string): Promise<LiveTransport> {
       (window as { chrome?: { webview?: Partial<WebView2> } }).chrome?.webview?.releaseBuffer?.(memory);
       void invoke("live_release", { id: engine.id, request: lines.get(memory) ?? -1 }).catch(() => {});
     },
-    async open(id, line, bytes) {
+    async open(id, line, bytes, folder = root) {
       const page = (window as { chrome?: { webview?: Partial<WebView2> } }).chrome?.webview;
       const listens = !!page?.addEventListener;
       let got: (memory: ArrayBuffer | null) => void = () => {};
@@ -67,13 +67,13 @@ export async function spawnLiveEngine(root: string): Promise<LiveTransport> {
       };
       if (listens) page.addEventListener!("sharedbufferreceived", hear);
       try {
-        const shared = await invoke<boolean>("live_open", { id: engine.id, line, bytes: listens ? bytes : 0 });
+        const shared = await invoke<boolean>("live_open", { id: engine.id, folder: stripVerbatimPrefix(folder), line, bytes: listens ? bytes : 0 });
         if (!shared) return null;
         const timer = setTimeout(() => got(null), BUFFER_WAIT_MS);
         const mine = await memory.finally(() => clearTimeout(timer));
         // The engine has it and the page never got it: once more, over a local connection.
         if (mine) lines.set(mine, id);
-        else await invoke("live_open", { id: engine.id, line, bytes: 0 });
+        else await invoke("live_open", { id: engine.id, folder: stripVerbatimPrefix(folder), line, bytes: 0 });
         return mine;
       } finally {
         if (listens) page.removeEventListener?.("sharedbufferreceived", hear);

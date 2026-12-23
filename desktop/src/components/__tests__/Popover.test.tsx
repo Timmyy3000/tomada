@@ -114,3 +114,22 @@ describe("Popover closing", () => {
     expect(screen.getByRole("button", { name: "Open" })).toHaveFocus();
   });
 });
+
+it("opened by being pointed at, it takes neither Escape nor the focus from where the person types", () => {
+  const onClose = vi.fn();
+  const cancelled = vi.fn();
+  render(
+    <>
+      <input aria-label="Width" onKeyDown={(e) => e.key === "Escape" && cancelled()} />
+      <Popover open passive onClose={onClose} label="Last steps" trigger={<button data-popover-trigger>Line</button>}>
+        <p>Steps</p>
+      </Popover>
+    </>,
+  );
+  const field = screen.getByLabelText("Width");
+  field.focus();
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(cancelled).toHaveBeenCalledTimes(1);
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(field).toHaveFocus();
+});

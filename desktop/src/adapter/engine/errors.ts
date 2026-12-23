@@ -74,6 +74,8 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     re: /^Source_in \+ duration is .* but the (?:video|audio) of "(.+)" ends at /i,
     say: ([name]) => `That runs past the end of ${name}.`,
   },
+  { re: /^A text with number holds \{number\} once/i, say: () => "Keep {number} in the text, once: that’s where the number that counts stands." },
+  { re: /^The text holds \{number\} and the layer has no number/i, say: () => "{number} is where a counting number stands, and this text has none. Ask the agent for one, or write it without the brackets." },
   { re: /^Source_in is .* and the (?:video|audio) of "(.+)" ends at /i, say: ([name]) => `That starts past the end of ${name}.` },
   { re: /^Clip "[^"]*" would start at .* before the start of the timeline/i, say: () => "That would start before the beginning of the timeline." },
   { re: /^Media "[^"]*" is not imported/i, say: () => "That media isn’t in this project any more. Import it again." },

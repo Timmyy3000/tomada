@@ -35,6 +35,14 @@ export interface EngineClip {
   still?: boolean;
 }
 
+/** A number in a text that counts, by its keys or standing at `value` (docs/changing-text.md). */
+export interface EngineNumber {
+  decimals?: number;
+  value?: number;
+  /** Between thousands; absent: none. After a point, decimals take a comma. */
+  separator?: "," | "." | " ";
+}
+
 export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };
 export type EngineKeyValue = number | { x: number; y: number };
 /** A lane's property: position is { x, y }; effect names one effect's param. Values in the static transform's units. */
@@ -267,7 +275,7 @@ export type EngineOp =
   | { op: "set_master_gain"; gain_db: number }
   | { op: "set_clip_gain"; clip: string; gain_db: number }
   | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
-  | { op: "update_text"; id: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
+  | { op: "update_text"; id: string; text?: string; number?: EngineNumber; word_times?: Time[]; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean }
   | { op: "set_group"; group: string; hidden?: boolean; locked?: boolean }

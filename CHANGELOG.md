@@ -3,22 +3,23 @@
 ## Unreleased
 
 - **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
-- **A number that counts.** Put `{number}` in a text layer, give it `number`, and set keys of property `number`: from 0 to 100 is one layer and two keys. With `separator` it is written 1,250, 1.250 or 1 250. See [text that changes with time](docs/changing-text.md).
-- **Words on the beat.** `word_times` gives each word of a line the moment it appears. It stays one line to edit: change a word, and those after it make room.
-- An effect that changes over time goes on through a split or a trim of a photo or a logo, as it does on video.
-- A small logo with an effect or a blur has edges as smooth as without.
-- A matte video can mask a photo or a logo, and plays from where the picture starts.
 - Contract 0.50.0. A project saved by this version answers `newer_format` in an older engine when it holds a video with transparency.
-- Contract 0.49.0. A project with a number, timed words, a matte on a picture, or a picture that was split or trimmed at its start answers `newer_format` in an older engine.
-- The list of tools an agent reads is a little over half as long, with the same operations, fields and rules. Six tools that only an app has a use for are served and no longer listed.
-- `set_motion` takes a motion with a `start` on a layer that has a time of its own: as a delay after the layer appears, and the reply's notes say so.
-- `edit_apply` notes what an edit may not have meant: a layer that no frame shows, a shape whose first position key moves it off its place, and sound that goes on over black after the last picture.
-- `edit_undo` with `to` where everything is already as it was succeeds, and says that nothing changed.
-- Clearer refusals: a `source_in` past the end of a file, which two keys are at one time, and the properties a group's keys can have.
-- A path in a folder that does not exist says so, with `not_found`. It said `unsafe_path`.
-- A video whose frame times are only rounded, as in every Matroska file and in Tomada's own mattes, is no longer reported as having irregular ones.
-- `effect_create` lists the names Tomada keeps when it refuses one of them.
-- `matte_make`: the refusal that asks for the model download gives the words to repeat once the user agrees, and they hold in any later session too.
+
+## 0.4.1 (23 December 2026)
+
+See what your agent changes as it works on your film.
+
+- Edits light up on the timeline. Point at the edit count in chat to see them again.
+- Turn on **Follow** to move along the timeline with your agent.
+- Playback starts sooner after you open a film.
+- Ask for a number that counts up or words that appear on the beat, all in one text layer. Change the numbers in **Properties** and drag each word to its moment on the timeline.
+- Drag a clip and see which track its sound will land on. A voice stays with other voices.
+- Split or trim a picture clip and its effect keeps going. You can also mask it with a video.
+- Photos no longer flash black when you scrub or play with **Live preview** off.
+
+**Keep a copy of your project.** 0.4.0 can't open a project once you add a counting number or timed words, split a picture clip, trim its start or mask it with a video.
+
+Read the [release notes](docs/releases/v0.4.1.md) for how to update and the known limits.
 
 ## 0.4.0 (23 December 2026)
 

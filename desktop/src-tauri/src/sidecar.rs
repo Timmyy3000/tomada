@@ -29,9 +29,15 @@ pub enum SidecarEvent {
 
 const STDERR_TAIL: usize = 8192;
 
+/// A program that runs, and whether it draws the live preview: that one takes only some lines from the webview.
+struct Running {
+    child: CommandChild,
+    live: bool,
+}
+
 pub struct Sidecars {
     next: Mutex<u32>,
-    children: Mutex<HashMap<u32, CommandChild>>,
+    children: Mutex<HashMap<u32, Running>>,
     /// The app's whole environment as it started, which the agent host gets (as the engine does): the user's
     /// Claude and Codex find their sign-in, proxy and certificates in it. Never anything from the webview.
     agent_env: Vec<(OsString, OsString)>,
@@ -45,22 +51,26 @@ impl Sidecars {
 }
 
 impl Sidecars {
-    /// The app is closing: nothing it started outlives it.
-    /// The process behind an id, while it runs.
-    pub fn pid(&self, id: u32) -> Option<u32> {
-        self.children.lock().unwrap().get(&id).map(CommandChild::pid)
+    /// The process of a live engine, while it runs. None for any other sidecar.
+    pub fn live_pid(&self, id: u32) -> Option<u32> {
+        self.children.lock().unwrap().get(&id).filter(|r| r.live).map(|r| r.child.pid())
+    }
+
+    fn is_live(&self, id: u32) -> bool {
+        self.children.lock().unwrap().get(&id).is_some_and(|r| r.live)
     }
 
     /// Write one line to its stdin.
     pub fn write(&self, id: u32, line: &str) -> Result<(), String> {
         let mut children = self.children.lock().unwrap();
-        let child = children.get_mut(&id).ok_or("that process has stopped")?;
-        child.write(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
+        let running = children.get_mut(&id).ok_or("that process has stopped")?;
+        running.child.write(format!("{line}\n").as_bytes()).map_err(|e| e.to_string())
     }
 
+    /// The app is closing: nothing it started outlives it.
     pub fn kill_all(&self) {
-        for (_, child) in self.children.lock().unwrap().drain() {
-            let _ = child.kill();
+        for (_, running) in self.children.lock().unwrap().drain() {
+            let _ = running.child.kill();
         }
     }
 }
@@ -217,7 +227,7 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
     if let Some(root) = engine_root {
         app.state::<Listed>().started(id, root);
     }
-    state.children.lock().unwrap().insert(id, child);
+    state.children.lock().unwrap().insert(id, Running { child, live: kind == "live" });
     note(&format!("{kind} {id} started"));
     tauri::async_runtime::spawn(async move {
         let (mut out, mut err, mut said) = (Vec::<u8>::new(), Vec::<u8>::new(), Vec::<u8>::new());
@@ -261,11 +271,15 @@ pub fn sidecar_start(app: AppHandle, state: State<'_, Sidecars>, kind: String, p
     Ok(id)
 }
 
-/// Write one line to a sidecar's stdin.
+/// Write one line to a sidecar's stdin. A live engine gets what was read of it, and only what moves it within the project
+/// it has open: which folder and project that is, `live_open` says.
 #[tauri::command]
 pub fn sidecar_write(state: State<'_, Sidecars>, listed: State<'_, Listed>, id: u32, line: String) -> Result<(), String> {
     if line.contains('\n') {
         return Err("a line can't contain a newline".into());
+    }
+    if state.is_live(id) {
+        return state.write(id, &crate::live::within(&line)?);
     }
     listed.sent(id, &line);
     state.write(id, &line)
@@ -278,7 +292,7 @@ pub fn sidecar_kill(state: State<'_, Sidecars>, id: u32) -> Result<(), String> {
     if child.is_some() {
         note(&format!("process {id} asked to stop"));
     }
-    child.map_or(Ok(()), |c| c.kill().map_err(|e| e.to_string()))
+    child.map_or(Ok(()), |r| r.child.kill().map_err(|e| e.to_string()))
 }
 
 #[cfg(test)]
