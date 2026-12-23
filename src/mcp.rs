@@ -38,7 +38,9 @@ timeline_export hands a cut to another editor.";
 
 /// Every operation in one line: its name and fields, `?` after an optional
 /// one. Clients that drop large schemas still learn the operations from the
-/// tool's description (Codex compacts any input schema over 5,000 bytes).
+/// tool's description. Codex compacts any input schema over 5,000 bytes: of
+/// this one it passes on `ops: Array<unknown>`, so what an op looks like, and
+/// which one to take where two sound alike, stands in the description too.
 fn op_summary(ops: &Value) -> String {
     let variants = ops["items"]["oneOf"].as_array().cloned().unwrap_or_default();
     let line = |v: &Value| {
@@ -60,7 +62,7 @@ pub fn tools() -> Value {
         let ops = op_summary(&edit["inputSchema"]["properties"]["ops"]);
         let words = edit["description"].as_str().unwrap_or_default().to_string();
         // Last, so that a client that cuts long descriptions loses only this.
-        edit["description"] = json!(format!("{words} Ops, ? = optional: {ops}"));
+        edit["description"] = json!(format!("{words} Each op is {{\"op\": name, ...fields}}, ? = optional: {ops}"));
         listed
     });
     LISTED.clone()
@@ -139,6 +141,7 @@ fn misfit_of(tool: &str, args: &Value, e: &serde_json::Error) -> String {
                 let said = at_field(op, &["op"], &e, |op| serde_json::from_value::<Op>(op).err());
                 // The keys of a group are of fewer properties than those of a clip or a layer.
                 let said = if name == " (set_group)" { said.replace(", `effect`, `mask`, `number`", "") } else { said };
+                let said = if name == " (edit_text)" && said.starts_with("missing field") { format!("{said}; edit_text replaces the characters start .. end. For new wording use update_text with id and text") } else { said };
                 format!("ops[{i}]{name}: {said}")
             }
         };
@@ -436,6 +439,8 @@ mod tests {
         assert!(said("edit_apply", ops(json!({ "op": "remove_layer", "layer": "a" }))).starts_with("ops[1] (remove_layer): unknown field `layer`"));
         assert_eq!(said("edit_apply", ops(json!({ "op": "remove_layer" }))), "ops[1] (remove_layer): missing field `id`");
         assert_eq!(said("edit_apply", ops(json!({ "op": "add_text", "text": "a" }))), "ops[1] (add_text): missing field `font`");
+        let wording = said("edit_apply", ops(json!({ "op": "edit_text", "id": "a", "text": "New" })));
+        assert_eq!(wording, "ops[1] (edit_text): missing field `start`; edit_text replaces the characters start .. end. For new wording use update_text with id and text");
         let track = json!({ "base": 0, "tracks": [{ "amount": 1, "start": 0, "duration": 1 }] });
         assert_eq!(said("edit_apply", ops(json!({ "op": "set_motion", "layer": "a", "motion": { "opacity": track } }))), "ops[1] (set_motion): motion: missing field `ease`");
         let key = said("edit_apply", ops(json!({ "op": "set_keyframes", "layer": "a", "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": "x", "value": 1 }] })));

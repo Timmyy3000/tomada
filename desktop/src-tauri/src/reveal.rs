@@ -1,6 +1,6 @@
 //! Getting to a file the app wrote: show it in Explorer, or play an exported video. The webview names the path, so each
 //! is checked here first: it must exist and really be inside the workspace. The path goes to Windows as it is, never
-//! through a command line, so no character in a name can mean anything else.
+//! through a command line, so no character in a name can mean anything else. The one web page it opens is a release's.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -55,6 +55,22 @@ pub fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn play_video(app: tauri::AppHandle, path: String) -> Result<(), String> {
     os::open(&given(&app, &path, |root| video(root, &path))?)
+}
+
+/// The page of a release of Tomada. Only the three numbers of its version come from the webview.
+fn release_page(version: &str) -> Result<String, String> {
+    let parts: Vec<&str> = version.split('.').collect();
+    let number = |p: &&str| (1..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    if parts.len() != 3 || !parts.iter().all(number) {
+        return Err("not a version".into());
+    }
+    Ok(format!("https://github.com/Timmyy3000/tomada/releases/tag/v{version}"))
+}
+
+/// Opens the page of a release in the person's own browser.
+#[tauri::command(async)]
+pub fn open_release_page(version: String) -> Result<(), String> {
+    os::browse(&release_page(&version)?)
 }
 
 #[cfg(windows)]
@@ -121,12 +137,20 @@ mod os {
     }
 
     pub fn open(path: &Path) -> Result<(), String> {
+        run(wide(path))
+    }
+
+    /// A web page, by its address as it is.
+    pub fn browse(url: &str) -> Result<(), String> {
+        run(url.encode_utf16().chain([0]).collect())
+    }
+
+    fn run(what: Vec<u16>) -> Result<(), String> {
         const SHOW_NORMAL: i32 = 1;
-        let path = wide(path);
         with_com(move || {
             let verb: Vec<u16> = "open\0".encode_utf16().collect();
             // SAFETY: both strings are nul-terminated and outlive the call; no arguments are passed. Over 32 is success.
-            let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), path.as_ptr(), null(), null(), SHOW_NORMAL) };
+            let result = unsafe { ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), what.as_ptr(), null(), null(), SHOW_NORMAL) };
             if result > 32 {
                 Ok(())
             } else {
@@ -168,11 +192,15 @@ mod os {
     pub fn open(path: &Path) -> Result<(), String> {
         run(Command::new(if cfg!(target_os = "macos") { "/usr/bin/open" } else { "xdg-open" }).arg(path))
     }
+
+    pub fn browse(url: &str) -> Result<(), String> {
+        open(Path::new(url))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{inside, video};
+    use super::{inside, release_page, video};
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -268,6 +296,14 @@ mod tests {
             fs::write(p.at("Tomada/run.exe:clip.mp4"), b"x").unwrap();
             assert!(inside(&p.root(), &p.at("Tomada/run.exe:clip.mp4")).is_err());
             assert!(video(&p.root(), &p.at("Tomada/run.exe:clip.mp4")).is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_page_of_a_release_opens() {
+        assert_eq!(release_page("0.4.2").unwrap(), "https://github.com/Timmyy3000/tomada/releases/tag/v0.4.2");
+        for v in ["", "0.4", "0.4.2.1", "v0.4.2", "0.4.2/../../x", "0.4.x", "0..2", "0.4.123456", "0.4.2 ", "file:///c:/x.exe", "\u{0660}.4.2"] {
+            assert!(release_page(v).is_err(), "{v:?}");
         }
     }
 

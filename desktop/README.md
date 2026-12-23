@@ -86,6 +86,8 @@ Icons in `src-tauri/icons/` are generated placeholders (cobalt `#324DE4` square 
 
 The desktop app starts the local `tomada-mcp` engine as a Tauri sidecar and talks MCP to it over stdio, one engine process per workspace. There is no network listener. The desktop and the engine are built from the same repo, but they're tested as a pinned pair: `desktop/engine-pin.json` names the engine commit and the exact contract version this desktop build accepts. The app refuses an engine that reports any other contract. To move to a newer engine, change `engineCommit` (and `contractVersion` if the contract changed) in that file.
 
+The one thing the app itself asks the internet is which versions of Tomada there are (`src/features/settings/updates.ts`): the public list of releases on GitHub, when the person presses **Check for updates** in Settings > About, and once a day at most while **Look for a new version once a day** is on. The request carries no account, no cookie and nothing about the person or their projects. It downloads and installs nothing; the page of a release opens in the browser, and only that address (`src-tauri/src/reveal.rs`).
+
 ### Prerequisites
 
 | Tool | Version | Notes |
