@@ -7,6 +7,7 @@ import {
   codecVerdict,
   errorVerdict,
   forgetUnplayable,
+  mediaStackVersion,
   metadataVerdict,
   playVerdict,
   reportUnplayable,
@@ -64,6 +65,24 @@ describe("codecs from the container", () => {
       { addedAt: 0, root: "/r" },
     );
     expect(m.codecs).toEqual({ video: "hevc", audio: "eac3" });
+  });
+});
+
+describe("playing without the graphics card", () => {
+  afterEach(() => void delete (globalThis as { __TOMADA_WITHOUT_CARD__?: boolean }).__TOMADA_WITHOUT_CARD__);
+  const none = () => "";
+
+  it("says how a phone's HEVC plays again, and only of what the card would decode", () => {
+    expect(codecVerdict({ video: "hevc" }, "video", none)!.fix).toMatch(/^Convert it/);
+    (globalThis as { __TOMADA_WITHOUT_CARD__?: boolean }).__TOMADA_WITHOUT_CARD__ = true;
+    expect(codecVerdict({ video: "hevc" }, "video", none)!.fix).toMatch(/^Turn off “Play video without the graphics card”/);
+    expect(codecVerdict({ video: "prores" }, "video", none)!.fix).toMatch(/^Convert it/);
+  });
+
+  it("forgets what it found once the card is used again", () => {
+    const with_ = mediaStackVersion();
+    (globalThis as { __TOMADA_WITHOUT_CARD__?: boolean }).__TOMADA_WITHOUT_CARD__ = true;
+    expect(mediaStackVersion()).not.toBe(with_);
   });
 });
 

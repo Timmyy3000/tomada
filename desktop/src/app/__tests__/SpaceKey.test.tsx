@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../adapter/fixtureClient";
@@ -211,6 +211,60 @@ describe("Space keeps its meaning where it is typed or chosen", () => {
     await user.keyboard("trim the intro");
     expect(draft).toHaveValue("trim the intro");
     expect(toggles).toEqual([]);
+  });
+
+  it("a press on the ruler, the playhead, a clip or the viewer leaves the composer, and Space plays; what was written stays", async () => {
+    const { store, user, toggles } = await setup();
+    act(() => store.getState().setDockTab("agent"));
+    const draft = screen.getByRole("textbox", { name: "Request" });
+    const places = ["[data-time-area]", "[data-playhead-head] > span", '[data-clip-id="c-product"]', '[aria-label="Timeline viewer"]', "[data-stage]"];
+    for (const [i, place] of places.entries()) {
+      act(() => draft.focus());
+      // Only the press itself: these take it for a drag, so the browser moves no focus.
+      fireEvent.pointerDown(document.querySelector(place)!, { button: 0 });
+      fireEvent.pointerUp(window);
+      expect(draft, place).not.toHaveFocus();
+      await user.keyboard(" ");
+      expect(toggles, place).toHaveLength(i + 1);
+    }
+    expect(draft).toHaveValue("");
+    await user.type(draft, "trim the");
+    fireEvent.pointerDown(document.querySelector("[data-time-area]")!, { button: 0 });
+    fireEvent.pointerUp(window);
+    await user.keyboard(" ");
+    expect(draft).toHaveValue("trim the");
+  });
+
+  it("a press on the playhead saves a value typed in Properties, and puts a cleared one back, as leaving the field does", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().selectClips(["c-product"]));
+    act(() => store.getState().setDockTab("properties"));
+    const turned = () => store.getState().project!.sequence.clips.find((c) => c.id === "c-product")!.transform?.rotation ?? 0;
+    const field = () => screen.getByRole("textbox", { name: "Rotation in degrees" });
+    const press = async () => {
+      await act(async () => void fireEvent.pointerDown(document.querySelector("[data-playhead-head] > span")!, { button: 0 }));
+      fireEvent.pointerUp(window);
+    };
+    await user.clear(field());
+    await user.type(field(), "15");
+    await press();
+    expect(field()).not.toHaveFocus();
+    await waitFor(() => expect(turned()).toBe(15));
+    await user.clear(field());
+    await press();
+    await waitFor(() => expect(field()).toHaveValue("15"));
+    expect(turned()).toBe(15);
+  });
+
+  it("a press while picking for the agent keeps the composer's place", async () => {
+    const { store } = await setup();
+    act(() => store.getState().setDockTab("agent"));
+    const draft = screen.getByRole("textbox", { name: "Request" });
+    act(() => draft.focus());
+    act(() => store.getState().startPick());
+    fireEvent.pointerDown(document.querySelector("[data-time-area]")!, { button: 0 });
+    fireEvent.pointerUp(window);
+    expect(draft).toHaveFocus();
   });
 
   it("typing in Media search inserts a space and does not play", async () => {

@@ -6,7 +6,7 @@ import { layerGroupsOf, layersOf } from "../../../adapter/engine/mapping";
 import type { EngineLayerGroup } from "../../../adapter/engine/wire";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { Project } from "../../../domain/types";
-import { createEditorStore, StoreContext, useEditor } from "../../../state/store";
+import { createEditorStore, selectActiveChat, StoreContext, useEditor } from "../../../state/store";
 import { PropertiesPanel } from "../../properties/PropertiesPanel";
 import { LayerPicker } from "../../viewer/LayerPicker";
 import type { Box } from "../../viewer/layerBoxes";
@@ -341,14 +341,58 @@ describe("text and graphics on the timeline", () => {
     fireEvent.pointerDown(lane, { button: 0 });
     expect(store.getState().selectedLayerIds).toEqual([]);
     act(() => store.getState().selectClips(["c-street"]));
-    act(() => store.setState({ picking: { chatId: "c" } }));
-    fireEvent.pointerDown(bar(/^We are,/), { button: 0 });
+    act(() => store.getState().startPick());
     fireEvent.pointerDown(lane, { button: 0 });
-    fireEvent.contextMenu(bar(/^We are,/), { button: 2 });
+    fireEvent.contextMenu(bar(/^Pick We are,/), { button: 2 });
     click(500, 150);
     await act(async () => {});
+    expect(store.getState().picking).not.toBeNull();
+    fireEvent.pointerDown(bar(/^Pick We are,/), { button: 0 });
     expect(store.getState().selectedClipIds).toEqual(["c-street"]);
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  describe("picked for the agent", () => {
+    const refs = (store: Awaited<ReturnType<typeof setup>>["store"]) => selectActiveChat(store.getState())!.draftReferences.map((r) => r.target);
+    const we = [
+      { id: "line-we-hot-1", words: "We", start: 30, end: 40 },
+      { id: "line-we-2", words: "We", start: 40, end: 100 },
+    ];
+    const are = { id: "line-are-3", words: "are", start: 45, end: 100 };
+
+    it("adds a group, a word in it, a graphic, one under a track or a whole row, each by its layers and their times", async () => {
+      const { store } = await setup();
+      fireEvent.keyDown(bar(/^We are,/), { key: "ArrowRight" });
+      const press = (name: RegExp) => {
+        act(() => store.getState().startPick());
+        // Kept from the browser: the composer has the keyboard back, and the bar would take it.
+        expect(fireEvent.pointerDown(bar(name), { button: 0 })).toBe(false);
+        expect(store.getState().picking).toBeNull();
+        return refs(store).at(-1);
+      };
+      expect(press(/^Pick We are,/)).toEqual({ kind: "layers", label: "We are", start: 30, end: 100, layers: [...we, are] });
+      expect(press(/^Pick We,/)).toEqual({ kind: "layers", label: "We", start: 30, end: 100, layers: we });
+      expect(press(/^Pick are,/)).toEqual({ kind: "layers", label: "are", start: 45, end: 100, layers: [are] });
+      expect(press(/^Pick Shade,/)).toEqual({ kind: "layers", label: "Shade", start: 30, end: 960, layers: [{ id: "shade-1", start: 30, end: 960 }] });
+      expect(press(/^Pick BEHIND,/)).toMatchObject({ kind: "layers", label: "BEHIND", layers: [{ id: "under-1", words: "BEHIND", start: 0, end: 60 }] });
+      expect(refs(store)).toHaveLength(5);
+      // By its row's icon, and by keyboard: the same thing, so not twice.
+      act(() => store.getState().startPick());
+      fireEvent.click(bar(/^Pick row of We are$/));
+      expect(store.getState().lastPick?.outcome).toBe("duplicate");
+      act(() => store.getState().startPick());
+      fireEvent.keyDown(bar(/^Pick are,/), { key: "Enter" });
+      expect(store.getState().lastPick?.outcome).toBe("duplicate");
+      expect(store.getState().selectedLayerIds).toEqual([]);
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+
+    it("says beside the pointer what a press would add", async () => {
+      const { store } = await setup();
+      act(() => store.getState().startPick());
+      fireEvent.pointerMove(bar(/^Pick We are,/), { clientX: 200, clientY: 20 });
+      expect(screen.getAllByRole("status").map((s) => s.textContent)).toContainEqual(expect.stringMatching(/^We are.+/));
+    });
   });
 
   it("shows a word's values, its animation and its group, and a group's contents", async () => {

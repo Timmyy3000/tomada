@@ -1,7 +1,7 @@
 {
   "name": "tomada-desktop",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "packageManager": "bun@1.5.0",
   "scripts": {
@@ -29,6 +29,7 @@
     "micromark-extension-gfm-table": "2.1.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "thinking-orbs": "0.3.2",
     "zustand": "5.1.0"
   },
   "devDependencies": {

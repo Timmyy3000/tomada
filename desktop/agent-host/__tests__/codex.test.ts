@@ -160,7 +160,7 @@ describe("Codex through codex app-server", () => {
     expect((await ended({}, "Incorrect API key provided")).rejected).toBe("key");
     expect((await ended(proxy, "The model is overloaded")).rejected).toBeUndefined();
     // A listed model the gateway doesn't serve (this PC's GPT-5.5), in its words and by Codex's own code.
-    const gone = { error: "The model gpt-5.5 isn't available to Codex here. Choose another model, then send again.", rejected: "model" };
+    const gone = { error: "The model GPT 5.5 isn't available to Codex here. Choose another model, then send again.", rejected: "model" };
     expect(await ended(proxy, "unknown provider for model gpt-5.5")).toMatchObject(gone);
     expect(await ended(proxy, "Something else.", { codexErrorInfo: "modelNotFound" })).toMatchObject(gone);
   });

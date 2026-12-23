@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveEngine, sizes, type LivePlace, type LiveTransport } from "../engine";
 import { layout } from "../frames";
 import { MadeUpEngine } from "../madeUp";
+import { note } from "../../adapter/host/note";
+
+vi.mock("../../adapter/host/note", () => ({ note: vi.fn() }));
 
 const film = { width: 1920, height: 1080 };
 const place: LivePlace = { project: "film.toma", revision: 4, frame: 10, playing: false, fps: 30, film, view: { width: 64, height: 36 } };
@@ -346,6 +349,15 @@ describe("the live preview's engine", () => {
     expect(e.live.busy).toBe(true);
     e.live.show(null);
     expect(e.live.busy).toBe(false);
+  });
+
+  it("says in the log why it stepped aside, by the code alone", async () => {
+    vi.mocked(note).mockClear();
+    const e = await open();
+    e.say({ id: e.last().id, failed: { code: "media_unreadable", message: "can't read my holiday.mp4" } });
+    e.canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    e.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(vi.mocked(note).mock.calls.map(([t]) => t)).toEqual(["live preview: frames through shared memory", "live preview steps aside: media_unreadable", "live preview: canvas lost", "live preview: canvas back"]);
   });
 
   it("gives the memory back when it reads it no more", async () => {

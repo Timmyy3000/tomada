@@ -13,12 +13,14 @@
 #[cfg(feature = "dev-app")]
 mod dev_app;
 mod live;
+mod log;
 mod outside;
 mod projects;
 mod reveal;
 mod scraps;
 mod session;
 mod sidecar;
+mod video;
 
 use session::{Project, Session};
 use std::sync::Arc;
@@ -174,7 +176,11 @@ fn free_space(dir: &Path) -> Result<u64, String> {
 /// Shows the workspace folder in the file manager. It takes no path: the webview can't have another folder opened.
 #[tauri::command]
 fn show_workspace(app: tauri::AppHandle) -> Result<(), String> {
-    let dir = workspace(&app)?;
+    open_folder(&workspace(&app)?)
+}
+
+/// A folder of the app's own in the file manager.
+fn open_folder(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     let program = std::path::PathBuf::from(std::env::var_os("SystemRoot").ok_or("SystemRoot isn't set")?).join("explorer.exe");
     #[cfg(target_os = "macos")]
@@ -217,10 +223,14 @@ fn set_big_icon(window: &tauri::WebviewWindow) {
 }
 
 pub fn run() {
-    let context = tauri::generate_context!();
+    let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
     // Before anything reads the environment or opens a window.
     #[cfg(feature = "dev-app")]
     dev_app::separate(&context.config().identifier);
+    let video = video::Video::load(&context.config().identifier);
+    for window in &mut context.config_mut().app.windows {
+        window.additional_browser_args = Some(video.browser_arguments());
+    }
     tauri::Builder::default()
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
@@ -230,6 +240,8 @@ pub fn run() {
             }
             projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
         }))
+        .plugin(video.tell_page())
+        .manage(video)
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
@@ -240,6 +252,7 @@ pub fn run() {
         .manage(outside::Listed::default())
         .manage(outside::Looks::default())
         .setup(|app| {
+            log::start(app.handle());
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
             let session = session::home().map(|h| Arc::new(Session::new(h, &app.package_info().version.to_string())));
             if let Some(s) = &session {
@@ -270,6 +283,7 @@ pub fn run() {
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 set_big_icon(&window);
+                log::watch_browser(&window);
             }
             Ok(())
         })
@@ -301,6 +315,10 @@ pub fn run() {
             scraps::remove_scrap,
             show_workspace,
             free_space_at,
+            log::log_note,
+            log::open_log_folder,
+            video::video_setting,
+            video::set_video_setting,
             projects::pick_project,
             projects::open_chosen_project,
             projects::recent_projects,
@@ -330,6 +348,7 @@ pub fn run() {
                     s.remove();
                 }
                 app.state::<sidecar::Sidecars>().kill_all();
+                log::note("Tomada closed");
             }
         });
 }

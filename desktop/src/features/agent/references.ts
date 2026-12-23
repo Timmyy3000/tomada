@@ -17,6 +17,8 @@ const spoken = (start: Frames, end: Frames, fps: number) => `${formatCompact(sta
 export function describeTarget(t: ReferenceTarget, fps: number): string {
   switch (t.kind) {
     case "clip":
+    case "layers":
+    case "captions":
       return `${t.label}, ${spoken(t.start, t.end, fps)}`;
     case "track":
       return `${t.label}, whole track`;
@@ -29,8 +31,8 @@ export function describeTarget(t: ReferenceTarget, fps: number): string {
   }
 }
 
-/** Shorter, on a chip in the composer: a clip by where it starts. */
-export const chipText = (t: ReferenceTarget, fps: number) => (t.kind === "clip" ? `${t.label}, ${formatCompact(t.start, fps)}` : describeTarget(t, fps));
+/** Shorter, on a chip in the composer: a clip, text or graphic by where it starts. */
+export const chipText = (t: ReferenceTarget, fps: number) => ("start" in t && t.kind !== "range" ? `${t.label}, ${formatCompact(t.start, fps)}` : describeTarget(t, fps));
 
 export function clipTarget(project: Project, clip: Clip): ReferenceTarget {
   const track = project.sequence.tracks.find((t) => t.id === clip.trackId);

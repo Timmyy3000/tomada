@@ -1,6 +1,7 @@
 /* The captions row: cues look like graphics. */
 .cue { position: absolute; top: 0; bottom: 0; border-radius: var(--radius-clip); background: var(--clip-graphic); color: var(--clip-ink); }
 .cue[data-selected] { background: var(--clip-selected); box-shadow: inset 0 0 0 1.5px var(--color-accent); color: var(--clip-selected-ink); }
+[data-picking] .cue:hover { box-shadow: inset 0 0 0 1.5px var(--color-accent); }
 .body {
   display: block;
   width: 100%;

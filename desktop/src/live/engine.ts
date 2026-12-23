@@ -3,6 +3,7 @@
  * for the newest place only, and says which picture is on screen. Whatever goes wrong here is never an error the user
  * sees: `covers` goes false and the viewer shows what it shows without a live engine.
  */
+import { note } from "../adapter/host/note";
 import { layout, SharedFrames, StreamFrames, type LiveFrame, type LiveSource } from "./frames";
 import { LiveView } from "./view";
 
@@ -56,7 +57,7 @@ export function sizes(film: LivePlace["film"], view: LivePlace["view"]) {
 }
 
 type Said = { id: number; opened?: { stream?: string }; ended?: object; failed?: { code: string; message: string } };
-type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean; /** The engine can't go on from here: "soon" while frames it drew before still wait. */ failed?: "soon" | "now" };
+type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean; /** The engine can't go on from here: "soon" while frames it drew before still wait. */ failed?: "soon" | "now"; /** Its code for that. */ why?: string };
 
 export class LiveEngine {
   /** The frame on screen, of the open project. Null before the first. */
@@ -102,6 +103,7 @@ export class LiveEngine {
     // Without this the browser never gives it back.
     e.preventDefault();
     this.blank = true;
+    note("live preview: canvas lost");
     this.view?.lost();
     this.drop();
     this.asked = null;
@@ -109,6 +111,7 @@ export class LiveEngine {
   };
 
   private readonly restored = () => {
+    note("live preview: canvas back");
     this.view?.start();
     // The picture is asked for anew: its frame may be gone.
     this.asked = null;
@@ -190,7 +193,7 @@ export class LiveEngine {
     } else if (this.asked?.failed === "soon" && (!this.shown || this.shown.request !== this.asked.id || frame > this.shown.frame)) {
       // The clock is past the last frame it drew.
       this.asked.failed = "now";
-      this.fail();
+      this.fail(this.asked.why);
     }
     this.watch(frame);
     // What a scrub left waiting.
@@ -204,7 +207,7 @@ export class LiveEngine {
     if (!due) return void (a?.play && a.answered && (a.since = this.now()));
     if (a.late || this.now() - a.since < LATE_MS) return;
     a.late = true;
-    this.fail();
+    this.fail("no picture came in time");
   }
 
   close() {
@@ -271,6 +274,7 @@ export class LiveEngine {
       });
     } catch {
       // No such engine, or one that can't start: the viewer goes on without it.
+      note("live preview: its engine can't start");
       this.starts = MOST_STARTS;
     } finally {
       this.starting = false;
@@ -303,7 +307,7 @@ export class LiveEngine {
   }
 
   private use(source: LiveSource, way: NonNullable<LiveEngine["way"]>) {
-    if (this.way !== way) console.info(`Tomada: live preview through ${way}`);
+    if (this.way !== way) note(`live preview: frames through ${way}`);
     this.way = way;
     this.letGo();
     this.source = source;
@@ -335,23 +339,26 @@ export class LiveEngine {
             // A connection that ended without another having been asked for: open again.
             if (this.opened !== mine || this.closed) return;
             this.opened = null;
-            this.fail();
+            this.fail("the connection ended");
           });
       }
       mine.ready = true;
       this.go();
     } else if (said.failed && said.id === this.opened?.id) {
       this.opened = null;
-      this.fail();
+      this.fail(`opening, ${said.failed.code}`);
     } else if (said.failed && this.asked && said.id === this.asked.id && !this.asked.failed) {
       // Playing, the frames before it may still wait: they are shown up to the last.
       this.asked.failed = this.asked.play ? "soon" : "now";
-      if (!this.asked.play) this.fail();
+      this.asked.why = said.failed.code;
+      if (!this.asked.play) this.fail(said.failed.code);
     }
   }
 
   /** This place, or the opening, can't be had: the viewer shows its own picture, and the next place is tried. */
-  private fail() {
+  private fail(why = "no code") {
+    // A code or fixed words: what the engine says besides can name files.
+    note(`live preview steps aside: ${why}`);
     this.counts.failed++;
     this.failures++;
     if (this.asked) this.asked.answered = true;

@@ -318,6 +318,10 @@ export type SaveState =
 
 export type ReferenceTarget =
   | { kind: "clip"; clipId: Id; label: string; trackRef: string; start: Frames; end: Frames }
+  /** Text and graphics: a group, a word or a graphic, by every layer in it. */
+  | { kind: "layers"; label: string; start: Frames; end: Frames; layers: { id: Id; words?: string; start: Frames; end: Frames }[] }
+  /** One caption, or without an id all of them. */
+  | { kind: "captions"; cueId?: Id; label: string; start: Frames; end: Frames }
   | { kind: "track"; trackId: Id; label: string }
   | { kind: "range"; start: Frames; end: Frames; label: string }
   | { kind: "source"; assetId: Id; label: string; sourceIn?: Frames; sourceOut?: Frames };
@@ -380,7 +384,7 @@ export interface AgentModel {
   id: string;
   label: string;
   provider: string;
-  /** The exact model behind a label that doesn't say it ("Opus" → "claude-opus-5-6"). */
+  /** The exact model behind the label, as its provider names it: "claude-opus-5-6" for "Claude Opus 5.6". */
   detail?: string;
   /** Effort levels as the provider names them; none when the model has no effort. */
   efforts: string[];

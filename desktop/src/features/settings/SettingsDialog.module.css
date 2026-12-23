@@ -77,6 +77,8 @@
 .folderBox { flex: 1; min-width: 0; }
 .folder { margin: 0; line-height: 34px; overflow-wrap: anywhere; }
 .folderButtons { display: flex; flex-wrap: wrap; gap: var(--space-8); }
+.switchLine { display: flex; align-items: center; justify-content: space-between; gap: var(--space-16); min-height: 34px; }
+.help { margin: var(--space-4) 0 0; color: var(--color-text-dim); }
 .problem { margin: var(--space-8) 0 0; color: var(--color-error); }
 
 /* Agent */

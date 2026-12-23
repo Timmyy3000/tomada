@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, LoaderCircle, X } from "lucide-react";
+import { ThinkingOrb } from "thinking-orbs";
 import { Button } from "../../components/Button";
 import type { AgentActivity, AgentStep, ChatMessage } from "../../domain/types";
 import { useEditorApi } from "../../state/store";
@@ -80,6 +81,9 @@ function Elapsed({ since }: { since: number }) {
   return <span className={styles.time}>{formatCompact(Math.max(0, Math.floor((now - since) / 1000)), 1)}</span>;
 }
 
+/** "Animation effects" is off in Windows: the orb stands still. */
+const fewerAnimations = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
 const count = (n: number) => (n === 1 ? "1 edit" : `${n} edits`);
 
 /** One agent turn: its text as it streams, its questions, and one line for what it does or did. Built only from real events. */
@@ -94,7 +98,7 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
   const again = useChanged(message.id, a);
   const line = (
     <>
-      {working ? <LoaderCircle size={15} className={styles.spin} data-paused={waiting || undefined} aria-hidden /> : landed && <Check size={15} aria-hidden />}
+      {working ? <ThinkingOrb state="composing" size={20} paused={waiting || fewerAnimations()} aria-hidden /> : landed && <Check size={15} aria-hidden />}
       {working ? (
         <span role="status" className={styles.ellipsis}>
           <span key={says} className={styles.says}>

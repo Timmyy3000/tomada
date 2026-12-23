@@ -248,7 +248,7 @@ describe("Pick on timeline", () => {
 
   it("shows the hint and clicking a clip adds a reference without selecting or seeking", async () => {
     const store = await picking();
-    expect(screen.getByText("Pick a clip, or drag a range")).toBeInTheDocument();
+    expect(screen.getByText("Pick anything, or drag a range")).toBeInTheDocument();
     // Locked tracks can still be picked: picking isn't an edit.
     await act(async () => store.getState().edit({ type: "track", trackId: "t-v2", patch: { locked: true } }, "Locked V2"));
     const productClip = clip(/product\.mp4, V2/);
@@ -259,7 +259,7 @@ describe("Pick on timeline", () => {
     expect(store.getState().selectedClipIds).toEqual(["c-street"]);
     expect(store.getState().frame).toBe(100);
     expect(trackOf(store, "t-v2").color).toBeNull();
-    expect(screen.queryByText(/Pick a clip/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Pick anything/)).not.toBeInTheDocument();
   });
 
   it("clicking a track's role icon picks the track instead of opening the menu", async () => {

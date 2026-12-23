@@ -3,6 +3,8 @@
  * these events; the Agent panel renders only them, and its orb states come from the real tool events.
  */
 
+import { modelName } from "./modelName";
+
 export type ProviderId = "claude" | "codex";
 
 /** What a provider emits for one session. The host adds the chat it belongs to. */
@@ -56,7 +58,7 @@ export function failure(provider: ProviderId, message: string, keyed: boolean, m
   const rejected = noModel ? null : rejection(message, keyed);
   if (!rejected && !noModel && !NO_MODEL.test(message)) return { error: message };
   const [name, cli, set] = provider === "claude" ? ["Claude Code", "claude", "gateway"] : ["Codex", "codex", "provider"];
-  if (!rejected) return { error: `${model ? `The model ${model}` : "The default model"} isn't available to ${name} here. Choose another model, then send again.`, rejected: "model" };
+  if (!rejected) return { error: `${model ? `The model ${modelName(model)}` : "The default model"} isn't available to ${name} here. Choose another model, then send again.`, rejected: "model" };
   const error =
     rejected === "signIn"
       ? `${name} isn't signed in. Sign in with the ${name} CLI, then send again.`

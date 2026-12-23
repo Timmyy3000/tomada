@@ -17,6 +17,8 @@ import { usePlayWatch } from "./usePlayWatch";
 import { LayerPicker } from "./LayerPicker";
 import { isPrepared, useEnginePicture } from "./useEnginePicture";
 import { useLivePicture } from "../../live/useLivePicture";
+import { usePictureLog } from "./usePictureLog";
+import { note } from "../../adapter/host/note";
 import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useScheduledAudio";
 
 /** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
@@ -26,6 +28,7 @@ import { posterCache } from "../media/posters";
 import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
+import { leaveField } from "../../app/spaceKey";
 import { ControlBar, SourceHeader, SourceRangeBar } from "./ViewerControls";
 import { FrameMessages, StageLabels } from "./ViewerMessages";
 import { addFromSource, markAt } from "./sourceMarks";
@@ -538,6 +541,7 @@ function ViewerBody({ project }: { project: Project }) {
   const held = forward && topKey && !here && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
   // The first one prepared after a still: that still.
   const under = fills && !here && !held ? engine.last : null;
+  usePictureLog(live.covers ? "live" : isSource ? "source file" : onTop ? "still" : !picture ? "nothing" : onTimeline(picture) && isPrepared(picture.clip) ? "prepared part" : picture.asset.kind, playing, forward && (engine.holding || !!held), engine.missing);
   useEffect(() => {
     if (held && presentedNow.current !== topKey) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
     // Once per late cut, not every frame it stays late.
@@ -599,6 +603,7 @@ function ViewerBody({ project }: { project: Project }) {
   const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
     if (url) errored.current.add(url);
     const code = el.error?.code;
+    note(`${element} element error: ${code ?? "no code"}`);
     const v = asset && errorVerdict(code, element);
     if (!v || !asset) return void (url && setFailedUrl(url));
     const report = () => reportUnplayable(asset, asset.kind === "audio" ? { ...v, part: "file" } : v);
@@ -676,6 +681,7 @@ function ViewerBody({ project }: { project: Project }) {
       aria-keyshortcuts="ArrowLeft ArrowRight J K L F"
       data-audio-route={isSource ? undefined : scheduled ? "scheduled" : "elements"}
       onKeyDown={onRootKey}
+      onPointerDownCapture={(e) => !api.getState().picking && leaveField(e)}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget || (e.target as HTMLElement).dataset.stage) rootRef.current?.focus();
       }}
