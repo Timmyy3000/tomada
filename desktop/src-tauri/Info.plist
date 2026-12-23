@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The live preview's frames come from the engine over a connection on this computer. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<!-- What macOS says when it asks for a folder. -->
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Tomada keeps your projects in Documents, in a folder called Tomada.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Tomada opens the projects and media you choose there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Tomada opens the projects and media you choose there.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Tomada opens the projects and media you choose there.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Tomada opens the projects and media you choose there.</string>
+</dict>
+</plist>

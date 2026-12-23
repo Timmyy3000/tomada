@@ -1,0 +1,94 @@
+name: Mac app
+
+# The app for Apple silicon as a .dmg, and a first start of it on a clean Mac. Only on its own branches and by hand.
+# Not notarised: that needs Apple's developer membership. See docs/mac.md.
+on:
+  push:
+    branches: ["ci/mac-app*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TRIPLE: aarch64-apple-darwin
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ffmpeg-pinned
+        id: ffmpeg
+      # The engine of this tree, built once and then restored.
+      - id: engine
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/tomada-engine/tomada-mcp
+          key: tomada-mcp-mac-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock') }}
+      - if: steps.engine.outputs.cache-hit != 'true'
+        working-directory: .
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          cargo +1.91.1 build --locked --release --bin tomada-mcp
+          mkdir -p ~/tomada-engine && cp target/release/tomada-mcp ~/tomada-engine/
+      - name: The programs beside the app
+        run: |
+          mkdir -p src-tauri/binaries
+          cp ~/tomada-engine/tomada-mcp "src-tauri/binaries/tomada-mcp-$TRIPLE"
+          for f in ffmpeg ffprobe; do cp "${{ steps.ffmpeg.outputs.dir }}/$f" "src-tauri/binaries/$f-$TRIPLE"; done
+          cp macos/ffmpeg-README.txt src-tauri/binaries/ffmpeg-README.txt
+          # The GPL's own text, as FFmpeg's source carries it.
+          curl -fsSL --retry 4 -o src-tauri/binaries/ffmpeg-LICENSE.txt https://raw.githubusercontent.com/FFmpeg/FFmpeg/n9.0.2/COPYING.GPLv3
+          echo "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903  src-tauri/binaries/ffmpeg-LICENSE.txt" | shasum -a 256 --check
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - name: Install the app's Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
+      - run: bun scripts/build-agent.mjs
+      - name: The desktop host's tests
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+      - name: Build the app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: bunx tauri build --bundles app,dmg --config src-tauri/tauri.release.macos.conf.json
+      - name: What was made
+        if: ${{ !cancelled() }}
+        run: |
+          cd src-tauri/target/release/bundle
+          ls -lh dmg macos; app=macos/Tomada.app
+          find $app -type f | xargs ls -l
+          plutil -p $app/Contents/Info.plist
+          for f in $app/Contents/MacOS/*; do
+            echo "== $f"; file -b "$f"; otool -l "$f" | grep -A4 LC_BUILD_VERSION | grep minos
+            otool -L "$f" | tail -n +2 | grep -vE '^\s+(/usr/lib|/System)/' || true
+            codesign -d --entitlements - --verbose=2 "$f" 2>&1 | grep -E 'Identifier|flags|Signature|\[Key\]'
+          done
+          codesign --verify --deep --strict --verbose=2 $app
+          spctl --assess --type execute -vv $app || true
+          shasum -a 256 dmg/*.dmg
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tomada-mac
+          path: desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 14
