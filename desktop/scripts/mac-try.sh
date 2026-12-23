@@ -78,10 +78,10 @@ check "the viewer shows the film while it plays" "lit $shots/*playing-1.png"
 check "and it moves" "! cmp -s <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-1.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -) <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-2.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -)"
 ax press Export; sleep 2; shot export-dialog; ax dump | head -80 > "$shots/ax-export.txt"
 ax press "Export video"; sleep 3; shot export-running
-for _ in $(seq 60); do find ~/Documents/Tomada -name '*.mp4' ! -name clip.mp4 | grep -q . && break; sleep 1; done; sleep 4; shot export-done
-film="$(find ~/Documents/Tomada -name '*.mp4' ! -name clip.mp4 | head -1)"; echo "exported: $film"
+for _ in $(seq 150); do find ~/Documents/Tomada -path '*/exports/*.mp4' | grep -q . && grep -q 'export of .* done' "$log" && break; sleep 1; done; sleep 4; shot export-done
+film="$(find ~/Documents/Tomada -path '*/exports/*.mp4' | head -1)"; echo "exported: $film"
 "$app/Contents/MacOS/ffprobe" -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact "$film"
-check "the file has 240 frames of H.264" "'$app/Contents/MacOS/ffprobe' -v error -select_streams v -show_entries stream=codec_name,nb_frames -of csv=p=0 '$film' | grep -q 'h264,240'"
+check "the file has 900 frames of H.264" "'$app/Contents/MacOS/ffprobe' -v error -select_streams v -show_entries stream=codec_name,nb_frames -of csv=p=0 '$film' | grep -q 'h264,900'"
 "$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -af volumedetect -f null - 2>&1; "$app/Contents/MacOS/ffmpeg" -hide_banner -i "$film" -af volumedetect -vn -f null - 2>&1 | grep mean_volume
 "$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -vf "select=eq(n\,90)" -frames:v 1 "$shots/film-frame-90.png"; cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
 keys 'key code 53'; sleep 1
