@@ -56,6 +56,12 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     re: /^"(.+)" has (\d+) audio channels/i,
     say: ([name, n]) => `${name} can’t be added yet: its sound has ${n} channels, and only mono and stereo sound is supported.`,
   },
+  {
+    // "photo.jpg" is 12000 by 9000; a picture may have 64 million pixels. Import a smaller copy
+    re: /^"(.+)" is (\d+) by (\d+); a picture may have (\d+) million pixels/i,
+    say: ([name, w, h, most]) => `${name} is too large at ${w} × ${h}. An image can have up to ${most} million pixels. Import a smaller copy.`,
+  },
+  { re: /^"(.+)" is no longer a PNG, JPEG or WebP picture/i, say: ([name]) => `${name} has changed since it was imported. Import it again to use the new version.` },
   { re: /^"(.+)" has no audio stream/i, say: ([name]) => `${name} has no sound.` },
   { re: /^"(.+)" has no video stream/i, say: ([name]) => `${name} has no picture.` },
   {
@@ -94,7 +100,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     // Any refusal of a file by what it holds: "…. The engine reads MP4, … and OGG files, and … under one of those names,
     // by what they hold and not by their name, …". The kinds are the engine's to word (src/media.rs READS).
     re: /\bThe engine reads (.+?), by what /i,
-    say: ([kinds]) => `Tomada can’t read this file as video or sound: it’s damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`,
+    say: ([kinds]) => `Tomada can’t read this file as video, sound or an image: it’s damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`,
   },
   // Export (render_range).
   {

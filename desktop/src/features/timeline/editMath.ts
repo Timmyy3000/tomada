@@ -71,10 +71,10 @@ export function moveDelta(ctx: DragContext, clipIds: Id[], raw: Frames): { delta
   return { delta, snap };
 }
 
-/** Bounds matching applyEdit's trim rules. */
+/** Bounds matching applyEdit's trim rules: an image has no end of its own. */
 export function clampTrim(clip: Clip, edge: "start" | "end", delta: Frames, assetDuration: Frames): Frames {
-  if (edge === "start") return Math.min(Math.max(delta, -clip.sourceIn, -clip.start), clip.duration - 1);
-  return Math.min(Math.max(delta, 1 - clip.duration), assetDuration - clip.sourceIn - clip.duration);
+  if (edge === "start") return Math.min(Math.max(delta, clip.still ? -clip.start : -clip.sourceIn, -clip.start), clip.duration - 1);
+  return Math.min(Math.max(delta, 1 - clip.duration), clip.still ? Infinity : assetDuration - clip.sourceIn - clip.duration);
 }
 
 export function trimDelta(ctx: DragContext, clip: Clip, edge: "start" | "end", raw: Frames, assetDuration: Frames): { delta: Frames; snap: SnapTarget | null } {
@@ -270,7 +270,8 @@ export function insertOps(seq: Sequence, asset: MediaAsset, start: Frames, sourc
   const pictureRow = placement.rows.picture;
   const soundRow = placement.rows.sound;
   const linkId = pictureRow && soundRow ? `l-${newClipId()}` : undefined;
-  const base = { assetId: asset.id, start, sourceIn, duration };
+  // An image keeps its shape, as the engine places it (docs/pictures.md).
+  const base = asset.kind === "image" ? { assetId: asset.id, start, sourceIn: 0, duration, still: true as const, framing: "fit" as const } : { assetId: asset.id, start, sourceIn, duration };
   const ops = addTrackOps(placement.created);
   const clipIds: Id[] = [];
   for (const trackId of [pictureRow, soundRow]) {

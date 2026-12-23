@@ -35,6 +35,15 @@ describe("what only the engine can draw", () => {
     expect(p.engineOnly(0, 300)).toBe(false);
   });
 
+  it("leaves images to the viewer, but a dissolve with one that is transparent to the engine", () => {
+    const clips = [clip("a", "0", "5"), clip("b", "5", "5", { media: "logo", still: true, framing: "fit" })];
+    const timeline = { transitions: [{ id: "x", transition: "dissolve", from: "a", to: "b", before: "1", after: "1" }] };
+    const of = (clear: string[]) => planOf(state({ clips, timeline }), FPS, () => true, (m) => clear.includes(m));
+    expect(of([]).engineOnly(0, 300)).toBe(false);
+    const p = of(["logo"]);
+    expect([p.engineOnly(0, 120), p.engineOnly(120, 180), p.engineOnly(180, 300)]).toEqual([false, true, false]);
+  });
+
   it("takes a layer for just the frames it is on screen", () => {
     const p = plan({ layers: [title()] });
     expect([p.engineOnly(0, 120), p.engineOnly(120, 121), p.engineOnly(149, 150), p.engineOnly(150, 300)]).toEqual([false, true, true, false]);

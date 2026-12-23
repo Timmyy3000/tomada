@@ -37,7 +37,7 @@ const LANES = ["position", "scale", "rotation", "opacity", "effect"];
 /** Whether the viewer draws this video clip as the engine does (Viewer's layerStyle and blurFilter). */
 function drawsClip(c: Json): boolean {
   return (
-    only(c, ["id", "media", "stream", "track", "start", "source_in", "duration", "transform", "framing", "effects", "keyframes"]) &&
+    only(c, ["id", "media", "stream", "track", "start", "source_in", "duration", "transform", "framing", "effects", "keyframes", "still"]) &&
     (none(c.transform) || only(c.transform, ["x", "y", "scale", "rotation", "opacity"])) &&
     (none(c.framing) || ["fit", "fill", "stretch"].includes(c.framing as string)) &&
     (none(c.effects) || (Array.isArray(c.effects) && c.effects.every((e) => only(e, ["id", "effect", "radius", "bypass"]) && e.effect === "blur"))) &&
@@ -64,9 +64,10 @@ interface Item extends Span {
 
 /**
  * `state`: project_status's state, as the engine sent it. `fps`: the timeline's exact rate. `plays`: whether this
- * computer can decode a media file's picture; the engine reads formats the web view doesn't.
+ * computer can decode a media file's picture; the engine reads formats the web view doesn't. `clear`: whether some of
+ * it is transparent. The engine then mixes both sides of a dissolve, and the viewer only lays one over the other.
  */
-export function planOf(state: Json, fps: Rational, plays: (media: string) => boolean = () => true): PicturePlan {
+export function planOf(state: Json, fps: Rational, plays: (media: string) => boolean = () => true, clear: (media: string) => boolean = () => false): PicturePlan {
   const timeline = isObj(state.timeline) ? state.timeline : {};
   const spans: Span[] = [];
   const items: Item[] = [];
@@ -134,7 +135,8 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
     } catch {
       // No such clip, or a time it can't read: wherever its clips show, and the engine's.
     }
-    put(t, !!span && !!from && !!to && !engines.has(from) && !engines.has(to), span);
+    const mixes = clips.some((c) => (c.id === t.from || c.id === t.to) && clear(String(c.media)));
+    put(t, !mixes && !!span && !!from && !!to && !engines.has(from) && !engines.has(to), span);
   }
 
   for (const item of items) {

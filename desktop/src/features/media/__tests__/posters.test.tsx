@@ -41,6 +41,8 @@ describe("posters", () => {
 
   it("draws posters for imported videos only", () => {
     expect(posterKey(video())).toBe("blob:clip");
+    // An image is drawn small too, from a key that says what it is.
+    expect(posterKey(video({ kind: "image" }))).toBe("image:blob:clip");
     expect(posterKey(video({ thumbnailUrl: "/demo/a.jpg" }))).toBeNull();
     expect(posterKey(video({ kind: "audio" }))).toBeNull();
     expect(posterKey(video({ status: "missing" }))).toBeNull();

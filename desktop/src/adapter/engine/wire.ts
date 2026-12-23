@@ -31,6 +31,8 @@ export interface EngineClip {
   mask?: unknown;
   /** Video only (0.31.0): one lane per animated property. Absent when empty. */
   keyframes?: EngineKeyLane[];
+  /** Video only (0.48.0, docs/pictures.md): its media is a picture, so it is as long as it is wanted and `source_in` stays 0. The engine sets it. */
+  still?: boolean;
 }
 
 export type EngineEase = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };
@@ -163,7 +165,7 @@ export interface EngineMedia {
   /** Relative to the workspace root. */
   path: string;
   bytes: number;
-  video?: { width: number; height: number; frame_rate: string; frames: number; start: Time; end: Time; codec: string };
+  video?: { width: number; height: number; frame_rate: string; frames: number; start: Time; end: Time; codec: string; /** A picture (0.48.0). `clear`: some of it is transparent. */ still?: { clear: boolean; turned: number } };
   audio?: { sample_rate: number; channels: number; samples: number; start: Time; end: Time; codec: string };
   warnings?: string[];
 }

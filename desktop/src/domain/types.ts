@@ -24,11 +24,13 @@ export interface MediaAsset {
   id: Id;
   name: string;
   kind: MediaKind;
-  /** Duration in frames at the asset's own rate, rounded to sequence frames. */
+  /** Duration in frames at the asset's own rate, rounded to sequence frames. An image has none: this is how long a new clip of it is. */
   duration: Frames;
   width?: number;
   height?: number;
   hasAudio: boolean;
+  /** An image some of which is transparent: what is under it shows there. */
+  clear?: true;
   /** Known only when the container or the engine names them. */
   codecs?: Codecs;
   /** Playable URL (fixture file or object URL of a user-chosen file). */
@@ -100,6 +102,8 @@ export interface Clip {
   /** Offset into the source. */
   sourceIn: Frames;
   duration: Frames;
+  /** Of an image: the same at every time, so it has no end of its own and `sourceIn` stays 0. */
+  still?: true;
   /** Clips sharing a link group move together (picture + its sound). */
   linkId?: Id;
   /*

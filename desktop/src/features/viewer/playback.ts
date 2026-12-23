@@ -35,7 +35,8 @@ export function picturesAt(seq: Sequence, media: MediaAsset[], frame: Frames): L
     const asset = media.find((m) => m.id === clip.assetId);
     if (!asset || asset.kind === "audio") continue;
     out.push(layerFor(clip, asset, frame, seq.fps));
-    if (covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
+    // Through the clear parts of an image what is below shows.
+    if (!asset.clear && covers(seq.frame, placedAt(seq.frame, clip, asset, frame))) break;
   }
   return out.reverse();
 }
@@ -74,8 +75,8 @@ export const STANDBY_PICTURES = 2;
 
 /**
  * The next top pictures that are real cuts, within the lookahead, soonest first, each at the media time it starts
- * at: what the standby elements load and seek before their cuts. A still needs no decode and is skipped, not a
- * stop. At or past the end play restarts from the top, so what's at frame 0 is next.
+ * at: what the standby elements load and seek before their cuts. An image is one of them: a large photo takes a
+ * moment too. At or past the end play restarts from the top, so what's at frame 0 is next.
  */
 export function nextPictures(seq: Sequence, media: MediaAsset[], frame: Frames, total: Frames): Layer[] {
   let now = shownOf(pictureAt(seq, media, frame));
@@ -85,7 +86,7 @@ export function nextPictures(seq: Sequence, media: MediaAsset[], frame: Frames, 
   for (const e of edges) {
     const p = pictureAt(seq, media, e);
     const shown = shownOf(p);
-    if (p && isCut(now, shown) && p.asset.kind === "video") out.push(p);
+    if (p && isCut(now, shown)) out.push(p);
     now = shown;
     if (out.length === STANDBY_PICTURES) break;
   }

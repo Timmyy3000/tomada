@@ -47,7 +47,7 @@ function behindFootage(project: Project, l: Layer, at: { x: number; y: number },
   if (l.belowTrack === undefined) return false;
   const over = new Set(project.sequence.tracks.filter((t) => videoTrack(t.ref) > l.belowTrack!).map((t) => t.id));
   return footageAt(project, frame).some((c) => {
-    if (!over.has(c.trackId) || c.text || c.seeThrough) return false;
+    if (!over.has(c.trackId) || c.text || c.seeThrough || project.media.find((m) => m.id === c.assetId)?.clear) return false;
     const r = pictureOf(project, c, frame);
     return r.rotation === 0 && r.opacity >= 1 && within(r, at);
   });

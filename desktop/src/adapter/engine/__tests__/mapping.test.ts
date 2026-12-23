@@ -730,3 +730,18 @@ describe("several track moves in one edit", () => {
     expect(trackMovesIn([move(0, 1), move(0, 1, "video")])).toEqual(new Map([["A1", "A2"], ["A2", "A1"], ["V1", "V2"], ["V2", "V1"]]));
   });
 });
+
+describe("an image (0.48.0)", () => {
+  const logo: EngineMedia = { hash: "b".repeat(64), name: "logo.png", path: "media/logo.png", bytes: 9, video: { width: 400, height: 200, frame_rate: "1", frames: 1, start: "0", end: "1", codec: "png", still: { clear: true, turned: 1 } } };
+
+  it("is media without a length of its own: a new clip of it is five seconds", () => {
+    const of = (m: EngineMedia) => toMediaAsset(m, fps, { root: "/w", addedAt: 0, present: true });
+    expect(of(logo)).toMatchObject({ kind: "image", duration: 150, width: 400, height: 200, hasAudio: false, clear: true });
+    expect(of({ ...logo, video: { ...logo.video!, still: { clear: false, turned: 6 } } })).not.toHaveProperty("clear");
+  });
+
+  it("is a clip that says so", () => {
+    const tl = { frame_rate: "30", audio_rate: 48000, clips: [{ id: "l", media: logo.hash, stream: "video" as const, track: 1, start: "2", source_in: "0", duration: "60", framing: "fit" as const, still: true }] };
+    expect(toSequence(tl, { width: 1920, height: 1080 }, fps).clips[0]).toMatchObject({ start: 60, duration: 1800, sourceIn: 0, still: true, framing: "fit" });
+  });
+});

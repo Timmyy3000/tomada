@@ -170,12 +170,17 @@ describe("an Editable project copy's refusals (0.37.0)", () => {
     expect(lackingOriginals("no project at this path")).toEqual([]);
   });
 
+  it("says when an image is too large, and when it is another file now", () => {
+    expect(plainEngineError("media", '"wall.png" is 12000 by 9000; a picture may have 64 million pixels. Import a smaller copy').text).toBe("wall.png is too large at 12000 × 9000. An image can have up to 64 million pixels. Import a smaller copy.");
+    expect(plainEngineError("media", '"logo.png" is no longer a PNG, JPEG or WebP picture').text).toBe("logo.png has changed since it was imported. Import it again to use the new version.");
+  });
+
   it("says which kinds of file it reads, in whatever words the engine lists them", () => {
     // The engine's own sentence, as this tree has it.
     const reads = /const READS: &str = "([^"]+)"/.exec(engineMedia)![1]!;
     const kinds = /^The engine reads (.+?), by what /.exec(reads)![1]!;
     expect(kinds).toContain("MP4");
     for (const said of ["this is not a video or sound file the engine reads", 'reading "x.mp4" failed: Invalid data found when processing input'])
-      expect(plainEngineError("media", `${said}. ${reads}`).text).toBe(`Tomada can’t read this file as video or sound: it’s damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`);
+      expect(plainEngineError("media", `${said}. ${reads}`).text).toBe(`Tomada can’t read this file as video, sound or an image: it’s damaged, or another kind of file. It reads ${kinds}, by what is in them and not by their name. Convert it to one of those and import that.`);
   });
 });

@@ -24,7 +24,7 @@ import { useScheduledAudio, useScheduledRoute, type AudioDriver } from "./useSch
 /** Debug build for the 0046 gate (VITE_PCM_CAPTURE=1): the capture controls. Compiled out otherwise. */
 const CaptureControls = import.meta.env.VITE_PCM_CAPTURE === "1" ? lazy(() => import("./capture/CaptureControls")) : null;
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
-import { posterCache } from "../media/posters";
+import { retryPoster } from "../media/posters";
 import { peaksCache } from "../media/peaks";
 import styles from "./Viewer.module.css";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
@@ -370,9 +370,6 @@ function ViewerBody({ project }: { project: Project }) {
   const [presented, setPresented] = useState<string | null>(null);
   // A video says it has a frame a little before that is on screen: only then what it replaces may go.
   const [arrived, setArrived] = useState<string | null>(null);
-  /** The images on screen that have loaded, by their layer's key. */
-  const [imagesHere, setImagesHere] = useState<ReadonlySet<string>>(new Set());
-  const imageHere = useCallback((key: string) => setImagesHere((s) => (s.has(key) ? s : new Set(s).add(key))), []);
   /** The engine's still that has loaded. */
   const [stillHere, setStillHere] = useState<string | null>(null);
   useEffect(() => {
@@ -486,7 +483,6 @@ function ViewerBody({ project }: { project: Project }) {
     setPresented(null);
     setArrived(null);
     setStillHere(null);
-    setImagesHere(new Set());
   }, [live.covers]);
 
   // A dissolve (17C) draws `to` over `from` at its weight; a picked one previews before it is applied.
@@ -522,7 +518,7 @@ function ViewerBody({ project }: { project: Project }) {
   // Never black at a cut: until the new top picture has presented a frame, the last one that did stays under it,
   // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
-  const topKey = picture?.asset.kind === "video" ? keyOf(picture) : null;
+  const topKey = picture && picture.asset.kind !== "audio" ? keyOf(picture) : null;
   topKeyNow.current = topKey;
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
   // A prepared picture fills the frame, so what stays under it while it arrives is never seen beside it.
@@ -600,9 +596,9 @@ function ViewerBody({ project }: { project: Project }) {
     .map((v) => (v && !v.standby ? { asset: v.asset, problem: unplayableOf(v.asset) } : undefined))
     .find((p): p is { asset: MediaAsset; problem: NonNullable<ReturnType<typeof unplayableOf>> } => !!p?.problem);
   const cantHear = pictureProblem?.part === "sound" && carried ? { asset: pictureVideo!, problem: pictureProblem } : (soundProblem ?? null);
-  const onElementError = (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
+  const onElementError = (el: HTMLMediaElement | HTMLImageElement, asset: MediaAsset | undefined, url: string | undefined, element: "picture" | "sound") => {
     if (url) errored.current.add(url);
-    const code = el.error?.code;
+    const code = "error" in el ? el.error?.code : undefined;
     note(`${element} element error: ${code ?? "no code"}`);
     const v = asset && errorVerdict(code, element);
     if (!v || !asset) return void (url && setFailedUrl(url));
@@ -621,7 +617,7 @@ function ViewerBody({ project }: { project: Project }) {
   const loaded = (url: string | undefined) => {
     if (!url || !errored.current.delete(url)) return;
     if (failedUrl === url) setFailedUrl(null);
-    posterCache.retry(url);
+    retryPoster(url);
     peaksCache.retry(url);
   };
 
@@ -668,7 +664,7 @@ function ViewerBody({ project }: { project: Project }) {
   // The viewer's own picture is really on screen, or it has something to say instead: the live one behind it can go.
   // While it holds the last picture for want of a right one, a failure puts nothing in its place.
   const saysWhy = !engine.holding && (!!failedAsset || !!cantShow || (engine.missing !== null && typeof engine.missing === "object"));
-  const loadedHere = onTop ? stillHere === onTop : topKey ? arrived === topKey : picture?.asset.kind === "image" ? imagesHere.has(keyOf(picture)) : !waiting && !engine.holding;
+  const loadedHere = onTop ? stillHere === onTop : topKey ? arrived === topKey : !waiting && !engine.holding;
   const ownHere = empty || saysWhy || loadedHere;
 
   return (
@@ -722,7 +718,6 @@ function ViewerBody({ project }: { project: Project }) {
               standby={!!l && !shownLayers.includes(l) && l !== held}
               held={!!l && l === held}
               onPresented={markPresented}
-              onImage={imageHere}
               seq={seq}
               frame={frame}
               fade={dissolve && onTimeline(l) && l.clip.id === dissolve.to ? dissolve.w : 1}
@@ -843,7 +838,6 @@ function PictureLayer({
   standby,
   held,
   onPresented,
-  onImage,
   seq,
   frame,
   fade,
@@ -863,8 +857,6 @@ function PictureLayer({
   held: boolean;
   /** Called with this layer's key once it is shown and has its frame: the held picture can go. */
   onPresented: (key: string) => void;
-  /** The same for an image, or that it can't be shown. */
-  onImage: (key: string) => void;
   seq: Sequence;
   frame: Frames;
   /** A dissolve's weight on its incoming picture, 1 otherwise. */
@@ -877,7 +869,7 @@ function PictureLayer({
   catchUp?: boolean;
   /** The scheduled sound is held in an underrun's gap: pause where it is, no seek, and go on with the sound. */
   hold?: boolean;
-  onError: (el: HTMLMediaElement, asset: MediaAsset | undefined, url: string | undefined) => void;
+  onError: (el: HTMLMediaElement | HTMLImageElement, asset: MediaAsset | undefined, url: string | undefined) => void;
   onLoaded: (url: string | undefined) => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -907,8 +899,8 @@ function PictureLayer({
   const image = layer?.asset.kind === "image" ? layer.asset.url : undefined;
   // One that waited hidden for its cut has loaded already, and says so no more.
   useLayoutEffect(() => {
-    if (key && image && !standby && !held && imageRef.current?.complete && imageRef.current.naturalWidth > 0) onImage(key);
-  }, [key, image, standby, held, onImage]);
+    if (key && image && !standby && !held && imageRef.current?.complete && imageRef.current.naturalWidth > 0) onPresented(key);
+  }, [key, image, standby, held, onPresented]);
   useLayoutEffect(() => {
     if (ref.current) setLevel(ref.current, carriesSound ? 1 : 0);
   }, [carriesSound]);
@@ -940,7 +932,14 @@ function PictureLayer({
         data-layer={placed ? layer.clip.id : undefined}
         aria-hidden
       />
-      {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" ref={imageRef} onLoad={() => key && !standby && onImage(key)} onError={() => key && !standby && onImage(key)} />}
+      {layer?.asset.kind === "image" && layer.asset.url && <img className={className} style={style} src={layer.asset.url} alt="" ref={imageRef} onLoad={() => {
+        if (key && !standby && !held) onPresented(key);
+        onLoaded(image);
+      }} onError={(e) => {
+        // Nothing better comes: the picture before it doesn't stand in for it.
+        if (key && !standby && !held) onPresented(key);
+        onError(e.currentTarget, layer.asset, image);
+      }} />}
     </>
   );
 }

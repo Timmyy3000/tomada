@@ -193,6 +193,7 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       start: span.start,
       sourceIn: frameAt(parseTime(c.source_in), fps),
       duration: span.duration,
+      ...(c.still ? { still: true as const } : {}),
       ...(link ? { linkId: link } : {}),
       ...placement(c),
       // A mask, or an effect file, can leave parts of the picture see-through.
@@ -349,7 +350,11 @@ export function placement(c: EngineClip): Pick<Clip, "transform" | "framing"> {
  * clock, as source_in counts it). A video with sound uses the shorter of the
  * two, so a linked insert of the whole asset fits both streams. Rounded down.
  */
+/** How long a new clip of an image is, in seconds. */
+export const STILL_S = 5;
+
 export function mediaFrames(m: EngineMedia, fps: Rational): number {
+  if (m.video?.still) return Math.round(STILL_S * toNumber(fps));
   const ends = [m.video?.end, m.audio?.end].filter((e): e is string => e !== undefined).map(parseTime);
   if (ends.length === 0) return 0;
   const shortest = ends.reduce((a, b) => (sub(a, b).n < 0n ? a : b));
@@ -403,10 +408,11 @@ export function toMediaAsset(m: EngineMedia, fps: Rational, o: MediaOptions): Me
   return {
     id: m.hash,
     name: m.name,
-    kind: m.video ? "video" : "audio",
+    kind: m.video?.still ? "image" : m.video ? "video" : "audio",
     duration: Math.max(1, mediaFrames(m, fps)),
     ...(m.video ? { width: m.video.width, height: m.video.height } : {}),
     hasAudio: m.audio !== undefined,
+    ...(m.video?.still?.clear ? { clear: true as const } : {}),
     ...(m.video?.codec || m.audio?.codec
       ? { codecs: { ...(m.video?.codec ? { video: m.video.codec } : {}), ...(m.audio?.codec ? { audio: m.audio.codec } : {}) } }
       : {}),

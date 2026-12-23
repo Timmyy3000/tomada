@@ -21,7 +21,7 @@ import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix
 
 export const MEDIA_DIR = "media";
 export const DEFAULT_WORKSPACE_NAME = "Tomada";
-export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "wav", "m4a"] as const;
+export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "wav", "m4a", "png", "jpg", "jpeg", "webp"] as const;
 const LAST_WORKSPACE_KEY = "tomada.host.lastWorkspace";
 
 export function isTauri(): boolean {
@@ -73,7 +73,7 @@ export async function pickMedia(): Promise<string[]> {
     multiple: true,
     directory: false,
     title: "Choose media",
-    filters: [{ name: "Video and audio", extensions: [...MEDIA_EXTENSIONS] }],
+    filters: [{ name: "Video, sound and images", extensions: [...MEDIA_EXTENSIONS] }],
   });
   if (picked === null) return [];
   return Array.isArray(picked) ? picked : [picked];

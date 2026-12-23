@@ -435,7 +435,7 @@ export function MediaPanel({ docked = false }: { docked?: boolean } = {}) {
   // Media → timeline or Agent: a pointer drag (HTML5 drag and drop doesn't work in the desktop window, see app/dnd).
   const onItemPointerDown = (e: ReactPointerEvent<HTMLDivElement>, asset: MediaAsset) => {
     if (e.button !== 0) return;
-    const meta = `${formatDuration(asset.duration, fps)}${asset.kind !== "audio" && !asset.hasAudio ? " · no sound" : ""}`;
+    const meta = asset.kind === "image" ? "Image" : `${formatDuration(asset.duration, fps)}${asset.kind !== "audio" && !asset.hasAudio ? " · no sound" : ""}`;
     beginItemDrag(
       { kind: "asset", assetId: asset.id, label: asset.name, meta, ...(asset.kind !== "audio" && posterUrl(asset) ? { thumbnailUrl: posterUrl(asset)! } : {}) },
       e,
@@ -736,7 +736,7 @@ function MediaRow({
     ? shortStatus(asset)
     : asset.status === "analyzing"
       ? asset.looking ? "Still looking…" : "Analyzing…"
-      : unseen ? "Can’t play" : formatRuler(asset.duration, fps);
+      : unseen ? "Can’t play" : asset.kind === "image" ? "Image" : formatRuler(asset.duration, fps);
   return (
     <div
       role="option"
@@ -848,7 +848,7 @@ function Thumb({ asset, grid, fps, used, unseen }: { asset: MediaAsset; grid: bo
   const engineDraws = useEngineDraws();
   const [broken, setBroken] = useState<string | null>(null);
   // On a tile the length sits on the picture; in a row it is at the end of the line.
-  const badge = grid && asset.status === "ready" && <span className={styles.length}>{formatRuler(asset.duration, fps)}</span>;
+  const badge = grid && asset.status === "ready" && asset.kind !== "image" && <span className={styles.length}>{formatRuler(asset.duration, fps)}</span>;
   const dot = used && <span className={styles.used} />;
   const bad = hasProblem(asset) || unseen;
   if (poster.state === "audio" && !bad) {

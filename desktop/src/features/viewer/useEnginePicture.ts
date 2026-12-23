@@ -21,6 +21,8 @@ const AHEAD_S = { playing: 10, paused: 5 };
  * call at a time, so a stretch begun between two moves of a scrub would keep the next frame waiting.
  */
 const STANDS_MS = 500;
+/** The largest image the page draws itself: what most phones and cameras take. */
+const MOST_IMAGE_PIXELS = 25_000_000;
 /** No input, playback or edit for this long: files the project no longer uses may be deleted. */
 const IDLE_MS = 10_000;
 
@@ -144,7 +146,10 @@ export function useEnginePicture(project: Project, frame: Frames, playing: boole
     const engine = client.enginePicture?.(project.id) ?? null;
     if (!engine) return null;
     const unplayable = new Set(project.media.filter((m) => (unplayableOf(m)?.part ?? "sound") !== "sound").map((m) => m.id));
-    const plan = planOf(engine.state, engine.fps, (media) => !unplayable.has(media));
+    // A photo this large is slow and heavy for the page to draw; the engine draws from a copy as large as it shows.
+    for (const m of project.media) if (m.kind === "image" && (m.width ?? 0) * (m.height ?? 0) > MOST_IMAGE_PIXELS) unplayable.add(m.id);
+    const clear = new Set(project.media.filter((m) => m.clear).map((m) => m.id));
+    const plan = planOf(engine.state, engine.fps, (media) => !unplayable.has(media), (media) => clear.has(media));
     return { engine, plan, stretches: stretchesOf(plan, total, seq.fps) };
   }, [client, project, total, seq.fps, findings]);
 

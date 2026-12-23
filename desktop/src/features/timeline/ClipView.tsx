@@ -237,6 +237,7 @@ function keyframeTimes(clip: Clip): Frames[] {
 
 /** The source left outside the clip on the edge being trimmed, while that makes the clip longer. */
 export function TrimGhost({ clip, asset, edge, delta, ppf }: { clip: Clip; asset: MediaAsset; edge: "start" | "end"; delta: Frames; ppf: number }) {
+  if (clip.still) return null;
   const d = clampTrim(clip, edge, delta, asset.duration);
   if (edge === "start" ? d >= 0 : d <= 0) return null;
   const start = edge === "start" ? clip.start + d : clip.start;

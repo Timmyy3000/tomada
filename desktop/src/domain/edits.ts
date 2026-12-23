@@ -223,11 +223,12 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
         ...seq,
         clips: seq.clips.map((c) => {
           if (c.id !== op.clipId || isLocked(seq, c.trackId)) return c;
-          const srcLen = assetDuration(c.assetId);
+          // An image goes on for as long as it is wanted, on either side.
+          const srcLen = c.still ? Infinity : assetDuration(c.assetId);
           if (op.edge === "start") {
             // Moving the in point: bounded by source start, timeline 0 and a 1-frame minimum.
-            const d = Math.min(Math.max(op.delta, -c.sourceIn, -c.start), c.duration - 1);
-            return withKeys({ ...c, start: c.start + d, sourceIn: c.sourceIn + d, duration: c.duration - d }, shiftKeyframes(c, d));
+            const d = Math.min(Math.max(op.delta, c.still ? -c.start : -c.sourceIn, -c.start), c.duration - 1);
+            return withKeys({ ...c, start: c.start + d, sourceIn: c.still ? 0 : c.sourceIn + d, duration: c.duration - d }, shiftKeyframes(c, d));
           }
           const d = Math.min(Math.max(op.delta, 1 - c.duration), srcLen - c.sourceIn - c.duration);
           return { ...c, duration: c.duration + d };
@@ -262,7 +263,7 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
                 ...c,
                 id: fresh(`${c.id}~${op.at}`, taken),
                 start: op.at,
-                sourceIn: c.sourceIn + left,
+                sourceIn: c.still ? 0 : c.sourceIn + left,
                 duration: c.duration - left,
                 ...(linkId ? { linkId } : {}),
               },

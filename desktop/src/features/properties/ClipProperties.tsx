@@ -116,8 +116,8 @@ export function ClipProperties({ project, clip }: { project: Project; clip: Clip
           <Times start={clip.start} end={clipEnd(clip)} fps={fps} disabled={!!locked} onTrim={trim}>
             {asset && (
               <Fact label="From">
-                <span title={`Used from ${clock(clip.sourceIn, fps)} to ${clock(clip.sourceIn + clip.duration, fps)}\n${factsOf(asset, fps)}`}>
-                  {asset.name} at {clock(clip.sourceIn, fps)}
+                <span title={clip.still ? factsOf(asset, fps) : `Used from ${clock(clip.sourceIn, fps)} to ${clock(clip.sourceIn + clip.duration, fps)}\n${factsOf(asset, fps)}`}>
+                  {clip.still ? asset.name : `${asset.name} at ${clock(clip.sourceIn, fps)}`}
                 </span>
               </Fact>
             )}
