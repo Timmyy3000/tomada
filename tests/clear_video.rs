@@ -120,7 +120,7 @@ fn clip(id: &str, media: &Value, track: u32, source_in: i64, duration: i64) -> V
 fn drawn_with_its_transparency(name: &str, overlay: &str) {
     let mut s = Studio::new(name, overlay);
     let (blue, over) = (s.import("blue.mkv"), s.import(overlay));
-    assert_eq!((&over["video"]["clear"], &over["warnings"], &blue["video"]["clear"]), (&json!(true), &Value::Null, &Value::Null));
+    assert_eq!((&over["video"]["clear"], &over["warnings"], &blue["video"]["clear"]), (&json!(true), &Value::Null, &json!(false)));
     let (blue, over) = (blue["hash"].clone(), over["hash"].clone());
 
     // By itself it is over black. Then over the blue, with the sound of the same file.
@@ -238,4 +238,147 @@ fn a_clip_from_before_stays_as_it_was() {
     marked["clear"] = json!(true);
     let refused = s.call("edit_apply", json!({ "expected_revision": s.head, "ops": [marked] })).unwrap_err();
     assert!(refused.message.contains("leave it out"), "{refused:?}");
+}
+
+#[test]
+fn a_project_that_never_asked_the_file_does_when_it_is_imported_again() {
+    let mut s = Studio::new("unasked", "over.webm");
+    let (blue, over) = (s.import("blue.mkv")["hash"].clone(), s.import("over.webm")["hash"].clone());
+    // As 0.1 to 0.3.1 stored it: neither a mark nor a warning.
+    s.record(&over, "json_remove(info, '$.video.clear')");
+    s.record(&blue, "json_remove(info, '$.video.clear')");
+    s.edit(json!([clip("b", &blue, 0, 0, 4), clip("old", &over, 1, 0, 2)]));
+    let before = s.clips();
+    near(s.thirds(10), [RED; 3], "the whole rectangle");
+
+    let (again, plain) = (s.import("over.webm"), s.import("blue.mkv"));
+    assert_eq!((&again["hash"], &again["video"]["clear"], &plain["video"]["clear"]), (&over, &json!(true), &json!(false)));
+    assert!(again["warnings"][0].as_str().unwrap().contains("add it again") && plain["warnings"].is_null(), "{again} {plain}");
+    // From then on it is known, by the batch import too.
+    assert_eq!(s.import("over.webm"), again);
+    let many = s.call("media_import_many", json!({ "paths": ["over.webm"] })).unwrap();
+    assert_eq!(many["results"][0]["media"], again);
+    assert_eq!(s.clips(), before);
+    near(s.thirds(10), [RED; 3], "the old clip as it was");
+
+    // What it says to do.
+    s.edit(json!([{ "op": "remove_clip", "id": "old" }, clip("new", &over, 1, 0, 2)]));
+    near(s.thirds(10), [RED, BOTH, BLUE], "added again");
+}
+
+#[test]
+fn a_clip_is_put_back_as_it_was_given() {
+    let mut s = Studio::new("restore", "over.mov");
+    let (blue, over) = (s.import("blue.mkv")["hash"].clone(), s.import("over.mov")["hash"].clone());
+    s.edit(json!([clip("b", &blue, 0, 0, 4), clip("o", &over, 1, 0, 4)]));
+    let marked = s.clips().into_iter().find(|c| c["id"] == "o").unwrap();
+    let mut old = marked.clone();
+    old.as_object_mut().unwrap().remove("clear");
+    for (what, back, want) in [("old", &old, [RED; 3]), ("marked", &marked, [RED, BOTH, BLUE])] {
+        s.edit(json!([{ "op": "remove_clip", "id": "o" }, { "op": "restore_clip", "clip": back }]));
+        assert_eq!(s.clips().iter().find(|c| c["id"] == "o").unwrap(), back, "{what}");
+        near(s.thirds(10), want, what);
+    }
+    // One without transparency cannot be said to have some.
+    let mut plain = s.clips().into_iter().find(|c| c["id"] == "b").unwrap();
+    plain["clear"] = json!(true);
+    s.edit(json!([{ "op": "remove_clip", "id": "b" }, { "op": "restore_clip", "clip": plain }]));
+    assert!(s.clips().iter().find(|c| c["id"] == "b").unwrap()["clear"].is_null());
+}
+
+#[test]
+fn the_mark_goes_through_history_branches_and_a_copy_of_the_project() {
+    let mut s = Studio::new("history", "over.mov");
+    let (blue, over) = (s.import("blue.mkv")["hash"].clone(), s.import("over.mov")["hash"].clone());
+    let base = s.edit(json!([clip("b", &blue, 0, 0, 4)]))["revision"].as_i64().unwrap();
+    s.edit(json!([clip("o", &over, 1, 0, 4)]));
+    let (with, clips) = (s.head, s.clips());
+    let want = [RED, BOTH, BLUE];
+
+    s.undo();
+    near(s.thirds(10), [BLUE; 3], "undone");
+    s.head = s.call("edit_redo", json!({ "expected_revision": s.head })).unwrap()["revision"].as_i64().unwrap();
+    assert_eq!(s.clips(), clips);
+    near(s.thirds(10), want, "redone");
+
+    // Back to before it, and from there back to it.
+    for (to, want) in [(base, [BLUE; 3]), (with, want)] {
+        s.head = s.call("edit_undo", json!({ "expected_revision": s.head, "to": to })).unwrap()["revision"].as_i64().unwrap();
+        near(s.thirds(10), want, "gone back");
+    }
+    assert_eq!(s.clips(), clips);
+
+    // A branch from before the clip, on which it is added too.
+    s.ws.branch_create(P, "alt", base).unwrap();
+    let there = s.call("edit_apply", json!({ "branch": "alt", "expected_revision": base, "ops": [clip("p", &over, 1, 1, 2)] })).unwrap();
+    let (_, rgb) = s.ws.render_frame_pixels(P, there["revision"].as_i64(), 10).unwrap();
+    near(thirds(&rgb), want, "on a branch");
+    let shown = s.frame(10);
+
+    s.ws.project_replay(P).unwrap();
+    let made = s.ws.project_export(P, "Copy").unwrap();
+    let project = Path::new(&made.project).canonicalize().unwrap();
+    let project = project.strip_prefix(&s.root.0).unwrap().to_str().unwrap().replace('\\', "/");
+    assert!(s.ws.render_frame_pixels(&project, None, 10).unwrap().1 == shown, "in the copy");
+}
+
+#[test]
+fn a_soft_edge_has_no_fringe() {
+    let mut s = Studio::new("fringe", "over.mov");
+    // Lossless. Red fades out over 60 pixels, and where nothing shows any more the file is green:
+    // whatever is mixed before the colours are multiplied by the transparency would show it.
+    let ramp = "clip((190-X)/60,0,1)";
+    let source = format!("color=black:s=320x180:r=30:d=1,format=rgba,geq=r='255*gt({ramp},0)':g='255*eq({ramp},0)':b=0:a='255*{ramp}'");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", &source, "-c:v", "ffv1", "-pix_fmt", "bgra", "ramp.mkv"]);
+    let (blue, ramp) = (s.import("blue.mkv")["hash"].clone(), s.import("ramp.mkv")["hash"].clone());
+    s.edit(json!([clip("b", &blue, 0, 0, 1), clip("r", &ramp, 1, 0, 1)]));
+    for (what, ops) in [
+        ("as it is", json!([])),
+        ("smaller", json!([{ "op": "set_transform", "clip": "r", "scale": 0.45 }])),
+        ("larger and turned", json!([{ "op": "set_transform", "clip": "r", "scale": 2.3, "rotation": 7, "x": 13.4 }])),
+        ("blurred", json!([{ "op": "add_effect", "clip": "r", "effect": "blur", "radius": 12 }])),
+        ("smaller and blurred", json!([{ "op": "set_transform", "clip": "r", "scale": 0.45 }, { "op": "add_effect", "clip": "r", "effect": "blur", "radius": 12 }])),
+        ("through an effect file", json!([{ "op": "set_transform", "clip": "r", "scale": 1.3 }, { "op": "add_effect", "clip": "r", "effect": "colour_adjust", "params": { "saturation": 1 } }])),
+    ] {
+        let edited = ops != json!([]);
+        if edited {
+            s.edit(ops);
+        }
+        let rgb = s.frame(10);
+        let row: Vec<[i32; 3]> = (0..W).map(|x| std::array::from_fn(|c| rgb[(90 * W + x) * 3 + c] as i32)).collect();
+        for (x, [r, g, b]) in row.iter().enumerate() {
+            assert!(*g <= 2 && (r + b - 255).abs() <= 3, "{what}: {:?} at {x}", [r, g, b]);
+        }
+        let soft = row.iter().filter(|[r, ..]| (10..245).contains(r)).count();
+        assert!(soft >= 20, "{what}: an edge of {soft} pixels");
+        // As opaque as the file says, pixel by pixel.
+        if what == "as it is" {
+            for (x, [r, ..]) in row.iter().enumerate() {
+                let a = (255.0 * ((190.0 - x as f64) / 60.0).clamp(0.0, 1.0)).floor() as i32;
+                assert!((r - a).abs() <= 2, "{r}, not {a}, at {x}");
+            }
+        }
+        if edited {
+            s.undo();
+        }
+    }
+}
+
+#[test]
+fn a_dissolve_between_a_clear_and_a_solid_video_mixes_both() {
+    let mut s = Studio::new("mix", "over.mov");
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=0x00ff00:s=320x180:r=30:d=4", "-c:v", "ffv1", "-pix_fmt", "bgr0", "green.mkv"]);
+    let [blue, over, green] = ["blue.mkv", "over.mov", "green.mkv"].map(|f| s.import(f)["hash"].clone());
+    let at = |mut c: Value, start: i64| {
+        c["start"] = json!(start);
+        c
+    };
+    // Clear to solid and back, over the blue.
+    s.edit(json!([clip("bed", &blue, 0, 0, 4), clip("a", &over, 1, 0, 1), at(clip("g", &green, 1, 1, 1), 1), at(clip("c", &over, 1, 2, 1), 2),
+        { "op": "add_transition", "id": "in", "transition": "dissolve", "from": "a", "to": "g", "before": "1/3", "after": "1/3" },
+        { "op": "add_transition", "id": "out", "transition": "dissolve", "from": "g", "to": "c", "before": "1/3", "after": "1/3" }]));
+    let (solid, half) = ([0, 255, 0], [[128, 128, 0], [64, 128, 63], [0, 128, 127]]);
+    for (k, want) in [(10, [RED, BOTH, BLUE]), (30, half), (45, [solid; 3]), (60, half), (75, [RED, BOTH, BLUE])] {
+        near(s.thirds(k), want, &format!("frame {k}"));
+    }
 }

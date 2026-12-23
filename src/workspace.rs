@@ -2105,10 +2105,11 @@ impl Workspace {
     /// modified time its stamp records (decision 0044): importing it again
     /// then reads nothing. Several media may have been imported from one
     /// path as its content changed; the one whose stamp matches is the one.
-    /// A file `media_verify` found changed has no stamp, so it is read again.
+    /// A file `media_verify` found changed has no stamp, so it is read again,
+    /// and so is a video that was never asked whether it has transparency.
     fn imported_unchanged(known: &HashMap<String, Vec<(MediaInfo, u64, i64)>>, target: &ImportTarget) -> Option<MediaInfo> {
         let (size, modified) = target.stamp;
-        known.get(&target.relative)?.iter().find(|(_, s, m)| *s == size && *m == nanos(modified)).map(|(info, _, _)| info.clone())
+        known.get(&target.relative)?.iter().find(|(info, s, m)| *s == size && *m == nanos(modified) && !store::unasked(info)).map(|(info, _, _)| info.clone())
     }
 
     /// Import many files at once, reading up to [`import_jobs`] of them side
@@ -2209,6 +2210,7 @@ impl Workspace {
         };
         let (mut info, index) = read.probed?;
         info.hash = hash;
+        store::tell_of_older_clips(conn, &mut info)?;
         store::import_media(conn, &info, &index)?;
         // What the file looked like when it was read, so a later process need
         // not read it all; it is unchanged since, as checked above.

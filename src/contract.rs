@@ -2740,10 +2740,12 @@ pub struct VideoInfo {
     /// It is a picture: one frame, for as long as a clip wants it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still: Option<Still>,
-    /// It is a video with transparency. Its colours are taken as straight,
-    /// not as multiplied by it already: files do not say.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub clear: bool,
+    /// Whether it is a video with transparency. Its colours are taken as
+    /// straight, not as multiplied by it already: files do not say. Absent of
+    /// a picture, and of a video imported before contract 0.50.0, whose file
+    /// was not asked: `media_import` asks it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
 }
 
 /// What is known of a picture that holds still.

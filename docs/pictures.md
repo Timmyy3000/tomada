@@ -49,7 +49,7 @@ A video that has transparency is drawn with it, as a clip on a higher track over
 - Transform, opacity, keys, effects, masks, transitions, splits and trims keep the transparency. A dissolve with such a clip on either side mixes the two, as with a logo.
 - The colours are taken as **straight**, not as multiplied by the transparency already. Files do not say which they are. When soft edges look too dark, export the file again with straight (unmatted) alpha.
 - `framing` is `stretch`, as for any video. Give an overlay of another shape `fit`.
-- **A clip from before contract 0.50.0 stays the whole rectangle it was**, with its matte if it has one. To show the transparency, remove the clip and add it again without the matte.
+- **A clip from before contract 0.50.0 stays the whole rectangle it was**, with its matte if it has one. To show the transparency, import the file again, remove the clip and add it again without the matte. The import changes no clip: it only asks the file, which older versions did not.
 - In a live preview, a jump to a place with such a clip waits for the sharp frame: there are no soft copies of it.
 - What is below is decoded and drawn as well, and VP9 is read by a slower decoder. A file with an alpha channel in which nothing is transparent costs the same: export it without one.
 

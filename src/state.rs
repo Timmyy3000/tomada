@@ -777,7 +777,9 @@ fn place_gains(clip: &mut Clip) -> Result<()> {
 
 /// Rules that need the media index. Skipped during replay. Fills in the
 /// clip's resampler: the engine's own when the source is at another rate.
+/// A clip marked `clear` stays so only where its media has transparency.
 fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result<()> {
+    let clear = std::mem::take(&mut clip.clear);
     let Some(media) = check.media(&clip.media)? else {
         let asset = check.kind(&clip.media)?.map(|_| "that is an asset, and a clip plays media: ").unwrap_or_default();
         return Err(invalid(format!("media {:?} is not imported; {asset}call media_import with the file first, a video, a sound or a picture", clip.media)));
@@ -792,7 +794,7 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
                 clip.still = true;
                 return Ok(());
             }
-            clip.clear = v.clear;
+            clip.clear = clear && v.clear == Some(true);
             ("video", v.end)
         }
         Stream::Audio => {
@@ -1571,6 +1573,8 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             place_gains(&mut clip)?;
             let gains = clip.gains.clone();
             if let Some(check) = check {
+                // Where its media has transparency, a new clip shows it.
+                clip.clear = true;
                 check_media(tl, &mut clip, check)?;
                 // From no place in particular: its own clock starts with it.
                 if clip.still {

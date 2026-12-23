@@ -484,7 +484,7 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
                 start: ticks(pts[0])?,
                 end: ticks(pts[pts.len() - 1] + last)?,
                 still: None,
-                clear: has_alpha(s),
+                clear: Some(has_alpha(s)),
             };
             index = Index { time_base: Some(tb), pts, matrix: Some(matrix_of(s)) };
             Some(info)
@@ -1227,7 +1227,7 @@ impl FrameReader {
     /// `index ..= last` sooner than a new one would: the run lies ahead of
     /// it, within [`WARM_REACH`] frames.
     pub fn serves(&self, index: i64, last: i64) -> bool {
-        self.reaches(index) && last <= self.run.last && index - self.at <= reach(self.frame.len() / 3)
+        self.reaches(index) && last <= self.run.last && index - self.at <= reach(self.frame.len() / bytes_of(self.run.clear.is_some()))
     }
 
     /// How many frames it reads to get to `index`, when it can.

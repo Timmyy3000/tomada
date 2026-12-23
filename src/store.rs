@@ -1362,15 +1362,39 @@ pub fn redo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&
 /// transparency, which they did not draw.
 const NOT_DRAWN: &str = "this video has transparency, which is not drawn";
 
-/// A media record. In one from before contract 0.50.0 only a warning says that
-/// a video has transparency.
+/// Said of a video with transparency in a project that knew it before clips
+/// showed that.
+const ADD_AGAIN: &str = "this video has transparency. A clip of it that an older Tomada added shows as a whole rectangle: remove it and add it again to show the transparency, and leave out a matte made of it";
+
+/// A media record. In one 0.4.0 or 0.4.1 made only a warning says that a video
+/// has transparency; in an older one nothing does.
 fn media_info(record: &str) -> Result<MediaInfo> {
     let mut info: MediaInfo = json(record, "media record")?;
     if let (Some(video), Some(told)) = (info.video.as_mut(), info.warnings.iter_mut().find(|w| w.starts_with(NOT_DRAWN))) {
-        video.clear = true;
-        *told = "this video has transparency. A clip of it that an older Tomada added shows as a whole rectangle: remove it and add it again to show the transparency, and leave out a matte made of it".to_string();
+        video.clear = Some(true);
+        *told = ADD_AGAIN.to_string();
     }
     Ok(info)
+}
+
+/// Whether nobody asked the file of this record for transparency: it is from
+/// an engine that did not look for it.
+pub fn unasked(info: &MediaInfo) -> bool {
+    info.video.as_ref().is_some_and(|v| v.still.is_none() && v.clear.is_none())
+}
+
+/// Tell in `info`, just read from the file, of older clips that do not show the
+/// transparency it has, when the project knew the media from before.
+pub fn tell_of_older_clips(conn: &Connection, info: &mut MediaInfo) -> Result<()> {
+    if info.video.as_ref().and_then(|v| v.clear) != Some(true) {
+        return Ok(());
+    }
+    let known: Option<String> = conn.query_row("SELECT info FROM media WHERE hash = ?1", [&info.hash], |r| r.get(0)).optional().map_err(db)?;
+    let known = known.map(|k| media_info(&k)).transpose()?;
+    if known.is_some_and(|k| unasked(&k) || k.warnings.iter().any(|w| w == ADD_AGAIN)) {
+        info.warnings.push(ADD_AGAIN.to_string());
+    }
+    Ok(())
 }
 
 fn media_row(info: String, index: String) -> Result<Media> {

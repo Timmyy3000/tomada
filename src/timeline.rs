@@ -638,7 +638,7 @@ mod tests {
 
     impl Media {
         fn with_rate(mut self, rate: Time) -> Media {
-            self.info.video = Some(VideoInfo { width: 2, height: 2, frames: self.index.pts.len() as u64, frame_rate: rate, codec: String::new(), still: None, clear: false, start: Time::ZERO, end: Time::ZERO });
+            self.info.video = Some(VideoInfo { width: 2, height: 2, frames: self.index.pts.len() as u64, frame_rate: rate, codec: String::new(), still: None, clear: None, start: Time::ZERO, end: Time::ZERO });
             self
         }
     }

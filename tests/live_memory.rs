@@ -114,7 +114,7 @@ fn a_decoder_with_transparency_takes_no_more_than_is_reckoned() {
         .expect("run ffmpeg");
     assert!(made.success());
     let (info, index) = media::probe(&file, "hash", "a.mov", "a.mov", 0).unwrap();
-    assert!(info.video.unwrap().clear);
+    assert_eq!(info.video.unwrap().clear, Some(true));
     let mut wrong = Vec::new();
     for threads in budget::THREADS {
         let mut reader = FrameReader::open_live(&file, width, height, 10, 59, index.seek(10, 59), None, "hash", threads, Some("prores")).unwrap();
