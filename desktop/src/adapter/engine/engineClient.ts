@@ -186,6 +186,8 @@ interface Watch {
   live: boolean;
   /** The newest revision notice not yet applied. */
   notice?: RevisionNotice | undefined;
+  /** Who made the newest change noticed, also once it is applied. */
+  by?: string | undefined;
   media: MediaNotice[];
   /** Read everything again (the tip moved before the watch began). */
   reload: boolean;
@@ -1149,6 +1151,10 @@ export class EngineClient implements TomadaClient {
     return status.head_revision !== p.head;
   }
 
+  changedBy(projectId: Id): string | undefined {
+    return this.watches.get(projectId)?.by;
+  }
+
   /* ------------------------------------------------------------ export */
 
   /** Where an export of this project goes by default, relative to the workspace root. */
@@ -1450,6 +1456,7 @@ export class EngineClient implements TomadaClient {
       const n = params as RevisionNotice;
       if (n.own) return; // this app's own edit, applied when it was made
       w.notice = n;
+      w.by = n.author;
     } else if (method === "notifications/tomada/media") {
       w.media.push(params as MediaNotice);
     } else if (method === "notifications/tomada/watch_ended") {

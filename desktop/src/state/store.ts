@@ -35,6 +35,7 @@ import type {
   RecentProject,
   SaveState,
   MediaAsset,
+  Sequence,
 } from "../domain/types";
 
 export type Theme = "system" | "light" | "dark";
@@ -220,6 +221,8 @@ export interface EditorState {
   openLayerGroups: string[];
   /** Counts revealSelection. */
   reveals: number;
+  /** The film before and after the newest change from elsewhere, and who made it. Set just before the film shows it. */
+  landed: { from: Sequence; to: Sequence; by: string | undefined } | null;
   /** The running export's percent and stage, once the engine has said (contract 0.20.0). */
   exportProgress: ExportProgress | null;
   /** The Export dialog (20) is open. */
@@ -656,7 +659,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       const fresh = await client.openProject(projectId);
       const history = await client.historyState(projectId);
       if (get().project?.id !== projectId) return false;
-      set((s) => ({ project: s.project ? { ...s.project, media: fresh.media } : s.project }));
+      set((s) => (s.project ? { project: { ...s.project, media: fresh.media }, landed: { from: s.project.sequence, to: fresh.sequence, by: client.changedBy?.(projectId) } } : {}));
       applyResult({ sequence: fresh.sequence, ...history }, {});
       return true;
     };
@@ -1067,6 +1070,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       selectedLayerBar: null,
       openLayerGroups: [],
       reveals: 0,
+      landed: null,
       exportProgress: null,
       exportOpen: false,
       lastExport: null,

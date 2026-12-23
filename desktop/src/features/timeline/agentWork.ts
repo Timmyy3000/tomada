@@ -1,0 +1,170 @@
+import { useEffect } from "react";
+import { create } from "zustand";
+import { dragging } from "../../app/externalChanges";
+import { workOf, type Mark, type Trace } from "../../domain/agentWork";
+import { PERSON, whoOf } from "../../domain/history";
+import type { Frames, Project } from "../../domain/types";
+import { useEditorApi, type EditorState } from "../../state/store";
+
+/*
+ * An agent at work, as the timeline shows it: what just changed is white with a shimmer and cools down, and a line says
+ * who did what. It is all worked out from the film before and after; the engine is asked nothing.
+ */
+
+/** How long a change is seen, and until when its name is dark on it (AgentMarks.module.css has the rest). */
+export const LIT_MS = 7000;
+export const INK_MS = 4900;
+/** Where something was goes sooner. */
+export const TRACE_MS = 3200;
+/** Without a change for this long, the line sums up. */
+export const QUIET_MS = 20_000;
+/** More than this at once is white without a shimmer: each one that moves costs the graphics card a layer. */
+const MOST = 60;
+/** The steps the line lists. */
+const LISTED = 5;
+
+export interface Lit extends Mark {
+  /** When it changed, in ms, and by which step. */
+  at: number;
+  n: number;
+  calm: boolean;
+}
+export interface Step {
+  n: number;
+  says: string;
+  ids: string[];
+  span?: [Frames, Frames] | undefined;
+}
+/** A trace on the row it was on, which can be another one by now. */
+export interface PlacedTrace extends Trace {
+  key: string;
+  n: number;
+  top: number;
+  height: number;
+}
+
+interface AgentWork {
+  by: string | undefined;
+  /** The newest first. */
+  steps: Step[];
+  /** All it did since the line came. */
+  count: number;
+  /** When the newest was, in ms. */
+  last: number;
+  quiet: boolean;
+  marks: ReadonlyMap<string, Lit>;
+  traces: readonly PlacedTrace[];
+  /** Everything it touched, for Show them. */
+  touched: ReadonlyMap<string, Mark>;
+  /** The timeline goes where it works. */
+  following: boolean;
+  /** Where the timeline is asked to go: a new object each time. */
+  going: { ids: ReadonlySet<string> } | null;
+}
+
+const NOTHING = { by: undefined, steps: [], count: 0, last: 0, quiet: false, marks: new Map(), traces: [], touched: new Map(), going: null } satisfies Partial<AgentWork>;
+export const useAgentWork = create<AgentWork>()(() => ({ ...NOTHING, following: false }));
+const { getState: get, setState: set } = useAgentWork;
+
+export const useLit = (id: string) => useAgentWork((s) => s.marks.get(id));
+
+/** The agent's name in the line: short, as people say it. */
+export function shortName(by: string | undefined): string {
+  const who = by ? whoOf(by) : "agent";
+  return who === "claude" ? "Claude" : who === "codex" ? "Codex" : by && !by.startsWith(PERSON) ? by : "An agent";
+}
+
+let n = 0;
+let quiet: ReturnType<typeof setTimeout> | undefined;
+
+/** Lights up `marks` as step `step`, and puts them out again. */
+function light(marks: ReadonlyMap<string, Mark>, step: number): void {
+  const at = Date.now();
+  const calm = marks.size > MOST;
+  set((s) => ({ marks: new Map([...s.marks, ...[...marks].map(([id, m]) => [id, { ...m, at, n: step, calm }] as const)]) }));
+  setTimeout(() => {
+    const left = [...get().marks].filter(([, m]) => m.n !== step);
+    if (left.length !== get().marks.size) set({ marks: new Map(left) });
+  }, LIT_MS);
+}
+
+/** Where the traces' pieces are drawn, before the timeline shows the change. Reads no layout: rows are placed by their style. */
+function placed(traces: readonly Trace[], step: number): PlacedTrace[] {
+  if (!traces.length) return [];
+  const rows = new Map<string, HTMLElement | null>();
+  for (const el of document.querySelectorAll<HTMLElement>("[data-timeline-content] :is([data-clip-id], [data-layers], [data-cue])")) {
+    const row = el.closest<HTMLElement>("[data-track-id], [data-layer-row], [data-captions]");
+    // An open group is on its own row and its contents on theirs: the innermost is where the piece itself is.
+    for (const id of (el.dataset.clipId ?? el.dataset.cue ?? el.dataset.layers!).split(" ")) rows.set(id, row);
+  }
+  const out = new Map<string, PlacedTrace>();
+  for (const t of traces) {
+    const row = rows.get(t.of);
+    if (!row) continue;
+    const [top, height] = [parseFloat(row.style.top), parseFloat(row.style.height)];
+    // The words of one line that all moved leave one outline, not one each on top of the others.
+    const near = [...out.values()].find((o) => o.top === top && !o.cut && !t.cut && t.start <= o.end && t.end >= o.start);
+    if (near) {
+      near.start = Math.min(near.start, t.start);
+      near.end = Math.max(near.end, t.end);
+    } else {
+      const key = `${step}:${out.size}`;
+      out.set(key, { ...t, key, n: step, top, height });
+    }
+  }
+  return [...out.values()].slice(0, MOST);
+}
+
+/** Forgets it all: the line was closed, the person went on editing, or another project is open. */
+export function forgetAgentWork(): void {
+  clearTimeout(quiet);
+  if (get().steps.length || get().marks.size || get().traces.length) set(NOTHING);
+}
+
+/** Lights up what a turn in the chat changed. */
+export const lightAgain = (marks: ReadonlyMap<string, Mark>) => light(marks, ++n);
+
+/** Goes to a step, or to everything it did, and lights that up again. */
+export function showAgain(ids: readonly string[]): void {
+  const { touched } = get();
+  light(new Map(ids.map((id) => [id, touched.get(id) ?? {}])), ++n);
+  set({ going: { ids: new Set(ids) } });
+}
+
+function land({ from, to, by }: NonNullable<EditorState["landed"]>, project: Project, still: boolean): void {
+  // Tomada open twice: the person's own work in the other one.
+  if (by && whoOf(by) === "you") return;
+  const work = workOf(from, to, project.media);
+  if (!work) return;
+  if (get().steps.length && get().by !== by) forgetAgentWork();
+  const step = ++n;
+  const s = get();
+  const ids = new Set(work.ids);
+  set({
+    by,
+    steps: [{ n: step, says: work.says, ids: work.ids, span: work.span }, ...s.steps].slice(0, LISTED),
+    count: s.count + 1,
+    last: Date.now(),
+    quiet: false,
+    traces: [...s.traces, ...placed(work.traces, step)],
+    touched: new Map([...s.touched, ...work.ids.map((id) => [id, work.marks.get(id) ?? {}] as const)]),
+    ...(s.following && still && work.span ? { going: { ids } } : {}),
+  });
+  light(work.marks, step);
+  if (work.traces.length) setTimeout(() => set((x) => ({ traces: x.traces.filter((t) => t.n !== step) })), TRACE_MS);
+  clearTimeout(quiet);
+  quiet = setTimeout(() => set({ quiet: true }), QUIET_MS);
+}
+
+/** Watches the open film for what others do to it. The person's own next edit ends what is shown. */
+export function useWatchAgentWork(): void {
+  const api = useEditorApi();
+  useEffect(() => {
+    forgetAgentWork();
+    return api.subscribe((s, was) => {
+      if (s.project?.id !== was.project?.id) return forgetAgentWork();
+      if (s.landed && s.landed !== was.landed) return land(s.landed, s.project!, !s.playing && !dragging() && !document.querySelector(":active"));
+      if (s.project && s.project.sequence !== was.project!.sequence && s.project.sequence !== s.landed?.to) forgetAgentWork();
+    });
+  }, [api]);
+}

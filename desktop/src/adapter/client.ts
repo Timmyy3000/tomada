@@ -270,6 +270,8 @@ export interface TomadaClient {
    * changes nothing this client holds. Absent: changes elsewhere aren't watched.
    */
   changedElsewhere?(projectId: Id): Promise<boolean>;
+  /** Who made the newest change that came from elsewhere, as they call themselves. Absent: not said. */
+  changedBy?(projectId: Id): string | undefined;
   /**
    * Engine mode: be told at once when the project changes elsewhere, instead of asking changedElsewhere on a timer.
    * `changed` says something arrived (call changedElsewhere, then openProject); `ended` says notices stopped and
