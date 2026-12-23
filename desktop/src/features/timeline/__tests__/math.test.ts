@@ -379,6 +379,41 @@ describe("planned moves", () => {
     expect(at(after, "c-interview-a")).toMatchObject({ trackId: "t-a1", start: 6 * FPS });
   });
 
+  it("keeps the linked sound among tracks of its own role, or on a new one of it", () => {
+    // Dialogue on A1, music on A2, more dialogue on A3. A1 is taken where the clip goes.
+    const base = project().sequence;
+    const sound = (n: number, role: "dialogue" | "music") => ({ ...base.tracks.find((t) => t.id === "t-a1")!, id: `t-a${n}`, ref: `A${n}`, role, initialRole: role });
+    const other = { ...at(base, "c-interview-a"), id: "c-voice", start: 24 * FPS, duration: 20 * FPS };
+    delete (other as { linkId?: string }).linkId;
+    const rows = (...more: ReturnType<typeof sound>[]): Sequence => ({ ...base, tracks: [...base.tracks.filter((t) => t.ref.startsWith("V")), sound(1, "dialogue"), sound(2, "music"), ...more], clips: [...base.clips, other] });
+    const moved = (seq: Sequence) => planMove(seq, linked, 4 * FPS, { clipId: "c-interview" });
+
+    const free = moved(rows(sound(3, "dialogue")));
+    expect(free.ok && free.tracks["c-interview-a"]).toBe("t-a3");
+
+    const none = moved(rows());
+    if (!none.ok) throw new Error(none.reason);
+    expect(none.placement.created.filter((r) => r.track.ref.startsWith("A")).map((r) => [r.track.ref, r.track.role])).toEqual([["A3", "dialogue"]]);
+    expect(none.tracks["c-interview-a"]).toBe("t-a3");
+
+    // No room for a new one: any free track is better than no move, and the readout names it.
+    const full = moved(rows(...[3, 4, 5, 6, 7, 8].map((n) => sound(n, "music"))));
+    expect(full.ok && full.tracks["c-interview-a"]).toBe("t-a2");
+    // Muted ones are passed over, and taken only when there is no other.
+    const mute = (seq: Sequence, ...refs: string[]): Sequence => ({ ...seq, tracks: seq.tracks.map((t) => (refs.includes(t.ref) ? { ...t, muted: true } : t)) });
+    const past = moved(mute(rows(sound(3, "dialogue"), sound(4, "dialogue")), "A3"));
+    expect(past.ok && past.tracks["c-interview-a"]).toBe("t-a4");
+    const eight = [3, 4, 5, 6, 7, 8].map((n) => sound(n, "music"));
+    const only = moved(mute(rows(...eight), "A2", "A3", "A4", "A5", "A6", "A7"));
+    expect(only.ok && only.tracks["c-interview-a"]).toBe("t-a8");
+    // Sound that is muted where it is stays so.
+    const silent = moved(mute(rows(sound(3, "dialogue")), "A1"));
+    expect(silent.ok && silent.placement.created.filter((r) => r.track.ref.startsWith("A")).map((r) => [r.track.role, r.track.muted])).toEqual([["dialogue", true]]);
+    // Put on another role's track by hand, it goes there.
+    const byHand = planMove(rows(), linked, 0, { clipId: "c-interview-a", target: "t-a2" });
+    expect(byHand.ok && byHand.tracks["c-interview-a"]).toBe("t-a2");
+  });
+
   it("redirects a linked V1→V2 move to a new V3 when V2 is busy, in one op", () => {
     const seq = project().sequence;
     const plan = planMove(seq, linked, 0, { clipId: "c-interview", target: "t-v2" });

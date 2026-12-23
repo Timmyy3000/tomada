@@ -11,7 +11,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use super::file::wrong;
@@ -35,6 +36,12 @@ const TOO_LONG: i32 = 4;
 const STACK: usize = 512 << 10;
 
 static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
+
+/// Helpers share this; one that is to be alone has it for itself.
+static ALONE: RwLock<()> = RwLock::new(());
+/// Helpers that run now, and all there ever were.
+static RUNNING: AtomicU32 = AtomicU32::new(0);
+static STARTED: AtomicU32 = AtomicU32::new(0);
 
 /// Read effect files with this program first.
 pub fn check_with(program: PathBuf) {
@@ -63,7 +70,8 @@ pub fn serve_checks() {
 }
 
 /// Have the helper read a text, unless it has before, whatever came of it. A
-/// helper that could not be started says nothing of the text.
+/// helper that could not be started says nothing of the text, and neither does
+/// one that ran out of time beside others: it gets another try alone.
 pub(super) fn try_out(source: &str, hash: &str) -> Result<()> {
     static READ: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
     let Some(program) = PROGRAM.get() else { return Ok(()) };
@@ -72,12 +80,29 @@ pub(super) fn try_out(source: &str, hash: &str) -> Result<()> {
     let refused = match before {
         Some(refused) => refused,
         None => {
-            let refused = ask(program, source).map_err(|e| Error::new(Code::Io, format!("starting a process to check an effect file: {e}")))?;
+            let refused = fair(|| ask(program, source)).map_err(|e| Error::new(Code::Io, format!("starting a process to check an effect file: {e}")))?;
             read().get_or_insert_default().insert(hash.to_string(), refused.clone());
             refused
         }
     };
     refused.map_or(Ok(()), |why| Err(wrong(why)))
+}
+
+/// What a check says, with the processor to itself if it ran out of time without it.
+fn fair(check: impl Fn() -> std::io::Result<Option<String>>) -> std::io::Result<Option<String>> {
+    let (said, crowded) = {
+        let _shared = ALONE.read().unwrap_or_else(|e| e.into_inner());
+        let beside = RUNNING.fetch_add(1, Ordering::SeqCst) > 0;
+        let mine = STARTED.fetch_add(1, Ordering::SeqCst) + 1;
+        let said = check();
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        (said?, beside || STARTED.load(Ordering::SeqCst) != mine)
+    };
+    if !crowded || said != Some(why(Some(TOO_LONG))) {
+        return Ok(said);
+    }
+    let _alone = ALONE.write().unwrap_or_else(|e| e.into_inner());
+    check()
 }
 
 /// Start a helper on a text. `Some`: why it did not get through it.
@@ -141,5 +166,45 @@ mod tests {
         let [much, long, deep, killed] = [Some(TOO_MUCH), Some(TOO_LONG), Some(1), None].map(why);
         assert!(much.contains("256 MB") && long.contains("10 s") && deep.contains("nested too deep"));
         assert!(killed == deep && !much.contains("nested") && !long.contains("MB"));
+    }
+
+    /// The counters are this process's own, so both cases are in one test.
+    #[test]
+    fn a_check_that_ran_out_of_time_beside_another_is_tried_again_alone() {
+        use std::sync::Barrier;
+        let late = || Ok(Some(why(Some(TOO_LONG))));
+        // By itself it had all the time there is.
+        let tries = AtomicU32::new(0);
+        let said = fair(|| {
+            tries.fetch_add(1, Ordering::SeqCst);
+            late()
+        });
+        assert_eq!((said.unwrap(), tries.load(Ordering::SeqCst)), (Some(why(Some(TOO_LONG))), 1));
+        // Beside another: the second try finds nobody there, and what it says counts.
+        let (both, tries) = (Barrier::new(2), AtomicU32::new(0));
+        let slow = || {
+            fair(|| {
+                if tries.fetch_add(1, Ordering::SeqCst) < 2 {
+                    both.wait();
+                    return late();
+                }
+                assert_eq!(RUNNING.load(Ordering::SeqCst), 0);
+                Ok(None)
+            })
+            .unwrap()
+        };
+        std::thread::scope(|scope| {
+            let [one, two] = [scope.spawn(slow), scope.spawn(slow)];
+            assert_eq!((one.join().unwrap(), two.join().unwrap()), (None, None));
+        });
+        assert_eq!(tries.load(Ordering::SeqCst), 4);
+        // What is wrong with the text itself is no matter of time.
+        let tries = AtomicU32::new(0);
+        let deep = fair(|| {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            tries.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(why(None)))
+        });
+        assert_eq!((deep.unwrap(), tries.load(Ordering::SeqCst)), (Some(why(None)), 1));
     }
 }

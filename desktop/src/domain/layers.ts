@@ -1,3 +1,4 @@
+import type { Count } from "./count";
 import type { Frames, Id, KeyTrack, ReferenceTarget } from "./types";
 
 /*
@@ -11,6 +12,10 @@ export interface Layer {
   kind: "text" | "vector";
   /** What a text layer says. */
   words?: string;
+  /** The number in it that counts; `words` has the one it ends at. */
+  count?: Count;
+  /** When its words arrive one by one, in frames and parts of them from `start` (domain/arrivals.ts). Absent: all at once. */
+  arrives?: Frames[];
   /** On screen for [start, end). */
   start: Frames;
   end: Frames;

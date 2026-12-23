@@ -384,6 +384,18 @@ pub(crate) fn has_alpha(s: &Value) -> bool {
     tagged || ["yuva", "rgba", "bgra", "argb", "abgr", "gbrap", "ya8", "ya16", "vuya", "ayuv"].iter().any(|with| format.starts_with(with))
 }
 
+/// Whether frames come at one rate, as exactly as the file's clock can say:
+/// Matroska counts whole milliseconds, so there 30 frames a second are 33, 33
+/// and 34 apart. A clock too coarse to tell a missing frame from rounding
+/// counts as exact.
+fn steady(pts: &[i64]) -> bool {
+    let (Some(&first), Some(&last)) = (pts.first(), pts.last()) else { return true };
+    let (span, steps) = (i128::from(last) - i128::from(first), pts.len() as i128 - 1);
+    // Both ends may be rounded, by half a tick each, and so may the frame looked at.
+    let slack = if span >= 4 * steps { steps } else { 0 };
+    pts.iter().enumerate().all(|(i, &p)| ((i128::from(p) - i128::from(first)) * steps - span * i as i128).abs() <= slack)
+}
+
 /// Read a file's streams and index its video timestamps. The video's frame
 /// times come from its packets when its codec allows (see
 /// [`ONE_FRAME_PER_PACKET`]) and from decoding it otherwise; the sound is
@@ -454,8 +466,7 @@ pub fn probe(file: &Path, hash: &str, name: &str, path: &str, bytes: u64) -> Res
                 warnings.push(format!("this video has transparency, which is not drawn: it shows as a whole rectangle. To keep the cutout, write its transparency to a grey video (ffmpeg {decoder}-i {name:?} -vf alphaextract -c:v ffv1 matte.mkv), media_import that too, and give its hash to set_mask as matte"));
             }
             let nominal = nominal.unwrap_or(Time::ZERO);
-            let deltas: Vec<i64> = pts.windows(2).map(|w| w[1] - w[0]).collect();
-            if deltas.iter().any(|d| *d != deltas[0]) {
+            if !steady(&pts) {
                 warnings.push("frame times are irregular (variable frame rate); each frame is shown from its own timestamp".to_string());
             }
             let info = VideoInfo {
@@ -1712,6 +1723,23 @@ mod probe_tests {
     /// Every source file is opened by [`input`], with its limits. A new call
     /// that names one itself is found here: only the encoder, whose two inputs
     /// are the engine's own and of a format it states, may write `-i`.
+    #[test]
+    fn a_rate_rounded_to_the_clock_is_steady() {
+        let at = |rate: f64, clock: f64| (0..900).map(|n| (n as f64 / rate * clock).round() as i64).collect::<Vec<_>>();
+        for rate in [24000.0 / 1001.0, 25.0, 30000.0 / 1001.0, 30.0, 60.0, 120.0] {
+            assert!(steady(&at(rate, 1000.0)), "{rate} in milliseconds");
+            // One frame left out, or two milliseconds late, is not.
+            let mut gap = at(rate, 1000.0);
+            gap.remove(450);
+            assert!(!steady(&gap), "{rate} with a gap");
+            let mut late = at(rate, 1000.0);
+            late[450] += 2;
+            assert!(!steady(&late), "{rate} with a late frame");
+        }
+        assert!(steady(&[]) && steady(&[7]) && steady(&[0, 1, 2, 3]));
+        assert!(!steady(&[0, 1, 2, 4, 5]), "a clock that counts frames: one is missing");
+    }
+
     #[test]
     fn no_source_file_is_opened_without_limits() {
         // Every source file of the engine, its tests aside: each test module, wherever it stands, and what is after it is

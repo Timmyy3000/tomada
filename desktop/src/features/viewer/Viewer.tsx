@@ -364,30 +364,29 @@ function ViewerBody({ project }: { project: Project }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   /** URLs whose element errored: only those, once they load, ask their poster and waveform again. */
   const errored = useRef(new Set<string>());
-  /** Picture elements: one per decoded layer, one holding the last presented picture over a late cut, and standbys that load the next top pictures before their cuts. */
-  const layerItems = useRef<({ key: string; layer: ShownLayer } | undefined)[]>(Array(MAX_LAYERS + 1 + STANDBY_PICTURES).fill(undefined));
-  /** The top picture whose element has presented its frame, and the last top picture that did. */
-  const [presented, setPresented] = useState<string | null>(null);
+  /** Picture elements: one per decoded layer, as many holding the last pictures over a late cut, and standbys that load the next top pictures before their cuts. */
+  const layerItems = useRef<({ key: string; layer: ShownLayer } | undefined)[]>(Array(2 * MAX_LAYERS + STANDBY_PICTURES).fill(undefined));
+  /**
+   * The shown layers whose elements have presented a frame. All of them count: a logo is there at once, and without the
+   * photo under it the picture is black. A ref, so that a hold cleared before paint (a standby ready at its cut) is no
+   * missed deadline.
+   */
+  const presented = useRef(new Set<string>());
+  const [, presentedOne] = useReducer((n: number) => n + 1, 0);
   // A video says it has a frame a little before that is on screen: only then what it replaces may go.
   const [arrived, setArrived] = useState<string | null>(null);
   /** The engine's still that has loaded. */
   const [stillHere, setStillHere] = useState<string | null>(null);
-  useEffect(() => {
-    if (presented === null) return;
-    const t = setTimeout(() => setArrived(presented), ARRIVES_MS);
-    return () => clearTimeout(t);
-  }, [presented]);
-  /** The same, set at once: a hold cleared before paint (a standby ready at its cut) is no missed deadline. */
-  const presentedNow = useRef<string | null>(null);
-  /** The top picture's key at the last render, and who waits for it to present (scheduled sound's first window). */
-  const topKeyNow = useRef<string | null>(null);
+  /** The shown pictures' keys at the last render, and who waits for them to present (scheduled sound's first window). */
+  const keysNow = useRef<string[]>([]);
   const primedWaiters = useRef<(() => void)[]>([]);
   const markPresented = useCallback((key: string) => {
-    presentedNow.current = key;
-    setPresented(key);
-    primedWaiters.current.splice(0).forEach((r) => r());
+    if (presented.current.has(key)) return;
+    presented.current.add(key);
+    presentedOne();
+    if (keysNow.current.every((k) => presented.current.has(k))) primedWaiters.current.splice(0).forEach((r) => r());
   }, []);
-  const lastPresented = useRef<ShownLayer | null>(null);
+  const lastPresented = useRef<ShownLayer[]>([]);
   const lastRight = useRef<{ of: string; layer: ShownLayer } | null>(null);
   /*
    * The output device changed and the audio context was replaced (mixer reopen). Elements joined to the old context
@@ -425,9 +424,9 @@ function ViewerBody({ project }: { project: Project }) {
   const forward = playing && !reverse;
   // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
   const scheduled = useScheduledRoute(api, project, isSource);
-  /** Settles once the top picture at the playhead has presented: the first window waits for it (at most 300 ms). */
+  /** Settles once the pictures at the playhead have presented: the first window waits for it (at most 300 ms). */
   const primed = useCallback(() => {
-    if (!topKeyNow.current || presentedNow.current === topKeyNow.current) return Promise.resolve();
+    if (keysNow.current.every((k) => presented.current.has(k))) return Promise.resolve();
     return new Promise<void>((resolve) => {
       primedWaiters.current.push(resolve);
       setTimeout(resolve, 300);
@@ -479,8 +478,8 @@ function ViewerBody({ project }: { project: Project }) {
   // What was on screen before the live picture is not what was there last.
   useLayoutEffect(() => {
     if (!live.covers) return;
-    presentedNow.current = lastRight.current = null;
-    setPresented(null);
+    presented.current.clear();
+    lastRight.current = null;
     setArrived(null);
     setStillHere(null);
   }, [live.covers]);
@@ -498,8 +497,8 @@ function ViewerBody({ project }: { project: Project }) {
     : engine.holding
     ? lastRight.current
       ? [lastRight.current.layer]
-      : !engine.still && onScreen && onTimeline(onScreen) && seq.clips.some((c) => c.id === onScreen.clip.id)
-        ? [onScreen]
+      : !engine.still && onScreen.every((l) => onTimeline(l) && seq.clips.some((c) => c.id === l.clip.id))
+        ? onScreen
         : []
     : isSource
     ? sourceAsset.kind === "audio"
@@ -515,34 +514,47 @@ function ViewerBody({ project }: { project: Project }) {
   const keyed = (l: ShownLayer) => ({ key: keyOf(l), layer: l });
   const shownKeys = shownLayers.map(keyOf);
   const next = ahead === null ? [] : nextPictures(engine.seq, engine.media, ahead, total).filter((l) => !shownKeys.includes(keyOf(l)));
-  // Never black at a cut: until the new top picture has presented a frame, the last one that did stays under it,
-  // paused on its frame. A cut whose picture isn't ready by then has missed its deadline (traced).
+  // Never black at a cut: until each of the new pictures has presented a frame, the last ones that did stay under them,
+  // paused on their frame. A cut whose picture isn't ready by then has missed its deadline (traced).
   // ponytail: holds for as long as the new picture takes; one that never loads keeps the old frame under its message.
   const topKey = picture && picture.asset.kind !== "audio" ? keyOf(picture) : null;
-  topKeyNow.current = topKey;
+  // One under the top that can't come (its file is missing or broken) is not waited for.
+  const pictureKeys = shownLayers.filter((l) => l.asset.kind !== "audio" && (l === picture || (!!l.asset.url && !errored.current.has(l.asset.url)))).map(keyOf);
+  keysNow.current = pictureKeys;
+  // An element that was used for something else since has to present anew.
+  for (const key of presented.current) if (!pictureKeys.includes(key)) presented.current.delete(key);
+  const whole = pictureKeys.length > 0 && pictureKeys.every((key) => presented.current.has(key));
+  const these = pictureKeys.join("\n");
+  useEffect(() => {
+    if (!whole) return;
+    const t = setTimeout(() => setArrived(these), ARRIVES_MS);
+    return () => clearTimeout(t);
+  }, [whole, these]);
   // A gap forgets it: its element was released, and the picture after a gap comes in over black, as the export has it.
   // A prepared picture fills the frame, so what stays under it while it arrives is never seen beside it.
   const fills = forward && !!picture && onTimeline(picture) && isPrepared(picture.clip);
-  const here = presented === topKey && (!fills || arrived === topKey);
-  if (!topKey) lastPresented.current = null;
-  else if (presented === topKey) {
-    if (here) lastPresented.current = picture;
+  const here = whole && (!fills || arrived === these);
+  if (!topKey) lastPresented.current = [];
+  else if (whole) {
+    if (here) lastPresented.current = shownLayers;
     if (playing && !isSource && !engine.holding && picture && ((onTimeline(picture) && isPrepared(picture.clip)) || layers.length === 1)) lastRight.current = { of: project.id, layer: picture };
   }
   const prior = lastPresented.current;
   // Paused on footage that hasn't loaded, the picture before stays over it: a scrub never flashes black.
-  const loading = !forward && !engine.still && !!engine.last && !!topKey && presented !== topKey;
-  const onTop = engine.still ?? (!forward && topKey && presented !== topKey ? engine.last : null);
+  const loading = !forward && !engine.still && !!engine.last && !!topKey && !whole;
+  const onTop = engine.still ?? (!forward && topKey && !whole ? engine.last : null);
   // Never one the new top carries straight on from (a razor joint): that element is the new top's, handed over.
-  const held = forward && topKey && !here && prior && !shownKeys.includes(keyOf(prior)) && !continues(shownOf(prior), shownOf(picture)) ? prior : null;
+  const held = forward && topKey && !here ? prior.filter((p) => !shownKeys.includes(keyOf(p)) && !shownLayers.some((l) => continues(shownOf(p), shownOf(l)))) : [];
   // The first one prepared after a still: that still.
-  const under = fills && !here && !held ? engine.last : null;
-  usePictureLog(live.covers ? "live" : isSource ? "source file" : onTop ? "still" : !picture ? "nothing" : onTimeline(picture) && isPrepared(picture.clip) ? "prepared part" : picture.asset.kind, playing, standsStill(forward, engine.holding, !!held, presented === topKey), engine.missing);
+  const under = fills && !here && !held.length ? engine.last : null;
+  // Kept loaded while it isn't shown: made only when it is needed, it would come a moment late, over nothing.
+  const standsBy = live.covers || isSource ? null : (onTop ?? engine.last);
+  usePictureLog(live.covers ? "live" : isSource ? "source file" : onTop ? "still" : !picture ? "nothing" : onTimeline(picture) && isPrepared(picture.clip) ? "prepared part" : picture.asset.kind, playing, standsStill(forward, engine.holding, held.length > 0, whole), engine.missing);
   useEffect(() => {
-    if (held && presentedNow.current !== topKey) trace("deadlineMiss", null, { clip: topKey, held: keyOf(held), frame });
+    if (held.length && !keysNow.current.every((k) => presented.current.has(k))) trace("deadlineMiss", null, { clip: topKey, held: held.map(keyOf).join(), frame });
     // Once per late cut, not every frame it stays late.
-  }, [held && keyOf(held), topKey]);
-  const wanted = [...shownLayers, ...(held ? [held] : []), ...next].map(keyed);
+  }, [held.map(keyOf).join(), topKey]);
+  const wanted = [...shownLayers, ...held, ...next].map(keyed);
   layerItems.current = assignElements(layerItems.current, wanted, (t) => shownOf(t.layer));
   const layerSlots = layerItems.current.map((t) => t?.layer);
   // What to hear: every heard sound at the engine's level, each in its own sound element for its whole clip, so a
@@ -664,7 +676,7 @@ function ViewerBody({ project }: { project: Project }) {
   // The viewer's own picture is really on screen, or it has something to say instead: the live one behind it can go.
   // While it holds the last picture for want of a right one, a failure puts nothing in its place.
   const saysWhy = !engine.holding && (!!failedAsset || !!cantShow || (engine.missing !== null && typeof engine.missing === "object"));
-  const loadedHere = onTop ? stillHere === onTop : topKey ? arrived === topKey : !waiting && !engine.holding;
+  const loadedHere = onTop ? stillHere === onTop : topKey ? arrived === these : !waiting && !engine.holding;
   const ownHere = empty || saysWhy || loadedHere;
 
   return (
@@ -714,9 +726,9 @@ function ViewerBody({ project }: { project: Project }) {
             <PictureLayer
               key={`${epoch}:${i}`}
               layer={l}
-              z={l ? shownLayers.indexOf(l) : 0}
-              standby={!!l && !shownLayers.includes(l) && l !== held}
-              held={!!l && l === held}
+              z={!l ? 0 : held.includes(l) ? held.indexOf(l) - held.length : shownLayers.indexOf(l)}
+              standby={!!l && !shownLayers.includes(l) && !held.includes(l)}
+              held={!!l && held.includes(l)}
               onPresented={markPresented}
               seq={seq}
               frame={frame}
@@ -730,8 +742,18 @@ function ViewerBody({ project }: { project: Project }) {
               onLoaded={loaded}
             />
           ))}
-          {under && !isSource && <img className={styles.still} style={{ zIndex: -1 }} src={under} alt="" data-under />}
-          {onTop && !isSource && !(engine.holding && lastRight.current) && <img className={styles.still} src={onTop} alt="" onLoad={() => setStillHere(onTop)} />}
+          {standsBy && (
+            <img
+              className={styles.still}
+              // At once when it is called for: decoded later, there is a moment of black.
+              decoding="sync"
+              style={onTop && !(engine.holding && lastRight.current) ? undefined : under ? { zIndex: -1 } : { visibility: "hidden" }}
+              src={standsBy}
+              alt=""
+              onLoad={() => setStillHere(standsBy)}
+              data-under={(!onTop && !!under) || undefined}
+            />
+          )}
           {live.canvas(ownHere)}
           {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
           {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
@@ -788,8 +810,8 @@ type ShownLayer = Layer | { asset: MediaAsset; time: number };
 const onTimeline = (l: ShownLayer | null | undefined): l is Layer => !!l && "clip" in l;
 
 /** Where a layer draws on the frame, as percentages of it: the engine's placement (domain/properties). */
-function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, held: boolean, preview: EffectPreview, fade = 1, motion: MotionPreview = null): CSSProperties {
-  if (!onTimeline(layer)) return { zIndex: held ? -1 : z };
+function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, standby: boolean, preview: EffectPreview, fade = 1, motion: MotionPreview = null): CSSProperties {
+  if (!onTimeline(layer)) return { zIndex: z };
   // A motion preset being tried (17E) draws with its Scale keys in place of the clip's own.
   if (motion?.clipId === layer.clip.id) layer = { ...layer, clip: withTrack(layer.clip, SCALE, motion.keys) };
   // Standby: placed where it will show, but invisible and under everything until its cut. Held: as it last
@@ -805,7 +827,7 @@ function layerStyle(layer: ShownLayer, seq: Sequence, frame: Frames, z: number, 
     height: pct(p.height, seq.frame.height),
     transform: p.rotation || p.scale !== 1 ? `rotate(${p.rotation}deg) scale(${p.scale})` : undefined,
     opacity: standby ? 0 : p.opacity * fade,
-    zIndex: standby || held ? -1 : z,
+    zIndex: standby ? -1 : z,
     filter: blurFilter(layer.clip, seq, preview, at),
   };
 }
@@ -853,7 +875,7 @@ function PictureLayer({
   z: number;
   /** Loads and holds the next top picture's first frame, unseen and paused, until its cut. */
   standby: boolean;
-  /** The last picture that presented, kept paused on its frame under a cut whose picture isn't ready yet. */
+  /** One of the last pictures that presented, kept paused on its frame under a cut whose pictures aren't all ready yet. */
   held: boolean;
   /** Called with this layer's key once it is shown and has its frame: the held picture can go. */
   onPresented: (key: string) => void;
@@ -909,7 +931,7 @@ function PictureLayer({
   const className = placed ? styles.layer : styles.video;
   const preview = useEditor((s) => s.effectPreview);
   const motion = useEditor((s) => s.motionPreview);
-  const style = layer ? layerStyle(layer, seq, frame, z, standby, held, preview, fade, motion) : undefined;
+  const style = layer ? layerStyle(layer, seq, frame, z, standby, preview, fade, motion) : undefined;
   return (
     <>
       <video

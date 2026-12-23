@@ -23,6 +23,9 @@ use crate::{stall, store, text};
 const LIBRARY: &str = "effects";
 /// The per-user list of effect files this computer draws, one hash to a line.
 const ALLOWED: &str = "allowed-effects.txt";
+/// Effect files checked at once, at the most and never more than the processor has cores: each check is a
+/// process of its own that may take a core and 256 MB.
+const TOGETHER: usize = 4;
 /// Longest side of the pictures `effect_test` draws.
 const TEST_SIDE: u32 = 1920;
 
@@ -252,13 +255,43 @@ impl Workspace {
         Ok(file)
     }
 
+    /// Read and check those of these files that are not read yet, side by side: each takes a process
+    /// of its own, and a film with eight would wait for them one after the other. What is wrong
+    /// with one is told by whoever asks for it.
+    fn read_together<'a>(&mut self, conn: &Connection, hashes: impl Iterator<Item = &'a str>) {
+        let new: BTreeSet<&str> = hashes.filter(|h| !self.effects.files.contains_key(*h) && !self.effects.stopped.contains_key(*h)).collect();
+        if new.len() < 2 {
+            return;
+        }
+        let mut rows = Vec::new();
+        for hash in new {
+            if self.effect_allowed(hash) && !builtin::own(hash) {
+                rows.extend(store::effects::find(conn, hash).ok().flatten().filter(|row| row.hash == hash));
+            }
+        }
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        for some in rows.chunks(TOGETHER.min(cores)) {
+            let read: Vec<_> = std::thread::scope(|scope| {
+                let started: Vec<_> = some.iter().map(|row| scope.spawn(|| File::parse_stored(&row.source).ok())).collect();
+                started.into_iter().map(|t| t.join().ok().flatten()).collect()
+            });
+            for (row, file) in some.iter().zip(read) {
+                if let Some(file) = file {
+                    self.effects.files.insert(row.hash.clone(), Arc::new(file));
+                }
+            }
+        }
+    }
+
     /// The effect files the clips of `stacks` and the layers draw with, by
     /// hash; the layers on screen in the output frames `range`, or all of them
     /// at rest. Refused before anything is drawn or read from the cache when
     /// one is not allowed here, or was stopped before.
     pub(super) fn effect_files(&mut self, conn: &Connection, state: &State, stacks: &[Stack], range: Option<(i64, i64)>, these: Option<&HashSet<i64>>) -> Result<look::Files> {
         let mut out = look::Files::new();
-        for (what, transition, effects) in effect_users(state, stacks, range, these)? {
+        let users = effect_users(state, stacks, range, these)?;
+        self.read_together(conn, users.iter().flat_map(|(.., effects)| effects).map(|(_, hash)| hash.as_str()));
+        for (what, transition, effects) in users {
             for (name, hash) in &effects {
                 if out.contains_key(hash) {
                     continue;

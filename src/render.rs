@@ -89,6 +89,9 @@ pub struct Plate<'a> {
     /// It is drawn together with the next one, each as strongly as it says,
     /// rather than one over the other: what both leave clear shows what is below.
     pub mixed: bool,
+    /// Drawn small, it is halved first until that takes less than a half more,
+    /// so that no pixel of it is passed over: for a picture that holds still.
+    pub halved: bool,
     /// The transition it is in, and which picture of it this one is.
     pub join: Option<(&'a Step, Side)>,
 }
@@ -1067,7 +1070,8 @@ impl Renderer {
                     let blur_down = bind("plate blur down", &self.tex_layout, &uniform("plate blur down", [0.0, 1.0]), Some(&across));
                     let view = blurred.clone();
                     prepared.push(Prepared { framed, framing, clear: plate.clear, across, blur_across, blurred, blur_down });
-                    (view, (fw as f64, fh as f64))
+                    let (view, (sw, sh)) = self.halve(plate, view, (fw, fh), &effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files }, &mut runs);
+                    (view, (sw as f64, sh as f64))
                 };
                 // A canvas pixel goes back into the picture by the opposite turn and scale.
                 let (cos, sin) = turn(plate.rotation);
@@ -1558,7 +1562,7 @@ mod tests {
     }
 
     fn plate(image: &Rgba, blur: f64) -> Plate<'_> {
-        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[], join: None, clear: false, mixed: false }
+        Plate { image, width: image.width as f64, height: image.height as f64, x: 5.0, y: -3.0, scale: 0.6, rotation: 20.0, opacity: 0.7, blur, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false }
     }
 
     fn square(at: f64, side: f64) -> Shape {
@@ -1732,7 +1736,7 @@ mod tests {
         let mut renderer = Renderer::new().unwrap();
         for i in 0..60u32 {
             let f = |k: u32| ((i * k) % 97) as f64;
-            let plate = Plate { image: &white, width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[], join: None, clear: false, mixed: false };
+            let plate = Plate { image: &white, width: 3.0 + f(13), height: 2.0 + f(29), x: f(31) - 48.3, y: f(17) - 40.7, scale: 0.2 + f(7) / 60.0, rotation: f(41) * 3.7, opacity: 1.0, blur: 0.0, mask: None, steps: &[], join: None, clear: false, mixed: false, halved: false };
             let [x, y, w, h] = plate.reach(Lies::of(&plate), 96, 64).unwrap_or([0; 4]);
             let rgb = renderer.render(96, 64, None, std::slice::from_ref(&plate), &[]).unwrap();
             let ink = |px: u32, py: u32| rgb[((py * 96 + px) * 3) as usize] > 0;

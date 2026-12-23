@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use super::grid::G;
 use super::kept::Kept;
 use super::{Candidate, Models, Prompt, Rect, SEE};
-use crate::contract::{Code, Error, Result};
+use crate::contract::{Agreed, Code, Error, Result};
 
 /// One file to download: where it is kept in the models folder, where it
 /// comes from, pinned, and what it must be.
@@ -161,7 +161,7 @@ fn missing(dir: &Path, runtime: &'static Runtime) -> Vec<&'static Source> {
 
 /// Have the models in place: as they are, or downloaded when `download`
 /// says the user agreed. Gives their folder.
-pub fn ready(download: bool, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
+pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
     static RUNTIME_HERE: Option<Runtime> = RUNTIME;
     /// Whether this engine has said what the download is.
     static SAID: AtomicBool = AtomicBool::new(false);
@@ -171,23 +171,37 @@ pub fn ready(download: bool, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> boo
     if todo.is_empty() {
         return Ok(dir);
     }
-    if !agreed(&SAID, download) {
-        let mb = todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000);
-        let early = if download {
-            "download: true counts only once the user has been asked. "
-        } else {
-            ""
+    let size = format!("{} MB", todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000));
+    let phrase = phrase(&size, &todo);
+    if !agreed(&SAID, download, &phrase) {
+        let early = match download {
+            Agreed::Said(false) => "",
+            Agreed::Said(true) => "download: true counts only once the user has been told the size. ",
+            Agreed::To(_) => "download is not what stands for the files missing now. ",
         };
-        return Err(Error::new(Code::NotFound, format!("{early}The cutout models are not on this machine. To cut people out of a video Tomada needs a {mb} MB download from huggingface.co and the makers of ONNX Runtime, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: true", dir.display())));
+        return Err(Error::new(Code::NotFound, format!("{early}The cutout models are not on this machine. To cut people out of a video Tomada needs a {size} download from huggingface.co and the makers of ONNX Runtime, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: {phrase:?}. That holds in any session", dir.display())));
     }
     let all: Vec<&Source> = FILES.iter().chain([&runtime.archive]).collect();
     fetch(&dir, &all, Some(runtime), progress, cancelled)?;
     Ok(dir)
 }
 
-/// Whether the user can have agreed: only after what they agree to was said.
-fn agreed(said: &AtomicBool, download: bool) -> bool {
-    said.swap(true, Ordering::Relaxed) && download
+/// What stands for a yes to these files: their size, and a code made from
+/// their checksums. The size alone is in our documents, and whoever read it
+/// there could agree without asking anyone.
+fn phrase(size: &str, files: &[&Source]) -> String {
+    let sums: String = files.iter().map(|s| s.sha256).collect();
+    format!("{size} {}", &crate::state::sha256_hex(sums.as_bytes())[..6])
+}
+
+/// Whether the user can have agreed: only after what they agree to was said,
+/// by this engine, or by an earlier one when they repeat the phrase it gave.
+fn agreed(said: &AtomicBool, download: &Agreed, phrase: &str) -> bool {
+    let said = said.swap(true, Ordering::Relaxed);
+    match download {
+        Agreed::Said(yes) => said && *yes,
+        Agreed::To(what) => what == phrase,
+    }
 }
 
 /// How long a server may send nothing before a download gives up.
@@ -879,9 +893,19 @@ mod tests {
     #[test]
     fn a_download_is_only_agreed_to_after_it_was_explained() {
         let said = AtomicBool::new(false);
-        assert!(!agreed(&said, true), "nobody can have asked the user yet");
-        assert!(agreed(&said, true));
-        assert!(!agreed(&said, false));
+        let yes = Agreed::Said(true);
+        assert!(!agreed(&said, &yes, "141 MB"), "nobody can have asked the user yet");
+        assert!(agreed(&said, &yes, "141 MB"));
+        assert!(!agreed(&said, &Agreed::default(), "141 MB"));
+        // A new session, which has said nothing: the size is what shows it was said before.
+        let to = |size: &str| agreed(&AtomicBool::new(false), &Agreed::To(size.into()), "141 MB");
+        assert!(to("141 MB"));
+        assert!(!to("140 MB") && !to("true") && !to(""), "a guess, or another download");
+        // The size alone, which documents tell, is no yes; and other files are another phrase.
+        let all: Vec<&Source> = FILES.iter().collect();
+        let (one, other) = (phrase("141 MB", &all), phrase("141 MB", &all[1..]));
+        assert!(one != other && one.starts_with("141 MB ") && one.len() == 13);
+        assert!(!agreed(&AtomicBool::new(false), &Agreed::To("141 MB".into()), &one) && agreed(&AtomicBool::new(false), &Agreed::To(one.clone()), &one));
     }
 
     #[test]

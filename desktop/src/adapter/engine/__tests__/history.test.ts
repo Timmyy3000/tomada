@@ -203,6 +203,8 @@ describe("the History panel's steps", () => {
     const { client, calls } = engine((name) => (name === "edit_undo" ? answer : undefined));
     expect(await client.goTo("p.toma", 1)).toMatchObject({ canUndo: true });
     expect(calls.at(-1)).toEqual(["edit_undo", { project: "p.toma", expected_revision: 4, to: 1, batch_id: "n" }]);
+    answer = { revision: 4, restored_revision: 1, state_hash: "y", retried: false, notes: ["nothing changed"] };
+    expect(await client.goTo("p.toma", 1)).toBeNull();
     answer = { error: { code: "invalid_op", message: "going back to 1 changes nothing" } };
     expect(await client.goTo("p.toma", 1)).toBeNull();
     answer = { error: { code: "stale_revision", message: "stale", head_revision: 6 } };

@@ -62,6 +62,14 @@
   /* Under small text on a picture, and around what is drawn on one. */
   --color-picture-tag: rgb(0 0 0 / 0.6);
   --shadow-on-picture: drop-shadow(0 1px 2px rgb(0 0 0 / 0.5));
+  /* What an agent just changed on the timeline: white with a shimmer, the same in every theme (AgentMarks.module.css). */
+  --color-agent: #dadae3;
+  --color-agent-edge: #ececf0;
+  --color-agent-edge-hover: #ffffff;
+  --color-agent-ink: #111111;
+  --color-agent-mark: #ffffff;
+  --color-agent-rim: rgb(0 0 0 / 0.2);
+  --look-agent-shimmer: linear-gradient(100deg, rgb(255 255 255 / 0) 6%, rgb(138 170 255 / 0.42) 30%, #ffffff 50%, rgb(255 158 118 / 0.36) 70%, rgb(255 255 255 / 0) 94%);
   /* Windows' own red for closing a window. */
   --color-window-close: #c42b1c;
 
@@ -176,6 +184,9 @@
   --clip-music-wave: #a07d2a;
   --clip-gain: #6b5216;
   --clip-key: #5c5c5a;
+  /* Round a key an agent just changed, and under sound it did. */
+  --color-agent-halo: rgb(0 0 0 / 0.55);
+  --color-agent-ground: rgb(26 26 26 / 0.5);
   /* The link line at rest: text at 25% light, 34% dark (the chain is 62% in both). */
   --link-rest-opacity: 0.25;
   /* Waveform fill: the clip's colour mixed toward the text colour. */
@@ -267,6 +278,8 @@
     --clip-music-wave: #a58a55;
     --clip-gain: #f1dfb4;
     --clip-key: #bdbdbd;
+    --color-agent-halo: rgb(255 255 255 / 0.25);
+    --color-agent-ground: transparent;
     --link-rest-opacity: 0.34;
     --wave-tint: 52%;
     --meter-ok: #8fcfae;
@@ -347,6 +360,8 @@
   --clip-music-wave: #a58a55;
   --clip-gain: #f1dfb4;
   --clip-key: #bdbdbd;
+  --color-agent-halo: rgb(255 255 255 / 0.25);
+  --color-agent-ground: transparent;
   --link-rest-opacity: 0.34;
   --wave-tint: 52%;
   --meter-ok: #8fcfae;

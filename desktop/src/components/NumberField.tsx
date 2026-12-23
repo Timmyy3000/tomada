@@ -20,6 +20,8 @@ export function NumberField({
   disabled,
   least = -Infinity,
   most = Infinity,
+  decimals,
+  read,
   onCommit,
 }: {
   label: string;
@@ -31,19 +33,23 @@ export function NumberField({
   disabled: boolean;
   least?: number;
   most?: number;
+  /** How many are kept, where one is too few. */
+  decimals?: number;
+  /** What is typed, as a number, where it can be written in other ways; null when it is none. */
+  read?: (text: string) => number | null;
   /** Says why it couldn't be saved, or null. */
   onCommit: (v: number, began: Began<number>) => Promise<string | null>;
 }) {
   const draft = useDraft<number, number>(value, (text, shown) => {
     if (!text.trim()) return null;
-    let v = Number(text.trim().replace("\u2212", "-").replace(",", ".").replace(/\s*(px|%|°)$/, ""));
+    let v = read ? (read(text) ?? NaN) : Number(text.trim().replace("\u2212", "-").replace(",", ".").replace(/\s*(px|%|°|s)$/, ""));
     if (!Number.isFinite(v)) return { why: "Type a number." };
     if (unit === "°" && (v < least || v > most)) v -= 360 * Math.ceil((v - 180) / 360);
     if (v < least || v > most) {
       const name = label.replace(/ in \w+$/, "");
       return { why: most === Infinity ? `${name} starts at ${minus(least)}.` : `${name} goes from ${minus(least)} to ${minus(most)}.` };
     }
-    const to = said(v);
+    const to = decimals === undefined ? said(v) : Number(v.toFixed(decimals));
     return to === shown ? null : { value: to };
   }, onCommit);
   const text = draft.text ?? minus(value);

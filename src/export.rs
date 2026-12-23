@@ -72,7 +72,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
                 items.push(item("Gap.1", "", range(0.0, (first - cursor) as f64, rate), json!({})));
             }
             // Source position of the clip's first frame, expressed at the timeline rate.
-            let source = c.source_in.plus(Time::int(first).over(fps)?.minus(c.start)?)?.times(fps)?;
+            // Every place in a picture is the same one. Its clock is in the metadata alone.
+            let source_in = if c.still { Time::ZERO } else { c.source_in };
+            let source = source_in.plus(Time::int(first).over(fps)?.minus(c.start)?)?.times(fps)?;
             let exact = c.start.times(fps)?.is_integer() && c.duration.times(fps)?.is_integer() && source.is_integer();
             let still = media.info.video.as_ref().is_some_and(|v| v.still.is_some());
             let available = match (&media.info.video, &media.info.audio) {
@@ -94,7 +96,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             items.push(clip);
             cursor = end;
 
-            let place = format!("{label} frames {first} .. {end}, source from {} s", c.source_in);
+            let place = format!("{label} frames {first} .. {end}, source from {source_in} s");
             let mixed = *stream == Stream::Video && media.info.video.as_ref().is_some_and(|v| v.frame_rate != fps && v.still.is_none());
             if !exact {
                 note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada"));

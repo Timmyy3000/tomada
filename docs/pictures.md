@@ -10,9 +10,10 @@ A PNG, JPEG or WebP file is media like a video, and a picture on the timeline is
 ]}}
 ```
 
-- **It is as long as you like.** A picture has no end of its own: `duration` is any length, `source_in` means nothing, and `trim_clip` goes outward without limit. `split_clip` and `join_clips` work as on video.
+- **It is as long as you like.** A picture has no end of its own: `duration` is any length, and `trim_clip` goes outward without limit. `split_clip` and `join_clips` work as on video.
+- **It has a clock of its own**, for effects that read the time. It starts at 0 with the clip, whatever `source_in` you give, and a trim or a split changes no frame: `source_in` in the state says where the clock stands at the clip's start, below 0 when the start was trimmed outward.
 - **It keeps its shape.** A picture is placed with `framing` `fit`: as large as fits the canvas, whole. `scale` is of that size. `fill` covers the canvas, and `stretch`, the default of a video, distorts.
-- **Transparency is kept.** What is on lower tracks, and layers placed with `below_track`, show through. Blur, effects, masks and opacity keep it too. A mask on a picture is a shape; a matte is a video and is refused.
+- **Transparency is kept.** What is on lower tracks, and layers placed with `below_track`, show through. Blur, effects, masks and opacity keep it too. A mask on a picture is a shape, or a [matte](masks.md): a video whose brightness says what shows, for a photo that is wiped in or painted on. It plays from the picture's start, or from `matte_start` on its clock, and holds its last frame when the picture goes on longer.
 - **Everything a video clip takes, it takes:** `set_transform`, keyframes for position, scale, rotation and opacity, effects, masks and transitions. For a slow push into a photo, two scale keys are enough.
 - **A dissolve** with a picture on either side mixes the two, so that nothing of the one going out stays beside a photo of another shape, or in the clear parts of a logo, and vanishes at the end. Between videos it is as it always was.
 
@@ -40,4 +41,9 @@ A group's keys count in seconds of the timeline and a clip's from the clip's own
 - Of an animated PNG the first picture is shown; an animated WebP is refused. Colour profiles are not applied.
 - The file stays where it is, as a video does, and `project_export` copies it along.
 
-A project with a picture in it needs contract 0.48.0. An older engine answers `newer_format`.
+## Known limits
+
+- An effect on a small logo is drawn at the size the logo fits the canvas at and made smaller after that. A `radius` or another size in pixels shrinks with it.
+- A picture that 0.4.0 split or trimmed at its start keeps the clock it was given then, which began again at 0.
+
+A project with a picture in it needs contract 0.48.0, and 0.49.0 once one was split, trimmed at its start or given a matte. An older engine answers `newer_format`.

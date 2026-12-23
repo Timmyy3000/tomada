@@ -442,8 +442,9 @@ fn valid(m: &Manifest, reserve: bool) -> Result<()> {
     }
     if reserve && RESERVED.contains(&m.name.as_str()) {
         return Err(wrong(format!(
-            "the name {:?} is Tomada's own; choose another, and say what this was made from in derived_from",
-            m.name
+            "the name {:?} is Tomada's own; choose another, and say what this was made from in derived_from. Tomada keeps these names, some for effects it does not have yet: {}",
+            m.name,
+            RESERVED.join(", ")
         )));
     }
     if m.version.is_empty() || m.version.len() > 32 || !m.version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b)) {

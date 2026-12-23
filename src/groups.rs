@@ -296,7 +296,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 new.anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| (a.x, a.y) != (0.0, 0.0));
             }
             for lane in keyframes {
-                if lane.effect.is_some() || lane.param.is_some() || matches!(lane.property, Animated::Effect | Animated::Mask) {
+                if lane.effect.is_some() || lane.param.is_some() || matches!(lane.property, Animated::Effect | Animated::Mask | Animated::Number) {
                     return Err(invalid("a group's keyframes set position, scale, rotation and opacity"));
                 }
                 let mut keys = lane.keys.clone();
@@ -307,6 +307,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                     k.value = staging::valid_value(lane.property, k.value)?;
                 }
                 keys.sort_by(|a, b| a.at.cmp(&b.at));
+                staging::apart(lane.property, &keys)?;
                 new.keyframes.retain(|l| l.property != lane.property);
                 if !keys.is_empty() {
                     new.keyframes.push(Keyframes { keys, ..lane.clone() });

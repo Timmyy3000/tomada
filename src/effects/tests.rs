@@ -401,6 +401,7 @@ fn a_manifest_says_what_is_wrong_with_it() {
         ("\"filter\"", "\"transition\", \"reach\": 3", Code::InvalidEffect, "are for filters"),
         ("\"mine\"", "\"Mine\"", Code::InvalidEffect, "a-z"),
         ("\"mine\"", "\"glow\"", Code::InvalidEffect, "Tomada's own"),
+        ("\"mine\"", "\"halftone\"", Code::InvalidEffect, "not have yet: blur, dissolve"),
         ("\"version\": \"1\"", "\"version\": \"\"", Code::InvalidEffect, "version"),
         ("\"use_when\": \"u\"", "\"use_when\": \" \"", Code::InvalidEffect, "use_when"),
         ("\"fails_when\": \"f\",", "", Code::InvalidEffect, "fails_when"),

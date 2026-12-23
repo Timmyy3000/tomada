@@ -239,7 +239,11 @@ fn an_earlier_state_is_made_again_as_a_step_of_its_own() {
 
     let e = |s: &mut Studio, to: i64, branch: &str, at: i64| s.call("edit_undo", json!({ "expected_revision": at, "to": to, "branch": branch })).unwrap_err();
     let head = s.head;
-    assert!(e(&mut s, head, "main", head).message.contains("changes nothing"));
+    // Where it is already it stays, and that is no error.
+    let same = s.call("edit_undo", json!({ "expected_revision": head, "to": head, "batch_id": "same" })).unwrap();
+    assert_eq!((&same["revision"], &same["state_hash"], &same["changes"]), (&json!(head), &json!(s.hash(head)), &json!({})));
+    assert!(same["notes"][0].as_str().unwrap().contains("nothing changed"), "{same}");
+    assert_eq!(s.page(json!({ "limit": 1 }))["steps"][0]["revision"], json!(head), "no step was made");
     assert_eq!(
         (e(&mut s, 999, "main", head).code, e(&mut s, full, "main", 1).code),
         (Code::NotFound, Code::StaleRevision)

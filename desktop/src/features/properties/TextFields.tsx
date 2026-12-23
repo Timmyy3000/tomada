@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { FieldWhy, isTheirs, useDraft, type Began } from "../../components/useDraft";
+import { written, type Count } from "../../domain/count";
 import css from "./LayerProperties.module.css";
 
 /** What a text says. Enter or leaving the field saves it, Shift and Enter starts a line; left empty, it stays as it was. */
@@ -21,6 +22,40 @@ export function WordsField({ words, disabled, onCommit }: { words: string; disab
             e.preventDefault();
             e.currentTarget.blur();
           }
+          if (e.key === "Escape" && isTheirs(e)) draft.drop();
+        }}
+        onBlur={draft.commit}
+      />
+      <FieldWhy why={draft.why} />
+    </span>
+  );
+}
+
+/** The words before and after a number that counts, with the one it ends at between them. */
+export function AroundFields({ count, disabled, onCommit }: { count: Count; disabled: boolean; onCommit: (set: Partial<Count>, began: Began<string>) => Promise<string | null> }) {
+  return (
+    <span className={css.around}>
+      <AroundField label="Before" words={count.before} disabled={disabled} onCommit={(before, began) => onCommit({ before }, began)} />
+      <b aria-hidden>{written(count.to, count)}</b>
+      <AroundField label="After" words={count.after} disabled={disabled} onCommit={(after, began) => onCommit({ after }, began)} />
+    </span>
+  );
+}
+function AroundField({ label, words, disabled, onCommit }: { label: string; words: string; disabled: boolean; onCommit: (v: string, began: Began<string>) => Promise<string | null> }) {
+  const draft = useDraft<string, string>(words, (text, shown) => (text === shown ? null : { value: text }), onCommit);
+  return (
+    <span className={css.beside}>
+      <input
+        type="text"
+        className={css.words}
+        aria-label={`Words ${label.toLowerCase()} the number`}
+        aria-invalid={draft.why ? true : undefined}
+        placeholder={label}
+        value={draft.text ?? words}
+        disabled={disabled}
+        onChange={(e) => draft.type(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && isTheirs(e)) e.currentTarget.blur();
           if (e.key === "Escape" && isTheirs(e)) draft.drop();
         }}
         onBlur={draft.commit}

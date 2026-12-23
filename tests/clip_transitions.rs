@@ -188,7 +188,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
     // Trimming b's end shortens both of its sides in proportion and breaks the
     // cut to c, which removes y; the notes say so, and undo puts them back.
     let before = transitions(&mut ws);
-    let trimmed = ws.edit_apply(P, two.revision, &[Op::TrimClip { id: "b".into(), edge: Edge::End, to: Some(t(13, 10)), delta_frames: None, restore: None, shortens: false }], None, None).unwrap();
+    let trimmed = ws.edit_apply(P, two.revision, &[Op::TrimClip { id: "b".into(), edge: Edge::End, to: Some(t(13, 10)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
     let now = transitions(&mut ws);
     assert_eq!(now.len(), 1);
     assert_eq!((now[0].id.as_str(), now[0].before, now[0].after), ("x", t(1, 5), t(3, 10)), "x's after is cut to b's length");
@@ -209,7 +209,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
     assert_eq!(transitions(&mut ws), before);
 
     // Splitting b keeps x on the first half and y on the second; joining gives them back to b.
-    let split = ws.edit_apply(P, head, &[Op::SplitClip { id: "b".into(), at: Some(t(3, 2)), frame: None, new_id: Some("b2".into()) }], None, None).unwrap();
+    let split = ws.edit_apply(P, head, &[Op::SplitClip { id: "b".into(), at: Some(t(3, 2)), frame: None, new_id: Some("b2".into()), source_in: None }], None, None).unwrap();
     let now = transitions(&mut ws);
     assert_eq!((now[0].to.as_str(), now[1].from.as_str()), ("b", "b2"));
     assert!(split.notes.is_empty(), "{:?}", split.notes);
@@ -217,7 +217,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
     assert_eq!(transitions(&mut ws), before);
     assert!(joined.notes.is_empty(), "{:?}", joined.notes);
     // A split inside a side shortens it to the half it lies on.
-    let split = ws.edit_apply(P, joined.revision, &[Op::SplitClip { id: "b".into(), at: Some(t(6, 5)), frame: None, new_id: Some("b2".into()) }], None, None).unwrap();
+    let split = ws.edit_apply(P, joined.revision, &[Op::SplitClip { id: "b".into(), at: Some(t(6, 5)), frame: None, new_id: Some("b2".into()), source_in: None }], None, None).unwrap();
     assert_eq!(transitions(&mut ws)[0].after, t(1, 5));
     assert_eq!(split.notes.len(), 1, "{:?}", split.notes);
     let head = ws.edit_undo(P, split.revision).unwrap().revision;

@@ -6,12 +6,13 @@ import { effectProblem } from "../../domain/effects";
 import { flagged, groupName, withGroups, type Layer, type LayerGroup } from "../../domain/layers";
 import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotion";
 import { changesIn, groupChange } from "../../domain/layerEdits";
-import { layerOps, type RawLayer } from "./layerOps";
+import { layerOps, SEPARATORS, type RawLayer } from "./layerOps";
 import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
+import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
 import { add, frameAt, framesIn, framesToTime, parseTime, spanFrames, sub, toNumber, type Rational } from "./time";
-import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineLayerGroup, EngineMedia, EngineOp, EngineTimeline, Time } from "./wire";
+import type { AudioRole, EngineCaptions, EngineCaptionStyle, EngineCaptionStylePatch, EngineClip, EngineCue, EngineKeyValue, EngineLaneRef, EngineLayerGroup, EngineMedia, EngineNumber, EngineOp, EngineTimeline, Time } from "./wire";
 
 /*
  * Engine state <-> UI types. Pure functions; the engine stays the authority.
@@ -109,10 +110,17 @@ export function layerGroupsOf(groups: readonly EngineLayerGroup[] | undefined, f
   });
 }
 
+/** A number that counts, as a person sets it: from the first of its keys to the last. */
+function countOf(text: string, { decimals = 0, value = 0, separator: by }: EngineNumber, keys: { at: Time; value?: unknown }[], fps: Rational): Count {
+  const [first, last] = [keys[0], keys.at(-1)];
+  const [from, to] = [first, last].map((k) => (k ? (k.value as number) : value)) as [number, number];
+  return { ...around(text), from, to, takes: first && last ? toNumber(sub(parseTime(last.at), parseTime(first.at))) * toNumber(fps) : 0, decimals, separator: (Object.keys(SEPARATORS) as Separator[]).find((s) => SEPARATORS[s] === by) ?? "none" };
+}
+
 /** The state's layers as the timeline shows them. One without a time of its own, or its motion's, is there to `end`. */
 export function layersOf(layers: unknown, fps: Rational, end: number, groups: readonly LayerGroup[] = []): Layer[] {
   if (!Array.isArray(layers)) return [];
-  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[] };
+  type Raw = { id: string; kind?: string; text?: string; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number; start?: Time; duration?: Time; below_track?: number; group?: string; hidden?: boolean; locked?: boolean; scale?: number | { x: number }; motion?: RawMotion; keyframes?: RawLane[]; number?: EngineNumber | null; word_times?: Time[] };
   const read = (layers as Raw[]).map((l): Layer => {
     const own = l.start != null || l.duration != null ? l : (l.motion ?? {});
     const start = parseTime(own.start ?? 0);
@@ -124,6 +132,7 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
     const placed = (typeof l.scale === "object" ? l.scale?.x : l.scale) ?? 1;
     const scale = placed * (typeof fixed === "object" ? fixed.x : fixed);
     const turn = lane("rotation").length === 1 ? (lane("rotation")[0]!.value as number) : 0;
+    const count = l.number ? countOf(l.text ?? "", l.number, lane("number"), fps) : undefined;
     const path = lane("position").map((k) => k.value as { x: number; y: number });
     const keys = Object.fromEntries((["position", "scale", "rotation", "opacity"] as const).filter((p) => lane(p).length > (p === "opacity" ? 0 : 1)).map((p) => [p, lane(p).map((k) => frameAt(add(start, parseTime(k.at)), fps))]));
     const duration = own.duration == null ? null : parseTime(own.duration);
@@ -136,7 +145,9 @@ export function layersOf(layers: unknown, fps: Rational, end: number, groups: re
       x: l.x ?? 0,
       y: l.y ?? 0,
       opacity: (l.opacity ?? 1) * 100,
-      ...(l.text !== undefined ? { words: l.text } : {}),
+      ...(l.text !== undefined ? { words: count ? atRest(count) : l.text } : {}),
+      ...(count ? { count } : {}),
+      ...(l.word_times?.length ? { arrives: l.word_times.map((t) => toNumber(parseTime(t)) * toNumber(fps)) } : {}),
       ...(l.size_px !== undefined ? { size: l.size_px } : {}),
       ...(l.color !== undefined ? { color: l.color } : {}),
       ...(l.below_track != null ? { belowTrack: l.below_track } : {}),
@@ -191,7 +202,8 @@ export function toSequence(timeline: EngineTimeline, canvas: { width: number; he
       trackId: trackId(c.stream, c.track),
       assetId: c.media,
       start: span.start,
-      sourceIn: frameAt(parseTime(c.source_in), fps),
+      // A picture's is a clock for its effects (0.49.0), not a place in a file.
+      sourceIn: c.still ? 0 : frameAt(parseTime(c.source_in), fps),
       duration: span.duration,
       ...(c.still ? { still: true as const } : {}),
       ...(link ? { linkId: link } : {}),
@@ -734,7 +746,10 @@ export function toEngineOps(op: EditOp, ctx: EditContext, plan: EditPlan = newPl
       const added = [...plan.rows.values()].filter((r) => parseTrackId(r)?.stream === ref.stream).length;
       if (ref.track !== existing + added) throw unsupported("The engine can only add a track above the top picture track or below the last sound track.");
       plan.rows.set(op.track.id, op.track.ref);
-      return [];
+      // A row that is as every new one needs nothing said.
+      const role = op.track.role as AudioRole;
+      const own = { ...(role !== "audio" && AUDIO_ROLES.includes(role) ? { role } : {}), ...(op.track.muted ? { muted: true } : {}) };
+      return ref.stream === "audio" && Object.keys(own).length ? [{ op: "set_track", track: ref.track, ...own }] : [];
     }
 
     case "trim":

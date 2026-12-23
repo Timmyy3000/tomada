@@ -64,7 +64,7 @@ fn add(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in
 
 
 fn split(id: &str, at: Time, new_id: &str) -> Op {
-    Op::SplitClip { id: id.into(), at: Some(at), frame: None, new_id: Some(new_id.into()) }
+    Op::SplitClip { id: id.into(), at: Some(at), frame: None, new_id: Some(new_id.into()), source_in: None }
 }
 
 /// The whole mix of the head from time 0 to `seconds`.
@@ -163,7 +163,7 @@ fn a_split_changes_nothing_that_is_heard() {
     unchanged(&mut ws, "after a join");
 
     // More cuts: by frame, with a generated id, and exactly at the edges of level changes and fades.
-    let by_frame = ws.edit_apply(P, joined.revision, &[Op::SplitClip { id: "a".into(), at: None, frame: Some(45), new_id: None }], None, None).unwrap();
+    let by_frame = ws.edit_apply(P, joined.revision, &[Op::SplitClip { id: "a".into(), at: None, frame: Some(45), new_id: None, source_in: None }], None, None).unwrap();
     let generated = format!("clip-{}-0", by_frame.revision);
     assert_eq!(by_frame.ops[0], split("a", t(3, 2), &generated), "the stored cut has the time and the id");
     assert_eq!((clip(&mut ws, "a").gains.len(), clip(&mut ws, &generated).gains.iter().map(|g| (g.id.as_str(), g.offset)).collect::<Vec<_>>()), (0, vec![("word", Time::ZERO), ("swell", t(6, 5))]), "a level change that starts at the cut goes to the second clip whole");
@@ -202,8 +202,8 @@ fn a_split_changes_nothing_that_is_heard() {
     refused(&mut ws, &[split("music", Time::int(2), "a")], "already exists");
     refused(&mut ws, &[split("music", Time::int(2), "not an id")], "new_id must be");
     refused(&mut ws, &[split("nobody", Time::int(2), "x")], "no clip");
-    refused(&mut ws, &[Op::SplitClip { id: "music".into(), at: None, frame: None, new_id: None }], "exactly one of at and frame");
-    refused(&mut ws, &[Op::SplitClip { id: "music".into(), at: Some(Time::int(2)), frame: Some(60), new_id: None }], "exactly one of at and frame");
+    refused(&mut ws, &[Op::SplitClip { id: "music".into(), at: None, frame: None, new_id: None, source_in: None }], "exactly one of at and frame");
+    refused(&mut ws, &[Op::SplitClip { id: "music".into(), at: Some(Time::int(2)), frame: Some(60), new_id: None, source_in: None }], "exactly one of at and frame");
     // A good cut before a bad one in a batch is not kept.
     let e = ws.edit_apply(P, head.revision, &[split("music", Time::int(2), "music2"), split("a", t(11, 20), "x")], None, None).unwrap_err();
     assert!(e.message.starts_with("ops[1]") && e.message.contains("Nothing was committed"), "{}", e.message);
@@ -216,7 +216,7 @@ fn a_split_changes_nothing_that_is_heard() {
     refused(&mut ws, &[join("a", "after-word")], "must start where the first ends");
     refused(&mut ws, &[join("after-fade-in", "a")], "must start where the first ends");
     refused(&mut ws, &[Op::SetFade { clip: "after-fade-in".into(), fade_in: None, fade_out: Some(t(1, 100)) }, join("a", "after-fade-in"), join("a", &generated)], "a fade at the cut");
-    refused(&mut ws, &[Op::TrimClip { id: "after-swell".into(), edge: tomada::Edge::Start, to: Some(t(13, 4)), delta_frames: None, restore: None, shortens: false }, Op::MoveClip { id: "after-swell".into(), start: Some(t(16, 5)), delta_frames: None, track: None }, join("after-word", "after-swell")], "does not go on from there");
+    refused(&mut ws, &[Op::TrimClip { id: "after-swell".into(), edge: tomada::Edge::Start, to: Some(t(13, 4)), delta_frames: None, restore: None, shortens: false, source_in: None }, Op::MoveClip { id: "after-swell".into(), start: Some(t(16, 5)), delta_frames: None, track: None }, join("after-word", "after-swell")], "does not go on from there");
     // The two parts of a divided level change join again only while they are still one level.
     refused(&mut ws, &[split(&generated, Time::int(2), "half"), Op::SetGain { clip: "half".into(), id: Some("word".into()), start: None, end: None, offset: Some(Time::ZERO), duration: Some(t(1, 2)), gain_db: -3.0, ramp: Time::ZERO }, join(&generated, "half")], "both have a level change with id \"word\"");
 
@@ -266,7 +266,7 @@ fn a_split_changes_nothing_that_is_heard() {
     assert!(e.message.contains("must fit inside"), "{}", e.message);
 
     // A trim into a part shortens it to a whole change over what is left, with a note.
-    let shortened = ws.edit_apply(P, undone.revision, &[Op::TrimClip { id: "s3".into(), edge: tomada::Edge::Start, to: Some(t(127, 40)), delta_frames: None, restore: None, shortens: false }], None, None).unwrap();
+    let shortened = ws.edit_apply(P, undone.revision, &[Op::TrimClip { id: "s3".into(), edge: tomada::Edge::Start, to: Some(t(127, 40)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
     let now = part(&mut ws, "s3");
     assert_eq!((now.offset, now.duration, now.ramp, now.cut_before, now.cut_after), (Time::ZERO, t(1, 40), t(1, 80), Time::ZERO, Time::ZERO));
     assert_eq!(shortened.notes.len(), 1, "{:?}", shortened.notes);
@@ -274,7 +274,7 @@ fn a_split_changes_nothing_that_is_heard() {
     assert_eq!(part(&mut ws, "s3"), last);
 
     // A trim of a part's far edge leaves the samples at its near edge, by the cut, as they were.
-    let far = ws.edit_apply(P, back.revision, &[Op::TrimClip { id: "s2".into(), edge: tomada::Edge::End, to: Some(t(157, 50)), delta_frames: None, restore: None, shortens: false }], None, None).unwrap();
+    let far = ws.edit_apply(P, back.revision, &[Op::TrimClip { id: "s2".into(), edge: tomada::Edge::End, to: Some(t(157, 50)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
     let now = part(&mut ws, "s2");
     assert_eq!((now.cut_before, now.duration, now.cut_after, now.ramp), (t(3, 10), t(7, 50), Time::ZERO, t(1, 10)));
     // Its ramp out now starts 1/10 s before the new end, at 3.04 s.
@@ -283,7 +283,7 @@ fn a_split_changes_nothing_that_is_heard() {
     let back = ws.edit_undo(P, far.revision).unwrap();
     // A trim of its near edge keeps cut_after; here what is left (13/100 + 1/20 s)
     // no longer holds two ramps of 1/10 s, so they are shortened to half of it.
-    let near = ws.edit_apply(P, back.revision, &[Op::TrimClip { id: "s2".into(), edge: tomada::Edge::Start, to: Some(t(151, 50)), delta_frames: None, restore: None, shortens: false }], None, None).unwrap();
+    let near = ws.edit_apply(P, back.revision, &[Op::TrimClip { id: "s2".into(), edge: tomada::Edge::Start, to: Some(t(151, 50)), delta_frames: None, restore: None, shortens: false, source_in: None }], None, None).unwrap();
     let now = part(&mut ws, "s2");
     assert_eq!((now.offset, now.cut_before, now.duration, now.cut_after, now.ramp), (Time::ZERO, Time::ZERO, t(13, 100), t(1, 20), t(9, 100)));
     assert_eq!(near.notes.len(), 1, "{:?}", near.notes);

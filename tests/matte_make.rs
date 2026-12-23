@@ -168,6 +168,7 @@ fn a_clip_is_cut_out_masked_and_made_only_once() {
         made.start,
         made.end
     );
+    assert_eq!(made.media.warnings, [""; 0], "its times are whole milliseconds, and still 29.97 a second");
     assert_eq!(made.people.iter().filter(|p| p.chosen).count(), 1);
     assert!(root.0.join(&made.media.path).is_file() && root.0.join(&made.sheet.path).is_file());
     assert_eq!(made.sheet.frames.len(), 12);
@@ -476,16 +477,16 @@ fn the_models_are_only_downloaded_when_the_user_agreed() {
     // An empty folder of its own, whatever this machine has. No other test here reads it.
     std::env::set_var("TOMADA_MODELS", root.0.join("models"));
     // Not even with download: true, before it was said what is downloaded.
-    for download in [true, false] {
+    for download in [json!(true), json!(false), json!("1 MB"), json!("140 MB")] {
         let order = MatteOrder {
             media: Some("film.mkv".into()),
-            download,
+            download: serde_json::from_value(download).unwrap(),
             ..Default::default()
         };
         let e = ws.matte_make(P, &order).unwrap_err();
         if cfg!(any(target_arch = "x86_64", target_os = "macos")) {
             assert!(
-                e.code == Code::NotFound && e.message.contains("MB") && e.message.contains("download: true") && e.message.contains("Ask the user"),
+                e.code == Code::NotFound && e.message.contains("MB") && e.message.contains("again with download: \"") && e.message.contains("Ask the user"),
                 "{e}"
             );
         }

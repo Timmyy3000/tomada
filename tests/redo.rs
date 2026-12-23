@@ -85,7 +85,7 @@ fn three_edits(ws: &mut Workspace) -> [tomada::Commit; 3] {
         .edit_apply(
             P,
             2,
-            &[Op::SplitClip { id: "clip-1-0".into(), at: Some(t(5, 2)), frame: None, new_id: None }, Op::MoveClip { id: "clip-3-0".into(), start: None, delta_frames: Some(30), track: None }],
+            &[Op::SplitClip { id: "clip-1-0".into(), at: Some(t(5, 2)), frame: None, new_id: None, source_in: None }, Op::MoveClip { id: "clip-3-0".into(), start: None, delta_frames: Some(30), track: None }],
             Some("cut-and-move"),
             Some("Open a gap"),
         )

@@ -1,14 +1,16 @@
-import { memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, memo, useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronRight, Shapes, Type } from "lucide-react";
 import { PointerReadout } from "../../components/PointerReadout";
 import { carriedReason, changesTo, patched, shiftBy, trimBy, type LayerAct } from "../../domain/layerEdits";
 import { groupsOf, layersTarget, rowsOf, stateOf, type Layer, type LayerBar, type LayerRow } from "../../domain/layers";
+import { arrivalsOf, movedWord, wordsIn } from "../../domain/arrivals";
 import { formatCompact } from "../../domain/time";
 import type { Frames, Id, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
+import { BarLit } from "./AgentMarks";
 import { Keep } from "./Keep";
 import { HeadSwitch, LayerMenu, type GroupToggle } from "./LayerState";
-import { movedBy, trimmedTo } from "./names";
+import { byHow, clock, movedBy, trimmedTo } from "./names";
 import { moveLabel, nearestSnap, snapTargets, trimLabel } from "./editMath";
 import { underHead, type MenuPlace } from "./PlacedMenu";
 import { snapThresholdFrames, tallRow, timeToX, trimZoneWidth } from "./timelineMath";
@@ -61,6 +63,11 @@ export function placeRows(rows: readonly LayerRow[], scale: number, gap: number)
 /** Narrower than this a bar shows no name, and no count (px). */
 const NAME_MIN = 44;
 const COUNT_MIN = 96;
+
+/** As wide on the whole as this for each word (px), a bar shows them where they arrive. */
+const WORD_MIN = 24;
+/** The line of a word that is there at once stands this far in: the edge itself trims. */
+const WORD_EDGE = 9;
 
 /** Some rows of layers and where each goes. */
 export interface PlacedRows {
@@ -284,6 +291,37 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
   const zone = trimZoneWidth(width);
   const many = bar.layers.length > 1 && !bar.colors;
   const [hidden, locked] = [stateOf(bar.layers, "hidden"), stateOf(bar.layers, "locked")];
+  // Words that arrive one by one: each where it does, with a line to drag it by.
+  const [held, setHeld] = useState<{ i: number; at: Frames[]; x: number; y: number } | null>(null);
+  const line = bar.layers.length === 1 ? bar.layers[0]! : undefined;
+  const own = line && arrivalsOf(line);
+  const arrives = own && (held?.at ?? own);
+  const said = arrives && line && arrives.length > 1 && width >= arrives.length * WORD_MIN ? wordsIn(line) : null;
+  const grabWord = (e: ReactPointerEvent, i: number) => {
+    if (e.button !== 0 || picking) return;
+    e.stopPropagation(); // the bar would move
+    onSelect();
+    const s = api.getState();
+    if (s.tool !== "select" || locked !== false || s.unsupported("layers")) return;
+    const from = e.clientX;
+    const { id } = s.project!;
+    let now = own!;
+    track(
+      (ev) => {
+        now = movedWord(own!, i, (ev.clientX - from) / ppf, bar.end - bar.start);
+        setHeld({ i, at: now, x: ev.clientX, y: ev.clientY });
+      },
+      () => {
+        if (now[i] === own![i]) return setHeld(null);
+        const left = { i, at: now, x: NaN, y: NaN };
+        setHeld(left);
+        const word = `“${wordsIn(line!)[i]!}”`;
+        // It stays where it was let go until the project says so too.
+        void s.edit({ type: "layers", ids: [line!.id], act: { do: "arrive", times: now } }, `${word} arrives ${byHow(now[i]! - own![i]!, fps)}`, `Move ${word}`, id).finally(() => setHeld((h) => (h === left ? null : h)));
+      },
+      () => setHeld(null),
+    );
+  };
   const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}`;
   return (
     <div
@@ -335,10 +373,28 @@ const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, 
       {bar.colors?.slice(0, -1).map((c, i) => (
         <span key={c.at} className={css.color} style={{ left: timeToX(c.at - bar.start, ppf), width: timeToX(bar.colors![i + 1]!.at - c.at, ppf), background: c.color }} aria-hidden />
       ))}
+      <BarLit bar={bar} width={width} ppf={ppf} />
+      {said?.map((w, i) => {
+        const x = timeToX(arrives![i]!, ppf);
+        const next = Math.min(...arrives!.filter((t) => t > arrives![i]!), bar.end - bar.start);
+        return (
+          <Fragment key={i}>
+            <span className={css.word} data-first={x < WORD_EDGE || undefined} style={{ left: x, width: Math.max(0, timeToX(next, ppf) - x) }}>
+              {w}
+            </span>
+            {!picking && <span className={css.arrival} style={{ left: Math.max(x, WORD_EDGE) }} data-word={i} data-held={held?.i === i || undefined} onPointerDown={(e) => grabWord(e, i)} aria-hidden />}
+          </Fragment>
+        );
+      })}
+      {held && !Number.isNaN(held.x) && (
+        <PointerReadout x={held.x} y={held.y} detail={byHow(held.at[held.i]! - own![held.i]!, fps)}>
+          “{wordsIn(line!)[held.i]}” {clock(bar.start + Math.round(held.at[held.i]!), fps)}
+        </PointerReadout>
+      )}
       {/* Stays in view while its bar does, however far the bar began to the left. Only a bar that can begin out of view
           needs it: each sticky name is a layer of its own to the browser, and a film has hundreds. */}
       <span className={css.name} style={sticks ? { position: "sticky", left: headerWidth } : undefined}>
-        {width > NAME_MIN && <span className={css.text}>{bar.label}</span>}
+        {width > NAME_MIN && !said && <span className={css.text}>{bar.label}</span>}
         {many && width > COUNT_MIN && (
           <span className={css.count} aria-hidden>
             {bar.layers.length}

@@ -5,16 +5,20 @@ import { KeyDiamond } from "../../components/KeyDiamond";
 import { MenuItem, MenuSeparator } from "../../components/Menu";
 import { minus, NumberField, said } from "../../components/NumberField";
 import { PropertyRow } from "../../components/Section";
+import { Select } from "../../components/Select";
 import { Slider } from "../../components/Slider";
+import { Tabs } from "../../components/Tabs";
 import type { Began } from "../../components/useDraft";
 import { carriedReason, keyedReason, opacityOf, placeOf, settledOf, trimBy, wordsOf, type LayerAct } from "../../domain/layerEdits";
-import { barsFor, groupsOf, type LayerBar } from "../../domain/layers";
-import type { Id, Project, Sequence } from "../../domain/types";
+import { arrivalsOf, spread, wordsIn } from "../../domain/arrivals";
+import { MOST, readNumber, written, type Count, type Separator } from "../../domain/count";
+import { barsFor, groupsOf, type Layer, type LayerBar } from "../../domain/layers";
+import type { Frames, Id, Project, Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { useLayerState } from "../timeline/LayerState";
 import css from "./LayerProperties.module.css";
-import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Why } from "./parts";
-import { ColorField, WordsField } from "./TextFields";
+import { clock, Fold, Head, HeadSwitch, Held, Item, Items, Main, More, seconds, tenths, Times, Value, Why } from "./parts";
+import { AroundFields, ColorField, WordsField } from "./TextFields";
 
 const COLOURS: [name: string, r: number, g: number, b: number][] = [
   ["White", 255, 255, 255], ["Black", 0, 0, 0], ["Grey", 128, 128, 128], ["Red", 220, 38, 38], ["Orange", 255, 122, 60], ["Yellow", 250, 204, 21],
@@ -84,6 +88,64 @@ function Switches({ name, bars, group }: { name: string; bars: readonly LayerBar
   );
 }
 
+/** Ten thousand, as each separator writes it. */
+const THOUSANDS = (["none", "comma", "point", "space"] as const).map((separator) => ({ value: separator, label: written(10_000, { decimals: 0, separator }) }));
+
+const ARRIVE = [{ value: "at once", label: "All at once" }, { value: "by word", label: "Word by word" }] as const;
+
+/** Whether a text's words arrive together or one by one, and when each does. Their times are dragged on the timeline. */
+function WordsSection({ id, layer, fps, disabled, onArrive }: { id: string; layer: Layer; fps: number; disabled: boolean; onArrive: (times: Frames[]) => void }) {
+  const api = useEditorApi();
+  const words = wordsIn(layer);
+  const at = arrivalsOf(layer);
+  const when = (t: Frames) => layer.start + Math.round(t);
+  /** The one that came last. */
+  const on = useEditor((s) => (at && layer.start <= s.frame && s.frame < layer.end ? at.reduce((best, t, i) => (when(t) <= s.frame && (best < 0 || t >= at[best]!) ? i : best), -1) : -1));
+  return (
+    <Fold id={id} title="Words" state={at ? `One by one, ${Number(((Math.max(...at) - Math.min(...at)) / fps).toFixed(1))} s` : "All at once"}>
+      <Tabs choice label="How the words arrive" className={css.arrive} value={at ? "by word" : "at once"} options={[...ARRIVE]} disabled={disabled} onChange={(v) => onArrive(v === "at once" ? [] : spread(words.length, layer.end - layer.start, fps))} />
+      {at && (
+        <Items label="Words">
+          {words.map((w, i) => (
+            <Item key={i} name={w} detail={clock(when(at[i]!), fps)} now={i === on} onClick={() => api.getState().seek(when(at[i]!))} />
+          ))}
+        </Items>
+      )}
+    </Fold>
+  );
+}
+
+/** From where to where a number counts, for how long, and how it is written. */
+function CountSection({ count: c, fps, most, disabled, set }: { count: Count; fps: number; most: number; disabled: boolean; set: (set: Partial<Count>, what: string, began?: { project: string | undefined }) => Promise<string | null> }) {
+  // One that stood still begins to count: over two seconds, or as long as it is on.
+  const begins = c.takes ? {} : { takes: Math.max(1, Math.min(Math.round(2 * fps), most)) };
+  const span = Number((c.takes / fps).toFixed(2));
+  const value = { unit: "", disabled, least: -MOST, most: MOST, decimals: 6, read: (text: string) => readNumber(text, c.separator) };
+  return (
+    <Fold id="inside" title="Counts" state={c.takes ? `${written(c.from, c)} to ${written(c.to, c)} in ${span} s` : `Stands at ${written(c.to, c)}`}>
+      <PropertyRow label="From">
+        <NumberField label="From" value={c.from} {...value} onCommit={(from, began) => set({ from, ...begins }, "Set where it counts from", began)} />
+      </PropertyRow>
+      <PropertyRow label="To">
+        <NumberField label="To" value={c.to} {...value} onCommit={(to, began) => set({ to, ...begins }, "Set where it counts to", began)} />
+      </PropertyRow>
+      <PropertyRow label="Takes">
+        <NumberField label="Takes in seconds" value={span} unit="s" disabled={disabled} least={Number((1 / fps).toFixed(2))} most={Number((most / fps).toFixed(2))} decimals={2} onCommit={(s, began) => set({ takes: Math.max(1, Math.round(s * fps)) }, "Set how long it counts", began)} />
+      </PropertyRow>
+      <PropertyRow label="Decimals">
+        <NumberField label="Decimals" value={c.decimals} unit="" disabled={disabled} least={0} most={6} onCommit={(d, began) => set({ decimals: Math.round(d) }, "Set the decimals", began)} />
+      </PropertyRow>
+      <PropertyRow label="Thousands">
+        {disabled ? (
+          <Value>{THOUSANDS.find((o) => o.value === c.separator)!.label}</Value>
+        ) : (
+          <Select<Separator> label="Thousands" className={css.thousands!} value={c.separator} options={THOUSANDS} onChange={(separator) => void set({ separator }, "Set the separator")} />
+        )}
+      </PropertyRow>
+    </Fold>
+  );
+}
+
 /** One bar's. A group's change is one to everything in it, as one undo. */
 function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; parent: LayerBar | undefined }) {
   const api = useEditorApi();
@@ -119,11 +181,13 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
   );
   const animation = one ? animationOf(bar) : [];
   const text = one && last.kind === "text";
+  const count = text ? last.count : undefined;
+  const setCount = (set: Partial<Count>, what: string, { project }: { project?: string | undefined } = {}) => act({ do: "count", set }, `${what} on ${name}`, `Change ${name}`, { project });
   const turn = said(last.turn ?? 0);
   // A line of words: what it says comes first, as for a word. Anything else is a drawing, or has one in it.
   const line = !!bar.items?.every(isWords);
   const wordy = text || line;
-  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : text ? "Text" : "Graphic";
+  const kind = line ? `${bar.items!.length} words` : bar.items ? `${bar.layers.length} layers` : count ? "Number" : text ? "Text" : "Graphic";
   /** In a line, the word that came on last. */
   const on = useEditor((s) => (line ? bar.items!.filter((b) => b.start <= s.frame && s.frame < b.end).sort((a, b) => b.start - a.start)[0]?.key : undefined));
   /** Why a row can't change, once for all rows it is true of, and only where nothing above has said it. */
@@ -194,7 +258,9 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         <Why onUnlock={locked && !state.locked.why ? state.locked.toggle : undefined}>{blocked}</Why>
         <Held by={locked}>
           {text &&
-            (words !== undefined ? (
+            (count ? (
+              <AroundFields count={count} disabled={!!blocked} onCommit={(set, began) => setCount(set, "Changed the words", began)} />
+            ) : words !== undefined ? (
               <WordsField words={words} disabled={!!blocked} onCommit={(v, began) => act({ do: "words", words: v }, `Changed ${name} to ${v}`, `Change the words of ${name}`, began)} />
             ) : (
               <>
@@ -226,6 +292,16 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
         </Held>
       </Main>
       <Held by={locked}>
+        {count && <CountSection count={count} fps={seq.fps} most={bar.end - bar.start} disabled={!!blocked} set={setCount} />}
+        {text && bar.layers.length === 1 && wordsIn(last).length > 1 && (
+          <WordsSection
+            id={count ? "words" : "inside"}
+            layer={last}
+            fps={seq.fps}
+            disabled={!!blocked}
+            onArrive={(times) => now({ do: "arrive", times }, times.length ? `The words of ${name} arrive one by one` : `The words of ${name} arrive all at once`, `Change how the words of ${name} arrive`)}
+          />
+        )}
         {bar.items && (
           <Fold id="inside" title={line ? "Words" : "In this group"} state={`${bar.items.length}`}>
             <Items label={line ? "Words" : "In this group"}>

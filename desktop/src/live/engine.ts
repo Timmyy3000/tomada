@@ -12,9 +12,10 @@ export interface LiveTransport {
   send(line: string): Promise<void> | void;
   onLine(cb: (line: string) => void): unknown;
   onExit(cb: (code: number | null, stderrTail: string) => void): unknown;
-  close(): Promise<void> | void;
-  /** Send the `open` line `id`, with `bytes` of memory shared with this page: that memory, or null for a local connection. */
-  open(id: number, line: string, bytes: number): Promise<ArrayBuffer | null>;
+  /** `left`: it did all it was asked, and was told by the line with this id that the project is left. Once it says so another may have it. */
+  close(left?: number): Promise<void> | void;
+  /** Send the `open` line `id`, for a project in `folder`, with `bytes` of memory shared with this page: that memory, or null for a local connection. */
+  open(id: number, line: string, bytes: number, folder?: string): Promise<ArrayBuffer | null>;
   /** That memory is not read any more. */
   release?(memory: ArrayBuffer): void;
 }
@@ -42,9 +43,14 @@ const PATIENCE_MS = 1500;
  * this, and the viewer shows its own. One that comes after all is shown.
  */
 const LATE_MS = 4000;
+/** An `open` is answered in this time (ms), also by an engine that only starts on a busy computer; one that isn't is stuck. */
+const OPEN_MS = 15_000;
 /** Starting again: this often, and not for places that failed in a row. */
 const MOST_STARTS = 3;
 const MOST_FAILURES = 3;
+
+/** The last id given to a request. An engine goes from project to project and only listens to ids that go up. */
+let ids = 0;
 
 const even = (v: number) => Math.max(2, Math.round(v / 2) * 2);
 const fit = (w: number, h: number, scale: number) => ({ width: even(w * Math.min(1, scale)), height: even(h * Math.min(1, scale)) });
@@ -56,7 +62,7 @@ export function sizes(film: LivePlace["film"], view: LivePlace["view"]) {
   return { most, asked: { width: Math.min(most.width, asked.width), height: Math.min(most.height, asked.height) } };
 }
 
-type Said = { id: number; opened?: { stream?: string }; ended?: object; failed?: { code: string; message: string } };
+type Said = { id: number; opened?: { stream?: string }; ended?: object; closed?: object; failed?: { code: string; message: string } };
 type Request = { id: number; key: string; play: boolean; frame: number; since: number; answered: boolean; late?: boolean; /** The engine can't go on from here: "soon" while frames it drew before still wait. */ failed?: "soon" | "now"; /** Its code for that. */ why?: string };
 
 export class LiveEngine {
@@ -70,7 +76,10 @@ export class LiveEngine {
   private starting = false;
   private starts = 0;
   private failures = 0;
-  private ids = 0;
+  /** The opens it has not answered yet, each with its time limit. It answers none that a newer one has overtaken. */
+  private opens = new Map<number, ReturnType<typeof setTimeout>>();
+  /** Something went wrong with it, whatever it was. */
+  private faulty = false;
   private wanted: LivePlace | null = null;
   /** What is open: ready once the engine has said so and its frames have a way here. */
   private opened: { key: string; id: number; ready: boolean } | null = null;
@@ -140,7 +149,7 @@ export class LiveEngine {
     const was = this.wanted;
     this.wanted = place;
     if (!place) {
-      if (was && this.asked) this.send({ do: "rest", id: ++this.ids });
+      if (was && this.asked) this.send({ do: "rest", id: ++ids });
       this.asked = null;
       // Whatever is changed meanwhile, this picture is not shown again as if it were right.
       this.drop();
@@ -216,7 +225,13 @@ export class LiveEngine {
     this.canvas.removeEventListener("webglcontextrestored", this.restored);
     this.stream?.abort();
     this.letGo();
-    void this.engine?.close();
+    // Only one that has answered all there was to answer, and never had a fault, goes to the next project.
+    const a = this.asked;
+    const overdue = !!a && !a.answered && this.now() - a.since >= LATE_MS;
+    const left = this.opens.size || overdue || this.faulty ? undefined : ++ids;
+    if (left !== undefined) this.send({ do: "close", id: left });
+    this.answered(Infinity);
+    void this.engine?.close(left);
     this.engine = null;
   }
 
@@ -250,7 +265,7 @@ export class LiveEngine {
       if (w.playing ? w.frame >= last.frame && w.frame <= last.frame + w.fps : w.frame === last.frame) return;
       if (!w.playing && !last.answered && this.now() - last.since < PATIENCE_MS) return;
     }
-    const id = ++this.ids;
+    const id = ++ids;
     this.asked = { id, key, play: w.playing, frame: w.frame, since: this.now(), answered: false };
     this.source.ask(id, w.frame);
     this.wake();
@@ -282,7 +297,26 @@ export class LiveEngine {
     this.go();
   }
 
+  /** All opens up to this one have their answer, or need none any more. */
+  private answered(id: number) {
+    for (const [open, limit] of this.opens) {
+      if (open > id) continue;
+      clearTimeout(limit);
+      this.opens.delete(open);
+    }
+  }
+
+  /** It has not answered this `open`: it is stuck, and another one takes its place. */
+  private stuck(engine: LiveTransport) {
+    if (this.engine !== engine || this.closed) return;
+    void engine.close();
+    this.stopped();
+    this.fail("opening took too long");
+    this.go();
+  }
+
   private stopped() {
+    this.answered(Infinity);
     this.letGo();
     this.engine = null;
     // Its picture stands still from now on: the viewer's own plays until a new engine has drawn one.
@@ -293,10 +327,11 @@ export class LiveEngine {
 
   private async open(key: string, project: string, size: { width: number; height: number }) {
     const engine = this.engine!;
-    const id = ++this.ids;
+    const id = ++ids;
     const mine = { key, id, ready: false };
     this.opened = mine;
     this.asked = null;
+    this.opens.set(id, setTimeout(() => this.stuck(engine), OPEN_MS));
     const memory = await engine.open(id, JSON.stringify({ do: "open", id, project, ...size }), layout(size.width, size.height)?.bytes ?? 0).catch(() => null);
     if (this.opened !== mine || this.closed) return void (memory && engine.release?.(memory));
     if (memory) {
@@ -323,6 +358,7 @@ export class LiveEngine {
     } catch {
       return;
     }
+    if (said.opened || said.failed) this.answered(said.id);
     if (said.opened && said.id === this.opened?.id) {
       const mine = this.opened;
       if (said.opened.stream) {
@@ -360,6 +396,7 @@ export class LiveEngine {
     // A code or fixed words: what the engine says besides can name files.
     note(`live preview steps aside: ${why}`);
     this.counts.failed++;
+    this.faulty = true;
     this.failures++;
     if (this.asked) this.asked.answered = true;
     // It stays behind what the viewer shows now, and is never taken for the right one again.

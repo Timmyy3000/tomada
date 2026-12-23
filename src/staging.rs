@@ -178,6 +178,7 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
         (Animated::Rotation, KeyValue::Number(v)) => KeyValue::Number(within("rotation", v, -MAX_ROTATION, MAX_ROTATION)?),
         (Animated::Opacity, KeyValue::Number(v)) => KeyValue::Number(within("opacity", v, 0.0, 1.0)?),
         (Animated::Mask, _) => return Err(no_mask()),
+        (Animated::Number, KeyValue::Number(v)) => KeyValue::Number(within("number", v, -crate::telling::MAX_NUMBER, crate::telling::MAX_NUMBER)?),
         // Its range is the effect's to say: see `stored::valid` and `stored::checked`.
         (Animated::Effect, _) => valid_key_value(property, None, value)?,
         (_, KeyValue::Point { .. } | KeyValue::Color(_)) => return Err(invalid(format!("a {} key is a number", format!("{property:?}").to_lowercase()))),
@@ -186,6 +187,49 @@ pub(crate) fn valid_value(property: Animated, value: KeyValue) -> Result<KeyValu
 
 fn no_mask() -> Error {
     invalid("a layer has no mask to keyframe: its keys set position, scale, rotation, opacity and its effects")
+}
+
+/// A motion given with a time of its own to a layer that has one: the same
+/// motion on the clock of that layer, and what was done, in words. Its `start`
+/// is a delay after the layer appears, or, when it is the layer's own, nothing
+/// new. `None`: there is nothing to do.
+pub(crate) fn motion_within(state: &State, op: &Op) -> Result<Option<(Op, String)>> {
+    let (id, own, motion) = match op {
+        Op::SetMotion { layer, motion: Some(m) } => {
+            let Some(s) = state.layers.iter().find(|l| l.id() == layer).and_then(Layer::staging).filter(|s| s.timed()) else { return Ok(None) };
+            (layer.as_str(), (s.start, s.duration), m)
+        }
+        Op::AddText { id, start, duration, motion: Some(m), .. } | Op::AddVector { id, start, duration, motion: Some(m), .. } if !start.is_zero() || duration.is_some() => (id.as_deref().unwrap_or("new"), (*start, *duration), m),
+        _ => return Ok(None),
+    };
+    // What cannot be meant is refused as it is.
+    if (motion.start.is_zero() && motion.duration.is_none()) || motion.start.is_negative() {
+        return Ok(None);
+    }
+    let mut out = motion.clone();
+    let delay = if motion.start == own.0 { Time::ZERO } else { motion.start };
+    (out.start, out.duration) = (Time::ZERO, None);
+    let camera = out.camera.as_mut().map(|c| &mut c.scale);
+    let channels = [&mut out.depth, &mut out.opacity, &mut out.squash, &mut out.tracking, &mut out.trim, &mut out.blur].into_iter().flatten().chain(camera);
+    for track in channels.flat_map(|c| &mut c.tracks) {
+        track.start = track.start.plus(delay)?;
+    }
+    let mut said = Vec::new();
+    if !delay.is_zero() {
+        said.push(format!("its start, {delay} s, was taken as a delay after the layer appears and added to the start of each track"));
+    } else if !motion.start.is_zero() {
+        said.push("its start is the layer's own, so it changes nothing".to_string());
+    }
+    if let Some(d) = motion.duration.filter(|d| own.1 != Some(*d)) {
+        let stays = own.1.map_or("to the end of the timeline".to_string(), |own| format!("its own {own} s"));
+        said.push(format!("its duration, {d} s, was left out: the layer stays {stays}, which set_layer changes"));
+    }
+    let mut made = op.clone();
+    if let Op::SetMotion { motion, .. } | Op::AddText { motion, .. } | Op::AddVector { motion, .. } = &mut made {
+        *motion = Some(out);
+    }
+    let note = if said.is_empty() { String::new() } else { format!("the motion of layer {id:?}: {}", said.join("; ")) };
+    Ok(Some((made, note)))
 }
 
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
@@ -208,6 +252,10 @@ pub(crate) fn check(layer: &Layer) -> Result<()> {
         return Err(invalid(format!(
             "an anchor is x and y as fractions of the layer's box, within ±{MAX_ANCHOR}: 0.5, 0.5 is its middle and 0, 0 its top left corner"
         )));
+    }
+    let counts = matches!(layer, Layer::Text(t) if t.number.is_some());
+    if !counts && s.keyframes.iter().any(|l| l.property == Animated::Number) {
+        return Err(invalid(format!("layer {id:?} has no number for keys of property number to count: give a text layer number and {} in its text. To take the number away, clear those keys first", crate::telling::NUMBER)));
     }
     if s.below_track.is_some_and(|t| t > crate::state::MAX_TRACK) {
         return Err(invalid(format!("below_track is a video track, 0 to {}", crate::state::MAX_TRACK)));
@@ -638,9 +686,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
                 })
                 .collect::<Result<Vec<_>>>()?;
             new.sort_by(|a, b| a.at.cmp(&b.at));
-            if new.windows(2).any(|w| w[0].at == w[1].at) {
-                return Err(invalid("two keys at one time"));
-            }
+            apart(*property, &new)?;
             let (_, was) = edit(state, id, check, |layer| {
                 let s = layer.staging_mut().expect("not a title");
                 let was = lane.keys(s, id).map(std::mem::take).unwrap_or_default();
@@ -702,6 +748,14 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
         }
         _ => return Ok(None),
     }))
+}
+
+/// Refuses keys in order of time of which two are at one.
+pub(crate) fn apart(property: Animated, keys: &[Keyframe]) -> Result<()> {
+    match keys.windows(2).find(|w| w[0].at == w[1].at) {
+        Some(two) => Err(invalid(format!("two {} keys at one time, {} s", format!("{property:?}").to_lowercase(), two[0].at))),
+        None => Ok(()),
+    }
 }
 
 /// The values of a layer's position keys, in order.

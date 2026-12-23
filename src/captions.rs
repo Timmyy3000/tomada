@@ -206,7 +206,7 @@ pub struct Laid {
     pub size: f64,
 }
 
-fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
+pub(crate) fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
     Text {
         kind: TextKind::Text,
         id: "caption".into(),
@@ -222,7 +222,10 @@ fn text_at(text: &str, size: f64, x: f64, y: f64) -> Text {
         opacity: 1.0,
         tracking_px: 0.0,
         ranges: Vec::new(),
-        motion: None, staging: Default::default(),
+        motion: None,
+        number: None,
+        word_times: Vec::new(),
+        staging: Default::default(),
     }
 }
 

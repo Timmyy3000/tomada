@@ -80,7 +80,7 @@ impl Workspace {
         }
         let drawn = self.laid_layer(assets, layer, state, rate)?;
         let (first, end) = drawn.span.map_or((0, total), |s| (s.first, s.end.unwrap_or(total)));
-        let moves = drawn.rig.is_some() || drawn.poser.as_ref().is_some_and(|p| p.keyed());
+        let moves = drawn.changes();
         let bounds = if moves && end > first {
             let frames: Vec<i64> = (0..LOOKS.min(end - first)).map(|i| first + i * (end - 1 - first) / (LOOKS - 1).min(end - 1 - first).max(1)).collect();
             let looks = frames
