@@ -54,7 +54,9 @@ impl Workspace {
             let mut clips: Vec<&Clip> = tl.clips.iter().collect();
             clips.sort_by(|a, b| (a.start, a.stream == Stream::Audio, a.track).cmp(&(b.start, b.stream == Stream::Audio, b.track)));
             put(&mut out, "clips", listed(&clips, |c| {
-                tidy(json!({ "id": c.id, "stream": c.stream, "track": c.track, "start": c.start, "duration": c.duration, "source_in": c.source_in, "file": file(&c.media) }))
+                let with: Vec<&String> = tl.clips.iter().filter(|o| c.link.is_some() && o.link == c.link && o.id != c.id).map(|o| &o.id).collect();
+                let linked = (!with.is_empty()).then_some(with);
+                tidy(json!({ "id": c.id, "stream": c.stream, "track": c.track, "start": c.start, "duration": c.duration, "source_in": c.source_in, "speed": c.speed, "file": file(&c.media), "linked": linked, "group": c.group }))
             }));
             if let Some(track) = tl.captions.as_ref().filter(|t| !t.cues.is_empty()) {
                 out["counts"]["cues"] = json!(track.cues.len());
@@ -100,7 +102,7 @@ impl Workspace {
         effects.truncate(MOST);
         let usable = effects.iter();
         out["effects"] = usable.map(|e| tidy(json!({ "name": e.name, "use_when": e.use_when.as_deref().map(short), "transition": e.kind == Some(crate::effects::file::Kind::Transition), "file": e.path }))).collect();
-        out["hint"] = json!("Edit with expected_revision = head_revision. assets has the hashes edits take; a bundled font needs asset_import first. detail=full has every setting, effect_list every effect's params.");
+        out["hint"] = json!("Edit with expected_revision = head_revision. assets has the hashes edits take; add_text takes a font by name, bundled ones too. detail=full has every setting, effect_list every effect's params.");
         Ok(out)
     }
 }

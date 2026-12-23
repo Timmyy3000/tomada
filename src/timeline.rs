@@ -134,7 +134,7 @@ pub struct Placed {
     pub looks: bool,
     /// The media is a picture that holds still.
     pub still: bool,
-    /// And some of it is transparent.
+    /// Some of the picture, or of the video, is transparent.
     pub clear: bool,
     /// Inside a dissolve with such a picture: this one is drawn together with
     /// the next, each as strongly as the dissolve has it then.
@@ -145,7 +145,7 @@ impl Placed {
     /// True when the picture is the canvas exactly, opaque: what a clip
     /// with no framing and no transform is.
     pub fn plain(&self, canvas: Canvas) -> bool {
-        !self.still && self.transform == Transform::NONE && self.blur == 0.0 && self.mask.is_none() && !self.looks && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
+        !self.still && !self.clear && self.transform == Transform::NONE && self.blur == 0.0 && self.mask.is_none() && !self.looks && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
     }
 
     /// True when nothing below the picture can show. An effect file can
@@ -182,7 +182,7 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
     // Gaussians in a row are one Gaussian: their variances add.
     let looks = crate::effects::look::has_looks(c);
     let variance: f64 = c.effects.iter().zip(&radii).filter(|(e, _)| !e.bypass && e.effect == EffectKind::Blur).map(|(_, r)| (r / 3.0).powi(2)).sum();
-    Ok(Placed { width, height, transform, blur: if looks { 0.0 } else { variance.sqrt() }, looks, mask: crate::mask::values(c, at)?, still: video.still.is_some(), clear: video.still.is_some_and(|s| s.clear), mixed: false })
+    Ok(Placed { width, height, transform, blur: if looks { 0.0 } else { variance.sqrt() }, looks, mask: crate::mask::values(c, at)?, still: video.still.is_some(), clear: c.clear || video.still.is_some_and(|s| s.clear), mixed: false })
 }
 
 /// The value of a lane `at` seconds into its clip: held before the first
@@ -261,15 +261,15 @@ fn progress(tl: &Timeline, t: &Transition, cut: Time, k: i64) -> Result<Option<f
 }
 
 /// For clip `clip` going out at output frame `k` in a dissolve with a picture
-/// that holds still, on either side: how strongly it still shows. A photo of
-/// another shape or a logo does not cover it when it comes in, so it has to
-/// fade itself. Between videos it stays as it is under the one coming in, as
+/// that holds still or a video with transparency, on either side: how strongly
+/// it still shows. A photo of another shape or a logo does not cover it when it
+/// comes in, so it has to fade itself. Between other videos it stays as it is under the one coming in, as
 /// it always has.
 fn fading(tl: &Timeline, clip: usize, k: i64) -> Result<Option<f64>> {
     let id = &tl.clips[clip].id;
     for t in tl.transitions.iter().filter(|t| t.from == *id) {
         let Some(to) = tl.clips.iter().position(|c| c.id == t.to) else { continue };
-        if !(tl.clips[clip].still || tl.clips[to].still) {
+        if ![clip, to].iter().any(|c| tl.clips[*c].still || tl.clips[*c].clear) {
             continue;
         }
         if let Some(w) = dissolve_weight(tl, to, k)? {
@@ -331,14 +331,27 @@ pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Ca
     Ok(p)
 }
 
+/// The stretch of its source between a clip's own ends, from its earliest
+/// time to its latest, which is exclusive. Of a
+/// clip that holds a frame, as long as one output frame.
+pub fn source_range(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
+    let until = match clip.holds() {
+        true => clip.source_in.plus(Time::int(1).over(tl.frame_rate)?)?,
+        false => clip.source_at(clip.duration)?,
+    };
+    Ok((clip.source_in.min(until), until.max(clip.source_in)))
+}
+
 /// The stretch of its source a video clip plays, end exclusive: its own, and
 /// what a dissolve at either end plays past that.
 pub fn plays(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
-    let (mut from, mut until) = (clip.source_in, clip.source_in.plus(clip.duration)?);
+    let (mut from, mut until) = source_range(tl, clip)?;
     let named = |i: Option<usize>| i.is_some_and(|i| tl.clips[i].id == clip.id);
     for w in windows(tl)?.iter().filter(|w| named(w.from) || named(w.to)) {
-        let source = |k: i64| clip.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
-        (from, until) = (from.min(source(w.first)?), until.max(source(w.end)?));
+        let source = |k: i64| clip.source_at(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
+        for at in [source(w.first)?, source(w.end)?] {
+            (from, until) = (from.min(at), until.max(at));
+        }
     }
     Ok((from, until))
 }
@@ -380,8 +393,7 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
         for n in shown {
             let (i, c, _, _, index, covers) = &clips[n];
             // Past the clip's own edge the source holds its first or last frame.
-            let source = c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
-            stack.push((*i, index.frame_at(source)?));
+            stack.push((*i, c.frame_at(index, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?));
             let covers = match covers {
                 Some(covers) => *covers,
                 // What an effect file makes of two pictures can be see-through anywhere.
@@ -412,7 +424,7 @@ pub fn video_spans(tl: &Timeline, stacks: &[Stack], first: i64) -> Result<Vec<Vi
         if previous.as_ref() != Some(&clips) {
             let c = s.map(|(i, _)| &tl.clips[i]);
             let source_time = match c {
-                Some(c) => Some(c.source_in.plus(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
+                Some(c) => Some(c.source_at(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?),
                 None => None,
             };
             spans.push(VideoSpan {
@@ -447,8 +459,14 @@ pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Re
         let info = lookup(library, c)?.info.audio.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no audio index", c.media)))?;
         // Output sample n plays source sample n + offset, counted at the timeline's rate: a
         // whole-sample shift. A source at another rate is resampled before it gets here.
-        let offset = c.source_in.minus(c.start)?.minus(info.start)?.times(rate)?.floor();
-        spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: a + offset });
+        // At another speed so is what comes of that.
+        let heard = c.source_in.minus(info.start)?;
+        let first = match c.backwards() {
+            false => a + heard.over(c.pace())?.minus(c.start)?.times(rate)?.floor(),
+            // Its first sample is the last before `source_in`, and from there it goes down.
+            true => heard.over(Time::ZERO.minus(c.pace())?)?.plus(c.start)?.times(rate)?.ceil() - 1 - a,
+        };
+        spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: first, speed: c.speed });
     }
     Ok(spans)
 }
@@ -638,13 +656,13 @@ mod tests {
 
     impl Media {
         fn with_rate(mut self, rate: Time) -> Media {
-            self.info.video = Some(VideoInfo { width: 2, height: 2, frames: self.index.pts.len() as u64, frame_rate: rate, codec: String::new(), still: None, start: Time::ZERO, end: Time::ZERO });
+            self.info.video = Some(VideoInfo { width: 2, height: 2, frames: self.index.pts.len() as u64, frame_rate: rate, codec: String::new(), still: None, clear: None, start: Time::ZERO, end: Time::ZERO });
             self
         }
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None, speed: None, group: None }
     }
 
     fn state(tl: &Timeline) -> State {

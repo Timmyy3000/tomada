@@ -238,6 +238,7 @@ impl Workspace {
     ) -> Result<Render> {
         let conn = self.open(project)?;
         let (revision, state, state_hash) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         known(&state, items)?;
         if frame.is_none() && items.iter().any(|i| matches!(i, DrawnItem::Clip(_))) {
             return Err(invalid("a clip is drawn at a frame: give frame"));
@@ -311,6 +312,7 @@ impl Workspace {
     pub fn boxes(&mut self, project: &str, revision: Option<i64>, frame: Option<i64>) -> Result<Boxes> {
         let conn = self.open(project)?;
         let (revision, state, _) = store::replay(&conn, revision)?;
+        let state = crate::footage::shown(state);
         let canvas = state.canvas;
         let library = if frame.is_some() { self.library(&conn)? } else { Default::default() };
         if let Some(k) = frame {

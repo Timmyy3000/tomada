@@ -1,4 +1,4 @@
-# Groups of layers
+# Groups
 
 Text and vector layers that belong together can be put in a group and then be hidden, locked, moved, trimmed, animated or removed as one. The usual case is a page: dozens of lines and shapes that one camera moves over.
 
@@ -12,11 +12,66 @@ Text and vector layers that belong together can be put in a group and then be hi
 ]
 ```
 
+## Parts of a film
+
+Clips, their sound and captions can be in a group too. A part of the film is then moved with everything in it: its pictures, sound, dissolves, captions and titles.
+
+```json
+[
+  { "op": "group_range", "group": "boss fight", "start": 42, "end": 58 },
+  { "op": "move_group", "group": "boss fight", "by": 5 }
+]
+```
+
+`group_range` takes everything that lies wholly between `start` and `end`, in seconds of the timeline: clips, captions and layers. **Read the first note of its reply:** it begins with `LEFT OUT` and says how many clips, captions and layers lie there only in part, and names the first of each. Only after it comes what was put in. Without that line nothing was left out.
+
+- A clip, caption or layer over an edge of the stretch is left out, and so is a layer without an end, such as a logo that is always there. What is linked with one of them stays out with it.
+- **`split: true`** cuts the clips at `start` and `end`, picture and sound, so that they go in as far as they lie in it. Captions and layers are not cut, nor are clips of another group, which goes in whole or not at all.
+- A group that lies wholly in the stretch goes in as it is, as `boss fight/card`, with its keys. One that lies there in part stays out whole.
+
+### From a selection, and taking it apart
+
+`clips` (picture and sound), `cues` (captions) and `layers` name things by their ids instead of a stretch:
+
+| To | Send |
+| --- | --- |
+| make a group of a selection, or add to one | `{ "op": "group_range", "group": "boss fight", "clips": ["duel", "duel-sound", "music"], "cues": ["c12"], "layers": ["title"] }` |
+| take single members out | `{ "op": "group_range", "group": null, "clips": ["music"] }` |
+| give it another name | `{ "op": "rename_group", "group": "boss fight", "to": "final fight" }` |
+| take it apart, with everything left where it is | `{ "op": "rename_group", "group": "boss fight", "to": null }` |
+| move all of it in time | `{ "op": "move_group", "group": "boss fight", "by": 5 }`, or `delta_frames` |
+| hide it, with its sound silenced | `{ "op": "set_group", "group": "boss fight", "hidden": true }` |
+| lock it | `{ "op": "set_group", "group": "boss fight", "locked": true }` |
+| shorten or lengthen it at one end | `{ "op": "trim_group", "group": "boss fight", "edge": "end", "to": 55 }` |
+| remove all that is in it | `{ "op": "remove_group", "group": "boss fight" }` |
+
+The name is the group: there is no other id. A thing named goes to exactly that group, out of the one it was in. An op that changes nothing is left out, as everywhere.
+
+### What holds for one
+
+- **Its clips stay on their tracks**, and other clips can lie between them on others. What is drawn over what, mutes, levels and ducks stay as they are.
+- **[Linked clips](linked-clips.md) are in one group or in none.** Named in `group_range`, a clip takes those it is linked with along, and the reply says so. An edit that would part them is refused.
+- **`group_range` with `group: null`** takes what it names out of the group it is in.
+- **Moving** is judged by where everything comes to lie, so what is in the group never stands in its own way. Another clip or caption there is: the move is refused and names it, unless `push` makes room. A transition inside the group goes along. One to a clip outside goes when they no longer meet, and the reply says so.
+- **`push: true`** makes room, by the rules of [`set_speed`](speed.md): what comes later on the tracks of the part's clips, and captions after its own, move along by the same time, with all they are linked with. A clip in another group takes that whole group along, captions and titles too. Dissolves stay, and a move to an earlier time closes up the same way. If something that has to move cannot, for a clip that stays or a locked track, the edit is refused and names it. Layers and captions in no group stay where they are, and a note says how many clips left them behind.
+- **To put a part behind others,** take it out of the way first, all in one edit. Here the second of three parts of 10 seconds goes to the end: `move_group` part 2 `by` 1000, part 3 `by` -10, part 2 `by` -990.
+- **Keyframes, an anchor, `dx` and `dy`** are for groups with nothing but layers. Such a group can be inside a part, as `boss fight/title`, and its keys go along in time.
+- A locked track refuses every edit of what is on it, putting it in a group too, and a locked caption track that of a part with captions.
+- **Putting two clips together** with `join_clips` takes both in one group or in none.
+- **`set_captions`** leaves a caption whose id stays in its group. The reply says how many left one.
+- **Hidden,** a part is in no picture and **its sound is silent**; the reply says so, also when something is put in a part that is hidden. Its captions are not drawn and not in `.srt` and `.vtt` files. The film keeps its length, nothing ducks under its sound, and a dissolve between it and a clip outside becomes a cut. This differs from hiding a video track, which leaves the sound.
+- **Locked,** none of it can be edited, and nothing enters or leaves, until it is unlocked with `set_group` in an op of its own.
+- **Trimmed** at one end, a clip, caption or layer that reaches past the new end is cut there; keys, fades and level changes follow as in `trim_clip`. When the group grows, those that were at the old end follow; a sound that is over sooner in its file than its picture ends there. One that would be gone refuses the op, and so does a picture whose file has no more to play.
+
+### In the state
+
+Each clip, picture or sound, in `timeline.clips`, each caption in `timeline.captions.cues` and each layer in `layers` has `group`, the whole path, such as `"boss fight"` or `"boss fight/title"`. It is left out for one that is in none. What is set on groups, `hidden` and `locked` among it, is in `layer_groups` as it always was. `timeline_inspect` lists every group in `groups` with its `clips`, `cues`, `layers`, `start` and `end`.
+
 ## Being in one
 
 A layer names its group as a path, with `group` in `add_text`, `add_vector` or `set_layer`. `page/card` is a group inside `page`. A path has up to 8 names of up to 64 characters; upper and lower case differ. A group is there as soon as a layer names it. `set_layer` with `group: null` takes a layer out.
 
-Being in a group changes nothing about the paint order: layers of a group need not lie next to each other. Titles and clips cannot be in one.
+Being in a group changes nothing about the paint order: layers of a group need not lie next to each other. Titles cannot be in one.
 
 ## Editing one
 
@@ -53,4 +108,4 @@ Outlines are drawn afresh at the size they have in each frame, so words stay sha
 
 What is set on a group stays when its last layer leaves, for the next one to enter; `remove_group` clears it.
 
-Contract 0.44.0. An older engine answers `newer_format` for a project that uses groups. Projects that don't are read, hashed and drawn as before.
+Contract 0.44.0, and 0.52.0 for clips and captions in groups. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.

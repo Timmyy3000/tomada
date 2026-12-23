@@ -73,7 +73,7 @@ fn a_fade_touches_only_its_own_samples() {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(RATE as u32)).unwrap();
     let (ha, hb) = (ws.media_import(P, "a.wav").unwrap().hash, ws.media_import(P, "b.wav").unwrap().hash);
-    let clip = |id: &str, media: &str, track, start: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false };
+    let clip = |id: &str, media: &str, track, start: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track: Some(track), start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
     // `first` plays 0 .. 2 s on track 0; `second` starts between samples at 3/2 s on track 1, so they overlap for half a second.
     let base = ws.edit_apply(P, 0, &[clip("first", &ha, 0, Time::ZERO, Time::int(2)), clip("second", &hb, 1, t(3, 2).plus(t(1, 96001)).unwrap(), Time::int(2))], None, None).unwrap().revision;
     let (_, plain) = mix(&mut ws, MixOptions::default());
@@ -131,10 +131,10 @@ fn a_fade_touches_only_its_own_samples() {
     assert!(same(&under[..84000 * 2], &one[..84000 * 2]) && same(&under[90000 * 2..], &one[90000 * 2..]));
 
     // Moving the clip takes its fades along; removing it and undoing puts back the clip with everything it held.
-    let moved = ws.edit_apply(P, both.revision, &[Op::MoveClip { id: "first".into(), start: Some(t(1, 4)), delta_frames: None, track: None }], None, None).unwrap();
+    let moved = ws.edit_apply(P, both.revision, &[Op::MoveClip { id: "first".into(), start: Some(t(1, 4)), delta_frames: None, track: None, alone: false }], None, None).unwrap();
     let later = mix(&mut ws, MixOptions { tracks: Some(vec![0]), ..MixOptions::default() }).1;
     assert!(same(&later[12000 * 2..108000 * 2], &under[..96000 * 2]) && later[..12000 * 2].iter().all(|v| *v == 0.0));
-    let removed = ws.edit_apply(P, moved.revision, &[Op::RemoveClip { id: "first".into() }], None, None).unwrap();
+    let removed = ws.edit_apply(P, moved.revision, &[Op::RemoveClip { id: "first".into(), alone: false }], None, None).unwrap();
     let restored = ws.edit_undo(P, removed.revision).unwrap();
     assert_eq!(restored.state_hash, moved.state_hash);
     assert!(same(&mix(&mut ws, MixOptions { tracks: Some(vec![0]), ..MixOptions::default() }).1, &later));

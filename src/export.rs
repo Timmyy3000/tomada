@@ -74,7 +74,8 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             // Source position of the clip's first frame, expressed at the timeline rate.
             // Every place in a picture is the same one. Its clock is in the metadata alone.
             let source_in = if c.still { Time::ZERO } else { c.source_in };
-            let source = source_in.plus(Time::int(first).over(fps)?.minus(c.start)?)?.times(fps)?;
+            let into = Time::int(first).over(fps)?.minus(c.start)?;
+            let source = if c.still { into } else if c.backwards() { timeline::source_range(tl, c)?.0 } else { c.source_at(into)? }.times(fps)?;
             let exact = c.start.times(fps)?.is_integer() && c.duration.times(fps)?.is_integer() && source.is_integer();
             let still = media.info.video.as_ref().is_some_and(|v| v.still.is_some());
             let available = match (&media.info.video, &media.info.audio) {
@@ -92,14 +93,28 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
                 range(source.as_f64(), (end - first) as f64, rate),
                 json!({ "tomada": { "id": c.id, "media_sha256": c.media, "start": c.start, "source_in": c.source_in, "duration": c.duration } }),
             );
+            if c.holds() {
+                clip["effects"] = json!([{ "OTIO_SCHEMA": "FreezeFrame.1", "name": "", "effect_name": "FreezeFrame", "time_scalar": 0.0, "metadata": {} }]);
+            }
+            if let Some(speed) = c.speed.filter(|_| !c.holds()) {
+                clip["effects"] = json!([{ "OTIO_SCHEMA": "LinearTimeWarp.1", "name": "", "effect_name": "LinearTimeWarp", "time_scalar": speed.as_f64(), "metadata": {} }]);
+            }
             clip["media_reference"] = json!({ "OTIO_SCHEMA": "ExternalReference.1", "name": media.info.name, "metadata": {}, "available_range": available, "target_url": url(&media.info) });
             items.push(clip);
             cursor = end;
 
-            let place = format!("{label} frames {first} .. {end}, source from {source_in} s");
+            // How it goes through its source, which is said of every such clip.
+            let (goes, written) = match c.speed {
+                Some(_) if c.holds() => (", held".into(), "; it is written as a freeze frame, which not every editor reads"),
+                Some(speed) => (format!(", at speed {speed}"), "; the speed is written as a time warp, which not every editor reads"),
+                None => (String::new(), ""),
+            };
+            let place = format!("{label} frames {first} .. {end}, source from {source_in} s{goes}");
             let mixed = *stream == Stream::Video && media.info.video.as_ref().is_some_and(|v| v.frame_rate != fps && v.still.is_none());
             if !exact {
-                note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada"));
+                note(&mut report.approximated, &c.id, format!("{place}; its exact times fall between timeline frames, so the cut is written on the frames the engine renders and the exact values are kept in metadata.tomada{written}"));
+            } else if c.speed.is_some() {
+                note(&mut report.approximated, &c.id, format!("{place}; cut points are exact{written}"));
             } else if still {
                 note(&mut report.approximated, &c.id, format!("{label} frames {first} .. {end}, a picture that holds still; cut points are exact, and the receiving editor chooses how it holds a picture"));
             } else if mixed {
@@ -138,7 +153,10 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         let names: Vec<String> = c.effects.iter().map(|e| format!("{} {:?}{}", serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), e.id, if e.bypass { " (bypassed)" } else { "" })).collect();
         note(&mut report.dropped, &c.id, format!("the effects of this clip ({}) are not part of a cuts-only export; the receiving editor shows the picture without them", names.join(", ")));
     }
-    for c in written.iter().filter(|c| !c.keyframes.is_empty()) {
+    for c in written.iter().filter(|c| c.stream == Stream::Audio && !c.keyframes.is_empty()) {
+        note(&mut report.dropped, &c.id, "the level keys of this clip are not part of a cuts-only export; the clip plays at its source level in the receiving editor".to_string());
+    }
+    for c in written.iter().filter(|c| c.stream == Stream::Video && !c.keyframes.is_empty()) {
         let lanes: Vec<String> = c.keyframes.iter().map(|l| match &l.effect {
             Some(id) => format!("{id:?} {}", l.param.as_ref().map_or("", |p| p.as_str())),
             None if l.property == Animated::Mask => "mask".to_string(),
@@ -188,7 +206,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     }
     // A hidden group is one note, whatever is in it.
     for g in state.layer_groups.iter().filter(|g| g.hidden) {
-        note(&mut report.dropped, &format!("group {}", g.group), "hidden in the project, so its layers are not in the file".to_string());
+        note(&mut report.dropped, &format!("group {}", g.group), "hidden in the project, so what is in it is not in the file".to_string());
     }
     let hidden: Vec<&Layer> = state.layers.iter().filter(|l| l.staging().is_some_and(|s| s.hidden)).collect();
     if hidden.len() > MAX_HIDDEN_NOTES {

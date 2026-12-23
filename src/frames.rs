@@ -39,6 +39,11 @@ impl Frames {
         self
     }
 
+    /// The most bytes it keeps.
+    pub fn most(&self) -> usize {
+        self.most
+    }
+
     /// Keep at most so many bytes from the next frame on.
     pub fn limit(&mut self, most: usize) {
         self.most = most;

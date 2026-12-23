@@ -1,8 +1,10 @@
 //! The caption track: its rules, the bundled font, how a cue is laid out on
 //! the canvas, and sidecar files.
 
-use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME};
-use crate::state::AssetCheck;
+use std::collections::HashMap;
+
+use crate::contract::{Align, AssetKind, CaptionBackground, CaptionPosition, CaptionStyle, Captions, Canvas, Code, Cue, CueStyle, Direction, Error, Result, Text, TextKind, Time, CAPTION_OUTLINE, CAPTION_SIZE, MAX_CUES, MAX_CUE_TEXT, MAX_CUE_TIME, State};
+use crate::state::{parse_color, AssetCheck};
 use crate::text::{Cmd, Shape, Xf};
 
 const DM_SANS_400: &[u8] = include_bytes!("../assets/fonts/DMSans-400.ttf");
@@ -25,24 +27,59 @@ pub fn bundled(weight: u16) -> [&'static [u8]; 2] {
     }
 }
 
+/// The name of a font or of its file without what may be written either way.
+pub(crate) fn plain_name(name: &str) -> String {
+    let plain: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
+    plain.strip_suffix(".ttf").or_else(|| plain.strip_suffix(".otf")).unwrap_or(&plain).to_string()
+}
+
+/// The family and the weight in the name of a font or of its file, however it
+/// is written: "DM Sans Bold", "dm-sans 700" and "DMSans-700.ttf" are one.
+pub(crate) fn font_name(name: &str) -> (String, Option<u16>) {
+    let plain = plain_name(name);
+    // Those that end in another come before it.
+    const WORDS: [(&str, u16); 14] = [
+        ("extralight", 200),
+        ("ultralight", 200),
+        ("semibold", 600),
+        ("demibold", 600),
+        ("extrabold", 800),
+        ("ultrabold", 800),
+        ("thin", 100),
+        ("light", 300),
+        ("regular", 400),
+        ("normal", 400),
+        ("medium", 500),
+        ("bold", 700),
+        ("black", 900),
+        ("heavy", 900),
+    ];
+    let numbers = (1..=9).map(|n| (format!("{n}00"), n * 100));
+    let words = WORDS.iter().map(|(word, weight)| (word.to_string(), *weight));
+    let found = words.chain(numbers).find_map(|(word, weight)| Some((plain.strip_suffix(word.as_str()).filter(|f| !f.is_empty())?.to_string(), weight)));
+    found.map_or_else(|| (plain.clone(), None), |(family, weight)| (family, Some(weight)))
+}
+
 /// What to say of the bundled fonts where a font was not found.
-pub const BUNDLED: &str = "Bundled fonts need no file: asset_import with kind font takes \"DM Sans\" or \"Noto Sans\" as path, with a weight of 400, 500, 600 or 700, such as \"DM Sans 700\"";
+pub const BUNDLED: &str = "Bundled fonts need no file: add_text, and asset_import with kind font, take \"DM Sans\" or \"Noto Sans\" by name, with a weight of 400, 500, 600 or 700, such as \"DM Sans 700\"";
 
 /// A bundled font by the name `asset_import` takes: "DM Sans" or "Noto Sans", with a weight (400, 500, 600 or 700)
-/// or without, which is 600. Capitals, spaces and hyphens do not matter: "dm sans" and "DMSans-700" are names too.
+/// or without, which is 600. Capitals, spaces and hyphens do not matter, and a weight may be a word: "dm sans",
+/// "DMSans-700" and "DM Sans Bold" are names too.
 /// Its file name and bytes.
 pub fn bundled_named(name: &str) -> Option<(String, &'static [u8])> {
-    let plain: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
-    let (noto, weight) = match (plain.strip_prefix("dmsans"), plain.strip_prefix("notosans")) {
-        (Some(weight), _) => (false, weight),
-        (_, Some(weight)) => (true, weight),
+    // With an ending it is a file, and that one is read.
+    let (family, weight) = font_name(name);
+    let noto = match family.as_str() {
+        _ if name.contains('.') => return None,
+        "dmsans" => false,
+        "notosans" => true,
         _ => return None,
     };
-    let weight = match weight {
-        "" => 600,
-        "400" | "500" | "600" | "700" => weight.parse().ok()?,
-        _ => return None,
-    };
+    let weight = weight.unwrap_or(600);
+    if !(400..=700).contains(&weight) {
+        return None;
+    }
     let [dm, other] = bundled(weight);
     Some(if noto { (format!("NotoSans-{weight}.ttf"), other) } else { (format!("DMSans-{weight}.ttf"), dm) })
 }
@@ -53,14 +90,7 @@ fn invalid(msg: impl Into<String>) -> Error {
 
 /// A cue's style: its own fields over the track's.
 pub fn style_of(track: &CaptionStyle, cue: &Cue) -> CaptionStyle {
-    let own = cue.style.clone().unwrap_or_default();
-    CaptionStyle {
-        font: own.font.or_else(|| track.font.clone()),
-        weight: own.weight.unwrap_or(track.weight),
-        size: own.size.unwrap_or(track.size),
-        position: own.position.unwrap_or(track.position),
-        background: own.background.unwrap_or(track.background),
-    }
+    cue.style.as_ref().map_or_else(|| track.clone(), |own| track.under(own))
 }
 
 /// The imported fonts a cue is drawn with, in fallback order: its own font,
@@ -88,17 +118,32 @@ fn valid_size(s: f64) -> Result<()> {
     Ok(())
 }
 
+fn valid_looks(color: &Option<String>, outline_color: &Option<String>, outline_width: Option<f64>) -> Result<()> {
+    for (field, given) in [("color", color), ("outline_color", outline_color)] {
+        if let Some(c) = given.as_ref().filter(|c| parse_color(c).is_none()) {
+            return Err(invalid(format!("a caption's {field} is #rrggbb, such as #ffd400; {c:?} is not")));
+        }
+    }
+    let (least, most) = CAPTION_OUTLINE;
+    if let Some(w) = outline_width.filter(|w| !(least..=most).contains(w)) {
+        return Err(invalid(format!("a caption's outline_width is {least} to {most} pixels, 0 for none; {w} is not")));
+    }
+    Ok(())
+}
+
 fn valid_cue_style(s: &CueStyle) -> Result<()> {
     s.weight.map(valid_weight).transpose()?;
     s.size.map(valid_size).transpose()?;
+    valid_looks(&s.color, &s.outline_color, s.outline_width)?;
     if *s == CueStyle::default() {
         return Err(invalid("a cue's own style with no fields is no style; leave it out"));
     }
     Ok(())
 }
 
-/// The caption track as it may be stored: cues in time order that do not
-/// overlap, each with text, and styles in range. Sorts the cues by time.
+/// The caption track as one operation may leave it: cues in time order, each
+/// with text, and styles in range. Sorts the cues by time. Whether cues
+/// overlap is asked of a whole edit, by [`apart`].
 /// Only the cues `bounded` picks are held to [`MAX_CUE_TIME`]: those a live
 /// edit gives times or text to. A replayed revision and a cue an edit does
 /// not touch keep the times an earlier engine stored.
@@ -108,6 +153,7 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn
     }
     valid_weight(c.style.weight)?;
     valid_size(c.style.size)?;
+    valid_looks(&c.style.color, &c.style.outline_color, c.style.outline_width)?;
     c.cues.sort_by(|a, b| (a.start, &a.id).cmp(&(b.start, &b.id)));
     for (i, cue) in c.cues.iter().enumerate() {
         if !valid_id(&cue.id) {
@@ -141,13 +187,26 @@ pub fn valid(c: &mut Captions, valid_id: impl Fn(&str) -> bool, bounded: impl Fn
         if cue.end <= cue.start {
             return Err(invalid(format!("cue {:?} ends at {} s, not after its start at {} s", cue.id, cue.end, cue.start)));
         }
-        if let Some(prev) = i.checked_sub(1).map(|j| &c.cues[j]) {
-            if cue.start < prev.end {
-                return Err(invalid(format!("cue {:?} starts at {} s, before cue {:?} ends at {} s; cues cannot overlap", cue.id, cue.start, prev.id, prev.end)));
-            }
-        }
+        crate::groups::check_path(cue.group.as_deref())?;
         if let Some(s) = &cue.style {
             valid_cue_style(s)?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an edit that leaves two cues over each other. Between two
+/// operations of a batch they may be: one is made longer, then the next is
+/// moved out of its way. History is not asked again: a step replays through
+/// the same places it went through.
+pub fn apart(state: &State) -> Result<()> {
+    let cues = state.timeline.iter().filter_map(|t| t.captions.as_ref()).flat_map(|c| c.cues.windows(2));
+    for (a, b) in cues.map(|pair| (&pair[0], &pair[1])) {
+        if b.start < a.end {
+            return Err(invalid(format!(
+                "cues cannot overlap: cue {:?} runs from {} s to {} s and cue {:?} from {} s to {} s once every operation is done. Move or shorten one of them in the same edit",
+                a.id, a.start, a.end, b.id, b.start, b.end
+            )));
         }
     }
     Ok(())
@@ -198,10 +257,18 @@ pub fn check_glyphs(c: &Captions, which: impl Fn(&Cue) -> bool, check: &dyn Asse
     Ok(())
 }
 
-/// One cue laid out on the canvas: its lines, a shadow or a box.
+/// One cue laid out on the canvas: its lines, the outline behind them, a
+/// shadow or a box.
 pub struct Laid {
     pub lines: Vec<crate::shape::Line>,
-    pub shadow: Vec<crate::shape::Line>,
+    /// `#rrggbb`, read. White unless the style says otherwise.
+    pub color: [u8; 3],
+    /// One shape a glyph, behind all the letters. Empty without an outline.
+    pub outline: Vec<Shape>,
+    pub outline_color: [u8; 3],
+    /// Of the letters. That of an outline is the outline, moved down by `drop`.
+    pub shadow: Vec<Shape>,
+    pub drop: f64,
     pub backing: Option<Shape>,
     pub size: f64,
 }
@@ -269,6 +336,58 @@ fn rounded_rect(x0: f64, y0: f64, x1: f64, y1: f64, r: f64) -> Vec<Cmd> {
     ]
 }
 
+impl Laid {
+    /// How soft the shadow is: the standard deviation of its blur.
+    pub fn softness(&self) -> f64 {
+        softness(self.size)
+    }
+
+    /// The shadow of the outline, when that is what casts it. Made for each frame, for it is as large as the outline.
+    pub fn outline_shadow(&self) -> Vec<Shape> {
+        if self.backing.is_some() {
+            return Vec::new();
+        }
+        self.outline.iter().map(|s| crate::outline::moved(s, 0.0, self.drop)).collect()
+    }
+
+    /// Bytes it takes, near enough: its edges and the letters' own curves.
+    pub fn bytes(&self) -> usize {
+        let of = |s: &Shape| std::mem::size_of_val(&s.segs[..]) + std::mem::size_of::<Shape>();
+        let glyphs = self.lines.iter().flat_map(|l| &l.glyphs);
+        let letters: usize = glyphs.map(|g| of(&g.shape) + std::mem::size_of_val(&g.outline[..]) + std::mem::size_of_val(g)).sum();
+        letters + self.outline.iter().chain(&self.shadow).chain(&self.backing).map(of).sum::<usize>()
+    }
+}
+
+fn softness(size: f64) -> f64 {
+    0.06 * size
+}
+
+/// The outline of every glyph of which it or its shadow shows on the canvas.
+/// `round` is how far that shadow goes past the outline. A glyph's is worked
+/// out once, however often it comes.
+fn outlines(lines: &[crate::shape::Line], reach: f64, round: f64, canvas: Canvas) -> Vec<Shape> {
+    let mut made: HashMap<(usize, u32), Shape> = HashMap::new();
+    let mut out = Vec::new();
+    for line in lines {
+        for cluster in &line.clusters {
+            for g in line.glyphs[cluster.glyphs.clone()].iter().filter(|g| !g.shape.is_empty()) {
+                let b = g.shape.bounds;
+                let far = reach + round;
+                if b.x1 + far <= 0.0 || b.x0 - far >= canvas.width as f64 || b.y1 + far <= 0.0 || b.y0 - far >= canvas.height as f64 {
+                    continue;
+                }
+                let shape = made.entry((cluster.font, g.id)).or_insert_with(|| {
+                    let placed = crate::svg::moved(&g.outline, [g.scale, 0.0, 0.0, -g.scale, 0.0, 0.0]);
+                    crate::outline::grown(&placed, reach)
+                });
+                out.push(crate::outline::moved(shape, g.origin.0, g.origin.1));
+            }
+        }
+    }
+    out
+}
+
 /// Lay a cue out: lines centred, wrapped to 90% of the canvas, the block
 /// 8% of the canvas height from the bottom or top, or centred.
 pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> Result<Laid> {
@@ -286,20 +405,26 @@ pub fn lay(fonts: &[&[u8]], cue: &Cue, style: &CaptionStyle, canvas: Canvas) -> 
     let baseline = |i: usize| top + step * i as f64 + 0.125 * size + 0.8 * size;
     let at = |dx: f64, dy: f64| -> Result<Vec<crate::shape::Line>> { texts.iter().enumerate().map(|(i, t)| crate::shape::layout(fonts, &text_at(t, size, w / 2.0 + dx, baseline(i) + dy))).collect() };
     let lines = at(0.0, 0.0)?;
+    let reach = style.outline_width.unwrap_or(0.0);
+    let drop = 0.04 * size;
+    let outline = if reach > 0.0 { outlines(&lines, reach, drop + 3.0 * softness(size) + 1.0, canvas) } else { Vec::new() };
     let (shadow, backing) = match style.background {
-        CaptionBackground::None => (at(0.0, 0.04 * size)?, None),
+        CaptionBackground::None if reach > 0.0 => (Vec::new(), None),
+        CaptionBackground::None => (at(0.0, drop)?.into_iter().flat_map(|l| l.glyphs).map(|g| g.shape).collect(), None),
         CaptionBackground::Box => {
             // One rectangle around the widest line and the whole block, padded by
-            // 0.25 × size on every side, with corners rounded to 0.2 × size.
+            // 0.25 × size and the outline on every side, with corners rounded to 0.2 × size.
             let widest = lines.iter().map(|l| l.width).fold(0.0, f64::max);
-            let pad = 0.25 * size;
+            let pad = 0.25 * size + reach;
             let (x0, x1, y0, y1) = (w / 2.0 - widest / 2.0 - pad, w / 2.0 + widest / 2.0 + pad, top - pad, top + block + pad);
             let mut shape = Shape::new();
             shape.add_outline(&rounded_rect(x0, y0, x1, y1, 0.2 * size), Xf { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 });
             (Vec::new(), Some(shape))
         }
     };
-    Ok(Laid { lines, shadow, backing, size })
+    // Every style kept has been read once before.
+    let read = |c: &Option<String>, other: [u8; 3]| c.as_deref().and_then(parse_color).unwrap_or(other);
+    Ok(Laid { lines, color: read(&style.color, [255; 3]), outline, outline_color: read(&style.outline_color, [0; 3]), shadow, drop, backing, size })
 }
 
 /// `h:mm:ss,mmm` (SRT) or `hh:mm:ss.mmm` (WebVTT) of a millisecond count.

@@ -464,6 +464,13 @@ fn in_place(all: &[Arc<Revision>], tip: i64) -> std::collections::HashSet<i64> {
     there
 }
 
+/// The operations that take a revision back, as they are stored. Of one that
+/// goes back to a step, which holds what differs, and one that cannot be read, none.
+fn undoing(conn: &Connection, revision: i64) -> Vec<serde_json::Value> {
+    let read = conn.query_row("SELECT inverse FROM revisions WHERE id = ?1", [revision], |r| r.get::<_, String>(0));
+    read.ok().and_then(|ops| serde_json::from_str(&ops).ok()).unwrap_or_default()
+}
+
 /// The revision a step makes everything as it was at, if it does that.
 fn goes_back_to(ops: &[Op]) -> Option<i64> {
     ops.iter().find_map(|op| if let Op::RestoreState { revision, .. } = op { Some(*revision) } else { None })
@@ -511,7 +518,7 @@ pub fn history_page(conn: &Connection, branch: &str, before: Option<i64>, limit:
             redoes: rev.redoes,
             restores: goes_back_to(&rev.ops).filter(|_| rev.kind != RevisionKind::Undo),
             batch_id: rev.batch_id.clone(),
-            did: if label.is_none() { crate::history::did(&of.ops) } else { Vec::new() },
+            did: crate::history::did(&of.ops, &undoing(&tx, of.revision)),
             label,
             author: author(&tx, rev.revision),
             at: at.and_then(crate::history::moment),
@@ -1129,18 +1136,35 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     // Something was said of an op that its stored form does not show.
     let mut told = false;
     let mut held = crate::locks::Held::default();
+    let mut links = crate::links::Links::new(ops);
+    // The clips that came along with the one that was named.
+    let mut along = Vec::new();
     for (i, op) in ops.iter().enumerate() {
         let drawn;
-        let before = matches!(op, Op::TrimClip { .. }).then(|| state.clone());
-        let transitions = transitions_of(&state);
         let refused = |mut e: Error| {
             e.message = format!("ops[{i}]: {}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message);
             e
+        };
+        let one;
+        let op = match crate::asked::of_one(&state, op).map_err(refused)? {
+            Some(made) => {
+                one = made;
+                &one
+            }
+            None => op,
         };
         let op = match with_file(&tx, op).map_err(refused)? {
             Some(made) => {
                 drawn = made;
                 &drawn
+            }
+            None => op,
+        };
+        let lettered;
+        let op = match with_fonts(&tx, op).map_err(refused)? {
+            Some(made) => {
+                lettered = made;
+                &lettered
             }
             None => op,
         };
@@ -1155,33 +1179,59 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             }
             None => op,
         };
-        let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
-            Ok(done) => done,
-            // Asks for what is so already: left out. A refused op may have begun
-            // its change, so the state is made again from what came before it.
+        // An edit of a linked clip is one of each it is linked with.
+        let steps = match links.spread(&state, op, revision, i, &Check(&tx)) {
+            Ok(steps) => steps,
+            // Seen before anything was changed.
             Err(e) if state::unchanged(&e) => {
-                state = base.state.clone();
-                for (k, op) in stored.iter().enumerate() {
-                    state::apply(&mut state, op, revision, k, None)?;
-                }
                 notes.push(format!("ops[{i}] was left out: {}", e.message));
                 nothing.get_or_insert(refused(e));
                 continue;
             }
             Err(e) => return Err(refused(e)),
         };
-        if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
-            notes.extend(state::trim_notes(before, &state, id));
+        for step in steps {
+            let op = &step.op;
+            let before = matches!(op, Op::TrimClip { .. } | Op::SetCaptions { .. }).then(|| state.clone());
+            let transitions = transitions_of(&state);
+            let (s, inv) = match state::apply_new(&mut state, op, revision, i, &Check(&tx), &mut held) {
+                Ok(done) => done,
+                // Asks for what is so already: left out. A refused op may have begun
+                // its change, so the state is made again from what came before it.
+                Err(e) if step.partner.is_none() && state::unchanged(&e) => {
+                    state = base.state.clone();
+                    for (k, op) in stored.iter().enumerate() {
+                        state::apply(&mut state, op, revision, k, None)?;
+                    }
+                    notes.push(format!("ops[{i}] was left out: {}", e.message));
+                    nothing.get_or_insert(refused(e));
+                    continue;
+                }
+                Err(e) => return Err(refused(step.refused(e))),
+            };
+            if let (Op::TrimClip { id, .. }, Some(before)) = (op, &before) {
+                notes.extend(state::trim_notes(before, &state, id));
+            }
+            if let (Op::SetCaptions { .. }, Some(before)) = (op, &before) {
+                let gone = crate::footage::cues_gone(before, &state);
+                told |= !gone.is_empty();
+                notes.extend(gone);
+            }
+            if matches!(inv, Op::RestoreTransitions { .. }) {
+                notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
+            }
+            along.extend(step.told());
+            stored.push(s);
+            inverse.push(inv);
         }
-        if matches!(inv, Op::RestoreTransitions { .. }) {
-            notes.extend(state::transition_notes(&transitions, &transitions_of(&state)));
-        }
-        stored.push(s);
-        inverse.push(inv);
     }
-    held.finish(&state).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
-    let said = crate::notes::of(&base.state, &state);
+    let first = std::mem::take(&mut links.said);
+    told |= !first.is_empty();
+    notes.splice(0..0, first);
+    let mut said = crate::notes::few(along);
+    said.extend(crate::notes::of(&base.state, &state));
     told |= !said.is_empty();
     notes.extend(said);
     // A batch that changes nothing at all makes no revision, and nothing to undo.
@@ -1233,6 +1283,56 @@ fn with_file(tx: &Connection, op: &Op) -> Result<Option<Op>> {
         (*left, *top) = (x + corner.0 * scale, y + corner.1 * scale);
     }
     Ok(Some(made))
+}
+
+/// A line of text whose fonts are given by name: the same op with their
+/// hashes. A bundled font comes into the project with the edit.
+fn with_fonts(tx: &Connection, op: &Op) -> Result<Option<Op>> {
+    let mut made = op.clone();
+    let asked: Vec<&mut String> = match &mut made {
+        Op::AddText { font, fallback, .. } => std::iter::once(font).chain(fallback).collect(),
+        Op::UpdateText { font, fallback, .. } => font.iter_mut().chain(fallback.iter_mut().flatten()).collect(),
+        _ => return Ok(None),
+    };
+    // Too many are refused as that, whatever they are.
+    if asked.len() > 1 + shape::MAX_FALLBACK {
+        return Ok(None);
+    }
+    for font in asked {
+        if Check(tx).kind(font)?.is_none() {
+            *font = font_named(tx, font)?;
+        }
+    }
+    Ok((made != *op).then_some(made))
+}
+
+/// The hash of the font a person calls `asked`: one of the project by the name
+/// of its file, or a bundled one.
+fn font_named(tx: &Connection, asked: &str) -> Result<String> {
+    let mut q = tx.prepare("SELECT hash, name FROM assets WHERE kind = 'font' ORDER BY name, hash").map_err(db)?;
+    let fonts: Vec<(String, String)> = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db)?.collect::<rusqlite::Result<_>>().map_err(db)?;
+    let (family, weight) = crate::captions::font_name(asked);
+    // A family may itself be called after a weight, as Archivo Black is.
+    let whole = crate::captions::plain_name(asked);
+    let named = fonts.iter().map(|f| (f, crate::captions::font_name(&f.1)));
+    let named: Vec<_> = named.filter(|(_, n)| n.0 == family || n.0 == whole).collect();
+    let by_whole = !named.iter().any(|(_, n)| n.0 == family && (weight.is_none() || n.1 == weight)) && named.iter().any(|(_, n)| n.0 == whole);
+    let (family, weight) = if by_whole { (whole, None) } else { (family, weight) };
+    let of_family: Vec<_> = named.into_iter().filter(|(_, n)| n.0 == family).collect();
+    let bundled = crate::captions::bundled_named(asked);
+    let same: Vec<_> = of_family.iter().filter(|(_, n)| n.1 == weight).map(|(f, _)| *f).collect();
+    // A family alone means its one font. Of a bundled one it means the weight that has always stood for it.
+    let found = if same.is_empty() && weight.is_none() && bundled.is_none() { of_family.iter().map(|(f, _)| *f).collect() } else { same };
+    let shown = |of: &[&(String, String)]| of.iter().map(|(hash, name)| format!("{name} ({hash})")).collect::<Vec<_>>().join(", ");
+    match (found.as_slice(), bundled) {
+        ([one], _) => Ok(one.0.clone()),
+        ([], Some((name, bytes))) => Ok(embed(tx, &name, AssetKind::Font, bytes)?.hash),
+        ([], None) => {
+            let here = if fonts.is_empty() { "The project has no font yet".to_string() } else { format!("The project has {}", fonts.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join(", ")) };
+            Err(Error::new(Code::InvalidOp, format!("font {asked:?} is not an imported font asset; call asset_import first, or name one there is. {here}. {}", crate::captions::BUNDLED)))
+        }
+        (several, _) => Err(Error::new(Code::InvalidOp, format!("the project has more than one font {asked:?}; give the hash of one: {}", shown(several)))),
+    }
 }
 
 /// Keep the notes of a commit for a retry of its batch, beside the history as
@@ -1358,8 +1458,47 @@ pub fn redo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&
     Ok(Redo { revision, redone_revision: target, state_hash: hash, label: again.label.clone(), changes })
 }
 
+/// How engines before contract 0.50.0 began to tell of a video with
+/// transparency, which they did not draw.
+const NOT_DRAWN: &str = "this video has transparency, which is not drawn";
+
+/// Said of a video with transparency in a project that knew it before clips
+/// showed that.
+const ADD_AGAIN: &str = "this video has transparency. A clip of it that an older Tomada added shows as a whole rectangle: remove it and add it again to show the transparency, and leave out a matte made of it";
+
+/// A media record. In one 0.4.0 or 0.4.1 made only a warning says that a video
+/// has transparency; in an older one nothing does.
+fn media_info(record: &str) -> Result<MediaInfo> {
+    let mut info: MediaInfo = json(record, "media record")?;
+    if let (Some(video), Some(told)) = (info.video.as_mut(), info.warnings.iter_mut().find(|w| w.starts_with(NOT_DRAWN))) {
+        video.clear = Some(true);
+        *told = ADD_AGAIN.to_string();
+    }
+    Ok(info)
+}
+
+/// Whether nobody asked the file of this record for transparency: it is from
+/// an engine that did not look for it.
+pub fn unasked(info: &MediaInfo) -> bool {
+    info.video.as_ref().is_some_and(|v| v.still.is_none() && v.clear.is_none())
+}
+
+/// Tell in `info`, just read from the file, of older clips that do not show the
+/// transparency it has, when the project knew the media from before.
+pub fn tell_of_older_clips(conn: &Connection, info: &mut MediaInfo) -> Result<()> {
+    if info.video.as_ref().and_then(|v| v.clear) != Some(true) {
+        return Ok(());
+    }
+    let known: Option<String> = conn.query_row("SELECT info FROM media WHERE hash = ?1", [&info.hash], |r| r.get(0)).optional().map_err(db)?;
+    let known = known.map(|k| media_info(&k)).transpose()?;
+    if known.is_some_and(|k| unasked(&k) || k.warnings.iter().any(|w| w == ADD_AGAIN)) {
+        info.warnings.push(ADD_AGAIN.to_string());
+    }
+    Ok(())
+}
+
 fn media_row(info: String, index: String) -> Result<Media> {
-    Ok(Media { info: json(&info, "media record")?, index: json(&index, "media index")? })
+    Ok(Media { info: media_info(&info)?, index: json(&index, "media index")? })
 }
 
 fn media_one(conn: &Connection, hash: &str) -> Result<Option<Media>> {
@@ -1374,7 +1513,7 @@ pub fn media_infos(conn: &Connection) -> Result<Vec<MediaInfo>> {
     let rows = q.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(json(&row.map_err(db)?, "media record")?);
+        out.push(media_info(&row.map_err(db)?)?);
     }
     Ok(out)
 }

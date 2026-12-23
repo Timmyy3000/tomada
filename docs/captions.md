@@ -39,6 +39,8 @@ until something makes one.
   exclusive, like every other time in the engine. An app that works in
   frames sends frame multiples (`k / frame_rate`).
 - Cues are kept in time order and never overlap. A removed cue leaves a gap.
+  In a batch only its result counts: see [several cues in one
+  edit](#several-cues-in-one-edit).
 - `text` is what is shown. It may hold line breaks (`\n`), but no blank
   line and no break at its start or end, and no other control character.
 - `heard` is what recognition produced, kept apart from corrections. It is
@@ -55,6 +57,16 @@ until something makes one.
 | `size` | pixels at the canvas size, 8 to 400 | 72 |
 | `position` | `bottom`, `middle`, `top` | `bottom` |
 | `background` | `none` (text with a shadow) or `box` (a contrast backing) | `none` |
+| `color` | `#rrggbb`: the letters | `#ffffff` |
+| `outline_color` | `#rrggbb`: the outline | `#000000` |
+| `outline_width` | pixels at the canvas size, 0 to 200: how far the outline reaches past the letters. 0 is no outline | 0 |
+
+`color`, `outline_color` and `outline_width` are new in contract 0.50.0. Each
+is set, inherited and cleared by itself. An `outline_color` alone draws
+nothing, because the width is 0 until one is given. A cue with
+`outline_width` 0 has no outline, also when the track has one. A style that
+names none of the three is stored and drawn as it was before them; a project
+that uses one answers `newer_format` in an older engine.
 
 A style field given as `null` clears it. A cue's own field then inherits the
 track's, and a track's goes back to the default in this table. In
@@ -92,6 +104,9 @@ track's; a cue style with no field left is no style, so leave it out.
 // back: the track's style to the defaults, or a cue's override removed.
 { "op": "set_caption_style", "size": 64, "background": "box" }
 { "op": "set_caption_style", "cue": "c2", "position": "top" }
+// Yellow letters with a black outline for all, and none round one cue.
+{ "op": "set_caption_style", "color": "#ffd400", "outline_color": "#000000", "outline_width": 8 }
+{ "op": "set_caption_style", "cue": "c2", "outline_width": 0 }
 { "op": "set_caption_style", "cue": "c2", "reset": true }
 // null clears one field's override, so the next level shows: a cue's field
 // inherits the track's, a track's goes back to its default (font: DM Sans).
@@ -119,7 +134,7 @@ These ops are refused with `invalid_op` when any of the following holds:
 - a style names a font that is not one imported into the project with
   `asset_import`, whether or not a cue uses it;
 - a cue's end is not after its start;
-- a cue would overlap another;
+- two cues overlap when every operation of the batch is done;
 - a cue id is not 1 to 64 of `a-z A-Z 0-9 - _`, or is in use;
 - a cue named does not exist, or there is no caption track;
 - the track is locked and the op is not `set_caption_track`. To replace or
@@ -130,6 +145,24 @@ These ops are refused with `invalid_op` when any of the following holds:
 - the op changes nothing.
 
 Every op is one undo step. A batch with several cue edits is one step.
+
+### Several cues in one edit
+
+Cues may overlap between two operations of one `edit_apply`, but not at the
+end of it. So a cue can be made longer and the one after it moved out of the
+way in either order:
+
+```jsonc
+"ops": [ { "op": "update_cue", "id": "c1", "end": 3 },
+         { "op": "update_cue", "id": "c2", "start": 3, "end": 5 } ]
+```
+
+If two still overlap at the end, nothing of the batch is done, and the
+refusal names both cues with their starts and ends. Each cue by itself must
+be right after every operation, with its end after its start: to move one
+past its old end, give `start` and `end` together. New in contract 0.50.0. An
+older engine may answer `newer_format` for a project with a batch whose cues
+overlapped on the way: it does when it has to go through that batch again.
 
 **When the timeline changes**
 Cues are on timeline time, not on clips. Moving, trimming or removing clips
@@ -182,9 +215,15 @@ engine wraps, and a preview is what an export shows. Lines are 1.25 × `size`
 apart. The block is centred horizontally. With `bottom` and `top` it sits 8%
 of the canvas height from that edge; with `middle` it is centred.
 
-The text is white. With `background: none` a shadow of the text, black at
+The text is `color`, white by default. The outline is everything within
+`outline_width` of a letter, so its corners are round. It lies behind the
+letters of the whole cue: no letter gets thinner, and none is covered by the
+outline of the next. It moves no text and changes no line break.
+
+With `background: none` a shadow of the text and its outline, black at
 50% opacity, softened by 6% of `size` and moved down by 4% of it, is drawn
-under it. With `box` one rounded rectangle, black at 60% opacity, is drawn
+under it. Where the outlines of two letters or lines meet, their shadow is
+one, no darker than elsewhere. With `box` one rounded rectangle, black at 60% opacity, is drawn
 behind all the lines. Its exact geometry, in canvas pixels, which a viewer
 that draws captions itself should copy:
 
@@ -196,7 +235,7 @@ that draws captions itself should copy:
 - The rectangle runs from `width/2 − widest/2 − 0.25 × size` to
   `width/2 + widest/2 + 0.25 × size` across, and from `top − 0.25 × size`
   to `top + block + 0.25 × size` down: 0.25 × `size` of padding on every
-  side.
+  side. An outline adds its width to that padding.
 - Each corner is a quarter circle of radius 0.2 × `size` (never more than
   half the rectangle's shorter side), drawn as one cubic Bézier with handles
   of radius × 4(√2 − 1)/3 ≈ 0.5523 × radius. Filled with non-zero winding by

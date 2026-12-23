@@ -12,12 +12,12 @@ use crate::timeline::{self, Library, Stack};
 /// Whether a layer is left out of every picture, by itself or with a group it is in.
 pub use crate::groups::hidden;
 
-/// The state as it is drawn: without its hidden layers.
+/// The state as it is drawn: without its hidden layers and what is hidden with its group.
 pub fn shown(state: &State) -> Cow<'_, State> {
-    if !state.layers.iter().any(|l| hidden(state, l)) {
+    if !state.layer_groups.iter().any(|g| g.hidden) && !state.layers.iter().any(|l| hidden(state, l)) {
         return Cow::Borrowed(state);
     }
-    let mut out = state.clone();
+    let mut out = crate::footage::shown(state.clone());
     out.layers.retain(|l| !hidden(state, l));
     Cow::Owned(out)
 }

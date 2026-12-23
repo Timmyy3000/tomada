@@ -39,11 +39,11 @@ fn clip(file: &Path, source: &str) {
 }
 
 fn add(id: &str, media: &str, start: i64) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: 0, start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Video, track: Some(0), start: Time::int(start), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 fn sound(id: &str, media: &str, start: i64) -> Op {
-    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track: 0, start: Time::int(start), source_in: Time::ZERO, duration: Time::ZERO.plus(Time::new(9, 10).unwrap()).unwrap(), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track: Some(0), start: Time::int(start), source_in: Time::ZERO, duration: Time::ZERO.plus(Time::new(9, 10).unwrap()).unwrap(), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 /// What the tip of every branch looks and sounds like: a frame near its end, and its whole mix.
