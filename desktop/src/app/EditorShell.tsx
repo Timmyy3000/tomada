@@ -2,7 +2,7 @@ import { AllowMedia } from "../features/media/AllowMedia";
 import { PanelBoundary } from "./Failure";
 import { ExportHost } from "../features/export/ExportDialog";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { CircleAlert, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
+import { CircleAlert, History, PanelLeft, PanelRight, Redo2, Undo2 } from "lucide-react";
 import { Button, IconButton } from "../components/Button";
 import { DemoBadge } from "../components/DemoBadge";
 import { Splitter } from "../components/Splitter";
@@ -16,6 +16,8 @@ import { Timeline } from "../features/timeline/Timeline";
 import { ShortcutsHost } from "../features/shortcuts/ShortcutsSheet";
 import styles from "./EditorShell.module.css";
 import { isPlaySpace } from "./spaceKey";
+import { HISTORY_BUTTON_ID, toggleHistory } from "./layout/commands";
+import { isVisible } from "./layout/model";
 import { useLayout } from "./layout/store";
 import { LIMITS, type Column, type Layout, type ResizeTarget, type Side } from "./layout/types";
 import { fitLayout } from "./layout/fit";
@@ -69,6 +71,7 @@ export function EditorShell() {
   // Why Export is unavailable (demo mode), from the client.
   const exportBlocked = useEditor((s) => s.unsupported("export"));
   const mode = useEditor((s) => s.client.mode);
+  const hasHistory = useEditor((s) => s.client.historyPage !== undefined);
   const layout = useLayout((s) => s.layout);
   const { resize, setCollapsed } = useLayout.getState();
   const win = useWindowSize();
@@ -151,6 +154,9 @@ export function EditorShell() {
       } else if (mod && e.key.toLowerCase() === "y") {
         e.preventDefault();
         void s.redo();
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "h" && s.client.historyPage && s.project && s.screen === "editor") {
+        e.preventDefault();
+        if (!document.querySelector('[aria-modal="true"]')) toggleHistory();
       } else if (e.key === "Escape" && s.expanded) {
         s.setExpanded(false);
       }
@@ -220,6 +226,11 @@ export function EditorShell() {
           <IconButton label="Redo" title="Redo  Ctrl+Shift+Z" aria-keyshortcuts="Control+Shift+Z Control+Y" disabled={!canRedo} onClick={() => void api.getState().redo()}>
             <Redo2 size={17} />
           </IconButton>
+          {hasHistory && (
+            <IconButton id={HISTORY_BUTTON_ID} label="History" title="History  Ctrl+H" aria-keyshortcuts="Control+H" aria-expanded={isVisible(layout, "history")} onClick={toggleHistory}>
+              <History size={17} />
+            </IconButton>
+          )}
           <span className={styles.save} data-kind={saveState.kind} role="status">
             {saveState.kind === "saved" && (
               <>

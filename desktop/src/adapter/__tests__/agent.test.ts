@@ -207,6 +207,14 @@ describe("the app's link to the agent host", () => {
     return { sent, transport };
   }
 
+  it("says whose call it is, so that the step it makes is signed", async () => {
+    const { transport } = hostMaking([{ name: "edit_apply", arguments: { project: "cut.toma", ops: [] } }]);
+    const by: unknown[] = [];
+    const link = new AgentLink(async () => transport, async (_m, _params, _signal, provider) => (by.push(provider), { content: [], isError: false }));
+    await link.send("c1", "C:/work/cut.toma", "cut.toma", message("Cut it"), { id: "codex:gpt-a" }, () => {});
+    expect(by).toEqual(["codex"]);
+  });
+
   it("refuses a Tomada call that names a project other than the chat's open one, without running it", async () => {
     const { sent, transport } = hostMaking([
       { name: "edit_apply", arguments: { project: "other/secret.toma", ops: [] } },

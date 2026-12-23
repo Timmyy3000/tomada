@@ -1,5 +1,6 @@
 import type { EditOp, SettingsPatch } from "../domain/edits";
 import type { TimedWord } from "../domain/captions";
+import type { HistoryPage } from "../domain/history";
 import type { LiveTransport } from "../live/engine";
 import type { EnginePicture } from "./engine/engineClient";
 import type { PreviewAudio, PreviewPin } from "./engine/previewAudio";
@@ -250,6 +251,10 @@ export interface TomadaClient {
   readHistory?(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /** Make the undone steps a new edit put out of Redo's reach again, as one step on top of it. Null when there are none. */
   bringBack?(projectId: Id): Promise<EditResult | null>;
+  /** The film's steps, the newest first, a page at a time: `before` is the last page's `next`. Absent: no History. */
+  historyPage?(projectId: Id, before?: number): Promise<HistoryPage>;
+  /** Make everything as it was right after a step, as one new step. Null when it is like that already. */
+  goTo?(projectId: Id, step: number): Promise<EditResult | null>;
   historyState(projectId: Id): Promise<Pick<EditResult, "canUndo" | "canRedo" | "undoLabel">>;
   /**
    * Engine mode: whether the project's head moved past what this client last

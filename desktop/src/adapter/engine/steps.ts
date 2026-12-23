@@ -5,6 +5,8 @@
  * bookkeeping beside the history would drift from it.
  */
 
+import { PERSON } from "../../domain/history";
+
 /** A revision, as history_list gives it. */
 export interface Row {
   revision: number;
@@ -16,6 +18,8 @@ export interface Row {
   author?: string | null;
   batch_id?: string | null;
   state_hash?: string;
+  /** The step this one made everything as it was at (edit_undo with `to`). */
+  restores?: number;
 }
 
 export interface Step {
@@ -26,6 +30,8 @@ export interface Step {
   label?: string;
   /** Made by someone else than the person: an agent, the app's own too. */
   agent: boolean;
+  /** It went back to this step. Only the engine can make such a step, so it is made again by going there again. */
+  restores?: number;
 }
 
 /** What waited for Redo when an edit ended it. */
@@ -44,7 +50,7 @@ export interface Steps {
 }
 
 /** This client's name to the engine. Its other engines have longer ones: the agent's is not the person. */
-export const PERSON = "tomada-desktop";
+export { PERSON };
 
 /** What this app's commits say of themselves in their batch id, which the engine keeps. */
 export const batchId = {
@@ -52,8 +58,8 @@ export const batchId = {
   aside: (id: string) => `aside-${id}`,
   /** The step `root` made again past such a setting, where the engine's own redo has ended; steps after it would have changed nothing. */
   again: (root: number, id: string) => `again-${root}-${id}`,
-  /** The group an edit had put out of reach, brought back. */
-  back: (by: number, id: string) => `back-${by}-${id}`,
+  /** The group an edit had put out of reach, brought back: all of it, or its first `n` steps. */
+  back: (by: number, id: string, n?: number) => `back-${by}${n === undefined ? "" : `.${n}`}-${id}`,
 };
 
 /** The steps up to `head`, or null when `rows` don't go back from it to where the project was opened. */
@@ -72,7 +78,8 @@ export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, R
   let lost: Lost[] = [];
   for (const row of path.reverse()) {
     const id = row.batch_id ?? "";
-    const made: Step = { root: row.revision, at: row.revision, ...(row.label ? { label: row.label } : {}), agent: !!row.author && row.author !== PERSON };
+    const label = row.label || (row.restores === undefined ? "" : "Go back");
+    const made: Step = { root: row.revision, at: row.revision, ...(label ? { label } : {}), agent: !!row.author && row.author !== PERSON, ...(row.restores === undefined ? {} : { restores: row.restores }) };
     if (row.kind === "undo") {
       const i = done.findLastIndex((s) => s.at === row.undoes);
       // Not among the rows known: it was made before the opening, and another client took it back.
@@ -82,11 +89,13 @@ export function stepsOf(floor: number, head: number, rows: ReadonlyMap<number, R
       const i = undone.findLastIndex((s) => s.root === root);
       done.push({ ...((i < 0 ? undone.pop() : undone.splice(i)[0]) ?? made), at: row.revision });
     } else if (row.kind === "edit") {
-      const back = /^back-(\d+)-/.exec(id);
+      const back = /^back-(\d+)(?:\.(\d+))?-/.exec(id);
       if (back) {
         const group = lost.find((g) => g.by === Number(back[1]));
         made.agent = !!group?.steps.some((s) => s.agent);
-        lost = lost.filter((g) => g !== group);
+        // The first ones made are the last in it.
+        const left = group && back[2] ? group.steps.slice(0, -Number(back[2])) : [];
+        lost = lost.flatMap((g) => (g !== group ? [g] : left.length ? [{ ...g, steps: left }] : []));
       }
       done.push(made);
       if (id.startsWith("aside-") || !undone.length) continue;

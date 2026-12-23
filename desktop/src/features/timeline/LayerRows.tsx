@@ -126,6 +126,9 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   // While something is picked for the agent, the selection stays as it is, as for clips.
   const picking = useEditor((s) => s.picking !== null);
   const open = useEditor((s) => s.openLayerGroups);
+  const stored = useEditor((s) => s.project?.sequence.layerGroups);
+  /** When a group's own keys are, which move all of it, by its path. */
+  const groupKeys = useMemo(() => new Map((stored ?? []).flatMap((g) => (g.keyframes?.length ? [[g.path, [...new Set(g.keyframes.flatMap((t) => t.keys.map((k) => k.at)))]] as const] : []))), [stored]);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** Let go: it stays where it is until the project says so too, and says nothing any more. */
   const [letGo, setLet] = useState(false);
@@ -244,6 +247,8 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                 <Bar
                   key={bar.key}
                   bar={bar}
+                  keys={bar.group === undefined ? undefined : groupKeys.get(bar.group)}
+                  by={drag && bar.layers.some((l) => drag.layers.has(l.id)) ? drag.by : 0}
                   ppf={ppf}
                   fps={fps}
                   headerWidth={headerWidth}
@@ -270,7 +275,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
   );
 });
 
-const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
+const Bar = memo(function Bar({ bar, keys, by, ppf, fps, headerWidth, selected, open, picking, sticks, onMenu, onGrab }: { bar: LayerBar; /** When the group's own keys are, and how far a hand has moved them. */ keys: readonly Frames[] | undefined; by: Frames; ppf: number; fps: number; headerWidth: number; selected: boolean; open: boolean; picking: boolean; sticks: boolean; onMenu: (menu: OpenMenu) => void; onGrab: (e: ReactPointerEvent, bar: LayerBar, grip: Grip) => void }) {
   const api = useEditorApi();
   const onSelect = () => (picking ? api.getState().completePick(layersTarget(bar.label, bar.layers)) : api.getState().selectLayers(bar.layers.map((l) => l.id), bar.key));
   const onToggle = bar.items ? () => api.getState().toggleLayerGroup(bar.key) : undefined;
@@ -279,7 +284,7 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
   const zone = trimZoneWidth(width);
   const many = bar.layers.length > 1 && !bar.colors;
   const [hidden, locked] = [stateOf(bar.layers, "hidden"), stateOf(bar.layers, "locked")];
-  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}`;
+  const what = `${picking ? "Pick " : ""}${bar.label}, ${bar.layers.length === 1 ? (bar.layers[0]!.kind === "text" ? "text" : "graphic") : `${bar.layers.length} layers`}, ${formatCompact(bar.start, fps)} to ${formatCompact(bar.end, fps)}${hidden === true ? ", hidden" : ""}${locked === true ? ", locked" : ""}${keys ? ", animated" : ""}`;
   return (
     <div
       className={css.bar}
@@ -340,6 +345,10 @@ const Bar = memo(function Bar({ bar, ppf, fps, headerWidth, selected, open, pick
           </span>
         )}
       </span>
+      {/* As a title's keys, at its foot. */}
+      {keys?.map((at) => (
+        <span key={at} className={styles.keyframe} style={{ left: timeToX(at + by - bar.start, ppf) }} data-group-key aria-hidden />
+      ))}
       {!picking && locked === false && zone > 0 && (
         <>
           <span className={styles.handle} style={{ width: zone }} data-edge="start" aria-hidden />

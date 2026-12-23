@@ -31,7 +31,7 @@ function BothButton({ panel, stack }: { panel: PanelId; stack: Stack }) {
     return !!a && !!p && a.side === p.side && a.stackIndex + 1 === p.stackIndex;
   });
   const other = panel === "agent" ? "properties" : "agent";
-  const together = stack.tabs.includes(other) && panel !== "media";
+  const together = stack.tabs.includes(other) && (panel === "agent" || panel === "properties");
   if (!together && !(apart && panel === "agent")) return null;
   const press = () => {
     const l = useLayout.getState();
@@ -117,7 +117,7 @@ export function StackView({
 
   return (
     <div className={styles.stack} style={style} id={stackId(side, stackIndex)} data-dock-stack={`${side}:${stackIndex}`} data-lifted={(dragging && strip.length === 1 && strip[0] === dragging) || undefined}>
-      <div className={styles.header} data-dock-header data-side={side} data-several={strip.length > 1 || undefined}>
+      <div className={styles.header} data-dock-header data-side={side} data-several={strip.length > 1 || undefined} data-many={strip.length > 2 || undefined}>
         <div className={styles.tabs} data-single={strip.length === 1 || undefined} role="tablist" aria-label={`${names(strip)} panels`} onKeyDown={onTabKey}>
           {strip.map((panel) => {
             const tab = (
@@ -158,7 +158,9 @@ export function StackView({
           {stack.active === "agent" && <AgentHeaderActions />}
           {/* The active panel can put its own actions here (Media's Import). */}
           <span className={styles.slot} key={stack.active} ref={slotRef} />
-          <BothButton panel={stack.active} stack={stack} />
+          <span className={styles.both}>
+            <BothButton panel={stack.active} stack={stack} />
+          </span>
           {/* The left side closes from the rail, or its button in the top bar. */}
           {first && side === "right" && (
             <IconButton id="collapse-right" label="Collapse right panel" onClick={() => onCollapse(side)}>

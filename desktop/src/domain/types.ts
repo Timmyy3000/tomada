@@ -356,6 +356,8 @@ export interface AgentActivity {
   asks: AgentAsk[];
   /** Edits that landed on the timeline in this turn. */
   edits: number;
+  /** Which steps of the project's history those were, as far as the tools said. */
+  landed?: number[];
   error?: string;
 }
 

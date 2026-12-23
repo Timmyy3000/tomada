@@ -22,7 +22,9 @@ describe("Undo in the editor top bar (decision 0037)", () => {
     // Before the save state, whose words change length, so the buttons stay where they are.
     const redo = within(top).getByRole("button", { name: "Redo" });
     expect(undo.nextElementSibling).toBe(redo);
-    expect(redo.nextElementSibling).toBe(within(top).getByText(/Not saved to disk|Saved/).closest("[role=status]"));
+    const history = within(top).getByRole("button", { name: "History" });
+    expect(redo.nextElementSibling).toBe(history);
+    expect(history.nextElementSibling).toBe(within(top).getByText(/Not saved to disk|Saved/).closest("[role=status]"));
     expect(redo).toBeDisabled();
     // The timeline toolbar no longer carries it.
     expect(within(screen.getByRole("toolbar", { name: "Timeline tools" })).queryByRole("button", { name: "Undo" })).toBeNull();

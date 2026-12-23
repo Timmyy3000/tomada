@@ -522,6 +522,17 @@ describe("text and graphics on the timeline", () => {
   describe("a group the project has", () => {
     const PAGE = RAW.map((l) => (l.id.startsWith("line-") ? { ...l, group: l.id === "line-are-3" ? "page/end" : "page" } : l));
 
+    it("shows when its own keys are, at its foot, as a title does", async () => {
+      await setup(null, PAGE, [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "1", value: 1 }, { at: "3", value: 2 }] }, { property: "opacity", keys: [{ at: "3", value: 1 }] }] }] as unknown as EngineLayerGroup[]);
+      const page = bar(/^page, 3 layers.*, animated$/);
+      const keys = [...page.querySelectorAll<HTMLElement>("[data-group-key]")].map((k) => parseFloat(k.style.left));
+      expect(keys).toHaveLength(2);
+      // It begins at frame 30, as its first key; the other is at 90, of 30 to 100.
+      expect(keys[0]).toBe(0);
+      expect(keys[1]! / parseFloat(page.style.width)).toBeCloseTo(60 / 70, 1);
+      expect(document.querySelectorAll("[data-group-key]")).toHaveLength(2);
+    });
+
     it("is one row that opens in place", async () => {
       await setup(null, PAGE);
       expect(bar(/^page, 3 layers/)).toBeTruthy();
