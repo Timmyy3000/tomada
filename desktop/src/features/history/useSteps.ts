@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HistoryRow } from "../../domain/history";
+import type { Sequence } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 
 interface Known {
   project: string;
+  /** The film they were read for: with another one on screen, its newest steps may be missing. */
+  film: Sequence | undefined;
   /** The newest first, without a gap. */
   rows: HistoryRow[];
   /** What to ask for the ones before them. */
@@ -15,9 +18,9 @@ const same = (a: HistoryRow, b: HistoryRow) => a.id === b.id && a.at === b.at &&
 /**
  * The open project's steps, the newest first, read while `shown`: the newest again with every change of the film, and
  * older ones when asked. The engine only ever adds steps, so what is known stays; another file at the same place is
- * read from the start.
+ * read from the start. `film` is the one the rows go up to: until it is the one on screen, they are being read.
  */
-export function useSteps(shown: boolean): { rows: HistoryRow[] | null; more: (() => void) | null; failed: boolean; again: () => void } {
+export function useSteps(shown: boolean): { rows: HistoryRow[] | null; film: Sequence | undefined; more: (() => void) | null; failed: boolean; again: () => void } {
   const api = useEditorApi();
   const project = useEditor((s) => s.project?.id);
   const film = useEditor((s) => s.project?.sequence);
@@ -45,11 +48,11 @@ export function useSteps(shown: boolean): { rows: HistoryRow[] | null; more: (()
         if (stopped) return;
         const top = old?.rows[0];
         const i = top ? page.rows.findIndex((r) => r.id === top.id) : -1;
-        if (i >= 0 && same(page.rows[i]!, top!)) now = { project, rows: [...fresh, ...page.rows.slice(0, i), ...old!.rows], next: old!.next };
+        if (i >= 0 && same(page.rows[i]!, top!)) now = { project, film, rows: [...fresh, ...page.rows.slice(0, i), ...old!.rows], next: old!.next };
         else {
           fresh.push(...page.rows);
           // Nothing known yet, or it isn't of this file: the newest are enough to begin with.
-          if (!top || i >= 0 || page.next === undefined || fresh.at(-1)!.id < top.id) now = { project, rows: fresh, next: page.next };
+          if (!top || i >= 0 || page.next === undefined || fresh.at(-1)!.id < top.id) now = { project, film, rows: fresh, next: page.next };
           before = page.next;
         }
       }
@@ -81,5 +84,5 @@ export function useSteps(shown: boolean): { rows: HistoryRow[] | null; more: (()
       .finally(() => (asked.current = false));
   }, [api]);
 
-  return { rows: mine?.rows ?? null, more: failed || mine?.next === undefined ? null : older, failed, again: useCallback(() => setTries((n) => n + 1), []) };
+  return { rows: mine?.rows ?? null, film: mine?.film, more: failed || mine?.next === undefined ? null : older, failed, again: useCallback(() => setTries((n) => n + 1), []) };
 }

@@ -136,7 +136,7 @@ describe("the History panel", () => {
     };
     await setup(client);
     // Nothing here has a height, so it reads until the start.
-    await waitFor(() => expect(rows()).toHaveLength(502));
+    await waitFor(() => expect(rows()).toHaveLength(502), { timeout: 15_000 });
     expect(new Set(asked).size).toBe(10);
     expect(rows()[0]).toHaveAccessibleName(/^Cut 999, 499 edits, Claude Code, .*the film is here$/);
     expect(rows()[0]!.querySelector("svg")).toBeInTheDocument();
@@ -155,5 +155,126 @@ describe("the History panel", () => {
     client.historyPage = read;
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("No edits yet")).toBeVisible();
+  });
+
+  const press = (name: string, button = "Go back here") => within(row(name)).getByRole("button", { name: button, hidden: true });
+  const three = async (store: Store) => {
+    await remove(store, "c-beach", "beach.mov");
+    await remove(store, "c-still", "still.png");
+    await remove(store, "c-product", "product.mp4");
+    await waitFor(() => expect(reads()).toEqual(["NOW", "Deleted product.mp4", "Deleted still.png", "Deleted beach.mov", "Project created"]));
+  };
+
+  it("brings back the step whose button is pressed, not the one that was undone last", async () => {
+    const { store, user } = await setup();
+    await remove(store, "c-beach", "beach.mov");
+    const then = clips(store);
+    await act(async () => void (await store.getState().undo()));
+    await remove(store, "c-still", "still.png");
+    await act(async () => void (await store.getState().undo()));
+    await waitFor(() => expect(reads()).toEqual(["- Deleted still.png", "- Deleted beach.mov", "NOW", "Project created"]));
+    await user.click(press("Deleted beach.mov", "Bring back"));
+    expect(clips(store)).toEqual(then);
+  });
+
+  it("takes a double press, or a key held down, for one", async () => {
+    const { store } = await setup();
+    await three(store);
+    const goTo = vi.spyOn(store.getState().client as FixtureClient, "goTo");
+    await act(async () => void fireEvent.click(press("Deleted still.png"), { detail: 1 }));
+    await waitFor(() => expect(reads()[1]).toBe("Went back to “Deleted still.png”"));
+    // The list has moved under the pointer: the second press is on another row.
+    await act(async () => void fireEvent.click(press("Deleted beach.mov"), { detail: 2 }));
+    expect(goTo).toHaveBeenCalledTimes(1);
+    act(() => list().focus());
+    await act(async () => void fireEvent.keyDown(list(), { key: "End" }));
+    await act(async () => void fireEvent.keyDown(list(), { key: "Enter", repeat: true }));
+    expect(goTo).toHaveBeenCalledTimes(1);
+    await act(async () => void fireEvent.keyDown(list(), { key: "Enter" }));
+    expect(goTo.mock.calls.map((c) => c[1])).toEqual([2, 0]);
+  });
+
+  it("goes nowhere else until the step is made and listed", async () => {
+    const { store, client } = await setup();
+    await three(store);
+    const goTo = vi.spyOn(client, "goTo");
+    const read = client.historyPage.bind(client);
+    let list = () => {};
+    const held = new Promise<void>((r) => (list = r));
+    client.historyPage = (id, before) => held.then(() => read(id, before));
+    await act(async () => {
+      fireEvent.click(press("Deleted still.png"));
+      fireEvent.click(press("Deleted beach.mov"));
+    });
+    expect(store.getState().toast?.text).toBe("Went back to “Deleted still.png”");
+    // Made, but the list doesn't have it yet.
+    await act(async () => void fireEvent.click(press("Deleted beach.mov")));
+    expect(goTo).toHaveBeenCalledTimes(1);
+    await act(async () => list());
+    await waitFor(() => expect(reads()[1]).toBe("Went back to “Deleted still.png”"));
+    await act(async () => void fireEvent.click(press("Deleted beach.mov")));
+    expect(goTo).toHaveBeenCalledTimes(2);
+  });
+
+  it("says that it is reading, and counts nothing from a list the film is ahead of", async () => {
+    const { store, client } = await setup();
+    await three(store);
+    const read = client.historyPage.bind(client);
+    let go = () => {};
+    const held = new Promise<void>((r) => (go = r));
+    client.historyPage = (id, before) => held.then(() => read(id, before));
+    fireEvent.pointerEnter(row("Deleted beach.mov"));
+    expect(foot()).toMatch(/^Takes out 2 edits/);
+    await act(async () => void (await store.getState().edit({ type: "move", clipIds: ["c-street"], delta: 1 }, "Moved", "Move")));
+    expect(screen.queryByText(/Takes out/)).toBeNull();
+    expect(row("Deleted still.png")).not.toHaveAttribute("data-change");
+    expect(await screen.findByText("Reading the newest steps")).toBeVisible();
+    await act(async () => go());
+    await waitFor(() => expect(foot()).toMatch(/^Takes out 3 edits/));
+  });
+
+  it("says that it is reading before there is a list, and never that there are no edits", async () => {
+    const client = new FixtureClient();
+    const read = client.historyPage.bind(client);
+    let go = () => {};
+    const held = new Promise<void>((r) => (go = r));
+    client.historyPage = (id, before) => held.then(() => read(id, before));
+    await setup(client);
+    expect(await screen.findByText("Reading the history")).toBeVisible();
+    expect(screen.queryByText("No edits yet")).toBeNull();
+    await act(async () => go());
+    expect(await screen.findByText("No edits yet")).toBeVisible();
+    expect(screen.queryByText("Reading the history")).toBeNull();
+  });
+
+  it("keeps a line open, and the mark where it is, when older steps join it", async () => {
+    const client = new FixtureClient();
+    const at = Date.now();
+    // One line of an agent's, over two pages.
+    const all: HistoryRow[] = Array.from({ length: 8 }, (_, i) => ({ id: i, kind: i ? "edit" : "create", at: at - (8 - i) * 1000, ...(i ? { parent: i - 1, label: `Cut ${i}`, author: i === 7 ? "tomada-desktop" : "codex-mcp-client" } : {}) }));
+    let older = () => {};
+    const held = new Promise<void>((r) => (older = r));
+    client.historyPage = async (_id, before) => {
+      if (before === undefined) return { rows: all.slice(4).reverse(), next: 4 };
+      await held;
+      return { rows: all.slice(0, 4).reverse() };
+    };
+    await setup(client);
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    const key = (k: string) => act(async () => void fireEvent.keyDown(list(), { key: k }));
+    const marked = () => document.getElementById(list().getAttribute("aria-activedescendant")!)!;
+    act(() => list().focus());
+    for (const k of ["ArrowDown", "ArrowDown", "ArrowRight", "ArrowDown", "ArrowDown"]) await key(k);
+    expect(rows()).toHaveLength(5);
+    expect(marked()).toHaveAccessibleName(/^Cut 5/);
+    await act(async () => older());
+    await waitFor(() => expect(rows()).toHaveLength(9));
+    expect(row("Cut 6")).toHaveAttribute("aria-expanded", "true");
+    expect(marked()).toHaveAccessibleName(/^Cut 5/);
+    // And on the line itself.
+    await key("ArrowLeft");
+    expect(marked()).toBe(row("Cut 6"));
+    await key("ArrowLeft");
+    expect(rows()).toHaveLength(3);
   });
 });

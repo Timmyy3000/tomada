@@ -23,6 +23,37 @@ interface Item {
   child: boolean;
 }
 
+/**
+ * A line, or a step in an open one, by a step it holds: a line's key changes when older steps join it, and what is open
+ * or marked stays so.
+ */
+interface Mark {
+  id: number;
+  child: boolean;
+}
+const markOf = (i: Item): Mark => ({ id: i.steps[0]!.id, child: i.child });
+const holds = (steps: readonly HistoryRow[], id: number) => steps.some((r) => r.id === id);
+/** The item marked; when a step's line has been closed, that line. */
+const marked = (items: readonly Item[], m: Mark | null): Item | undefined =>
+  m ? ((m.child ? items.find((i) => i.child && i.steps[0]!.id === m.id) : undefined) ?? items.find((i) => !i.child && holds(i.steps, m.id))) : undefined;
+
+/** A read that takes longer than this (ms) is said to be under way. */
+const SLOW = 300;
+
+/** Whether `is` has been so for a moment: what is over at once isn't worth saying. */
+function useSlow(is: boolean): boolean {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!is) return undefined;
+    const t = setTimeout(() => setSlow(true), SLOW);
+    return () => {
+      clearTimeout(t);
+      setSlow(false);
+    };
+  }, [is]);
+  return is && slow;
+}
+
 /** How near its end (px) the list asks for older steps. */
 const NEAR = 400;
 
@@ -34,7 +65,10 @@ export function HistoryPanel() {
   const api = useEditorApi();
   const shown = useLayout((l) => isVisible(l.layout, "history"));
   const slot = useHeaderSlots((s) => s.slots.history);
-  const { rows, more, failed, again } = useSteps(shown);
+  const { rows, film: readFor, more, failed, again } = useSteps(shown);
+  /** The newest steps are still to come: what the list says of now may not be so any more. */
+  const behind = useEditor((s) => s.project?.sequence) !== readFor;
+  const reading = useSlow(shown && behind && !failed);
   // The chats change with every word an agent writes; what matters here only with each edit it makes.
   const landed = useEditor((s) => s.chats.flatMap((c) => c.messages.flatMap((m) => (m.activity?.landed ? [`${m.id}:${m.activity.landed.length}`] : []))).join());
   const lines = useMemo(() => linesOf(rows ?? [], requestsOf(api.getState().chats)), [api, rows, landed]);
@@ -44,25 +78,26 @@ export function HistoryPanel() {
   /** The newest edit that is in the film: it is as it was right after that one. */
   const top = film.size ? Math.max(...film) : 0;
 
-  const [open, setOpen] = useState<readonly string[]>([]);
-  const [over, setOver] = useState<string | null>(null);
-  const [active, setActive] = useState<string | null>(null);
+  const [open, setOpen] = useState<readonly number[]>([]);
+  const [over, setOver] = useState<Mark | null>(null);
+  const [active, setActive] = useState<Mark | null>(null);
   const [keyboard, setKeyboard] = useState(false);
   const list = useRef<HTMLElement>(null);
 
+  const isOpen = (steps: readonly HistoryRow[]) => open.some((id) => holds(steps, id));
   const items = useMemo(
     () =>
       lines.flatMap((l): Item[] => [
         { key: l.key, name: l.name, steps: l.rows, child: false },
-        ...(open.includes(l.key) && l.rows.length > 1 ? l.rows.map((r): Item => ({ key: `${l.key}/${r.id}`, name: rowName(r), steps: [r], child: true })) : []),
+        ...(l.rows.length > 1 && isOpen(l.rows) ? l.rows.map((r): Item => ({ key: `${l.key}/${r.id}`, name: rowName(r), steps: [r], child: true })) : []),
       ]),
-    [lines, open],
+    [lines, open], // eslint-disable-line react-hooks/exhaustive-deps
   );
-  const at = Math.max(0, items.findIndex((i) => i.key === active));
+  const at = Math.max(0, items.indexOf(marked(items, active)!));
   const current = items[at];
-  const pointed = items.find((i) => i.key === over) ?? (keyboard ? current : undefined);
+  const pointed = marked(items, over) ?? (keyboard ? current : undefined);
   const isHere = (i: Item) => i.steps[0]!.id === top;
-  const change = useMemo(() => (pointed && pointed.steps[0]!.id !== top ? difference(known, head, pointed.steps[0]!.id) : undefined), [pointed, known, head, top]);
+  const change = useMemo(() => (!behind && pointed && pointed.steps[0]!.id !== top ? difference(known, head, pointed.steps[0]!.id) : undefined), [behind, pointed, known, head, top]);
   const [out, back] = useMemo(() => [new Set(change?.out.map((r) => r.id)), new Set(change?.back.map((r) => r.id))], [change]);
 
   // A short list, or one of few long lines, doesn't scroll: it asks by itself until it does.
@@ -75,20 +110,25 @@ export function HistoryPanel() {
   });
   useLayoutEffect(() => {
     if (keyboard && current) document.getElementById(idOf(current.key))?.scrollIntoView?.({ block: "nearest" });
-  }, [keyboard, current?.key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [keyboard, active]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** The last one asked for. Until it is made and listed, the rows under the pointer are about to move: no other is taken. */
+  const going = useRef<"asked" | "made" | null>(null);
   const goTo = (item: Item) => {
     const step = item.steps[0]!;
     if (step.id === top) return;
     const s = api.getState();
-    // The one Redo would make again is just that; anything else is a step of its own.
-    const undone = (rows ?? []).filter((r) => r.kind === "edit" && r.id > top && r.id <= step.id);
-    void (undone.length === 1 && s.canRedo ? s.redo() : s.goTo(step.id, step.kind === "create" ? "the start" : `“${item.name}”`));
+    if (going.current === "asked" || (going.current === "made" && readFor !== s.project?.sequence)) return;
+    going.current = "asked";
+    void s.goTo(step.id, step.kind === "create" ? "the start" : `“${item.name}”`).then(
+      (did) => (going.current = did ? "made" : null),
+      () => (going.current = null),
+    );
     setActive(null);
     setOver(null);
     if (list.current) list.current.scrollTop = 0;
   };
-  const flip = (key: string) => setOpen((o) => (o.includes(key) ? o.filter((k) => k !== key) : [...o, key]));
+  const flip = ({ steps }: Item) => setOpen((o) => (o.some((id) => holds(steps, id)) ? o.filter((id) => !holds(steps, id)) : [...o, steps[0]!.id]));
   const latest = useRef({ goTo, flip });
   latest.current = { goTo, flip };
   /** The same for as long as the panel lives, so a row draws again only for what it shows. */
@@ -96,10 +136,10 @@ export function HistoryPanel() {
     () => ({
       go: (i: Item) => latest.current.goTo(i),
       press: (i: Item) => {
-        setActive(i.key);
-        if (i.steps.length > 1) latest.current.flip(i.key);
+        setActive(markOf(i));
+        if (i.steps.length > 1) latest.current.flip(i);
       },
-      point: setOver,
+      point: (i: Item) => setOver(markOf(i)),
     }),
     [],
   );
@@ -107,22 +147,23 @@ export function HistoryPanel() {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.ctrlKey || e.altKey || e.metaKey || !current) return;
     const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[e.key];
-    const isOpen = open.includes(current.key);
+    // A key held down is one press: the next would be for the row that has come under the mark.
+    if (e.key === "Enter" && e.repeat) return e.preventDefault();
     // The first key only shows where it is: nothing is done to a step that wasn't marked.
     if (!keyboard && ["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
-      setActive(current.key);
+      setActive(markOf(current));
       setKeyboard(true);
       setOver(null);
       e.preventDefault();
       return;
     }
-    if (to !== undefined) setActive(items[Math.min(Math.max(to, 0), items.length - 1)]!.key);
+    if (to !== undefined) setActive(markOf(items[Math.min(Math.max(to, 0), items.length - 1)]!));
     else if (e.key === "Enter") goTo(current);
     else if (e.key === "ArrowRight") {
-      if (current.steps.length > 1 && !isOpen) flip(current.key);
+      if (current.steps.length > 1 && !isOpen(current.steps)) flip(current);
     } else if (e.key === "ArrowLeft") {
-      if (isOpen) flip(current.key);
-      else if (current.child) setActive(current.key.split("/")[0]!);
+      if (current.child) setActive({ ...markOf(current), child: false });
+      else if (isOpen(current.steps)) flip(current);
     } else return;
     setKeyboard(true);
     setOver(null);
@@ -136,7 +177,7 @@ export function HistoryPanel() {
     slot,
   );
   const nothing = !!rows && !lines.some((l) => l.rows[0]!.kind === "edit") && !more;
-  const [says, about] = change === undefined ? ["Nothing is ever deleted", "Going back is one step, and one Undo takes it back."] : inWords(change);
+  const [says, about] = reading ? ["Reading the newest steps", "Your film is up to date. This list will be in a moment."] : change === undefined ? ["Nothing is ever deleted", "Going back is one step, and one Undo takes it back."] : inWords(change);
   /** The first line with something of the film in it: "Now" is above it. */
   const now = items.find((i) => !i.child && (i.steps[0]!.kind === "create" || i.steps.some((r) => film.has(r.id))))?.key;
   let day = "Today";
@@ -150,7 +191,13 @@ export function HistoryPanel() {
           <Button onClick={again}>Try again</Button>
         </div>
       )}
-      {nothing && (
+      {reading && (!rows || nothing) && (
+        <div className={styles.empty} role="status">
+          <b>Reading the history</b>
+          Your film is ready to edit meanwhile.
+        </div>
+      )}
+      {nothing && !reading && (
         <div className={styles.empty}>
           <b>No edits yet</b>
           Every edit you or an agent makes is listed here. You can go back to any of them.
@@ -183,7 +230,7 @@ export function HistoryPanel() {
               item={i}
               now={i.key === now}
               day={heading}
-              open={i.steps.length > 1 ? open.includes(i.key) : undefined}
+              open={i.steps.length > 1 ? isOpen(i.steps) : undefined}
               held={i.steps[0]!.kind === "create" ? 1 : inside}
               here={isHere(i)}
               undoneLast={i.steps[0]!.id > top}
@@ -235,7 +282,7 @@ const Row = memo(function Row({
   active: boolean;
   /** What going where is pointed at would do to it. */
   change: "out" | "back" | undefined;
-  act: { go: (i: Item) => void; press: (i: Item) => void; point: (key: string) => void };
+  act: { go: (i: Item) => void; press: (i: Item) => void; point: (i: Item) => void };
 }) {
   const step = item.steps[0]!;
   const n = item.steps.length;
@@ -270,7 +317,7 @@ const Row = memo(function Row({
         data-here={here || undefined}
         data-active={active || undefined}
         data-change={change}
-        onPointerEnter={() => act.point(item.key)}
+        onPointerEnter={() => act.point(item)}
         onClick={() => act.press(item)}
       >
         {!item.child && <span className={styles.mark}>{Mark && <Mark size={14} />}</span>}
@@ -289,7 +336,8 @@ const Row = memo(function Row({
             className={styles.go}
             onClick={(e) => {
               e.stopPropagation();
-              act.go(item);
+              // The second press of two would be on whatever row is there by then.
+              if (e.detail < 2) act.go(item);
             }}
           >
             {undoneLast ? "Bring back" : "Go back here"}
