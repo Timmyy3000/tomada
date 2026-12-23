@@ -55,7 +55,7 @@ impl Workspace {
             // A picture that holds still takes no decoder.
             for hash in Some(&c.media).filter(|_| !c.still).into_iter().chain(c.mask.as_ref().and_then(|m| m.matte.as_ref())) {
                 let Some(video) = library.get(hash).and_then(|media| media.info.video.as_ref()) else { continue };
-                let pixels = u64::from(video.width) * u64::from(video.height);
+                let pixels = budget::weight(u64::from(video.width) * u64::from(video.height), c.clear && *hash == c.media);
                 turns.push((c.start.minus(Time::int(AHEAD_SECONDS))?, true, pixels));
                 turns.push((c.start.plus(c.duration)?, false, pixels));
             }
@@ -141,11 +141,12 @@ impl Workspace {
             }
             let c = &tl.clips[*clip];
             let matte = mask::matte_frame(tl, *clip, &film.library, *source, at)?.map(|(_, frame)| frame).zip(c.mask.as_ref().and_then(|m| m.matte.as_ref()));
-            for (frame, hash) in Some((*source, &c.media)).filter(|_| !c.still).into_iter().chain(matte) {
+            for (frame, hash, own) in Some((*source, &c.media, true)).filter(|_| !c.still).into_iter().chain(matte.map(|(frame, hash)| (frame, hash, false))) {
                 let Some(media) = film.library.get(hash) else { continue };
                 let Some(video) = media.info.video.as_ref() else { continue };
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
-                shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height }, frame, at));
+                let clear = clear_of(c, video).filter(|_| own);
+                shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height, clear }, frame, at));
             }
         }
         Ok(shown)
@@ -259,7 +260,8 @@ impl Workspace {
             for (k, stack) in (0..).zip(timeline::stacks(tl, &film.library, film.state.canvas, 0, film.frames)?) {
                 for (clip, source) in stack {
                     let c = &tl.clips[clip];
-                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still).into_iter().chain(mask::matte_frame(tl, clip, &film.library, source, k)?) {
+                    // A small copy has no transparency: a video with some is waited for.
+                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still && !c.clear).into_iter().chain(mask::matte_frame(tl, clip, &film.library, source, k)?) {
                         plan.entry((hash, source.div_euclid(PIECE) * PIECE)).or_insert((k, k)).1 = k;
                     }
                 }
@@ -276,7 +278,7 @@ impl Workspace {
         for (_, (hash, first)) in next {
             let Some(media) = film.library.get(&hash) else { continue };
             let (Some(video), Ok(file)) = (media.info.video.as_ref(), self.locate_in(&media.info, &mut folders)) else { continue };
-            let of = Source { media: hash, file, width: video.width, height: video.height };
+            let of = Source { media: hash, file, width: video.width, height: video.height, clear: None };
             let last = (first + PIECE).min(media.index.pts.len() as i64) - 1;
             if last < first || self.ask_matrices(&film.library, [&of].into_iter()).is_err() {
                 continue;
@@ -318,13 +320,13 @@ impl Workspace {
             return Ok(None);
         }
         let shown = self.live_shown(film, frame, frame + 1)?;
-        if shown.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.media, *source).is_some()) {
+        if shown.iter().all(|(of, source, _)| self.warm.ready(of, *source) || self.sources.get(&of.name(), *source).is_some()) {
             return Ok(None);
         }
         let mut soft = HashMap::new();
         for (of, source, _) in shown {
-            let Some(picture) = self.small.get(&of.media, source) else { return Ok(None) };
-            soft.insert((of.media, source), Arc::new(picture));
+            let Some(picture) = self.small.get(&of.name(), source) else { return Ok(None) };
+            soft.insert((of.name(), source), Arc::new(picture));
         }
         self.soft = Some(soft);
         let drawn = self.live_frame(film, frame, view);

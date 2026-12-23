@@ -45,7 +45,7 @@ fn state(ws: &mut Workspace) -> (i64, String) {
 
 /// A clip placed without an id, so the engine names it.
 fn place(media: &str, track: u32, start: Time) -> Op {
-    Op::AddClip { id: None, media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration: Time::int(3), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: None, media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration: Time::int(3), gains: vec![], resampler: None, framing: None, still: false, clear: false }
 }
 
 /// What a branch says undo and redo would do: whether each can, and the label of the edit it would act on.

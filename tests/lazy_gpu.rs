@@ -43,7 +43,7 @@ fn a_source_frame_preview_starts_no_gpu_and_a_repeat_is_written_from_memory() {
     let mut ws = root.cached();
     ws.project_create_timeline(P, 64, 36, Time::int(30), None).unwrap();
     let pic = ws.media_import(P, "pic.mp4").unwrap().hash;
-    let clip = Op::AddClip { id: Some("v".into()), media: pic, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false };
+    let clip = Op::AddClip { id: Some("v".into()), media: pic, stream: Stream::Video, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, clear: false };
     let made = ws.edit_apply(P, 0, &[clip], None, None).unwrap();
 
     let first = ws.render_frame_png(P, "a.png", None, 10, true).unwrap();

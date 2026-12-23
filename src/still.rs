@@ -115,6 +115,7 @@ pub fn probe(file: &Path, demuxer: &str, hash: &str, name: &str, path: &str, byt
         start: Time::ZERO,
         end: Time::int(1),
         still: Some(Still { clear, turned }),
+        clear: false,
     };
     // Read once, small: a file that cannot be is refused now, and one with nothing clear in it is as good as solid.
     let mut solid = true;
@@ -226,7 +227,7 @@ mod tests {
     use super::*;
 
     fn video(width: u32, height: u32) -> VideoInfo {
-        VideoInfo { width, height, frames: 1, frame_rate: Time::int(1), codec: String::new(), start: Time::ZERO, end: Time::int(1), still: None }
+        VideoInfo { width, height, frames: 1, frame_rate: Time::int(1), codec: String::new(), start: Time::ZERO, end: Time::int(1), still: None, clear: false }
     }
 
     #[test]

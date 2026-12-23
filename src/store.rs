@@ -1358,8 +1358,23 @@ pub fn redo(conn: &mut Connection, branch: &str, expected: i64, author: Option<&
     Ok(Redo { revision, redone_revision: target, state_hash: hash, label: again.label.clone(), changes })
 }
 
+/// How engines before contract 0.50.0 began to tell of a video with
+/// transparency, which they did not draw.
+const NOT_DRAWN: &str = "this video has transparency, which is not drawn";
+
+/// A media record. In one from before contract 0.50.0 only a warning says that
+/// a video has transparency.
+fn media_info(record: &str) -> Result<MediaInfo> {
+    let mut info: MediaInfo = json(record, "media record")?;
+    if let (Some(video), Some(told)) = (info.video.as_mut(), info.warnings.iter_mut().find(|w| w.starts_with(NOT_DRAWN))) {
+        video.clear = true;
+        *told = "this video has transparency. A clip of it that an older Tomada added shows as a whole rectangle: remove it and add it again to show the transparency, and leave out a matte made of it".to_string();
+    }
+    Ok(info)
+}
+
 fn media_row(info: String, index: String) -> Result<Media> {
-    Ok(Media { info: json(&info, "media record")?, index: json(&index, "media index")? })
+    Ok(Media { info: media_info(&info)?, index: json(&index, "media index")? })
 }
 
 fn media_one(conn: &Connection, hash: &str) -> Result<Option<Media>> {
@@ -1374,7 +1389,7 @@ pub fn media_infos(conn: &Connection) -> Result<Vec<MediaInfo>> {
     let rows = q.query_map([], |r| r.get::<_, String>(0)).map_err(db)?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(json(&row.map_err(db)?, "media record")?);
+        out.push(media_info(&row.map_err(db)?)?);
     }
     Ok(out)
 }

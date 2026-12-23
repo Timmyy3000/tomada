@@ -59,8 +59,8 @@ fn build(ws: &mut Workspace) -> i64 {
     let a = ws.media_import(P, "0.wav").unwrap().hash;
     let b = ws.media_import(P, "1.wav").unwrap().hash;
     let ops = [
-        Op::AddClip { id: Some("a".into()), media: a, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false },
-        Op::AddClip { id: Some("b".into()), media: b, stream: Stream::Audio, track: 1, start: Time::new(1, 3).unwrap(), source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false },
+        Op::AddClip { id: Some("a".into()), media: a, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false },
+        Op::AddClip { id: Some("b".into()), media: b, stream: Stream::Audio, track: 1, start: Time::new(1, 3).unwrap(), source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false, clear: false },
         serde_json::from_value(json!({ "op": "set_fade", "clip": "b", "fade_in": "1/10", "fade_out": "1/7" })).unwrap(),
         Op::SetClipGain { clip: "b".into(), gain_db: -2.5 },
         Op::SetMasterGain { gain_db: -1.25 },
@@ -158,7 +158,7 @@ fn cached_windows_join_across_decoded_pieces() {
     let mut ws = Workspace::new(&root.0).unwrap();
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
     let long = ws.media_import(P, "2.wav").unwrap().hash;
-    let clip = Op::AddClip { id: Some("long".into()), media: long, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(5, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false };
+    let clip = Op::AddClip { id: Some("long".into()), media: long, stream: Stream::Audio, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(5, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false, clear: false };
     let revision = ws.edit_apply(P, 0, &[clip], None, None).unwrap().revision;
     let reference = ws.render_audio(P, "clean.wav", &MixOptions { clean: true, overwrite: true, ..MixOptions::default() }).unwrap();
     let whole = std::fs::read(&reference.path).unwrap()[audio::WAV_HEADER..].to_vec();

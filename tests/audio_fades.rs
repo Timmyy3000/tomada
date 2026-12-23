@@ -73,7 +73,7 @@ fn a_fade_touches_only_its_own_samples() {
     let mut ws = Workspace::without_cache(&root.0).unwrap();
     ws.project_create_timeline(P, 64, 36, Time::int(30), Some(RATE as u32)).unwrap();
     let (ha, hb) = (ws.media_import(P, "a.wav").unwrap().hash, ws.media_import(P, "b.wav").unwrap().hash);
-    let clip = |id: &str, media: &str, track, start: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false };
+    let clip = |id: &str, media: &str, track, start: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: media.into(), stream: Stream::Audio, track, start, source_in: Time::ZERO, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false };
     // `first` plays 0 .. 2 s on track 0; `second` starts between samples at 3/2 s on track 1, so they overlap for half a second.
     let base = ws.edit_apply(P, 0, &[clip("first", &ha, 0, Time::ZERO, Time::int(2)), clip("second", &hb, 1, t(3, 2).plus(t(1, 96001)).unwrap(), Time::int(2))], None, None).unwrap().revision;
     let (_, plain) = mix(&mut ws, MixOptions::default());
