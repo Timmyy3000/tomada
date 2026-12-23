@@ -52,13 +52,14 @@ describe("Codex through codex app-server", () => {
     const { config, ...thread } = codex.sent[3]!.params as { config: Record<string, unknown> };
     expect(thread).toEqual({ cwd: "C:/work", approvalPolicy: "on-request", sandbox: "read-only", model: "gpt-5.5" });
     expect(config).toMatchObject({
+      web_search: "disabled",
       "features.shell_tool": false,
       "features.view_image": false,
       "mcp_servers.node_repl.enabled": false,
       "mcp_servers.pencil.enabled": false,
       "mcp_servers.tomada": { command: "tomada-mcp", args: ["--root", "C:/work"], default_tools_approval_mode: "approve" },
     });
-    expect(Object.keys(config)).toHaveLength(LOCKED_FEATURES.length + 3);
+    expect(Object.keys(config)).toHaveLength(LOCKED_FEATURES.length + 4);
 
     const events: ProviderEvent[] = [];
     const done = session.send("Cut the pause", (e) => events.push(e));
@@ -90,28 +91,33 @@ describe("Codex through codex app-server", () => {
     const on = fakeCodex(LOCKED_FEATURES.map((name) => ({ name, enabled: name === "view_image" })));
     await expect(new CodexProvider(() => on.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow("Tomada couldn't turn off: view_image.");
 
-    for (const version of ["1.0.0", "0.180.0", "0.178.3"]) {
+    for (const version of ["1.0.0", "0.181.0", "0.177.3"]) {
       const next = fakeCodex(undefined, `codex/${version} (Windows)`);
-      await expect(new CodexProvider(() => next.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow(`This Codex version isn't supported yet. Tomada was checked with Codex 0.179; this is ${version}.`);
+      await expect(new CodexProvider(() => next.proc).open({ cwd: "C:/work", mcp: null })).rejects.toThrow(`This Codex version isn't supported yet. Tomada was checked with Codex 0.178, 0.179, 0.180; this is ${version}.`);
       expect(next.sent.some((m) => m.method === "thread/start")).toBe(false);
     }
-    const patch = fakeCodex(undefined, "codex/0.179.4 (Windows)");
-    await expect(new CodexProvider(() => patch.proc).open({ cwd: "C:/work", mcp: null })).resolves.toBeTruthy();
+    for (const version of ["0.178.0", "0.179.4", "0.180.0"]) {
+      const checked = fakeCodex(undefined, `codex/${version} (Windows)`);
+      await expect(new CodexProvider(() => checked.proc).open({ cwd: "C:/work", mcp: null })).resolves.toBeTruthy();
+    }
     expect(codexVersion("tomada/0.181.2 (Windows 10.0.26300; x86_64) xterm")).toBe("0.181.2");
   });
 
-  it("stops a turn in which Codex starts a command anyway, and fails it", async () => {
+  it.each([
+    ["run a command", { type: "commandExecution", id: "c1", command: "type C:\\Windows\\win.ini", status: "inProgress" }],
+    ["search the web", { type: "webSearch", id: "c1", query: "a film's words" }],
+  ])("stops a turn in which Codex starts to %s anyway, and fails it", async (does, item) => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     const done = session.send("Read win.ini", (e) => events.push(e));
     await flush();
-    codex.notify("item/started", { threadId: "th-1", turnId: "tu-1", item: { type: "commandExecution", id: "c1", command: "type C:\\Windows\\win.ini", status: "inProgress" } });
+    codex.notify("item/started", { threadId: "th-1", turnId: "tu-1", item });
     await flush();
     expect(codex.sent.find((m) => m.method === "turn/interrupt")!.params).toEqual({ threadId: "th-1", turnId: "tu-1" });
     codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "interrupted", error: null } });
     await done;
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: "Codex tried to run a command, which Tomada doesn't allow, so the request was stopped." });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "failed", error: `Codex tried to ${does}, which Tomada doesn't allow, so the request was stopped.` });
   });
 
   it("declines every command without asking the user, after the tripwire too", async () => {
