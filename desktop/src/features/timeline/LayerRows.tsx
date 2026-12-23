@@ -248,7 +248,7 @@ export const LayerRows = memo(function LayerRows({ of: { rows, places }, top, pp
                   key={bar.key}
                   bar={bar}
                   keys={bar.group === undefined ? undefined : groupKeys.get(bar.group)}
-                  by={drag && bar.layers.some((l) => drag.layers.has(l.id)) ? drag.by : 0}
+                  by={drag && bar.layers.every((l) => drag.layers.has(l.id)) ? drag.by : 0}
                   ppf={ppf}
                   fps={fps}
                   headerWidth={headerWidth}

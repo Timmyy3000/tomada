@@ -596,6 +596,30 @@ describe("text and graphics on the timeline", () => {
       expect(left(/^We are, 3/)).toBe(30);
     });
 
+    it("leaves a group's own keys where they are while only one thing in it moves", async () => {
+      const page = [RAW[1]!, RAW[2]!, RAW[3]!].map((l) => ({ ...l, group: "page" }));
+      const { store } = await setup(null, page, [{ group: "page", keyframes: [{ property: "opacity", keys: [{ at: "1", value: 0 }, { at: "2", value: 1 }] }] }] as unknown as EngineLayerGroup[]);
+      // As they are before what carries them has been worked out: then a hand can take one alone.
+      act(() => store.setState((s) => ({ snapping: false, zoom: 40, project: { ...s.project!, sequence: { ...s.project!.sequence, layers: s.project!.sequence.layers!.map(({ carried: _, ...l }) => l) } } })));
+      fireEvent.click(screen.getByRole("button", { name: "Open page" }));
+      const keys = () => [...document.querySelectorAll<HTMLElement>("[data-group-key]")].map((k) => k.style.left);
+      const before = keys();
+      expect(before).toHaveLength(2);
+      const one = bar(/^are, text/);
+      const was = one.style.left;
+      await drag(one, 60, () => {
+        expect(bar(/^are, text/).style.left).not.toBe(was);
+        expect(keys()).toEqual(before);
+      }, "Escape");
+      // All of it moved, they go along: at the same place in its bar.
+      const all = bar(/^page, 3 layers/);
+      const from = all.style.left;
+      await drag(all, 60, () => {
+        expect(bar(/^page, 3 layers/).style.left).not.toBe(from);
+        expect(keys()).toEqual(before);
+      }, "Escape");
+    });
+
     it("trims by an edge, a click only selects, and the razor leaves it", async () => {
       const { store, ppf, times } = await ready();
       await drag(edge(/^are, text/, "end"), -20 * ppf);
