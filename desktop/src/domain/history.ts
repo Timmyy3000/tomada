@@ -51,7 +51,7 @@ export const whoName = (row: Pick<HistoryRow, "author">): string => {
  * they go back to the project's start). An undo is as before the edit it took back, a redo as before that undo, and a
  * step that went back is as the step it went to: so each points to the next one down.
  */
-export function inFilm(rows: Rows, from: number | undefined): { edits: Set<number>; unknown: number | null } {
+export function inFilm(rows: Pick<Rows, "get">, from: number | undefined): { edits: Set<number>; unknown: number | null } {
   const edits = new Set<number>();
   let at = from;
   while (at !== undefined) {
