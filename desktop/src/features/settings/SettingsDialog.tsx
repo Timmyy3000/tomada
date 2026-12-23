@@ -13,12 +13,14 @@ import appIcon from "../../../src-tauri/icons/nightly/128x128.png";
 import { version } from "../../../package.json";
 import { useEditor, useEditorApi, type AgentProviderId, type SettingsPage, type Theme } from "../../state/store";
 import { PROVIDER_LABEL } from "../../adapter/agent";
-import { isTauri, openLogFolder, setVideoSetting, videoSetting } from "../../adapter/host/host";
+import { isTauri, openLogFolder, openReleasePage, setVideoSetting, videoSetting } from "../../adapter/host/host";
 import { setLivePreview, useLivePreviewOn } from "../../live/setting";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
+import { relativeDay } from "../home/homeLogic";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
 import { ClaudeMark, CodexMark } from "./providerMarks";
+import { look, setAuto, useDailyLook, useNewer, useUpdates } from "./updates";
 import styles from "./SettingsDialog.module.css";
 
 /** Ctrl+, (Cmd+, on a Mac) opens Settings, unless another dialog is open. */
@@ -30,6 +32,7 @@ export function isSettingsKey(e: Pick<globalThis.KeyboardEvent, "key" | "ctrlKey
 export function SettingsHost() {
   const page = useEditor((s) => s.settings);
   const api = useEditorApi();
+  useDailyLook();
   const project = useEditor((s) => (s.screen === "editor" ? s.project?.id : undefined));
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -68,6 +71,7 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
     },
     onClose,
   });
+  const newer = useNewer();
   const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...PAGES] : PAGES;
   const at = pages.some((p) => p.id === page) ? page : "general";
   const close = project ? form.dismiss : onClose;
@@ -89,6 +93,7 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
               >
                 <p.icon size={16} aria-hidden />
                 {p.label}
+                {p.id === "about" && newer && <span className={styles.newer} role="img" aria-label="A new version is out" />}
               </button>
             ))}
           </nav>
@@ -173,8 +178,13 @@ function About() {
     <>
       <div className={styles.about}>
         <img src={appIcon} alt="" width={52} height={52} />
-        <p className={`selectable ${styles.version}`}>Tomada Nightly {version}</p>
+        <div className={styles.aboutText}>
+          <p className={`selectable ${styles.version}`}>Tomada Nightly {version}</p>
+          {isTauri() && <LastLook />}
+        </div>
+        {isTauri() && <LookButton />}
       </div>
+      {isTauri() && <NewVersion />}
       {isTauri() && (
         <section>
           <Button onClick={() => void openLogFolder().then(() => setProblem(null), (e: Error) => setProblem(e.message))}>Open log folder</Button>
@@ -186,6 +196,70 @@ function About() {
           )}
         </section>
       )}
+    </>
+  );
+}
+
+const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
+/** What the last look found, and when it was. */
+function LastLook() {
+  const { checked, looking, failed } = useUpdates();
+  const newer = useNewer();
+  const when = checked === null ? null : `checked ${lower(relativeDay(checked))} at ${new Date(checked).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  const says = looking
+    ? "Checking for a new version…"
+    : failed
+      ? "GitHub didn’t answer. Try again when you’re online."
+      : when
+        ? `${newer ? `${newer.version} is out` : "Up to date"}, ${when}`
+        : "Not checked for a new version yet";
+  return (
+    <p className={styles.look} role="status">
+      {says}
+    </p>
+  );
+}
+
+function LookButton() {
+  const looking = useUpdates((s) => s.looking);
+  return (
+    <Button disabled={looking} onClick={() => void look()}>
+      Check for updates
+    </Button>
+  );
+}
+
+/** The newer version that is out, and whether Tomada looks for one by itself. */
+function NewVersion() {
+  const newer = useNewer();
+  const auto = useUpdates((s) => s.auto);
+  const [problem, setProblem] = useState<string | null>(null);
+  return (
+    <>
+      {newer && (
+        <section className={styles.release} aria-label={`Tomada ${newer.version}`}>
+          <div>
+            <h3>Tomada {newer.version}</h3>
+            {newer.says && <p className="selectable">{newer.says}</p>}
+            {problem && (
+              <p role="alert" className={styles.problem}>
+                {problem}
+              </p>
+            )}
+          </div>
+          <Button variant="primary" onClick={() => void openReleasePage(newer.version).then(() => setProblem(null), (e: Error) => setProblem(e.message))}>
+            Open download page
+          </Button>
+        </section>
+      )}
+      <section>
+        <div className={styles.switchLine}>
+          <span>Look for a new version once a day</span>
+          <Switch label="Look for a new version once a day" checked={auto} onChange={setAuto} />
+        </div>
+        <p className={styles.help}>Tomada asks GitHub which versions there are, and sends nothing about you or your projects. It never downloads or installs anything by itself.</p>
+      </section>
     </>
   );
 }
