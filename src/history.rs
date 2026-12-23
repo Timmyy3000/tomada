@@ -101,29 +101,73 @@ pub(crate) fn changes(before: &State, after: &State) -> Changes {
 /// Most operations named of one step.
 const NAMED: usize = 8;
 
-/// The first operations of a step, each by name with what it was for.
-pub(crate) fn did(ops: &[Op]) -> Vec<String> {
-    let name = |op: &Op| {
-        let v = serde_json::to_value(op).expect("an op serialises");
-        let of = ["layer", "clip", "group", "id", "cue", "track"].iter().find_map(|k| name(&v, k));
-        let op = v["op"].as_str().unwrap_or_default();
-        of.map_or_else(|| op.to_string(), |of| format!("{op} {of}"))
-    };
+/// The first operations of a step, each by name with what it was for and, of
+/// one that changes something, the fields it changed. `undo` is what takes the
+/// step back, as stored: a field that has the same value there did not change.
+pub(crate) fn did(ops: &[Op], undo: &[Value]) -> Vec<String> {
+    // One by one the same way, or it says nothing of which belongs to which.
+    let back = |i: usize| undo.get(undo.len().checked_sub(i + 1)?).filter(|_| undo.len() == ops.len());
     // The keys of one layer are often many ops in a row.
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
     let mut seen = 0;
-    for op in ops {
-        let name = name(op);
-        if out.last() != Some(&name) {
-            if out.len() == NAMED {
-                break;
-            }
-            out.push(name);
+    for (i, op) in ops.iter().enumerate() {
+        let v = serde_json::to_value(op).expect("an op serialises");
+        let of = OF.iter().find_map(|k| Some((*k, name(&v, k)?)));
+        let op = v["op"].as_str().unwrap_or_default();
+        let called = of.as_ref().map_or_else(|| op.to_string(), |(_, of)| format!("{op} {of}"));
+        let fields = changed(op, &v, of.map(|o| o.0), back(i).filter(|b| b["op"] == v["op"]));
+        let full = out.len() == NAMED;
+        match out.last_mut().filter(|(last, _)| *last == called) {
+            Some((_, all)) => fields.into_iter().for_each(|f| {
+                if !all.contains(&f) {
+                    all.push(f);
+                }
+            }),
+            None if full => break,
+            None => out.push((called, fields)),
         }
         seen += 1;
     }
+    let shown = |(called, fields): (String, Vec<String>)| if fields.is_empty() { called } else { format!("{called} ({})", fields.join(", ")) };
+    let mut out: Vec<String> = out.into_iter().map(shown).collect();
     if seen < ops.len() {
         out.push(format!("and {} more", ops.len() - seen));
+    }
+    out
+}
+
+/// The fields that say what an operation is for, the first it has counts.
+const OF: [&str; 6] = ["layer", "clip", "group", "id", "cue", "track"];
+
+/// The fields `op` changed, by name. None of one that adds, removes or moves:
+/// its name says it.
+fn changed(op: &str, v: &Value, of: Option<&str>, back: Option<&Value>) -> Vec<String> {
+    if op.ends_with("_keyframe") || op.ends_with("_keyframes") {
+        // Of an effect or a mask, which of its values.
+        let param = v["param"].as_str().or(v["property"].as_str());
+        return param.map(str::to_string).into_iter().collect();
+    }
+    if !op.starts_with("update_") && !op.starts_with("set_") {
+        return Vec::new();
+    }
+    let was = |k: &str| back.and_then(|b| b.get(k));
+    let differs = |k: &str, now: &Value| match was(k) {
+        // Taken away, where there was one; otherwise only not spoken of.
+        old if now.is_null() => old.is_some_and(|old| !old.is_null()),
+        Some(old) => !same(old, now),
+        None => true,
+    };
+    let places = ["op", "id", "stream", "range", "path", "index"];
+    let own = v.as_object().into_iter().flatten().filter(|(k, now)| Some(k.as_str()) != of && !places.contains(&k.as_str()) && differs(k, now));
+    let mut out = Vec::new();
+    for (k, now) in own {
+        match (k.as_str(), now.as_object()) {
+            // The values of an effect, each by its own name.
+            ("params", Some(params)) => out.extend(params.iter().filter(|(p, now)| was("params").and_then(|w| w.get(p.as_str())).is_none_or(|old| !same(old, now))).map(|(p, _)| p.clone())),
+            // `set_mask (mask)` says nothing more than `set_mask`.
+            (k, _) if op.strip_prefix("set_") != Some(k) => out.push(k.to_string()),
+            _ => {}
+        }
     }
     out
 }

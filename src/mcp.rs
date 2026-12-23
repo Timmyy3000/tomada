@@ -24,7 +24,7 @@ CUTS: add_clip with sound true places a file's picture and its sound, linked: an
 add_transition dissolves over a cut, or opens it in blocks (block_wipe). media_silences and media_peaks find pauses and speech; timeline_inspect lists exact frames, samples and warnings.\n\
 PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). A photo or logo (PNG, JPEG, WebP) is a clip as long as you like: the logo on a higher track, small with set_transform. \
 set_mask shows part of a clip by a shape or a matte; matte_make cuts people out and gives the matte.\n\
-TEXT: add_text needs a font: with none given, asset_import path \"DM Sans\", kind font. It is one line; change its words with edit_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
+TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled one by name. It is one line; change its words with edit_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
 SHAPES: add_vector takes path data with a fill for a bar, panel or circle of your own, or places an imported SVG; update_path changes one path.\n\
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\

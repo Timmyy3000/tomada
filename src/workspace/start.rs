@@ -102,7 +102,7 @@ impl Workspace {
         effects.truncate(MOST);
         let usable = effects.iter();
         out["effects"] = usable.map(|e| tidy(json!({ "name": e.name, "use_when": e.use_when.as_deref().map(short), "transition": e.kind == Some(crate::effects::file::Kind::Transition), "file": e.path }))).collect();
-        out["hint"] = json!("Edit with expected_revision = head_revision. assets has the hashes edits take; a bundled font needs asset_import first. detail=full has every setting, effect_list every effect's params.");
+        out["hint"] = json!("Edit with expected_revision = head_revision. assets has the hashes edits take; add_text takes a font by name, bundled ones too. detail=full has every setting, effect_list every effect's params.");
         Ok(out)
     }
 }

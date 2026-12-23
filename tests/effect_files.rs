@@ -1085,6 +1085,8 @@ fn colour_adjust_does_what_its_names_say() {
         [0, 1, 2].map(|i| coded(linear(c[i]) * balance(-0.6, -0.5)[i]))
     });
 
+    check(json!({ "temperature": 2.6 }), &|c| [0, 1, 2].map(|i| coded(linear(c[i]) * balance(2.6, 0.0)[i])));
+
     // Tomada's own is drawn on any computer, and its exact version is in the project.
     let head = ws.project_status(P, None).unwrap().revision;
     let drawn = frame(&mut ws, head, 10);
