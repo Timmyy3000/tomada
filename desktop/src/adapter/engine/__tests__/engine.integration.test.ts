@@ -932,7 +932,10 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(parts()).toMatchObject([{ path: "Finale", hidden: true, locked: true }]);
     expect(await refused({ type: "moveGroup", path: "Finale", delta: 3 })).toMatch(/The group “Finale” is locked/);
     await apply({ type: "groupState", path: "Finale", patch: { locked: false } });
-    await apply({ type: "renameGroup", path: "Finale", to: null });
+    // Hidden it is named, and taken apart it shows again.
+    await apply({ type: "renameGroup", path: "Finale", to: "The end" });
+    expect(parts()).toMatchObject([{ path: "The end", hidden: true, locked: false }]);
+    await apply({ type: "renameGroup", path: "The end", to: null });
     expect(parts()).toEqual([]);
     expect(project.sequence.clips.filter((c) => later.includes(c.id)).map((c) => c.start)).toEqual([50, 50]);
     // Captions sent again stay where they are.

@@ -814,7 +814,12 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       return [{ op: "group_range", group: op.path, ...(op.clipIds?.length ? { clips: op.clipIds } : {}), ...(op.cueIds?.length ? { cues: op.cueIds } : {}), ...(op.layerIds?.length ? { layers: op.layerIds } : {}) }];
     case "renameGroup":
       if (!ctx.groupsClips) throw unsupported(CLIP_GROUPS);
-      return op.to === op.path ? [] : [{ op: "rename_group", group: op.path, to: op.to }];
+      if (op.to === op.path) return [];
+      return [
+        // The engine takes no hidden group apart: what is in it would show at once. That is what is asked for here.
+        ...(op.to === null && ctx.seq.layerGroups?.some((g) => g.path === op.path && g.hidden) ? [{ op: "set_group" as const, group: op.path, hidden: false }] : []),
+        { op: "rename_group", group: op.path, to: op.to },
+      ];
     case "moveGroup":
       if (!ctx.groupsClips) throw unsupported(CLIP_GROUPS);
       return op.delta === 0 ? [] : [{ op: "move_group", group: op.path, delta_frames: op.delta }];

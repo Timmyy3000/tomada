@@ -914,6 +914,9 @@ describe("links the engine keeps (0.50.0)", () => {
     expect(op({ type: "group", path: "fight", clipIds: ["v", "s"], cueIds: ["c1"] })).toEqual([{ op: "group_range", group: "fight", clips: ["v", "s"], cues: ["c1"] }]);
     expect(op({ type: "group", path: null, layerIds: ["t"] })).toEqual([{ op: "group_range", group: null, layers: ["t"] }]);
     expect(op({ type: "renameGroup", path: "fight", to: null })).toEqual([{ op: "rename_group", group: "fight", to: null }]);
+    const hidden = { ...c, seq: { ...c.seq, layerGroups: [{ path: "fight", hidden: true as const }] } };
+    expect(toEngineOps({ type: "renameGroup", path: "fight", to: null }, hidden)).toEqual([{ op: "set_group", group: "fight", hidden: false }, { op: "rename_group", group: "fight", to: null }]);
+    expect(toEngineOps({ type: "renameGroup", path: "fight", to: "last" }, hidden)).toEqual([{ op: "rename_group", group: "fight", to: "last" }]);
     expect(op({ type: "moveGroup", path: "fight", delta: -12 })).toEqual([{ op: "move_group", group: "fight", delta_frames: -12 }]);
     expect(op({ type: "groupState", path: "fight", patch: { hidden: true } })).toEqual([{ op: "set_group", group: "fight", hidden: true }]);
     expect(op({ type: "removeGroup", path: "fight" })).toEqual([{ op: "remove_group", group: "fight" }]);
