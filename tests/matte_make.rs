@@ -477,7 +477,7 @@ fn the_models_are_only_downloaded_when_the_user_agreed() {
     // An empty folder of its own, whatever this machine has. No other test here reads it.
     std::env::set_var("TOMADA_MODELS", root.0.join("models"));
     // Not even with download: true, before it was said what is downloaded.
-    for download in [json!(true), json!(false), json!("1 MB")] {
+    for download in [json!(true), json!(false), json!("1 MB"), json!("140 MB")] {
         let order = MatteOrder {
             media: Some("film.mkv".into()),
             download: serde_json::from_value(download).unwrap(),
