@@ -319,5 +319,6 @@
 .gain { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .gainPath { fill: none; stroke: var(--clip-gain); stroke-width: 1.5; stroke-linejoin: round; }
 .gainHit { stroke: transparent; stroke-width: 8; pointer-events: stroke; cursor: ns-resize; }
+.gainHit[data-gain="keyed"] { cursor: default; }
 .gainKey { fill: var(--color-primary); stroke: transparent; stroke-width: 6; pointer-events: all; cursor: ew-resize; }
 .gain:not([data-editable]) .gainKey { cursor: default; } /* locked, picking or another tool: nothing to drag */

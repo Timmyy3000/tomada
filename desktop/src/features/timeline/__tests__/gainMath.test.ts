@@ -44,6 +44,19 @@ describe("10D clip volume geometry (UX anchors)", () => {
     expect(pts.at(-2)).toEqual([3, 0]);
   });
 
+  it("draws the course of level keys, with a level change on top of it", () => {
+    const keys = [{ at: 1, db: -10, ease: "linear" as const }, { at: 3, db: 0, ease: "linear" as const }];
+    const lv = { fadeIn: 0, fadeOut: 0, gainDb: 6, keys, gains: [{ id: "g", offset: 1.5, duration: 1, gainDb: -6, ramp: 0 }] };
+    const pts = gainPoints(lv, 5);
+    expect(pts[0]).toEqual([0, -10]);
+    expect(pts.at(-1)).toEqual([5, 0]);
+    expect(pts.map(([s]) => s)).toEqual([...pts.map(([s]) => s)].sort((a, b) => a - b));
+    const on = (s: number) => pts.filter(([x]) => Math.abs(x - s) < 1e-9).map(([, db]) => +db.toFixed(6));
+    expect(on(2)).toEqual([-11]);
+    expect(new Set(on(1.5))).toEqual(new Set([-7.5, -13.5]));
+    expect(on(3)).toEqual([0]);
+  });
+
   it("keeps a dragged edge inside the clip, clear of its neighbours and at least twice the ramp; ramps up to half", () => {
     const g = change(2, 2, 6, 0.5);
     const others = [change(0, 1, -3, 0, "a"), change(5, 1, 3, 0, "b")];
