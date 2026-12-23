@@ -1817,9 +1817,13 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                 return Err(apart(format!("{id:?} stops at {} s of its source and {next:?} does not go on from there in the same media", a.source_in.plus(a.duration)?)));
             }
             // An older history replays as it was written.
-            let by_clock = a.effects.iter().any(|e| e.effect != crate::contract::EffectKind::Blur) || a.mask.as_ref().is_some_and(|m| m.on_picture);
+            let times = |hash: &String| match check.map(|c| c.effect(hash)) {
+                Some(Ok(Some((_, file)))) => file.inputs.contains(&crate::effects::file::Input::Time),
+                _ => true,
+            };
+            let by_clock = a.effects.iter().filter_map(|e| e.hash.as_ref()).any(times) || a.mask.as_ref().is_some_and(|m| m.on_picture);
             if check.is_some() && a.still && by_clock && b.source_in != a.source_in.plus(a.duration)? {
-                return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by it")));
+                return Err(apart(format!("{next:?} does not go on in time from {id:?}, and an effect or a matte on them goes by the time")));
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
                 return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
