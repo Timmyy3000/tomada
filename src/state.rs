@@ -497,7 +497,9 @@ pub(crate) fn place_clip(tl: &mut Timeline, clip: Clip) -> Result<()> {
     }
     let end = clip.start.plus(clip.duration)?;
     crate::speed::check(&clip)?;
-    clip.source_at(clip.duration)?;
+    if clip.source_at(clip.duration)?.is_negative() && clip.backwards() {
+        return Err(invalid(format!("clip {:?} plays backwards from {} s of its source and would be past its beginning: it can last at most {} s", clip.id, clip.source_in, clip.source_in.over(Time::ZERO.minus(clip.pace())?)?)));
+    }
     for other in tl.clips.iter().filter(|o| o.stream == clip.stream && o.track == clip.track) {
         let other_end = other.start.plus(other.duration)?;
         if clip.start < other_end && other.start < end {
@@ -813,14 +815,18 @@ fn check_media(tl: &Timeline, clip: &mut Clip, check: &dyn AssetCheck) -> Result
                     media.name, a.sample_rate, tl.audio_rate
                 )));
             }
-            needs = (a.sample_rate != tl.audio_rate || clip.speed.is_some()).then(|| crate::resample::ID.to_string());
+            needs = (a.sample_rate != tl.audio_rate || clip.paced()).then(|| crate::resample::ID.to_string());
             ("audio", a.end)
         }
     };
-    if clip.source_in >= end {
+    if clip.backwards() {
+        if clip.source_in > end {
+            return Err(invalid(format!("clip {:?} would play backwards from {} s, and the {what} of {:?} ends at {end} s ({:.6}): it can start no earlier than {} s", clip.id, clip.source_in, media.name, end.as_f64(), clip.shows_at(end)?)));
+        }
+    } else if clip.source_in >= end {
         return Err(invalid(format!("source_in is {} s and the {what} of {:?} ends at {end} s ({:.6}): it must begin before that", clip.source_in, media.name, end.as_f64())));
     }
-    if source_end > end {
+    if source_end > end && !clip.backwards() {
         return Err(invalid(format!(
             "source_in + duration is {source_end} s but the {what} of {:?} ends at {end} s ({:.6}); shorten the clip to at most {} s",
             media.name,
@@ -2085,7 +2091,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
                         if source != rate && !(low..=high).contains(&source) {
                             return Err(invalid(format!("clip {:?} has {source} Hz audio; at {rate} Hz it would need resampling, and only sound between {low} and {high} Hz can be resampled", c.id)));
                         }
-                        now.push(ClipResampler { clip: c.id.clone(), resampler: (source != rate || c.speed.is_some()).then(|| crate::resample::ID.to_string()) });
+                        now.push(ClipResampler { clip: c.id.clone(), resampler: (source != rate || c.paced()).then(|| crate::resample::ID.to_string()) });
                     }
                     now
                 }

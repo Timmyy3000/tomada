@@ -132,7 +132,7 @@ impl<'a> Links<'a> {
                     // sooner because its file is over, as the sound of many files, they end together.
                     let shorter = if was < old { p } else { clip };
                     let in_step = p.speed == clip.speed && p.shows_at(Time::ZERO)? == clip.shows_at(Time::ZERO)?;
-                    let over = || Ok::<_, Error>(source_ends(shorter, check)?.is_some_and(|e| shorter.source_at(shorter.duration).is_ok_and(|at| at >= e)));
+                    let over = || Ok::<_, Error>(source_ends(shorter, check)?.is_some_and(|e| shorter.source_at(shorter.duration).is_ok_and(|at| if shorter.backwards() { at <= e } else { at >= e })));
                     let level = was == old || *edge == Edge::End && in_step && over()?;
                     let mut to = if level { new } else { was.plus(new.minus(old)?)? };
                     if let (true, Edge::End, Some(e)) = (level, edge, source_ends(p, check)?) {
@@ -255,9 +255,13 @@ fn with_links(op: &Op, first: Option<String>, second: Option<String>) -> Op {
     op
 }
 
-/// Where what a clip plays is over in its file. `None`: a picture that holds still never is.
+/// The source time at which what a clip plays is over in its file, which for one
+/// that goes backwards is its beginning. `None`: a picture that holds still never is.
 pub(crate) fn source_ends(c: &Clip, check: &dyn AssetCheck) -> Result<Option<Time>> {
     let info = check.media(&c.media)?;
+    if c.backwards() {
+        return Ok(Some(Time::ZERO));
+    }
     Ok(match c.stream {
         Stream::Video => info.and_then(|m| m.video).filter(|_| !c.still && !c.holds()).map(|v| v.end),
         Stream::Audio => info.and_then(|m| m.audio).map(|a| a.end),

@@ -241,6 +241,14 @@ impl Index {
         Ok(self.pts.partition_point(|p| *p <= ticks).max(1) as i64 - 1)
     }
 
+    /// The frame on screen just before source time `s`: what a clip that goes
+    /// backwards comes to there. At or before the first frame, the first.
+    pub fn frame_before(&self, s: Time) -> Result<i64> {
+        let tb = self.time_base.ok_or_else(|| Error::new(Code::Corrupt, "media index has no video time base"))?;
+        let ticks = s.over(tb)?.ceil();
+        Ok(self.pts.partition_point(|p| *p < ticks).max(1) as i64 - 1)
+    }
+
     /// The first and last frame on screen from `start` to `end`, exclusive.
     pub fn shown(&self, start: Time, end: Time) -> Result<(i64, i64)> {
         let (first, last) = (self.frame_at(start)?, self.frame_at(end)?);

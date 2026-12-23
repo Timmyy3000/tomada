@@ -1,6 +1,6 @@
 # Speed
 
-`set_speed` plays a clip faster or slower, or holds a frame of it.
+`set_speed` plays a clip faster, slower or backwards, or holds a frame of it.
 
 ## Faster and slower
 
@@ -16,6 +16,18 @@
 - **Keys, fades and level changes** keep their place in the source, so they come sooner in a faster clip. Mattes and effects that read the time go by the source.
 - **`pitch: "follow"`**: the sound is higher when faster and lower when slower, as from a tape. Keeping the pitch is not built yet, so sound needs `pitch`; a picture alone does not.
 - **When a later clip is in the way** the edit is refused, and says how much room is missing. With `push: true` the later clips on those tracks, and what they are linked with, move along; they close up when the clip gets shorter.
+
+## Backwards
+
+```json
+{ "op": "set_speed", "clip": "talk", "speed": -1 }
+```
+
+Below 0 the clip goes from the end of what it plays to the beginning: at -1 every frame and every sample in the opposite order, at -2 twice as fast. `source_in` in the state is then where it starts, at the end. At -1 the sound needs no `pitch`. Keys and level changes stay on their moment, so they come in the opposite order too; fades stay at the clip's start and end. Speed 1 makes it the clip it was.
+
+Files are read forwards, so a stretch of frames is read at once and shown from its end. In a file with few key frames that means going through parts of it several times: an export takes longer, and a live preview may leave frames out.
+
+## Frames
 
 Every frame shows the source frame of its own time: at speed 2 every other one, at 1/2 each one twice. No frames are made between them.
 

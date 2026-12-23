@@ -590,7 +590,8 @@ pub struct Clip {
     pub link: Option<String>,
     /// Seconds of the source for each second of the clip. Absent: 1, the
     /// source's own speed, which is never stored. Sound with a speed is
-    /// higher or lower by as much, as from a tape. 0 holds the frame at
+    /// higher or lower by as much, as from a tape. Below 0 it goes backwards from
+    /// `source_in`, which is then the end of what it plays. 0 holds the frame at
     /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<Time>,
@@ -2086,8 +2087,8 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         alone: bool,
     },
-    /// Play a clip and those it is linked with faster or slower: `speed` as many
-    /// times as filmed, or `duration`, the time it is to last. It keeps its start
+    /// Play a clip and those it is linked with faster, slower or, below 0,
+    /// backwards: `speed` as many times as filmed, or `duration`, the time it is to last. It keeps its start
     /// and what of the source it plays. Keys, fades and level changes keep their
     /// place in the source.
     ///
@@ -3727,7 +3728,7 @@ pub struct AudioSpan {
     /// Zero-based source sample played at `first_sample`, counted at the
     /// timeline's sample rate: for a resampled clip this is a sample of the
     /// converted sound, not of the file, and for one with a speed of the sound
-    /// at that speed.
+    /// at that speed. Backwards, the ones after it are those before that sample.
     pub source_first_sample: i64,
     /// The clip's, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]

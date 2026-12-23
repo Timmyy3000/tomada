@@ -75,7 +75,7 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             // Every place in a picture is the same one. Its clock is in the metadata alone.
             let source_in = if c.still { Time::ZERO } else { c.source_in };
             let into = Time::int(first).over(fps)?.minus(c.start)?;
-            let source = if c.still { into } else { c.source_at(into)? }.times(fps)?;
+            let source = if c.still { into } else if c.backwards() { timeline::source_range(tl, c)?.0 } else { c.source_at(into)? }.times(fps)?;
             let exact = c.start.times(fps)?.is_integer() && c.duration.times(fps)?.is_integer() && source.is_integer();
             let still = media.info.video.as_ref().is_some_and(|v| v.still.is_some());
             let available = match (&media.info.video, &media.info.audio) {

@@ -85,14 +85,19 @@ impl Studio {
         (clean[at + 1] > 0).then_some(clean[at + 1])
     }
 
+    /// Samples of the mix, left and right.
+    fn samples(&mut self, first: i64, count: i64) -> Vec<(f32, f32)> {
+        let pcm = self.ws.render_pcm_window(P, self.head, first, count, None, None, false).unwrap().pcm;
+        let six = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|b| *b == c).unwrap_or(0) as u32;
+        let bytes: Vec<u8> = pcm.as_bytes().chunks(4).flat_map(|four| four.iter().fold(0, |all, c| all << 6 | six(*c)).to_be_bytes()[1..].to_vec()).collect();
+        let float = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+        bytes.chunks_exact(8).map(|b| (float(&b[..4]), float(&b[4..]))).collect()
+    }
+
     /// The source time of the sound at a time of the timeline, and `None` where there is silence.
     fn hears(&mut self, at: f64) -> Option<f64> {
         let first = (at * 48000.0).round() as i64;
-        let pcm = self.ws.render_pcm_window(P, self.head, first, 1, None, None, false).unwrap().pcm;
-        // The left one of the pair of floats, out of their base64.
-        let six = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|b| *b == c).unwrap() as u64;
-        let bits = pcm.bytes().take(8).fold(0, |all, c| all << 6 | six(c));
-        let v = f64::from(f32::from_le_bytes(bits.to_be_bytes()[2..6].try_into().unwrap())) * 8.0;
+        let v = f64::from(self.samples(first, 1)[0].0) * 8.0;
         (v > 1e-6).then_some(v)
     }
 
@@ -248,7 +253,8 @@ fn what_cannot_be_held_is_refused_with_what_to_do() {
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 2 }), "pitch \"follow\"");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 2, "pitch": "keep" }), "pitch \"follow\"");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 2, "duration": 1, "pitch": "follow" }), "not both");
-    s.refused(json!({ "op": "set_speed", "clip": "a", "speed": -1, "pitch": "follow" }), "backwards");
+    s.refused(json!({ "op": "set_speed", "clip": "a", "speed": -2 }), "pitch \"follow\"");
+    s.refused(json!({ "op": "set_speed", "clip": "a", "speed": "-1/101", "pitch": "follow" }), "the same below 0 for backwards");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 101, "pitch": "follow" }), "from 1/100 to 100");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 1, "pitch": "follow" }), "changes nothing");
     s.refused(json!({ "op": "set_speed", "clip": "a", "speed": 2, "at": 1, "pitch": "follow" }), "for a frame that is held");
@@ -409,4 +415,117 @@ fn an_export_and_the_live_preview_have_the_speed() {
     s.call("timeline_export", json!({ "output": "cut.otio" })).unwrap();
     let otio = std::fs::read_to_string(s.root.0.join("cut.otio")).unwrap();
     assert!(otio.contains("LinearTimeWarp.1") && otio.contains("2.5"));
+}
+
+fn backwards(speed: Value) -> Value {
+    json!({ "op": "set_speed", "clip": "a", "speed": speed, "pitch": "follow" })
+}
+
+#[test]
+fn a_clip_goes_backwards_frame_by_frame_and_sample_by_sample() {
+    let mut s = Studio::new("back");
+    let before = s.hash();
+    let forwards = [s.samples(0, 48_000), s.samples(100_000, 48_000)];
+    // At its own speed the sound needs no word about its pitch.
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": -1 }]));
+    let of = |s: &mut Studio, id: &str| s.clips().into_iter().find(|c| c["id"] == id).unwrap();
+    for id in ["a", "a-sound"] {
+        let c = of(&mut s, id);
+        assert_eq!((&c["start"], &c["source_in"], &c["duration"], &c["speed"], &c["resampler"]), (&json!("0"), &json!("4"), &json!("4"), &json!("-1"), &Value::Null), "{id}");
+    }
+    assert_eq!([0, 1, 59, 60, 118].map(|k| s.shows(k)), [119, 118, 60, 59, 1].map(Some));
+    // The very samples, from the last to the first.
+    for (first, was) in [(0, &forwards[0]), (100_000, &forwards[1])] {
+        let mut now = s.samples(192_000 - first - 48_000, 48_000);
+        now.reverse();
+        assert!(now.iter().zip(was).all(|(a, b)| (a.0.to_bits(), a.1.to_bits()) == (b.0.to_bits(), b.1.to_bits())), "from {first}");
+    }
+    // Twice it is the clip it was.
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 1 }]));
+    assert_eq!(s.hash(), before);
+    s.undo();
+    s.undo();
+    assert_eq!(s.hash(), before);
+    s.ws.project_replay(P).unwrap();
+}
+
+#[test]
+fn backwards_and_fast_it_is_cut_trimmed_and_held_like_any_clip() {
+    let mut s = Studio::new("back-cuts");
+    // From 1 s to 4 s of the source, backwards at twice the speed.
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "start", "to": 1 }, { "op": "move_clip", "id": "a", "start": 0 }, backwards(json!(-2))]));
+    assert_eq!([0, 1, 22, 44].map(|k| s.shows(k)), [119, 117, 75, 31].map(Some));
+    close(s.hears(0.5), 3.0);
+    close(s.hears(1.25), 1.5);
+    let (whole, frames, sound) = (s.hash(), [3, 14, 15, 40].map(|k| s.shows(k)), [0.2, 0.49, 0.51, 1.4].map(|t| s.hears(t)));
+    s.edit(json!([{ "op": "split_clip", "id": "a", "at": "1/2", "new_id": "b" }]));
+    assert_eq!(([3, 14, 15, 40].map(|k| s.shows(k)), [0.2, 0.49, 0.51, 1.4].map(|t| s.hears(t))), (frames, sound));
+    s.edit(json!([{ "op": "join_clips", "id": "a", "next": "b" }]));
+    assert_eq!(s.hash(), whole);
+    // Its end reaches back to the beginning of the file, and no further.
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "end", "to": 2 }]));
+    assert_eq!(s.shows(59), Some(1));
+    s.refused(json!({ "op": "trim_clip", "id": "a", "edge": "end", "to": 3 }), "it can last at most 2 s");
+    // Its start, to the end of the file at 6 s.
+    s.edit(json!([{ "op": "move_clip", "id": "a", "start": 3 }]));
+    s.refused(json!({ "op": "trim_clip", "id": "a", "edge": "start", "to": 1 }), "it can start no earlier than 2 s");
+    s.edit(json!([{ "op": "trim_clip", "id": "a", "edge": "start", "to": 2 }]));
+    assert_eq!((s.shows(60), s.shows(90)), (Some(179), Some(119)));
+    // A frame is held where it shows, and what comes after goes on backwards.
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 0, "at": 3, "duration": "1/3", "sound": "pause" }]));
+    assert_eq!([89, 90, 99, 100, 101].map(|k| s.shows(k)), [121, 119, 119, 119, 117].map(Some));
+}
+
+#[test]
+fn what_has_a_place_in_the_clip_keeps_it_backwards() {
+    let mut s = Studio::new("back-places");
+    s.edit(json!([{ "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 1, "value": 0 }, { "at": 3, "value": 1, "ease": "ease_in" }] },
+        { "op": "set_gain", "clip": "a-sound", "id": "g", "start": 1, "end": 2, "gain_db": -6, "ramp": "1/4" }]));
+    let before = s.hash();
+    let was = [0.5, 1.1, 1.5, 3.5].map(|t| s.hears(t).unwrap());
+    let picture = |s: &mut Studio, k: i64| s.ws.render_frame_pixels_clean(P, None, k).unwrap().1[(H / 2 * W + W / 2) * 3];
+    let half = picture(&mut s, 60);
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": -1 }]));
+    for (at, was) in [3.5, 2.9, 2.5, 0.5].into_iter().zip(was) {
+        close(s.hears(at), was);
+    }
+    // Frame 60 shows at 59 now, and the key a frame's time from there.
+    assert!(picture(&mut s, 59).abs_diff(half) <= 1, "{} and {half}", picture(&mut s, 59));
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 1 }]));
+    assert_eq!(s.hash(), before);
+}
+
+#[test]
+fn a_file_with_one_key_frame_goes_backwards_in_every_way_it_is_drawn() {
+    let mut s = Studio::new("back-long");
+    // H.264 that starts anew only every ten seconds, and refers to frames on both sides.
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=black:s=640x360:r=30:d=6,format=gray,geq=lum='16+N'", "-c:v", "libx264", "-preset", "veryfast", "-crf", "12", "-g", "300", "-keyint_min", "300", "-sc_threshold", "0", "-bf", "3", "-pix_fmt", "yuv420p", "long.mp4"]);
+    let long = s.call("media_import", json!({ "path": "long.mp4" })).unwrap()["hash"].clone();
+    s.edit(json!([{ "op": "remove_clip", "id": "a" }, { "op": "add_clip", "id": "l", "media": long, "stream": "video", "track": 0, "start": 0, "duration": 6 }]));
+    let level = |rgb: &[u8]| rgb[(H / 2 * W + W / 2) * 3];
+    let forwards: Vec<u8> = [0, 50, 100, 179].map(|k| level(&s.ws.render_frame_pixels_clean(P, None, k).unwrap().1)).into();
+    s.edit(json!([{ "op": "set_speed", "clip": "l", "speed": -1 }, { "op": "set_transform", "clip": "l", "opacity": 0.999 }]));
+    s.ws.render_range_clean(P, "c.mkv", None, None, None, false, true).unwrap();
+    let film = ffmpeg(&s.root.0, &["-i", "c.mkv", "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+    let frame = |k: usize| &film[k * W * H * 3..][..W * H * 3];
+    assert_eq!(film.len(), 180 * W * H * 3);
+    for (k, was) in [179, 129, 79, 0].into_iter().zip(&forwards) {
+        assert!(level(frame(k)).abs_diff(*was) <= 1, "frame {k}: {} and {was}", level(frame(k)));
+    }
+    assert!((1..180).all(|k| level(frame(k)) <= level(frame(k - 1))), "never a step forwards");
+    // A single picture is the same, and so is each frame while it plays live.
+    let film_of = s.ws.live_film(P, None).unwrap();
+    s.ws.watch_live();
+    s.ws.live_playing(true);
+    let decoders = s.ws.frame_decoders_started();
+    for k in 60..100 {
+        let live = s.ws.live_frame(&film_of, k, (W as u32, H as u32)).unwrap();
+        assert!(live[(H / 2 * W + W / 2) * 4].abs_diff(level(frame(k as usize))) <= 1, "frame {k} live");
+    }
+    let started = s.ws.frame_decoders_started() - decoders;
+    assert!(started <= 8, "{started} decoders for 40 frames");
+    s.ws.live_rest();
+    for k in [0, 90, 179] {
+        assert!(s.ws.render_frame_pixels_clean(P, None, k).unwrap().1 == frame(k as usize), "frame {k}");
+    }
 }

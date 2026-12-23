@@ -331,14 +331,15 @@ pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Ca
     Ok(p)
 }
 
-/// The stretch of its source between a clip's own ends, end exclusive. Of a
+/// The stretch of its source between a clip's own ends, from its earliest
+/// time to its latest, which is exclusive. Of a
 /// clip that holds a frame, as long as one output frame.
 pub fn source_range(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
     let until = match clip.holds() {
         true => clip.source_in.plus(Time::int(1).over(tl.frame_rate)?)?,
         false => clip.source_at(clip.duration)?,
     };
-    Ok((clip.source_in, until))
+    Ok((clip.source_in.min(until), until.max(clip.source_in)))
 }
 
 /// The stretch of its source a video clip plays, end exclusive: its own, and
@@ -348,7 +349,9 @@ pub fn plays(tl: &Timeline, clip: &Clip) -> Result<(Time, Time)> {
     let named = |i: Option<usize>| i.is_some_and(|i| tl.clips[i].id == clip.id);
     for w in windows(tl)?.iter().filter(|w| named(w.from) || named(w.to)) {
         let source = |k: i64| clip.source_at(Time::int(k).over(tl.frame_rate)?.minus(clip.start)?);
-        (from, until) = (from.min(source(w.first)?), until.max(source(w.end)?));
+        for at in [source(w.first)?, source(w.end)?] {
+            (from, until) = (from.min(at), until.max(at));
+        }
     }
     Ok((from, until))
 }
@@ -390,8 +393,7 @@ pub fn stacks(tl: &Timeline, library: &Library, canvas: Canvas, first: i64, end:
         for n in shown {
             let (i, c, _, _, index, covers) = &clips[n];
             // Past the clip's own edge the source holds its first or last frame.
-            let source = c.source_at(Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
-            stack.push((*i, index.frame_at(source)?));
+            stack.push((*i, c.frame_at(index, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?));
             let covers = match covers {
                 Some(covers) => *covers,
                 // What an effect file makes of two pictures can be see-through anywhere.
@@ -458,8 +460,13 @@ pub fn audio_spans(tl: &Timeline, library: &Library, first: i64, end: i64) -> Re
         // Output sample n plays source sample n + offset, counted at the timeline's rate: a
         // whole-sample shift. A source at another rate is resampled before it gets here.
         // At another speed so is what comes of that.
-        let offset = c.source_in.minus(info.start)?.over(c.pace())?.minus(c.start)?.times(rate)?.floor();
-        spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: a + offset, speed: c.speed });
+        let heard = c.source_in.minus(info.start)?;
+        let first = match c.backwards() {
+            false => a + heard.over(c.pace())?.minus(c.start)?.times(rate)?.floor(),
+            // Its first sample is the last before `source_in`, and from there it goes down.
+            true => heard.over(Time::ZERO.minus(c.pace())?)?.plus(c.start)?.times(rate)?.ceil() - 1 - a,
+        };
+        spans.push(AudioSpan { first_sample: a, end_sample: b, clip: c.id.clone(), media: c.media.clone(), source_first_sample: first, speed: c.speed });
     }
     Ok(spans)
 }
