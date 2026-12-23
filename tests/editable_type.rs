@@ -776,6 +776,43 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     assert_eq!(ws.project_status(p, None).unwrap().assets.len(), assets);
 }
 
+/// A hash of 64 characters is easily mistyped: text takes the name.
+#[test]
+fn text_takes_a_font_by_its_name() {
+    let root = Root::new("font-name");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/fonts/Inter-Bold.otf"), root.path().join("Inter-Bold.otf")).unwrap();
+    let mut ws = Workspace::without_cache(root.path()).unwrap();
+    let p = "n.toma";
+    ws.project_create(p, 320, 200).unwrap();
+    // Refused with something else in the batch, the bundled font does not stay behind.
+    let bad = [text("t", "Hello", "DM Sans 700", &[], 40.0, 20.0, 100.0), text("u", "Hello", "Inter Bold", &[], 40.0, 20.0, 100.0)];
+    let e = ws.edit_apply(p, 0, &bad, None, None).unwrap_err();
+    assert!(e.message.contains("ops[1]") && e.message.contains("\"Inter Bold\" is not an imported font") && e.message.contains("The project has DMSans-700.ttf"), "{e}");
+    assert!(ws.project_status(p, None).unwrap().assets.is_empty());
+
+    let inter = ws.asset_import(p, "Inter-Bold.otf", AssetKind::Font).unwrap().hash;
+    let made = ws.edit_apply(p, 0, &[text("t", "Hello", "DM Sans 700", &["Inter"], 40.0, 20.0, 100.0)], Some("k"), None).unwrap();
+    let bold = ws.asset_import(p, "DM Sans 700", AssetKind::Font).unwrap().hash;
+    let Op::AddText { font, fallback, .. } = &made.ops[0] else { panic!() };
+    assert_eq!((font, fallback), (&bold, &vec![inter.clone()]), "stored are the hashes");
+    assert!(ws.edit_apply(p, 0, &[text("t", "Hello", "DM Sans 700", &["Inter"], 40.0, 20.0, 100.0)], Some("k"), None).unwrap().retried);
+    let font = |name: &str| -> Op { serde_json::from_value(serde_json::json!({ "op": "update_text", "id": "t", "font": name, "fallback": [] })).unwrap() };
+    let mut head = 1;
+    for (name, hash) in [("Inter-Bold.otf", &inter), ("dm sans bold", &bold), ("INTER 700", &inter), ("DMSans-700.ttf", &bold)] {
+        let done = ws.edit_apply(p, head, &[font(name)], None, None).unwrap();
+        head = done.revision;
+        assert!(matches!(&done.ops[0], Op::UpdateText { font: Some(f), .. } if f == hash), "{name}: {:?}", done.ops);
+    }
+    // One character off is no other font, and two of one name are not guessed between.
+    let e = ws.edit_apply(p, head, &[font(&inter[1..])], None, None).unwrap_err();
+    assert!(e.message.contains("The project has DMSans-700.ttf, Inter-Bold.otf"), "{e}");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/fonts/NotoSerif-Bold.ttf"), root.path().join("inter bold.ttf")).unwrap();
+    let other = ws.asset_import(p, "inter bold.ttf", AssetKind::Font).unwrap().hash;
+    let e = ws.edit_apply(p, head, &[font("Inter Bold")], None, None).unwrap_err();
+    assert!(e.message.contains("more than one") && e.message.contains(&inter) && e.message.contains(&other), "{e}");
+    ws.project_replay(p).unwrap();
+}
+
 /// Nobody has a font file beside a new project: the bundled ones are there by name.
 #[test]
 fn a_bundled_font_is_imported_by_name() {
@@ -788,7 +825,7 @@ fn a_bundled_font_is_imported_by_name() {
     assert!(plain != bold && bold != noto);
     commit(&mut ws, "b.toma", &[text("t", "Hello", &bold, &[&noto], 40.0, 20.0, 100.0)]);
     // However it is written.
-    for name in ["dm sans", "DMSans", "dm-sans 600", "DM SANS", "DMSans-600"] {
+    for name in ["dm sans", "DMSans", "dm-sans 600", "DM SANS", "DMSans-600", "DM Sans Semibold"] {
         assert_eq!(hash(&mut ws, name), plain, "{name}");
     }
     assert_eq!((hash(&mut ws, "dmsans700"), hash(&mut ws, "notosans 400")), (bold, noto));
@@ -797,7 +834,7 @@ fn a_bundled_font_is_imported_by_name() {
         let e = ws.asset_import("b.toma", name, AssetKind::Font).unwrap_err();
         assert!(e.message.contains("\"DM Sans\" or \"Noto Sans\"") && e.message.contains(name), "{name}: {e}");
     }
-    let e = ws.edit_apply("b.toma", 1, &[text("u", "Hello", "DM Sans", &[], 40.0, 20.0, 100.0)], None, None).unwrap_err();
+    let e = ws.edit_apply("b.toma", 1, &[text("u", "Hello", "Comic Sans", &[], 40.0, 20.0, 100.0)], None, None).unwrap_err();
     assert!(e.message.contains("call asset_import first") && e.message.contains("\"DM Sans\" or"), "{e}");
     assert!(!ws.asset_import("b.toma", "mark.gif", AssetKind::Svg).unwrap_err().message.contains("DM Sans"));
     for (name, kind) in [("DM Sans 650", AssetKind::Font), ("Comic Sans", AssetKind::Font), ("DM Sans", AssetKind::Image)] {

@@ -8,7 +8,7 @@ use crate::contract::{Code, Error, Result};
 pub struct Rgba {
     pub width: u32,
     pub height: u32,
-    /// Opaque RGBA8, row by row. Source alpha is flattened over black.
+    /// RGBA8, row by row, its colours multiplied by its alpha.
     /// Shared: a frame handed to another thread is not copied.
     pub data: Arc<Vec<u8>>,
 }
@@ -77,6 +77,25 @@ fn encode(width: u32, height: u32, pixels: &[u8], color: png::ColorType, fast: b
     writer.write_image_data(pixels).map_err(err)?;
     writer.finish().map_err(err)?;
     Ok(out)
+}
+
+/// A decoded frame for the card: packed RGB8, or when it is `clear` RGBA8 with
+/// straight alpha, by which its colours are multiplied here.
+pub fn drawn(frame: &[u8], clear: bool) -> Vec<u8> {
+    if !clear {
+        return rgba_of(frame);
+    }
+    let mut out = frame.to_vec();
+    for p in out.chunks_exact_mut(4) {
+        let a = u16::from(p[3]);
+        // Rounded to the nearest: exact for every pair of bytes.
+        let by = |v: u8| {
+            let t = u16::from(v) * a + 128;
+            ((t + (t >> 8)) >> 8) as u8
+        };
+        (p[0], p[1], p[2]) = (by(p[0]), by(p[1]), by(p[2]));
+    }
+    out
 }
 
 /// Packed RGB8 as RGBA8 with every pixel opaque.

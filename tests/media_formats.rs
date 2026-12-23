@@ -37,7 +37,7 @@ const PICTURE: [&str; 4] = ["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=30:du
 const SOUND: [&str; 4] = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1"];
 
 fn clip(hash: &str, stream: Stream) -> Op {
-    Op::AddClip { id: Some("a".into()), media: hash.into(), stream, track: 0, start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false }
+    Op::AddClip { id: Some("a".into()), media: hash.into(), stream, track: Some(0), start: Time::ZERO, source_in: Time::ZERO, duration: Time::new(1, 2).unwrap(), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None }
 }
 
 /// Every container the engine takes, picture and sound, is still imported, drawn and heard.
@@ -82,7 +82,7 @@ fn every_accepted_format_still_imports() {
         let heard = ws.edit_apply(&project, 0, &[clip(&info.hash, Stream::Audio)], None, None).unwrap_or_else(|e| panic!("{name}: {e}"));
         ws.render_audio(&project, &format!("{i}.wav.wav"), &tomada::MixOptions { revision: Some(heard.revision), ..Default::default() }).unwrap_or_else(|e| panic!("{name}: {e}"));
         if info.video.is_some() {
-            let seen = ws.edit_apply(&project, heard.revision, &[Op::RemoveClip { id: "a".into() }, clip(&info.hash, Stream::Video)], None, None).unwrap();
+            let seen = ws.edit_apply(&project, heard.revision, &[Op::RemoveClip { id: "a".into(), alone: false }, clip(&info.hash, Stream::Video)], None, None).unwrap();
             let rgb = ws.render_frame_pixels(&project, Some(seen.revision), 9).unwrap().1;
             assert!(rgb.iter().any(|v| *v > 100), "{name} is drawn");
         }
@@ -165,7 +165,7 @@ fn a_file_that_points_to_others_is_refused_and_not_followed() {
     for (list, _) in &lists {
         let file = root.0.join(format!("{list}.mp4"));
         assert!(tomada::media::frame_times(&file).is_err() && tomada::media::packet_times(&file).is_err(), "{list}");
-        let mut reader = tomada::media::FrameReader::open(&file, 64, 36, 0, 3, None, None).unwrap();
+        let mut reader = tomada::media::FrameReader::open(&file, 64, 36, 0, 3, None, None, None).unwrap();
         let named = |e: tomada::Error| assert!(e.message.contains(&format!("{list}.mp4")) && e.message.contains("The engine reads MP4, MOV"), "{list}: {}", e.message);
         named(reader.frame(0).err().unwrap_or_else(|| panic!("{list}: no picture of another file")));
         // Its sound, for a mix and for its peaks.
