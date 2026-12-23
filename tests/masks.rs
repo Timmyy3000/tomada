@@ -715,6 +715,27 @@ fn a_clean_edge_has_nothing_of_the_old_background() {
 }
 
 #[test]
+fn what_the_canvas_cuts_off_still_counts() {
+    let root = Root::new("cut-off");
+    red_in_blue(&root);
+    let mut s = Studio::new(&root);
+    let (person, matte) = (s.import("person.mkv"), s.import("matte.mkv"));
+    // Twice as large, so that much of it lies past the canvas, and its edge right at the border.
+    s.edit(json!([{ "op": "remove_clip", "id": "w" }, { "op": "add_clip", "id": "w", "media": person, "stream": "video", "track": 1, "start": 0, "duration": 2 },
+        { "op": "set_transform", "clip": "w", "scale": 2, "x": -156 }]));
+    let masks = [json!({ "matte": matte, "background_blur": 60, "background_only": true }), json!({ "matte": matte, "clean_edge": 1 })];
+    let bare: Vec<Vec<u8>> = masks.iter().map(|m| { s.mask(m.clone()); s.frame(5) }).collect();
+    assert!((0..W).all(|x| at(&bare[0], x, 2) < 0.02 && blue(&bare[0], x) > 0.97), "the room alone, to every border");
+    // With an effect only what is needed of the picture is worked out. It has to be enough.
+    s.edit(json!([{ "op": "add_effect", "clip": "w", "effect": "colour_adjust", "params": { "saturation": 1 }, "id": "c" }]));
+    for (mask, bare) in masks.iter().zip(&bare) {
+        s.mask(mask.clone());
+        let off = s.frame(5).iter().zip(bare).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(off <= 3, "{mask}: {off} of 255 off");
+    }
+}
+
+#[test]
 fn an_edge_is_as_still_as_the_picture() {
     let root = Root::new("steady");
     red_in_blue(&root);
