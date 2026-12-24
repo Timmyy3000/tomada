@@ -104,7 +104,7 @@ render_sheet {"project":"film.toma","moments":"cuts"}
 
 The hold is a clip of its own: `next`, `next-hold`, `next-after`.
 
-**Check:** the length of the film, and the notes: they say how many captions are no longer over their words. Layers and captions stay where they are; move them in the same batch.
+**Check:** the length of the film, and the notes. With push, whole parts move with their captions and titles; other captions keep their times: move them with `update_cue` in the same batch.
 
 **Usual mistakes**
 - Expecting slow motion to be smooth: no frames are made in between, so at half speed each one shows twice. Footage with more frames a second than the film looks better.
@@ -326,9 +326,9 @@ Say what a protection does and let the person decide. Never advise switching one
 
 **Windows: "Windows protected your PC".** SmartScreen doesn't know the installer, because it isn't signed yet. If it's from Tomada's own releases page on GitHub: **More info**, then **Run anyway**.
 **Windows: Smart App Control blocked it.** There's no way past for unsigned apps, so Tomada won't run on that PC until it's signed. Don't suggest turning it off.
-**Mac: "Tomada" was blocked.** There's an early test for Apple silicon with version 0.5.0, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Windows and Linux only for now.
+**Mac: "Tomada" was blocked.** There's an early test for Apple silicon since version 0.5.0, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Windows and Linux only for now.
 **Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us, either way it goes. Exports aren't affected.
-**The screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
+**Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
 **`matte_make` asks for a download.** About 140 MB of models, once. Ask, then repeat with the phrase from the refusal.
 **"cannot run ffmpeg".** With npm: ask, then run `npx tomada ffmpeg --yes`; no restart needed. Otherwise install FFmpeg. The Windows app brings its own.
