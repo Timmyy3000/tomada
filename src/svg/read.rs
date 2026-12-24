@@ -330,7 +330,8 @@ fn parsed(bytes: &[u8]) -> Result<(Doc, Rc<Work>)> {
 
 /// Count what the XML reader will have to do: it compares every attribute of an
 /// element with every other one, looks names of namespaces up one by one, and
-/// copies all that are known to every element that brings one of its own.
+/// copies all that are known to every element that brings one of its own. This
+/// itself goes over every byte once.
 fn markup(text: &str, work: &Work) -> Result<()> {
     // How many namespaces each open element knows.
     let mut known: Vec<u64> = vec![1];
@@ -343,23 +344,26 @@ fn markup(text: &str, work: &Work) -> Result<()> {
             continue;
         }
         let bytes = rest.as_bytes();
-        let (mut quote, mut count, mut brings, mut end, mut name) = (None, 0u64, 0u64, rest.len(), 1);
+        let (mut quote, mut count, mut brings, mut end) = (None, 0u64, 0u64, rest.len());
+        // The last word, from and to: before a `=` it is an attribute's name, whatever blanks are between.
+        let mut word = (0, 0);
         for (i, &b) in bytes.iter().enumerate().skip(1) {
             match (quote, b) {
-                (Some(q), _) if q == b => (quote, name) = (None, i + 1),
+                (Some(q), _) if q == b => quote = None,
                 (Some(_), _) => {}
                 (None, b'"' | b'\'') => quote = Some(b),
                 (None, b'=') => {
                     count += 1;
-                    let of = bytes[name..i].trim_ascii();
+                    let of = &bytes[word.0..word.1];
                     brings += (of == b"xmlns" || of.starts_with(b"xmlns:")) as u64;
                 }
                 (None, b'<' | b'>') => {
                     end = i;
                     break;
                 }
-                (None, _) if b.is_ascii_whitespace() && !bytes[name..i].trim_ascii().is_empty() && bytes[i..].trim_ascii_start().first() != Some(&b'=') => name = i + 1,
-                _ => {}
+                (None, _) if b.is_ascii_whitespace() => {}
+                (None, _) if word.1 == i => word.1 = i + 1,
+                (None, _) => word = (i, i + 1),
             }
         }
         match bytes.get(1) {
@@ -1272,6 +1276,21 @@ mod tests {
         assert_eq!(all[1].folds, all[2].folds);
         let deep = format!("{}<rect width='1' height='1' stroke='red'/>{}", "<g opacity='.5'>".repeat(5), "</g>".repeat(5));
         assert!(read(&deep).unwrap_err().message.contains("inside each other"));
+    }
+
+    /// Blanks may stand on either side of a `=`, and a namespace is one all the same.
+    #[test]
+    fn namespaces_are_counted_however_they_are_written() {
+        let done = |text: &str| {
+            let work = Work::reading();
+            markup(text, &work).unwrap();
+            work.done().0
+        };
+        let plain = done(r##"<a xmlns:x="u" b="1"><c xmlns='v'/></a>"##);
+        assert_eq!(done("<a  xmlns:x \t=\r\n \"u\"\n b = \"1\" ><c\nxmlns\n=\n'v'  /></a  >"), plain);
+        assert_eq!(done(r##"<a xmlns:x="u"b="1"><c xmlns='v'/></a>"##), plain);
+        // As long without them, but with no namespace in it: a value that looks like one, and a comment.
+        assert!(done(r##"<a xxxxx:x="u" b="1"><c xxxxx=' xmlns=v'/><!-- <a xmlns="u"> --></a>"##) < plain);
     }
 
     #[test]

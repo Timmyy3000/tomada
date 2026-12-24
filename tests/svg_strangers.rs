@@ -13,8 +13,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-/// For one call. Long for a loaded machine: each takes some seconds at the most.
-const SOON: Duration = Duration::from_secs(20);
+/// For one call, in the server's own processor time on all cores together: what else the machine does is no
+/// matter. Drawing in software takes most of it. And by the clock, for one that hangs.
+const SOON: Duration = Duration::from_secs(60);
+const EVER: Duration = Duration::from_secs(240);
 /// The most memory the server ever held, in MB. One that has drawn a small picture in software holds about 150.
 const LITTLE: u64 = 600;
 
@@ -63,6 +65,14 @@ impl Server {
         if reply["result"]["isError"] == true { Err(body.to_string()) } else { Ok(body.clone()) }
     }
 
+    /// The processor time it has taken so far.
+    fn busy(&self) -> Duration {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.child.id())).unwrap();
+        // After the name, which may hold anything: user and system time are the 12th and 13th, in hundredths.
+        let ticks: u64 = stat.rsplit_once(')').unwrap().1.split_whitespace().skip(11).take(2).map(|t| t.parse::<u64>().unwrap()).sum();
+        Duration::from_millis(10 * ticks)
+    }
+
     /// Megabytes at the most so far.
     fn most(&self) -> u64 {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
@@ -95,15 +105,19 @@ struct Fate {
 
 /// Import a file, put it on the canvas, draw it, move it and mask with it.
 fn fate(name: &str, svg: &str) -> Fate {
+    // One at a time: each draws on all cores.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = Server::start(name);
     std::fs::write(s.root.join("a.svg"), svg).unwrap();
     let mut longest = (Duration::ZERO, "");
     let mut timed = |s: &mut Server, what: &'static str, tool: &str, mut args: Value| {
         args["project"] = json!("p.toma");
-        let began = Instant::now();
+        let (began, before) = (Instant::now(), s.busy());
         let out = s.call(tool, args);
-        longest = longest.max((began.elapsed(), what));
-        assert!(began.elapsed() < SOON, "{name}: {what} took {:?}", began.elapsed());
+        let (took, busy) = (began.elapsed(), s.busy() - before);
+        longest = longest.max((took, what));
+        assert!(busy < SOON && took < EVER, "{name}: {what} took {took:?}, {busy:?} of the processor");
         out
     };
     let mut head = 0;
@@ -270,6 +284,29 @@ fn what_is_read_again_and_again_is_read_once() {
     taken("a few entities", &entities(20));
 }
 
+/// Blanks are allowed almost everywhere, and as many as one likes.
+#[test]
+fn long_blanks_are_passed_once() {
+    for (kind, blank) in [("spaces", " "), ("tabs", "\t"), ("lines", "\n"), ("mixed", " \t\r\n")] {
+        let long = blank.repeat(900_000 / blank.len());
+        taken(&format!("{kind} before ="), &wrap(&format!("<g a{long}=\"x\"/>{RECT}")));
+        taken(&format!("{kind} after ="), &wrap(&format!("<g a={long}\"x\"/>{RECT}")));
+        taken(&format!("{kind} before the end"), &wrap(&format!("<g a=\"x\"{long}/>{RECT}")));
+        refused(&format!("{kind} without end"), &format!("{}<g a{long}", wrap("").replace("</svg>", "")), "well-formed");
+        refused(&format!("{kind} and no ="), &wrap(&format!("<g a{long}b=\"x\"/>{RECT}")), "well-formed");
+    }
+    let long = " ".repeat(150_000);
+    let words = "a ".repeat(400_000);
+    refused("words without end", &format!("<svg {words}"), "well-formed");
+    refused("a value without end", &format!("<svg a=\"{words}"), "well-formed");
+    refused("a comment without end", &format!("{}<!--{words}", wrap(RECT)), "well-formed");
+    taken("blanks in values", &wrap(&format!("<path transform=\"translate({long}1 2){long}\" stroke=\"red\" stroke-dasharray=\"1{long}2\" d=\"M0 0{long}L9 9\"/>")));
+    taken("blanks in lists", &wrap(&format!("<polygon points=\"0 0{long}9 0{long}9 9\"/><rect width=\"{long}9\" height=\"9\"/>")));
+    taken("blanks in styles", &wrap(&format!("<style>{long}.a{long}{{{long}fill{long}:red{long};}}</style><rect class=\"a\" width=\"9\" height=\"9\"/>")));
+    let entity = format!("<!DOCTYPE svg [<!ENTITY{long}e{long}\"x\"{long}>]>{}", wrap(RECT));
+    taken("blanks in an entity", &entity);
+}
+
 /// What one drawing may have the card paint is counted too, whatever makes it much.
 #[test]
 fn painting_ends() {
@@ -312,8 +349,31 @@ impl Dice {
     }
 }
 
-/// Values that are long, or make much of little.
+/// A blank, and now and then a very long one.
+fn blank(d: &mut Dice) -> String {
+    let n = if d.next(60) == 0 { d.many(300_000) } else { 1 };
+    d.of(&[" ", "\t", "\n", " \r\n"]).repeat(n)
+}
+
+/// A value with some of its blanks made long.
 fn value(d: &mut Dice, name: &str) -> String {
+    let plain = tight(d, name);
+    if d.next(6) > 0 {
+        return plain;
+    }
+    let mut out = blank(d);
+    for (i, word) in plain.split(' ').enumerate() {
+        // Between a few words only, wherever they are.
+        if i > 0 {
+            out += &if d.next(4) == 0 && out.len() < 400_000 { blank(d) } else { " ".into() };
+        }
+        out += word;
+    }
+    out + &blank(d)
+}
+
+/// Values that are long, or make much of little.
+fn tight(d: &mut Dice, name: &str) -> String {
     let most = if d.next(3) == 0 { 40_000 } else { 60 };
     let n = d.many(most);
     let numbers = |d: &mut Dice, n: usize| (0..n).map(|_| d.number()).collect::<Vec<_>>().join(" ");
@@ -350,7 +410,7 @@ fn value(d: &mut Dice, name: &str) -> String {
 const LOOKS: &[&str] = &["transform", "stroke-dasharray", "stroke-dashoffset", "stroke-width", "stroke-linecap", "stroke-linejoin", "opacity", "fill-opacity", "fill", "stroke", "clip-path", "clip-rule", "fill-rule", "class"];
 
 fn looks(d: &mut Dice) -> String {
-    (0..d.next(6)).map(|_| LOOKS[d.next(LOOKS.len())]).collect::<std::collections::BTreeSet<_>>().into_iter().map(|n| format!(" {n}=\"{}\"", value(d, n))).collect()
+    (0..d.next(6)).map(|_| LOOKS[d.next(LOOKS.len())]).collect::<std::collections::BTreeSet<_>>().into_iter().map(|n| { let (a, b, c) = (blank(d), if d.next(5) == 0 { blank(d) } else { String::new() }, if d.next(5) == 0 { blank(d) } else { String::new() }); format!("{a}{n}{b}={c}\"{}\"", value(d, n)) }).collect()
 }
 
 fn shape(d: &mut Dice, id: &str) -> String {
@@ -371,14 +431,14 @@ fn bare(d: &mut Dice, id: &str, more: &str) -> String {
 fn piece(d: &mut Dice, left: usize) -> String {
     let i = d.next(12);
     let one = match d.next(14) {
-        0 if d.next(3) == 0 => format!("<style>{}</style>", (0..d.many(200)).map(|_| { let k = d.next(20); let n = LOOKS[d.next(LOOKS.len() - 1)]; format!("{}{{{n}:{}}}", [format!(".k{k}"), "g".into(), "*".into(), format!("#u{i}"), format!("path.k{k},rect")][d.next(5)], value(d, n)) }).collect::<String>()),
+        0 if d.next(3) == 0 => format!("<style>{}</style>", (0..d.many(200)).map(|_| { let k = d.next(20); let n = LOOKS[d.next(LOOKS.len() - 1)]; format!("{}{}{{{n}{}:{}}}", if d.next(9) == 0 { blank(d) + "/*" + &blank(d) + "*/" } else { String::new() }, [format!(".k{k}"), "g".into(), "*".into(), format!("#u{i}"), format!("path.k{k},rect")][d.next(5)], if d.next(9) == 0 { blank(d) } else { String::new() }, value(d, n)) }).collect::<String>()),
         1 => { let href = if d.next(2) == 0 { format!(" href=\"#g{}\"", i + 1) } else { String::new() }; let t = value(d, "gradientTransform"); format!("<{0}Gradient id=\"g{i}\"{href} gradientTransform=\"{t}\" gradientUnits=\"{1}\">{2}</{0}Gradient>", d.of(&["linear", "radial"]), d.of(&["userSpaceOnUse", "objectBoundingBox"]), "<stop offset=\".5\" stop-color=\"red\"/>".repeat(d.next(300))) }
         2 | 3 => { let next = if d.next(2) == 0 { format!(" clip-path=\"url(#c{})\"", i + 1) } else { String::new() }; let inner: String = (0..d.many(90)).map(|_| { let more = if d.next(9) == 0 { format!(" transform=\"{}\"", value(d, "transform")) } else { String::new() }; if d.next(40) == 0 { format!("<use href=\"#u{}\" x=\"{}\"/>", d.next(12), d.next(900)) } else { bare(d, "", &more) } }).collect(); format!("<clipPath id=\"c{i}\"{next} transform=\"{}\">{inner}</clipPath>", value(d, "transform")) }
         4 => { let s = shape(d, &format!(" id=\"u{i}\"")); format!("<defs>{s}</defs>") }
         5 => { let inner = format!("<use href=\"#u{}\"/>", i + 1).repeat(d.many(40)); format!("<defs><g id=\"u{i}\"{}>{inner}</g></defs>", looks(d)) }
         6 => { let s = shape(d, ""); format!("<symbol id=\"u{i}\">{s}</symbol>") }
         7 => { let deep = d.many(31); let inner = shape(d, "").repeat(d.many(40)); format!("{}{inner}{}", format!("<g{}>", looks(d)).repeat(deep), "</g>".repeat(deep)) }
-        8 => format!("<!--{}-->", "x".repeat(d.many(300_000))),
+        8 => format!("<!--{}{}-->", "x".repeat(d.many(300_000)), blank(d)),
         9 => (0..d.many(3000)).map(|k| format!("<g xmlns:n{k}=\"u\" n{k}:a=\"\"/>")).collect(),
         10 => format!("<g {}/>", (0..d.many(6000)).map(|k| format!("a{k}=\"\" ")).collect::<String>()),
         11 => format!("<metadata>{}</metadata>", "<x a=\"b\"/>".repeat(d.many(5000))),
