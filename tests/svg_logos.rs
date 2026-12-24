@@ -350,6 +350,13 @@ fn boxes_are_where_a_browser_has_them() {
         (r##"<clipPath id="c" clipPathUnits="objectBoundingBox" transform="translate(10 5)"><rect width=".5" height=".5"/></clipPath><rect x="10" y="10" width="80" height="40" fill="#c00" clip-path="url(#c)"/>"##, [20, 15, 60, 35]),
         (r##"<g fill="#c00"><rect x="10" y="10" width="20" height="20" fill="blue" style="fill:inherit"/></g>"##, [10, 10, 30, 30]),
         (r##"<g color="#c00"><linearGradient id="g"><stop stop-color="currentColor"/><stop offset="1" stop-color="currentColor"/></linearGradient></g><rect color="blue" x="10" y="10" width="20" height="20" fill="url(#g)"/>"##, [10, 10, 30, 30]),
+        // A mask of one white shape, as Sketch writes it, and by alpha with an area of its own, as Figma does.
+        (r##"<defs><rect id="p" x="20" y="10" width="50" height="30"/></defs><mask id="m" fill="white"><use href="#p"/></mask><g mask="url(#m)"><rect width="100" height="60" fill="#c00"/></g>"##, [20, 10, 70, 40]),
+        (r##"<mask id="m" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="30" y="0" width="30" height="35"><rect x="20" y="10" width="50" height="30" fill="#D9D9D9"/></mask><g mask="url(#m)"><rect width="100" height="60" fill="#c00"/></g>"##, [30, 10, 60, 35]),
+        // It shows a tenth more than the box of what it is on, which strokes are not in: here 20 to 60 across and 20 to 30 down.
+        (r##"<mask id="m" fill="white"><rect width="100" height="60"/></mask><g mask="url(#m)" stroke="#c00" stroke-width="20" fill="#c00"><rect x="20" y="20" width="10" height="10"/><rect x="25" y="20" width="35" height="10"/></g>"##, [16, 19, 64, 31]),
+        (r##"<mask id="m" fill="white" x="0" y="0" width=".5" height="1"><rect width="100" height="60"/></mask><rect x="20" y="20" width="40" height="10" stroke="#c00" stroke-width="20" fill="#c00" mask="url(#m)"/>"##, [20, 20, 40, 30]),
+        (r##"<mask id="m" fill="white" maskContentUnits="objectBoundingBox"><rect x=".25" width=".5" height="1"/></mask><rect x="20" y="20" width="40" height="10" fill="#c00" mask="url(#m)"/>"##, [30, 20, 50, 30]),
     ] {
         let f = s.drawn(inner);
         for y in 0..H {

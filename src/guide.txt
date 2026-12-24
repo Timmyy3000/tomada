@@ -128,7 +128,7 @@ timeline_inspect {"project":"film.toma"}
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
 - **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
-- **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG logo goes through `asset_import` and `add_vector`, sharp at any size: paths, shapes, gradients, clip paths. With text, masks or filters in it it is refused; ask for one with outlines, or use a PNG.
+- **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG logo goes through `asset_import` and `add_vector`, sharp at any size: paths, shapes, gradients, clip paths. With text, soft masks or filters in it it is refused; ask for one with outlines, or use a PNG.
 - **Several layers as one:** give them the same `group`, then `set_group`. Its keys count in timeline seconds, not from a layer's start.
 
 Here `film.toma` is at revision 1 and lasts at least 6 s.

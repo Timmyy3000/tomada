@@ -111,12 +111,13 @@ What logos are made of is drawn as a browser draws it, from Figma, Illustrator, 
 - **Groups:** `<g>` and `<a>`, with `transform`, whatever passes on to what is in them, and `opacity`, which fades a group as one picture.
 - **`<use>`** of anything in the same file, `<symbol>` without a `viewBox` among it, which shows in the `width` and `height` of the `<use>`, its own, or the whole picture, unless its `overflow` is `visible`. What it draws is a path of its own, called by the id of the `<use>` when that draws one thing, and `path-N` otherwise.
 - **`clip-path`** with a `<clipPath>` of paths and shapes, on a path, a group or a `<use>`.
+- **`<mask>` that is a clip path in other words,** as Figma and Sketch write one: solid white shapes, or solid ones in any colour with `mask-type: alpha`, up to the area of the mask. Without strokes, gradients or opacity in it.
 - **Strokes:** `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray` and `stroke-dashoffset`. See [motion.md](motion.md) for drawing them by length.
 - **Properties** as attributes, in `style`, and in a `<style>` element by class, id or element name, with `!important`.
 
 `<svg>` needs a `viewBox`, or a `width` and `height` in plain numbers or `px`. Titles, descriptions, metadata, an editor's own elements, and definitions nothing refers to are skipped, and so is what is hidden with `display` or `visibility`.
 
-**Refused by name,** with the line and column, so that no file looks different from what it says: `<text>` (turn it into outlines first, or use a text layer), masks, filters, patterns, markers and blend modes, pictures inside the SVG, scripts and animation, an `<svg>` in another, style rules that need more than a class, an id or a name, and everything that would be loaded from elsewhere.
+**Refused by name,** with the line and column, so that no file looks different from what it says: `<text>` (turn it into outlines first, or use a text layer), masks with greys, gradients or see-through parts, filters, patterns, markers and blend modes, pictures inside the SVG, scripts and animation, an `<svg>` in another, style rules that need more than a class, an id or a name, and everything that would be loaded from elsewhere.
 
 Three things differ from a browser. What lies outside the `viewBox` is drawn as well. A path with an `opacity` of its own fades its fill and its stroke each by itself, so half of the stroke's width shows the fill below. And a layer that fades, by its `opacity` or its keys, fades path by path; with an effect on the layer it fades as one picture.
 
