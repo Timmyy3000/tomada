@@ -3,13 +3,15 @@
 ## Unreleased, with contract 0.57.0
 
 - **Captions from speech.** `captions_make` turns what `transcribe` heard into captions, broken where a person would break them, for the film, a clip or a stretch, in one edit you can undo. A few words at a time for vertical video. Captions you have stay, and after a cut they can be made again with your corrections. See [captions](docs/captions.md#captions-from-speech).
+- Media in the project's folder or below it is stored by its path from that folder. The project finds it after the folder is moved, and whichever folder above it, or that folder itself, is opened as the workspace. Engines since 0.1.2 read such a project. A project from before stays as it is; what is imported into it from now on is stored this way. A project moved without its media no longer finds media stored this way: import the files again.
+- `project_create` says so when the project is in a folder below the root and there is media outside that folder, which the app may not find.
+- A notice of new media (`project_watch`) names media of an exported project from the workspace root, as every other reply does, and no longer as `./media/…`.
 
 ## Unreleased, with contract 0.56.0
 
 - **A value can jump.** With `ease` `hold` a key's value waits for its time and is there at once, for everything that takes keys: clips, their sound, effects and masks, text, drawings and groups. It took two keys a frame apart. See [keyframes](docs/effects-keyframes-transitions.md).
 - **Round and dashed lines.** A drawing's strokes keep their round or square ends, their round or cut corners and their dashes, also while they draw themselves. See [strokes](docs/motion.md#strokes).
 - **Running out of memory is said.** An export on a computer with no memory left ended without a word. Now the call says so and what helps, and the engine goes on, or answers before it has to end. An FFmpeg that ends by itself is told apart from that.
-- `project_create` says so when the project lies where the app may not find its media: in a folder below the one its paths count from.
 - Contract 0.56.0. An older engine answers `newer_format` for a project with a held key. A drawing with such strokes it refuses by name.
 
 ## Unreleased, with contract 0.55.0

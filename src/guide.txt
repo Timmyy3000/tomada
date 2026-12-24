@@ -1,5 +1,5 @@
 === first film | A first film | from files to a finished video, and the order of calls
-1. `project_create` with the size of the finished video and `frame_rate`. Paths are relative to the workspace root. Make it in the root itself, not in a folder below: the app opens a project from its own folder, and wouldn't find media whose paths count from further up.
+1. `project_create` with the size of the finished video and `frame_rate`. Paths are relative to the workspace root. Make it in the folder its media is in, or above it: the app opens a project from its own folder, and may not find media from outside it.
 2. `media_import` for each file. The reply has the `hash` that edits use, the length, and `audio` if it has sound. The file stays where it is.
 3. `edit_apply` with everything for one step in one batch. It commits whole or not at all.
 4. `render_sheet` with `moments: "all"`, look, and correct with another `edit_apply`.

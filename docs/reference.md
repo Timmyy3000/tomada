@@ -10,7 +10,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `project_status` | A summary at a revision with its hash and counts. `detail: "start"` adds what an agent needs before its first edit: clips, layers, files, fonts and effects in short. Pass `detail: "full"` for state, branches, embedded assets and linked media. |
 | `asset_import` | Embed a PNG, an OTF/TTF font or an SVG of filled and stroked paths. For a font, `path` can also be the name of a bundled one: `DM Sans` or `Noto Sans`, with a weight such as `DM Sans 700`. Returns its SHA-256, which edits refer to. |
 | `asset_read` | Read an embedded asset back by its hash: an SVG as `text`, a font or image as base64 in `data`. |
-| `media_import` | Link a video, sound or [picture](pictures.md) file by SHA-256 and index its frame times and samples. The file stays where it is. |
+| `media_import` | Link a video, sound or [picture](pictures.md) file by SHA-256 and index its frame times and samples. The file stays where it is. One in the project's folder or below it is stored by its path from that folder, so the two can be moved together; one from elsewhere by its path from the first workspace root. Replies give every path from the workspace root. |
 | `media_import_many` | `media_import` for up to 500 files in one call, several read at once; each path is imported or refused on its own. |
 | `media_verify` | Read each media file whole and check it is the content imported: ok, missing or changed. |
 | `media_peaks` | A media file's sound as peak levels: mixed to mono, one value per millisecond from 0 to 32767, for a range or as `columns` values. Kept in the cache, so the first call decodes and later ones read. Reads only. |

@@ -18,7 +18,7 @@ use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
-use crate::paths::{beside, portable_name, room_for, Kept, Root};
+use crate::paths::{from_beside, placed, portable_name, room_for, Kept, Root};
 use crate::picture::Look;
 use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
@@ -1989,6 +1989,43 @@ struct ImportTarget {
     stamp: (u64, SystemTime),
 }
 
+/// A media file outside `folder` that a film made in it may be meant to use:
+/// in a folder above it, up to the root `main`, or in one beside those. Only
+/// names are looked at, no link is followed, and no more than a few thousand.
+fn media_further_up(main: &Path, folder: &Path) -> Option<PathBuf> {
+    let mut left = 4000;
+    let mut look = |dir: &Path, not: &Path| {
+        let (mut files, mut folders) = (Vec::new(), Vec::new());
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+            let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
+            if entry.file_name().to_string_lossy().starts_with('.') || path == not {
+                continue;
+            }
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && media::EXTENSIONS.contains(&extension.as_str()) {
+                files.push(path);
+            }
+        }
+        folders.sort();
+        (files.into_iter().min(), folders)
+    };
+    let mut below = folder;
+    while let Some(up) = below.parent().filter(|up| below != main && up.starts_with(main)) {
+        let (file, folders) = look(up, below);
+        if let Some(found) = file.or_else(|| folders.iter().find_map(|dir| look(dir, below).0)) {
+            return Some(found);
+        }
+        below = up;
+    }
+    None
+}
+
 /// What reading a file to import found.
 struct ImportRead {
     probed: Result<(MediaInfo, media::Index)>,
@@ -2234,10 +2271,13 @@ impl Workspace {
             return Err(e);
         }
         let mut status = self.project_status(project, None)?;
-        // Media paths count from the first root, and the app takes the project's own folder for it.
+        // Media beside the project are found from its folder. Those further up count from the first root, and the app takes the project's own folder for it.
         let below = path.strip_prefix(self.root.path()).ok().and_then(Path::parent).filter(|folder| !folder.as_os_str().is_empty());
         if let (Some(folder), Some(name)) = (below, path.file_name()) {
-            status.notes.push(format!("this project is in {:?}, a folder below the workspace root, and the paths of its media count from the root. The Tomada app opens a project from the folder it is in, so it may not find the media. Unless there is a reason for this folder, make the project in the root itself, as {:?}, before anything is in it", folder.to_string_lossy().replace('\\', "/"), name.to_string_lossy()));
+            if let Some(found) = media_further_up(self.root.path(), path.parent().unwrap_or(self.root.path())) {
+                let plain = |p: &Path| p.to_string_lossy().replace('\\', "/");
+                status.notes.push(format!("this project is in {:?}, a folder below the workspace root, and there is media outside that folder, such as {:?}. The Tomada app opens a project from the folder it is in: it finds the media in that folder and below it, and may not find any other. If the film uses media from outside it, make the project in the root itself, as {:?}, before anything is in it", plain(folder), self.root.short(&found), name.to_string_lossy()));
+            }
         }
         Ok(status)
     }
@@ -2466,7 +2506,14 @@ impl Workspace {
         let (mut info, index) = read.probed?;
         info.hash = hash;
         store::tell_of_older_clips(conn, &mut info)?;
+        // A file beside the project is stored from the project's folder, so
+        // that the two are found wherever they are and whatever the root is.
+        let from_root = info.path.clone();
+        if let Some(stored) = conn.path().and_then(|p| Path::new(p).parent()).and_then(|folder| from_beside(folder, file)) {
+            info.path = stored;
+        }
         store::import_media(conn, &info, &index)?;
+        info.path = from_root;
         // What the file looked like when it was read, so a later process need
         // not read it all; it is unchanged since, as checked above.
         let (size, modified) = target.stamp;
@@ -2879,9 +2926,7 @@ impl Workspace {
     /// path from the root, or in full, as an import gives it.
     fn place(&self, conn: &Connection, info: &mut MediaInfo) {
         let folder = conn.path().and_then(|p| Path::new(p).parent());
-        if let Some(file) = folder.and_then(|dir| beside(dir, &info.path)) {
-            info.path = self.root.short(&file);
-        }
+        placed(self.root.path(), folder, &mut info.path);
     }
 
     /// Refuse media whose file this workspace may not read any more, before
@@ -3027,7 +3072,7 @@ impl Workspace {
     /// finds as notifications; an SDK caller calls it itself.
     pub fn project_watch(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
         let path = self.root.existing(project, "toma")?;
-        self.watches.add(project, &path, branch.unwrap_or(store::MAIN))
+        self.watches.add(project, &path, branch.unwrap_or(store::MAIN), self.root.path())
     }
 
     pub fn project_unwatch(&mut self, project: &str) -> Result<Unwatched> {
@@ -5925,7 +5970,7 @@ impl Workspace {
 
         let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None };
         self.ask_matrices(&library, std::iter::once(&source))?;
-        let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..index.clone() };
+        let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..(**index).clone() };
         let job = self.job.clone();
         // Five key frames a second.
         let seconds = covered.1.minus(covered.0)?.as_f64().max(0.001);

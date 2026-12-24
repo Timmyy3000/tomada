@@ -16,7 +16,8 @@ use crate::media::Index;
 #[derive(Clone)]
 pub struct Media {
     pub info: MediaInfo,
-    pub index: Index,
+    /// Shared, so that a record can be given another path without a copy of every frame time.
+    pub index: Arc<Index>,
 }
 
 pub type Library = HashMap<String, Arc<Media>>;
@@ -656,7 +657,7 @@ mod tests {
     fn library() -> Library {
         let video = |frames: i64, rate: Time, tb: Time, step: i64| Media {
             info: MediaInfo { hash: String::new(), name: String::new(), path: String::new(), bytes: 0, video: None, audio: None, warnings: vec![] },
-            index: Index { time_base: Some(tb), pts: (0..frames).map(|i| i * step).collect(), matrix: None },
+            index: Arc::new(Index { time_base: Some(tb), pts: (0..frames).map(|i| i * step).collect(), matrix: None }),
         }
         .with_rate(rate);
         let mut l = Library::new();

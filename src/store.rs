@@ -1501,7 +1501,7 @@ pub fn tell_of_older_clips(conn: &Connection, info: &mut MediaInfo) -> Result<()
 }
 
 fn media_row(info: String, index: String) -> Result<Media> {
-    Ok(Media { info: media_info(&info)?, index: json(&index, "media index")? })
+    Ok(Media { info: media_info(&info)?, index: Arc::new(json(&index, "media index")?) })
 }
 
 fn media_one(conn: &Connection, hash: &str) -> Result<Option<Media>> {

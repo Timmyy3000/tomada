@@ -199,10 +199,7 @@ impl Root {
     /// with forward slashes when it is inside it, and in full, untouched,
     /// when it is in another. Either form is one `locate` takes back.
     pub fn short(&self, real: &Path) -> String {
-        match real.strip_prefix(&self.main) {
-            Ok(inside) => inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"),
-            Err(_) => real.to_string_lossy().into_owned(),
-        }
+        short(&self.main, real)
     }
 
     /// Allow paths inside another folder as well.
@@ -808,6 +805,33 @@ pub fn portable_name(name: &str) -> String {
     let out = format!("{}{}{extension}", if reserved || stem.is_empty() { "_" } else { "" }, &stem[..end]);
     // A name cut short may end in a dot or a space again.
     out.trim_end_matches(['.', ' ']).to_string()
+}
+
+/// [`Root::short`], for whoever holds only the first root's real path.
+fn short(main: &Path, real: &Path) -> String {
+    below(main, real).unwrap_or_else(|| real.to_string_lossy().into_owned())
+}
+
+fn below(folder: &Path, real: &Path) -> Option<String> {
+    let inside = real.strip_prefix(folder).ok()?;
+    Some(inside.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
+}
+
+/// How a project in `folder` stores the path of the file really at `real`
+/// when it is in that folder or below it: `./…`, which [`beside`] takes
+/// back. `None` for a file elsewhere, and for a name `beside` refuses.
+pub fn from_beside(folder: &Path, real: &Path) -> Option<String> {
+    let stored = format!("./{}", below(folder, real)?);
+    (beside(folder, &stored).as_deref() == Some(real)).then_some(stored)
+}
+
+/// A media path as a project in `folder` stores it, the way every reply
+/// gives it: from the first root `main`, or in full. One written `./…` that
+/// [`beside`] refuses stays as it is.
+pub fn placed(main: &Path, folder: Option<&Path>, stored: &mut String) {
+    if let Some(file) = folder.and_then(|dir| beside(dir, stored)) {
+        *stored = short(main, &file);
+    }
 }
 
 /// A path stored as `./…`, from the folder of the project that holds it.
