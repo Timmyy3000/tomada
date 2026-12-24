@@ -374,10 +374,9 @@ fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() 
             }
         }
     });
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(to).map_err(|e| io("writing", to, e))?;
-    if from == 0 {
-        file.set_len(0).map_err(|e| io("writing", to, e))?;
-    }
+    // Not opened for appending: Windows gives such a handle no right to cut the file to nothing.
+    let mut file = std::fs::OpenOptions::new().create(true).write(true).truncate(from == 0).open(to).map_err(|e| io("writing", to, e))?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)).map_err(|e| io("writing", to, e))?;
     let mut heard = Instant::now();
     while got < s.bytes {
         if cancelled() {
