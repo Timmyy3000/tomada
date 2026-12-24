@@ -146,6 +146,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for c in written.iter().filter(|c| c.transform.is_some()) {
         note(&mut report.dropped, &c.id, "the transform of this clip (its position, scale, rotation and opacity) is not part of a cuts-only export; the receiving editor places the clip its own way".to_string());
     }
+    for c in written.iter().filter(|c| c.shutter.is_some()) {
+        note(&mut report.dropped, &c.id, "the motion blur of this clip is not part of a cuts-only export".to_string());
+    }
     for c in written.iter().filter(|c| c.framing.is_some()) {
         note(&mut report.dropped, &c.id, "the framing of this clip (fit or fill) is not part of a cuts-only export; the receiving editor sizes the picture its own way".to_string());
     }

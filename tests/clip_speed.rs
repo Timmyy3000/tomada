@@ -1003,13 +1003,10 @@ fn a_held_key_jumps_at_the_same_place_backwards() {
 }
 
 /// Motion blur does not reach across a jump: what stands before a held key and after it is drawn
-/// sharp. It holds as soon as there is a `set_shutter`; without one there is nothing to look at.
+/// sharp.
 #[test]
 fn motion_blur_does_not_reach_over_a_held_key() {
     let shutter = json!({ "op": "set_shutter", "clip": "a", "shutter": 360 });
-    if serde_json::from_value::<tomada::Op>(shutter.clone()).is_err() {
-        return;
-    }
     let mut s = Studio::new("held-shutter");
     let place = |x: i32| json!({ "x": x, "y": 0 });
     // Far and near, in the middle of a frame and at its start.

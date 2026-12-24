@@ -13,7 +13,7 @@ pub(crate) fn names(op: &str) -> &'static [&'static str] {
     match op {
         "set_layer" | "set_range" | "remove_range" | "update_path" | "set_motion" => &["layer"],
         "set_clip_gain" | "set_fade" | "set_transform" | "set_mask" | "set_speed" => &["clip"],
-        "set_keyframe" | "set_keyframes" | "move_keyframe" | "remove_keyframe" | "clear_keyframes" => &["clip", "layer"],
+        "set_keyframe" | "set_keyframes" | "move_keyframe" | "remove_keyframe" | "clear_keyframes" | "set_shutter" => &["clip", "layer"],
         _ => &[],
     }
 }
@@ -47,7 +47,7 @@ pub(crate) fn ops<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Vec
 /// layer, whichever has it. `None`: the operation says which itself.
 pub(crate) fn of_one(state: &State, op: &Op) -> Result<Option<Op>> {
     let mut made = op.clone();
-    let (Op::SetKeyframe { clip, layer, .. } | Op::SetKeyframes { clip, layer, .. } | Op::MoveKeyframe { clip, layer, .. } | Op::RemoveKeyframe { clip, layer, .. } | Op::ClearKeyframes { clip, layer, .. }) = &mut made else {
+    let (Op::SetKeyframe { clip, layer, .. } | Op::SetKeyframes { clip, layer, .. } | Op::MoveKeyframe { clip, layer, .. } | Op::RemoveKeyframe { clip, layer, .. } | Op::ClearKeyframes { clip, layer, .. } | Op::SetShutter { clip, layer, .. }) = &mut made else {
         return Ok(None);
     };
     let Some(id) = clip.clone().filter(|id| layer.as_ref() == Some(id)) else { return Ok(None) };

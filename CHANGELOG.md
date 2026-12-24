@@ -6,6 +6,11 @@
 - **Round and dashed lines.** A drawing's strokes keep their round or square ends, their round or cut corners and their dashes, also while they draw themselves. See [strokes](docs/motion.md#strokes).
 - Contract 0.56.0. An older engine answers `newer_format` for a project with a held key. A drawing with such strokes it refuses by name.
 
+## Unreleased, with contract 0.55.0
+
+- **Motion blur.** `set_shutter` with `shutter` 180 blurs a clip, a picture, a text or a drawing along the way its own keys move, scale and turn it, as a film camera would. It is one number for each, or for a whole group, and off until it is set. What stands still is drawn as before. See [motion blur](docs/effects-keyframes-transitions.md#motion-blur).
+- Contract 0.55.0. An older engine answers `newer_format` for a project with motion blur.
+
 ## Unreleased, with contract 0.52.0
 
 - **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).

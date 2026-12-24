@@ -299,3 +299,22 @@ The following are not part of this version:
 - keyframes on captions;
 - automatic audio crossfades;
 - crop, speed and grading.
+
+## Motion blur
+
+```json
+{ "op": "set_shutter", "clip": "car", "shutter": 180 }
+{ "op": "set_shutter", "layer": "title", "shutter": 180 }
+{ "op": "set_shutter", "group": "logo", "shutter": 180 }
+```
+
+A thing its keys move is spread along its way, as a camera would have caught it. `shutter` says how long the shutter is open, in degrees of the time a frame lasts: 180, half of it, is what film cameras have; 360 is the most, 0 is off, which everything is until it is set.
+
+- **Direction and strength come from the keys** of `position`, `scale` and `rotation`: what moves faster blurs more, along its curve. For a layer, those of the groups it is in count too.
+- **A jump stays a jump.** Two keys no more than a frame apart, between which a thing goes more than four times as fast as before and after, are a cut: neither side of it blurs into the other. Keys on every frame of one movement blur as that movement.
+- **What stands still** is drawn exactly as without it, and so is what moves less than half a pixel while the shutter is open.
+- **It stays in place.** The shutter is open as long before the frame's time as after it.
+- **A group's shutter** is for the layers in it that have none of their own. Its clips are not moved by a group's keys; give each its own.
+- **The picture inside a clip** is not blurred by what moves in it, and neither is what `set_motion` moves inside a layer, such as letters that come in one by one. The `blur` of `set_motion` is softness, the same to all sides; a layer can have both, the softness first.
+
+A frame is the mean of what the thing is at up to 64 moments, about one for each pixel it goes. Live preview and export draw it the same.
