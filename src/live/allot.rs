@@ -47,7 +47,8 @@ pub fn copied(needs: &[Need], most: u64, cores: f64) -> Vec<bool> {
     for over in [Over::Well, Over::Load, Over::Least] {
         let begins = |n: &Need| if over == Over::Well { n.from } else { n.shows };
         let mut order: Vec<usize> = (0..needs.len()).collect();
-        order.sort_by_key(|i| begins(&needs[*i]));
+        // The largest first of those that begin together, so that no more give up than have to.
+        order.sort_by(|a, b| begins(&needs[*a]).cmp(&begins(&needs[*b])).then(needs[*b].shown.total_cmp(&needs[*a].shown)));
         let mut now: Vec<usize> = Vec::new();
         for i in order {
             now.retain(|n| needs[*n].until > begins(&needs[i]));
@@ -62,10 +63,13 @@ pub fn copied(needs: &[Need], most: u64, cores: f64) -> Vec<bool> {
                 }
             };
             // Whoever came before is one of them, also when it plays from a copy already.
-            if over != Over::Least && now.len() > 1 && too_many(&now) {
-                now.iter().filter(|n| needs[**n].fits_copy == Some(true)).for_each(|n| out[*n] = true);
+            if over != Over::Least {
+                if now.len() > 1 && too_many(&now) {
+                    now.iter().filter(|n| needs[**n].fits_copy == Some(true)).for_each(|n| out[*n] = true);
+                }
+                continue;
             }
-            while over == Over::Least {
+            loop {
                 let rest = rest(&out);
                 if !too_many(&rest) {
                     break;
@@ -179,6 +183,9 @@ mod tests {
         film.push(Need { shown: 1e5, fits_copy: Some(true), ..film[3].clone() });
         let got = copied(&film, 2 * budget::decoder(uhd, 1), 1.0);
         assert_eq!((&got[..10], got[10]), (&[false; 10][..], true));
+        // Three that begin together where two fit: only the smallest gives up.
+        let three = [8e5, 6e5, 7e5].map(|shown| Need { shown, ..film[0].clone() });
+        assert_eq!(copied(&three, 2 * budget::decoder(uhd, 1), 99.0), [false, true, false]);
         // Two at once that fit with one thread each and not with two.
         let two = [film[0].clone(), film[0].clone()];
         assert_eq!(copied(&two, 2 * budget::decoder(uhd, 1), 1.0), [false; 2]);
