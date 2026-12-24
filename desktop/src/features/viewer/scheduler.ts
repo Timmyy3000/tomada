@@ -31,8 +31,10 @@ export interface WindowSource {
 
 /** Lead from "ready" to the first sample (s): room for the graph to take the first buffer. */
 const START_LEAD = 0.04;
-/** Windows asked for ahead of the one sounding. */
+/** Windows asked for at once. */
 const AHEAD = 2;
+/** No window is asked for that starts later than this after the sample sounding (s): enough for one that is slow to come. */
+const PLACED_S = 2;
 /** Seconds warmed ahead of the playhead while playing; a new warm goes out when less than half is left. */
 const WARM_S = 3;
 
@@ -270,11 +272,13 @@ export class Scheduler {
     node.buffer = buffer;
     node.connect(this.output);
     node.start(at);
-    // Played out: drop it (a stop() before then stops it with the rest).
+    // Played out: drop it (a stop() before then stops it with the rest), and there is room for one more.
+    const g = this.generation;
     node.onended = () => {
       const i = this.nodes.indexOf(node);
       if (i >= 0) this.nodes.splice(i, 1);
       node.disconnect();
+      if (g === this.generation) this.pump(g);
     };
     this.nodes.push(node);
     this.cursor = w.end;
@@ -282,11 +286,14 @@ export class Scheduler {
     trace("pcmSchedule", null, { first: w.first, end: w.end, at, lead: Math.round((at - now) * 1000) });
   }
 
-  /** Keep AHEAD windows asked for, each placed when it comes; warm the seconds after them. */
+  /**
+   * Keep AHEAD windows asked for, each placed when it comes, up to PLACED_S past the sample sounding; warm the seconds
+   * after them. Called when a window comes and when one has played out.
+   */
   private pump(g: number) {
     const pin = this.pin!;
-    // Asked for and not yet placed: at most AHEAD windows past the one sounding.
-    while (this.inFlight + this.ready.size < AHEAD && this.fetchAt < pin.total) this.fetch(g);
+    const until = Math.min(pin.total, (this.sampleAt(this.ctx.currentTime) ?? this.cursor) + PLACED_S * pin.rate);
+    while (this.inFlight + this.ready.size < AHEAD && this.fetchAt < until) this.fetch(g);
     const warmFrom = Math.max(this.warmedTo, this.fetchAt);
     if (this.source.prewarm && warmFrom < pin.total && warmFrom - this.cursor < (WARM_S / 2) * pin.rate) {
       const n = WARM_S * pin.rate;

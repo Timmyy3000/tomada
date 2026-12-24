@@ -8,6 +8,18 @@ class FakeCtx implements AudioClock {
   outputLatency = 0;
   baseLatency = 0;
   started: { at: number; length: number; first: number; stopped?: number }[] = [];
+  /** Those not played out yet: when they end, and what then happens. */
+  private sounding: { end: number; over: () => void }[] = [];
+  /** The clock goes on to `time`; what has played out by then says so, in order. */
+  async play(time: number) {
+    for (const n of this.sounding.filter((n) => n.end <= time)) {
+      this.currentTime = Math.max(this.currentTime, n.end);
+      this.sounding.splice(this.sounding.indexOf(n), 1);
+      n.over();
+      await flush();
+    }
+    this.currentTime = Math.max(this.currentTime, time);
+  }
   constructor(readonly sampleRate: number) {}
   /** The speaker is at currentTime at performance time P. */
   getOutputTimestamp() {
@@ -21,7 +33,7 @@ class FakeCtx implements AudioClock {
     const rec: { at: number; length: number; first: number; stopped?: number } = { at: NaN, length: 0, first: NaN };
     const node = {
       buffer: null as AudioBuffer | null,
-      onended: null,
+      onended: null as (() => void) | null,
       connect: () => {},
       disconnect: () => {},
       start: (at: number) => {
@@ -29,6 +41,7 @@ class FakeCtx implements AudioClock {
         rec.length = node.buffer!.length;
         rec.first = node.buffer!.getChannelData(0)[0]!;
         this.started.push(rec);
+        this.sounding.push({ end: at + rec.length / this.sampleRate, over: () => node.onended?.() });
       },
       stop: (at: number) => (rec.stopped = at),
     };
@@ -90,7 +103,10 @@ describe("scheduled preview audio", () => {
       const src = new FakeSource(pin);
       const s = new Scheduler(ctx, output, src);
       s.start(pin, 31);
-      while (src.pending.length) await src.answer();
+      for (let i = 0; i < 5000 && !s.ended(P); i++) {
+        while (src.pending.length) await src.answer();
+        await ctx.play(ctx.currentTime + 0.25);
+      }
       const s0 = sampleOfFrame(31, pin);
       const t0 = ctx.started[0]!.at;
       expect(Number.isInteger(t0 * rate)).toBe(true);
@@ -141,6 +157,31 @@ describe("scheduled preview audio", () => {
     expect(src.asked).toEqual([0, 24000, 48000]);
     // Warmed from where the asked-for windows end: on open, and on through the play.
     expect(src.warms[0]).toEqual({ a: 48000, keep: true }); // kept: the next window doesn't cancel it
+  });
+
+  it("asks for no more than two and a half seconds ahead, and goes on as windows play out", async () => {
+    const pin = pinOf(48000, [30n, 1n], 600);
+    const ctx = new FakeCtx(48000);
+    const src = new FakeSource(pin);
+    const s = new Scheduler(ctx, output, src);
+    s.start(pin, 0);
+    while (src.pending.length) await src.answer();
+    expect(ctx.started).toHaveLength(4); // of 1200: two seconds, all that was asked for
+    for (const at of [0.3, 0.6, 1.1, 7.2, 30]) {
+      for (let t = ctx.currentTime; t < at; t += 0.1) {
+        await ctx.play(Math.min(at, t + 0.1));
+        while (src.pending.length) await src.answer();
+      }
+      const placed = ctx.started.at(-1)!;
+      expect(placed.at + placed.length / 48000 - at).toBeGreaterThan(1.4);
+      expect(placed.at + placed.length / 48000 - at).toBeLessThanOrEqual(2.55);
+    }
+    expect(s.stats.underruns).toBe(0);
+    // Stopped: what ends then asks for nothing.
+    s.stop();
+    const asked = src.asked.length;
+    await ctx.play(40);
+    expect(src.asked).toHaveLength(asked);
   });
 
   it("asks again for a warm that was cancelled", async () => {

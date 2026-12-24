@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
 import { heard, heardAtSpeed } from "../../domain/mix";
+import { note } from "../../adapter/host/note";
 import type { EditorStore } from "../../state/store";
 import { reopenAt, scheduledRoute, setTrackMetersUnavailable } from "./mixer";
 import { sampleOfFrame, Scheduler } from "./scheduler";
@@ -129,6 +130,8 @@ export function useScheduledAudio(
       const ended = s.ended(performance.now());
       const run = s.firstRun;
       const stats = s.stats;
+      // A stall in the picture without a late one here is the page's or the sound output's, not the engine's.
+      if (stats.windows.length) note(`sound from the engine: ${stats.windows.length} windows, ${stats.underruns} late, the closest ${Math.round(stats.minLead * 1000)} ms ahead`);
       if (CAPTURE) {
         void import("./capture/capture").then((cap) =>
           ended && run ? cap.finish({ t0: run.t0, s0: run.s0, stats, build: import.meta.env.MODE, pin: r.pin }) : cap.discard("playback stopped before the end."),
