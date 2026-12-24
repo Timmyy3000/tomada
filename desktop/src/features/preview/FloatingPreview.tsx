@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Maximize, Minimize, Pause, Play, Volume2, VolumeX, X } from "lucide-react";
+import { agentWorking } from "../../domain/agent";
 import { formatCompact } from "../../domain/time";
 import { sequenceDuration } from "../../domain/edits";
 import type { SmallWindow } from "../../adapter/host/smallWindow";
@@ -110,6 +111,8 @@ function Film({ small }: { small: SmallWindow }) {
   const says = useComesBack() ?? ofViewer;
   const { list, note } = useEdits();
   const goToEdit = useGoToEdit();
+  // Where it works is known only once its edit is in, and of an agent in another app not even that it does.
+  const working = useEditor((s) => s.chats.some((c) => agentWorking(c.messages)));
   useNoteEnds();
   /** The mark pointed at. */
   const [mark, setMark] = useState<Edit | null>(null);
@@ -158,6 +161,12 @@ function Film({ small }: { small: SmallWindow }) {
             <button type="button" onClick={goToEdit}>
               {note.back === undefined ? "View" : `Back to ${formatCompact(note.back, fps)}`}
             </button>
+          </div>
+        )}
+        {!note && working && (
+          <div className={styles.new} data-working>
+            <i aria-hidden />
+            <span>The agent is working</span>
           </div>
         )}
       </div>

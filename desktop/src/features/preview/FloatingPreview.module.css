@@ -22,6 +22,9 @@
 .note { position: absolute; left: 10px; top: 10px; }
 .film:hover .note, :global(:root[data-input="keyboard"]) .film:focus-within .note { top: 48px; }
 .new { display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 4px 0 12px; border-radius: 10px; background: var(--color-float-pill); font-size: 12.5px; white-space: nowrap; }
+/* Only while the film is pointed at: work can go on for minutes. */
+.new[data-working] { padding-right: 12px; opacity: 0; transition: opacity 120ms ease-out; }
+.film:hover .new[data-working], :global(:root[data-input="keyboard"]) .film:focus-within .new[data-working] { opacity: 1; }
 .new i { width: 6px; height: 6px; margin-right: -2px; border-radius: 3px; background: var(--color-playhead); }
 .new button { height: 24px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--color-float-button); color: inherit; font: inherit; font-weight: 600; }
 .new button:hover { background: var(--color-float-rail); }

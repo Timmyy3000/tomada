@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import type { Project } from "../../../domain/types";
 import { App } from "../../../app/App";
-import { ago, editAt, forgetEdits, useEdits } from "../edits";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { FloatingPreview } from "../FloatingPreview";
+import { addEdit, ago, editAt, forgetEdits, useEdits } from "../edits";
 import { usePreview } from "../store";
 
 /** The app with the floating preview open, and an agent that moves a clip of its film. */
@@ -68,6 +70,33 @@ describe("what an agent changed, in the floating preview", () => {
     await agent();
     await waitFor(() => expect(marks()).toHaveLength(2));
     expect(small.queryByText(/^New edit at/)).toBeNull();
+  });
+
+  it("says that the agent of the chat works, not where, and lets a new edit go first", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    const page = document.body.appendChild(document.createElement("iframe")).contentWindow!;
+    usePreview.setState({ small: { window: page, drag() {}, fullScreen() {}, close() {} } });
+    render(
+      <StoreContext.Provider value={store}>
+        <FloatingPreview />
+      </StoreContext.Provider>,
+    );
+    const small = within(page.document.body);
+    await small.findByRole("main");
+    const work = (status: "working" | "done") =>
+      act(() => store.setState((s) => ({ chats: s.chats.map((c) => ({ ...c, messages: [{ id: "m", role: "agent", text: "", at: 0, references: [], activity: { status, steps: [], asks: [], edits: 0 } }] })) })));
+    expect(small.queryByText("The agent is working")).toBeNull();
+    work("working");
+    expect(small.getByText("The agent is working")).toBeInTheDocument();
+    act(() => addEdit({ from: 300, to: 360, says: "Claude moved it" }, 0));
+    expect(small.getByText("New edit at 0:10")).toBeInTheDocument();
+    expect(small.queryByText("The agent is working")).toBeNull();
+    fireEvent.click(small.getByRole("button", { name: "View" }));
+    fireEvent.click(small.getByRole("button", { name: "Back to 0:00" }));
+    expect(small.getByText("The agent is working")).toBeInTheDocument();
+    work("done");
+    expect(small.queryByText("The agent is working")).toBeNull();
   });
 
   it("finds the newest at a place, and says when it was", () => {
