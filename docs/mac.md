@@ -19,6 +19,10 @@ macOS may also ask whether Tomada can use your Documents folder. Allow it: your 
 
 Only do this with the file from [Tomada's releases](https://github.com/Timmyy3000/tomada/releases). `shasum -a 256` followed by the file's path in Terminal shows its SHA-256, to compare with the one in the release notes.
 
+### Or with one command
+
+With Node 20 or newer, `npx tomada app` downloads the same file, compares its hash with the one in the npm package, asks, installs Tomada and opens it. macOS then doesn't ask as in steps 2 to 4, because it only asks about files that a browser downloaded. That doesn't mean Apple has checked Tomada: it hasn't.
+
 ## Connect your agent
 
 Tomada uses your own Claude Code or Codex. It finds them when they were installed with their own installer, with Homebrew or with npm. Then choose **Settings > Agent > Connect**. It works with Codex 0.178 to 0.180.

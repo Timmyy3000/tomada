@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -32,6 +33,13 @@ export function onPath(name, ends = process.platform === "win32" ? [".exe"] : ["
   return null;
 }
 
+/** What a Mac is told that this Node can't run Tomada on. Node for Intel also runs on Apple silicon, translated. */
+export function intel() {
+  const said = spawnSync("/usr/sbin/sysctl", ["-n", "sysctl.proc_translated"], { encoding: "utf8" });
+  if (said.stdout?.trim() === "1") return "this Node was made for Intel Macs, and Tomada needs the one for Apple silicon. Get it from https://nodejs.org or Homebrew, then run this again";
+  return "Tomada needs a Mac with Apple silicon (M1 or newer). It doesn't run on Macs with an Intel chip";
+}
+
 /** The engine for this computer, from the small package npm chose for it. */
 export function engine() {
   if (process.env.TOMADA_MCP) return process.env.TOMADA_MCP;
@@ -42,7 +50,7 @@ export function engine() {
     const { optionalDependencies = {} } = JSON.parse(readFileSync(join(HERE, "package.json"), "utf8"));
     if (optionalDependencies[`@tomada/${SYSTEM}`]) throw new Error(`the package @tomada/${SYSTEM} is missing. It comes with this one unless optional packages are left out: install again without --omit=optional or --no-optional`);
     const known = Object.keys(optionalDependencies).map((n) => n.replace("@tomada/", ""));
-    if (process.platform === "darwin") throw new Error("Tomada doesn't run on a Mac yet. A Mac version is being worked on: https://github.com/Timmyy3000/tomada");
+    if (process.platform === "darwin") throw new Error(intel());
     throw new Error(`there is no engine for ${SYSTEM} yet, only for ${known.join(" and ")}`);
   }
 }
