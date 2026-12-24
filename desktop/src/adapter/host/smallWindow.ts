@@ -51,7 +51,7 @@ export async function openSmallWindow(width: number, height: number, closed: () 
       return { x, y, width, height };
     },
     setPlace: (to) => invoke("place_preview", { ...to }),
-    fullScreen: (on) => void native.setFullscreen(on).catch(said("full screen")),
+    fullScreen: (on) => void invoke("preview_full", { on }).catch(said("full screen")),
     close: () => {
       stop();
       void native.close().catch(said("closing"));

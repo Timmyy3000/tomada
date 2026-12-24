@@ -74,6 +74,35 @@ pub fn place_preview(app: AppHandle, x: i32, y: i32, width: u32, height: u32) ->
     window.set_size(tauri::PhysicalSize::new(width, height)).and_then(|()| window.set_position(PhysicalPosition::new(x, y))).map_err(|e| e.to_string())
 }
 
+/// Where it was before it filled the screen.
+#[derive(Default)]
+pub struct Before(#[cfg(target_os = "macos")] std::sync::Mutex<Option<(PhysicalPosition<i32>, tauri::PhysicalSize<u32>)>>);
+
+/// Over the whole screen, or as it was.
+#[tauri::command]
+pub fn preview_full(app: AppHandle, on: bool) -> Result<(), String> {
+    let window = app.get_webview_window(LABEL).ok_or("there is no preview")?;
+    #[cfg(not(target_os = "macos"))]
+    return window.set_fullscreen(on).map_err(|e| e.to_string());
+    // The system's full screen is a space of its own, which a panel can't have: it covers the screen instead.
+    #[cfg(target_os = "macos")]
+    {
+        let state = app.state::<Before>();
+        let mut before = state.0.lock().unwrap_or_else(|e| e.into_inner());
+        let to = if on {
+            let screen = window.current_monitor().map_err(|e| e.to_string())?.ok_or("no screen")?;
+            let now = window.outer_position().and_then(|at| Ok((at, window.outer_size()?))).map_err(|e| e.to_string())?;
+            before.get_or_insert(now);
+            Some((*screen.position(), *screen.size()))
+        } else {
+            before.take()
+        };
+        let Some((at, size)) = to else { return Ok(()) };
+        crate::mac::shape(&window, on);
+        window.set_size(size).and_then(|()| window.set_position(at)).map_err(|e| e.to_string())
+    }
+}
+
 /// The one page a window may be opened for, of the app itself.
 fn is_ours(url: &Url, editor: &Url) -> bool {
     url.path() == "/preview.html" && url.scheme() == editor.scheme() && url.host_str() == editor.host_str() && url.port() == editor.port()
@@ -115,7 +144,12 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
     // Its corners are round: what is beside them is seen through.
     #[cfg(windows)]
     let window = window.transparent(true);
+    // Its buttons act at the first click, whichever program is in front.
+    #[cfg(target_os = "macos")]
+    let window = window.accept_first_mouse(true);
     let window = window.build()?;
+    #[cfg(target_os = "macos")]
+    crate::mac::as_panel(&window)?;
     if let Some(screen) = editor.current_monitor()? {
         let (area, size, margin) = (screen.work_area(), window.outer_size()?, (MARGIN * screen.scale_factor()) as i32);
         window.set_position(PhysicalPosition::new(area.position.x + area.size.width as i32 - size.width as i32 - margin, area.position.y + area.size.height as i32 - size.height as i32 - margin))?;

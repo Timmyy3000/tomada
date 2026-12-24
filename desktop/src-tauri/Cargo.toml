@@ -39,6 +39,8 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dx
 # What a Mac says of its disks (src/mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+# The floating preview as a panel, which stands beside programs that are full screen (src/mac.rs). Tauri's own version.
+objc2 = "0.6"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

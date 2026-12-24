@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { isMac } from "../../platform";
 import { openSmallWindow, showEditor, type SmallWindow } from "../../adapter/host/smallWindow";
 
 /** What stands in the picture's place, or over it. */
@@ -7,9 +6,6 @@ export interface Says {
   title: string;
   text: string;
 }
-
-/** ponytail: not on a Mac yet. There the window goes under full-screen programs, and its corners are white. */
-export const canFloat = !isMac;
 
 interface Preview {
   /** The floating preview's window, while it is open. */
@@ -31,7 +27,7 @@ const WIDTH = 480;
 
 /** Opens the window in the film's shape: 480 wide, or as tall as that would be on its side. */
 export async function openPreview(film: { width: number; height: number }): Promise<void> {
-  if (!canFloat || get().small || get().opening) return;
+  if (get().small || get().opening) return;
   set({ opening: true });
   const scale = WIDTH / Math.max(film.width, film.height);
   try {

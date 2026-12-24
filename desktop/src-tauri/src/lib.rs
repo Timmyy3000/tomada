@@ -329,6 +329,7 @@ pub fn run() {
         })
         .manage(Closing::default())
         .manage(preview::Alone::default())
+        .manage(preview::Before::default())
         .on_window_event(|window, event| {
             // What follows is the editor's window: the floating preview has nothing to save, and takes no files.
             if window.label() != "main" {
@@ -364,6 +365,7 @@ pub fn run() {
             preview::show_editor,
             preview::preview_place,
             preview::place_preview,
+            preview::preview_full,
             outside::outside_media,
             outside::answer_outside_media,
             scraps::remove_scrap,
