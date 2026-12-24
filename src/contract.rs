@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.57.0";
+pub const CONTRACT_VERSION: &str = "0.58.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -3750,7 +3750,7 @@ pub struct PathInspection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub d: Option<String>,
     pub d_bytes: u64,
-    /// `#rrggbb` or `none`.
+    /// `#rrggbb`, `none`, or `url(#id)` for a gradient of the SVG.
     pub fill: String,
     pub opacity: f64,
     /// `nonzero` or `evenodd`.
@@ -3763,7 +3763,7 @@ pub struct PathInspection {
     pub ink_bounds: Option<PixelRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink_pixels: Option<u64>,
-    /// `#rrggbb` of the path's stroke, when it has one.
+    /// The path's stroke, when it has one, as `fill`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<String>,
     /// Stroke width in canvas pixels.

@@ -541,10 +541,12 @@ fn path_doc(d: &str) -> Doc {
             id: "path".into(),
             d: d.into(),
             transform: svg::IDENTITY,
-            fill: Some([255; 3]),
+            fill: Some(svg::Ink::Color([255; 3])),
             opacity: 1.0,
             even_odd: false,
             stroke: None,
+            clips: Vec::new(),
+            folds: Vec::new(),
         }],
     }
 }
@@ -581,14 +583,42 @@ impl Laid {
         let mut out = vec![0f32; w as usize * h as usize];
         if v.scale.0 > 0.0 && v.scale.1 > 0.0 {
             let pose = Pose::moved(self.rest, self.pivot, (v.x, v.y), v.scale, v.rotation);
-            for p in &self.paths {
-                if p.fill.is_some() {
-                    lay(&mut out, w, h, &p.fill_at(&pose, None), p.even_odd, p.opacity, to);
+            // Groups faded as one picture, each on a grid of its own over the one before.
+            let mut open: Vec<((u32, f32), Vec<f32>)> = Vec::new();
+            let close = |open: &mut Vec<((u32, f32), Vec<f32>)>, to: usize, out: &mut Vec<f32>| {
+                while open.len() > to {
+                    let ((_, fade), grid) = open.pop().expect("there is one");
+                    let under = open.last_mut().map_or(&mut *out, |o| &mut o.1);
+                    under.iter_mut().zip(grid).for_each(|(o, a)| *o += a * fade * (1.0 - *o));
                 }
-                if let (Some(shape), Some(s)) = (p.stroke_at(&pose, 1.0, None), &p.stroke) {
-                    lay(&mut out, w, h, &shape, false, s.opacity, to);
+            };
+            for p in &self.paths {
+                let same = open.iter().zip(&p.folds).take_while(|(o, f)| o.0 == **f).count();
+                close(&mut open, same, &mut out);
+                open.extend(p.folds[same..].iter().map(|f| (*f, vec![0f32; w as usize * h as usize])));
+                let out = open.last_mut().map_or(&mut out, |o| &mut o.1);
+                // A gradient hides as much as it is see-through there.
+                let mut ink = |ink: &svg::Painted, shape: &Shape, even_odd: bool, opacity: f64| match ink {
+                    svg::Painted::Color(_) => lay(out, w, h, shape, even_odd, opacity, to),
+                    svg::Painted::Gradient(brush) => {
+                        let brush = brush.moved(pose.map());
+                        let mut whole = vec![0f32; w as usize * h as usize];
+                        lay(&mut whole, w, h, shape, even_odd, 1.0, to);
+                        let across = |v: u32, margin: u32, per: f64, from: f64| (v as f64 + 0.5 - margin as f64) / per + from;
+                        for (i, (o, a)) in out.iter_mut().zip(whole).enumerate().filter(|(_, (_, a))| *a > 0.0) {
+                            let (x, y) = (across(i as u32 % w, fit.margin, sx, left), across(i as u32 / w, fit.margin, sy, top));
+                            *o += (a as f64 * opacity * brush.opacity(x, y)) as f32 * (1.0 - *o);
+                        }
+                    }
+                };
+                if let Some(fill) = &p.fill {
+                    ink(fill, &p.fill_at(&pose, None), p.even_odd, p.opacity);
+                }
+                if let (Some(shape), Some((s, stroke))) = (p.stroke_at(&pose, 1.0, None), p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?)))) {
+                    ink(stroke, &shape, false, s.opacity);
                 }
             }
+            close(&mut open, 0, &mut out);
         }
         Image {
             alpha: Arc::new(out.iter().map(|a| (a * 255.0).round() as u8).collect()),

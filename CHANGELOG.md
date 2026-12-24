@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased, with contract 0.58.0
+
+- **Real logos.** An SVG may have linear and radial gradients, rectangles with round corners, circles and the other shapes, faded groups, `<use>`, clip paths, and colours set by class, as Figma, Illustrator and Inkscape write them. It is drawn as a browser draws it and stays sharp at any size. Text, masks, filters and pictures inside one are still refused by name. See [the SVG subset](docs/editable-type.md#the-svg-subset).
+- Contract 0.58.0. An older engine refuses such a drawing by name.
+
 ## Unreleased, with contract 0.57.0
 
 - **Captions from speech.** `captions_make` turns what `transcribe` heard into captions, broken where a person would break them, for the film, a clip or a stretch, in one edit you can undo. A few words at a time for vertical video. Captions you have stay, and after a cut they can be made again with your corrections. See [captions](docs/captions.md#captions-from-speech).

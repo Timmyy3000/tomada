@@ -82,9 +82,12 @@ pub fn apart<T: Send + 'static>(
     }
 }
 
+/// A [`Paint`] with the shapes themselves.
+type OwnPaint = (Vec<Shape>, [f32; 4], bool, Option<crate::svg::Brush>, crate::svg::Folds);
+
 /// One of a frame's groups, with the shapes themselves.
 struct OwnGroup {
-    paints: Vec<(Vec<Shape>, [f32; 4], bool)>,
+    paints: Vec<OwnPaint>,
     blur: f64,
     over: usize,
     looks: Option<Looks>,
@@ -142,7 +145,7 @@ impl Frame {
                     paints: g
                         .paints
                         .iter()
-                        .map(|p| (p.shapes.iter().map(|s| (*s).clone()).collect(), p.color, p.even_odd))
+                        .map(|p| (p.shapes.iter().map(|s| (*s).clone()).collect(), p.color, p.even_odd, p.brush.clone(), p.folds.clone()))
                         .collect(),
                     blur: g.blur,
                     over: g.over,
@@ -183,7 +186,9 @@ impl Frame {
                 paints: g
                     .paints
                     .iter()
-                    .map(|(shapes, color, even_odd)| Paint {
+                    .map(|(shapes, color, even_odd, brush, folds)| Paint {
+                        brush: brush.clone(),
+                        folds: folds.clone(),
                         shapes: shapes.iter().collect(),
                         color: *color,
                         even_odd: *even_odd,

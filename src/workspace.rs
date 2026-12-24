@@ -1409,18 +1409,18 @@ impl CueDrawn {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None, smear: Vec::new() });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false, ..Default::default() }], blur: 0.0, over, looks: None, smear: Vec::new() });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: self.laid.softness(), over, looks: None, smear: Vec::new() });
+            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: None, smear: Vec::new() });
         }
         if !cast.is_empty() {
             // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
             let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5 };
-            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new() });
+            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false, ..Default::default() }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new() });
         }
-        let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false };
-        let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false });
+        let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false, ..Default::default() };
+        let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false, ..Default::default() });
         out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None, smear: Vec::new() });
         out
     }
@@ -1469,10 +1469,14 @@ enum Rig {
 }
 
 /// Shapes a motion made for one frame, painted with one colour.
+#[derive(Default)]
 struct Made {
     shapes: Vec<text::Shape>,
     color: [f32; 4],
     even_odd: bool,
+    /// As [`Paint`] has them.
+    brush: Option<svg::Brush>,
+    folds: svg::Folds,
 }
 
 /// A layer as its motion has it at one frame.
@@ -1494,12 +1498,20 @@ impl Posed {
     }
 
     fn paints(&self, color: Option<[f32; 4]>) -> Vec<Paint<'_>> {
-        self.made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: color.unwrap_or(m.color), even_odd: m.even_odd }).collect()
+        self.made.iter().map(|m| Paint { shapes: m.shapes.iter().collect(), color: color.unwrap_or(m.color), even_odd: m.even_odd, brush: m.brush.clone().filter(|_| color.is_none()), folds: if color.is_none() { m.folds.clone() } else { Vec::new() } }).collect()
     }
 }
 
 fn rgba(rgb: [u8; 3], alpha: f64) -> [f32; 4] {
     [rgb[0] as f32 / 255.0, rgb[1] as f32 / 255.0, rgb[2] as f32 / 255.0, alpha as f32]
+}
+
+/// What a path of a drawing is painted with, so opaque.
+fn painted(ink: &svg::Painted, alpha: f64) -> ([f32; 4], Option<svg::Brush>) {
+    match ink {
+        svg::Painted::Color(rgb) => (rgba(*rgb, alpha), None),
+        svg::Painted::Gradient(brush) => ([1.0, 1.0, 1.0, alpha as f32], Some(brush.clone())),
+    }
 }
 
 const MASK: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -1557,13 +1569,17 @@ impl Drawn {
     /// The layer as it appears in a frame.
     fn paints(&self) -> Vec<Paint<'_>> {
         match &self.laid {
-            Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: self.color, even_odd: false }],
-            Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().map(|g| &g.shape).collect(), color: self.color, even_odd: false }],
+            Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: self.color, even_odd: false, ..Default::default() }],
+            Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().map(|g| &g.shape).collect(), color: self.color, even_odd: false, ..Default::default() }],
             Laid::Vector(_, paths) => paths
                 .iter()
                 .flat_map(|p| {
-                    let fill = p.fill.map(|fill| Paint { shapes: vec![&p.shape], color: rgba(fill, p.opacity * self.color[3] as f64), even_odd: p.even_odd });
-                    let stroke = p.stroke.as_ref().map(|s| Paint { shapes: vec![&s.shape], color: rgba(s.color, s.opacity * self.color[3] as f64), even_odd: false });
+                    let of = |ink: &svg::Painted, opacity: f64, shape, even_odd| {
+                        let (color, brush) = painted(ink, opacity * self.color[3] as f64);
+                        Paint { shapes: vec![shape], color, even_odd, brush, folds: p.folds.clone() }
+                    };
+                    let fill = p.fill.as_ref().map(|fill| of(fill, p.opacity, &p.shape, p.even_odd));
+                    let stroke = p.stroke.as_ref().and_then(|s| Some(of(s.ink.as_ref()?, s.opacity, &s.shape, false)));
                     fill.into_iter().chain(stroke)
                 })
                 .collect(),
@@ -1620,14 +1636,14 @@ impl Drawn {
                 None => g.shape.clone(),
             };
             let made = match shown {
-                None => vec![Made { shapes: line.glyphs.iter().map(shape).collect(), color: [r, g, b, alpha as f32], even_odd: false }],
+                None => vec![Made { shapes: line.glyphs.iter().map(shape).collect(), color: [r, g, b, alpha as f32], even_odd: false, ..Default::default() }],
                 // Each letter as strongly as its word shows; what does not show yet is not there.
                 Some(shown) => line
                     .clusters
                     .iter()
                     .zip(shown)
                     .filter(|(_, v)| **v > 0.0)
-                    .map(|(c, v)| Made { shapes: line.glyphs[c.glyphs.clone()].iter().map(shape).collect(), color: [r, g, b, (alpha * v) as f32], even_odd: false })
+                    .map(|(c, v)| Made { shapes: line.glyphs[c.glyphs.clone()].iter().map(shape).collect(), color: [r, g, b, (alpha * v) as f32], even_odd: false, ..Default::default() })
                     .collect(),
             };
             return Ok(Some(Posed { made, blur: 0.0 }));
@@ -1636,7 +1652,7 @@ impl Drawn {
             (Some(rig), _, Laid::Text(_)) => {
                 let line = laid.1.expect("a text has a line");
                 let pose = rig.pose(&self.id, frame)?;
-                let made = rig.shapes(line, &pose, keyed.map(|p| p.map()), whole, shown).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false }).collect();
+                let made = rig.shapes(line, &pose, keyed.map(|p| p.map()), whole, shown).into_iter().map(|(shapes, opacity)| Made { shapes, color: [r, g, b, (alpha * opacity) as f32], even_odd: false, ..Default::default() }).collect();
                 Posed { made, blur: pose.blur.unwrap_or(0.0) }
             }
             (_, rig, Laid::Vector(_, paths)) => {
@@ -1647,19 +1663,25 @@ impl Drawn {
                 let view = view(trims.as_ref().and_then(|(_, pose)| pose.blur));
                 let mut out = Vec::new();
                 for (i, p) in paths.iter().enumerate() {
-                    if let Some(fill) = p.fill {
+                    // A gradient goes where its path goes.
+                    let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
+                        let (color, brush) = painted(ink, opacity * alpha);
+                        let brush = brush.map(|b| keyed.map_or(b.clone(), |at| b.moved(at.map())));
+                        Made { shapes: vec![shape], color, even_odd, brush, folds: p.folds.clone() }
+                    };
+                    if let Some(fill) = &p.fill {
                         let shape = keyed.map_or_else(|| p.shape.clone(), |at| p.fill_at(&at, view));
-                        out.push(Made { shapes: vec![shape], color: rgba(fill, p.opacity * alpha), even_odd: p.even_odd });
+                        out.push(made(shape, fill, p.opacity, p.even_odd));
                     }
-                    let Some(s) = &p.stroke else { continue };
+                    let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) else { continue };
                     let state = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n]));
                     let shape = match (&keyed, state) {
                         (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction), view).unwrap_or_default(),
-                        (None, Some(state)) if state.fraction < 1.0 => s.drawn(state.drawn_length),
+                        (None, Some(state)) if state.fraction < 1.0 => p.drawn(state.drawn_length),
                         // A whole stroke is the stroke at rest, to the bit.
                         _ => s.shape.clone(),
                     };
-                    out.push(Made { shapes: vec![shape], color: rgba(s.color, s.opacity * alpha), even_odd: false });
+                    out.push(made(shape, ink, s.opacity, false));
                 }
                 Posed { made: out, blur: trims.and_then(|(_, pose)| pose.blur).unwrap_or(0.0) }
             }
@@ -1682,15 +1704,15 @@ impl Drawn {
     fn mask(&self, parts: Option<&[usize]>) -> Vec<Paint<'_>> {
         let wanted = |i: usize| parts.is_none_or(|p| p.contains(&i));
         match &self.laid {
-            Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: MASK, even_odd: false }],
-            Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().enumerate().filter(|(i, _)| wanted(*i)).map(|(_, g)| &g.shape).collect(), color: MASK, even_odd: false }],
+            Laid::Title(l) => vec![Paint { shapes: l.shapes.iter().collect(), color: MASK, even_odd: false, ..Default::default() }],
+            Laid::Text(l) => vec![Paint { shapes: l.glyphs.iter().enumerate().filter(|(i, _)| wanted(*i)).map(|(_, g)| &g.shape).collect(), color: MASK, even_odd: false, ..Default::default() }],
             Laid::Vector(_, paths) => paths
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| wanted(*i))
                 .flat_map(|(_, p)| {
-                    let fill = p.fill.map(|_| Paint { shapes: vec![&p.shape], color: MASK, even_odd: p.even_odd });
-                    let stroke = p.stroke.as_ref().map(|s| Paint { shapes: vec![&s.shape], color: MASK, even_odd: false });
+                    let fill = p.fill.as_ref().map(|_| Paint { shapes: vec![&p.shape], color: MASK, even_odd: p.even_odd, ..Default::default() });
+                    let stroke = p.stroke.as_ref().map(|s| Paint { shapes: vec![&s.shape], color: MASK, even_odd: false, ..Default::default() });
                     fill.into_iter().chain(stroke)
                 })
                 .collect(),
@@ -6378,13 +6400,13 @@ impl Workspace {
                         edited: p.edited,
                         d: (path.is_some() || p.d.len() <= MAX_LISTED_PATH_DATA).then(|| p.d.clone()),
                         d_bytes: p.d.len() as u64,
-                        fill: svg::fill_text(p.fill),
+                        fill: p.fill.as_ref().map_or("none".into(), svg::Painted::text),
                         opacity: p.opacity,
                         fill_rule: if p.even_odd { "evenodd" } else { "nonzero" }.into(),
                         outline_bounds: whole(p),
                         ink_bounds: ink.and_then(|i| i.0),
                         ink_pixels: ink.map(|i| i.1),
-                        stroke: p.stroke.as_ref().map(|s| svg::fill_text(Some(s.color))),
+                        stroke: p.stroke.as_ref().and_then(|s| s.ink.as_ref()).map(svg::Painted::text),
                         stroke_width: p.stroke.as_ref().map(|s| s.pen.width),
                         stroke_opacity: p.stroke.as_ref().map(|s| s.opacity),
                         length: p.stroke.as_ref().map(|s| s.length),

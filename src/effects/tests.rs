@@ -551,6 +551,7 @@ fn a_pixel_of_a_layer_is_the_same_in_any_window() {
                     shapes: vec![s],
                     color: [1.0; 4],
                     even_odd: false,
+                    ..Default::default()
                 })
                 .collect();
             let rgb = renderer
