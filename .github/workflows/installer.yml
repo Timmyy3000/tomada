@@ -262,7 +262,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - run: python3 -m unittest scripts/test_draft_release.py scripts/test_update_manifest.py
+      - run: python3 -m unittest scripts/test_draft_release.py scripts/test_update_manifest.py scripts/test_mac_release.py
       # No draft without a green "CI passed" on this commit, from main or its release branch.
       - name: The tests of this commit passed
         if: startsWith(github.ref, 'refs/tags/v')
@@ -323,10 +323,40 @@ jobs:
           path: out/latest.json
           if-no-files-found: error
 
+  # The Mac's file of the same commit, which mac-app.yml built and tried on the release branch. Without one the release goes
+  # out with Windows alone, and this says why. When the Mac comes later: start this job again, and the draft gets it.
+  mac-file:
+    needs: plan
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      file: ${{ steps.find.outputs.file }}
+      sha256: ${{ steps.find.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/mac_release.py find --tag "$GITHUB_REF_NAME" --dir mac
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.find.outputs.file == 'yes'
+        with:
+          name: tomada-mac-release
+          path: mac/*.dmg
+          if-no-files-found: error
+          overwrite: true
+
   # Only on a v* tag, once everything above passed. It never publishes: a person does, after trying the installer.
   release:
-    needs: [release-check, sign]
-    # Without !cancelled() it would be skipped whenever the build was. Signing may be skipped, not fail.
+    needs: [release-check, sign, mac-file]
+    # Without !cancelled() it would be skipped whenever the build was. Signing may be skipped, not fail. The Mac's file isn't
+    # asked about: with it or without, the draft comes.
     if: ${{ !cancelled() && needs.release-check.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -345,6 +375,16 @@ jobs:
         with:
           name: tomada-latest-json
           path: out
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: needs.mac-file.outputs.file == 'yes'
+        continue-on-error: true
+        with:
+          name: tomada-mac-release
+          path: mac
+      - if: needs.mac-file.outputs.file == 'yes'
+        env:
+          SHA256: ${{ needs.mac-file.outputs.sha256 }}
+        run: python3 scripts/mac_release.py add --tag "$GITHUB_REF_NAME" --dir out --mac mac --sha256 "$SHA256"
       - name: Put the installer on a draft release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -50,7 +50,7 @@ jobs:
         run: python3 scripts/ci_plan.py plan
       # A fault here doesn't keep the other jobs from starting: one run is to show all there are.
       - name: The scripts of CI and of the release
-        run: python3 -m unittest scripts/test_ci.py scripts/test_installer_plan.py scripts/test_draft_release.py
+        run: python3 -m unittest scripts/test_ci.py scripts/test_installer_plan.py scripts/test_draft_release.py scripts/test_mac_release.py
       - name: One version everywhere
         if: ${{ !cancelled() }}
         run: python3 scripts/installer_plan.py --version

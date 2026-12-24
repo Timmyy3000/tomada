@@ -4,8 +4,10 @@
     python3 scripts/draft_release.py --tag v0.1.0-alpha.1 --dir out [--dry-run]
 
 `--dir` holds exactly the installer, Tomada_<version>_x64-setup.exe,
-SHA256SUMS.txt with its hash and, once updates are signed, latest.json
-(scripts/update_manifest.py). The text is docs/releases/<tag>.md.
+SHA256SUMS.txt with its hash, once updates are signed latest.json
+(scripts/update_manifest.py), and when a Mac has built and tried it,
+Tomada_<version>_aarch64.dmg with its line in SHA256SUMS.txt
+(scripts/mac_release.py). The text is docs/releases/<tag>.md.
 
 It never publishes. No release for the tag: it makes a draft, marked as a
 pre-release. A draft: its files are replaced and its text is left as it
@@ -32,18 +34,26 @@ def gh(*args):
     return done.stdout
 
 
+def dmg(tag):
+    return f"Tomada_{tag[1:]}_aarch64.dmg"
+
+
 def files(tag, folder):
-    """The installer, its checksum file and what installed apps read, if it is there, after checking them."""
+    """The installer, its checksum file, the Mac's file and what installed apps read, if they are there, after checking them."""
     if not re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", tag):
         fail(f"{tag!r} is not a version tag")
     installer = folder / f"Tomada_{tag[1:]}_x64-setup.exe"
     found = sorted(p.name for p in folder.iterdir())
     signed = LATEST in found
-    if found != sorted([installer.name, SUMS] + [LATEST] * signed):
+    mac = [folder / dmg(tag)] * (dmg(tag) in found)
+    if found != sorted([installer.name, SUMS] + [m.name for m in mac] + [LATEST] * signed):
         fail(f"expected {installer.name} and {SUMS} in {folder}, found {', '.join(found) or 'nothing'}")
     digest = hashlib.sha256(installer.read_bytes()).hexdigest()
-    if (folder / SUMS).read_text(encoding="ascii") != f"{digest}  {installer.name}\n":
+    said = (folder / SUMS).read_text(encoding="ascii")
+    if said.splitlines()[:1] != [f"{digest}  {installer.name}"]:
         fail(f"{SUMS} does not match {installer.name}, whose SHA-256 is {digest}")
+    if said != "".join(f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}\n" for f in [installer, *mac]):
+        fail(f"{SUMS} does not name exactly {', '.join(f.name for f in [installer, *mac])} with their hashes")
     if signed:
         try:
             says = json.loads((folder / LATEST).read_text(encoding="ascii"))
@@ -53,7 +63,7 @@ def files(tag, folder):
             good = False
         if not good:
             fail(f"{LATEST} is not for {installer.name}")
-    return [str(installer), str(folder / SUMS)] + [str(folder / LATEST)] * signed
+    return [str(installer), str(folder / SUMS)] + [str(m) for m in mac] + [str(folder / LATEST)] * signed
 
 
 def releases(repo, tag):
@@ -81,6 +91,9 @@ def main():
     if known and not known[0]["draft"]:
         fail(f"{args.tag} is already published; its files are never replaced. Release a new version instead")
     if known:
+        left = {a["name"] for a in known[0].get("assets", [])} - {pathlib.Path(a).name for a in assets}
+        if left:
+            print(f"::warning title=The draft holds more than this::{', '.join(sorted(left))} was there before and stays. {SUMS} doesn't name it")
         what = f"replaced the files of the draft {args.tag}"
         command = ["release", "upload", args.tag, *assets, "--clobber", "--repo", repo]
     else:

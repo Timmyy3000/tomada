@@ -3,7 +3,7 @@
 Download `Tomada_<version>_x64-setup.exe` from [Releases](https://github.com/Timmyy3000/tomada/releases). It is for
 Windows 11, 64-bit: about 157 MB to download and 390 MB installed. Windows 10 should work but hasn't been tested.
 
-`SHA256SUMS.txt` beside it holds the installer's SHA-256. Compare it with
+`SHA256SUMS.txt` beside it holds the installer's SHA-256, in its first line. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
 
 ## What the installer does
@@ -89,3 +89,9 @@ green push the tag `v<version>` on the same commit. The workflow then puts that 
 **draft** release: the same file that was built and can be tried before the tag. If that commit has no green run on a
 release branch, the tag builds the installer itself. It never publishes a release, and never changes one that is
 published.
+
+The Mac's `.dmg` goes on the same draft when the **Mac app** workflow has built and tried it on the release branch, at the
+same commit. `SHA256SUMS.txt` then has a second line for it. The release doesn't wait for a Mac: if that run isn't green,
+the draft has Windows alone, and the job **mac-file** says why. To add the Mac afterwards, while the release is still a
+draft: open the Mac run, choose **Re-run failed jobs**, and when it's green, start the job **mac-file** of the tag's
+Installer run again.
