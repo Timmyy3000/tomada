@@ -16,10 +16,13 @@ import { EngineStartError } from "./app/EngineStartError";
 import { AppBoundary } from "./app/Failure";
 import { installViewCommands } from "./app/layout/commands";
 import { installInputModality } from "./app/inputModality";
+import { isMac } from "./platform";
 
 installViewCommands();
 installInputModality();
 if (isTauri()) noteScreenCard();
+// For the styles: the window's buttons lie over the page there.
+if (isMac && isTauri()) document.documentElement.dataset.mac = "";
 // Before anything needs them: a weight first used by the editor would hold up a project's first picture.
 void document.fonts?.load('450 13px "DM Sans Variable"').catch(() => {});
 for (const weight of [400, 500, 600, 700]) void document.fonts?.load(`${weight} 14px "DM Sans"`).catch(() => {});

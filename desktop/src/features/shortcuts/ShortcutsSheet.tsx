@@ -4,6 +4,7 @@ import { IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { isEditable } from "../../app/spaceKey";
+import { keyLabel } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
 import { SHORTCUT_GROUPS } from "./shortcuts";
 import styles from "./ShortcutsSheet.module.css";
@@ -64,7 +65,7 @@ export function ShortcutsSheet({ onClose }: { onClose: () => void }) {
                       {s.keys.map((k, i) => (
                         <span key={k}>
                           {i > 0 && <span className={styles.or}> or </span>}
-                          <kbd className={styles.kbd}>{k}</kbd>
+                          <kbd className={styles.kbd}>{keyLabel(k)}</kbd>
                         </span>
                       ))}
                     </dd>

@@ -3922,6 +3922,7 @@ dependencies = [
 name = "tomada-desktop"
 version = "0.5.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "tauri",

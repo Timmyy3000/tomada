@@ -2,6 +2,7 @@ import type { ComponentProps } from "react";
 import { flushSync } from "react-dom";
 import { ArrowLeftToLine, ArrowRightToLine, Blend, Captions, Film, Magnet, MousePointer2, Move3d, Scissors, Settings, SlidersVertical, WandSparkles, type LucideIcon } from "lucide-react";
 import { IconButton } from "../../components/Button";
+import { ariaKeys, keyLabel } from "../../platform";
 import { useEditor, useEditorApi, type RailTool } from "../../state/store";
 import { Gear, useGearLabel } from "../settings/Gear";
 import { timelineCommands } from "../timeline/commands";
@@ -102,7 +103,7 @@ export function ToolRail() {
       {button("Trim end to playhead", ArrowRightToLine, "Trim end to playhead  W", { "aria-keyshortcuts": "W", onClick: () => void timelineCommands.trimEnd?.() })}
       <span className={styles.space} />
       {button("Audio mixer", SlidersVertical, mixerOpen ? "Close the Audio mixer" : "Open the Audio mixer", { "aria-pressed": mixerOpen, onClick: () => api.getState().setMixerOpen(!mixerOpen) })}
-      <IconButton label={gear} title={`${gear}  Ctrl+,`} className={styles.tool} aria-keyshortcuts="Control+," onClick={() => api.getState().openSettings()}>
+      <IconButton label={gear} title={`${gear}  ${keyLabel("Ctrl+,")}`} className={styles.tool} aria-keyshortcuts={ariaKeys("Ctrl+,")} onClick={() => api.getState().openSettings()}>
         <Gear>
           <Settings size={18} strokeWidth={1.7} aria-hidden />
         </Gear>

@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, KeyboardEvent, ReactNode } from "react";
 import { Check } from "lucide-react";
+import { ariaKeys, keyLabel } from "../platform";
 import styles from "./Menu.module.css";
 
 const ITEM = '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)';
@@ -46,8 +47,6 @@ export function Menu({ label, className, children }: { label: string; className?
 /** The look of a popover, for a menu that isn't in one. */
 export const menuSurface = styles.surface;
 
-/** "Ctrl+Shift+K" → "Control+Shift+K", for aria-keyshortcuts. */
-export const ariaKeys = (keys: string) => keys.replace(/\bCtrl\b/g, "Control");
 
 /**
  * One line of a menu: an icon, its text, its key. `checked` makes it a choice, with the check in the icon's place:
@@ -98,7 +97,7 @@ export function MenuItem({
       {detail !== undefined && <span className={styles.end}>{detail}</span>}
       {keys && (
         <span className={styles.end} aria-hidden>
-          {keys}
+          {keyLabel(keys)}
         </span>
       )}
     </button>

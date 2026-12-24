@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Popover } from "../components/Popover";
 import type { ExportProgress } from "../adapter/client";
+import { keyLabel } from "../platform";
 import { useEditor, useEditorApi } from "../state/store";
 import styles from "./ActionStatus.module.css";
 
@@ -89,12 +90,12 @@ export function ActionStatus() {
             </button>
           )}
           {toast.undoable && toast.projectId === projectId && (
-            <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title="Undo (Ctrl+Z)">
+            <button type="button" className={styles.action} onClick={() => void s.undo().then((done) => done && s.dismissToast())} title={`Undo (${keyLabel("Ctrl+Z")})`}>
               Undo
             </button>
           )}
           {toast.offer && toast.projectId === projectId && (
-            <button type="button" className={styles.action} onClick={() => void (toast.offer === "redo" ? s.redo() : s.bringBack(true)).then((done) => done && toast.offer === "redo" && s.dismissToast())} title={toast.offer === "redo" ? "Redo (Ctrl+Shift+Z)" : "Your change stays, and what you undid before it comes back"}>
+            <button type="button" className={styles.action} onClick={() => void (toast.offer === "redo" ? s.redo() : s.bringBack(true)).then((done) => done && toast.offer === "redo" && s.dismissToast())} title={toast.offer === "redo" ? `Redo (${keyLabel("Ctrl+Shift+Z")})` : "Your change stays, and what you undid before it comes back"}>
               {toast.offer === "redo" ? "Redo" : "Bring back what you undid"}
             </button>
           )}

@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Tries Tomada.app on a clean Mac as a friend would, with a picture of the screen at each step.
+#   mac-try.sh <Tomada.dmg> <folder for the pictures>
+# For GitHub's Macs only: it installs the app, Claude Code and Codex, makes a film in Documents/Tomada, and presses keys.
+set -uo pipefail
+dmg=$1 shots=$2; mkdir -p "$shots"
+repo="$(cd "$(dirname "$0")/../.." && pwd)"
+app=/Applications/Tomada.app log=~/Library/Logs/dev.tomada.desktop/tomada.log
+n=0 bad=0
+# A question of the system that nobody answers must not hold everything up: a time limit, and a picture of it.
+limited() { local s=$1; shift; perl -e 'alarm shift; exec @ARGV' "$s" "$@"; local e=$?; [ $e = 142 ] && { echo "no answer in $s s: $*" | cut -c1-160; shot "stuck"; }; return $e; }
+osascript() { limited 25 /usr/bin/osascript "$@"; }
+cliclick() { limited 25 "$(type -P cliclick)" "$@"; }
+displayplacer() { limited 25 "$(type -P displayplacer)" "$@"; }
+shot() { n=$((n + 1)); screencapture -x "$shots/$(printf %02d $n)-$1.png" && echo "picture $n: $1"; }
+keys() { osascript -e "tell application \"System Events\" to $1" || echo "keys refused: $1"; }
+check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; bad=$((bad + 1)); fi; }
+running() { pgrep -fl "$app/Contents/MacOS"; }
+swiftc -o "$RUNNER_TEMP/ax" "$repo/desktop/scripts/mac-ax.swift" || echo "no ax"
+ax() { limited 40 "$RUNNER_TEMP/ax" tomada-desktop "$@"; }
+# With the bare environment the Dock gives: open passes on the one it is called with.
+begin() { limited 60 env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin /usr/bin/open "$@"; for _ in $(seq 40); do running | grep -q desktop && break; sleep 0.5; done; sleep 10; }
+quit() { keys 'keystroke "q" using command down'; for _ in $(seq 20); do running > /dev/null || break; sleep 0.5; done; }
+
+echo "== this Mac"; sw_vers; spctl --status
+brew install --quiet displayplacer > /dev/null 2>&1; displayplacer list | grep -E 'Persistent|Resolution|current|res:1(440|920)' | head -20
+id=$(displayplacer list | sed -n 's/^Persistent screen id: //p' | head -1); for res in 1920x1080 1680x1050 1440x900; do displayplacer "id:$id res:$res" > /dev/null 2>&1 && break; done; sleep 2
+osascript -e 'tell application "Finder" to get bounds of window of desktop'
+echo "== 1. as a browser leaves the download"
+cp "$dmg" ~/Downloads/Tomada.dmg
+xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" ~/Downloads/Tomada.dmg
+open ~/Downloads/Tomada.dmg; sleep 8; shot dmg-open; ls /Volumes/
+# The drag a person makes, from the one icon to the other.
+place() { osascript -e 'tell application "Finder"' -e 'set b to bounds of container window of disk "Tomada"' -e "set p to position of item \"$1\" of disk \"Tomada\"" -e 'return ((item 1 of b) as text) & "," & (item 2 of b) & "," & (item 1 of p) & "," & (item 2 of p)' -e 'end tell'; }
+drag() {
+  IFS=, read -r wx wy x y <<< "$(place Tomada.app)"; IFS=, read -r _ _ ax ay <<< "$(place Applications)"
+  echo "window at $wx,$wy; Tomada at $x,$y; Applications at $ax,$ay"
+  local from="$((wx + x)),$((wy + y + $1))" to="$((wx + ax)),$((wy + ay + $1))"
+  cliclick -w 300 "m:$from" "dd:$from" "dm:$((wx + (x + ax) / 2)),$((wy + (y + ay) / 2 + $1))" "dm:$to" w:800 "du:$to"; sleep 6
+}
+drag 0; [ -d "$app" ] || drag 30; shot dragged
+if [ -d "$app" ]; then echo "ok   dragged to Applications"; else
+  echo "FAIL the drag didn't copy it; copied by hand, with the browser's mark"; bad=1
+  ditto /Volumes/Tomada/Tomada.app "$app" && xattr -r -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$app"
+fi
+[ -x "$app/Contents/MacOS/tomada-desktop" ] || { echo "no app, so nothing to try"; exit 1; }
+xattr -l "$app" | grep quarantine; spctl --assess --type execute -vv "$app"
+# It waits for the person's answer, so not here.
+/usr/bin/open "$app" & sleep 12; shot first-start
+osascript -e 'tell application "System Events" to get {name, description of static texts, name of buttons} of (windows of (every process whose name contains "CoreServicesUIAgent"))' 2>&1
+"$RUNNER_TEMP/ax" CoreServicesUIAgent dump | head -20
+"$RUNNER_TEMP/ax" CoreServicesUIAgent press Done & sleep 12; kill %2 2>/dev/null; keys 'key code 53'; sleep 2; shot after-done
+open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 8; shot privacy-and-security
+"$RUNNER_TEMP/ax" "System Settings" press "Open Anyway" & sleep 14; shot open-anyway; kill %3 2>/dev/null
+"$RUNNER_TEMP/ax" CoreServicesUIAgent press Done; sleep 1; pkill CoreServicesUIAgent
+osascript -e 'tell application "System Settings" to quit' 2>/dev/null; pkill -f "$app"; sleep 2
+# What Open Anyway leaves behind; a machine can't type the password it asks for.
+xattr -dr com.apple.quarantine "$app"
+
+echo "== 3. agents, as people install them"
+npm install --global --silent --prefix "$HOME/.npm-global" @openai/codex@0.179.0; echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
+curl -fsSL https://claude.ai/install.sh | bash > /dev/null 2>&1; ls -l ~/.local/bin/claude ~/.npm-global/bin/codex
+echo "PATH an app gets: $(launchctl getenv PATH || true)"
+
+echo "== 2. a film"
+mkdir -p ~/Documents/Tomada
+limited 120 python3 "$repo/desktop/scripts/mac-film.py" "$app" ~/Documents/Tomada/trial; ls ~/Documents/Tomada/trial
+begin "$app"; shot home; ax dump | head -60
+osascript -e 'tell application "System Events" to get {name of windows, description of windows} of (every process whose background only is false)' 2>&1 | head -5
+begin ~/Documents/Tomada/trial/"First film.toma"; shot film-open; ax dump | head -150 > "$shots/ax-editor.txt"
+check "the app, its engines and the agent host run" "running | grep -q tomada-mcp"; running
+keys 'keystroke space'; sleep 2; shot playing-1; sleep 1; shot playing-2; sleep 1; keys 'keystroke space'
+# The middle of the viewer's upper left part: a picture is never one flat black there.
+lit() { "$app/Contents/MacOS/ffmpeg" -v error -i "$1" -vf "crop=iw/8:ih/8:iw*0.32:ih*0.15,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1 | awk '{exit !($1+$2+$3>90)}'; }
+check "the viewer shows the film while it plays" "lit $shots/*playing-1.png"
+check "and it moves" "! cmp -s <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-1.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -) <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-2.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -)"
+ax press Export; sleep 2; shot export-dialog; ax dump | head -80 > "$shots/ax-export.txt"
+ax press "Export video"; sleep 3; shot export-running
+for _ in $(seq 150); do find ~/Documents/Tomada -path '*/exports/*.mp4' | grep -q . && grep -q 'export of .* done' "$log" && break; sleep 1; done; sleep 4; shot export-done
+film="$(find ~/Documents/Tomada -path '*/exports/*.mp4' | head -1)"; echo "exported: $film"
+"$app/Contents/MacOS/ffprobe" -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact "$film"
+check "the file has 900 frames of H.264" "'$app/Contents/MacOS/ffprobe' -v error -select_streams v -show_entries stream=codec_name,nb_frames -of csv=p=0 '$film' | grep -q 'h264,900'"
+"$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -af volumedetect -f null - 2>&1; "$app/Contents/MacOS/ffmpeg" -hide_banner -i "$film" -af volumedetect -vn -f null - 2>&1 | grep mean_volume
+"$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -vf "select=eq(n\,90)" -frames:v 1 "$shots/film-frame-90.png"; cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
+keys 'key code 53'; sleep 1
+keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Agent; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
+ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 3; shot not-live
+keys 'keystroke space'; sleep 2; shot not-live-playing; keys 'keystroke space'
+check "without the live preview the film shows too" "lit $shots/*not-live-playing.png"
+ax dump | grep -i "couldn.t be drawn" && { echo "FAIL a part could not be drawn"; bad=$((bad + 1)); }
+keys 'keystroke "," using command down'; sleep 2; ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 1; keys 'keystroke "h" using control down'; sleep 2; shot history
+osascript -e 'tell application "System Events" to tell process "tomada-desktop" to get name of every menu bar item of menu bar 1' 2>&1
+
+echo "== 4. closing and opening again"
+quit; check "Cmd+Q ends it and all it started" "! running && grep -q 'Tomada closed' '$log'"
+begin "$app"; shot reopened-home
+quit; begin ~/Documents/Tomada/trial/"First film.toma"; shot reopened-film
+ax press "Show Log"; sleep 3; shot show-log; ax press "Report a Problem…"; sleep 8; shot report
+osascript -e 'tell application "System Events" to tell process "tomada-desktop" to click button 1 of window 1' 2>&1; sleep 6; shot closed
+check "the red button ends it and all it started" "! running && [ \$(grep -c 'Tomada closed' '$log') -ge 3 ]"
+
+echo "== 3. again, with Homebrew's"
+rm -rf ~/.local/bin/claude ~/.npm-global; rm -f ~/.zshrc; brew install --quiet --cask claude-code codex 2>&1 | tail -3; ls -l /opt/homebrew/bin/claude /opt/homebrew/bin/codex
+begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using command down'; sleep 2; ax press Agent; sleep 8; shot settings-agent-homebrew; quit
+echo "== 5. the log"; cat "$log"; cp "$log" "$shots/"
+check "no picture failed" "! grep 'picture error' '$log'"
+check "there is a log" "[ -s '$log' ]"
+check "the log names no file and no folder" "! grep -iE 'film|clip|/Users|runner' '$log'"
+check "both agents were found both times" "! grep -E '(claude|codex): not found' '$log'" && check "and the log says so" "grep -q 'codex: found' '$log'"
+ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i tomada
+echo "$bad failed"; [ "$bad" = 0 ]

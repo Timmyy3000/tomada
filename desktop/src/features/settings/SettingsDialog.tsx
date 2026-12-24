@@ -1,5 +1,6 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
 import { Activity, Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
+import { COMPUTER } from "../../platform";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -193,7 +194,7 @@ function About() {
       {isTauri() && (
         <section>
           <Button onClick={() => void openLogFolder().then(() => setProblem(null), (e: Error) => setProblem(e.message))}>Open log folder</Button>
-          <p className={styles.help}>The log stays on this PC. It says what the preview and the engine did and when, never the names of your files or words from your projects.</p>
+          <p className={styles.help}>The log stays on this {COMPUTER}. It says what the preview and the engine did and when, never the names of your files or words from your projects.</p>
           {problem && (
             <p role="alert" className={styles.problem}>
               {problem}
@@ -516,7 +517,8 @@ function Providers() {
 
 /** Whether a reference row matches a search, by its name or any of its keys ("ctrl+k" or "ctrl + k"). */
 export function matchesShortcut(s: Shortcut, query: string): boolean {
-  const q = query.trim().toLowerCase();
+  // "cmd+k" finds what is written with Ctrl here.
+  const q = query.trim().toLowerCase().replace(/\b(cmd|command)\b/, "ctrl");
   if (!q) return true;
   return s.action.toLowerCase().includes(q) || s.keys.some((k) => k.toLowerCase().includes(q) || spacedKey(k).toLowerCase().includes(q));
 }
