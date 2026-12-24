@@ -38,6 +38,8 @@ With neither `media` nor `clip` they are the words of every clip that is heard, 
 
 A word that an edge of a clip goes through belongs to the clip that plays half of it or more, and is marked `cut`.
 
+To caption what is said, see [captions from speech](captions.md#captions-from-speech).
+
 ## Marks
 
 | Mark | |

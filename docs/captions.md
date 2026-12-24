@@ -1,13 +1,11 @@
 # Captions (contract preview)
 
-**Status: slice 1 shipped in contract 0.35.0, slice 2 in 0.53.0; slice 3 is a
-preview.** This page fixes the shapes of captions so an app and an agent can
+**Status: slice 1 shipped in contract 0.35.0, slice 2 in 0.53.0, slice 3 in 0.57.0.** This page fixes the shapes of captions so an app and an agent can
 be built against them while the engine is written. It ships in three slices:
 1. the caption track, its ops, captions burned into rendered frames, and
    sidecar files (`.srt`, `.vtt`);
 2. `transcribe`, local speech recognition, with progress and cancel ([speech](speech.md));
-3. helpers for turning words or an SRT file into cues, if the app should not
-   own them (*open*).
+3. `captions_make`, cues from transcribed words (below).
 
 Each slice takes the next minor contract version when it ships. The new
 timeline field and ops are a format change: an older engine opening a
@@ -245,6 +243,21 @@ Frames that show a cue are composited, and the frame cache keys each one by
 its cue's text and resolved style, so editing one cue draws only its
 frames again.
 
-## Words from speech
+## Captions from speech
 
-`transcribe` gives the words of a file or a clip with their times: see [speech](speech.md). Turning them into cues is not built yet; `add_cue` and `set_captions` take what you make of them.
+```json
+{ "project": "film.toma", "expected_revision": 12 }
+{ "project": "film.toma", "expected_revision": 12, "clip": "talk", "words": 3, "replace": true }
+```
+
+`captions_make` turns words that [`transcribe`](speech.md) found into cues, in one edit that one undo takes back. Without more it takes every clip that is heard; `clip` takes one, `start` and `end` a stretch of the timeline, in seconds.
+
+- **Cues** have at most two lines. They end where a sentence does, or else at a comma, a pause or before the next part of the sentence, and stay for a second at least where there is room. A line has up to 38 characters, or `line`, and never more than fit the canvas in the caption style there is: set the style first.
+- **`words`** shows at most so many at a time, 1 to 10, in one line, each until the next. For vertical video, 2 or 3.
+- **What is there stays.** Nothing is put over a cue there is, and the words said under it are left out. With `replace: true` the cues whose middle lies in the stretch are taken out and made anew.
+- **After a cut, a move or a change of speed** cues stay where they were. Make them again for that stretch with `replace: true`. A word somebody corrected in a cue is corrected in the new one too, where it is heard beside one of the same words again. Texts that were changed more than that are listed in `lost`.
+- **Groups.** A cue goes into the group of the clip that says it, and stays within that group's clips.
+- **Fillers and broken-off words are left out.** Repeats stay: some are meant.
+- A clip that plays backwards gets none.
+
+The reply has the new cues, and in `check` the words the model was less than 70 % sure of, the least sure first: `[word, start in ms, percent, cue]`. A name can be wrong with a high number too. Have the person who knows the names read the captions, and correct them with `update_cue`. When people talk at the same time their words come mixed, and nobody hears that from the text: listen there.

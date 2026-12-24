@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.56.0";
+pub const CONTRACT_VERSION: &str = "0.57.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2872,6 +2872,32 @@ pub enum Request {
         #[serde(default)]
         overwrite: bool,
     },
+    /// Captions from words that were transcribed before, as one edit.
+    CaptionsMake {
+        project: String,
+        expected_revision: i64,
+        /// Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
+        /// Only what this clip says. Default every clip that is heard.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Only words from here on, and before `end`, in timeline seconds.
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// Characters in a line at most. Default 38, or as many as fit.
+        #[serde(default)]
+        line: Option<usize>,
+        /// Words at a time at most, in one line.
+        #[serde(default)]
+        words: Option<usize>,
+        /// Take out the cues that are there and make them anew. Default:
+        /// they stay, and nothing is put over them.
+        #[serde(default)]
+        replace: bool,
+    },
     /// Copy a project and its original media into a new folder that can be
     /// moved, handed to someone else and edited there.
     ProjectExport {
@@ -3044,6 +3070,7 @@ pub const TOOLS: &[&str] = &[
     "render_range",
     "render_compare",
     "timeline_export",
+    "captions_make",
     "captions_export",
     "project_export",
     "render_verify",
@@ -4252,6 +4279,43 @@ pub struct Said {
 pub enum Heard {
     Marked(String, i64, i64, u8, Mark),
     Plain(String, i64, i64, u8),
+}
+
+/// What to make captions of. See [`Request::CaptionsMake`].
+#[derive(Clone, Debug, Default)]
+pub struct CaptionOrder {
+    pub clip: Option<String>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub line: Option<usize>,
+    pub words: Option<usize>,
+    pub replace: bool,
+}
+
+/// The captions that were made, and what to look at.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CaptionsMade {
+    pub revision: i64,
+    pub state_hash: String,
+    pub summary: String,
+    /// The new cues, the first sixty: `[id, start, end, text]`, in
+    /// thousandths of a timeline second.
+    pub cues: Vec<(String, i64, i64, String)>,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub more_cues: usize,
+    /// The words the model was least sure of, those first: `[word, start,
+    /// percent, cue]`, at most twenty. Whoever spoke knows if they are right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check: Vec<(String, i64, u8, String)>,
+    /// Texts somebody had changed by hand that are not in the new cues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
+    /// Files heard here that were not transcribed yet: they have no captions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_transcribed: Vec<String>,
+    /// What to tell the person of all captions made this way.
+    pub note: String,
+    pub credit: String,
 }
 
 /// What there is to say of a word.
