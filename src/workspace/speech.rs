@@ -74,6 +74,7 @@ impl Workspace {
             for clip in clips {
                 let info = &library.get(&clip.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported", clip.id, clip.media)))?.info;
                 if !files.contains_key(clip.media.as_str()) {
+                    self.may_read(info)?;
                     let kept = transcripts::of(&conn, &info.hash, speech::RECIPE);
                     files.insert(&clip.media, if kept.done { Some(in_seconds(&kept.words, info)?) } else { None });
                 }
@@ -87,6 +88,7 @@ impl Workspace {
                 out.said.push(Said { media: info.hash.clone(), name: info.name.clone(), clip: Some(clip.id.clone()), track: Some(clip.track), words: Vec::new() });
             }
         }
+        let any = !words.is_empty();
         words.retain(|w| order.start.is_none_or(|t| w.start >= t) && order.end.is_none_or(|t| w.start < t));
         words.sort_by(|a, b| (a.start, a.of).cmp(&(b.start, b.of)));
         let of = |mark: Mark| words.iter().filter(|w| w.mark == Some(mark)).count();
@@ -94,6 +96,7 @@ impl Workspace {
         out.summary = match (words.first(), words.last()) {
             (Some(a), Some(b)) => format!("{} words from {:.3} s to {:.3} s{}{}", words.len(), a.start.as_f64(), b.end.as_f64(), if marked.is_empty() { "" } else { "; " }, marked.join(", ")),
             _ if !out.not_transcribed.is_empty() => "No words: nothing heard here was transcribed yet. Transcribe each of not_transcribed that has speech, with media".into(),
+            _ if any => "No words in this range. start and end are seconds, and the times of the words thousandths of one".into(),
             _ => "No speech was found".into(),
         };
         let ms = |t: Time| -> Result<i64> { Ok(t.times(Time::int(2000))?.plus(Time::int(1))?.floor().div_euclid(2)) };
@@ -120,6 +123,7 @@ impl Workspace {
     /// earlier call was stopped. Each piece is kept as soon as it is heard.
     fn heard_in(&mut self, conn: &Connection, info: &MediaInfo, download: &Agreed, ear: Option<&mut dyn Ear>, reused: &mut bool) -> Result<Vec<Word>> {
         let audio = info.audio.clone().ok_or_else(|| Error::new(Code::InvalidRequest, format!("{:?} has no sound", info.name)))?;
+        self.may_read(info)?;
         let mut kept = transcripts::of(conn, &info.hash, speech::RECIPE);
         if kept.done {
             return Ok(kept.words);
@@ -129,21 +133,26 @@ impl Workspace {
             return Err(Error::new(Code::Unsupported, format!("the sound of {:?} is at {} Hz; between {low} and {high} Hz can be listened to", info.name, audio.sample_rate)));
         }
         *reused = false;
-        self.may_read(info)?;
         let file = self.locate(info)?;
-        let job = self.job.clone();
-        let cancelled = || job.is_cancelled();
+        let whole = self.job.clone();
+        let cancelled = || whole.is_cancelled();
         let mut real;
         let ear: &mut dyn Ear = match ear {
             Some(ear) => ear,
             None => {
                 self.job.stage(0.0, 0.3);
-                let stage = self.job.clone();
-                real = speech::Real::open(download, &|f| stage.progress(f, "downloading the speech model"), &cancelled)?;
+                let (stage, loaded) = (self.job.clone(), std::cell::Cell::new(false));
+                real = speech::Real::open(download, &|f| {
+                    loaded.set(true);
+                    stage.progress(f, "downloading the speech model");
+                }, &cancelled)?;
+                // Listening is the rest of the call, or all of it when nothing had to be downloaded.
+                self.job.stage(if loaded.get() { 0.3 } else { 0.0 }, 1.0);
                 &mut real
             }
         };
         let total = (audio.samples as f64 / audio.sample_rate as f64 * speech::RATE as f64).max(1.0);
+        let job = self.job.clone();
         job.progress(kept.until as f64 / total, "listening");
         let mut keep = |first: i64, until: i64, words: Vec<Word>| -> Result<()> {
             transcripts::keep(conn, &info.hash, speech::RECIPE, (first, until, false), &words)?;
