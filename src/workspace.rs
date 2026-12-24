@@ -163,7 +163,7 @@ impl Taken {
 const WARM_DECODERS: usize = 4;
 /// The same while a live preview is watched, however small they are: one for each clip in the picture, and
 /// those opened ahead. How many large ones there is room for says [`budget`].
-const LIVE_DECODERS: usize = 16;
+const LIVE_DECODERS: usize = budget::DECODERS;
 /// Clips that are not in the picture yet are opened up to this many in all, and
 /// one of them also past it: the one that comes in next.
 const AHEAD_DECODERS: usize = 8;
@@ -1041,6 +1041,8 @@ pub struct Workspace {
     pictures: Pictures,
     /// What a live preview's decoders may take in a film without pictures, and what pictures get of it.
     live_shares: (u64, usize, usize),
+    /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
+    from_small: HashSet<(String, bool)>,
     /// Shapes of masks as the live preview showed them last.
     painted: mask::Painted,
     /// What files say of their colours, for media whose index does not hold it.
@@ -1934,7 +1936,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3692,6 +3694,8 @@ impl Workspace {
             // A preview is likely asked for again, after an edit: its source frames are kept in
             // memory, and those found there are not decoded. A clean one has no part in that.
             let mut held: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
+            // Clips of which there is nothing to show yet.
+            let mut absent: HashSet<usize> = HashSet::new();
             if preview && !direct[offset] {
                 // While a live preview plays, the next frame of such a clip is one before this one.
                 let live_back = self.warm.live && remember && self.soft.is_none();
@@ -3704,6 +3708,22 @@ impl Workspace {
                     let own = (!stills.contains(clip)).then(|| (&files[clip], *source));
                     let matte = matte_of(*clip, *source, offset)?.map(|frame| (&mattes[clip], frame));
                     for ((of, frame), is_matte) in own.map(|o| (o, false)).into_iter().chain(matte.map(|m| (m, true))) {
+                        // Too many play at once for this one to have a decoder. It holds still where its copy is not
+                        // made yet, and stays away where there is none at all: the others play on.
+                        if live_back && self.warm.playing && !c.backwards() && self.from_small.contains(&(c.id.clone(), is_matte)) {
+                            let copy = self.small.nearest(&of.name(), frame);
+                            if copy.is_some() || self.small.coming(&of.name(), frame) {
+                                let copy = copy.unwrap_or_else(|| {
+                                    let under = !is_matte && place(*clip, offset).plain(scene.canvas);
+                                    if !under && !is_matte {
+                                        absent.insert(*clip);
+                                    }
+                                    image::Rgba { width: 2, height: 2, data: Arc::new([0, 0, 0, if under { 255 } else { 0 }].repeat(4)) }
+                                });
+                                copied.insert((of.name(), frame), Arc::new(copy));
+                                continue;
+                            }
+                        }
                         if live_back && c.backwards() {
                             if let Some(copy) = self.warm.playing.then(|| self.small.get_soon(&of.name(), frame, COPY_WAIT)).flatten() {
                                 copied.insert((of.name(), frame), Arc::new(copy));
@@ -3720,6 +3740,8 @@ impl Workspace {
                         wanted.push((of, frame));
                     }
                 }
+                // A clip shown from its original gives the same frame to one that is not.
+                copied.retain(|(name, frame), _| !wanted.iter().any(|(of, f)| f == frame && of.name() == *name));
                 held = match self.soft.take() {
                     Some(small) => small,
                     None => self.held(&wanted, library, remember)?,
@@ -3917,8 +3939,9 @@ impl Workspace {
             };
             let mut pictures: Vec<Picture> = Vec::new();
             let mut kept_mattes: Vec<(String, i64, Arc<image::Rgba>)> = Vec::new();
-            for (clip, source, placed) in over {
+            for (clip, source, mut placed) in over {
                 let image = picture(clip, source)?;
+                placed.clear |= absent.contains(&clip);
                 let mask = match (&tl.clips[clip].mask, placed.mask) {
                     (Some(m), Some(values)) => {
                         let fit = mask::Fit::new(placed.width, placed.height, &values, m.matte.is_none());

@@ -132,9 +132,16 @@ impl Small {
 
     /// Stop making copies. Those made stay.
     pub fn halt(&mut self) {
+        self.halt_but(|_| false);
+    }
+
+    /// Stop making copies but for those of pieces that `go_on`.
+    pub fn halt_but(&mut self, go_on: impl Fn(&(String, i64)) -> bool) {
         let mut kept = self.desk.look();
-        kept.todo.clear();
-        kept.halts += 1;
+        kept.todo.retain(|p| go_on(&(p.media.clone(), p.first)));
+        if !kept.making.as_ref().is_some_and(go_on) {
+            kept.halts += 1;
+        }
     }
 
     /// The most bytes they may take from now on.
@@ -153,6 +160,29 @@ impl Small {
     pub fn get(&self, media: &str, frame: i64) -> Option<Rgba> {
         let jpeg = self.desk.look().frames.get(&(media.to_string(), frame))?.clone();
         picture(&jpeg)
+    }
+
+    /// The copy of a source frame, or where that is still to come of the last one before it, or
+    /// of the first after it.
+    pub fn nearest(&self, media: &str, frame: i64) -> Option<Rgba> {
+        if let Some(copy) = self.get(media, frame) {
+            return Some(copy);
+        }
+        let jpeg = {
+            let kept = self.desk.look();
+            let of = kept.frames.keys().filter(|(m, _)| m == media).map(|(_, f)| *f);
+            let nearest = of.min_by_key(|f| (*f > frame, f.abs_diff(frame)))?;
+            let jpeg = kept.frames.get(&(media.to_string(), nearest))?.clone();
+            jpeg
+        };
+        picture(&jpeg)
+    }
+
+    /// Whether the copy of a source frame is being made, or will be.
+    pub fn coming(&self, media: &str, frame: i64) -> bool {
+        let first = frame.div_euclid(PIECE) * PIECE;
+        let kept = self.desk.look();
+        self.started && (kept.making.as_ref().is_some_and(|(m, f)| m == media && *f == first) || kept.todo.iter().any(|p| p.media == media && p.first == first))
     }
 
     /// [`Small::get`], waiting up to `long` for one that is being made.

@@ -9,7 +9,7 @@ use crate::small::{Piece, PIECE};
 const AHEAD_SECONDS: i64 = 2;
 
 /// Pieces of footage a film shows, by media and first source frame, with the first and last of its frames that show them,
-/// and whether a clip that goes backwards does.
+/// and whether a clip does that plays from small copies: it goes backwards, or too many play at once.
 pub(super) type Plan = HashMap<(String, i64), (i64, i64, bool)>;
 
 /// A revision of a project, read for one request of a live preview.
@@ -49,17 +49,20 @@ impl Workspace {
     }
 
     /// How many threads each decoder of the film gets, by the clips that play while it is open: from two
-    /// seconds before its own shows until that ends.
-    fn live_plan(&self, state: &State, library: &Library) -> Result<Vec<(String, i64, i64, u32)>> {
+    /// seconds before its own shows until that ends. And who has none, but plays from small copies.
+    #[allow(clippy::type_complexity)]
+    fn live_plan(&self, state: &State, library: &Library) -> Result<(Vec<(String, i64, i64, u32)>, HashSet<(String, bool)>)> {
         let tl = timeline::of(state)?;
         let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
         let mut reads: Vec<(&str, i64, i64)> = Vec::new();
         let mut needs: Vec<Need> = Vec::new();
+        // The clips each of them is for, or their mattes.
+        let mut of: Vec<Vec<(String, bool)>> = Vec::new();
         // Which of them ends where: a clip that goes on in the same file there is read by the same decoder.
         let mut ends: HashMap<(&str, Time, i64), usize> = HashMap::new();
-        let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c)).collect();
-        clips.sort_by_key(|c| c.start);
-        for c in clips {
+        let mut clips: Vec<(usize, &Clip)> = tl.clips.iter().enumerate().filter(|(_, c)| c.stream == Stream::Video && !hidden(c)).collect();
+        clips.sort_by_key(|(_, c)| c.start);
+        for (nth, c) in clips {
             let (from, until) = (c.start.minus(Time::int(AHEAD_SECONDS))?, c.start.plus(c.duration)?);
             // A picture that holds still takes no decoder.
             for (hash, matte) in Some((&c.media, false)).filter(|_| !c.still).into_iter().chain(c.mask.as_ref().and_then(|m| m.matte.as_ref()).map(|hash| (hash, true))) {
@@ -73,16 +76,30 @@ impl Workspace {
                         (a.min(b), a.max(b))
                     }
                 };
-                let need = Need { from, until, pixels: budget::weight(u64::from(video.width) * u64::from(video.height), c.clear && !matte), load: media.info.bytes as f64 / (video.end.minus(video.start)?.as_f64()).max(0.01) };
+                let clear = c.clear && !matte;
+                let pixels = budget::weight(u64::from(video.width) * u64::from(video.height), clear);
+                let rate = video.frame_rate.as_f64() * c.speed.map_or(1.0, |s| s.as_f64().abs());
+                let load = budget::load(rate, pixels, media.info.bytes as f64 * 8.0 / video.frames.max(1) as f64);
+                let shown = Self::shown_at_most(tl, nth, library, state.canvas)?;
+                let copy = crate::small::size(video.width, video.height);
+                // One that goes backwards plays from copies anyway, and a copy has no transparency.
+                let fits_copy = (!clear && !c.backwards()).then_some(shown <= f64::from(copy.0) * f64::from(copy.1));
+                let need = Need { from, shows: c.start, until, pixels, load, shown, fits_copy };
                 let goes_on = (!matte).then(|| (first - 1..=first).find_map(|end| ends.remove(&(hash.as_str(), c.start, end)))).flatten();
                 let i = match goes_on {
                     Some(i) => {
-                        needs[i].until = until;
+                        let before = &mut needs[i];
+                        before.until = until;
+                        before.shown = before.shown.max(need.shown);
+                        before.load = before.load.max(need.load);
+                        before.fits_copy = before.fits_copy.zip(need.fits_copy).map(|(a, b)| a && b);
+                        of[i].push((c.id.clone(), matte));
                         reads[i].2 = last;
                         i
                     }
                     None => {
                         needs.push(need);
+                        of.push(vec![(c.id.clone(), matte)]);
                         reads.push((hash.as_str(), first, last));
                         needs.len() - 1
                     }
@@ -90,19 +107,44 @@ impl Workspace {
                 ends.insert((hash, until, last), i);
             }
         }
-        let threads = allot::threads(&needs, self.warm.most);
-        Ok(reads.into_iter().zip(threads).map(|((media, first, last), n)| (media.to_string(), first, last, n)).collect())
+        // Without a preview that is watched there is no limit to keep to.
+        let copied = if self.warm.live { allot::copied(&needs, self.warm.most, budget::cores()) } else { vec![false; needs.len()] };
+        let mut copy = copied.iter();
+        needs.retain(|_| !copy.next().expect("one for each"));
+        let mut threads = allot::threads(&needs, self.warm.most).into_iter();
+        let (mut plan, mut small) = (Vec::new(), HashSet::new());
+        for (((media, first, last), clips), copied) in reads.into_iter().zip(of).zip(copied) {
+            match copied {
+                true => small.extend(clips),
+                false => plan.push((media.to_string(), first, last, threads.next().expect("one for each"))),
+            }
+        }
+        Ok((plan, small))
+    }
+
+    /// The pixels of the canvas a clip takes when it is largest: at its ends and at the keys of its size.
+    fn shown_at_most(tl: &Timeline, clip: usize, library: &Library, canvas: Canvas) -> Result<f64> {
+        let c = &tl.clips[clip];
+        let first = timeline::frame_at_or_after(tl, c.start)?;
+        let last = (timeline::frame_at_or_after(tl, c.start.plus(c.duration)?)? - 1).max(first);
+        let mut most = 0.0f64;
+        let keys = c.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys);
+        let keys = keys.map(|key| timeline::frame_at_or_after(tl, c.start.plus(key.at)?)).collect::<Result<Vec<_>>>()?;
+        for k in [first, last].into_iter().chain(keys.into_iter().filter(|k| (first..=last).contains(k))) {
+            let placed = timeline::placed_at_frame(tl, clip, library, canvas, k)?;
+            most = most.max(placed.width * placed.height * placed.transform.scale.powi(2));
+        }
+        Ok(most)
     }
 
     /// Whether the film plays from now on. Then the decoders read on further before
     /// others are started, every clip gets one that stays, and no small copies are made but
-    /// for clips that go backwards.
+    /// for clips that play from them.
     pub fn live_playing(&mut self, playing: bool) {
         (self.warm.playing, self.warm.arriving) = (playing, playing);
-        // The copies of a clip that goes backwards are what it will be shown from: those in the making go on.
-        let back = self.small_plan.as_ref().is_some_and(|(_, _, plan)| plan.values().any(|(.., back)| *back));
-        if playing && !back {
-            self.small.halt();
+        if playing {
+            let plan = self.small_plan.as_ref().map(|(_, _, plan)| plan);
+            self.small.halt_but(|piece| plan.and_then(|plan| plan.get(piece)).is_some_and(|(.., played)| *played));
         }
     }
 
@@ -142,8 +184,10 @@ impl Workspace {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
             self.warm.most = decoders - if some { pictures as u64 } else { 0 };
         }
-        self.warm.plan = self.live_plan(&state, &library)?;
-        self.warm.threads = self.warm.plan.iter().map(|(.., n)| *n).min().unwrap_or(budget::THREADS[0]);
+        (self.warm.plan, self.from_small) = self.live_plan(&state, &library)?;
+        // Paused, those that play from copies are read too, and there are many.
+        let few = if self.from_small.is_empty() { budget::THREADS[0] } else { 1 };
+        self.warm.threads = self.warm.plan.iter().map(|(.., n)| *n).min().unwrap_or(few).min(few);
         Ok(Film { project: project.to_string(), revision, conn, state, library, frames, frame_rate })
     }
 
@@ -173,7 +217,8 @@ impl Workspace {
     /// Every clip that shows in frames `first .. end`, and the matte it reads,
     /// with the source frame it shows first there, and the frame of the film that
     /// does: the soonest first. Without `all`, only those a decoder reads on through, which
-    /// is none that goes backwards.
+    /// is none that goes backwards, and none that plays from small copies. Paused, one of those
+    /// keeps the decoder it has in the picture: it is stepped through.
     fn live_shown(&mut self, film: &Film, first: i64, end: i64, all: bool) -> Result<Vec<(Source, i64, i64)>> {
         let tl = timeline::of(&film.state)?;
         let (mut seen, mut folders, mut shown) = (HashSet::new(), HashMap::new(), Vec::new());
@@ -193,6 +238,9 @@ impl Workspace {
             for (frame, hash, own) in Some((*source, &c.media, true)).filter(|_| !c.still).into_iter().chain(matte.map(|(frame, hash)| (frame, hash, false))) {
                 let Some(media) = film.library.get(hash) else { continue };
                 let Some(video) = media.info.video.as_ref() else { continue };
+                if !all && (self.warm.playing || at > first) && self.from_small.contains(&(c.id.clone(), !own)) {
+                    continue;
+                }
                 let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
                 let clear = clear_of(c, video).filter(|_| own);
                 shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height, clear }, frame, at));
@@ -302,11 +350,11 @@ impl Workspace {
     }
 
     /// Have small copies made of the footage the film shows, what is nearest to `frame` first.
-    /// While it plays, only of what clips that go backwards come to: they are shown from those.
+    /// While it plays, only of what clips come to that play from them. Those come first at any time.
     pub fn live_copies(&mut self, film: &Film, frame: i64) -> Result<()> {
         let tl = timeline::of(&film.state)?;
         let playing = self.warm.playing;
-        if playing && !tl.clips.iter().any(|c| c.stream == Stream::Video && c.backwards()) {
+        if playing && self.from_small.is_empty() && !tl.clips.iter().any(|c| c.stream == Stream::Video && c.backwards()) {
             return Ok(());
         }
         if !self.small_plan.as_ref().is_some_and(|(p, r, _)| (p, *r) == (&film.project, film.revision)) {
@@ -315,9 +363,10 @@ impl Workspace {
                 for (clip, source) in stack {
                     let c = &tl.clips[clip];
                     // A small copy has no transparency: a video with some is waited for.
-                    for (hash, source) in Some((c.media.clone(), source)).filter(|_| !c.still && !c.clear).into_iter().chain(mask::matte_frame(tl, clip, &film.library, source, k)?) {
+                    let own = Some((c.media.clone(), source)).filter(|_| !c.still && !c.clear);
+                    for ((hash, source), matte) in own.map(|own| (own, false)).into_iter().chain(mask::matte_frame(tl, clip, &film.library, source, k)?.map(|matte| (matte, true))) {
                         let at = plan.entry((hash, source.div_euclid(PIECE) * PIECE)).or_insert((k, k, false));
-                        (at.1, at.2) = (k, at.2 || c.backwards());
+                        (at.1, at.2) = (k, at.2 || c.backwards() || self.from_small.contains(&(c.id.clone(), matte)));
                     }
                 }
             }
@@ -327,7 +376,8 @@ impl Workspace {
             self.live_pictures(film, frame)?;
         }
         let plan = self.small_plan.as_ref().map(|(_, _, plan)| plan).expect("made above");
-        let away = |(first, last, _): &(i64, i64, bool)| (first - frame).max(frame - last).max(0);
+        // What only a first look needs comes after all that is played from, and goes before it.
+        let away = |(first, last, played): &(i64, i64, bool)| (first - frame).max(frame - last).max(0) + if *played { 0 } else { film.frames };
         let near: HashMap<(String, i64), i64> = plan.iter().map(|(key, shown)| (key.clone(), away(shown))).collect();
         let mut next: Vec<(i64, (String, i64))> = near.iter().filter(|(key, _)| (!playing || plan[*key].2 && plan[*key].1 >= frame) && !self.small.begun(&key.0, key.1)).map(|(key, away)| (*away, key.clone())).collect();
         next.sort();

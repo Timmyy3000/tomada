@@ -468,6 +468,41 @@ fn the_same_frame_twice_is_read_once() {
     assert_eq!(started, 1);
 }
 
+/// The same, and copies of their footage are there: they are shown from those, and nothing is decoded.
+#[test]
+fn very_many_pictures_play_from_small_copies() {
+    let root = Root::new("copies");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 640, 360, Time::int(30), Some(48000)).unwrap();
+    let media = ws.media_import(P, "one.mp4").unwrap().hash;
+    let ops: Vec<Op> = (0..20).flat_map(|i| placed(i, &media, i as u32, 0, 2, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect();
+    let head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    ws.live_playing(true);
+    ws.live_copies(&film, 0).unwrap();
+    // Before any of them is made nothing is waited for.
+    ws.live_frame(&film, 0, (640, 360)).unwrap();
+    let began = std::time::Instant::now();
+    while ws.live_copied().0 < 90 {
+        assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for frame in [0, 1, 30, 59] {
+        let seen = rgb(&ws.live_frame(&film, frame, (640, 360)).unwrap());
+        ws.live_ahead(&film, frame, || false).unwrap();
+        let still = stills.render_frame_pixels_clean(P, Some(head), frame).unwrap().1;
+        let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
+        assert!(off < 5.0, "frame {frame} is off by {off}");
+    }
+    assert_eq!((ws.frame_decoders_started(), ws.live_held().0), (0, 0));
+    // Paused it is the original, to the bit.
+    ws.live_playing(false);
+    let still = stills.render_frame_pixels_clean(P, Some(head), 30).unwrap().1;
+    assert!(rgb(&ws.live_frame(&film, 30, (640, 360)).unwrap()) == still[..]);
+}
+
 /// More pictures than decoders are kept for: the others share some, which are counted too.
 #[test]
 fn a_frame_of_very_many_pictures_is_still_drawn() {
