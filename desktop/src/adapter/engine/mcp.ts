@@ -26,6 +26,7 @@ export type EngineErrorCode =
   | "render"
   | "media"
   | "no_space"
+  | "out_of_memory"
   | "effect_not_allowed"
   | "unsupported"
   | "protocol"

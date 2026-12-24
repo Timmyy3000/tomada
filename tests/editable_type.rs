@@ -759,11 +759,11 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     let assets = ws.project_status(p, None).unwrap().assets.len();
     let wrap = |inner: &str| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{inner}</svg>"##);
     for (name, body, code, needle) in [
-        ("stroke.svg", wrap(r##"<path d="M0 0h5v5z" stroke="#000" stroke-linecap="round" fill="none"/>"##), Code::Unsupported, "stroke-linecap"),
-        ("gradient.svg", wrap(r##"<defs><linearGradient id="g"/></defs><path d="M0 0h5v5z" fill="url(#g)"/>"##), Code::Unsupported, "<defs>"),
-        ("rect.svg", wrap(r##"<rect width="5" height="5"/>"##), Code::Unsupported, "convert shapes to <path>"),
+        ("stroke.svg", wrap(r##"<path d="M0 0h5v5z" stroke="#000" stroke-linecap="triangle" fill="none"/>"##), Code::Unsupported, "stroke-linecap"),
+        ("pattern.svg", wrap(r##"<defs><pattern id="g"/></defs><path d="M0 0h5v5z" fill="url(#g)"/>"##), Code::Unsupported, "<pattern>"),
+        ("mask.svg", wrap(r##"<rect width="5" height="5" mask="url(#m)"/>"##), Code::Unsupported, "which is not in the file"),
         ("text.svg", wrap(r##"<text x="0" y="5">hi</text>"##), Code::Unsupported, "use a text layer"),
-        ("group.svg", wrap(r##"<g opacity=".5"><path d="M0 0h5v5z"/></g>"##), Code::Unsupported, "group opacity"),
+        ("elsewhere.svg", wrap(r##"<use href="other.svg#a"/>"##), Code::Unsupported, "nothing is loaded from elsewhere"),
         ("broken.svg", wrap(r##"<path d="M0 0h5v5q"/>"##), Code::InvalidRequest, "path data is not valid"),
         ("empty.svg", wrap(""), Code::InvalidRequest, "no <path>"),
         ("huge.svg", wrap(&format!("<!--{}-->", "x".repeat(1024 * 1024))), Code::InvalidRequest, "the limit is 1048576"),

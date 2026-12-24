@@ -62,7 +62,8 @@ export type EditOp =
   /** A caption's text; its times and the footage stay. */
   | { type: "cueText"; cueId: Id; text: string }
   /** A caption's edges, each optional. */
-  | { type: "cueTime"; cueId: Id; start?: Frames; end?: Frames }
+  /** `by`: it only moves, by as many frames, and keeps its exact length and place between them. */
+  | { type: "cueTime"; cueId: Id; start?: Frames; end?: Frames; by?: Frames }
   /** Delete a caption: it leaves a gap. */
   | { type: "removeCue"; cueId: Id }
   /** All captions' style, or one caption's override with `cueId`. Null resets that scope. */

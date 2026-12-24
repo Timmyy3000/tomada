@@ -107,11 +107,6 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       }
       setHeard(!!driver?.heard(now + PAINT_AHEAD_MS));
       setStalled(!!driver?.stalled(now + PAINT_AHEAD_MS));
-      if (driver?.ended(now + PAINT_AHEAD_MS)) {
-        write(cur.max);
-        api.getState().setPlaying(false);
-        return;
-      }
       if (cur.frame !== last) base = { t: now, f: cur.frame };
       const heardFrame = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
       // A busy page gets a frame stamped before this start: no time has passed yet, never less than none.
@@ -425,7 +420,7 @@ function ViewerBody({ project }: { project: Project }) {
   const current = isSource ? source.frame : frame;
   const forward = playing && !reverse;
   // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
-  const scheduled = useScheduledRoute(api, project, isSource);
+  const scheduled = useScheduledRoute(api, project, isSource, forward);
   /** Settles once the pictures at the playhead have presented: the first window waits for it (at most 300 ms). */
   const primed = useCallback(() => {
     if (keysNow.current.every((k) => presented.current.has(k))) return Promise.resolve();

@@ -60,7 +60,7 @@ The files are in `mattes`, beside the project. The same media, range, person and
 
 ## The models
 
-The first call is refused with the size of the download, about 140 MB, and what it is for, even with `download: true`: nobody can have agreed before that. Ask the user, and when they agree call again with `download` set to the phrase in the refusal, word for word: the size and a short code. The size alone does not count. That holds in any session, also after the engine was started again. `download: true` holds only in the session that said so. Every file is checked by SHA-256 and kept only when all passed. They go to `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the per-user Tomada data folder; delete that folder to remove them.
+The first call is refused with the size of the download, about 140 MB, and what it is for, even with `download: true`: nobody can have agreed before that. Ask the user, and when they agree call again with `download` set to the phrase in the refusal, word for word: the size and a short code. The size alone does not count. That holds in any session, also after the engine was started again. `download: true` holds only in the session that said so. Every file is checked by SHA-256 before it is used. A download that is cut off is no loss: the same call again goes on where it stopped. They go to `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the per-user Tomada data folder; delete that folder to remove them.
 
 | | For | Licence |
 | --- | --- | --- |
@@ -68,7 +68,9 @@ The first call is refused with the size of the download, about 140 MB, and what 
 | [MODNet](https://github.com/ZHKKKe/MODNet), Ke et al. | the soft edge | Apache-2.0, code and weights |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime), Microsoft | running them | MIT; on Windows it comes with DirectML, under Microsoft's licence |
 
-On Windows they run on the graphics card with the most memory of its own, if that is 3 GB or more, and take under 2 GB of it. Otherwise, on Linux and macOS for now, and when the card fails twice, they run on the processor, which is many times slower. They stay loaded for a minute, and so does what they made of the frames: a correction made in that time takes about half as long. Frames pass through one at a time. The engine takes up to about 1.5 GB of memory while it works and for that minute, and up to 400 MB more for a two-minute range.
+On Windows they run on the graphics card with the most memory of its own, if that is 3 GB or more, and take under 2 GB of it. Otherwise, on Linux and macOS for now, and when the card fails twice, they run on the processor, which is many times slower. They stay loaded for a minute, and so does what they made of the frames: a correction made in that time takes about half as long. Frames pass through one at a time.
+
+**Memory.** On the processor the engine takes 1.4 to 2.1 GB while it works, more for larger pictures and on Linux, and up to 400 MB more for a two-minute range. With less than about 1.6 GB free, `matte_make` is refused with `out_of_memory` before it loads anything, and says how much is free: close other programs and call it again. If the memory runs out while it works, it stops with the same code and writes no matte. What it takes on a graphics card was not measured, so nothing is refused there. The speech model never stays loaded beside these.
 
 ## How it works
 

@@ -1,3 +1,4 @@
+import { landedRevision } from "../events";
 import type { ModelInfo, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
@@ -62,6 +63,11 @@ describe("Claude through the Agent SDK", () => {
     expect(seen.options!.tools).not.toContain("Bash");
     expect(seen.options!.tools).not.toContain("Write");
     expect(seen.options!.tools).not.toContain("Edit");
+  });
+
+  it("counts captions made from speech as an edit that landed", () => {
+    expect(landedRevision("tomada", "captions_make", '{"revision":7,"summary":"12 captions"}')).toEqual({ revision: 7 });
+    expect(landedRevision("tomada", "transcribe", '{"revision":7}')).toBeNull();
   });
 
   it("maps a turn to the event stream: text, a Tomada edit that landed, the end", async () => {

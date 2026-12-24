@@ -2,7 +2,7 @@
 //! `floor` are used: IEEE 754 defines those exactly, while the platform
 //! `sin` and `powf` may differ in the last place between Windows and Linux.
 
-const TAU: f64 = 6.283185307179586;
+use std::f64::consts::TAU;
 
 /// `x` raised to a whole power by repeated multiplication, left to right.
 pub fn powi(x: f64, n: u32) -> f64 {

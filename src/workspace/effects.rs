@@ -148,6 +148,19 @@ fn effect_users(state: &State, stacks: &[Stack], range: Option<(i64, i64)>, thes
             (format!("transition {:?}", t.id), true, file.into_iter().collect())
         }));
     }
+    for g in state.layer_groups.iter().filter(|g| !g.hidden && !g.effects.is_empty()) {
+        let there = match (&state.timeline, range, crate::groups::span(state, &g.group)?) {
+            (_, _, None) => false,
+            (Some(tl), Some((first, end)), Some((start, until))) => {
+                let (a, b) = (timeline::frame_at_or_after(tl, start)?, until.map(|t| timeline::frame_at_or_after(tl, t)).transpose()?);
+                a < end && b.is_none_or(|b| b > first) && these.is_none_or(|t| t.iter().any(|k| *k >= a && b.is_none_or(|b| *k < b)))
+            }
+            _ => true,
+        };
+        if there {
+            users.push((format!("group {:?}", g.group), false, of(&g.effects)));
+        }
+    }
     for layer in &state.layers {
         let Some(staging) = layer.staging() else { continue };
         let span = match (&state.timeline, range) {
@@ -916,8 +929,8 @@ impl Workspace {
             self.job.check()?;
             let frame = first + if count <= 5 { i } else { i * (count - 1) / 4 };
             // What shows of white behind it is what it lets through.
-            let on_black = self.composite(&scene, None, &[], &[Some(0)], Some(frame))?;
-            let on_white = self.composite(&scene, Some(&white), &[], &[Some(0)], Some(frame))?;
+            let on_black = self.composite(&scene, None, &[], &[Some(0)], Some(frame), &Default::default())?;
+            let on_white = self.composite(&scene, Some(&white), &[], &[Some(0)], Some(frame), &Default::default())?;
             let data = on_black.chunks_exact(3).zip(on_white.chunks_exact(3)).flat_map(|(b, w)| {
                 let through = (0..3).map(|c| w[c].saturating_sub(b[c]) as u32).sum::<u32>() / 3;
                 let a = 255 - through.min(255);
@@ -955,6 +968,7 @@ impl Workspace {
                 shapes: line.shapes.iter().collect(),
                 color: [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0],
                 even_odd: false,
+                ..Default::default()
             })
             .collect();
         self.drawn(
@@ -967,6 +981,7 @@ impl Workspace {
                 blur: 0.0,
                 over: 0,
                 looks: None,
+                smear: Vec::new(),
             }],
         )
     }
@@ -997,6 +1012,7 @@ fn uses(state: &State) -> Vec<(String, EffectUse)> {
         let used = EffectUse {
             clip: None,
             layer: None,
+            group: None,
             transition: Some(t.id.clone()),
             id: t.id.clone(),
             hash: t.hash.clone()?,
@@ -1004,6 +1020,7 @@ fn uses(state: &State) -> Vec<(String, EffectUse)> {
         Some((t.transition.as_str().to_string(), used))
     });
     let layers = state.layers.iter().filter_map(|l| Some((None, Some(l.id()), &l.staging()?.effects)));
+    let groups = state.layer_groups.iter().flat_map(|g| g.effects.iter().filter_map(|e| Some((e.effect.as_str().to_string(), EffectUse { clip: None, layer: None, transition: None, group: Some(g.group.clone()), id: e.id.clone(), hash: e.hash.clone()? }))));
     clips
         .chain(layers)
         .flat_map(|(clip, layer, effects)| {
@@ -1011,6 +1028,7 @@ fn uses(state: &State) -> Vec<(String, EffectUse)> {
                 let used = EffectUse {
                     clip: clip.cloned(),
                     layer: layer.map(String::from),
+                    group: None,
                     transition: None,
                     id: e.id.clone(),
                     hash: e.hash.clone()?,
@@ -1019,5 +1037,6 @@ fn uses(state: &State) -> Vec<(String, EffectUse)> {
             })
         })
         .chain(transitions)
+        .chain(groups)
         .collect()
 }

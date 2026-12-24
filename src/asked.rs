@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::contract::{Code, Error, Op, Result, State};
+use crate::time::Time;
 
 /// What an operation calls the one thing it acts on, where that is not `id`.
 /// Not those whose `id` is another thing: a level change or an effect.
@@ -13,7 +14,7 @@ pub(crate) fn names(op: &str) -> &'static [&'static str] {
     match op {
         "set_layer" | "set_range" | "remove_range" | "update_path" | "set_motion" => &["layer"],
         "set_clip_gain" | "set_fade" | "set_transform" | "set_mask" | "set_speed" => &["clip"],
-        "set_keyframe" | "set_keyframes" | "move_keyframe" | "remove_keyframe" | "clear_keyframes" => &["clip", "layer"],
+        "set_keyframe" | "set_keyframes" | "move_keyframe" | "remove_keyframe" | "clear_keyframes" | "set_shutter" => &["clip", "layer"],
         _ => &[],
     }
 }
@@ -43,11 +44,26 @@ pub(crate) fn ops<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Vec
     Vec::<Value>::deserialize(from)?.into_iter().map(op).collect()
 }
 
+/// Where to go on from. Agents copy it out of a reply with its quotes, which
+/// is understood, or write the name of the field for what is in it.
+pub(crate) fn go_on<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Option<Time>, D::Error> {
+    use serde::de::Error as _;
+    let mut given = Value::deserialize(from)?;
+    if let Value::String(text) = &mut given {
+        let bare = text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'));
+        if bare == "next_start" {
+            return Err(D::Error::custom("next_start is the name of a field in the last reply: pass the number that stands there, such as \"25/2\""));
+        }
+        *text = bare.into();
+    }
+    serde_json::from_value(given).map_err(D::Error::custom)
+}
+
 /// Keys of one thing that was only called by its id: of the clip or of the
 /// layer, whichever has it. `None`: the operation says which itself.
 pub(crate) fn of_one(state: &State, op: &Op) -> Result<Option<Op>> {
     let mut made = op.clone();
-    let (Op::SetKeyframe { clip, layer, .. } | Op::SetKeyframes { clip, layer, .. } | Op::MoveKeyframe { clip, layer, .. } | Op::RemoveKeyframe { clip, layer, .. } | Op::ClearKeyframes { clip, layer, .. }) = &mut made else {
+    let (Op::SetKeyframe { clip, layer, .. } | Op::SetKeyframes { clip, layer, .. } | Op::MoveKeyframe { clip, layer, .. } | Op::RemoveKeyframe { clip, layer, .. } | Op::ClearKeyframes { clip, layer, .. } | Op::SetShutter { clip, layer, .. }) = &mut made else {
         return Ok(None);
     };
     let Some(id) = clip.clone().filter(|id| layer.as_ref() == Some(id)) else { return Ok(None) };

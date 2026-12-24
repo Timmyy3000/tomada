@@ -47,7 +47,7 @@ const UNSAID: i64 = 64;
 /// The most room there is round the canvas: ink farther out than this, or what
 /// is made of it there, is not drawn. An effect that reaches farther than this
 /// is followed on the canvas, but only from ink that is nearer than this to it.
-const MOST: i64 = 1024;
+pub(super) const MOST: i64 = 1024;
 /// Windows are whole numbers of these large, so one that grows by a pixel as
 /// its layer moves still fits the texture of the frame before.
 const STEP: i64 = 64;

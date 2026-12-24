@@ -30,7 +30,7 @@ beforeEach(() => void (mixer.rate = 44100));
 describe("the sound of a clip at another speed", () => {
   it("is the engine's, whatever the switch says, at the film's own rate", async () => {
     const { project, half } = await open();
-    const { result, rerender } = renderHook(({ p, source }) => useScheduledRoute(asking(engine), p, source), { initialProps: { p: project, source: false } });
+    const { result, rerender } = renderHook(({ p, source }) => useScheduledRoute(asking(engine), p, source, false), { initialProps: { p: project, source: false } });
     // A film without: as the switch says, which is off.
     expect([result.current, mixer.rate]).toEqual([false, 44100]);
     rerender({ p: half(), source: false });
@@ -45,8 +45,22 @@ describe("the sound of a clip at another speed", () => {
     const { half } = await open();
     const p = half();
     const muted = { ...p, sequence: { ...p.sequence, tracks: p.sequence.tracks.map((t) => (t.id === p.sequence.clips.find((c) => c.id === "c-interview-a")!.trackId ? { ...t, muted: true } : t)) } };
-    expect(renderHook(() => useScheduledRoute(asking(engine), muted, false)).result.current).toBe(false);
+    expect(renderHook(() => useScheduledRoute(asking(engine), muted, false, false)).result.current).toBe(false);
     expect(mixer.rate).toBe(44100);
+  });
+
+  it("stays the engine's while it plays when that clip is muted, and is decided anew after", async () => {
+    const { half } = await open();
+    const p = half();
+    const muted = { ...p, sequence: { ...p.sequence, tracks: p.sequence.tracks.map((t) => (t.id === p.sequence.clips.find((c) => c.id === "c-interview-a")!.trackId ? { ...t, muted: true } : t)) } };
+    mixer.rate = 48000;
+    const { result, rerender } = renderHook(({ q, playing }) => useScheduledRoute(asking(engine), q, false, playing), { initialProps: { q: p, playing: true } });
+    const seen = [result.current];
+    for (const [q, playing] of [[muted, true], [p, true], [muted, true], [muted, false], [muted, true]] as const) {
+      rerender({ q, playing });
+      seen.push(result.current);
+    }
+    expect(seen).toEqual([true, true, true, true, false, false]);
   });
 
   it("is said to be missing where the engine's can't be had", async () => {

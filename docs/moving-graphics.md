@@ -109,6 +109,7 @@ The path is as large as the canvas. The last key comes a little before the shape
 | `back` | past the value by a tenth, then back to it: 1 − (1 − p)²·(2.70158·(1 − p) − 1.70158) |
 | `spring` | past it by about a sixth a quarter of the way in, short of it, and settled for the last quarter |
 | `{ "cubic_bezier": [x1, y1, x2, y2] }` | the curve CSS calls `cubic-bezier`. x1 and x2 are 0 to 1, y1 and y2 −10 to 10 |
+| `hold` | nothing until the key's time, then all of it at once |
 
 They work on clips too. A value that runs past what its property can be stops there: opacity at 0 and 1, scale at its limits, a clip's blur radius at 0 and 100.
 
@@ -135,4 +136,4 @@ A project that uses any of this answers `newer_format` in an engine older than c
 ## Not yet
 
 - Keys on one part of an SVG, and a delay from part to part. A part that must move alone goes in an SVG and a layer of its own.
-- SVG shapes other than paths, round caps, dashes and gradients.
+- Text, soft masks, filters and pictures inside an SVG.

@@ -76,7 +76,7 @@ export function failure(provider: ProviderId, message: string, keyed: boolean, m
 }
 
 /** Tomada tools that commit a revision. */
-const EDIT_TOOLS = new Set(["edit_apply", "edit_undo"]);
+const EDIT_TOOLS = new Set(["edit_apply", "edit_undo", "captions_make"]);
 
 /** The revision a Tomada edit returned, when `tool` is one. Null for any other tool. */
 export function landedRevision(server: string | undefined, tool: string, result: string): { revision?: number } | null {

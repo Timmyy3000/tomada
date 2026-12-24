@@ -80,6 +80,8 @@ The **Installer** workflow is described in [install.md](install.md#how-the-insta
 - `fixtures/fonts/NotoSansArabic-Bold.ttf` is Noto Sans Arabic Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSansArabic>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSansArabic.txt`.
 - `fixtures/fonts/NotoSerif-Bold.ttf` is Noto Serif Bold (unhinted static TTF) by The Noto Project Authors, from <https://github.com/notofonts/notofonts.github.io/tree/main/fonts/NotoSerif>, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoSerif.txt`.
 - `fixtures/fonts/NotoEmoji-few-Bold.ttf` is Noto Emoji at weight 700, cut from the variable `NotoEmoji[wght].ttf` in <https://github.com/google/fonts/tree/main/ofl/notoemoji> with fontTools and subset to a few emoji with their joined forms, © 2013 Google LLC, under the SIL Open Font License 1.1. The licence is in `fixtures/fonts/LICENSE-NotoEmoji.txt`.
+- `fixtures/faded-groups/` is synthetic: a project of coloured boxes and pictures of it, made by the engine of contract 0.52.0.
+- `fixtures/old-svg/` is synthetic: a project with a small drawing written by hand and pictures of it, made by the engine of contract 0.52.0.
 - `fixtures/captions/` is synthetic: a gradient, and pictures of captions on it drawn by the engine of contract 0.49.0, which `tests/caption_defaults.rs` holds later engines to.
 - The other fonts are unmodified. Shaping uses [HarfRust](https://github.com/harfbuzz/harfrust) (MIT), with `unicode-bidi`, `unicode-script` and `unicode-segmentation` (MIT or Apache-2.0); SVG is read with `roxmltree` (MIT or Apache-2.0).
 

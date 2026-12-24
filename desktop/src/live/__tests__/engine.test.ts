@@ -434,7 +434,18 @@ describe("the live preview's engine", () => {
     e.say({ id: e.last().id, failed: { code: "media_unreadable", message: "can't read my holiday.mp4" } });
     e.canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
     e.canvas.dispatchEvent(new Event("webglcontextrestored"));
-    expect(vi.mocked(note).mock.calls.map(([t]) => t)).toEqual(["live preview: frames through shared memory", "live preview steps aside: media_unreadable", "live preview: canvas lost", "live preview: canvas back"]);
+    expect(vi.mocked(note).mock.calls.map(([t]) => t)).toEqual(["live preview: frames through shared memory", expect.stringMatching(/^live preview steps aside: media_unreadable; still \d+ at frame \d+, the last picture none, waiting 0 ms$/), "live preview: canvas lost", "live preview: canvas back"]);
+  });
+
+  it("says in the log where in the film the pictures stopped, and what was the last one", async () => {
+    const e = await open({ ...place, playing: true });
+    e.draw(10);
+    e.live.tick(10);
+    vi.mocked(note).mockClear();
+    e.live.tick(12);
+    e.wait(10_000);
+    e.live.tick(20);
+    expect(vi.mocked(note).mock.calls.map(([t]) => t)).toEqual([expect.stringMatching(new RegExp(`^live preview steps aside: no picture came in time; playing ${e.last().id} at frame 20, the last picture frame 10 of ${e.last().id}, waiting \\d{4,} ms$`))]);
   });
 
   it("gives the memory back when it reads it no more", async () => {

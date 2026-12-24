@@ -511,9 +511,12 @@ export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
   return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask" && l.property !== "gain" && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
-    keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
+    keys: keys.map((k) => ({ at: keyFrame(c.start, k.at, fps), value: fromEngineValue(property, k.value), ease: k.ease })),
   }) as KeyTrack);
 }
+
+/** The frame of the film a clip's key first counts in, from the one the clip begins in: a clip can begin between two frames. */
+const keyFrame = (start: Time, at: Time, fps: Rational) => frameAt(add(parseTime(start), parseTime(at)), fps) - frameAt(parseTime(start), fps);
 
 /** The engine's lane for a key target; sound and text properties have none. */
 export function laneOf(t: KeyTarget): EngineLaneRef {
@@ -522,14 +525,21 @@ export function laneOf(t: KeyTarget): EngineLaneRef {
   return { property: t.property };
 }
 
+/** A caption's own times, `by` frames on. */
+const moved = (q: EngineCue, by: number, fps: Rational) => {
+  const go = (t: Time) => formatTime(add(parseTime(t), frameTime(by, fps)));
+  return { start: go(q.start), end: go(q.end) };
+};
+
 /**
  * The time of a key as the engine has it: at another speed keys stand between frames, and are shown on the next one. Any
  * other time is the frame's.
  */
 function keyTime(ctx: EditContext, clip: Id, t: KeyTarget, frame: number): Time {
   const lane = laneOf(t);
-  const keys = ctx.clips.get(clip)?.keyframes?.find((l) => l.property === lane.property && l.effect === lane.effect && l.param === lane.param)?.keys;
-  return keys?.find((k) => frameAt(parseTime(k.at), ctx.fps) === frame)?.at ?? framesToTime(frame, ctx.fps);
+  const c = ctx.clips.get(clip);
+  const keys = c?.keyframes?.find((l) => l.property === lane.property && l.effect === lane.effect && l.param === lane.param)?.keys;
+  return keys?.find((k) => keyFrame(c!.start, k.at, ctx.fps) === frame)?.at ?? framesToTime(frame, ctx.fps);
 }
 
 /**
@@ -594,6 +604,8 @@ export const LINKS = "This Tomada’s engine is too old to keep which clips belo
 
 export const CLIP_SPEED = "This Tomada’s engine is too old to change the speed of a clip. Update Tomada.";
 
+export const HELD_KEYS = "This Tomada’s engine is too old for keys that hold. Update Tomada.";
+
 export const CLIP_GROUPS = "This Tomada’s engine is too old for groups with clips in them. Update Tomada.";
 
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {
@@ -626,6 +638,8 @@ export interface EditContext {
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
   fps: Rational;
+  /** The captions as the engine has them, between frames as they may be. */
+  cues?: readonly EngineCue[];
   /** The rest of the engine's state: its layers. */
   state?: Record<string, unknown>;
   /** Audio tracks the engine itself holds soloed (a legacy solo another client stored). */
@@ -1096,8 +1110,12 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     case "cueText":
       return [{ op: "update_cue", id: op.cueId, text: op.text }];
 
-    case "cueTime":
+    case "cueTime": {
+      const own = op.by === undefined ? undefined : ctx.cues?.find((q) => q.id === op.cueId);
+      // Moved as it is, to the thousandth: those from speech touch, and beside others that move exactly a rounded one would land on them.
+      if (own) return [{ op: "update_cue", id: op.cueId, ...moved(own, op.by!, ctx.fps) }];
       return [{ op: "update_cue", id: op.cueId, ...(op.start !== undefined ? { start: at(op.start) } : {}), ...(op.end !== undefined ? { end: at(op.end) } : {}) }];
+    }
 
     case "removeCue":
       return [{ op: "remove_cue", id: op.cueId }];

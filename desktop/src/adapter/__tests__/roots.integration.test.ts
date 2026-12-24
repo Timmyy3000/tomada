@@ -115,23 +115,31 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
     };
     return withProjectsAnywhere(await client(root), root, client, host, newFolder);
   };
+  /** The project as an engine before contract 0.57.0 left it: media named `name` (or all) stored from the root, which was its folder, without `./`. */
+  const asBefore = async (project: string, name = "") => {
+    await quit();
+    const { execFileSync } = await nodeModule<{ execFileSync(cmd: string, args: string[]): unknown }>("node:child_process");
+    const change = "UPDATE media SET info = json_set(info, '$.path', substr(json_extract(info, '$.path'), 3)) WHERE json_extract(info, '$.path') LIKE './%' || ?";
+    execFileSync("python3", ["-c", "import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\nn = c.execute(sys.argv[2], [sys.argv[3]]).rowcount\nc.commit()\nsys.exit(n < 1)", project, change, name]);
+  };
   const status = async (c: TomadaClient, id: string) => (await c.openProject(id)).media.map((m) => m.status);
 
   it("made there, with media beside it, is found from there after a restart, wherever new projects go then", async () => {
     const folder = joinNative(work, "Tomada", "Clients");
     await fs.mkdir(folder, { recursive: true });
-    for (const keepsNotes of [true, false]) {
+    for (const name of ["noted", "older", "beside"]) {
       const noted = new Map<string, boolean>();
       let app = await start(folder, noted);
-      const name = keepsNotes ? "noted" : "older";
       const { id } = await app.createProject({ name, folder });
       expect((await app.importDroppedPaths!(id, [clip])).imported).toHaveLength(1);
       expect(await exists(joinNative(folder, "media", "a.mp4"))).toBe(true);
+      if (name !== "noted") noted.clear();
       // "older": made before this was noted, so it is known by where its media is.
-      if (!keepsNotes) noted.clear();
+      if (name === "older") await asBefore(id);
       app = await start(null, noted);
       expect(await status(app, app.projectAt!(id)!)).toEqual(["ready"]);
-      expect(noted.get(id)).toBe(true);
+      // "beside": stored from the project's folder, its media is found from any root, and there is nothing to guess or note.
+      expect(noted.get(id)).toBe(name === "beside" ? undefined : true);
     }
   });
 
@@ -186,14 +194,18 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
     await fs.cp(copy, joinNative(work, "Tomada", "copy"), { recursive: true });
 
     const noted = new Map<string, boolean>();
-    const app = await start(null, noted);
-    const opened = await app.openProject(`copy/${file}`);
-    expect(opened.media.map((m) => m.status)).toEqual(["ready", "ready", "ready"]);
-    expect([...noted.values()]).toEqual([true]);
+    for (const older of [false, true]) {
+      // An older engine stored the newer import from its root, and only the copied ones from the project's folder.
+      if (older) await asBefore(joinNative(work, "Tomada", "copy", file), "take3.mp4");
+      const app = await start(null, noted);
+      const opened = await app.openProject(`copy/${file}`);
+      expect(opened.media.map((m) => m.status)).toEqual(["ready", "ready", "ready"]);
+      expect([...noted.values()]).toEqual(older ? [true] : []);
+    }
   });
 
-  it("another file with the same name isn't the project's", async () => {
-    const folder = joinNative(work, "Tomada", "Camera");
+  it.each([["Camera", false], ["Older camera", true]] as const)("another file with the same name isn't the project's: %s", async (name, older) => {
+    const folder = joinNative(work, "Tomada", name);
     await fs.mkdir(folder, { recursive: true });
     const noted = new Map<string, boolean>();
     let app = await start(folder, noted);
@@ -204,17 +216,18 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
     expect((await app.importDroppedPaths!(id, [shot])).imported).toHaveLength(1);
     // From before roots were noted, and the workspace has a C0001.mp4 of its own.
     noted.clear();
+    if (older) await asBefore(id);
     await fs.appendFile(shot, "another day");
     await fs.mkdir(joinNative(work, "Tomada", "media"), { recursive: true });
     await fs.copyFile(shot, joinNative(work, "Tomada", "media", "C0001.mp4"));
     app = await start(null, noted);
-    expect(await status(app, "Camera/shoot.toma")).toEqual(["ready"]);
-    expect([...noted.values()]).toEqual([true]);
+    expect(await status(app, `${name}/shoot.toma`)).toEqual(["ready"]);
+    expect([...noted.values()]).toEqual(older ? [true] : []);
     // With its own file gone, the other one still isn't taken for it.
     await fs.rename(joinNative(folder, "media", "C0001.mp4"), joinNative(folder, "kept.mp4"));
     await fs.copyFile(shot, joinNative(folder, "media", "C0001.mp4"));
     app = await start(null, noted);
-    const [m] = (await app.openProject("Camera/shoot.toma")).media;
+    const [m] = (await app.openProject(`${name}/shoot.toma`)).media;
     expect(m).toMatchObject({ status: "missing" });
     expect(m!.statusDetail).toContain("another one with the same name");
   });

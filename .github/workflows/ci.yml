@@ -169,6 +169,25 @@ jobs:
             target/nextest/ci/junit.xml
           overwrite: true
 
+  # Clippy's errors, which are likely faults, stop it; its warnings are only shown. Beside the tests, so nobody waits for it.
+  engine-clippy:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.engine == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
+        with:
+          toolchain: 1.91.1
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: engine-clippy
+      - run: cargo clippy --locked --all-targets
+
   # The app without the engine.
   desktop:
     needs: plan
@@ -275,7 +294,7 @@ jobs:
   # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
   passed:
     name: CI passed
-    needs: [plan, engine-quick, engine-unit, engine-tests, desktop, desktop-engine]
+    needs: [plan, engine-quick, engine-unit, engine-tests, engine-clippy, desktop, desktop-engine]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

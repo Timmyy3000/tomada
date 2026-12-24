@@ -1,6 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import type { StoreApi } from "zustand";
 import type { Id, Project } from "../../domain/types";
+import { sequenceDuration } from "../../domain/edits";
 import { heard, heardAtSpeed } from "../../domain/mix";
 import { note } from "../../adapter/host/note";
 import type { EditorStore } from "../../state/store";
@@ -47,8 +48,6 @@ export interface AudioDriver {
   frameAt(paintMs: number): number | null;
   /** The playhead moved by the user (a seek) while playing: start again from there. */
   seek(frame: number): void;
-  /** Whether the last sample has been heard. */
-  ended(paintMs: number): boolean;
   /** Whether the first sample of this start has been heard. */
   heard(paintMs: number): boolean;
   /** Whether the sound is held in an underrun's gap. */
@@ -59,13 +58,16 @@ export interface AudioDriver {
 
 /**
  * Whether the timeline plays through the scheduler here: the switch is on or the film needs it, the client can, and the one context
- * runs (or can be made to run) at the project's sample rate. Decided before Play, never mid-play.
+ * runs (or can be made to run) at the project's sample rate. Once `playing` this way it stays so until playback stops:
+ * the clip that needed it can be muted or taken out meanwhile, and the rest must not change over to elements for that.
  */
-export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean): boolean {
-  const must = !isSource && heardAtSpeed(project.sequence);
+export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean, playing: boolean): boolean {
+  const stays = useRef(false);
+  const must = !isSource && ((playing && stays.current) || heardAtSpeed(project.sequence));
   const r = must || (!isSource && scheduledAudioSwitch()) ? api.getState().client.previewAudio?.(project.id) : null;
   const rate = r?.pin.rate;
   const can = rate !== undefined && !!scheduledRoute(rate);
+  stays.current = playing && can;
   // The sound may have begun at the speakers' own rate, before there was such a clip.
   useEffect(() => {
     if (must && rate !== undefined && !can) reopenAt(rate);
@@ -130,7 +132,7 @@ export function useScheduledAudio(
         s.start(pin, frame, primed());
       });
     };
-    driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, ended: (ms) => s.ended(ms), heard: (ms) => s.heard(ms), stalled: (ms) => s.stalled(ms), fresh: true };
+    driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, heard: (ms) => s.heard(ms), stalled: (ms) => s.stalled(ms), fresh: true };
     return () => {
       driver.current = null;
       const ended = s.ended(performance.now());
@@ -145,7 +147,9 @@ export function useScheduledAudio(
       }
       const resume = s.stop();
       // Paused: the playhead stays on the first sample not heard.
-      if (resume !== null && !api.getState().playing) api.setState({ frame: resume });
+      const { playing, project: now } = api.getState();
+      // The clock goes on past the last sound, and by a moment past the end.
+      if (resume !== null && !playing) api.setState({ frame: Math.min(resume, now ? sequenceDuration(now.sequence) : resume) });
       setTrackMetersUnavailable(false);
     };
   }, [api, active, project.id]);

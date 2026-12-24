@@ -11,6 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -60,6 +61,32 @@ fn explain(what: &str, file: Option<&Path>, stderr: &[u8]) -> Error {
         return err(format!("{what}{of} failed: {}. {READS}", words.trim()));
     }
     err(format!("{what}{of} failed: {}", words.trim()))
+}
+
+/// Why FFmpeg, which has ended, did not do `what`: for want of memory, by its own words, or for
+/// a reason nobody gives.
+fn failed(what: &str, file: Option<&Path>, status: &ExitStatus, stderr: &[u8]) -> Error {
+    let words = String::from_utf8_lossy(stderr);
+    let words = words.trim();
+    let of = file.and_then(Path::file_name).map(|n| format!(" {:?}", n.to_string_lossy())).unwrap_or_default();
+    if short_of_memory(status, words) {
+        return crate::memory::error(&format!("FFmpeg had too little for {what}{of}."));
+    }
+    // Ended by the system, or fallen over: what it had said until then is not the reason.
+    let struck = status.code().is_none_or(|code| (code as u32) >= 0xC000_0000 && cfg!(windows));
+    if !words.is_empty() && !struck {
+        return explain(what, file, stderr);
+    }
+    let said = if words.is_empty() { String::new() } else { format!(". It had said: {}", words.chars().take(500).collect::<String>()) };
+    err(format!("{what}{of} failed: FFmpeg ended unexpectedly ({}){}{said}", how(status), crate::memory::hint()))
+}
+
+/// Whether FFmpeg says it ended for want of memory. An exit code of it is the error's number, which
+/// Unix cuts to a byte; those of Windows itself are no memory and no room in the paging file.
+fn short_of_memory(status: &ExitStatus, words: &str) -> bool {
+    let codes: &[i32] = if cfg!(windows) { &[-12, 0xC000_0017_u32 as i32, 0xC000_012D_u32 as i32] } else { &[244] };
+    let says = ["Cannot allocate memory", "Not enough space", "malloc of size", "bad_alloc", "ut of memory"];
+    status.code().is_some_and(|code| codes.contains(&code)) || says.iter().any(|s| words.contains(s))
 }
 
 /// Colour conversion to RGB8 is part of the rendering profile.
@@ -134,12 +161,17 @@ fn spawn_at(mut c: Command, aside: bool) -> Result<Child> {
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
         c.creation_flags(CREATE_NO_WINDOW | if aside { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     }
-    #[cfg(not(windows))]
-    let _ = aside;
     let name = c.get_program().to_string_lossy().into_owned();
     // Who started the engine can know a better way (npm/tomada/lib/serve.js).
     let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE".into());
-    c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. {}", help())))
+    let child = c.spawn().map_err(|e| if crate::memory::refused(&e) { crate::memory::error("FFmpeg could not be started.") } else { err(format!("cannot run {name:?}: {e}. {}", help())) })?;
+    // Elsewhere right after it began: the threads it starts from then on have it too.
+    #[cfg(unix)]
+    if aside {
+        // SAFETY: about a child that is not waited for yet, so the number is still its own.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS as _, child.id() as _, 10) };
+    }
+    Ok(child)
 }
 
 /// Run to completion and return stdout, or the program's own error text.
@@ -152,7 +184,7 @@ fn output_of(mut c: Command, what: &str, file: Option<&Path>) -> Result<Vec<u8>>
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = spawn(c)?.wait_with_output().map_err(|e| err(format!("{what}: {e}")))?;
     if !out.status.success() {
-        return Err(explain(what, file, &out.stderr));
+        return Err(failed(what, file, &out.status, &out.stderr));
     }
     Ok(out.stdout)
 }
@@ -298,6 +330,22 @@ pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
         pts.push(line.parse::<i64>().map_err(|_| err(format!("video frame {} has no timestamp", pts.len())))?);
     }
     Ok(pts)
+}
+
+/// Ask on a thread of its own which key frame a decoder of `file` starts from to get to `frame`, without
+/// decoding or reading the whole file. None when that cannot be told, or `frame` is the first.
+pub fn key_before(file: &Path, index: &Index, frame: i64) -> Option<Receiver<Option<i64>>> {
+    let (at, file) = (index.seek(frame, frame)?.at, file.to_path_buf());
+    let (give, answer) = channel();
+    std::thread::Builder::new().name("tomada-key-frame".into()).spawn(move || give.send(key_time(&file, &at))).ok()?;
+    Some(answer)
+}
+
+/// The time of the packet a seek to `at` arrives at.
+fn key_time(file: &Path, at: &str) -> Option<i64> {
+    let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", &format!("{at}%+#1"), "-show_entries", "packet=pts", "-of", "csv=p=0"], file);
+    let said = output_of(c, "reading", Some(file)).ok()?;
+    String::from_utf8_lossy(&said).lines().next()?.trim().trim_end_matches(',').parse().ok()
 }
 
 /// Every video frame's timestamp in display order, read from the packets
@@ -561,7 +609,7 @@ fn count_samples_until(file: &Path, channels: u32, stop: &std::sync::atomic::Ato
     }
     let out = child.wait_with_output().map_err(|e| err(format!("decoding audio: {e}")))?;
     if !out.status.success() {
-        return Err(explain("decoding audio of", Some(file), &out.stderr));
+        return Err(failed("decoding audio of", Some(file), &out.status, &out.stderr));
     }
     Ok(total / (4 * channels as u64))
 }
@@ -606,8 +654,9 @@ pub fn stream_audio(file: &Path, channels: u32, mut each: impl FnMut(&[f32]) -> 
     let status = child.wait().map_err(|e| err(format!("decoding audio: {e}")));
     let text = errors.join().unwrap_or_default();
     fed?;
-    if !status?.success() {
-        return Err(explain("decoding audio of", Some(file), text.as_bytes()));
+    let status = status?;
+    if !status.success() {
+        return Err(failed("decoding audio of", Some(file), &status, text.as_bytes()));
     }
     Ok(())
 }
@@ -741,7 +790,7 @@ impl SoundReader {
                     if !status.success() {
                         // Run it the plain way, for FFmpeg's own account of what went wrong.
                         decode_audio(&self.file, self.channels, first, end)?;
-                        return Err(err("decoding audio failed"));
+                        return Err(failed("decoding audio of", Some(&self.file), &status, b""));
                     }
                     more = false;
                     let got = n / per;
@@ -829,6 +878,11 @@ pub struct Seek {
 }
 
 impl Seek {
+    /// From where this one starts to where `last` ends.
+    pub fn until(&self, last: Option<&Seek>) -> Seek {
+        Seek { last_pts: last.map_or(self.last_pts, |last| last.last_pts), ..self.clone() }
+    }
+
     /// The same frames, looked for from so many seconds earlier in the file.
     fn earlier(&self, seconds: f64) -> Seek {
         Seek { at: format!("{:.6}", self.at.parse::<f64>().unwrap_or(0.0) - seconds), ..self.clone() }
@@ -1028,7 +1082,23 @@ fn stacked(wanted: &[&Wanted]) -> Option<Vec<u8>> {
 
 /// How a program ended.
 fn how(status: &ExitStatus) -> String {
-    status.code().map_or("was ended".to_string(), |code| format!("ended with exit code {code}"))
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(status) {
+        return format!("was ended by signal {signal}{}", if signal == 9 { ", as the system does when memory runs out" } else { "" });
+    }
+    status.code().map_or("was ended".to_string(), |code| if code < 0 { format!("ended with exit code {:#010x}", code as u32) } else { format!("ended with exit code {code}") })
+}
+
+/// How a program ended whose output has: it is about to. `None` when it does not, and is made to.
+fn ends(child: &mut Child) -> Option<ExitStatus> {
+    for _ in 0..200 {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Some(status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    end(child);
+    None
 }
 
 /// How far ahead of its position a kept decoder is read forward rather than
@@ -1047,6 +1117,30 @@ pub const LOOK_AHEAD: i64 = 240;
 /// How far a decoder of pictures of so many pixels is read forward rather than replaced.
 pub fn reach(pixels: usize) -> i64 {
     WARM_REACH.min(WARM_BYTES / (pixels as i64 * 3).max(1))
+}
+
+thread_local! {
+    static WAITED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// How long this thread has waited for decoders since it last asked.
+pub fn waited() -> Duration {
+    WAITED.take()
+}
+
+/// Counts the time until it is dropped as waiting for a decoder.
+struct Waits(std::time::Instant);
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits(std::time::Instant::now())
+    }
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        WAITED.set(WAITED.get() + self.0.elapsed());
+    }
 }
 
 /// What a decoder is started with, to start it again.
@@ -1173,9 +1267,13 @@ fn end(child: &mut Child) {
 
 /// Why a decoder gave no frame `index`. It writes nothing about it itself, so
 /// the file is asked again: it may be of a kind the engine does not read.
-fn stopped(file: &Path, index: i64) -> Error {
+fn stopped(file: &Path, index: i64, status: Option<ExitStatus>) -> Error {
+    if let Some(status) = status.as_ref().filter(|status| short_of_memory(status, "")) {
+        return failed("reading", Some(file), status, b"");
+    }
     match output_of(ffprobe(&["-show_entries", "format=format_name"], file), "reading", Some(file)) {
         Err(e) => e,
+        Ok(_) if status.is_some_and(|status| !status.success()) => failed(&format!("reading source frame {index} of"), Some(file), &status.unwrap_or_default(), b""),
         Ok(_) => err(format!("the decoder stopped before source frame {index} of {:?}", file.file_name().unwrap_or_default().to_string_lossy())),
     }
 }
@@ -1297,6 +1395,7 @@ impl FrameReader {
         if self.at != index && !self.reaches(index) && self.run.among.is_some() {
             return Err(err(format!("source frame {index} was not asked for")));
         }
+        let _waits = (self.at < index).then(Waits::default);
         if let Some(aside) = &self.aside {
             aside.note.wants(index);
             if self.at < index {
@@ -1353,7 +1452,8 @@ impl FrameReader {
     /// A seek that did not arrive passes no frame at all. Count from the start instead.
     fn again(&mut self, index: i64) -> Result<()> {
         if !(std::mem::take(&mut self.sought) && self.at == self.run.first - 1) {
-            return Err(stopped(&self.run.file, index));
+            let ended = held(&self.child).as_mut().and_then(ends);
+            return Err(stopped(&self.run.file, index, ended));
         }
         eprintln!("[tomada] a decoder did not arrive at source frame {}: the file is read from its start", self.run.first);
         let mut new = spawn(self.run.command(None))?;
@@ -1376,16 +1476,7 @@ impl FrameReader {
         let begun = self.at >= self.run.first;
         let old = held(&self.child).take();
         // Its output has ended, so it is about to.
-        let status = old.and_then(|mut old| {
-            for _ in 0..200 {
-                if let Ok(Some(status)) = old.try_wait() {
-                    return Some(status);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            end(&mut old);
-            None
-        });
+        let status = old.and_then(|mut old| ends(&mut old));
         let aside = self.aside.as_mut().expect("asked for by the caller");
         aside.note.ended(status.as_ref().map_or("did not end by itself".to_string(), how));
         eprintln!("[tomada] live: a decoder stopped before source frame {index}: {}", aside.note.told());
@@ -1429,16 +1520,18 @@ pub struct Jpegs {
 
 impl Jpegs {
     /// Frames `first ..= last` of a picture `lines` high, made `width` x
-    /// `height`: the very frames [`FrameReader::open`] gives.
-    pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<Jpegs> {
+    /// `height`: the very frames [`FrameReader::open`] gives. With `aside` below normal priority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, aside: bool) -> Result<Jpegs> {
         let mut c = ffmpeg();
-        c.args(["-threads", "2"]);
+        // Aside there is time, and otherwise a film that waits for it.
+        c.args(["-threads", if aside { "2" } else { "4" }]);
         let pick = pick(&mut c, file, first, last, seek);
         let read_as = read_as(lines, matrix).map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},scale={width}:{height}:{read_as}out_color_matrix=bt601:out_range=pc:flags=bilinear,format=yuvj420p"), "-fps_mode", "passthrough"]);
         c.args(["-frames:v", &(last - first + 1).max(1).to_string(), "-c:v", "mjpeg", "-q:v", "4", "-huffman", "default", "-f", "image2pipe", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = spawn_at(c, true)?;
+        let mut child = spawn_at(c, aside)?;
         let stdout = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
         Ok(Jpegs { child, stdout })
     }
@@ -1685,7 +1778,7 @@ impl Encoder {
         }
         let status = self.child.wait().map_err(|e| err(format!("encoding: {e}")))?;
         if !status.success() {
-            return Err(encoding_error(&stderr));
+            return Err(encoding_error(&stderr, &status));
         }
         Ok(())
     }
@@ -1696,11 +1789,11 @@ impl Encoder {
 }
 
 /// What FFmpeg said when it failed, as an error a caller can act on.
-fn encoding_error(said: &str) -> Error {
+fn encoding_error(said: &str, status: &ExitStatus) -> Error {
     if said.contains("No space left") || said.contains("not enough space") {
         return Error::new(Code::NoSpace, "the disk is full: the file could not be finished and was removed. Free some space and try again");
     }
-    err(format!("encoding failed: {}", said.trim()))
+    failed("encoding", None, status, said.as_bytes())
 }
 
 /// The length of a Matroska element, in the eight bytes it may always take.
@@ -1982,7 +2075,7 @@ mod probe_tests {
         let mut e = Encoder::grey(&dir.join("none").join("grey.mkv"), 320, 180).unwrap();
         let died = (0..2000).find_map(|i| e.grey_frame(i as f64 / 30.0, &[9; 320 * 180]).err()).expect("the encoder ended");
         assert!(died.message.contains("encoding failed"), "{died}");
-        assert_eq!(encoding_error("av_interleaved_write_frame(): No space left on device").code, Code::NoSpace);
+        assert_eq!(encoding_error("av_interleaved_write_frame(): No space left on device", &ExitStatus::default()).code, Code::NoSpace);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

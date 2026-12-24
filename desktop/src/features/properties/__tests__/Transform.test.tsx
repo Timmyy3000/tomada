@@ -83,6 +83,25 @@ describe("Transform and keyframes in Properties (17F)", () => {
     expect(screen.queryByRole("group", { name: /Scale keyframe/ })).toBeNull();
   });
 
+  it("offers Hold only with an engine that knows it, and draws it as a step", async () => {
+    const { store, user } = await setup();
+    act(() => store.getState().seek(366));
+    await user.click(screen.getByRole("button", { name: "Add a Scale keyframe at 0:12" }));
+    const card = await screen.findByRole("group", { name: "Scale keyframe at 0:12" });
+    const names = () => within(card).getAllByRole("radio").map((r) => r.textContent);
+    expect(names()).toEqual(["Linear", "Smooth", "Ease out", "Ease in", "Hold"]);
+    expect(within(card).getByRole("radio", { name: "Hold" }).querySelector("path")).toHaveAttribute("d", "M3 23H31V7");
+    await user.click(within(card).getByRole("radio", { name: "Hold" }));
+    await waitFor(() => expect(keyframesOf(product(store), { property: "scale" })[0]).toMatchObject({ ease: "hold" }));
+    expect(within(card).getByRole("radio", { name: "Hold" })).toHaveAttribute("aria-checked", "true");
+    // An older engine: one an agent set still shows itself, and once it is another it is gone.
+    const { client } = store.getState();
+    const can = client.unsupported.bind(client);
+    client.unsupported = (cap) => (cap === "heldKeys" ? "Too old." : can(cap));
+    await user.click(within(card).getByRole("radio", { name: "Smooth" }));
+    await waitFor(() => expect(names()).toEqual(["Linear", "Smooth", "Ease out", "Ease in"]));
+  });
+
   it("keys Position's X and Y with one diamond, as one edit each way", async () => {
     const { store, user } = await setup();
     await user.click(screen.getByRole("button", { name: "Add a Position keyframe at 0:12" }));
@@ -168,12 +187,12 @@ describe("Transform and keyframes in Properties (17F)", () => {
     expect(edits).not.toHaveBeenCalled();
   });
 
-  it("names an easing only the agent sets, and changes it to one of the four", async () => {
+  it("names an easing only the agent sets, and changes it to one of the others", async () => {
     const { store, user } = await setup();
     const scale = { property: "scale" } as const;
     await act(async () => void (await store.getState().edit({ type: "keyframe", clipId: "c-product", target: scale, at: 0, set: { value: 100, ease: "spring" } }, "Key")));
     act(() => store.getState().selectKey({ clipId: "c-product", target: scale, at: 0 }));
-    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Linear", "Smooth", "Ease out", "Ease in", "Spring"]);
+    expect(screen.getAllByRole("radio").map((r) => r.textContent)).toEqual(["Linear", "Smooth", "Ease out", "Ease in", "Hold", "Spring"]);
     expect(screen.getByRole("radio", { name: "Spring" })).toHaveAttribute("aria-checked", "true");
     await user.click(screen.getByRole("radio", { name: "Smooth" }));
     await waitFor(() => expect(keyframesOf(product(store), scale)[0]?.ease).toBe("smooth"));

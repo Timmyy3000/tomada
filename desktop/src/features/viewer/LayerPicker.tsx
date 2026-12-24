@@ -24,11 +24,14 @@ const WHOLE = 0.8;
 const union = (boxes: Box[]): Box | null =>
   boxes.length ? { x0: Math.min(...boxes.map((b) => b.x0)), y0: Math.min(...boxes.map((b) => b.y0)), x1: Math.max(...boxes.map((b) => b.x1)), y1: Math.max(...boxes.map((b) => b.y1)) } : null;
 
-/** Where a clip's picture lies in the frame, scaled about its middle and then turned about it. */
+/** Where a clip's picture lies in the frame, scaled about its middle and then turned about it, with the groups it is in. */
 function pictureOf({ sequence: seq, media }: Project, c: Clip, frame: Frames) {
   const p = placedAt(seq.frame, c, media.find((m) => m.id === c.assetId), frame);
-  const [w, h] = [p.width * p.scale, p.height * p.scale];
-  return { x: p.left + (p.width - w) / 2, y: p.top + (p.height - h) / 2, w, h, rotation: p.rotation, opacity: p.opacity };
+  const by = groupsMap(seq, c.group, frame);
+  const grown = p.scale * Math.hypot(by[0], by[1]);
+  const [w, h] = [p.width * grown, p.height * grown];
+  const [cx, cy] = [p.left + p.width / 2, p.top + p.height / 2];
+  return { x: by[0] * cx + by[2] * cy + by[4] - w / 2, y: by[1] * cx + by[3] * cy + by[5] - h / 2, w, h, rotation: p.rotation + turnOf(by), opacity: p.opacity };
 }
 const within = (r: ReturnType<typeof pictureOf>, at: { x: number; y: number }) => {
   const turn = (-r.rotation * Math.PI) / 180;

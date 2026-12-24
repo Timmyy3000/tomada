@@ -27,7 +27,6 @@ vi.mock("../useScheduledAudio", async (orig) => ({
           fake.seeks.push(f);
           fake.heard = false;
         },
-        ended: () => false,
         heard: () => fake.heard,
         stalled: () => fake.stalled,
         fresh: true,

@@ -50,6 +50,7 @@ const STEP_LABEL: Record<string, string> = {
   matte_make: "Cut out a person",
   transcribe: "Listen to what is said",
   guide: "Read the guide",
+  captions_make: "Make captions",
   Read: "Read a file",
   Glob: "Find files",
   Grep: "Search files",

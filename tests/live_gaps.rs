@@ -42,7 +42,7 @@ impl Root {
         root.starts_in(START);
         // Only what gives raw pictures is slow: not the small copies, nor a question about the version.
         let program = root.0.join("slow-ffmpeg");
-        std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *rawvideo*) sleep \"$(cat '{0}/start')\"\nif rm '{0}/broken' 2>/dev/null; then echo 'cannot read {0}/one.mp4' >&2; exit 3; fi;; esac\nexec ffmpeg \"$@\"\n", root.0.display())).unwrap();
+        std::fs::write(&program, format!("#!/bin/sh\ncase \"$*\" in *mjpeg*) if [ -e '{0}/nocopies' ]; then exit 3; fi;; *rawvideo*) sleep \"$(cat '{0}/start')\"\nif rm '{0}/broken' 2>/dev/null; then echo 'cannot read {0}/one.mp4' >&2; exit 3; fi;; esac\nexec ffmpeg \"$@\"\n", root.0.display())).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         root
     }
@@ -72,6 +72,7 @@ impl Root {
 impl Drop for Root {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.0.with_extension("home"));
     }
 }
 
@@ -97,6 +98,7 @@ impl Live {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
             .args(["--live", "--no-app", "--root"])
             .arg(&root.0)
+            .env("TOMADA_HOME", root.0.with_extension("home"))
             .env("TOMADA_FFMPEG", root.0.join("slow-ffmpeg"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -285,6 +287,8 @@ fn playing_goes_on_from_where_the_clock_went_back_to() {
 fn a_stop_is_written_down() {
     let root = Root::new("log", "testsrc2=size=320x180:rate=30:duration=16");
     root.starts_in("0");
+    // A small copy would be shown instead of waiting.
+    std::fs::write(root.0.join("nocopies"), "").unwrap();
     // The second comes in after four seconds, from another place.
     let head = root.film(&[(0, Time::ZERO, Time::int(1), Time::int(4), 1.0), (0, Time::int(4), Time::int(9), Time::int(4), 1.0)]);
     let mut live = Live::open(&root);

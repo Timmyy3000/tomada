@@ -383,7 +383,7 @@ fn a_group_is_moved_by_keys_of_its_own() {
     // A layer in it with a motion and keys of its own goes along.
     s.edit(json!([{ "op": "set_motion", "layer": "word", "motion": { "opacity": { "base": 0, "tracks": [{ "amount": 1, "start": 0, "duration": 1, "ease": "linear" }] } } },
         { "op": "set_keyframe", "layer": "c", "property": "rotation", "at": 0, "value": 10 },
-        { "op": "add_text", "id": "late", "text": "late", "font": font, "size_px": 20, "x": 10, "y": 100, "start": 2, "group": "page/card/deep" }]));
+        { "op": "add_text", "id": "late", "text": "late", "font": font, "size_px": 20, "x": 10, "y": 100, "start": 2, "group": "page/deep" }]));
     for k in [0, 20, 45, 75, 119] {
         s.frame(k);
     }

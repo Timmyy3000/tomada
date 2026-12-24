@@ -406,7 +406,9 @@ export class LiveEngine {
   /** This place, or the opening, can't be had: the viewer shows its own picture, and the next place is tried. */
   private fail(why = "no code") {
     // A code or fixed words: what the engine says besides can name files.
-    note(`live preview steps aside: ${why}`);
+    // With where in the film, and whether the engine had shown anything since it was asked: its own lines begin when it does.
+    const [a, s] = [this.asked, this.shown];
+    note(`live preview steps aside: ${why}${a ? `; ${a.play ? "playing" : "still"} ${a.id} at frame ${a.frame}, the last picture ${s ? `frame ${s.frame} of ${s.request}` : "none"}, waiting ${Math.round(this.now() - a.since)} ms` : ""}`);
     this.counts.failed++;
     this.faulty = true;
     this.failures++;
