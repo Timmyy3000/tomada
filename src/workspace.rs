@@ -293,8 +293,10 @@ struct Warm {
     arriving: bool,
     /// Bytes all of its decoders may take together.
     most: u64,
-    /// Threads the next one gets: fewer the more clips the film shows at once.
+    /// Threads of one that is for none of `plan`.
     threads: u32,
+    /// Threads by the clip a decoder is for: its media, the source frames it shows, and how many.
+    plan: Vec<(String, i64, i64, u32)>,
     /// Not every clip in the picture can have a decoder of its own: some share.
     crowded: bool,
     /// Picture decoders whose place nobody wants now and that can go to another of their file: the one used last at the end.
@@ -335,13 +337,13 @@ impl Warm {
     /// that has ended goes on to the end of its file, so it does not finish by itself.
     fn only(&mut self, now: &[Want], soon: &[Want]) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let serve: HashSet<usize> = assign(&kept, now).into_iter().chain(assign(&kept, soon)).flatten().collect();
+        let serve: HashMap<usize, i64> = [now, soon].into_iter().flat_map(|wants| assign(&kept, wants).into_iter().zip(wants)).filter_map(|(i, want)| Some((i?, want.frame))).collect();
         let (mut stay, mut unwanted) = (Vec::new(), Vec::new());
         for (i, (k, since)) in std::mem::take(&mut *kept).into_iter().enumerate() {
             // One with more threads than there is room for now is started anew.
-            let fits = |r: &FrameReader| r.threads().is_none_or(|n| n <= self.threads);
+            let fits = |of: &Source, r: &FrameReader| serve.get(&i).is_some_and(|frame| r.threads().is_none_or(|n| n <= self.threads_for(of, *frame)));
             let stays = match &k {
-                Waiting::Frames(_, r) => serve.contains(&i) && fits(r),
+                Waiting::Frames(of, r) => fits(of, r),
                 Waiting::Sound(..) => true,
             };
             let of = if stays { &mut stay } else { &mut unwanted };
@@ -367,7 +369,7 @@ impl Warm {
             kept.iter().filter_map(|(k, _)| k.takes()).fold((0, 0), |(n, sum), p| (n + 1, sum + p))
         };
         let mut gone = Vec::new();
-        while !self.idle.is_empty() && self.too_many(count + self.idle.len(), bytes + self.idle.iter().map(|(of, _)| self.price(of)).sum::<u64>()) {
+        while !self.idle.is_empty() && self.too_many(count + self.idle.len(), bytes + self.idle.iter().map(|(of, r)| budget::decoder(of.weight(), r.threads().unwrap_or(self.threads))).sum::<u64>()) {
             let (of, r) = self.idle.remove(0);
             gone.push((Waiting::Frames(of, r), std::time::Instant::now()));
         }
@@ -395,9 +397,14 @@ impl Warm {
         }
     }
 
-    /// What one more decoder of `key` would take, in bytes.
-    fn price(&self, key: &Source) -> u64 {
-        budget::decoder(key.weight(), self.threads)
+    /// How many threads a decoder gets that is for `frame` of `key`. A frame that several clips show is read once for all.
+    fn threads_for(&self, key: &Source, frame: i64) -> u32 {
+        self.plan.iter().filter(|(media, first, last, _)| *media == key.media && (*first..=*last).contains(&frame)).map(|(.., n)| *n).min().unwrap_or(self.threads)
+    }
+
+    /// What one more decoder for `frame` of `key` would take, in bytes.
+    fn price(&self, key: &Source, frame: i64) -> u64 {
+        budget::decoder(key.weight(), self.threads_for(key, frame))
     }
 
     /// Whether so many picture decoders, which take so many bytes together, are too many to keep.
@@ -409,19 +416,19 @@ impl Warm {
         }
     }
 
-    /// Whether one more, of `key`, would be let go of at once or in place of another. With
+    /// Whether one more, for `frame` of `key`, would be let go of at once or in place of another. With
     /// `ahead` it is for a clip that is not in the picture, and not the next one to come in.
-    fn full(&self, key: &Source, ahead: bool) -> bool {
+    fn full(&self, key: &Source, frame: i64, ahead: bool) -> bool {
         let (count, bytes) = {
             let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-            kept.iter().filter_map(|(k, _)| k.takes()).fold((1, self.price(key)), |(n, sum), p| (n + 1, sum + p))
+            kept.iter().filter_map(|(k, _)| k.takes()).fold((1, self.price(key, frame)), |(n, sum), p| (n + 1, sum + p))
         };
         self.too_many(count, bytes) || ahead && count > AHEAD_DECODERS
     }
 
     /// Whether there is room for one more of each of these.
-    fn room_for(&self, keys: &[&Source]) -> bool {
-        let new: u64 = keys.iter().map(|key| self.price(key)).sum();
+    fn room_for(&self, keys: &[(&Source, i64)]) -> bool {
+        let new: u64 = keys.iter().map(|(key, frame)| self.price(key, *frame)).sum();
         let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         let (count, bytes) = kept.iter().filter_map(|(k, _)| k.takes()).fold((keys.len(), new), |(n, sum), p| (n + 1, sum + p));
         !self.too_many(count, bytes)
@@ -1033,7 +1040,9 @@ pub struct Workspace {
     /// Those of clips that hold still.
     pictures: Pictures,
     /// What a live preview's decoders may take in a film without pictures, and what pictures get of it.
-    live_shares: (u64, usize),
+    live_shares: (u64, usize, usize),
+    /// Shapes of masks as the live preview showed them last.
+    painted: mask::Painted,
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
     /// Set while a frame of a live preview is drawn: how large it is to come back.
@@ -1925,7 +1934,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), live_shares: (0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3916,7 +3925,10 @@ impl Workspace {
                         let image = match (scene.masks.get(&clip), shapes.get(&clip)) {
                             (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: mask::Edge::default() },
                             (Some(laid), _) => {
-                                let image = laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert);
+                                let image = match live {
+                                    true => self.painted.image(laid, m, &values, fit, (placed.width, placed.height), scene.canvas),
+                                    false => laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert),
+                                };
                                 shapes.insert(clip, (values, fit, image.alpha.clone()));
                                 image
                             }
@@ -4046,21 +4058,22 @@ impl Workspace {
             let have = self.warm.have(&wants);
             // While the film plays each clip gets a decoder that stays. When there is no room for all
             // of them, some must be left for those that the others share.
-            let all: u64 = missing.iter().map(|(of, _)| self.warm.price(of)).sum();
+            let all: u64 = missing.iter().map(|(of, frame)| self.warm.price(of, *frame)).sum();
             self.warm.crowded = false;
             self.warm.crowded = self.warm.playing && self.warm.too_many(missing.len(), all);
             let (mut count, mut bytes) = (0, 0);
-            for ((of, _), _) in missing.iter().zip(&have).filter(|(_, have)| **have) {
-                (count, bytes) = (count + 1, bytes + self.warm.price(of));
+            for ((of, frame), _) in missing.iter().zip(&have).filter(|(_, have)| **have) {
+                (count, bytes) = (count + 1, bytes + self.warm.price(of, *frame));
             }
             let mut have = have.into_iter();
-            missing.retain(|(of, _)| {
+            missing.retain(|(of, frame)| {
                 if have.next() == Some(true) {
                     return false;
                 }
-                let room = self.warm.playing && !self.warm.too_many(count + 1, bytes + self.warm.price(of));
+                let price = self.warm.price(of, *frame);
+                let room = self.warm.playing && !self.warm.too_many(count + 1, bytes + price);
                 if room {
-                    (count, bytes) = (count + 1, bytes + self.warm.price(of));
+                    (count, bytes) = (count + 1, bytes + price);
                 }
                 !room
             });
@@ -4136,7 +4149,7 @@ impl Workspace {
         if let Some(wanted) = among {
             let clock = timing::start();
             self.frame_starts += 1;
-            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then_some(self.warm.threads));
+            let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then(|| self.warm.threads_for(of, wanted[0])));
             timing::add("decode: start a decoder", clock);
             return reader;
         }
@@ -4167,7 +4180,7 @@ impl Workspace {
         self.frame_starts += 1;
         if self.warm.live {
             stall::stage("starting a decoder");
-            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads, of.clear.as_deref());
+            return FrameReader::open_live(&of.file, of.width, of.height, first, last, seek, matrix.as_deref(), &of.media, self.warm.threads_for(of, first), of.clear.as_deref());
         }
         let reader = FrameReader::open(&of.file, of.width, of.height, first, last, seek.as_ref(), matrix.as_deref(), of.clear.as_deref());
         timing::add("decode: start a decoder", clock);
