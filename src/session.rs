@@ -37,6 +37,22 @@ pub fn home() -> Option<PathBuf> {
     }
 }
 
+/// Where the engine keeps what is large and can be made or fetched again: `TOMADA_HOME` when set, else
+/// the local data folder, which does not follow the person to other computers.
+pub fn local() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(home) = var("TOMADA_HOME") {
+        return Some(home);
+    }
+    if cfg!(windows) {
+        var("LOCALAPPDATA").map(|d| d.join("Tomada"))
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|d| d.join("Library/Application Support/Tomada"))
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|d| d.join(".local/share"))).map(|d| d.join("tomada"))
+    }
+}
+
 #[derive(Deserialize)]
 struct RootsFile {
     #[serde(default)]

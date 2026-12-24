@@ -880,7 +880,7 @@ fn a_live_preview_goes_backwards_from_small_copies() {
     // It opens no decoder that nobody would read on from.
     let started = s.ws.frame_decoders_started();
     s.ws.live_ahead(&film, 10, || false).unwrap();
-    assert!(!s.ws.live_leap(&film, 60).unwrap());
+    assert!(!s.ws.live_leap(&film, 60).unwrap() && !s.ws.live_asks());
     assert_eq!((s.ws.frame_decoders_started(), s.ws.live_held().0), (started, 0));
     // The copies are made while it plays as well.
     s.ws.live_playing(true);

@@ -421,7 +421,9 @@ fn a_hidden_part_is_neither_seen_nor_heard() {
     assert!(text.contains("One 1") && !text.contains("One 2") && srt["report"].to_string().contains("2 more are hidden"), "{srt}");
     let otio = s.call("timeline_export", json!({ "output": "cut.otio" })).unwrap();
     let text = std::fs::read_to_string(s.root.join("cut.otio")).unwrap();
-    assert!(text.contains("a1") && !text.contains("\"a2") && !text.contains("\"b2") && otio["report"].to_string().contains("group part 2"), "{otio}");
+    // By their whole names: a hash may begin with the same letters.
+    let named = |clip: &str| text.contains(&format!("\"{clip}\"")) || text.contains(&format!("\"{clip}-sound\""));
+    assert!(named("a1") && !named("a2") && !named("b2") && otio["report"].to_string().contains("group part 2"), "{otio}");
     let wav = s.call("render_audio", json!({ "output": "again.wav" })).unwrap();
     // A track aside has a number from 1000 on; a hash may have those digits too.
     assert!(!wav.to_string().contains("track\":1000"), "{wav}");

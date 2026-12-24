@@ -120,20 +120,8 @@ const RUNTIME: Option<Runtime> = None;
 /// The models folder: `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the
 /// per-user local data folder.
 fn folder() -> Result<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let found = if let Some(dir) = var("TOMADA_MODELS") {
-        Some(dir)
-    } else if let Some(home) = var("TOMADA_HOME") {
-        Some(home.join("models"))
-    } else if cfg!(windows) {
-        var("LOCALAPPDATA").map(|d| d.join("Tomada").join("models"))
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|d| d.join("Library/Application Support/Tomada/models"))
-    } else {
-        var("XDG_DATA_HOME")
-            .or_else(|| var("HOME").map(|d| d.join(".local/share")))
-            .map(|d| d.join("tomada").join("models"))
-    };
+    let own = std::env::var_os("TOMADA_MODELS").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let found = own.or_else(|| crate::session::local().map(|d| d.join("models")));
     found.ok_or_else(|| Error::new(Code::NotFound, "no models folder: set TOMADA_MODELS to a folder for the cutout models"))
 }
 

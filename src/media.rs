@@ -11,6 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -160,12 +161,17 @@ fn spawn_at(mut c: Command, aside: bool) -> Result<Child> {
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
         c.creation_flags(CREATE_NO_WINDOW | if aside { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     }
-    #[cfg(not(windows))]
-    let _ = aside;
     let name = c.get_program().to_string_lossy().into_owned();
     // Who started the engine can know a better way (npm/tomada/lib/serve.js).
     let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE".into());
-    c.spawn().map_err(|e| if crate::memory::refused(&e) { crate::memory::error("FFmpeg could not be started.") } else { err(format!("cannot run {name:?}: {e}. {}", help())) })
+    let child = c.spawn().map_err(|e| if crate::memory::refused(&e) { crate::memory::error("FFmpeg could not be started.") } else { err(format!("cannot run {name:?}: {e}. {}", help())) })?;
+    // Elsewhere right after it began: the threads it starts from then on have it too.
+    #[cfg(unix)]
+    if aside {
+        // SAFETY: about a child that is not waited for yet, so the number is still its own.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS as _, child.id() as _, 10) };
+    }
+    Ok(child)
 }
 
 /// Run to completion and return stdout, or the program's own error text.
@@ -324,6 +330,22 @@ pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
         pts.push(line.parse::<i64>().map_err(|_| err(format!("video frame {} has no timestamp", pts.len())))?);
     }
     Ok(pts)
+}
+
+/// Ask on a thread of its own which key frame a decoder of `file` starts from to get to `frame`, without
+/// decoding or reading the whole file. None when that cannot be told, or `frame` is the first.
+pub fn key_before(file: &Path, index: &Index, frame: i64) -> Option<Receiver<Option<i64>>> {
+    let (at, file) = (index.seek(frame, frame)?.at, file.to_path_buf());
+    let (give, answer) = channel();
+    std::thread::Builder::new().name("tomada-key-frame".into()).spawn(move || give.send(key_time(&file, &at))).ok()?;
+    Some(answer)
+}
+
+/// The time of the packet a seek to `at` arrives at.
+fn key_time(file: &Path, at: &str) -> Option<i64> {
+    let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", &format!("{at}%+#1"), "-show_entries", "packet=pts", "-of", "csv=p=0"], file);
+    let said = output_of(c, "reading", Some(file)).ok()?;
+    String::from_utf8_lossy(&said).lines().next()?.trim().trim_end_matches(',').parse().ok()
 }
 
 /// Every video frame's timestamp in display order, read from the packets
@@ -856,6 +878,11 @@ pub struct Seek {
 }
 
 impl Seek {
+    /// From where this one starts to where `last` ends.
+    pub fn until(&self, last: Option<&Seek>) -> Seek {
+        Seek { last_pts: last.map_or(self.last_pts, |last| last.last_pts), ..self.clone() }
+    }
+
     /// The same frames, looked for from so many seconds earlier in the file.
     fn earlier(&self, seconds: f64) -> Seek {
         Seek { at: format!("{:.6}", self.at.parse::<f64>().unwrap_or(0.0) - seconds), ..self.clone() }
@@ -1090,6 +1117,30 @@ pub const LOOK_AHEAD: i64 = 240;
 /// How far a decoder of pictures of so many pixels is read forward rather than replaced.
 pub fn reach(pixels: usize) -> i64 {
     WARM_REACH.min(WARM_BYTES / (pixels as i64 * 3).max(1))
+}
+
+thread_local! {
+    static WAITED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// How long this thread has waited for decoders since it last asked.
+pub fn waited() -> Duration {
+    WAITED.take()
+}
+
+/// Counts the time until it is dropped as waiting for a decoder.
+struct Waits(std::time::Instant);
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits(std::time::Instant::now())
+    }
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        WAITED.set(WAITED.get() + self.0.elapsed());
+    }
 }
 
 /// What a decoder is started with, to start it again.
@@ -1344,6 +1395,7 @@ impl FrameReader {
         if self.at != index && !self.reaches(index) && self.run.among.is_some() {
             return Err(err(format!("source frame {index} was not asked for")));
         }
+        let _waits = (self.at < index).then(Waits::default);
         if let Some(aside) = &self.aside {
             aside.note.wants(index);
             if self.at < index {
@@ -1468,16 +1520,18 @@ pub struct Jpegs {
 
 impl Jpegs {
     /// Frames `first ..= last` of a picture `lines` high, made `width` x
-    /// `height`: the very frames [`FrameReader::open`] gives.
-    pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<Jpegs> {
+    /// `height`: the very frames [`FrameReader::open`] gives. With `aside` below normal priority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, aside: bool) -> Result<Jpegs> {
         let mut c = ffmpeg();
-        c.args(["-threads", "2"]);
+        // Aside there is time, and otherwise a film that waits for it.
+        c.args(["-threads", if aside { "2" } else { "4" }]);
         let pick = pick(&mut c, file, first, last, seek);
         let read_as = read_as(lines, matrix).map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},scale={width}:{height}:{read_as}out_color_matrix=bt601:out_range=pc:flags=bilinear,format=yuvj420p"), "-fps_mode", "passthrough"]);
         c.args(["-frames:v", &(last - first + 1).max(1).to_string(), "-c:v", "mjpeg", "-q:v", "4", "-huffman", "default", "-f", "image2pipe", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = spawn_at(c, true)?;
+        let mut child = spawn_at(c, aside)?;
         let stdout = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
         Ok(Jpegs { child, stdout })
     }

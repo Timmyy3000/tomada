@@ -35,6 +35,7 @@ impl Root {
 impl Drop for Root {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.0.with_extension("home"));
     }
 }
 
@@ -71,6 +72,7 @@ impl Live {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
             .args(["--live", "--no-app", "--root"])
             .arg(&root.0)
+            .env("TOMADA_HOME", root.0.with_extension("home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -338,7 +340,8 @@ fn a_soft_frame_is_the_same_frame() {
     assert!(ws.live_soft(&film, 7, (W, H)).unwrap().is_none(), "no copies yet");
     ws.live_copies(&film, 7).unwrap();
     let began = std::time::Instant::now();
-    while ws.live_copied().0 < 180 {
+    // Of each file the first sixty: the clips show thirty.
+    while ws.live_copied().0 < 120 {
         assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -361,7 +364,7 @@ fn a_soft_frame_is_the_same_frame() {
     // Asked for again, nothing is copied twice.
     ws.live_copies(&film, 50).unwrap();
     ws.live_rest();
-    assert_eq!(ws.live_copied().0, 180);
+    assert_eq!(ws.live_copied().0, 120);
 }
 
 /// Many short clips of long files: those that have ended make room, so the next is open before every cut.
@@ -468,11 +471,83 @@ fn the_same_frame_twice_is_read_once() {
     assert_eq!(started, 1);
 }
 
-/// More pictures than decoders are kept for: the others share some, which are counted too.
+/// The same, and copies of their footage are there: they are shown from those, and nothing is decoded.
+#[test]
+fn very_many_pictures_play_from_small_copies() {
+    let root = Root::new("copies");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 640, 360, Time::int(30), Some(48000)).unwrap();
+    let media = ws.media_import(P, "one.mp4").unwrap().hash;
+    let ops: Vec<Op> = (0..20).flat_map(|i| placed(i, &media, i as u32, 0, 2, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect();
+    let head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let film = ws.live_film(P, Some(head)).unwrap();
+    ws.live_playing(true);
+    // Before any of them is made: the first picture is waited for and has every clip, from its original.
+    let still = stills.render_frame_pixels_clean(P, Some(head), 0).unwrap().1;
+    ws.live_copies(&film, 0).unwrap();
+    let seen = rgb(&ws.live_frame(&film, 0, (640, 360)).unwrap());
+    let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
+    assert!(off < 5.0, "the first picture is off by {off}");
+    ws.live_ahead(&film, 0, || false).unwrap();
+    let started = ws.frame_decoders_started();
+    // The next is not waited for, and no clip has gone.
+    let seen = rgb(&ws.live_frame(&film, 1, (640, 360)).unwrap());
+    let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
+    assert!(off < 5.0, "the second picture is off by {off}");
+    let began = std::time::Instant::now();
+    while ws.live_copied().0 < 90 {
+        assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    for frame in [0, 1, 30, 59] {
+        let seen = rgb(&ws.live_frame(&film, frame, (640, 360)).unwrap());
+        ws.live_ahead(&film, frame, || false).unwrap();
+        let still = stills.render_frame_pixels_clean(P, Some(head), frame).unwrap().1;
+        let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
+        assert!(off < 5.0, "frame {frame} is off by {off}");
+    }
+    assert_eq!((ws.frame_decoders_started(), ws.live_held().0), (started, 0));
+    // Paused it is the original, to the bit.
+    ws.live_playing(false);
+    let still = stills.render_frame_pixels_clean(P, Some(head), 30).unwrap().1;
+    assert!(rgb(&ws.live_frame(&film, 30, (640, 360)).unwrap()) == still[..]);
+}
+
+/// Copies made once are there when the film is opened again, also in another folder. A damaged file is made anew.
+#[test]
+fn copies_are_kept_for_the_next_time() {
+    let root = Root::new("shelf");
+    let (_, head) = build(&root);
+    let shelf = root.0.join("app").join("copies");
+    let copied = |found: usize| {
+        let mut ws = Workspace::without_cache(&root.0).unwrap();
+        ws.keep_copies(&shelf);
+        ws.watch_live();
+        let film = ws.live_film(P, Some(head)).unwrap();
+        ws.live_copies(&film, 0).unwrap();
+        let began = std::time::Instant::now();
+        // The last of them is written after it is there to be shown.
+        while ws.live_copied().0 < 120 || std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 2 {
+            assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(ws.live_copies_found(), found);
+        rgb(&ws.live_soft(&film, 7, (W, H)).unwrap().expect("copied"))
+    };
+    let first = copied(0);
+    assert!(copied(2) == first);
+    let one = std::fs::read_dir(&shelf).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(&one, &std::fs::read(&one).unwrap()[..1000]).unwrap();
+    assert!(copied(1) == first);
+}
+
+/// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
 #[test]
 fn a_frame_of_very_many_pictures_is_still_drawn() {
-    let started = decoders_while_playing("many", |media| (0..20).flat_map(|i| placed(i, media, i as u32, i as i64 % 10, 3, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect(), 12, &[0, 5, 11]);
-    assert!(started > 16, "{started}");
+    let started = decoders_while_playing("many", |media| (0..20).flat_map(|i| placed(i, media, i as u32, i as i64 % 10, 3, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect(), 12, &[0]);
+    assert!(started < 20, "{started}");
 }
 
 /// A clip that starts a little later in its file than the others from the same second.
@@ -553,13 +628,20 @@ fn a_leap_there_is_no_room_for_starts_nothing() {
     }
     assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (2, 2));
     let (_root, mut ws, film) = two_playing("leaps", 4.3);
-    assert!(ws.live_leap(&film, 60).unwrap());
     let began = std::time::Instant::now();
+    // It asks for the key frame before that place first.
+    while !ws.live_leap(&film, 60).unwrap() {
+        assert!(ws.live_asks() && began.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // Just opened, they have no picture yet: neither for that place nor for one some frames further on.
+    assert!(!ws.live_there(&film, 60) && !ws.live_ready(&film, 66));
     while !ws.live_there(&film, 60) {
         assert!(began.elapsed().as_secs() < 20);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (4, 4));
+    assert!(ws.live_ready(&film, 66));
     ws.live_frame(&film, 60, (W, H)).unwrap();
     assert_eq!(ws.frame_decoders_started(), 4, "those are the ones it goes on with");
 }
