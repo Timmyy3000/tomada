@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuEvent, MenuItem, SubmenuBuilder};
-use tauri::{AppHandle, Manager, Wry};
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition, PhysicalSize, Wry};
 
 /// The menu bar. What the page does itself has the page's own keys; the rest is the system's.
 pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
@@ -261,6 +261,88 @@ pub fn free_space(dir: &Path) -> Result<u64, String> {
     Ok(said.f_bavail as u64 * said.f_frsize as u64)
 }
 
+/// A window, or the part of a screen that windows may use: in points, from the main screen's top left.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Frame {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Frame {
+    /// How much of it lies in another.
+    fn within(&self, other: &Frame) -> f64 {
+        let along = |a: f64, b: f64, c: f64, d: f64| ((a + b).min(c + d) - a.max(c)).max(0.0);
+        along(self.x, self.width, other.x, other.width) * along(self.y, self.height, other.y, other.height)
+    }
+}
+
+/// The window's top left corner with its red, yellow and green buttons (tauri.macos.conf.json).
+const BUTTONS: (f64, f64) = (80.0, 48.0);
+
+/// Where a window belongs that is larger than its screen or whose buttons are out of sight. None: it is fine where the
+/// person put it. `areas`: what each screen has free, the main screen's first.
+fn fitted(window: Frame, areas: &[Frame]) -> Option<Frame> {
+    let screen = areas.iter().fold(areas.first()?, |best, a| if window.within(a) > window.within(best) { a } else { best });
+    let buttons = Frame { width: BUTTONS.0, height: BUTTONS.1, ..window };
+    let seen = areas.iter().any(|a| buttons.within(a) >= BUTTONS.0 * BUTTONS.1 - 1.0);
+    // Half a point is only how a screen's scale was rounded.
+    if seen && window.width <= screen.width + 0.5 && window.height <= screen.height + 0.5 {
+        return None;
+    }
+    let (width, height) = (window.width.min(screen.width), window.height.min(screen.height));
+    let x = window.x.clamp(screen.x, screen.x + (screen.width - width));
+    let y = window.y.clamp(screen.y, screen.y + (screen.height - height));
+    Some(Frame { x, y, width, height })
+}
+
+/// Fits the window to its screen, where it has to be. Call it on the main thread.
+fn fit(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else { return };
+    if window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    // Each screen has a scale of its own, so in points: only those lie side by side.
+    let frame = |at: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64| {
+        let (at, size) = (at.to_logical::<f64>(scale), size.to_logical::<f64>(scale));
+        Frame { x: at.x, y: at.y, width: size.width, height: size.height }
+    };
+    let (Ok(at), Ok(size), Ok(scale), Ok(screens)) = (window.outer_position(), window.outer_size(), window.scale_factor(), window.available_monitors()) else { return };
+    let areas: Vec<Frame> = screens.iter().map(|s| frame(s.work_area().position, s.work_area().size, s.scale_factor())).collect();
+    let Some(to) = fitted(frame(at, size, scale), &areas) else { return };
+    // The usual least size would hold it larger than such a screen.
+    let least = app.config().app.windows.first().map_or((0.0, 0.0), |w| (w.min_width.unwrap_or(0.0), w.min_height.unwrap_or(0.0)));
+    let _ = window.set_min_size(Some(LogicalSize::new(least.0.min(to.width), least.1.min(to.height))));
+    let _ = window.set_size(LogicalSize::new(to.width, to.height));
+    let _ = window.set_position(LogicalPosition::new(to.x, to.y));
+    crate::log::note("the window was fitted to the screen");
+}
+
+static SCREENS: OnceLock<AppHandle> = OnceLock::new();
+
+/// Fits the window now and whenever a screen comes, goes or changes its size.
+pub fn keep_on_screen(app: &AppHandle) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGDisplayRegisterReconfigurationCallback(call: extern "C" fn(u32, u32, *mut std::ffi::c_void), with: *mut std::ffi::c_void) -> i32;
+    }
+    extern "C" fn changed(_: u32, flags: u32, _: *mut std::ffi::c_void) {
+        const BEGINS: u32 = 1;
+        let Some(app) = SCREENS.get().filter(|_| flags & BEGINS == 0) else { return };
+        // The system moves windows itself first.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(1));
+            let _ = app.run_on_main_thread(move || fit(app));
+        });
+    }
+    fit(app);
+    if SCREENS.set(app.clone()).is_ok() {
+        // SAFETY: the function lives as long as the program, and is given nothing.
+        unsafe { CGDisplayRegisterReconfigurationCallback(changed, std::ptr::null_mut()) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +372,28 @@ mod tests {
         let said = tauri::Url::parse(&url).unwrap().query_pairs().find(|(k, _)| k == "environment").unwrap().1.into_owned();
         assert!(said.starts_with("Tomada 0.4.0 for Mac\nmacOS 1") || said.starts_with("Tomada 0.4.0 for Mac\nmacOS 2"), "{said}");
         assert!(!said.contains(&std::env::var("USER").unwrap_or_else(|_| "nobody".into())));
+    }
+
+    #[test]
+    fn a_window_fits_its_screen_with_its_buttons_in_sight() {
+        let f = |x: f64, y: f64, width: f64, height: f64| Frame { x, y, width, height };
+        let small = f(0.0, 30.0, 1024.0, 650.0);
+        let large = f(0.0, 30.0, 1920.0, 970.0);
+        // As it opened on a small screen: over the left edge.
+        assert_eq!(fitted(f(-208.0, 30.0, 1440.0, 900.0), &[small]), Some(small));
+        // Moved by the person, half off the right or under the Dock, it stays there.
+        assert_eq!(fitted(f(240.0, 90.0, 1440.0, 900.0), &[large]), None);
+        assert_eq!(fitted(f(1500.0, 600.0, 1200.0, 800.0), &[large]), None);
+        // The second screen, left of the main one, is taken away: back on the one that is left, as large as it was.
+        let second = f(-1600.0, 0.0, 1600.0, 870.0);
+        let there = f(-1500.0, 40.0, 1200.0, 800.0);
+        assert_eq!(fitted(there, &[large, second]), None);
+        assert_eq!(fitted(there, &[large]), Some(f(0.0, 40.0, 1200.0, 800.0)));
+        // Across two screens it goes by the one that shows most of it.
+        assert_eq!(fitted(f(-1550.0, -200.0, 1700.0, 800.0), &[large, second]), Some(f(-1600.0, 0.0, 1600.0, 800.0)));
+        // What was fitted is left alone, and without a screen nothing happens.
+        assert_eq!(fitted(small, &[small]), None);
+        assert_eq!(fitted(there, &[]), None);
     }
 
     #[test]
