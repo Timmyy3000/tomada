@@ -111,9 +111,9 @@ describe("the speed of a clip", () => {
     const now = all(applyEdit(film, to(90), () => 400));
     expect(now).toEqual({ v: 0, b: 90, under: 0, late: 100, w: 120, music: 110, free: 200, title: 115, own: 95, early: 10, logo: 100, c0: 5, c1: 92, c2: 125, c3: 160 });
     expect(all(applyEdit(film, to(90, { push: false, clipId: "music" }), () => 400))).toEqual(all(film));
-    // In no group: the groups behind it go, and nothing else.
+    // In no group: the groups behind it go, with their captions the later ones, and nothing else.
     const alone = { ...film, clips: film.clips.map((c) => (c.id === "v" ? clip("v", "V1", 0, 60) : c)) };
-    expect(all(applyEdit(alone, to(90), () => 400))).toMatchObject({ b: 90, under: 30, late: 100, w: 120, music: 110, title: 115, early: 40, c0: 35, c3: 130, logo: 100, free: 200 });
+    expect(all(applyEdit(alone, to(90), () => 400))).toMatchObject({ b: 90, under: 30, late: 100, w: 120, music: 110, title: 115, early: 40, c0: 35, c3: 160, logo: 100, free: 200 });
     // One of them locked: said before it is asked.
     expect(speedProblem({ ...film, layerGroups: [{ path: "fight", locked: true }] }, to(90))).toBe("The group “fight” is locked, so it can’t move along. Unlock it, or let the later clips stay.");
     // A held frame that lasts longer moves the same, as edits: whatever has to pass by what.

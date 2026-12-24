@@ -91,7 +91,8 @@ const pictureOf = (seq: Sequence, group: readonly Clip[]) => group.find((c) => s
  * What comes after `group`, a clip and those it is linked with: on their tracks (at `from` or later), with all that is
  * linked with, wherever it begins, so a sound that begins before its picture still does. A clip in another group takes
  * that whole group along. Of the clip's own group goes what begins then or later, on any track, text and captions too;
- * and with captions of it all later captions.
+ * and with captions of it all later captions. With captions of another group go later ones of none, so that they keep
+ * their order (engine 0.55.0); one of those can be in a group that then goes whole too.
  */
 export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames, tracks = group.map((g) => g.trackId)): Later {
   const own = group[0]!.group;
@@ -101,14 +102,22 @@ export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames, 
   const inside = (o: { group?: string; start: Frames }) => own !== undefined && within(o.group, own) && o.start >= since;
   const on = others.filter((c) => inside(c) || (tracks.includes(c.trackId) && c.start >= (from ?? lastEnd(group, c.trackId))));
   const links = new Set(on.flatMap((c) => c.linkId ?? []));
-  const clips = others.filter((c) => on.includes(c) || (c.linkId !== undefined && links.has(c.linkId)));
-  const cues = cuesOf(seq).some(inside) ? cuesOf(seq).filter((c) => c.start >= since) : [];
+  let clips = others.filter((c) => on.includes(c) || (c.linkId !== undefined && links.has(c.linkId)));
+  let cues = cuesOf(seq).some(inside) ? cuesOf(seq).filter((c) => c.start >= since) : [];
   const layers = (seq.layers ?? []).filter(inside);
   /** The outermost group around something that the changed clip isn't in. */
   const whole = ({ group: path }: { group?: string }) => path?.split("/").map((_, i, names) => names.slice(0, i + 1).join("/")).find((p) => !within(own, p));
-  const groups = [...new Set([...clips, ...cues, ...layers].flatMap((o) => whole(o) ?? []))].sort();
-  const goes = <T extends { id: Id; group?: string }>(all: readonly T[], some: readonly T[]) => all.filter((o) => some.includes(o) || groups.some((g) => within(o.group, g)));
-  return { clips: goes(others, clips), cues: goes(cuesOf(seq), cues), layers: goes(seq.layers ?? [], layers), groups };
+  let groups: string[] = [];
+  const goes = (o: { group?: string }) => groups.some((g) => within(o.group, g));
+  for (let known = -1; known !== groups.length; ) {
+    known = groups.length;
+    groups = [...new Set([...clips, ...cues, ...layers].flatMap((o) => whole(o) ?? []))].sort();
+    const [hadClips, hadCues] = [clips, cues];
+    clips = others.filter((c) => hadClips.includes(c) || goes(c));
+    const first = Math.min(...cuesOf(seq).filter(goes).map((c) => c.start));
+    cues = cuesOf(seq).filter((c) => hadCues.includes(c) || goes(c) || (c.start >= first && !(own !== undefined && within(c.group, own))));
+  }
+  return { clips, cues, layers: (seq.layers ?? []).filter((l) => layers.includes(l) || goes(l)), groups };
 }
 /** What waits behind a held frame: on its own track, and on those of the sound of the clip it was cut from. */
 export function behindHold(seq: Sequence, hold: Clip): Later {
