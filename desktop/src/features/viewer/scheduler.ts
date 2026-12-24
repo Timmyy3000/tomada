@@ -127,7 +127,8 @@ export class Scheduler {
     this.pin = pin;
     this.sound = pin.sound?.();
     this.picture = primed;
-    const s0 = Math.min(sampleOfFrame(frame, pin), pin.total);
+    // Past the last clip, where titles can go on, nothing is fetched and the clock runs all the same.
+    const s0 = sampleOfFrame(frame, pin);
     this.runs = [];
     this.cursor = this.fetchAt = s0;
     this.warmedTo = s0;
@@ -142,6 +143,7 @@ export class Scheduler {
     void primed.then(() => {
       if (g !== this.generation) return;
       this.primed = true;
+      if (s0 >= pin.total) this.runs.push({ t0: Math.ceil((this.ctx.currentTime + START_LEAD) * this.ctx.sampleRate) / this.ctx.sampleRate, s0 });
       this.drain(g);
     });
   }
@@ -172,6 +174,8 @@ export class Scheduler {
     const soon = this.sampleAt(asked + START_LEAD)!;
     // Not at the very end of what the old mix has placed: there it would have nothing left to pass out of.
     const from = Math.max(soon, Math.min(this.sampleAt(asked + START_LEAD + ahead)!, this.cursor - this.fade));
+    // Of the film as it is now nothing more is heard from there on.
+    if (from >= pin.total) return this.start(pin, frameOfSample(this.sampleAt(asked)!, pin), this.picture);
     const w = windowSamples(pin.rate);
     let windows: PcmWindow[];
     try {
@@ -241,9 +245,10 @@ export class Scheduler {
   stop(): number | null {
     this.generation++;
     const pin = this.pin;
-    this.pin = null;
     if (!pin) return null;
     const at = Math.ceil(this.ctx.currentTime * this.ctx.sampleRate) / this.ctx.sampleRate;
+    const heard = this.sampleAt(at);
+    this.pin = null;
     for (const { node: n } of this.placed) {
       try {
         n.stop(at);
@@ -254,7 +259,6 @@ export class Scheduler {
     }
     this.placed = [];
     this.ready.clear();
-    const heard = this.sampleAt(at);
     trace("pcmStop", null, { at, sample: heard, underruns: this.stats.underruns });
     return heard === null ? null : frameOfSample(heard, pin);
   }
@@ -262,13 +266,14 @@ export class Scheduler {
   /**
    * The sample sounding at context time `time`; null before the first run. Each run is clamped to its own end (where
    * the next run starts, or the end of what is scheduled), so the gap after an underrun holds at the last sample heard.
+   * Past the last sample there is it goes on, silent: titles can stand after the last clip.
    */
   private sampleAt(time: number): number | null {
     if (!this.runs.length) return null;
     let i = this.runs.length - 1;
     while (i > 0 && this.runs[i]!.t0 > time) i--;
     const run = this.runs[i]!;
-    const end = this.runs[i + 1]?.s0 ?? this.cursor;
+    const end = this.runs[i + 1]?.s0 ?? (this.pin && this.cursor >= this.pin.total ? Infinity : this.cursor);
     const s = run.s0 + Math.max(0, Math.floor((time - run.t0) * this.ctx.sampleRate));
     return Math.min(s, end);
   }
@@ -319,7 +324,7 @@ export class Scheduler {
     return time >= run.t0 + (end - run.s0) / this.ctx.sampleRate;
   }
 
-  /** Whether everything up to the end of the timeline has been heard. */
+  /** Whether the last sample of the last clip has been heard. The film can go on: when it ends is the playback clock's to say. */
   ended(paintMs: number): boolean {
     const pin = this.pin;
     return !!pin && this.cursor >= pin.total && this.runs.length > 0 && (this.sampleAt(this.outputTime(paintMs)) ?? 0) >= pin.total;

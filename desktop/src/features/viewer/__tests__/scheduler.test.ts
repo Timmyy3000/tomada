@@ -253,6 +253,33 @@ describe("scheduled preview audio", () => {
     expect(s.stalled(P)).toBe(false);
   });
 
+  it("goes on by the same clock past the last clip, and starts there without a sound to wait for", async () => {
+    const pin = pinOf(48000, [30n, 1n], 0.8);
+    const ctx = new FakeCtx(48000);
+    const src = new FakeSource(pin);
+    const s = new Scheduler(ctx, output, src);
+    s.start(pin, 0);
+    await src.answer();
+    await src.answer();
+    const t0 = ctx.started[0]!.at;
+    // Titles stand until 3 s: every frame in turn, across the last sample and after it.
+    const seen: number[] = [];
+    for (let i = 0; i < 90; i++) {
+      ctx.currentTime = t0 + i / 30 + 1e-6;
+      seen.push(s.frameAt(P)!);
+    }
+    expect(seen).toEqual(Array.from({ length: 90 }, (_, i) => i));
+    expect(s.stop()).toBe(89);
+    // Play pressed in that tail: from the same frame, heard at once, nothing asked for.
+    const asked = src.asked.length;
+    s.start(pin, 60);
+    await flush();
+    expect([s.frameAt(P), s.heard(P)]).toEqual([60, false]);
+    ctx.currentTime += 0.5 + 0.05;
+    expect([s.heard(P), s.stalled(P), src.asked.length]).toEqual([true, false, asked]);
+    expect(s.frameAt(P)).toBe(75);
+  });
+
   it("is never stalled once the timeline's last sample is scheduled", async () => {
     const pin = pinOf(48000, [30n, 1n], 0.8);
     const ctx = new FakeCtx(48000);
@@ -491,13 +518,18 @@ describe("an edit while the sound plays", () => {
     expect(all.at(-1)!.rev).toBe(3);
   });
 
-  it("that leaves the film shorter than the playhead ends it there", async () => {
+  it("that leaves the clips shorter than the playhead is silent from there, and the clock goes on for what is left", async () => {
     const { ctx, src, s, go, t0 } = await playing();
     s.change(like(2, "b", 1));
     while (src.pending.length) await src.answer();
     await go(t0 + 1.7);
     expect(heard(ctx).every((n) => n.end <= t0 + 1.6)).toBe(true);
-    expect(s.frameAt(P)).toBe(30);
+    // A little later for the start anew, never back and never still.
+    const at = s.frameAt(P)!;
+    expect(at).toBeGreaterThanOrEqual(45);
+    await go(t0 + 2.7);
+    expect(Math.abs(s.frameAt(P)! - at - 30)).toBeLessThanOrEqual(1);
+    expect(s.stalled(P)).toBe(false);
   });
 
   it("whose sound can't be had stops and says why", async () => {

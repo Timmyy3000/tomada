@@ -105,11 +105,6 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       }
       setHeard(!!driver?.heard(now + PAINT_AHEAD_MS));
       setStalled(!!driver?.stalled(now + PAINT_AHEAD_MS));
-      if (driver?.ended(now + PAINT_AHEAD_MS)) {
-        write(cur.max);
-        api.getState().setPlaying(false);
-        return;
-      }
       if (cur.frame !== last) base = { t: now, f: cur.frame };
       const heardFrame = driver ? driver.frameAt(now + PAINT_AHEAD_MS) : null;
       // A busy page gets a frame stamped before this start: no time has passed yet, never less than none.
