@@ -1,7 +1,7 @@
 name: Trial rehearsal
 on:
   push:
-    branches: [ci/slot-rehearsal]
+    branches: [ci/slot-float]
 permissions:
   actions: read
   contents: read
@@ -12,13 +12,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [use]
+        part: [floating, probe]
     defaults:
       run:
         shell: pwsh
     env:
       SLOT_APP: ${{ github.workspace }}\app
       SLOT_FILMS: ${{ github.workspace }}\films
+      SLOT_ID: dev.tomada.desktop
       SLOT_OUT: ${{ github.workspace }}\out
       SLOT_MODELS: ${{ github.workspace }}\models
       SLOT_CLAUDE: ${{ github.workspace }}\slot\node_modules\@anthropic-ai\claude-agent-sdk-win32-x64
