@@ -389,6 +389,7 @@ pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, 
         Op::AddEffect {
             clip,
             layer,
+            group: _,
             effect,
             hash,
             radius,
@@ -428,6 +429,7 @@ pub fn apply(what: &str, effects: &mut Vec<Effect>, lanes: &mut Vec<Keyframes>, 
         Op::UpdateEffect {
             clip,
             layer,
+            group: _,
             id,
             effect,
             hash,
@@ -481,6 +483,7 @@ pub fn add_op(on: (Option<String>, Option<String>), e: Effect, index: u32, keyfr
     Op::AddEffect {
         clip: on.0,
         layer: on.1,
+        group: None,
         effect: e.effect,
         hash: e.hash,
         radius: e.radius,
@@ -498,6 +501,7 @@ pub fn update_op(on: (Option<String>, Option<String>), e: &Effect, index: u32) -
     Op::UpdateEffect {
         clip: on.0,
         layer: on.1,
+        group: None,
         id: e.id.clone(),
         effect: file.then_some(e.effect),
         hash: e.hash.clone(),

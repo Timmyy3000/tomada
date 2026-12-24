@@ -21,6 +21,10 @@
 
 With `push`, a clip that moves and is in another group takes that whole group along: its other clips, sound, captions, layers and keys. The changed clip's own group is not moved as a whole. Of it goes what begins at the clip's old end or later: clips on any track, captions, layers, and groups inside it that any of that is in. When captions of its own group go, later captions outside it make room as well.
 
+**When a group that goes along has captions, every caption that begins with the first of them or later moves by the same time, in a group or in none, and one in a group takes that whole group along.** Only captions of the changed clip's own group keep to the rule above.
+
+The keys of its own group stay where they are.
+
 A clip whose group cannot move, for something that stays in its way or a lock, refuses the edit. All this holds for a held frame too, from the frame on for `pause`, and from the clip's end on when the hold goes past it.
 
 ## Backwards
@@ -56,7 +60,7 @@ The frame that shows at `at`, in seconds of the timeline, stays on screen for `d
 
 For sound that ends at the frame, use `pause` and remove the sound behind it.
 
-**When there is no room,** because a later clip is in the way, nothing changes, and the refusal says how much is missing. With `push: true` the later clips on those tracks move along, together with what they are linked with. Clips on other tracks, layers and captions stay where they are unless they are [in a group](#with-groups) that has to move; a note says how many captions are no longer over the words they were.
+**When there is no room,** because a later clip is in the way, nothing changes, and the refusal says how much is missing. With `push: true` the later clips on those tracks move along, together with what they are linked with. Clips on other tracks, layers and captions stay where they are unless they are [in a group](#with-groups) that has to move, or are captions behind those of such a group; a note says how many captions are no longer over the words they were.
 
 A cut inside a fade of the sound is refused: hold another frame, or shorten the fade with `set_fade` first.
 

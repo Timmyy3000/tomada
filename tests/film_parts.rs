@@ -205,13 +205,9 @@ fn what_is_in_the_way_is_named_and_nothing_moves() {
     // Half a frame goes as far as any: the times are exact.
     s.edit(json!([{ "op": "move_group", "group": "part 3", "by": "1/20" }]));
     assert_eq!(s.at("b3").0, Time::new(201, 20).unwrap());
-    // On the canvas footage does not move with a group, and it takes no keys.
+    // On the canvas footage moves by the keys of its group, not by a step.
     let said = s.refused(json!([{ "op": "move_group", "group": "part 3", "dx": 5 }]));
     assert!(said.contains("set_transform"), "{said}");
-    let said = s.refused(json!([{ "op": "set_group", "group": "part 3", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 0 }] }] }]));
-    assert!(said.contains("groups of layers only"), "{said}");
-    let said = s.refused(json!([{ "op": "group_range", "group": "part 3/title", "cues": ["c3"] }]));
-    assert!(said.contains("groups of layers only"), "{said}");
 }
 
 #[test]
@@ -768,6 +764,54 @@ fn a_locked_part_of_five_hundred_costs_an_edit_little() {
     let (one_locked, locked) = (time(json!([{ "op": "move_clip", "id": "free", "start": 7 }])), time(nudge(20)));
     println!("one edit {one:.3} s, and {one_locked:.3} s with 500 clips locked; a hundred in a batch {open:.3} and {locked:.3} s; moving all 500 {moved:.3} s");
     assert!(one_locked < 1.0 && locked < 3.0 && moved < 3.0, "{one_locked} {locked} {moved}");
+}
+
+/// Captions of nobody behind those of a part that goes along: they keep their order and their distance, whatever moved it.
+#[test]
+fn later_captions_of_nobody_make_room_for_those_of_any_part() {
+    let mut s = Studio::new("loose");
+    let film = s.film.clone();
+    let clip = |id: &str, track: u32, start: i64, duration: i64| json!({ "op": "add_clip", "id": id, "media": film, "stream": "video", "track": track, "start": start, "source_in": start, "duration": duration });
+    let cue = |id: &str, start: f64, end: f64| json!({ "op": "add_cue", "id": id, "start": format!("{}/2", (start * 2.0) as i64), "end": format!("{}/2", (end * 2.0) as i64), "text": id });
+    s.edit(json!([
+        clip("intro", 0, 0, 4), clip("a", 0, 4, 4), clip("far", 3, 14, 2),
+        cue("early", 1.0, 2.0), cue("loose", 5.0, 5.5), cue("mine", 6.0, 7.0), cue("between", 7.0, 7.5), cue("last", 7.5, 8.0), cue("behind", 8.0, 9.0), cue("other", 14.0, 15.0), cue("end", 17.0, 18.0),
+        { "op": "group_range", "group": "opening", "clips": ["intro"] },
+        { "op": "group_range", "group": "part", "clips": ["a"], "cues": ["mine", "last"] },
+        // On a track nothing makes room on: it goes for its caption.
+        { "op": "group_range", "group": "outro", "clips": ["far"], "cues": ["other"] }
+    ]));
+    let first = s.hash();
+    let starts = |s: &mut Studio| -> Vec<(String, f64)> { s.state().timeline.unwrap().captions.unwrap().cues.iter().map(|c| (c.id.clone(), c.start.as_f64())).collect() };
+    let was = starts(&mut s);
+    let push = |by: Value| json!([{ "op": "move_group", "group": "opening", "by": by, "push": true }]);
+    let slower = json!([{ "op": "set_speed", "clip": "intro", "speed": "1/2", "pitch": "follow", "push": true }]);
+    let faster = json!([{ "op": "set_speed", "clip": "intro", "speed": 2, "pitch": "follow", "push": true }]);
+    for (ops, by) in [(push(json!(4)), 4.0), (slower, 4.0), (faster.clone(), -2.0)] {
+        // Closing up, the first of them would come over one that stays, and says so.
+        if by < 0.0 {
+            assert!(s.refused(ops.clone()).contains("loose"));
+            s.edit(json!([{ "op": "remove_cue", "id": "loose" }]));
+        }
+        let done = s.edit(ops);
+        for (id, now) in starts(&mut s) {
+            let then = was.iter().find(|w| w.0 == id).unwrap().1;
+            let stays = ["early", "loose"].contains(&id.as_str());
+            assert_eq!(now, if stays { then } else { then + by }, "{id} by {by}");
+        }
+        assert_eq!(s.at("far").0.as_f64(), 14.0 + by);
+        assert!(done["notes"].to_string().contains("6 captions, among them all of \\\"outro\\\", \\\"part\\\""), "{done}");
+        s.call("project_replay", json!({})).unwrap();
+        s.step("edit_undo");
+        if by < 0.0 {
+            s.step("edit_undo");
+        }
+        assert_eq!(s.hash(), first);
+    }
+    // Where no captions go with a group, those of nobody stay.
+    s.edit(json!([{ "op": "group_range", "group": null, "cues": ["mine", "last"] }]));
+    s.edit(push(json!(4)));
+    assert_eq!(starts(&mut s), was);
 }
 
 /// Another speed for a clip makes room as a push does: a part that has to move goes whole, and of the part the clip is

@@ -11,7 +11,16 @@
 ## Unreleased, with contract 0.55.0
 
 - **Motion blur.** `set_shutter` with `shutter` 180 blurs a clip, a picture, a text or a drawing along the way its own keys move, scale and turn it, as a film camera would. It is one number for each, or for a whole group, and off until it is set. What stands still is drawn as before. See [motion blur](docs/effects-keyframes-transitions.md#motion-blur).
+- With `push`, `set_speed` and `move_group` move later captions of no group too when captions of any group go along, so that they keep their order.
+- **A group blurs as one picture.** With `set_shutter` on a group, what its own keys move blurs as a whole, its clips and layers together.
 - Contract 0.55.0. An older engine answers `newer_format` for a project with motion blur.
+
+## Unreleased, with contract 0.54.0
+
+- **A part of a film fades as one picture.** A group's opacity keys are of all of it together, clips included: nothing in it shows through anything else any more. In an older film that changes a frame only where layers of a faded group overlap.
+- **An effect on a group.** `add_effect` takes `group`: blur, colour or a look of your own on a part of the film, titles and all.
+- A group's keys move, scale and turn its clips too.
+- Contract 0.54.0. An older engine answers `newer_format` for a project with keys on a group that has clips, or an effect on a group.
 
 ## Unreleased, with contract 0.53.0
 

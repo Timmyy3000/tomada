@@ -75,6 +75,7 @@ pub mod timeline;
 pub mod timing;
 pub mod watch;
 mod workspace;
+pub mod whole;
 
 pub use contract::*;
 pub use workspace::{CacheConfig, Film, Job, MixOptions, Moments, Workspace};

@@ -951,6 +951,14 @@ pub struct Timeline {
     /// The caption track, when there is one. See [`Captions`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captions: Option<Captions>,
+    /// The groups that move clips or have effects. Only in the state as it is
+    /// drawn, from [`crate::footage::shown`]; never stored.
+    #[serde(skip)]
+    pub around: Vec<LayerGroup>,
+    /// When each group with effects begins, what is hidden in it counted too:
+    /// its effects read the time from there. Kept and left out as `around` is.
+    #[serde(skip)]
+    pub began: Vec<(String, Time)>,
 }
 
 /// The timeline's caption track: cues on timeline time, in time order and
@@ -1700,6 +1708,9 @@ pub enum Op {
         clip: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        /// A whole group, drawn as one picture. Its keys are set with `set_group`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
         effect: EffectKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hash: Option<String>,
@@ -1730,6 +1741,9 @@ pub enum Op {
         clip: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        /// A whole group, drawn as one picture. Its keys are set with `set_group`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<EffectKind>,
@@ -1751,6 +1765,9 @@ pub enum Op {
         clip: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        /// A whole group, drawn as one picture. Its keys are set with `set_group`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
         id: String,
     },
     /// Adds a key to a property of a video clip at `at`, or changes the key
