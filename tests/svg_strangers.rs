@@ -222,6 +222,10 @@ fn clip_paths_are_there_once_and_counted() {
     // One clip path of many curves for many paths, each with a stroke.
     let curves: String = (0..3000).map(|i| format!("M{} {}c9 -9 30 40 60 0z", i % 60 * 16, i / 60 * 20)).collect();
     take("many below one clip path", &wrap(&format!("<clipPath id=\"c\"><path d=\"{curves}\"/></clipPath><g clip-path=\"url(#c)\">{}</g>", (0..999).map(|i| format!("<rect x=\"{}\" y=\"{}\" width=\"9\" height=\"9\" stroke=\"red\"/>", i % 40 * 24, i / 40 * 36)).collect::<String>())));
+    // The same by masks, each below many groups that have strokes, so that their box is asked for.
+    let mask = format!("<mask id=\"m\" fill=\"white\"><path d=\"{curves}\"/></mask>");
+    take("many below one mask", &wrap(&format!("{mask}{}", (0..300).map(|i| format!("<g mask=\"url(#m)\"><rect x=\"{}\" y=\"{}\" width=\"99\" height=\"99\" stroke=\"red\"/><rect width=\"9\" height=\"9\"/></g>", i % 20 * 40, i / 20 * 60)).collect::<String>())));
+    refused("a mask for many", &wrap(&format!("<mask id=\"m\" fill=\"white\" x=\"{}0\">{RECT}</mask>{}{RECT}", " ".repeat(500_000), "<g mask=\"url(#m)\"/>".repeat(20_000))), READ);
     refused("round corners", &wrap(&format!("<path id=\"p\" stroke=\"red\" stroke-width=\"900000\" stroke-linejoin=\"round\" d=\"M0 0{}\"/>{}", "l9 9l-9 9".repeat(500), "<use href=\"#p\"/>".repeat(99))), WORK);
 }
 
@@ -391,6 +395,7 @@ fn tight(d: &mut Dice, name: &str) -> String {
         "opacity" | "fill-opacity" => format!(".{}", d.next(9)),
         "fill" | "stroke" => { let i = d.next(12); let c = d.of(&["red", "none", "currentColor", "#123456"]).to_string(); if d.next(2) == 0 { format!("url(#g{i})") } else if d.next(5) == 0 { format!("url(#no) {c}") } else { c } }
         "clip-path" => format!("url(#c{})", d.next(12)),
+        "mask" => format!("url(#m{})", d.next(12)),
         "clip-rule" | "fill-rule" => d.of(&["evenodd", "nonzero", "inherit"]).into(),
         "class" => (0..n.min(9000)).map(|_| format!("k{}", d.next(20))).collect::<Vec<_>>().join(" "),
         "points" => numbers(d, 2 * n),
@@ -407,7 +412,7 @@ fn tight(d: &mut Dice, name: &str) -> String {
     }
 }
 
-const LOOKS: &[&str] = &["transform", "stroke-dasharray", "stroke-dashoffset", "stroke-width", "stroke-linecap", "stroke-linejoin", "opacity", "fill-opacity", "fill", "stroke", "clip-path", "clip-rule", "fill-rule", "class"];
+const LOOKS: &[&str] = &["transform", "stroke-dasharray", "stroke-dashoffset", "stroke-width", "stroke-linecap", "stroke-linejoin", "opacity", "fill-opacity", "fill", "stroke", "clip-path", "mask", "clip-rule", "fill-rule", "class"];
 
 fn looks(d: &mut Dice) -> String {
     (0..d.next(6)).map(|_| LOOKS[d.next(LOOKS.len())]).collect::<std::collections::BTreeSet<_>>().into_iter().map(|n| { let (a, b, c) = (blank(d), if d.next(5) == 0 { blank(d) } else { String::new() }, if d.next(5) == 0 { blank(d) } else { String::new() }); format!("{a}{n}{b}={c}\"{}\"", value(d, n)) }).collect()
@@ -430,7 +435,7 @@ fn bare(d: &mut Dice, id: &str, more: &str) -> String {
 /// One part of a file, and how often it is there.
 fn piece(d: &mut Dice, left: usize) -> String {
     let i = d.next(12);
-    let one = match d.next(14) {
+    let one = match d.next(16) {
         0 if d.next(3) == 0 => format!("<style>{}</style>", (0..d.many(200)).map(|_| { let k = d.next(20); let n = LOOKS[d.next(LOOKS.len() - 1)]; format!("{}{}{{{n}{}:{}}}", if d.next(9) == 0 { blank(d) + "/*" + &blank(d) + "*/" } else { String::new() }, [format!(".k{k}"), "g".into(), "*".into(), format!("#u{i}"), format!("path.k{k},rect")][d.next(5)], if d.next(9) == 0 { blank(d) } else { String::new() }, value(d, n)) }).collect::<String>()),
         1 => { let href = if d.next(2) == 0 { format!(" href=\"#g{}\"", i + 1) } else { String::new() }; let t = value(d, "gradientTransform"); format!("<{0}Gradient id=\"g{i}\"{href} gradientTransform=\"{t}\" gradientUnits=\"{1}\">{2}</{0}Gradient>", d.of(&["linear", "radial"]), d.of(&["userSpaceOnUse", "objectBoundingBox"]), "<stop offset=\".5\" stop-color=\"red\"/>".repeat(d.next(300))) }
         2 | 3 => { let next = if d.next(2) == 0 { format!(" clip-path=\"url(#c{})\"", i + 1) } else { String::new() }; let inner: String = (0..d.many(90)).map(|_| { let more = if d.next(9) == 0 { format!(" transform=\"{}\"", value(d, "transform")) } else { String::new() }; if d.next(40) == 0 { format!("<use href=\"#u{}\" x=\"{}\"/>", d.next(12), d.next(900)) } else { bare(d, "", &more) } }).collect(); format!("<clipPath id=\"c{i}\"{next} transform=\"{}\">{inner}</clipPath>", value(d, "transform")) }
@@ -442,13 +447,19 @@ fn piece(d: &mut Dice, left: usize) -> String {
         9 => (0..d.many(3000)).map(|k| format!("<g xmlns:n{k}=\"u\" n{k}:a=\"\"/>")).collect(),
         10 => format!("<g {}/>", (0..d.many(6000)).map(|k| format!("a{k}=\"\" ")).collect::<String>()),
         11 => format!("<metadata>{}</metadata>", "<x a=\"b\"/>".repeat(d.many(5000))),
+        12 | 13 => {
+            let units = [String::new(), format!(" maskUnits=\"userSpaceOnUse\" x=\"{}\" y=\"0\" width=\"{}\" height=\"900\"", d.next(500), d.next(900)), " x=\"0\" y=\"0\" width=\".7\" height=\"1\"".into(), " maskContentUnits=\"objectBoundingBox\"".into()][d.next(20).min(3) % 4].clone();
+            let how = d.of(&["fill=\"white\"", "style=\"mask-type:alpha\"", "fill=\"white\"", "fill=\"#ffe\""]);
+            let inner: String = (0..d.many(60)).map(|_| if d.next(4) == 0 { format!("<use href=\"#u{}\"/>", 12) } else { bare(d, "", "") }).collect();
+            format!("<mask id=\"m{i}\" {how}{units}>{inner}</mask>")
+        }
         _ => shape(d, ""),
     };
     // What names something is there once; what does not, or refers to it, often.
     let often = |d: &mut Dice, s: &str| s.repeat(d.many(3000).min(1 + left / s.len().max(1)));
     match d.next(3) {
         0 if !one.contains(" id=") && !one.contains("<style") => often(d, &one),
-        1 => { let refer = match d.next(4) { 0 => format!("<use href=\"#u{i}\"{}/>", looks(d)), 1 => format!("<g{}/>", looks(d)), 2 => { let s = shape(d, ""); s }, _ => format!("<rect width=\"900\" height=\"900\" clip-path=\"url(#c{i})\" fill=\"url(#g{i})\"/>") }; let many = often(d, &refer); one + &many }
+        1 => { let refer = match d.next(5) { 3 => { let inner = shape(d, "").repeat(1 + d.next(4)); format!("<g mask=\"url(#m{i})\" stroke=\"{}\">{inner}</g>", d.of(&["red", "none"])) } 0 => format!("<use href=\"#u{i}\"{}/>", looks(d)), 1 => format!("<g{}/>", looks(d)), 2 => { let s = shape(d, ""); s }, _ => format!("<rect width=\"900\" height=\"900\" clip-path=\"url(#c{i})\" fill=\"url(#g{i})\"/>") }; let many = often(d, &refer); one + &many }
         _ => one,
     }
 }
@@ -469,7 +480,7 @@ fn anything(seed: u64) -> String {
     }
     let looks = looks(&mut d);
     // Whatever is referred to is there: the first that has a name has it.
-    let last: String = (0..13).map(|i| format!("<linearGradient id=\"g{i}\"><stop/><stop offset=\"1\" stop-color=\"red\"/></linearGradient><clipPath id=\"c{i}\"><circle cx=\"500\" cy=\"500\" r=\"{}\"/></clipPath><defs><path id=\"u{i}\" d=\"M0 0c9 900 900 900 900 0z\"/></defs>", 300 + 30 * i)).collect();
+    let last: String = (0..13).map(|i| format!("<linearGradient id=\"g{i}\"><stop/><stop offset=\"1\" stop-color=\"red\"/></linearGradient><clipPath id=\"c{i}\"><circle cx=\"500\" cy=\"500\" r=\"{}\"/></clipPath><mask id=\"m{i}\"><path fill=\"#fff\" d=\"M0 0H900V{}H0z\"/></mask><defs><path id=\"u{i}\" d=\"M0 0c9 900 900 900 900 0z\"/></defs>", 300 + 30 * i, 90 + 60 * i)).collect();
     inner += &last;
     format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"{}>{inner}{RECT}</svg>"##, if looks.len() < 9000 { looks } else { String::new() })
 }
