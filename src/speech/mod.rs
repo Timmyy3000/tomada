@@ -23,7 +23,7 @@ use words::Word;
 pub const RATE: u32 = 16_000;
 /// Names everything that decides which words a file has. Another recipe
 /// listens to a file anew.
-pub const RECIPE: &str = "parakeet-tdt-0.6b-v3 int8 14bad591, silero-vad 4eb44574, tomada 1";
+pub const RECIPE: &str = "parakeet-tdt-0.6b-v3 int8 14bad591, silero-vad 4eb44574, tomada 2";
 /// Shown with the words, as the model's licence asks.
 pub const CREDIT: &str = "Speech recognition: NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0";
 
@@ -126,7 +126,12 @@ fn session(dir: &Path, file: &str) -> Result<Session> {
         // 8-bit sums that cannot run over, on processors without VNNI.
         .and_then(|b| b.with_config_entry("session.x64quantprecision", "1"))
         .and_then(|b| b.commit_from_file(dir.join(file)))
-        .map_err(|e| models::damaged(dir, SPEECH.files, SPEECH.tool, file).unwrap_or_else(|| failed(&format!("loading {file}"), e)))
+        .map_err(|e| damaged(dir, file).unwrap_or_else(|| failed(&format!("loading {file}"), e)))
+}
+
+/// What to say of a file that is no longer what was downloaded. It is deleted.
+fn damaged(dir: &Path, file: &str) -> Option<Error> {
+    models::damaged(dir, SPEECH.files, SPEECH.tool, file)
 }
 
 fn failed(what: &str, e: impl std::fmt::Display) -> Error {
@@ -222,12 +227,20 @@ impl<'a> Listener<'a> {
         let most = rules.max_speech_ms * RATE as usize / 1000;
         let len = self.audio.len().min(PIECE);
         let audio = &self.audio[..len];
+        let more = !(last && len == self.audio.len());
         let voice = self.ear.voice(audio, cancelled)?;
-        let mut spoken = vad::stretches(&voice, len, &rules);
+        let mut spoken = vad::stretches(&voice, len, &rules, more);
         let mut until = len;
-        // Speech that goes on past the piece is heard with the next one.
-        if !(last && len == self.audio.len()) && spoken.last().is_some_and(|s| s.1 + RATE as usize / 2 > len && s.0 > 0) {
-            until = spoken.pop().expect("there is one").0;
+        if more {
+            // Speech that goes on past the piece is heard with the next one, and so is the last half
+            // second: a word may begin there too softly to be noticed yet.
+            let hold = RATE as usize / 2;
+            let mut upto = len - hold.min(len / 2);
+            if spoken.last().is_some_and(|s| s.1 > upto && s.0 > 0) {
+                // With a little of the quiet before it.
+                upto = (spoken.pop().expect("there is one").0).saturating_sub(RATE as usize / 5).max(1);
+            }
+            until = upto.max(spoken.last().map_or(0, |s| s.1));
         }
         let mut out: Vec<Word> = Vec::new();
         for (a, b) in vad::windows(&spoken, most) {
@@ -297,22 +310,34 @@ fn hear(ear: &mut dyn Ear, audio: &[f32], voice: &[f32], spoken: &[(usize, usize
     Ok(out)
 }
 
-/// Sounds people make while they think, as models write them.
-const FILLERS: &[&str] = &["um", "umm", "uhm", "uh", "uhh", "er", "erm", "hm", "hmm", "mm", "mmm", "mhm", "ah", "eh", "äh", "ähm", "öh", "euh", "eh", "ehm"];
+/// Sounds people make while they think, as models write them, that are a word in no language it knows.
+const FILLERS: &[&str] = &["uh", "uhh", "uhm", "umm", "erm", "hmm", "mmm", "äh", "ähm", "öh", "öhm", "euh", "ehm"];
+/// Those that are words elsewhere, such as um in German and Portuguese and
+/// er in German, Dutch and Danish: fillers only where the speech is English.
+const ENGLISH_FILLERS: &[&str] = &["um", "er", "ah", "eh", "hm", "mm", "mhm"];
+/// Common words of English that are none of the other languages, and common words of those.
+const ENGLISH: &[&str] = &["the", "and", "that", "you", "this", "with", "have", "it's", "i'm", "they", "what", "because", "from", "there"];
+const OTHERS: &[&str] = &["und", "ist", "nicht", "ich", "das", "der", "ein", "zu", "que", "não", "uma", "para", "é", "da", "os", "het", "een", "niet", "ik", "og", "det", "ikke", "jeg", "en", "de", "van", "sie", "wir", "es"];
 
 /// What to say of each word beside what it is: a filler, a word broken off,
 /// or one said again at once.
 pub fn marks(words: &[Word]) -> Vec<Option<Mark>> {
-    let bare = |w: &Word| w.text.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let bare: Vec<String> = words.iter().map(|w| w.text.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string()).collect();
+    // Known to be English by the words around it, and not only likely.
+    let english = |i: usize| {
+        let around = &bare[i.saturating_sub(20)..(i + 21).min(bare.len())];
+        let of = |list: &[&str]| around.iter().filter(|w| list.contains(&w.as_str())).count();
+        of(ENGLISH) >= 3 && of(ENGLISH) > 3 * of(OTHERS)
+    };
     (0..words.len())
         .map(|i| {
-            let word = bare(&words[i]);
+            let word = bare[i].as_str();
             let next = words.get(i + 1);
-            if FILLERS.contains(&word.as_str()) {
+            if FILLERS.contains(&word) || ENGLISH_FILLERS.contains(&word) && english(i) {
                 Some(Mark::Filler)
             } else if words[i].text.ends_with(['-', '–', '—']) {
                 Some(Mark::BrokenOff)
-            } else if next.is_some_and(|n| bare(n) == word && n.start.saturating_sub(words[i].end) < RATE as usize) {
+            } else if next.is_some_and(|n| bare[i + 1] == word && n.start.saturating_sub(words[i].end) < RATE as usize) {
                 Some(Mark::Repeat)
             } else {
                 None
@@ -332,9 +357,21 @@ mod tests {
     #[test]
     fn fillers_repeats_and_broken_words_are_marked() {
         let s = RATE as usize;
-        let said = [word("Um,", 0, 100), word("I", 200, 300), word("I", 400, 500), word("wan-", 600, 700), word("want", 800, 900), word("it.", s, s + 10), word("It", 3 * s, 3 * s + 10)];
+        let said = [word("Uhm,", 0, 100), word("I", 200, 300), word("I", 400, 500), word("wan-", 600, 700), word("want", 800, 900), word("it.", s, s + 10), word("It", 3 * s, 3 * s + 10)];
         let m = marks(&said);
         assert_eq!(m, [Some(Mark::Filler), Some(Mark::Repeat), None, Some(Mark::BrokenOff), None, None, None], "a repeat after a pause is another sentence");
+    }
+
+    #[test]
+    fn a_word_of_another_language_is_no_filler() {
+        let marked = |text: &str| marks(&text.split(' ').enumerate().map(|(i, w)| word(w, i * 9000, i * 9000 + 8000)).collect::<Vec<_>>()).iter().filter(|m| **m == Some(Mark::Filler)).count();
+        assert_eq!(marked("Er sagt, es ist nicht um neun, und ich bin um zehn da."), 0);
+        assert_eq!(marked("Isso é um dia que não tem um fim."), 0);
+        assert_eq!(marked("Er is een man die niet komt."), 0);
+        // Too little to know the language by.
+        assert_eq!(marked("Um dois três."), 0);
+        assert_eq!(marked("Um, I think that er this is what you have, uh, and they know."), 3);
+        assert_eq!(marked("Ich, äh, bin um zehn da, und das ist, ähm, gut."), 2);
     }
 
     /// Hears speech where the sound is loud, and one word in each window.
@@ -384,6 +421,20 @@ mod tests {
         assert!(listen(RATE, 1, &[0.0; 1000], 300, 0).iter().all(|p| p.2.is_empty()));
     }
 
+    /// A word that begins just before a piece ends is heard whole, with the next.
+    #[test]
+    fn a_word_across_the_end_of_a_piece_is_whole() {
+        for early in [20, 60, 100, 180, 240, 300, 450, 520, 700] {
+            let start = PIECE - early * RATE as usize / 1000;
+            let pcm: Vec<f32> = (0..PIECE + 3 * RATE as usize).map(|n| if (start..start + 9600).contains(&n) || (80_000..90_000).contains(&n) { 0.3 } else { 0.0 }).collect();
+            let all = listen(RATE, 1, &pcm, 9000, 0);
+            let words: Vec<&Word> = all.iter().flat_map(|p| &p.2).collect();
+            assert_eq!(words.len(), 2, "{early} ms: {words:?}");
+            assert!(words[1].start.abs_diff(start) <= 800 && words[1].end.abs_diff(start + 9600) <= 1600, "{early} ms: {words:?}, not {start}");
+            assert!(all.windows(2).all(|p| p[0].1 == p[1].0));
+        }
+    }
+
     /// Says nothing at all when it is let in on speech that has begun, as the model can.
     struct Shy;
     impl Ear for Shy {
@@ -405,7 +456,7 @@ mod tests {
         let loud = |n: usize| (n < 15 * s && n % (5 * s) < 4 * s) || (24 * s..33 * s).contains(&n);
         let audio: Vec<f32> = (0..35 * s).map(|n| if loud(n) { 0.3 } else { 0.0 }).collect();
         let voice = Shy.voice(&audio, &|| false).unwrap();
-        let spoken = vad::stretches(&voice, audio.len(), &vad::Rules::default());
+        let spoken = vad::stretches(&voice, audio.len(), &vad::Rules::default(), false);
         let near = |w: &Word, at: usize| w.start.abs_diff(at * s) < s / 10;
         let three = hear(&mut Shy, &audio, &voice, &spoken, (0, 15 * s), AGAIN, &|| false).unwrap();
         assert!(three.len() == 3 && near(&three[0], 0) && near(&three[1], 5) && near(&three[2], 10), "{three:?}");

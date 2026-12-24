@@ -59,8 +59,9 @@ impl Default for Rules {
 
 /// Stretches of speech as sample ranges `start .. end` of audio `len`
 /// samples long, in order and never overlapping, from per-step
-/// probabilities.
-pub fn stretches(probs: &[f32], len: usize, rules: &Rules) -> Vec<(usize, usize)> {
+/// probabilities. When `more` sound follows, one that is not over is there
+/// however short it is still.
+pub fn stretches(probs: &[f32], len: usize, rules: &Rules, more: bool) -> Vec<(usize, usize)> {
     let ms = |m: usize| m * RATE as usize / 1000;
     let (min_speech, min_silence, pad, max_speech) = (ms(rules.min_speech_ms), ms(rules.min_silence_ms), ms(rules.pad_ms), ms(rules.max_speech_ms));
     let mut out: Vec<(usize, usize)> = Vec::new();
@@ -96,7 +97,7 @@ pub fn stretches(probs: &[f32], len: usize, rules: &Rules) -> Vec<(usize, usize)
             }
         }
     }
-    if let Some(s) = start.filter(|s| len - s > min_speech) {
+    if let Some(s) = start.filter(|s| more || len - s > min_speech) {
         out.push((s, len));
     }
     // Pad each stretch, never into the one before.
@@ -146,7 +147,7 @@ mod tests {
         p[25] = 0.1;
         p[26] = 0.1;
         let len = 100 * HOP;
-        let got = stretches(&p, len, &Rules::default());
+        let got = stretches(&p, len, &Rules::default(), false);
         let pad = 30 * 16;
         assert_eq!(got, vec![(10 * HOP - pad, 40 * HOP + pad), (80 * HOP - pad, len)]);
     }
@@ -154,7 +155,7 @@ mod tests {
     #[test]
     fn a_long_stretch_is_cut_at_the_longest_the_model_takes() {
         let p = vec![0.9f32; 2000];
-        let got = stretches(&p, 2000 * HOP, &Rules::default());
+        let got = stretches(&p, 2000 * HOP, &Rules::default(), false);
         assert!(got.len() >= 3, "{got:?}");
         assert!(got.iter().all(|(s, e)| e - s <= 20 * 16_000 + HOP + 2 * 30 * 16), "{got:?}");
         assert!(got.windows(2).all(|w| w[0].1 <= w[1].0));

@@ -39,6 +39,10 @@ pub struct Parakeet {
 impl Parakeet {
     /// Load the model from the models folder.
     pub fn load(dir: &Path) -> Result<Parakeet> {
+        // Another list of words would be read without complaint, and give other words.
+        if let Some(e) = super::damaged(dir, VOCAB) {
+            return Err(e);
+        }
         let text = std::fs::read_to_string(dir.join(VOCAB)).map_err(|e| Error::new(Code::Io, format!("reading the model's vocab.txt: {e}")))?;
         let mut vocab: Vec<String> = Vec::new();
         for line in text.lines() {
