@@ -423,7 +423,8 @@ fn a_hidden_part_is_neither_seen_nor_heard() {
     let text = std::fs::read_to_string(s.root.join("cut.otio")).unwrap();
     assert!(text.contains("a1") && !text.contains("\"a2") && !text.contains("\"b2") && otio["report"].to_string().contains("group part 2"), "{otio}");
     let wav = s.call("render_audio", json!({ "output": "again.wav" })).unwrap();
-    assert!(!wav.to_string().contains("1000"), "{wav}");
+    // A track aside has a number from 1000 on; a hash may have those digits too.
+    assert!(!wav.to_string().contains("track\":1000"), "{wav}");
     assert!(s.call("render_verify", json!({})).unwrap()["identical"] == true);
 
     // Hidden at the end, the film keeps its length and nobody is told of black frames.

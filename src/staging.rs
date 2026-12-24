@@ -40,6 +40,10 @@ pub struct Staging {
     /// The group it is in, as a path. See [`crate::groups`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// How long the shutter is open, in degrees of a frame: the keys that move
+    /// the layer blur it. Absent: what the innermost group round it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<u32>,
     /// What is done to the layer's picture once it is drawn, in order: as on a
     /// clip, with the layer's box as the picture.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -72,6 +76,7 @@ impl Default for Staging {
             hidden: false,
             locked: false,
             group: None,
+            shutter: None,
             effects: Vec::new(),
             keyframes: Vec::new(),
         }
@@ -236,6 +241,7 @@ pub(crate) fn motion_within(state: &State, op: &Op) -> Result<Option<(Op, String
 /// The rules of a layer's staging, whatever made it. Pure: replay runs it too.
 pub(crate) fn check(layer: &Layer) -> Result<()> {
     let (id, Some(s)) = (layer.id(), layer.staging()) else { return Ok(()) };
+    crate::shutter::valid(s.shutter)?;
     let limit = Time::int(MAX_SECONDS);
     let fine = |t: Time| t.den() <= 1_000_000;
     if s.start.is_negative() || s.start > limit || !fine(s.start) {

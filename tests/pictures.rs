@@ -506,7 +506,7 @@ fn a_clear_picture_stays_clear_in_a_block_wipe() {
 #[test]
 fn a_dissolve_between_photos_of_other_shapes_leaves_nothing_behind() {
     let mut s = Studio::new("shapes");
-    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=0xff0000:s=90x180:d=1", "-frames:v", "1", "-pix_fmt", "rgb24", "tall.png"]);
+    ffmpeg(&s.root.0, &["-f", "lavfi", "-i", "color=c=0xff0000:s=90x180:d=1,format=rgb24", "-frames:v", "1", "-pix_fmt", "rgb24", "tall.png"]);
     let (blue, green, tall) = (s.import("blue.mkv"), s.import("green.png"), s.import("tall.png"));
     s.edit(json!([clip("a", &green, 0, 0, 2), clip("b", &tall, 0, 2, 2), clip("v", &blue, 0, 4, 2), clip("c", &tall, 0, 6, 2),
         { "op": "add_transition", "id": "photos", "transition": "dissolve", "from": "a", "to": "b", "before": "1/2", "after": "1/2" },

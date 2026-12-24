@@ -47,7 +47,7 @@ fn built_in_files_keep_their_hashes() {
     assert_eq!(
         held,
         [
-            ("colour_adjust", "9daa29ce38f6a4ff"),
+            ("colour_adjust", "2b8e03620e13d7f0"),
             ("glow", "64df6ac2b02a3a33"),
             ("soft_shadow", "3c285cffc5bbf174"),
             ("block_wipe", "76fe5281cc0f52cc")
@@ -564,6 +564,7 @@ fn a_pixel_of_a_layer_is_the_same_in_any_window() {
                         blur: 0.0,
                         over: 0,
                         looks,
+                        smear: Vec::new(),
                     }],
                 )
                 .unwrap();

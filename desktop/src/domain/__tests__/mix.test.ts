@@ -1,4 +1,4 @@
-import { levelAt, masterAmp, MAX_VOICES, mixAt } from "../mix";
+import { clipDbAt, levelAt, masterAmp, MAX_VOICES, mixAt } from "../mix";
 import type { Clip, MediaAsset, Sequence, Track, TrackRole } from "../types";
 
 // 10 frames and 10 samples a second: frame n is sample n, so every edge is easy to count.
@@ -59,6 +59,22 @@ describe("preview mix levels, as the engine mixes (docs/audio.md)", () => {
     expect(levelAt(s, c, at(15), RATE)).toBeCloseTo(0.5 * g, 12);
     expect(levelAt(s, c, at(19), RATE)).toBeCloseTo((1 - 0.5 / 3) * g, 12);
     expect(levelAt(s, c, at(20), RATE)).toBeCloseTo(g, 12);
+  });
+
+  it("takes the clip's level from its keys, in dB, and not from its gain while there are any", () => {
+    const keys = [{ at: 1, db: -20, ease: "linear" as const }, { at: 2, db: 0, ease: "linear" as const }, { at: 3, db: -40, ease: "ease_in" as const }];
+    const c = sound("a", "A1", 5, 40, { ...flat, gainDb: 12, keys });
+    const s = seqOf([track("A1", "audio", { gainDb: -3 })], [c]);
+    const level = (sec: number) => 20 * Math.log10(levelAt(s, c, at(5 + sec * RATE), RATE)) + 3;
+    // Held before the first and after the last; a quarter of the way in time with ease_in is a sixteenth in dB.
+    expect([0, 1, 1.5, 2, 2.5, 3, 3.9].map((t) => +level(t).toFixed(9))).toEqual([-20, -20, -10, 0, -10, -40, -40]);
+  });
+
+  it("keeps an ease that runs past its key within -120 and 24 dB, and reads keys outside the clip", () => {
+    const keys = [{ at: -1, db: -20, ease: "linear" as const }, { at: 3, db: 24, ease: "back" as const }];
+    const lv = { ...flat, keys };
+    expect(Math.max(...Array.from({ length: 41 }, (_, i) => clipDbAt(lv, -1 + i / 10)))).toBe(24);
+    expect(clipDbAt({ ...flat, keys: [keys[0]!, { ...keys[1]!, ease: "linear" }] }, 0)).toBe(-9);
   });
 
   it("ducks a track over the attack before a voice clip and the recovery after it", () => {

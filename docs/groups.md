@@ -123,6 +123,8 @@ A group's opacity and its effects are of everything in it together, footage incl
 
 A transition that mixes a clip of the group with one outside is refused too, when it is made by an effect file or one of the two is a photo or a video with transparency. A dissolve from one video to another is fine.
 
+**Motion blur** is of the one picture too: with `shutter` in [`set_shutter`](effects-keyframes-transitions.md#motion-blur) on the group, all of it, footage included, blurs along the way the group's own keys take it. This comes before its effects and its opacity, needs a canvas of its own, larger than the picture by what the movement brings in, and lets others lie in between.
+
 **Captions** lie over everything. They fade with their groups; its effects, and keys that move it, leave them alone.
 
 **From one part to the next** there is no transition of its own. Let the second begin a little before the first ends, on tracks above it, and give it opacity keys from 0 to 1 over that time. A title of the first part that lies over all clips goes under the second with `below_track`, and the sounds cross with `set_fade`.
@@ -137,4 +139,4 @@ Drawing a group so takes another canvas on the graphics card, 17 MB at 1920 x 10
 
 What is set on a group stays when its last layer leaves, for the next one to enter; `remove_group` clears it.
 
-Contract 0.44.0, 0.52.0 for clips and captions in groups, and 0.54.0 for keyframes of a group with clips and for effects on a group. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.
+Contract 0.44.0, 0.52.0 for clips and captions in groups, 0.54.0 for keyframes of a group with clips and for effects on a group, and 0.55.0 for its motion blur. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.

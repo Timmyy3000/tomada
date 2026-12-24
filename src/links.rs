@@ -129,6 +129,7 @@ impl<'a> Links<'a> {
             Op::SetSpeed { .. } => {
                 let (steps, said) = crate::speed::spread(state, op, rev, nth, check)?;
                 self.said.extend(said);
+                self.said.extend(crate::speed::unasked_pitch(state, op, &steps));
                 Ok(steps)
             }
             Op::AddClip { sound: Some(sound), .. } if *sound != Sound::On(false) => self.placed(tl, op, *sound, rev, nth, check),

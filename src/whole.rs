@@ -9,17 +9,24 @@
 //! each layer, wherever it lay: a film from then that has something in between
 //! is drawn as it was, and so is any frame in which nothing overlaps, to the bit.
 //!
+//! A group with a shutter that its own keys move is one picture too while it
+//! moves, and is blurred as that. Where something lies between its things, each
+//! stretch of them is one, so that is no reason to refuse anything.
+//!
 //! Captions lie over everything. A group's effects and its keys that move it
 //! leave them alone; they fade with it, in one picture with the rest where
 //! nothing else lies between, and by themselves otherwise.
 
-use crate::contract::{Animated, Canvas, Clip, Code, Error, Keyframes, KeyValue, Layer, Rect, Result, State, Stream, Time, Timeline, Transform, TransitionKind, MAX_SCALE, MIN_SCALE};
+use std::ops::Range;
+
+use crate::contract::{Animated, Canvas, Clip, Code, Error, KeyValue, Keyframe, Keyframes, Layer, Rect, Result, State, Stream, Time, Timeline, Transform, TransitionKind, MAX_SCALE, MIN_SCALE};
 use crate::effects::look::{self, Step};
 use crate::footage;
 use crate::groups::{self, within, LayerGroup};
 use crate::pose::Pose;
 use crate::render::Scope;
-use crate::svg;
+use crate::shutter;
+use crate::svg::{self, Affine};
 use crate::timeline::value_at;
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -41,7 +48,7 @@ fn drawn_with(g: &LayerGroup) -> bool {
 
 /// A group that changes how the clips in it are drawn.
 pub(crate) fn changes_clips(g: &LayerGroup) -> bool {
-    !g.keyframes.is_empty() || drawn_with(g)
+    !g.keyframes.is_empty() || drawn_with(g) || g.shutter.is_some()
 }
 
 fn opacity_at(g: &LayerGroup, at: Time) -> Result<f64> {
@@ -52,39 +59,118 @@ fn opacity_at(g: &LayerGroup, at: Time) -> Result<f64> {
     }
 }
 
+/// The groups round a clip, the innermost first.
+pub(crate) fn round<'a>(tl: &'a Timeline, c: &'a Clip) -> impl Iterator<Item = &'a LayerGroup> + 'a {
+    tl.around.iter().rev().filter(|g| c.group.as_deref().is_some_and(|p| within(p, &g.group)))
+}
+
 /// What the groups round a clip do to it at `at`, timeline seconds: where it
 /// lies, how strongly they are drawn, and whether one has effects.
 pub(crate) fn carry(tl: &Timeline, c: &Clip, at: Time, t: &mut Transform) -> Result<(f64, bool)> {
     let (mut faded, mut looked) = (1.0, false);
-    // From the innermost out.
-    for g in tl.around.iter().rev().filter(|g| c.group.as_deref().is_some_and(|p| within(p, &g.group))) {
+    for g in round(tl, c) {
         faded *= opacity_at(g, at)?;
         looked |= drawn_with(g);
-        let (mut by, mut scale, mut rotation) = ((0.0, 0.0), 1.0, 0.0);
-        for lane in &g.keyframes {
-            match (lane.property, value_at(&lane.keys, at)?) {
-                (Animated::Position, KeyValue::Point { x, y }) => by = (x, y),
-                (Animated::Scale, KeyValue::Number(v)) => scale = v.clamp(0.0, MAX_SCALE),
-                // Even ones only are taken where there are clips.
-                (Animated::Scale, KeyValue::Point { x, .. }) => scale = x.clamp(0.0, MAX_SCALE),
-                (Animated::Rotation, KeyValue::Number(v)) => rotation = v,
-                _ => {}
-            }
-        }
-        if (by, scale, rotation) == ((0.0, 0.0), 1.0, 0.0) {
-            continue;
-        }
-        // A clip's place is counted from the middle of the canvas, as the anchor is.
-        let pivot = g.anchor.map_or((0.0, 0.0), |a| (a.x, a.y));
-        let map = Pose::moved((0.0, 0.0), pivot, by, (scale, scale), rotation).map();
-        (t.x, t.y) = svg::point(map, t.x, t.y);
-        if scale <= 0.0 {
-            t.opacity = 0.0;
-        }
-        t.scale = (t.scale * scale).clamp(MIN_SCALE, MAX_SCALE);
-        t.rotation += rotation;
+        moved_by(g, |_| at, t)?;
     }
     Ok((faded, looked))
+}
+
+/// Move a clip as the keys of a group have it, each lane at the time `at` says.
+pub(crate) fn moved_by(g: &LayerGroup, at: impl Fn(&[Keyframe]) -> Time, t: &mut Transform) -> Result<()> {
+    let (by, scale, rotation) = geometry(g, at)?;
+    if (by, scale, rotation) == ((0.0, 0.0), (1.0, 1.0), 0.0) {
+        return Ok(());
+    }
+    // Even ones only are taken where there are clips.
+    let scale = scale.0;
+    // A clip's place is counted from the middle of the canvas, as the anchor is.
+    let pivot = g.anchor.map_or((0.0, 0.0), |a| (a.x, a.y));
+    let map = Pose::moved((0.0, 0.0), pivot, by, (scale, scale), rotation).map();
+    (t.x, t.y) = svg::point(map, t.x, t.y);
+    if scale <= 0.0 {
+        t.opacity = 0.0;
+    }
+    t.scale = (t.scale * scale).clamp(MIN_SCALE, MAX_SCALE);
+    t.rotation += rotation;
+    Ok(())
+}
+
+/// How far a group's keys move, scale and turn it.
+fn geometry(g: &LayerGroup, at: impl Fn(&[Keyframe]) -> Time) -> Result<((f64, f64), (f64, f64), f64)> {
+    let (mut by, mut scale, mut rotation) = ((0.0, 0.0), (1.0, 1.0), 0.0);
+    for lane in g.keyframes.iter().filter(|l| shutter::moves(l.property)) {
+        match (lane.property, value_at(&lane.keys, at(&lane.keys))?) {
+            (Animated::Position, KeyValue::Point { x, y }) => by = (x, y),
+            (Animated::Scale, KeyValue::Number(v)) => scale = (v.clamp(0.0, MAX_SCALE), v.clamp(0.0, MAX_SCALE)),
+            (Animated::Scale, KeyValue::Point { x, y }) => scale = (x.clamp(0.0, MAX_SCALE), y.clamp(0.0, MAX_SCALE)),
+            (Animated::Rotation, KeyValue::Number(v)) => rotation = v,
+            _ => {}
+        }
+    }
+    Ok((by, scale, rotation))
+}
+
+/// A group whose own keys move it while its shutter is open, so that its
+/// picture is blurred as a whole.
+struct Sweep {
+    shutter: u32,
+    /// The groups round it and it itself, the outermost first, each with
+    /// whether this blur is of its keys: its own, and those of the groups
+    /// round it that have no shutter to blur them with.
+    chain: Vec<(LayerGroup, bool)>,
+}
+
+impl Sweep {
+    /// `round`: a group and those it is in, the outermost first.
+    fn of(round: &[&LayerGroup]) -> Option<Sweep> {
+        let shutter = round.iter().rev().find_map(|g| g.shutter)?;
+        let first = round.iter().position(|g| g.shutter.is_some())?;
+        let last = round.len() - 1;
+        let chain: Vec<(LayerGroup, bool)> = round.iter().enumerate().map(|(i, g)| ((*g).clone(), i == last || (first == last && i < last))).collect();
+        let moved = chain.iter().any(|(g, its)| *its && g.keyframes.iter().any(|l| shutter::moves(l.property)));
+        moved.then_some(Sweep { shutter, chain })
+    }
+
+    /// The groups it blurs the keys of.
+    fn carried(&self) -> impl Iterator<Item = &String> {
+        self.chain.iter().filter(|(_, its)| *its).map(|(g, _)| &g.group)
+    }
+
+    /// Its picture at each moment of frame `k`: the maps from the canvas back to where it lies in the frame. Empty: it stands.
+    fn maps(&self, canvas: Canvas, rate: Time, k: i64) -> Result<Vec<Affine>> {
+        let (w, h) = (canvas.width as f64, canvas.height as f64);
+        let (own, frame) = (Time::int(k).over(rate)?, Time::int(1).over(rate)?);
+        let at = |t: Time| -> Result<Affine> {
+            self.chain.iter().try_fold(svg::IDENTITY, |map, (g, its)| {
+                let (by, scale, rotation) = geometry(g, |keys| if *its && t != own { shutter::this_side(keys, own, t, frame) } else { own })?;
+                let pivot = g.anchor.map_or((w / 2.0, h / 2.0), |a| (w / 2.0 + a.x, h / 2.0 + a.y));
+                Ok(svg::compose(map, Pose::moved((0.0, 0.0), pivot, by, scale, rotation).map()))
+            })
+        };
+        let there = at(own)?;
+        if shutter::inverse(there).is_none() {
+            return Ok(Vec::new());
+        }
+        shutter::maps(k, rate, self.shutter, [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)], there, |t| at(*t).unwrap_or(there))
+    }
+}
+
+/// Whether the picture of a group a clip is in is blurred in frame `k`.
+pub(crate) fn sweeps(tl: &Timeline, c: &Clip, canvas: Canvas, k: i64) -> Result<bool> {
+    if c.group.is_none() || tl.around.iter().all(|g| g.shutter.is_none()) {
+        return Ok(false);
+    }
+    let mut chain: Vec<&LayerGroup> = round(tl, c).collect();
+    chain.reverse();
+    for n in 1..=chain.len() {
+        if let Some(sweep) = Sweep::of(&chain[..n]) {
+            if !sweep.maps(canvas, tl.frame_rate, k)?.is_empty() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// The largest the keys of the groups round a clip ever make it, times its own size.
@@ -94,14 +180,16 @@ pub(crate) fn largest(tl: &Timeline, c: &Clip) -> f64 {
         let scale = |v: KeyValue| if let KeyValue::Number(v) | KeyValue::Point { x: v, .. } = v { v } else { 1.0 };
         keys.map(|k| scale(k.value)).reduce(f64::max).unwrap_or(1.0)
     };
-    tl.around.iter().filter(|g| c.group.as_deref().is_some_and(|p| within(p, &g.group))).map(of).product()
+    round(tl, c).map(of).product()
 }
 
 /// The groups of a state that can be one picture, the outer ones first, and
 /// when each begins: its effects read the time from there.
-#[derive(Default)]
 pub(crate) struct Wholes {
     groups: Vec<(LayerGroup, Time)>,
+    /// Beside each: how its picture is blurred as its keys move it.
+    sweeps: Vec<Option<Sweep>>,
+    canvas: Canvas,
 }
 
 /// When a group begins, whatever of it is hidden.
@@ -128,6 +216,8 @@ pub(crate) struct Item<'a> {
     pub bounds: &'a dyn Fn() -> Result<Option<Rect>>,
     /// It and the next plate are mixed, or made into one by a transition.
     pub tied: bool,
+    /// How long the shutter is open for it, and whether keys of its own move it.
+    pub shutter: (Option<u32>, bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,6 +236,8 @@ pub(crate) struct Plan {
     pub lifted: Vec<String>,
     /// Those of them that the caption is in one picture with.
     pub captioned: Vec<String>,
+    /// The groups whose keys blur a whole picture, and not each thing in it.
+    pub carried: Vec<String>,
     /// All that decides how the scopes are drawn, for a cache key.
     pub identity: Vec<u8>,
 }
@@ -156,9 +248,15 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 
 impl Wholes {
     pub fn of(state: &State) -> Result<Wholes> {
-        let groups = state.layer_groups.iter().filter(|g| !g.hidden && as_one(g));
-        let of = groups.map(|g| Ok((g.clone(), began(state, &g.group)?)));
-        Ok(Wholes { groups: of.collect::<Result<_>>()? })
+        let mut out = Wholes { groups: Vec::new(), sweeps: Vec::new(), canvas: state.canvas };
+        for g in state.layer_groups.iter().filter(|g| !g.hidden) {
+            let sweep = Sweep::of(&groups::around(state, Some(&g.group)).collect::<Vec<_>>());
+            if as_one(g) || sweep.is_some() {
+                out.groups.push((g.clone(), began(state, &g.group)?));
+                out.sweeps.push(sweep);
+            }
+        }
+        Ok(out)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -172,10 +270,11 @@ impl Wholes {
         round.map(|(g, _)| opacity_at(g, at)).product()
     }
 
-    /// How a frame with `items` that show, in their order, is drawn at `at`, or at rest.
-    pub fn plan(&self, items: &[Item], at: Option<Time>, files: &look::Files) -> Result<Plan> {
+    /// How a frame with `items` that show, in their order, is drawn as frame `k` of so many a second, or at rest.
+    pub fn plan(&self, items: &[Item], frame: Option<(i64, Time)>, files: &look::Files) -> Result<Plan> {
+        let at = frame.map(|(k, rate)| Time::int(k).over(rate)).transpose()?;
         let mut out = Plan::default();
-        for (g, start) in &self.groups {
+        for ((g, start), sweep) in self.groups.iter().zip(&self.sweeps) {
             let inside: Vec<usize> = (0..items.len()).filter(|i| items[*i].path.is_some_and(|p| within(p, &g.group))).collect();
             let spoken = inside.iter().copied().find(|i| matches!(items[*i].place, Place::Caption(_)));
             let mut inside: Vec<usize> = inside.into_iter().filter(|i| Some(*i) != spoken).collect();
@@ -189,37 +288,31 @@ impl Wholes {
             // Seconds since the group began: moving it in time changes no picture.
             let time = at.map_or(Ok(0.0), |at| at.minus(*start).map(|t| t.as_f64()))?;
             let steps = look::stack(&g.effects, &g.keyframes, at, time, files)?;
-            if steps.is_empty() && fade >= 1.0 {
+            let maps = sweep.as_ref().zip(frame).map_or(Ok(Vec::new()), |(s, (k, rate))| s.maps(self.canvas, rate, k))?;
+            if steps.is_empty() && fade >= 1.0 && maps.is_empty() {
                 continue;
             }
-            // The caption is the last there is.
-            // With a group round this one that is one picture without it, it cannot be in this one.
-            let without = out.lifted.iter().any(|o| within(&g.group, o) && !out.captioned.contains(o));
-            let joins = steps.is_empty() && !without && spoken.is_some_and(|i| i > 0 && inside.last() == Some(&(i - 1)));
+            let plain = steps.is_empty() && fade >= 1.0;
+            // The caption is the last there is. With a group round this one that is one picture without it, or
+            // is blurred, it cannot be in this one.
+            let without = out.lifted.iter().any(|o| within(&g.group, o) && !out.captioned.contains(o)) || out.carried.iter().any(|o| within(&g.group, o));
+            let joins = !plain && steps.is_empty() && !without && spoken.is_some_and(|i| i > 0 && inside.last() == Some(&(i - 1)));
+            let moving = runs_of(&inside);
             inside.extend(spoken.filter(|_| joins));
             let (first, last) = (inside[0], inside[inside.len() - 1]);
-            let mut runs: Vec<(usize, usize)> = Vec::new();
-            for i in &inside {
-                match runs.last_mut() {
-                    Some(run) if run.1 + 1 == *i => run.1 = *i,
-                    _ => runs.push((*i, *i)),
-                }
-            }
+            let runs = runs_of(&inside);
             // Two that are drawn as one are both in it or both not.
             let torn = runs.iter().any(|(a, b)| (*a > 0 && items[a - 1].tied) || items[*b].tied);
             let one = if steps.is_empty() { runs.len() == 1 && last > first && Self::meet(items, first, last)? } else { true };
-            if torn || !one {
+            if torn {
                 continue;
             }
-            out.lifted.push(g.group.clone());
-            out.captioned.extend(joins.then(|| g.group.clone()));
-            for (a, b) in runs {
-                let span = |of: fn(Place) -> Option<usize>| {
-                    let places = || items[a..=b].iter().filter_map(|i| of(i.place));
-                    places().min().zip(places().max()).map_or(0..0, |(from, to)| from..to + 1)
-                };
-                let plates = span(|p| if let Place::Plate(i) = p { Some(i) } else { None });
-                let mut groups = span(|p| if let Place::Group(i) | Place::Caption(i) = p { Some(i) } else { None });
+            if one && !plain {
+                out.lifted.push(g.group.clone());
+                out.captioned.extend(joins.then(|| g.group.clone()));
+            }
+            for (a, b) in runs.into_iter().filter(|_| one && !plain) {
+                let (plates, mut groups) = spans(&items[a..=b]);
                 if joins {
                     // However many it takes to draw the caption.
                     groups.end = usize::MAX;
@@ -232,10 +325,31 @@ impl Wholes {
                     out.identity.extend((id.len() as u64).to_le_bytes());
                     out.identity.extend(id);
                 }
-                out.scopes.push(Scope { plates, groups, steps: steps.clone(), fade: fade as f32 });
+                out.scopes.push(Scope { plates, groups, steps: steps.clone(), fade: fade as f32, smear: Vec::new() });
+            }
+            // Under its effects and its opacity: what its keys move goes by, and not what is done to the picture.
+            let Some(sweep) = sweep.as_ref().filter(|_| !maps.is_empty()) else { continue };
+            if self.alone(items, &moving, &g.group, sweep.shutter) {
+                continue;
+            }
+            out.carried.extend(sweep.carried().cloned());
+            for (a, b) in moving {
+                let (plates, groups) = spans(&items[a..=b]);
+                out.identity.extend([a as u64, b as u64, maps.len() as u64].iter().flat_map(|v| v.to_le_bytes()));
+                out.identity.extend(maps.iter().flatten().flat_map(|v| v.to_le_bytes()));
+                out.scopes.push(Scope { plates, groups, steps: Vec::new(), fade: 1.0, smear: maps.clone() });
             }
         }
         Ok(out)
+    }
+
+    /// Whether all there is of a group is one thing that nothing else moves in it: its own blur is that of the group.
+    fn alone(&self, items: &[Item], runs: &[(usize, usize)], group: &str, shutter: u32) -> bool {
+        let [(a, b)] = runs else { return false };
+        let item = &items[*a];
+        let inner = |g: &LayerGroup| g.group != group && within(&g.group, group) && item.path.is_some_and(|p| within(p, &g.group));
+        let still = |g: &LayerGroup| !g.keyframes.iter().any(|l| shutter::moves(l.property));
+        a == b && item.shutter == (Some(shutter), false) && self.groups.iter().all(|(g, _)| !inner(g) || still(g))
     }
 
     /// Whether any two of a run can overlap.
@@ -254,6 +368,27 @@ impl Wholes {
         }
         Ok(false)
     }
+}
+
+/// The stretches of places next to each other among `inside`, each with its last.
+fn runs_of(inside: &[usize]) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in inside {
+        match runs.last_mut() {
+            Some(run) if run.1 + 1 == *i => run.1 = *i,
+            _ => runs.push((*i, *i)),
+        }
+    }
+    runs
+}
+
+/// The plates and the groups a stretch of items has.
+fn spans(items: &[Item]) -> (Range<usize>, Range<usize>) {
+    let span = |of: fn(Place) -> Option<usize>| {
+        let places = || items.iter().filter_map(|i| of(i.place));
+        places().min().zip(places().max()).map_or(0..0, |(from, to)| from..to + 1)
+    };
+    (span(|p| if let Place::Plate(i) = p { Some(i) } else { None }), span(|p| if let Place::Group(i) | Place::Caption(i) = p { Some(i) } else { None }))
 }
 
 /// The box round a plate as it lies on the canvas, with its soft edge.
@@ -384,7 +519,7 @@ pub(crate) fn changing(state: &State) -> Result<Changing> {
         let clips = footage::clips_in(state, &g.group).map(|c| c.id.clone());
         let cues = footage::cues_in(state, &g.group).map(|c| c.id.clone());
         let layers = state.layers.iter().filter(|l| groups::of(l).is_some_and(|p| within(p, &g.group))).map(|l| l.id().to_string());
-        let how = serde_json::to_string(&(g.anchor, &g.keyframes, &g.effects)).expect("a group serialises");
+        let how = serde_json::to_string(&(g.anchor, &g.keyframes, &g.effects, g.shutter)).expect("a group serialises");
         out.push((how, start, end, clips.chain(cues).chain(layers).collect()));
     }
     Ok(out)

@@ -16,7 +16,7 @@ const FINE_BELOW = 30;
 /** Pixels a press travels before it drags the line; a shorter press is a click on the clip. */
 const CLICK_SLOP = 4;
 
-type Kind = "clip" | "level" | "start" | "end" | "ramp";
+type Kind = "clip" | "level" | "start" | "end" | "ramp" | "keyed";
 interface Drag {
   kind: Kind;
   id?: string;
@@ -40,6 +40,7 @@ export const fmt = (db: number) => {
  * 10D: a sound clip's volume line over its waveform: the clip's gain, and each level change as a plateau with ramps.
  * A selected clip has it, and the one pointed at. The flat line drags the whole clip's gain, a plateau its change's
  * relative gain, outer dots its edges and inner dots both ramps together. One edit per drag; Escape cancels.
+ * Where keyframes set the clip's level, the line only shows its course, and a press on it says so.
  */
 export function GainLine({
   clipId,
@@ -102,6 +103,7 @@ export function GainLine({
 
   const move = (e: ReactPointerEvent<SVGElement>) => {
     if (!drag) return;
+    if (drag.kind === "keyed") return setDrag({ ...drag, x: e.clientX, y: e.clientY });
     if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < CLICK_SLOP) return;
     drag.moved = true;
     const [x, y] = [e.clientX, e.clientY];
@@ -130,7 +132,7 @@ export function GainLine({
     const d = drag;
     setDrag(null);
     if (!d || cancelled.current) return;
-    if (!d.moved) return onSelect?.();
+    if (!d.moved || d.kind === "keyed") return onSelect?.();
     if (d.kind === "clip") {
       if (d.lv.gainDb !== levels.gainDb) onCommit({ type: "clipGain", clipId, gainDb: d.lv.gainDb }, `Change clip volume to ${fmt(d.lv.gainDb)}`);
       return;
@@ -168,12 +170,14 @@ export function GainLine({
     <>
     <svg className={styles.gain} width={width} height={bottom + 2} data-editable={editable || undefined} aria-hidden>
       <path className={styles.gainPath} d={path} />
+      {editable && lv.keys && <path className={styles.gainHit} d={path} fill="none" data-gain="keyed" {...handlers("keyed")} />}
       {editable &&
+        !lv.keys &&
         flats
           .filter(([a, b]) => b > a)
           .map(([a, b]) => <line key={`f${a}`} className={styles.gainHit} x1={X(a)} x2={X(b)} y1={Y(lv.gainDb)} y2={Y(lv.gainDb)} data-gain="clip" {...handlers("clip")} />)}
       {lv.gains.map((g) => {
-        if (!g.id) return null;
+        if (!g.id || lv.keys) return null;
         const plateau = lv.gainDb + g.gainDb;
         const e0 = g.offset;
         const e1 = g.offset + g.duration;
@@ -189,7 +193,12 @@ export function GainLine({
         );
       })}
     </svg>
-    {drag && (
+    {drag?.kind === "keyed" && (
+      <PointerReadout x={drag.x} y={drag.y} detail="Ask your agent to change it">
+        Keyframes set this volume
+      </PointerReadout>
+    )}
+    {drag && drag.kind !== "keyed" && (
       <PointerReadout x={drag.x} y={drag.y} detail={change && `${fmt(lv.gainDb + change.gainDb)} total`}>
         {change ? `${fmt(change.gainDb)} change` : fmt(lv.gainDb)}
       </PointerReadout>

@@ -103,6 +103,9 @@ describe("what an agent's change did", () => {
     expect(part.marks.get("s")).toEqual({ level: true, parts: [[60, 180]] });
     expect(part.span).toEqual([60, 180]);
     expect(says(at([]), at([], -4.5))).toBe("made “voice.wav” 4.5 dB quieter");
+    const keyed = film([clip("s", 0, 300, { trackId: "a1", assetId: "voice", levels: { gains: [], fadeIn: 0, fadeOut: 0, gainDb: 0, keys: [{ at: 1, db: -9, ease: "linear" }] } })]);
+    expect(work(at([]), keyed)!.marks.get("s")).toEqual({ level: true });
+    expect(says(at([]), keyed)).toBe("changed how loud “voice.wav” is");
   });
 
   it("lights up the sound of a track made louder, by its name, and says what else happened to a track", () => {

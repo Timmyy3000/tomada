@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.54.0";
+pub const CONTRACT_VERSION: &str = "0.55.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -595,6 +595,11 @@ pub struct Clip {
     /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<Time>,
+    /// Video clips: how long the shutter is open, in degrees of a frame. The
+    /// clip's own keys then blur it as they move it. Absent: no motion blur.
+    /// See [`Op::SetShutter`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<u32>,
     /// The group it is in, a path as a layer's: a part of the film that is
     /// moved as one. See [`Op::GroupRange`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1653,6 +1658,22 @@ pub enum Op {
         opacity: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
+    },
+    /// Motion blur of a video clip or picture, a text or vector layer, or
+    /// everything in a group that has none of its own: how long the shutter is open, in
+    /// degrees of the time a frame lasts. 180 is what a film camera has, 360 the most, 0 off.
+    ///
+    /// Only keys of position, scale and rotation blur a thing, a layer's own
+    /// and those of the groups it is in. What a motion moves inside a layer is
+    /// not blurred by it; its `blur` is softness, comes first, and both can be used.
+    SetShutter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        shutter: u32,
     },
     /// Adds an effect to a video clip's stack, at `index` (default: the end,
     /// where it applies last). `id` is assigned when omitted and must be
@@ -2754,6 +2775,11 @@ pub enum Request {
         end: Option<Time>,
     },
     CacheStatus {},
+    /// How to use Tomada, a topic at a time; without one, the topics.
+    Guide {
+        #[serde(default)]
+        topic: Option<String>,
+    },
     AppSession {},
     ProjectWatch {
         project: String,
@@ -2933,6 +2959,16 @@ pub enum Request {
     },
 }
 
+/// A part of the guide for agents. See [`Request::Guide`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Guide {
+    /// Absent: `text` is the list of topics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// Markdown.
+    pub text: String,
+}
+
 /// Tools an app calls by name and an agent has no use for: served like the
 /// others, and left out of `tools/list`.
 pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff"];
@@ -2981,6 +3017,7 @@ pub const TOOLS: &[&str] = &[
     "project_watch",
     "project_unwatch",
     "timeline_diff",
+    "guide",
 ];
 
 // ------------------------------------------------------------------ results

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased, with contract 0.55.0
+
+- **Motion blur.** `set_shutter` with `shutter` 180 blurs a clip, a picture, a text or a drawing along the way its own keys move, scale and turn it, as a film camera would. It is one number for each, or for a whole group, and off until it is set. What stands still is drawn as before. See [motion blur](docs/effects-keyframes-transitions.md#motion-blur).
+- **A group blurs as one picture.** With `set_shutter` on a group, what its own keys move blurs as a whole, its clips and layers together.
+- Contract 0.55.0. An older engine answers `newer_format` for a project with motion blur.
+
 ## Unreleased, with contract 0.54.0
 
 - **A part of a film fades as one picture.** A group's opacity keys are of all of it together, clips included: nothing in it shows through anything else any more. In an older film that changes a frame only where layers of a faded group overlap.
@@ -12,30 +18,33 @@
 - **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).
 - Such a group is hidden, with its sound silent, locked, trimmed, renamed, taken apart and removed like one of layers.
 - `move_group` and `set_speed` with `push` move what comes later along, whole parts with their captions and titles.
+- Your agent can look up how to do things in Tomada, and what to tell you when Windows, your screen or a download is in the way. The same guide is in [Tomada for agents](docs/agent-guide.md).
+- Ask for warmer or cooler colours and see the difference. An effect that's already on a clip keeps its look.
 - Contract 0.52.0. An older engine answers `newer_format` for a project with clips or captions in a group.
 
 ## Unreleased, with contract 0.51.0
 
-- **Faster, slower and backwards.** `set_speed` plays a clip with its sound at any speed from 1/100 to 100, backwards below 0, or makes it last exactly as long as you say. The pitch follows, as from a tape. See [speed](docs/speed.md).
+- **Faster, slower and backwards.** `set_speed` plays a clip with its sound at any speed from 1/100 to 100, backwards below 0, or makes it last exactly as long as you say. The pitch follows, as from a tape, and the reply says so. See [speed](docs/speed.md).
 - **Freeze a frame.** `set_speed` with `speed` 0 holds a frame of a clip for as long as you say, from its middle or its end. The sound goes on under it, or waits. See [speed](docs/speed.md).
+- The sound of a clip at an odd speed, or set to an exact length, is ready up to eight times sooner while it plays: how it is resampled is worked out once and not for every half second. Every sample is the one it was.
 - Contract 0.51.0. An older engine answers `newer_format` for a project with a clip that has a speed or holds a frame.
 
-## Unreleased
+## 0.5.0 (24 December 2026)
 
-- **A soft background without the person in it.** `background_blur` on a mask shows what it hides after all, blurred as if the person were not there: no dark glow round them. One clip, one matte, one number, which takes keys for a focus pull. With `background_only` it goes under words that stand behind the person. See [masks](docs/masks.md).
-- **No rim of the old room round a cutout.** `clean_edge` gives the part see-through edge of a mask the person's own colour, and makes soft hair of the steps of a coarse matte. `matte_make` asks for it in the mask it returns; a mask set before stays as it was.
-- **Picture and sound as one.** `add_clip` with `sound` places a file's picture and its sound, linked: moving, trimming, splitting, joining or removing one does it to both, in one step. `alone` changes one, `link_clips` links and separates. See [linked clips](docs/linked-clips.md).
-- **An overlay with its sound, from one file.** A video with transparency, such as ProRes 4444 or VP9 in WebM, is drawn with it: over the tracks below, in frames, the live preview and exports. It took a file for the picture, one for the mask and one for the sound. A clip an older version added stays the rectangle it was: add it again to change that. See [videos with transparency](docs/pictures.md#videos-with-transparency).
-- `history_list` names the fields a step changed, such as `update_text subtitle (color, size_px, y)`, of steps with a label and of undos too.
-- `colour_adjust` takes a `temperature` from -3 to 3, three times as warm or cool as before. Every value up to 1 looks as it did.
-- `add_text` and `update_text` take a font by name, such as `DM Sans 700`: a bundled one, without `asset_import`, or one the project has.
-- Every operation on one clip or layer takes `id` for it, also `set_layer`, `set_clip_gain`, `set_transform` and those of keyframes.
-- Ask your agent for a film at -14 LUFS and get it, even when a few loud moments stand in the way. A limiter takes down only those moments, and the reply says where they are and by how much.
-- When a mix is too loud, your agent now sees which sound is to blame and when.
-- A sound's level can follow keyframes: ask your agent for a slow build, or for music that sinks away.
-- **Captions in your colours.** `set_caption_style` takes `color`, `outline_color` and `outline_width`, for all captions or for one. The outline lies behind the letters and has round corners. See [captions](docs/captions.md).
-- Move several captions in one edit, in any order. They may overlap between two operations of one `edit_apply`, and only its result is judged. If two still overlap at the end, the refusal names both and their times.
-- Contract 0.50.0. An older engine answers `newer_format` for a project with linked clips, a video with transparency, a mask with `background_blur`, `background_only` or `clean_edge`, level keyframes on a sound, or captions with a colour or an outline. So it may for one whose captions overlapped on the way through an edit.
+A clip and its sound stay together as you edit.
+
+- Move, trim, split or delete either one and the other follows.
+- Hold **Alt** and drag an edge to start the sound before the picture.
+- Choose colours and outlines for one caption or all of them.
+- Ask for a blurred background without a shadow of the person in it.
+- Lay a transparent ProRes 4444 or VP9 video over your footage, with its sound, from one file.
+- Ask your agent to find loud peaks and show you which clips they come from.
+- Ask for YouTube loudness on export, or for music that swells and sinks when you want it to.
+- See how much of your processor, memory and graphics card Tomada uses in **Settings > Monitoring**.
+
+**Keep a copy of your project before you edit.** Moving, trimming or splitting a clip with its sound links them, so this affects most projects you edit. Once a project uses linked clips, transparent video, the new cutout settings, volume keyframes or captions with a colour or outline, 0.4.2 can't open it. Undoing the edit won't change that.
+
+Read the [release notes](docs/releases/v0.5.0.md) for how to update and the known limits.
 
 ## 0.4.2 (23 December 2026)
 

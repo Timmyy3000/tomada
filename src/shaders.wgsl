@@ -101,6 +101,47 @@ fn fs_plate_alpha(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return mix(mix(a, b, f.x), mix(c, e, f.x), f.y) * (cover * plate.look.y);
 }
 
+// Either of them at every moment of an open shutter: the mean of what they
+// would be, premultiplied. `plate` is as above but for where it lies, which is
+// two of `at` for each moment: how a canvas offset goes back into the picture,
+// and then where the picture's centre is drawn and its scale.
+struct Moving {
+    plate: Plate,
+    count: vec4<f32>, // how many moments; 1 when the picture has an alpha
+    at: array<vec4<f32>, 128>,
+};
+@group(0) @binding(0) var<uniform> moving: Moving;
+
+@fragment
+fn fs_plate_moving(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = moving.plate;
+    let hi = p.sizes.xy - vec2<f32>(1.0, 1.0);
+    let n = i32(moving.count.x);
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < n; k = k + 1) {
+        let back = moving.at[k * 2];
+        let lies = moving.at[k * 2 + 1];
+        let d = pos.xy - lies.xy;
+        let q = vec2<f32>(back.x * d.x + back.y * d.y, back.z * d.x + back.w * d.y) + p.centres.zw;
+        let inside = min(min(q.x, p.sizes.z - q.x), min(q.y, p.sizes.w - q.y)) * lies.z;
+        let cover = clamp(inside + 0.5, 0.0, 1.0);
+        if (cover <= 0.0) {
+            continue;
+        }
+        let s = clamp(q * (p.sizes.xy / p.sizes.zw) - vec2<f32>(0.5, 0.5), vec2<f32>(0.0, 0.0), hi);
+        let i0 = floor(s);
+        let f = s - i0;
+        let i1 = min(i0 + vec2<f32>(1.0, 1.0), hi);
+        let a = textureLoad(plate_tex, vec2<i32>(i32(i0.x), i32(i0.y)), 0);
+        let b = textureLoad(plate_tex, vec2<i32>(i32(i1.x), i32(i0.y)), 0);
+        let c = textureLoad(plate_tex, vec2<i32>(i32(i0.x), i32(i1.y)), 0);
+        let e = textureLoad(plate_tex, vec2<i32>(i32(i1.x), i32(i1.y)), 0);
+        let texel = mix(mix(a, b, f.x), mix(c, e, f.x), f.y);
+        sum = sum + vec4<f32>(texel.rgb, select(1.0, texel.a, moving.count.y > 0.5)) * cover;
+    }
+    return sum * (p.look.y / f32(n));
+}
+
 // ---------- coverage accumulation: exact signed area per edge ----------
 //
 // Each instance is one line segment of a flattened outline. Its quad spans from
@@ -269,4 +310,37 @@ fn fs_paste(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_paste_faded(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let t = floor(pos.xy) + paste.margin.xy;
     return textureLoad(layer_tex, vec2<i32>(i32(t.x), i32(t.y)), 0) * paste.margin.z;
+}
+
+// ---------- smear: a layer drawn alone, at every moment of an open shutter ----------
+
+struct Smear {
+    margin: vec4<f32>, // layer texel of canvas pixel (0, 0): x, y; opacity; how many moments
+    // Two for each moment: the rows of the map from the canvas to where the layer was drawn.
+    at: array<vec4<f32>, 128>,
+};
+@group(0) @binding(0) var<uniform> smear: Smear;
+
+// The layer there. Outside its texture there is no ink.
+fn ink(p: vec2<i32>) -> vec4<f32> {
+    let size = vec2<i32>(textureDimensions(layer_tex));
+    if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y) {
+        return vec4<f32>(0.0);
+    }
+    return textureLoad(layer_tex, p, 0);
+}
+
+@fragment
+fn fs_smear(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = i32(smear.margin.w);
+    let at = vec3<f32>(pos.xy, 1.0);
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < n; k = k + 1) {
+        let s = vec2<f32>(dot(smear.at[k * 2].xyz, at), dot(smear.at[k * 2 + 1].xyz, at)) + smear.margin.xy - vec2<f32>(0.5, 0.5);
+        let i = floor(s);
+        let f = s - i;
+        let p = vec2<i32>(i);
+        sum = sum + mix(mix(ink(p), ink(p + vec2<i32>(1, 0)), f.x), mix(ink(p + vec2<i32>(0, 1)), ink(p + vec2<i32>(1, 1)), f.x), f.y);
+    }
+    return sum * (smear.margin.z / f32(n));
 }

@@ -88,11 +88,12 @@ struct OwnGroup {
     blur: f64,
     over: usize,
     looks: Option<Looks>,
+    smear: Vec<crate::svg::Affine>,
 }
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
 /// scale, rotation, opacity and blur, whether it is clear, mixed and halved, and its transition.
-type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>);
+type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>, Vec<crate::shutter::Move>);
 
 /// Which of the two pictures of a transition a plate is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +132,7 @@ impl Frame {
                         [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
                         [p.clear, p.mixed, p.halved],
                         p.join.map(|(step, side)| (step.clone(), side)),
+                        p.moves.to_vec(),
                     )
                 })
                 .collect(),
@@ -145,6 +147,7 @@ impl Frame {
                     blur: g.blur,
                     over: g.over,
                     looks: g.looks.clone(),
+                    smear: g.smear.clone(),
                 })
                 .collect(),
         }
@@ -154,7 +157,8 @@ impl Frame {
         let plates: Vec<Plate> = self
             .plates
             .iter()
-            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed, halved], join)| Plate {
+            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed, halved], join, moves)| Plate {
+                moves,
                 clear: *clear,
                 mixed: *mixed,
                 halved: *halved,
@@ -188,6 +192,7 @@ impl Frame {
                 blur: g.blur,
                 over: g.over,
                 looks: g.looks.clone(),
+                smear: g.smear.clone(),
             })
             .collect();
         renderer.render_in(self.width, self.height, self.background.as_ref(), &plates, &groups, &self.scopes)
@@ -1097,6 +1102,11 @@ fn halvings(plate: &Plate, framed: (f64, f64)) -> u32 {
 /// What of a plate's framed picture, held at `size`, the canvas can show, and
 /// what beside it.
 fn visible(plate: &Plate, canvas: (u32, u32), size: (u32, u32)) -> Area {
+    if !plate.moves.is_empty() {
+        // At any moment the shutter is open.
+        let each = plate.moves.iter().map(|m| visible(&Plate { x: m.x, y: m.y, scale: m.scale, rotation: m.rotation, moves: &[], ..*plate }, canvas, size));
+        return each.reduce(Area::round).expect("it has moments");
+    }
     let (cos, sin) = turn(plate.rotation);
     // The canvas's corners carried back into the picture, and the box round them.
     let (across, down) = (size.0 as f64 / plate.width, size.1 as f64 / plate.height);

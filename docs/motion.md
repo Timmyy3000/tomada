@@ -57,7 +57,7 @@ On Mesa llvmpipe the run takes about seven minutes; a frame with moving type cos
 | `tracking` | text | 0 | Pixels added between clusters, on top of the layer's `tracking_px`. A centred line spreads about its middle. |
 | `camera.scale` | text | 1 | Zoom of the whole line about the centre of one cluster's resting ink. |
 | `trim` | vector | 1 | Fraction of each stroked path drawn, from its start, by length. |
-| `blur` | text, vector | 0 | Gaussian blur of the whole layer, standard deviation in pixels, 0 to 64. See [incremental-rendering.md](incremental-rendering.md#blur). |
+| `blur` | text, vector | 0 | Softness: a Gaussian blur of the whole layer, the same to all sides ([motion blur](effects-keyframes-transitions.md#motion-blur) is `set_shutter`), standard deviation in pixels, 0 to 64. See [incremental-rendering.md](incremental-rendering.md#blur). |
 
 `projection` defaults to the canvas centre and a focal length of 1000 px.
 

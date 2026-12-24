@@ -980,6 +980,7 @@ impl Workspace {
                 blur: 0.0,
                 over: 0,
                 looks: None,
+                smear: Vec::new(),
             }],
         )
     }
