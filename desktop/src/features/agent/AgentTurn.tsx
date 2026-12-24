@@ -48,6 +48,7 @@ const STEP_LABEL: Record<string, string> = {
   effect_create: "Write an effect",
   effect_test: "Try an effect",
   matte_make: "Cut out a person",
+  guide: "Read the guide",
   Read: "Read a file",
   Glob: "Find files",
   Grep: "Search files",
@@ -57,7 +58,7 @@ const STEP_LABEL: Record<string, string> = {
 };
 /** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
 const LOOKS = new Set(
-  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session Read Glob Grep".split(" "),
+  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session guide Read Glob Grep".split(" "),
 );
 /** Whether asking the same again can't do something twice. */
 export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => LOOKS.has(s.tool) && (!s.server || s.server === "tomada"));

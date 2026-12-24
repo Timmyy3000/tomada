@@ -5,7 +5,7 @@ name: npm package
 # is public (docs/npm.md), and on branches that change it.
 on:
   push:
-    branches: ["feat/npm*"]
+    branches: ["feat/npm*", "ci/mac-npm*"]
   workflow_dispatch:
 
 permissions:
@@ -27,6 +27,8 @@ jobs:
         include:
           # As in the installer: with the VC runtime inside, and Windows' own C library.
           - { system: win32-x64, os: windows-latest, target: x86_64-pc-windows-msvc, file: tomada-mcp.exe, flags: "-C target-feature=+crt-static -C link-arg=/NODEFAULTLIB:libucrt.lib -C link-arg=/DEFAULTLIB:ucrt.lib" }
+          # Made on an Intel Mac: GitHub has more of them.
+          - { system: darwin-arm64, os: macos-15-intel, target: aarch64-apple-darwin, file: tomada-mcp, flags: "" }
           # On an old system (2026.12.19-1), as a program made on a new one doesn't start on an older one.
           - { system: linux-x64, os: ubuntu-latest, target: x86_64-unknown-linux-gnu, file: tomada-mcp, flags: "", container: "quay.io/pypa/manylinux_2_28_x86_64@sha256:70ef1f19865cfe172f19bc340a8937d119f29a00822803ae3f1880a6e5ae4de7" }
     runs-on: ${{ matrix.os }}
@@ -36,14 +38,23 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      # Built once for each state of the engine and of this file.
+      # The engine at the pin, the one the apps of this version have. Built once for each pin and each state of this file.
+      - id: pin
+        shell: bash
+        run: |
+          echo "commit=$(sed -nE 's/.*"engineCommit": *"([0-9a-f]{40})".*/\1/p' desktop/engine-pin.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ steps.pin.outputs.commit }}
+          path: engine
+          persist-credentials: false
       - id: engine
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            target/${{ matrix.target }}/release/${{ matrix.file }}
-            target/${{ matrix.target }}/release/THIRD-PARTY.txt
-          key: npm-engine-${{ matrix.system }}-${{ hashFiles('src/**', 'assets/**', 'build.rs', 'Cargo.toml', 'Cargo.lock', '.github/workflows/npm.yml', 'scripts/third_party.py') }}
+            engine/target/${{ matrix.target }}/release/${{ matrix.file }}
+            engine/target/${{ matrix.target }}/release/THIRD-PARTY.txt
+          key: npm-engine-${{ matrix.system }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('.github/workflows/npm.yml', 'scripts/third_party.py') }}
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1, 2026-12-10
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -54,15 +65,16 @@ jobs:
           RUSTFLAGS: ${{ matrix.flags }}
           MACOSX_DEPLOYMENT_TARGET: "13.0"
         shell: bash
+        working-directory: engine
         run: |
           cargo build --locked --release --bin tomada-mcp --target ${{ matrix.target }}
-          "$(command -v python3 || command -v python)" scripts/third_party.py ${{ matrix.target }} > target/${{ matrix.target }}/release/THIRD-PARTY.txt
+          "$(command -v python3 || command -v python)" ../scripts/third_party.py ${{ matrix.target }} > target/${{ matrix.target }}/release/THIRD-PARTY.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm-engine-${{ matrix.system }}
           path: |
-            target/${{ matrix.target }}/release/${{ matrix.file }}
-            target/${{ matrix.target }}/release/THIRD-PARTY.txt
+            engine/target/${{ matrix.target }}/release/${{ matrix.file }}
+            engine/target/${{ matrix.target }}/release/THIRD-PARTY.txt
           if-no-files-found: error
           retention-days: 3
 
@@ -72,6 +84,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
+      apps: ${{ steps.pack.outputs.apps }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -83,7 +96,8 @@ jobs:
       - id: version
         run: echo "version=$(jq -r .version desktop/src-tauri/tauri.conf.json)" >> "$GITHUB_OUTPUT"
       # The apps of this version's release, whose hashes go into the package.
-      - env:
+      - id: pack
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p apps
@@ -93,8 +107,10 @@ jobs:
           for f in apps/*_aarch64.dmg; do [ -f "$f" ] && app+=(--app "darwin-arm64=$f"); done
           node npm/build.mjs --out packages "${app[@]}" \
             --engine win32-x64=engines/npm-engine-win32-x64/tomada-mcp.exe \
+            --engine darwin-arm64=engines/npm-engine-darwin-arm64/tomada-mcp \
             --engine linux-x64=engines/npm-engine-linux-x64/tomada-mcp
           cat packages/tomada/release.json
+          echo "apps=$(jq -r '.files | keys | join(" ")' packages/tomada/release.json)" >> "$GITHUB_OUTPUT"
           mkdir tgz && for d in packages/*/; do npm pack "./$d" --pack-destination tgz; done
           (cd tgz && sha256sum ./*.tgz | tee SHA256SUMS)
           for f in tgz/*.tgz; do echo "== $f"; tar -tvzf "$f"; npm publish --dry-run --ignore-scripts "./$f" 2>&1 | grep -vE '^npm (warn|WARN)'; done
@@ -112,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, ubuntu-22.04]
+        os: [windows-latest, macos-15, ubuntu-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -148,16 +164,26 @@ jobs:
         run: |
           npm install --global --silent @anthropic-ai/claude-code@2.1.353 @openai/codex@0.179.0
           node npm/test/setup.mjs npx -y "$TOMADA"
-      - name: The desktop app
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
+      - name: The desktop app on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' && contains(needs.pack.outputs.apps, 'win32-x64') }}
         run: |
           npx -y "$TOMADA" app --yes
           sleep 15
           tasklist | grep -i -E 'tomada'
           ls -l "$LOCALAPPDATA/Tomada"
-      - name: Where there is no app yet, it says so
-        if: ${{ !cancelled() && runner.os != 'Windows' }}
-        run: "! npx -y $TOMADA app --yes"
+      - name: The desktop app on a Mac
+        if: ${{ !cancelled() && runner.os == 'macOS' && contains(needs.pack.outputs.apps, 'darwin-arm64') }}
+        run: |
+          npx -y "$TOMADA" app --yes
+          sleep 15
+          pgrep -fl /Applications/Tomada.app/Contents/MacOS/tomada-desktop
+          pgrep -fl /Applications/Tomada.app/Contents/MacOS/tomada-mcp
+          screencapture -x "$RUNNER_TEMP/app.png"
+      - name: Where there is no app, it says so
+        if: ${{ !cancelled() && ((runner.os == 'Windows' && !contains(needs.pack.outputs.apps, 'win32-x64')) || (runner.os == 'macOS' && !contains(needs.pack.outputs.apps, 'darwin-arm64')) || runner.os == 'Linux') }}
+        run: |
+          if npx -y "$TOMADA" app --yes > said.txt; then exit 1; fi
+          grep "has no app for" said.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -165,5 +191,32 @@ jobs:
           path: |
             ${{ runner.temp }}/npx/frame.png
             ${{ runner.temp }}/bunx/frame.png
+            ${{ runner.temp }}/app.png
             ${{ runner.temp }}/registry/log.txt
           retention-days: 7
+
+  # An Intel Mac is told in one sentence, and nothing of the person's is touched.
+  intel:
+    needs: pack
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env:
+      npm_config_registry: http://127.0.0.1:4873/
+      TOMADA: tomada@${{ needs.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-packages
+          path: tgz
+      - run: bash npm/test/registry.sh tgz
+      - run: |
+          for command in "" "setup --yes" "app --yes"; do
+            if npx -y "$TOMADA" $command < /dev/null > said.txt 2>&1; then echo "it ran: tomada $command"; exit 1; fi
+            cat said.txt
+            grep -q "needs a Mac with Apple silicon" said.txt
+            if grep -qE "^ +at |Error:" said.txt; then echo "that is an error, not a sentence"; exit 1; fi
+          done
+          if [ -e "$HOME/.claude.json" ] || [ -e "$HOME/.codex/config.toml" ]; then echo "settings were touched"; exit 1; fi

@@ -30,13 +30,13 @@ There’s an early test version for Macs with Apple silicon. The [Mac guide](doc
 
 ## Use it from your agent, without the app
 
-On Windows and Linux, 64-bit, one command connects Tomada to Claude Code or Codex. It shows the change first, and `--undo` takes it back:
+On Windows, Linux (both 64-bit) and Macs with Apple silicon, one command connects Tomada to Claude Code or Codex. It shows the change first, and `--undo` takes it back:
 
 ```sh
 npx tomada setup
 ```
 
-It needs Node 20 or newer. The [package's page](https://www.npmjs.com/package/tomada) says what it downloads and changes. It doesn't run on a Mac yet.
+It needs Node 20 or newer. The [package's page](https://www.npmjs.com/package/tomada) says what it downloads and changes.
 
 ## Try the engine locally
 
@@ -106,4 +106,4 @@ See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit o
 
 ## License
 
-Tomada is available under the [MIT License](LICENSE). The Windows installer also carries FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.5.0.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.
+Tomada is available under the [MIT License](LICENSE). The apps for Windows and Mac also carry FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.6.0.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.

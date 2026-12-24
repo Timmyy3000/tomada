@@ -10,7 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 
 const MOST: usize = 5 << 20;
-const LONGEST: usize = 300;
+/// Room for what a live preview says of a dozen decoders.
+const LONGEST: usize = 3000;
 
 static FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -65,11 +66,14 @@ pub fn open_log_folder(app: tauri::AppHandle) -> Result<(), String> {
     crate::open_folder(&dir)
 }
 
-/// What an engine says of itself on stderr that belongs in the log: the card it draws on, and where it broke. Its other
-/// words can name files.
+/// What an engine says of itself on stderr that belongs in the log: the card it draws on, where it broke, and what a live
+/// preview waited for when no frame came for a while (src/stall.rs, which leaves names out). Its other words can name files.
 pub fn from_engine(said: &str) -> Option<String> {
     if let Some(adapter) = said.strip_prefix("[tomada] adapter: ") {
         return Some(format!("draws on {}", adapter.replace(['\\', '/'], "-")));
+    }
+    if let Some(live) = said.strip_prefix("[tomada] live: ") {
+        return (live.starts_with("no frame for ") || live.contains(" ms without a frame, spent on: ")).then(|| live.into());
     }
     said.contains("panicked at").then(|| "broke (panicked)".into())
 }
@@ -147,10 +151,19 @@ mod tests {
     }
 
     #[test]
-    fn of_an_engines_words_only_the_card_and_that_it_broke() {
+    fn of_an_engines_words_only_the_card_a_stall_and_that_it_broke() {
         assert_eq!(from_engine("[tomada] adapter: AMD Radeon(TM) Graphics | Vulkan | IntegratedGpu").unwrap(), "draws on AMD Radeon(TM) Graphics | Vulkan | IntegratedGpu");
         assert_eq!(from_engine(r"thread 'main' panicked at C:\me\film.rs:3").unwrap(), "broke (panicked)");
         assert_eq!(from_engine("can't read my film.mp4"), None);
+        // As src/stall.rs writes them: whole, however many decoders there are.
+        let decoder = "0123456789ab wanted 312, last 280, started 4100 ms ago, first frame after 390 ms, not used: 90 frames behind";
+        let still = format!("no frame for 512 ms: request 3, frame 612, 13 clips, for 480 ms at: starting a decoder; before that: placing the clips 9 ms; decoders: {}", [decoder; 13].join("; "));
+        let kept = from_engine(&format!("[tomada] live: {still}")).unwrap();
+        assert_eq!(kept, still);
+        assert!(line(&format!("live 21 {kept}"), UNIX_EPOCH).unwrap().ends_with("90 frames behind\n"));
+        let over = "request 3, frame 612, 13 clips: handed over after 1204 ms without a frame, spent on: starting a decoder 1100 ms";
+        assert_eq!(from_engine(&format!("[tomada] live: {over}")).unwrap(), over);
+        assert_eq!(from_engine("[tomada] live: request 3, frame 612: begun 2 ms after it was heard"), None);
     }
 
     #[test]

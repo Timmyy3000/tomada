@@ -1,11 +1,11 @@
 # The npm packages
 
-[`tomada`](https://www.npmjs.com/package/tomada) brings the engine to an agent with one command. The engine itself is in a package for each system, `@tomada/win32-x64` and `@tomada/linux-x64`, of which npm installs the one that fits. `npm/build.mjs` makes them all; the version is the app's, from `desktop/src-tauri/tauri.conf.json`.
+[`tomada`](https://www.npmjs.com/package/tomada) brings the engine to an agent with one command. The engine itself is in a package for each system, `@tomada/win32-x64`, `@tomada/darwin-arm64` and `@tomada/linux-x64`, of which npm installs the one that fits. `npm/build.mjs` makes them all; the version is the app's, from `desktop/src-tauri/tauri.conf.json`.
 
 ## With every release
 
 1. **Publish the app's release on GitHub first,** and have `main` on its commit. The package names the installer with its hash.
-2. **Make and try the packages:** Actions > **npm package** > Run workflow, on `main`. It builds the engines, packs them, and tries them on clean Windows and Linux machines: a first edit with `npx` and `bunx`, `setup` and its undo with the real Claude Code and Codex, and `tomada app`.
+2. **Make and try the packages:** Actions > **npm package** > Run workflow, on `main`. It builds the engine at the pin (`desktop/engine-pin.json`), as the apps have it, for each system, packs it, and tries the packages on clean Windows, Mac and Linux machines: a first edit with `npx` and `bunx`, `setup` and its undo with the real Claude Code and Codex, and `tomada app`.
 3. **Publish them:** when that run is green, Actions > **Publish to npm** > Run workflow, on `main`, with the number of that run (the last part of its address) and the version. The owner approves it. It publishes the same files, the engines first and `tomada` last. If it breaks off, start it again: what is on npm already is left out.
 4. **Look:** `npx tomada@latest --version` says the new version.
 
