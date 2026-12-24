@@ -1,7 +1,7 @@
 import { create, type StoreApi } from "zustand";
 import { clipEnd, sequenceDuration, type EditOp } from "../../domain/edits";
 import { within } from "../../domain/layers";
-import { backwards, behindHold, groupOf, holds, lasting, percent, speedProblem, type Later, type SpeedOp } from "../../domain/speed";
+import { backwards, behindHold, captionInWay, groupOf, holds, lasting, percent, speedProblem, type Later, type SpeedOp } from "../../domain/speed";
 import { framesText } from "../../domain/time";
 import type { Clip, Frames, Id } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
@@ -39,14 +39,16 @@ export function shiftOps({ clips, cues, layers, groups }: Later, by: Frames, fil
   if (!by) return [];
   const alone = <T extends { group?: string }>(all: readonly T[]) => all.filter((o) => !groups.some((g) => within(o.group, g)));
   const clipIds = alone(clips).map((c) => c.id);
+  const spoken = alone(cues);
   const move = (delta: Frames): EditOp[] => [...(clipIds.length ? [{ type: "move" as const, clipIds, delta }] : []), ...groups.map((path) => ({ type: "moveGroup" as const, path, delta }))];
   const beside: EditOp[] = [
     // The furthest first, so that none comes over the next on the way.
-    ...alone(cues).sort((a, b) => (b.start - a.start) * Math.sign(by)).map((c) => ({ type: "cueTime" as const, cueId: c.id, start: c.start + by, end: c.end + by })),
+    ...spoken.sort((a, b) => (b.start - a.start) * Math.sign(by)).map((c) => ({ type: "cueTime" as const, cueId: c.id, start: c.start + by, end: c.end + by })),
     ...alone(layers).map((l) => ({ type: "layers" as const, ids: [l.id], act: { do: "shift" as const, by } })),
   ];
-  const away = film + Math.abs(by);
-  return groups.length && clipIds.length + groups.length > 1 ? [...move(away), ...beside, ...move(by - away)] : [...move(by), ...beside];
+  // Captions can go on after the last clip.
+  const away = Math.max(film, ...cues.map((c) => c.end)) + Math.abs(by);
+  return groups.length && clipIds.length + spoken.length + groups.length > 1 ? [...move(away), ...beside, ...move(by - away)] : [...move(by), ...beside];
 }
 
 export async function setLength(api: Api, clip: Clip, name: string, frames: Frames, push: boolean): Promise<string | null> {
@@ -57,7 +59,10 @@ export async function setLength(api: Api, clip: Clip, name: string, frames: Fram
   if (!seq) return null;
   const by = frames - clip.duration;
   const trim: EditOp = { type: "trim", clipId: clip.id, edge: "end", delta: by };
-  const move = push ? shiftOps(behindHold(seq, clip), by, sequenceDuration(seq)) : [];
+  const later = push ? behindHold(seq, clip) : null;
+  const inWay = later && captionInWay(seq, later, by);
+  if (inWay) return inWay;
+  const move = later ? shiftOps(later, by, sequenceDuration(seq)) : [];
   const next = Math.min(...seq.clips.filter((c) => c.trackId === clip.trackId && c.start >= clipEnd(clip)).map((c) => c.start));
   if (!push && clip.start + frames > next) return "The next clip is in the way. Let the later clips move along.";
   // Out of the way first, or up to it after.

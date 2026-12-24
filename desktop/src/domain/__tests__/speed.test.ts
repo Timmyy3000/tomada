@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit, clipEnd, sequenceDuration } from "../edits";
-import { shiftOps } from "../../features/timeline/speedEdits";
+import { setLength, shiftOps } from "../../features/timeline/speedEdits";
 import { backwards, behindHold, holds, lasting, lengths, nextPercent, percent, room, sourceAt, sourceSpan, speedProblem, speedWords, type SpeedOp } from "../speed";
 import type { Clip, Sequence, Track } from "../types";
 
@@ -111,9 +111,9 @@ describe("the speed of a clip", () => {
     const now = all(applyEdit(film, to(90), () => 400));
     expect(now).toEqual({ v: 0, b: 90, under: 0, late: 100, w: 120, music: 110, free: 200, title: 115, own: 95, early: 10, logo: 100, c0: 5, c1: 92, c2: 125, c3: 160 });
     expect(all(applyEdit(film, to(90, { push: false, clipId: "music" }), () => 400))).toEqual(all(film));
-    // In no group: the groups behind it go, and nothing else.
+    // In no group: the groups behind it go, and with their captions every later one.
     const alone = { ...film, clips: film.clips.map((c) => (c.id === "v" ? clip("v", "V1", 0, 60) : c)) };
-    expect(all(applyEdit(alone, to(90), () => 400))).toMatchObject({ b: 90, under: 30, late: 100, w: 120, music: 110, title: 115, early: 40, c0: 35, c3: 130, logo: 100, free: 200 });
+    expect(all(applyEdit(alone, to(90), () => 400))).toMatchObject({ b: 90, under: 30, late: 100, w: 120, music: 110, title: 115, early: 40, c0: 35, c3: 160, logo: 100, free: 200 });
     // One of them locked: said before it is asked.
     expect(speedProblem({ ...film, layerGroups: [{ path: "fight", locked: true }] }, to(90))).toBe("The group “fight” is locked, so it can’t move along. Unlock it, or let the later clips stay.");
     // A held frame that lasts longer moves the same, as edits: whatever has to pass by what.
@@ -125,6 +125,38 @@ describe("the speed of a clip", () => {
     expect(new Set(by.map(([, d]) => d))).toEqual(new Set([15]));
     expect(by.map(([id]) => id)).toEqual(expect.arrayContaining(["b", "w", "music", "late", "title", "own", "c1", "c2", "c3"]));
     expect(by.map(([id]) => id)).not.toEqual(expect.arrayContaining(["under"]));
+  });
+
+  it("takes later captions along with those of any group that goes, and the groups they are in", async () => {
+    const cue = (id: string, start: number, group?: string) => ({ id, start, end: start + 10, text: `Words of ${id}`, ...(group ? { group } : {}) });
+    const film = (...cues: object[]) =>
+      ({ ...seq([clip("v", "V1", 0, 60), clip("w", "V1", 60, 30, { group: "fight" }), clip("far", "A2", 200, 30, { group: "outro/deep" }), clip("last", "A1", 300, 30, { group: "end" })]), captions: { id: "cc", style: {}, cues } }) as unknown as Sequence;
+    const all = (s: Sequence) => Object.fromEntries([...s.clips, ...s.captions!.cues].map((o) => [o.id, o.start]));
+    // "outro" goes for its caption, which begins before its clip; "end" has none that is later and stays.
+    const cues = [cue("early", 50), cue("mine", 65, "fight"), cue("loose", 80), cue("theirs", 180, "outro"), cue("behind", 240)];
+    const was = all(film(...cues));
+    expect(all(applyEdit(film(...cues), to(90), () => 400))).toEqual({ ...was, w: 90, mine: 95, loose: 110, far: 230, theirs: 210, behind: 270 });
+    // One of a further group whose first caption is the earlier: what lies behind that one goes too.
+    const chain = film(cue("first", 62, "outro"), cue("between", 75), cue("mine", 90, "fight"), cue("theirs", 180, "outro"));
+    expect(all(applyEdit(chain, to(90), () => 400))).toMatchObject({ first: 92, between: 105, mine: 120, theirs: 210, far: 230, last: 300 });
+    // Without captions in the group those of nobody stay.
+    expect(all(applyEdit(film(cue("loose", 80)), to(90), () => 400))).toMatchObject({ w: 90, loose: 80 });
+    // A held frame that is made longer sends the same, one edit after the other, also with a caption after the last clip.
+    const held = applyEdit(film(...cues, cue("after", 500)), { type: "hold", clipId: "v", at: 30, duration: 30 }, () => 400);
+    for (const by of [40, -10]) {
+      const later = behindHold(held, held.clips.find(holds)!);
+      const now = all(applyEdit(held, { type: "batch", ops: shiftOps(later, by, sequenceDuration(held)) }, () => 400));
+      const goes = [...later.clips, ...later.cues].map((o) => o.id);
+      expect(goes).toEqual(expect.arrayContaining(["w", "far", "mine", "loose", "theirs", "behind", "after"]));
+      expect(now).toEqual(Object.fromEntries(Object.entries(all(held)).map(([id, start]) => [id, goes.includes(id) ? start + by : start])));
+    }
+    // Closing up, one that stays is in the way.
+    expect(speedProblem(film(...cues), to(56))).toBeNull();
+    expect(speedProblem(film(...cues), to(30))).toBe("The caption “Words of early” stays, and a later one would land on it. Move or shorten it first, or let the later clips stay.");
+    // The same of a held frame made shorter: nothing is sent.
+    const over = { ...held, captions: { ...held.captions!, cues: [...held.captions!.cues, { id: "x", start: 80, end: 90, text: "In the way" }] } } as Sequence;
+    const api = { getState: () => ({ project: { sequence: over }, tryEdit: () => Promise.reject(new Error("sent")) }) } as unknown as Parameters<typeof setLength>[0];
+    expect(await setLength(api, held.clips.find(holds)!, "it", 20, true)).toMatch(/^The caption “In the way” stays/);
   });
 
   it("says what is in the way", () => {
