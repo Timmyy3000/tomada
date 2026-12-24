@@ -2225,6 +2225,18 @@ pub enum Op {
         clips: Vec<String>,
         by: Time,
     },
+    /// Move what is beside clips that moved by the same time: captions, layers,
+    /// and in whole groups their captions, layers and keys. What
+    /// [`Op::SetSpeed`] stores with `push`; leave it to the engine.
+    ShiftBeside {
+        by: Time,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cues: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layers: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<String>,
+    },
     /// Link clips that belong together, or with `linked` false separate them:
     /// each then has a link of its own. No clip moves. A linked clip that is
     /// linked anew leaves those it was with. Clips linked at a distance keep it.
@@ -2725,6 +2737,11 @@ pub enum Request {
         end: Option<Time>,
     },
     CacheStatus {},
+    /// How to use Tomada, a topic at a time; without one, the topics.
+    Guide {
+        #[serde(default)]
+        topic: Option<String>,
+    },
     AppSession {},
     ProjectWatch {
         project: String,
@@ -2904,6 +2921,16 @@ pub enum Request {
     },
 }
 
+/// A part of the guide for agents. See [`Request::Guide`].
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Guide {
+    /// Absent: `text` is the list of topics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// Markdown.
+    pub text: String,
+}
+
 /// Tools an app calls by name and an agent has no use for: served like the
 /// others, and left out of `tools/list`.
 pub const FOR_APPS: &[&str] = &["render_pcm_window", "audio_prewarm", "effect_allow", "project_watch", "project_unwatch", "timeline_diff"];
@@ -2952,6 +2979,7 @@ pub const TOOLS: &[&str] = &[
     "project_watch",
     "project_unwatch",
     "timeline_diff",
+    "guide",
 ];
 
 // ------------------------------------------------------------------ results

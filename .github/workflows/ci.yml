@@ -54,6 +54,9 @@ jobs:
       - name: One version everywhere
         if: ${{ !cancelled() }}
         run: python3 scripts/installer_plan.py --version
+      - name: The guide for agents is made from the engine's
+        if: ${{ !cancelled() }}
+        run: python3 scripts/agent_guide.py --check
 
   # The tests inside the engine's own source that need neither ffmpeg nor a graphics driver: a second or two, right after
   # the build, so that a small slip is known within two minutes. A new test counts as one of these; when it needs either,

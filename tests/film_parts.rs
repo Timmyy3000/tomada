@@ -768,3 +768,109 @@ fn a_locked_part_of_five_hundred_costs_an_edit_little() {
     println!("one edit {one:.3} s, and {one_locked:.3} s with 500 clips locked; a hundred in a batch {open:.3} and {locked:.3} s; moving all 500 {moved:.3} s");
     assert!(one_locked < 1.0 && locked < 3.0 && moved < 3.0, "{one_locked} {locked} {moved}");
 }
+
+/// Another speed for a clip makes room as a push does: a part that has to move goes whole, and of the part the clip is
+/// in what comes after it.
+#[test]
+fn another_speed_takes_whole_parts_along() {
+    let mut s = Studio::new("speed");
+    parts(&mut s, 3);
+    let film = s.film.clone();
+    // Before the parts a clip in none, after them music of part 1 on a track of its own, and things in no part.
+    s.edit(json!([
+        { "op": "move_group", "group": "part 1", "by": 4, "push": true },
+        { "op": "add_clip", "id": "intro", "media": film, "stream": "video", "track": 0, "start": 0, "source_in": 1, "duration": 4, "sound": 0 },
+        { "op": "add_clip", "id": "music", "media": film, "stream": "audio", "track": 3, "start": 5, "duration": 2 },
+        { "op": "group_range", "group": "part 1", "clips": ["music"] },
+        { "op": "add_text", "id": "loose", "text": "L", "font": "DM Sans 700", "size_px": 12, "x": 4, "y": 16, "start": 9, "duration": 1 },
+        { "op": "add_cue", "id": "line", "start": 0, "end": 1, "text": "Line" }
+    ]));
+    let first = s.hash();
+    let times = |s: &mut Studio| {
+        let state = s.state();
+        let tl = state.timeline.unwrap();
+        let mut out: std::collections::BTreeMap<String, Time> = tl.clips.iter().map(|c| (c.id.clone(), c.start)).collect();
+        out.extend(tl.captions.unwrap().cues.iter().map(|c| (c.id.clone(), c.start)));
+        out.extend(state.layers.iter().map(|l| (l.id().to_string(), l.time().unwrap().0)));
+        out.extend(state.layer_groups.iter().map(|g| (g.group.clone(), g.keyframes[0].keys[0].at)));
+        (out, tl.transitions.len())
+    };
+    let (was, dissolves) = times(&mut s);
+    let moved = |s: &mut Studio, by: Time, stay: &[&str]| {
+        let (now, left) = times(s);
+        assert_eq!(left, dissolves);
+        for (id, start) in &was {
+            let want = if stay.contains(&id.as_str()) { *start } else { start.plus(by).unwrap() };
+            assert_eq!(now.get(id), Some(&want), "{id}");
+        }
+    };
+    let speed = |clip: &str, more: Value| {
+        let mut op = json!({ "op": "set_speed", "clip": clip, "push": true });
+        op.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!([op])
+    };
+    // Half as fast, it needs four seconds more: all three parts move, title, captions, keys and music with them.
+    let outside = ["intro", "intro-sound", "line", "loose"];
+    let done = s.edit(speed("intro", json!({ "speed": "1/2", "pitch": "follow" })));
+    moved(&mut s, Time::int(4), &outside);
+    assert!(done["notes"][0].as_str().unwrap().starts_with("moved along with clip \"intro\" by 4 s: 13 clips and 6 captions, among them all of \"part 1\", \"part 2\", \"part 3\""), "{}", done["notes"]);
+    let slow = s.hash();
+    s.step("edit_undo");
+    assert_eq!(s.hash(), first);
+    s.step("edit_redo");
+    assert_eq!(s.hash(), slow);
+    // As fast as before again, they close up.
+    s.edit(speed("intro", json!({ "speed": 1 })));
+    assert_eq!(s.hash(), first);
+
+    // A held frame, with the sound waiting and with the sound going on past the clip's end.
+    s.edit(speed("intro", json!({ "speed": 0, "at": 2, "duration": 3, "sound": "pause" })));
+    moved(&mut s, Time::int(3), &outside);
+    s.reopen();
+    s.step("edit_undo");
+    assert_eq!(s.hash(), first);
+    s.edit(speed("intro", json!({ "speed": 0, "at": 4, "duration": 2 })));
+    moved(&mut s, Time::int(2), &outside);
+    s.step("edit_undo");
+
+    // In part 1 the first clip: of its own part the second goes, and its caption that begins there; the title, the music and
+    // the caption from before stay, the part's own keys too. The parts after it go whole, and so does the caption track.
+    s.edit(json!([{ "op": "add_cue", "id": "end", "start": 7, "end": 8, "text": "End" }, { "op": "group_range", "group": "part 1", "cues": ["end"] }, { "op": "add_cue", "id": "after", "start": 16, "end": 17, "text": "After" }]));
+    let whole = s.hash();
+    s.edit(speed("a1", json!({ "speed": "1/2", "pitch": "follow" })));
+    let (now, _) = times(&mut s);
+    let at = |id: &str| now[id];
+    let t = |n: i64| Time::int(n);
+    assert_eq!((at("a1"), at("b1"), at("b1-sound"), at("end"), at("after")), (t(4), t(8), t(8), t(9), t(18)));
+    assert_eq!((at("title1"), at("part 1/title"), at("music"), at("c1"), at("d1"), at("loose"), at("line")), (t(4), t(4), t(5), t(4), t(5), t(9), t(0)));
+    assert_eq!((at("a2"), at("title2"), at("part 2/title"), at("c2"), at("d3")), (t(10), t(10), t(10), t(10), t(15)));
+    s.step("edit_undo");
+    assert_eq!(s.hash(), whole);
+    s.call("project_replay", json!({})).unwrap();
+
+    // Without push nothing moves, and what cannot move refuses it.
+    assert!(s.refused(json!([{ "op": "set_speed", "clip": "intro", "speed": "1/2", "pitch": "follow" }])).contains("Give push true"));
+    s.edit(json!([{ "op": "set_group", "group": "part 2", "locked": true }]));
+    let said = s.refused(speed("intro", json!({ "speed": "1/2", "pitch": "follow" })));
+    assert!(said.contains("locked") && said.contains("part 2"), "{said}");
+}
+
+/// Without groups the same operations are stored as before there were any.
+#[test]
+fn another_speed_without_groups_stores_what_it_did() {
+    let mut s = Studio::new("nogroups");
+    let film = s.film.clone();
+    s.edit(json!([
+        { "op": "add_clip", "id": "a", "media": film, "stream": "video", "track": 0, "start": 0, "duration": 2, "sound": 0 },
+        { "op": "add_clip", "id": "b", "media": film, "stream": "video", "track": 0, "start": 2, "duration": 2, "sound": 0 },
+        { "op": "add_cue", "id": "q", "start": 2, "end": 3, "text": "Q" }
+    ]));
+    let done = s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": "1/2", "pitch": "follow", "push": true }]));
+    let ops: Vec<&str> = done["ops"].as_array().unwrap().iter().map(|o| o["op"].as_str().unwrap()).collect();
+    assert_eq!(ops, ["replace_clips"]);
+    assert!(!done["notes"].to_string().contains("moved along"), "{}", done["notes"]);
+    s.step("edit_undo");
+    let done = s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 0, "at": 1, "duration": 1, "sound": "pause", "push": true }]));
+    let ops: Vec<&str> = done["ops"].as_array().unwrap().iter().map(|o| o["op"].as_str().unwrap()).collect();
+    assert_eq!(ops, ["split_clip", "split_clip", "shift_clips", "restore_clip"]);
+}
