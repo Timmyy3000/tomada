@@ -319,14 +319,15 @@ impl Warm {
         self.playing && !self.arriving
     }
 
-    /// Whether a decoder is kept for this frame that need not be waited for.
-    fn shows(&self, want: Want) -> bool {
+    /// For which of these frames a decoder is kept that need not be waited for, each with one of its own.
+    fn show(&self, wanted: &[Want]) -> Vec<bool> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(i) = assign(&kept, &[want])[0] else { return false };
-        match &mut kept[i].0 {
+        let found = assign(&kept, wanted);
+        let mut there = |i: usize| match &mut kept[i].0 {
             Waiting::Frames(_, r) => r.there(),
             Waiting::Sound(..) => false,
-        }
+        };
+        found.into_iter().map(|i| i.is_some_and(&mut there)).collect()
     }
 
     /// Whether the decoders kept for these frames can be read without waiting for them to start.
@@ -4090,11 +4091,13 @@ impl Workspace {
         if self.warm.live && self.warm.playing {
             let before = held.len();
             // What stands still does so until a decoder of its own has a picture.
+            let wants: Vec<Want> = missing.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
+            let mut shows = self.warm.show(&wants).into_iter();
             missing.retain(|(of, frame)| {
-                let Some(picture) = self.standing.nearest(&of.name(), *frame) else { return true };
-                if self.warm.shows(Want { of, frame: *frame, within: self.warm.reach(of) }) {
+                if shows.next() == Some(true) {
                     return true;
                 }
+                let Some(picture) = self.standing.nearest(&of.name(), *frame) else { return true };
                 held.insert((of.name(), *frame), picture);
                 false
             });

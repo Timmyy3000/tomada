@@ -40,18 +40,21 @@ pub fn copied(needs: &[Need], most: u64, cores: f64) -> Vec<bool> {
             now.retain(|n| needs[*n].until > begins(&needs[i]));
             now.push(i);
             let rest = |out: &[bool]| now.iter().copied().filter(|n| !out[*n]).collect::<Vec<_>>();
-            let over = |out: &[bool]| {
-                let rest = rest(out);
+            let too_many = |rest: &[usize]| {
                 match memory {
                     true => rest.len() > budget::DECODERS || rest.iter().map(|n| budget::decoder(needs[*n].pixels, WELL)).sum::<u64>() > most,
                     false => rest.iter().map(|n| needs[*n].load).sum::<f64>() > cores,
                 }
             };
-            if rest(&out).len() > 1 && over(&out) {
+            // Whoever came before is one of them, also when it plays from a copy already.
+            if now.len() > 1 && too_many(&now) {
                 now.iter().filter(|n| needs[**n].fits_copy == Some(true)).for_each(|n| out[*n] = true);
             }
-            while over(&out) {
+            loop {
                 let rest = rest(&out);
+                if !too_many(&rest) {
+                    break;
+                }
                 let least = rest.iter().copied().filter(|n| needs[*n].fits_copy.is_some()).min_by(|a, b| needs[*a].shown.total_cmp(&needs[*b].shown));
                 let Some(least) = least.filter(|_| rest.len() > 1) else { break };
                 out[least] = true;
