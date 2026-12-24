@@ -11,7 +11,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Speed](#speed): faster, slower, backwards, a held frame
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
-- [Captions](#captions): cues, their look, .srt files
+- [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Checking your work](#checking-your-work): what to look at before you say it's done
@@ -54,6 +54,7 @@ render_range {"project":"first.toma","output":"first.mp4"}
 A picture and its sound placed with `sound: true` are linked: `move_clip`, `trim_clip`, `split_clip`, `join_clips` and `remove_clip` on one also change the other. Name one of them, not both.
 
 - **Take out a middle part:** split at both ends, remove the piece, move the rest up. All in one batch, with `new_id` so you can name the pieces.
+- **Cut by what is said:** `transcribe` first, with `clip`: every word with its start and end on the timeline, in thousandths of a second. Its first use needs the person's yes to a download, see topic captions. Cut in the pause between two words, where one ends before the next starts, never through a word. Where they touch there is no pause: look at `media_peaks` there, and ask the person to listen to that cut.
 - **Cut pauses in speech:** `media_silences` gives quiet stretches from the first sample. Source time = `source_start` + that time. Leave about 0.1 s of air on both sides.
 - **J or L cut** (sound before or after its picture): put the sound on another audio track, then trim it with `alone: true`. The two stay linked at that distance. Don't tell the person that they are unlinked.
 - **Unlink:** `link_clips` with `linked: false`. Link again: the same without `linked`. Neither moves a clip.
@@ -171,19 +172,20 @@ render_sheet {"project":"film.toma","of":"card"}
 - A group faded to 0 stays at 0: a later layer in it is never seen. The reply notes it.
 - Too short to read: allow about a second and a third of a second for each word.
 
-## Captions
+## Captions and speech
 
-Tomada doesn't turn speech into text yet. You need the words from the person, from a file, or from a tool of your own; say so if you have none, and don't guess what is said.
+1. **`transcribe` first;** don't guess what is said. With `clip` the times are the timeline's, as cues need them, with `media` the file's. A word is text, start, end and how sure it is; 1012 is in thousandths of a second, `"1012/1000"` in an edit. It listens on this computer and knows 25 European languages.
+2. **The first time it's refused** with the size of a download, about 0.7 GB. Ask the person. If they agree, repeat the call with the phrase from the refusal as `download`. Never agree for them. If they don't, or it's another language, ask for the words or an `.srt`; `media_silences` shows where phrases begin and end.
+3. **Names are often wrong,** also when it is sure of them: ask the person how they are spelled. When two people speak at once, their words come mixed.
+4. `add_cue` for each caption, in timeline seconds. An `.srt` you were given becomes one `add_cue` for each entry.
+5. `set_caption_style` once for all of them. With `cue` it's for that one alone.
+6. Look at a few frames. Captions are drawn over everything, in every render.
+7. If a file is wanted too: `captions_export` to `.srt` or `.vtt`. It has the words and times, not the look.
 
-1. Time the words. `media_silences` shows where phrases begin and end in the sound.
-2. `add_cue` for each caption, in timeline seconds. An `.srt` you were given becomes one `add_cue` for each entry.
-3. `set_caption_style` once for all of them. With `cue` it's for that one alone.
-4. Look at a few frames. Captions are drawn over everything, in every render.
-5. If a file is wanted too: `captions_export` to `.srt` or `.vtt`. It has the words and times, not the look.
-
-Here `film.toma` is at revision 1 and lasts at least 6 s.
+Here `film.toma` is at revision 1, with clip `talk` and its sound from 0 to 6 s.
 
 ```
+transcribe {"project":"film.toma","clip":"talk"}
 edit_apply {"project":"film.toma","expected_revision":1,"label":"Captions","ops":[
   {"op":"add_cue","id":"c1","start":"1/2","end":2,"text":"Welcome back."},
   {"op":"add_cue","id":"c2","start":2,"end":"9/2","text":"Today: three cuts\nthat save a scene."},
@@ -331,7 +333,7 @@ Say what a protection does and let the person decide. Never advise switching one
 **Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us, either way it goes. Exports aren't affected.
 **Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
-**`matte_make` asks for a download.** About 140 MB of models, once. Ask, then repeat with the phrase from the refusal.
+**`matte_make` or `transcribe` asks for a download.** About 140 MB for cutouts, 0.7 GB for speech, once. Ask, then repeat with the phrase from the refusal. If it was cut off, the same call goes on where it stopped.
 **"cannot run ffmpeg".** With npm: ask, then run `npx tomada ffmpeg --yes`; no restart needed. Otherwise install FFmpeg. The Windows app brings its own.
 **`newer_format`.** A newer Tomada saved this project. Update Tomada; the file is fine. Nothing makes it open in the old one.
 **`effect_not_allowed`.** The project brings an effect from another computer: a small program that draws, with no access to files or the internet. The person allows it in the app if they trust where the project came from. Or set the effect's `bypass`.

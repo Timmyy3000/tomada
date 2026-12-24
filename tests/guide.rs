@@ -46,7 +46,7 @@ impl Desk {
         let p = "film.toma";
         self.ws.project_create_timeline(p, 1920, 1080, Time::int(30), None).unwrap();
         let talk = self.hash(p, "talk.mp4");
-        let sound = !matches!(topic, "cutouts" | "titles" | "captions");
+        let sound = !matches!(topic, "cutouts" | "titles");
         let length = if matches!(topic, "cutting" | "speed" | "parts" | "sound") { 8 } else { 6 };
         let mut ops = vec![json!({ "op": "add_clip", "id": "talk", "media": talk, "stream": "video", "start": 0, "duration": length, "sound": sound })];
         match topic {
@@ -106,8 +106,8 @@ fn try_out(topic: &str) {
             }
         }
         let args: Value = serde_json::from_str(&args).unwrap_or_else(|e| panic!("{topic}, {tool}: {e}: {args}"));
-        if tool == "matte_make" {
-            // Its models aren't here: that the call is one, is as far as this goes.
+        if tool == "matte_make" || tool == "transcribe" {
+            // Their models aren't here: that the call is one, is as far as this goes.
             serde_json::from_value::<Request>(json!({ "tool": tool, "args": args })).unwrap();
             continue;
         }

@@ -52,7 +52,7 @@ On some Windows 11 PCs, Smart App Control blocks Tomada and offers no way to run
 | Copies of the media you import | `Documents\Tomada\media\` |
 | Exported videos and project copies | `Documents\Tomada\exports\`; for a project opened from elsewhere, an `exports` folder beside it |
 | Recent projects and session records | `%APPDATA%\Tomada\` |
-| Speech models for captions | `%LOCALAPPDATA%\Tomada\models\` |
+| Models for cutouts and speech, if you agreed to download them | `%LOCALAPPDATA%\Tomada\models\` |
 | The app's WebView data (cache, storage) | `%LOCALAPPDATA%\dev.tomada.desktop\` |
 
 Importing copies a file into `media`, so allow for a second copy of your footage. A file that is already in the
@@ -71,7 +71,7 @@ app, the engine, the agent host, ffmpeg, the Start menu entry and the uninstalle
 It keeps:
 - your projects and their media;
 - recent projects and session records (`%APPDATA%\Tomada\`);
-- speech models (`%LOCALAPPDATA%\Tomada\models\`). The install folder stays as long as anything else is in it.
+- models for cutouts and speech (`%LOCALAPPDATA%\Tomada\models\`). The install folder stays as long as anything else is in it.
 
 The uninstaller offers to "Delete the application data". That removes only the WebView data folder
 (`%LOCALAPPDATA%\dev.tomada.desktop\`, plus `%APPDATA%\dev.tomada.desktop\` if it exists). Projects, session

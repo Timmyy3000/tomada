@@ -1,11 +1,11 @@
 # Captions (contract preview)
 
-**Status: slice 1 shipped in contract 0.35.0; slices 2 and 3 are a
+**Status: slice 1 shipped in contract 0.35.0, slice 2 in 0.53.0; slice 3 is a
 preview.** This page fixes the shapes of captions so an app and an agent can
 be built against them while the engine is written. It ships in three slices:
 1. the caption track, its ops, captions burned into rendered frames, and
    sidecar files (`.srt`, `.vtt`);
-2. `transcribe_track`, local speech recognition, with progress and cancel;
+2. `transcribe`, local speech recognition, with progress and cancel ([speech](speech.md));
 3. helpers for turning words or an SRT file into cues, if the app should not
    own them (*open*).
 
@@ -245,72 +245,6 @@ Frames that show a cue are composited, and the frame cache keys each one by
 its cue's text and resolved style, so editing one cue draws only its
 frames again.
 
-## Transcription (slice 2)
+## Words from speech
 
-```jsonc
-{ "tool": "transcribe_track", "project": "film.toma", "track": 0, "language": "en" }
-// → { "words": [ { "text": "Welcome", "start": "1/2", "end": "9/10" }, … ],
-//     "model": "parakeet-tdt-0.6b-v3", "language": "en", "no_speech": false,
-//     "source": { "track": 0, "stamp": "…" } }
-```
-
-- It reads one audio track as the timeline plays it, with trims, gaps and
-  levels resolved, and runs a local model. Nothing leaves the machine.
-  `start`/`end` (optional) limit it to a range of the timeline.
-- `language` is optional. Absent, Parakeet detects it; a language Parakeet
-  lacks takes Whisper. `model` (optional) forces one of `speech_models`.
-- Speech is found first with a voice detector (Silero VAD), and only those
-  stretches are recognised, so silence never turns into text.
-- Word times are timeline seconds. Each start and end is snapped to the
-  nearest energy edge of the sound within 300 ms, because neither model is
-  cut-accurate on its own (Parakeet's starts run about 150 ms early and it
-  gives no ends). Words never overlap.
-- `source` is the track and a stamp of what it played when the job started,
-  for the app to pass on in `set_captions`.
-- It edits nothing. An app or agent turns words into cues and sends
-  `set_captions`.
-- `notifications/progress` reports `preparing`, `loading`, `transcribing`
-  and `finalizing`, and `notifications/cancelled` stops it.
-- The model loads on demand and unloads after, and never runs alongside an
-  export's or preview's GPU work: those wait, or it waits for them.
-
-**Models**
-
-Models are not in the engine. They are downloaded once, on request, into
-the models folder, the first of:
-- `TOMADA_MODELS`;
-- `models` in `TOMADA_HOME`, so a run isolated with `TOMADA_HOME` keeps its
-  own models;
-- the per-user data folder: `%LOCALAPPDATA%\Tomada\models` on Windows,
-  `~/Library/Application Support/Tomada/models` on macOS, and
-  `$XDG_DATA_HOME/tomada/models` (default `~/.local/share/tomada/models`)
-  on Linux.
-
-On macOS and with `TOMADA_HOME` set, the models folder sits inside the folder of the session records; the names do not meet. On Windows and Linux it is not the folder of the session records
-([engine-process.md](engine-process.md)): models are gigabytes of data that
-can be downloaded again, so they go to the local data folder, which is not
-copied between machines (`%APPDATA%` roams) or kept with settings. The app
-and the server find the same folder by these rules. Nothing is downloaded
-without a call that asks for it.
-
-```jsonc
-{ "tool": "speech_models" }
-// → { "folder": "…", "models": [ {
-//       "id": "parakeet-tdt-0.6b-v3", "languages": ["en", "de", …],
-//       "bytes": 2550000000, "installed": false, "default": true,
-//       "runs_on": ["cuda", "cpu"], "memory_bytes": 6000000000,
-//       "licence": "CC-BY-4.0", "attribution": "Parakeet TDT 0.6B v3 by NVIDIA, CC BY 4.0" },
-//     { "id": "whisper-large-v3-turbo", … } ] }
-{ "tool": "speech_model_install", "model": "parakeet-tdt-0.6b-v3" }
-// → progress as it downloads; every file checked by SHA-256; cancel keeps nothing.
-{ "tool": "speech_model_remove", "model": "parakeet-tdt-0.6b-v3" }
-```
-
-- `transcribe_track` with a model that is not installed is refused with
-  `not_found`, naming `speech_model_install`.
-- The voice detector (2 MB) is installed with the first model.
-- An app shows `attribution` wherever it shows the transcript.
-
-*Open*: the files' download location (Hugging Face mirrors of the
-published ONNX exports, pinned by commit and checksum) and whether
-Parakeet runs fp16 or int8 once one is shown to work.
+`transcribe` gives the words of a file or a clip with their times: see [speech](speech.md). Turning them into cues is not built yet; `add_cue` and `set_captions` take what you make of them.

@@ -26,6 +26,7 @@ use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text};
 
 pub mod effects;
+pub mod transcripts;
 
 /// "TOMA" in ASCII, stored as SQLite's application_id.
 const APPLICATION_ID: i64 = 0x544F_4D41;

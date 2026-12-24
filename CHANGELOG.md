@@ -11,6 +11,12 @@
 - **Motion blur.** `set_shutter` with `shutter` 180 blurs a clip, a picture, a text or a drawing along the way its own keys move, scale and turn it, as a film camera would. It is one number for each, or for a whole group, and off until it is set. What stands still is drawn as before. See [motion blur](docs/effects-keyframes-transitions.md#motion-blur).
 - Contract 0.55.0. An older engine answers `newer_format` for a project with motion blur.
 
+## Unreleased, with contract 0.53.0
+
+- **Your agent can find what is said.** `transcribe` writes down a recording word by word, with a time for each word and how sure it is, on your own computer. The words follow a clip through cuts, moves and changes of speed. The first use asks before it downloads the speech model, about 0.7 GB, once for all your projects. See [speech](docs/speech.md).
+- A model download that is cut off, for speech or cutouts, goes on where it stopped.
+- Speech recognition by NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0.
+
 ## Unreleased, with contract 0.52.0
 
 - **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).
