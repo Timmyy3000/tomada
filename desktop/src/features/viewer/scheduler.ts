@@ -169,7 +169,9 @@ export class Scheduler {
   private async cross(turn: number, pin: PreviewPin, ahead: number): Promise<void> {
     const g = this.generation;
     const asked = this.ctx.currentTime;
-    const from = this.sampleAt(asked + START_LEAD + ahead)!;
+    const soon = this.sampleAt(asked + START_LEAD)!;
+    // Not at the very end of what the old mix has placed: there it would have nothing left to pass out of.
+    const from = Math.max(soon, Math.min(this.sampleAt(asked + START_LEAD + ahead)!, this.cursor - this.fade));
     const w = windowSamples(pin.rate);
     let windows: PcmWindow[];
     try {
@@ -210,9 +212,14 @@ export class Scheduler {
     this.pump(g2);
   }
 
+  /** FADE_S in samples. */
+  private get fade(): number {
+    return Math.round(this.ctx.sampleRate * FADE_S);
+  }
+
   /** The part of `w` from sample `at` on, its first FADE_S after `at` coming out of what was to be heard there `before`. */
   private outOf(before: Placed[], at: number, w: PcmWindow): PcmWindow {
-    const n = Math.round(this.ctx.sampleRate * FADE_S);
+    const n = this.fade;
     const first = Math.max(at, w.first);
     const left = w.left.slice(first - w.first);
     const right = w.right.slice(first - w.first);

@@ -442,6 +442,8 @@ describe("an edit while the sound plays", () => {
     expect(again[0]!).toBeGreaterThan(first + RATE);
     await go(t0 + 7);
     seamless(ctx, t0);
+    // Asked for near the end of what the old one had placed, it still comes out of it, not out of silence.
+    expect(heard(ctx).find((n) => n.rev === 2)!.right[0]!).toBeCloseTo(1 + 1 / 241, 5);
     expect(heard(ctx).at(-1)!.rev).toBe(2);
     expect(s.stats.underruns).toBe(0);
   });
