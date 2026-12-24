@@ -109,6 +109,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^(?:Clip|Caption) "[^"]*"(?: would come into what)? is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^(?:A transition of a clip|Transition "[^"]*" is on clip "[^"]*", which) is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^Group "([^"]*)" has captions in it(?: or behind it)?, and the caption track is locked/i, say: ([group]) => `“${group}” has captions in it, and the captions are locked. Unlock them first.` },
+  { re: /^Cues cannot overlap/i, say: () => "A caption would land on another one. Move or shorten one of them first." },
   { re: /^The caption track is locked/i, say: () => "The captions are locked. Unlock them first." },
   { re: /^Clip "[^"]*" would be .* linked clips are in one group or in none/i, say: () => "A clip and its sound are in one group or in none. Separate them first." },
   { re: /^(?:Layer "[^"]*" is locked with its group|Group) "([^"]*)"(?: is locked|; unlock that first)/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },

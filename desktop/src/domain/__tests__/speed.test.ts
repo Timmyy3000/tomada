@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyEdit, clipEnd } from "../edits";
+import { applyEdit, clipEnd, sequenceDuration } from "../edits";
+import { shiftOps } from "../../features/timeline/speedEdits";
 import { backwards, behindHold, holds, lasting, lengths, nextPercent, percent, room, sourceAt, sourceSpan, speedProblem, speedWords, type SpeedOp } from "../speed";
 import type { Clip, Sequence, Track } from "../types";
 
@@ -96,7 +97,34 @@ describe("the speed of a clip", () => {
     const held = applyEdit(seq([...seq().clips.slice(0, 2), clip("next", "A1", 90, 30)]), { type: "hold", clipId: "v", at: 50, duration: 30 }, () => 400);
     const hold = held.clips.find(holds)!;
     // The second half with its sound, and a sound by itself behind that.
-    expect(behindHold(held, hold).map((c) => [c.trackId, c.start]).sort()).toEqual([["A1", 120], ["A1", 80], ["V1", 80]]);
+    expect(behindHold(held, hold).clips.map((c) => [c.trackId, c.start]).sort()).toEqual([["A1", 120], ["A1", 80], ["V1", 80]]);
+  });
+
+  it("takes a whole group along with a clip of it, and of its own group what begins later", () => {
+    const layer = (id: string, start: number, group?: string) => ({ id, kind: "text", words: id, start, end: start + 20, x: 0, y: 0, opacity: 100, ...(group ? { group } : {}) });
+    const cue = (id: string, start: number, group?: string) => ({ id, start, end: start + 15, text: id, ...(group ? { group } : {}) });
+    const film = { ...seq([
+      clip("v", "V1", 0, 60, { group: "talk" }), clip("b", "V1", 60, 30, { group: "talk" }), clip("under", "A2", 0, 200, { group: "talk" }), clip("late", "A3", 70, 20, { group: "talk/end" }),
+      clip("w", "V1", 90, 30, { group: "fight" }), clip("music", "A1", 80, 60, { group: "fight" }), clip("free", "A1", 200, 30),
+    ], ["V1", "A1", "A2", "A3"].map((t) => track(t))), layers: [layer("title", 85, "fight"), layer("own", 65, "talk"), layer("early", 10, "talk"), layer("logo", 100)], captions: { id: "cc", style: {}, cues: [cue("c0", 5, "talk"), cue("c1", 62, "talk"), cue("c2", 95, "fight"), cue("c3", 130)] } } as unknown as Sequence;
+    const all = (s: Sequence) => Object.fromEntries([...s.clips, ...s.captions!.cues, ...s.layers!].map((o) => [o.id, o.start]));
+    const now = all(applyEdit(film, to(90), () => 400));
+    expect(now).toEqual({ v: 0, b: 90, under: 0, late: 100, w: 120, music: 110, free: 200, title: 115, own: 95, early: 10, logo: 100, c0: 5, c1: 92, c2: 125, c3: 160 });
+    expect(all(applyEdit(film, to(90, { push: false, clipId: "music" }), () => 400))).toEqual(all(film));
+    // In no group: the groups behind it go, and nothing else.
+    const alone = { ...film, clips: film.clips.map((c) => (c.id === "v" ? clip("v", "V1", 0, 60) : c)) };
+    expect(all(applyEdit(alone, to(90), () => 400))).toMatchObject({ b: 90, under: 30, late: 100, w: 120, music: 110, title: 115, early: 40, c0: 35, c3: 130, logo: 100, free: 200 });
+    // One of them locked: said before it is asked.
+    expect(speedProblem({ ...film, layerGroups: [{ path: "fight", locked: true }] }, to(90))).toBe("The group “fight” is locked, so it can’t move along. Unlock it, or let the later clips stay.");
+    // A held frame that lasts longer moves the same, as edits: whatever has to pass by what.
+    const held = applyEdit(film, { type: "hold", clipId: "v", at: 30, duration: 30 }, () => 400);
+    expect(all(held)).toMatchObject({ b: 90, w: 120, title: 115, c1: 92, c3: 160, under: 0 });
+    const hold = held.clips.find(holds)!;
+    const longer = applyEdit(held, { type: "batch", ops: [...shiftOps(behindHold(held, hold), 15, sequenceDuration(held)), { type: "trim", clipId: hold.id, edge: "end", delta: 15 }] }, () => 400);
+    const by = Object.entries(all(longer)).filter(([id, start]) => start !== all(held)[id]).map(([id, start]) => [id, start - all(held)[id]!]);
+    expect(new Set(by.map(([, d]) => d))).toEqual(new Set([15]));
+    expect(by.map(([id]) => id)).toEqual(expect.arrayContaining(["b", "w", "music", "late", "title", "own", "c1", "c2", "c3"]));
+    expect(by.map(([id]) => id)).not.toEqual(expect.arrayContaining(["under"]));
   });
 
   it("says what is in the way", () => {
