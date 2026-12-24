@@ -217,6 +217,9 @@ fn the_keys_of_a_group_move_its_clips_as_their_own_would() {
     let one = |property: &str, value: Value| json!({ "property": property, "keys": [{ "at": 0, "value": value }] });
     s.edit(set(json!([one("position", json!({ "x": 7, "y": -3 })), one("scale", json!(1.5)), one("rotation", json!(90))])));
     let grouped = s.frame(20);
+    // A file for another editor has the clip and says what it leaves out.
+    let left = s.ws.timeline_export(P, "cut.otio", None, false, false).unwrap().report.dropped;
+    assert!(left.iter().any(|n| n.item == "group part" && n.note.starts_with("its keyframes are not part of a cuts-only export")), "{left:?}");
     s.edit(json!([{ "op": "set_group", "group": "part", "anchor": null, "keyframes": [{ "property": "position", "keys": [] }, { "property": "scale", "keys": [] }, { "property": "rotation", "keys": [] }] }]));
     assert!(s.frame(20) == plain);
     // About -10, 4: 20, 2 from there, half as large again and a quarter turned, is -3, 30 from there; and moved.
@@ -388,6 +391,14 @@ fn what_lies_in_between_is_refused_and_named() {
     s.edit(json!([{ "op": "remove_clip", "id": "photo" }, { "op": "move_clip", "id": "other", "start": 4 }, mix("low", "other")]));
     let (a, b) = (s.frame(39), s.frame(41));
     assert!(a != b);
+
+    // While it is mixed a clip is there longer than its own stretch: what lies over the cut lies between.
+    s.edit(json!([{ "op": "set_group", "group": "part", "keyframes": [{ "property": "opacity", "keys": [] }] }, { "op": "remove_clip", "id": "high" }, { "op": "remove_layer", "id": "under" }, { "op": "remove_transition", "id": "mix" }, { "op": "remove_clip", "id": "other" },
+        clip("next", &film, 0, json!(4), json!(2)), clip("top", &film, 3, json!("7/2"), json!(1)), clip("mid", &film, 1, json!(4), json!(1)),
+        { "op": "set_transform", "clip": "top", "scale": 0.5 }, { "op": "group_range", "group": "ends", "clips": ["low", "top"] },
+        { "op": "set_group", "group": "ends", "keyframes": keys(0.5) }]));
+    let said = s.refused(json!([mix("low", "next")]));
+    assert!(said.contains("clip \"mid\" is drawn between its clip \"low\" and its clip \"top\", from 4 s on"), "{said}");
 }
 
 #[test]
@@ -429,6 +440,78 @@ fn a_group_that_is_one_picture_keeps_the_rules_of_groups() {
     s.edit(json!([{ "op": "update_effect", "group": "part", "id": "fx", "radius": 9 }]));
     let compared = s.call("render_compare", json!({ "a": a, "b": s.head })).unwrap();
     assert_eq!((&compared["affected_frames"], &compared["unexpected_frames"]), (&json!([[0, 40]]), &json!([])), "{compared}");
+}
+
+/// A part with an effect and in it a title that fades with the caption: the caption lies over all of the part, which its effect leaves it out of.
+#[test]
+fn a_caption_joins_a_group_only_with_all_that_are_one_picture_round_it() {
+    let mut s = Studio::new("crossing");
+    let film = s.film.clone();
+    s.edit(json!([
+        clip("under", &film, 0, json!(0), json!(8)),
+        clip("a", &film, 1, json!(0), json!(8)),
+        { "op": "set_transform", "clip": "a", "scale": 0.8 },
+        block("bar", 15, 5, "#2040ff", Some("act/title")),
+        block("bar2", 35, 12, "#20ff40", Some("act/title")),
+        { "op": "add_cue", "id": "c", "start": 0, "end": 8, "text": "Hello" },
+        { "op": "set_caption_style", "size": 20 },
+        { "op": "group_range", "group": "act", "clips": ["a"] },
+        { "op": "group_range", "group": "act/title", "cues": ["c"] },
+        { "op": "add_effect", "group": "act", "effect": "colour_adjust", "params": { "saturation": 0 } }
+    ]));
+    let low = 43 * W * 3..H * W * 3;
+    let full = s.frame(5);
+    s.edit(json!([{ "op": "set_group", "group": "act/title", "hidden": true }]));
+    let without = s.frame(5);
+    s.edit(json!([{ "op": "set_group", "group": "act/title", "hidden": false }]));
+    s.fade("act/title", Some(0.5));
+    let half: Vec<u8> = full.iter().zip(&without).map(|(a, b)| ((*a as u16 + *b as u16) / 2) as u8).collect();
+    // Seen below the bars, where only the caption and the clip are.
+    assert!(near(&s.frame(5)[low.clone()], &half[low.clone()], 2) && full[low.clone()] != without[low.clone()]);
+    // The outer one fades it once more, by itself: a quarter of it over what is then there.
+    s.fade("act", Some(0.5));
+    let quarter = s.frame(5);
+    s.edit(json!([{ "op": "set_group", "group": "act", "hidden": true }]));
+    let bare = s.frame(5);
+    for i in low {
+        let (h, w, b) = (half[i] as f64, without[i] as f64, bare[i] as f64);
+        // Where the caption is not, and where it is; its edges lie between.
+        let (none, all) = (0.5 * h + 0.5 * b, 0.5 * h + 0.125 * w + 0.375 * b);
+        let now = quarter[i] as f64;
+        assert!(now >= none.min(all) - 3.0 && now <= none.max(all) + 3.0, "{i}: {now}, not {none:.1} to {all:.1}");
+    }
+}
+
+#[test]
+fn a_photo_is_as_sharp_in_a_group_that_grows_as_grown_itself() {
+    let mut s = Studio::new("sharp");
+    ffmpeg(&s.root, &["-f", "lavfi", "-i", "testsrc2=size=768x432", "-frames:v", "1", "photo.png"]);
+    let photo = s.import("photo.png");
+    let keys = json!([{ "at": 0, "value": 1 }, { "at": 4, "value": 4 }]);
+    s.edit(json!([clip("p", &photo, 0, json!(0), json!(8)), { "op": "set_transform", "clip": "p", "scale": 0.5 }, { "op": "group_range", "group": "part", "clips": ["p"] }, { "op": "set_group", "group": "part", "keyframes": [{ "property": "scale", "keys": keys }] }]));
+    let grouped = [s.frame(0), s.frame(60)];
+    s.edit(json!([{ "op": "set_group", "group": "part", "keyframes": [{ "property": "scale", "keys": [] }] }, { "op": "set_keyframes", "clip": "p", "property": "scale", "keys": [{ "at": 0, "value": 0.5 }, { "at": 4, "value": 2 }] }]));
+    assert!(s.frame(0) == grouped[0] && s.frame(60) == grouped[1]);
+}
+
+#[test]
+fn hiding_the_first_thing_of_a_group_leaves_its_effects_in_time() {
+    let mut s = Studio::new("clock");
+    let film = s.film.clone();
+    s.call("effect_create", json!({ "source": "/* tomada effect\n{ \"name\": \"beat\", \"version\": \"1.0.0\", \"description\": \"Beats.\", \"use_when\": \"In a test.\", \"fails_when\": \"Never.\", \"kind\": \"filter\", \"inputs\": [\"picture\", \"time\"], \"params\": [] }\n*/\nfn effect(uv: vec2f) -> vec4f {\n    let c = sample(uv);\n    return vec4f(c.rgb * fract(time * 0.37), c.a);\n}\n" })).unwrap();
+    let mut late = block("late", 10, 10, "#ffffff", Some("part"));
+    late["start"] = json!(2);
+    s.edit(json!([clip("under", &film, 0, json!(0), json!(8)), block("first", 0, 0, "#ffffff", Some("part/in")), late, { "op": "add_cue", "id": "c", "start": 0, "end": 1, "text": "Hi" }, { "op": "group_range", "group": "part/in", "cues": ["c"] }, { "op": "add_effect", "group": "part", "effect": "beat" }]));
+    let at = |f: &[u8]| f[(30 * W + 45) * 3];
+    let shown = at(&s.frame(40));
+    for (group, layer) in [(Some("part/in"), None), (None, Some("first"))] {
+        s.edit(match (group, layer) {
+            (Some(g), _) => json!([{ "op": "set_group", "group": g, "hidden": true }]),
+            (_, l) => json!([{ "op": "set_layer", "layer": l, "hidden": true }]),
+        });
+        assert_eq!(at(&s.frame(40)), shown, "{group:?} {layer:?}");
+        s.step("edit_undo");
+    }
 }
 
 /// What a dissolve between two parts looks like: the second lies over the end of the first and comes up as one picture.
@@ -485,6 +568,10 @@ fn a_film_from_before_looks_the_same_but_where_layers_showed_through() {
     let mut edit = |head: i64, op: Value| s.ws.edit_apply("old.toma", head, &[serde_json::from_value(op).unwrap()], None, None);
     let head = edit(head, json!({ "op": "update_vector", "id": "mid", "x": 22 })).unwrap().revision;
     let head = edit(head, json!({ "op": "set_group", "group": "card", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 0.6 }] }] })).unwrap().revision;
+    // Under another name, and as part of a part.
+    let head = edit(head, json!({ "op": "rename_group", "group": "card", "to": "page" })).unwrap().revision;
+    let head = edit(head, json!({ "op": "rename_group", "group": "page", "to": "whole/card" })).unwrap().revision;
+    let head = edit(head, json!({ "op": "rename_group", "group": "whole/card", "to": "card" })).unwrap().revision;
     let head = edit(head, json!({ "op": "set_layer", "layer": "mid", "group": "card" })).unwrap().revision;
     let said = edit(head, json!({ "op": "set_layer", "layer": "mid", "group": null })).unwrap_err().message;
     assert!(said.contains("layer \"mid\" is drawn between its layer \"a\" and its layer \"b\""), "{said}");

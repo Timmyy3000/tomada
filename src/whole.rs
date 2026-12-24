@@ -87,11 +87,36 @@ pub(crate) fn carry(tl: &Timeline, c: &Clip, at: Time, t: &mut Transform) -> Res
     Ok((faded, looked))
 }
 
+/// The largest the keys of the groups round a clip ever make it, times its own size.
+pub(crate) fn largest(tl: &Timeline, c: &Clip) -> f64 {
+    let of = |g: &LayerGroup| {
+        let keys = g.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys);
+        let scale = |v: KeyValue| if let KeyValue::Number(v) | KeyValue::Point { x: v, .. } = v { v } else { 1.0 };
+        keys.map(|k| scale(k.value)).reduce(f64::max).unwrap_or(1.0)
+    };
+    tl.around.iter().filter(|g| c.group.as_deref().is_some_and(|p| within(p, &g.group))).map(of).product()
+}
+
 /// The groups of a state that can be one picture, the outer ones first, and
 /// when each begins: its effects read the time from there.
 #[derive(Default)]
 pub(crate) struct Wholes {
     groups: Vec<(LayerGroup, Time)>,
+}
+
+/// When a group begins, whatever of it is hidden.
+fn began(state: &State, group: &str) -> Result<Time> {
+    let noted = state.timeline.iter().flat_map(|tl| &tl.began).find(|(g, _)| g == group);
+    Ok(match noted {
+        Some((_, at)) => *at,
+        None => groups::span(state, group)?.map_or(Time::ZERO, |s| s.0),
+    })
+}
+
+/// [`Timeline::began`] of a state from which nothing hidden is left out yet.
+pub(crate) fn beginnings(state: &State) -> Vec<(String, Time)> {
+    let of = state.layer_groups.iter().filter(|g| drawn_with(g));
+    of.filter_map(|g| Some((g.group.clone(), groups::span(state, &g.group).ok()??.0))).collect()
 }
 
 /// One thing in the order in which a frame is drawn.
@@ -132,7 +157,7 @@ fn overlaps(a: &Rect, b: &Rect) -> bool {
 impl Wholes {
     pub fn of(state: &State) -> Result<Wholes> {
         let groups = state.layer_groups.iter().filter(|g| !g.hidden && as_one(g));
-        let of = groups.map(|g| Ok((g.clone(), groups::span(state, &g.group)?.map_or(Time::ZERO, |s| s.0))));
+        let of = groups.map(|g| Ok((g.clone(), began(state, &g.group)?)));
         Ok(Wholes { groups: of.collect::<Result<_>>()? })
     }
 
@@ -168,7 +193,9 @@ impl Wholes {
                 continue;
             }
             // The caption is the last there is.
-            let joins = steps.is_empty() && spoken.is_some_and(|i| i > 0 && inside.last() == Some(&(i - 1)));
+            // With a group round this one that is one picture without it, it cannot be in this one.
+            let without = out.lifted.iter().any(|o| within(&g.group, o) && !out.captioned.contains(o));
+            let joins = steps.is_empty() && !without && spoken.is_some_and(|i| i > 0 && inside.last() == Some(&(i - 1)));
             inside.extend(spoken.filter(|_| joins));
             let (first, last) = (inside[0], inside[inside.len() - 1]);
             let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -253,7 +280,16 @@ struct Thing<'a> {
 fn things(state: &State) -> Result<Vec<Thing<'_>>> {
     let mut out = Vec::new();
     for c in state.timeline.iter().flat_map(|tl| &tl.clips).filter(|c| c.stream == Stream::Video) {
-        out.push(Thing { order: (c.track, true, 0), path: c.group.as_deref(), start: c.start, end: Some(footage::end(c)?), name: format!("clip {:?}", c.id) });
+        // While a transition mixes it with another it is there before its start, or past its end.
+        let (mut start, mut end) = (c.start, footage::end(c)?);
+        for t in state.timeline.iter().flat_map(|tl| &tl.transitions) {
+            if t.to == c.id {
+                start = start.min(c.start.minus(t.before)?);
+            } else if t.from == c.id {
+                end = end.max(footage::end(c)?.plus(t.after)?);
+            }
+        }
+        out.push(Thing { order: (c.track, true, 0), path: c.group.as_deref(), start, end: Some(end), name: format!("clip {:?}", c.id) });
     }
     for (i, l) in state.layers.iter().enumerate() {
         let (start, end) = groups::times(l)?;
@@ -306,8 +342,16 @@ fn between(state: &State, all: &[Thing], g: &LayerGroup) -> Option<String> {
     None
 }
 
+/// The names of all in a group, in order.
+fn members<'a>(all: &'a [Thing], group: &str) -> Vec<&'a str> {
+    let mut out: Vec<&str> = all.iter().filter(|t| t.path.is_some_and(|p| within(p, group))).map(|t| t.name.as_str()).collect();
+    out.sort_unstable();
+    out
+}
+
 /// Refuse an edit after which a group that is to be one picture cannot be. One
-/// that could not be before, as in a film from when it did not matter, stays.
+/// that could not be before, as in a film from when it did not matter, stays,
+/// also under another name: it is known by what is in it.
 pub fn judge(before: &State, after: &State) -> Result<()> {
     if !after.layer_groups.iter().any(as_one) {
         return Ok(());
@@ -318,8 +362,9 @@ pub fn judge(before: &State, after: &State) -> Result<()> {
         if was.is_none() {
             was = Some(things(before)?);
         }
-        let old = before.layer_groups.iter().find(|b| b.group == g.group && as_one(b) && b.effects.is_empty() == g.effects.is_empty());
-        if old.is_some_and(|b| between(before, was.as_deref().unwrap_or_default(), b).is_some()) {
+        let old = before.layer_groups.iter().filter(|b| as_one(b) && b.effects.is_empty() == g.effects.is_empty());
+        let same = |b: &&LayerGroup| b.group == g.group || members(was.as_deref().unwrap_or_default(), &b.group) == members(&now, &g.group);
+        if old.filter(same).any(|b| between(before, was.as_deref().unwrap_or_default(), b).is_some()) {
             continue;
         }
         let what = if g.effects.is_empty() { "opacity keys" } else { "effects" };

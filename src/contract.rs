@@ -930,6 +930,10 @@ pub struct Timeline {
     /// drawn, from [`crate::footage::shown`]; never stored.
     #[serde(skip)]
     pub around: Vec<LayerGroup>,
+    /// When each group with effects begins, what is hidden in it counted too:
+    /// its effects read the time from there. Kept and left out as `around` is.
+    #[serde(skip)]
+    pub began: Vec<(String, Time)>,
 }
 
 /// The timeline's caption track: cues on timeline time, in time order and

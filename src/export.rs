@@ -204,6 +204,19 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
         };
         note(&mut report.dropped, &item, format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
     }
+    // What a group does to its clips is said once for all of them.
+    for g in state.layer_groups.iter().filter(|g| !g.hidden && written.iter().any(|c| c.group.as_deref().is_some_and(|p| crate::groups::within(p, &g.group)))) {
+        let mut does = Vec::new();
+        if !g.keyframes.is_empty() {
+            does.push("its keyframes".to_string());
+        }
+        if !g.effects.is_empty() {
+            does.push(format!("its effects ({})", g.effects.iter().map(|e| format!("{:?}", e.id)).collect::<Vec<_>>().join(", ")));
+        }
+        if !does.is_empty() {
+            note(&mut report.dropped, &format!("group {}", g.group), format!("{} are not part of a cuts-only export; the receiving editor shows the clips of the group without them", does.join(" and ")));
+        }
+    }
     // A hidden group is one note, whatever is in it.
     for g in state.layer_groups.iter().filter(|g| g.hidden) {
         note(&mut report.dropped, &format!("group {}", g.group), "hidden in the project, so what is in it is not in the file".to_string());

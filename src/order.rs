@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::contract::{DrawnItem, DrawnSpan, Layer, Result, State};
+use crate::contract::{DrawnItem, DrawnSpan, Layer, LayerGroup, Result, State};
 use crate::motion::rig::Span;
 use crate::pose;
 use crate::timeline::{self, Library, Stack};
@@ -14,7 +14,10 @@ pub use crate::groups::hidden;
 
 /// The state as it is drawn: without its hidden layers and what is hidden with its group.
 pub fn shown(state: &State) -> Cow<'_, State> {
-    if !state.layer_groups.iter().any(|g| g.hidden || crate::whole::changes_clips(g)) && !state.layers.iter().any(|l| hidden(state, l)) {
+    // What is beside the timeline is there already in a film kept open, and only groups with clips need it.
+    let ready = state.timeline.as_ref().is_none_or(|tl| !tl.around.is_empty());
+    let asks = |g: &LayerGroup| !ready && crate::whole::changes_clips(g) && crate::footage::clips_in(state, &g.group).next().is_some();
+    if !state.layer_groups.iter().any(|g| g.hidden || asks(g)) && !state.layers.iter().any(|l| hidden(state, l)) {
         return Cow::Borrowed(state);
     }
     let mut out = crate::footage::shown(state.clone());

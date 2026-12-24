@@ -106,7 +106,7 @@ Outlines are drawn afresh at the size they have in each frame, so words stay sha
 
 ## One picture
 
-A group's opacity and its effects are of everything in it together, footage included. As it fades, nothing in it shows through anything else.
+A group's opacity and its effects are of everything in it together, footage included. As it fades, no clip, layer or caption in it shows through another. Overlapping paths of one drawing can: each path of a layer fades by itself, as with the opacity of the layer.
 
 ```json
 [
@@ -117,19 +117,19 @@ A group's opacity and its effects are of everything in it together, footage incl
 ]
 ```
 
-`add_effect`, `update_effect` and `remove_effect` take `group` where they take `clip` or `layer`. An effect sees the group as it is in the frame, after its keys have moved it, on a clear canvas: `radius` is in canvas pixels, and what lies outside the canvas it does not see. The opacity comes after the effects.
+`add_effect`, `update_effect` and `remove_effect` take `group` where they take `clip` or `layer`. An effect sees the group as it is in the frame, after its keys have moved it, on a clear canvas: `radius` is in canvas pixels, and what lies outside the canvas it does not see. An effect that takes `time` counts from when the first thing in the group begins, hidden or not. The opacity comes after the effects.
 
-**Nothing may lie in between.** A group with opacity keys or an effect must be one unbroken run in the order of drawing: video tracks from the lowest up, each layer with `below_track` just under that track, then the other layers. Something of nobody that is drawn between two things of the group, while all three are there, is refused, and the message names all three. Put it in the group too, or take it under or over all of the group. Hidden things count, so that showing one again breaks nothing. Groups that only move, scale or turn may have others in between.
+**Nothing may lie in between.** A group with opacity keys or an effect must be one unbroken run in the order of drawing: video tracks from the lowest up, each layer with `below_track` just under that track, then the other layers. Something of nobody that is drawn between two things of the group, while all three are there, a transition at an end of a clip included, is refused, and the message names all three. Put it in the group too, or take it under or over all of the group. Hidden things count, so that showing one again breaks nothing. Groups that only move, scale or turn may have others in between.
 
 A transition that mixes a clip of the group with one outside is refused too, when it is made by an effect file or one of the two is a photo or a video with transparency. A dissolve from one video to another is fine.
 
-**Captions** lie over everything. They fade with their group; its effects, and keys that move it, leave them alone.
+**Captions** lie over everything. They fade with their groups; its effects, and keys that move it, leave them alone.
 
 **From one part to the next** there is no transition of its own. Let the second begin a little before the first ends, on tracks above it, and give it opacity keys from 0 to 1 over that time. A title of the first part that lies over all clips goes under the second with `below_track`, and the sounds cross with `set_fade`.
 
-**Films from before contract 0.54.0** keep their state. A frame looks different only where a group was partly faded and two of its layers overlapped: they no longer show through each other. One in which something lies between such layers is drawn as it was, and can be edited.
+**Films from before contract 0.54.0** keep their state. A frame looks different only where a group was partly faded and two of its layers overlapped: they no longer show through each other. One in which something lies between such layers is drawn as it was, and can be edited, renamed and put in another group.
 
-Drawing a group so takes another canvas on the graphics card, 17 MB at 1920 x 1080 and 66 MB at 3840 x 2160, a second one with effects, and one more for each group inside it that needs its own. A frame in which a group is whole and has no effects, or nothing in it overlaps, takes none.
+Drawing a group so takes another canvas on the graphics card, 17 MB at 1920 x 1080 and 66 MB at 3840 x 2160, a second one with effects, three in all with `glow` and `soft_shadow` (50 MB and 199 MB), and one more for each group inside it that needs its own. A frame in which a group is whole and has no effects, or nothing in it overlaps, takes none.
 
 ## Reading
 

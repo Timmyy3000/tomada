@@ -1137,9 +1137,9 @@ enum Under<'a> {
 
 /// The size a clip that holds still is read at where it lies as `p`: what the largest it is
 /// drawn in all its time needs, halved while it is drawn smaller.
-fn still_size_of(c: &Clip, video: &VideoInfo, p: &Placed) -> (u32, u32) {
+fn still_size_of(tl: &Timeline, c: &Clip, video: &VideoInfo, p: &Placed) -> (u32, u32) {
     let keyed = c.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys).filter_map(|k| if let KeyValue::Number(v) = k.value { Some(v) } else { None });
-    let largest = keyed.reduce(f64::max).unwrap_or(c.transform.map_or(1.0, |t| t.scale));
+    let largest = keyed.reduce(f64::max).unwrap_or(c.transform.map_or(1.0, |t| t.scale)) * whole::largest(tl, c);
     // With effects it is drawn at its framed size first.
     let bare = p.blur == 0.0 && !p.looks;
     let at = |scale: f64| if bare { (p.width * scale, p.height * scale) } else { (p.width, p.height) };
@@ -1771,7 +1771,7 @@ fn union(a: Option<Rect>, b: Rect) -> Option<Rect> {
 /// long-form prefix and takes forward slashes: `file:///C:/clips/a.mp4`.
 /// The difference between two states, as [`Workspace::timeline_diff`] gives it.
 fn diff(from: i64, to: i64, state_hash: String, before: &State, after: &State) -> TimelineDiff {
-    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new() };
+    let empty = Timeline { frame_rate: Time::int(1), audio_rate: 0, clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() };
     let (a, b) = (before.timeline.as_ref().unwrap_or(&empty), after.timeline.as_ref().unwrap_or(&empty));
     let mut clips = ClipChanges::default();
     for clip in &b.clips {
@@ -2185,7 +2185,7 @@ impl Workspace {
     /// A project with a timeline at an exact frame rate, such as
     /// `Time::int(30)` or 30000/1001. `audio_rate` defaults to 48000.
     pub fn project_create_timeline(&mut self, project: &str, width: u32, height: u32, frame_rate: Time, audio_rate: Option<u32>) -> Result<ProjectStatus> {
-        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new() }))
+        self.create(project, width, height, Some(Timeline { frame_rate, audio_rate: audio_rate.unwrap_or(48000), clips: Vec::new(), audio_tracks: Vec::new(), video_tracks: Vec::new(), master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }))
     }
 
     fn create(&mut self, project: &str, width: u32, height: u32, timeline: Option<Timeline>) -> Result<ProjectStatus> {
@@ -3527,7 +3527,7 @@ impl Workspace {
         // The size a picture is read at for one frame.
         let still_size = |clip: usize, offset: usize| -> Option<(u32, u32)> {
             let video = library[&tl.clips[clip].media].info.video.as_ref().filter(|_| stills.contains(&clip))?;
-            Some(still_size_of(&tl.clips[clip], video, &place(clip, offset)))
+            Some(still_size_of(tl, &tl.clips[clip], video, &place(clip, offset)))
         };
         // What effect files do to a clip's picture at one frame.
         let steps = |clip: usize, offset: usize| -> Result<Vec<Step>> {

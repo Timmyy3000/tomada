@@ -502,11 +502,14 @@ fn shows(state: &State) -> bool {
 /// Only for drawing, mixing and writing files, never to be stored.
 /// What moves clips with their group or has effects is beside them as well.
 pub fn shown(state: State) -> State {
+    // Asked again of what is shown already, it is as it was the first time.
+    let began = state.timeline.as_ref().filter(|tl| tl.began.is_empty()).map(|_| whole::beginnings(&state));
     let mut state = without_hidden(state);
     let moves = |g: &&groups::LayerGroup| whole::changes_clips(g) && clips_in(&state, &g.group).next().is_some();
     let around: Vec<groups::LayerGroup> = state.layer_groups.iter().filter(moves).cloned().collect();
     if let Some(tl) = &mut state.timeline {
         tl.around = around;
+        tl.began = began.unwrap_or(std::mem::take(&mut tl.began));
     }
     state
 }

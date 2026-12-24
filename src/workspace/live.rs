@@ -335,7 +335,7 @@ impl Workspace {
             let (Some(video), Ok(file)) = (info.video.clone(), self.locate_in(info, &mut folders)) else { continue };
             // As it is at the first of its frames that comes.
             let placed = timeline::placed_at_frame(tl, i, &film.library, film.state.canvas, frame.clamp(first, end - 1))?;
-            let size = still_size_of(c, &video, &placed);
+            let size = still_size_of(tl, c, &video, &placed);
             // Those ahead before those behind.
             let away = if end <= frame { film.frames + frame - end } else { (first - frame).max(0) };
             near.push((away, Wanted { media: c.media.clone(), file, video, size }));
