@@ -5,6 +5,7 @@
 - **A value can jump.** With `ease` `hold` a key's value waits for its time and is there at once, for everything that takes keys: clips, their sound, effects and masks, text, drawings and groups. It took two keys a frame apart. See [keyframes](docs/effects-keyframes-transitions.md).
 - **Round and dashed lines.** A drawing's strokes keep their round or square ends, their round or cut corners and their dashes, also while they draw themselves. See [strokes](docs/motion.md#strokes).
 - **Running out of memory is said.** An export on a computer with no memory left ended without a word. Now the call says so and what helps, and the engine goes on, or answers before it has to end. An FFmpeg that ends by itself is told apart from that.
+- `project_create` says so when the project lies where the app may not find its media: in a folder below the one its paths count from.
 - Contract 0.56.0. An older engine answers `newer_format` for a project with a held key. A drawing with such strokes it refuses by name.
 
 ## Unreleased, with contract 0.55.0

@@ -2153,7 +2153,13 @@ impl Workspace {
             let _ = std::fs::remove_file(&path);
             return Err(e);
         }
-        self.project_status(project, None)
+        let mut status = self.project_status(project, None)?;
+        // Media paths count from the first root, and the app takes the project's own folder for it.
+        let below = path.strip_prefix(self.root.path()).ok().and_then(Path::parent).filter(|folder| !folder.as_os_str().is_empty());
+        if let (Some(folder), Some(name)) = (below, path.file_name()) {
+            status.notes.push(format!("this project is in {:?}, a folder below the workspace root, and the paths of its media count from the root. The Tomada app opens a project from the folder it is in, so it may not find the media. Unless there is a reason for this folder, make the project in the root itself, as {:?}, before anything is in it", folder.to_string_lossy().replace('\\', "/"), name.to_string_lossy()));
+        }
+        Ok(status)
     }
 
     fn status_summary(&mut self, project: &str, revision: Option<i64>) -> Result<serde_json::Value> {
@@ -2194,6 +2200,7 @@ impl Workspace {
             embedded_bytes: assets.iter().map(|a| a.bytes).sum(),
             assets,
             branches: read.branches()?,
+            notes: Vec::new(),
             media: {
                 let mut media = store::media_infos(conn)?;
                 media.iter_mut().for_each(|m| self.place(conn, m));

@@ -3161,6 +3161,9 @@ pub struct ProjectStatus {
     pub embedded_bytes: u64,
     pub branches: Vec<Branch>,
     pub media: Vec<MediaInfo>,
+    /// From `project_create` alone: what to know of where the project lies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
