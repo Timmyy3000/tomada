@@ -23,7 +23,7 @@ use words::Word;
 pub const RATE: u32 = 16_000;
 /// Names everything that decides which words a file has. Another recipe
 /// listens to a file anew.
-pub const RECIPE: &str = "parakeet-tdt-0.6b-v3 int8 14bad591, silero-vad 4eb44574, tomada 2";
+pub const RECIPE: &str = "parakeet-tdt-0.6b-v3 int8 14bad591, silero-vad 4eb44574, tomada 3";
 /// Shown with the words, as the model's licence asks.
 pub const CREDIT: &str = "Speech recognition: NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0";
 
@@ -262,24 +262,69 @@ impl<'a> Listener<'a> {
 const AGAIN: usize = 3;
 const UNHEARD: usize = RATE as usize;
 
+/// The words the model gives for `a .. b` when it is asked once.
+fn once(ear: &mut dyn Ear, audio: &[f32], (a, b): (usize, usize), cancelled: &dyn Fn() -> bool) -> Result<Vec<Word>> {
+    // An error, never fewer words: what is kept of a piece is all of it.
+    if cancelled() {
+        return Err(Error::new(Code::Cancelled, "cancelled: what was heard so far is kept, and the next call goes on from there"));
+    }
+    let per = parakeet::FRAME_SECONDS * RATE as f64;
+    let word = |w: parakeet::Said| {
+        let start = (a + (w.first as f64 * per) as usize).min(b);
+        Word { text: w.text, start, end: (a + (w.end as f64 * per) as usize).min(b).max(start + 1), sure: w.sure }
+    };
+    Ok(ear.words(&audio[a..b], cancelled)?.into_iter().map(word).collect())
+}
+
+/// How sure the model was of all these words together: the mean of the
+/// logarithms, 0 for certain.
+fn surety(words: &[Word]) -> f32 {
+    if words.is_empty() { f32::NEG_INFINITY } else { words.iter().map(|w| w.sure.max(0.01).ln()).sum::<f32>() / words.len() as f32 }
+}
+
+/// Words that are guesses, most of them. Speech that is hard to hear, with
+/// music or two voices, stays above this; what falls below is speech the
+/// model took for another language and spelled as that.
+fn unsure(words: &[Word]) -> bool {
+    words.len() >= 5 && surety(words) < -0.3
+}
+
+/// The words of `a .. b` the model is surest of: those it gave, or when it
+/// also hears what was said in the ten seconds before, which often keeps it
+/// in the language, or phrase by phrase.
+fn surest(ear: &mut dyn Ear, audio: &[f32], spoken: &[(usize, usize)], (a, b): (usize, usize), first: Vec<Word>, cancelled: &dyn Fn() -> bool) -> Result<Vec<Word>> {
+    let mut tries = Vec::new();
+    if let Some(earlier) = spoken.iter().map(|s| s.0).find(|s| *s < a && a - s <= 10 * RATE as usize) {
+        let mut words = once(ear, audio, (earlier, b), cancelled)?;
+        words.retain(|w| w.start + RATE as usize / 10 >= a);
+        tries.push(words);
+    }
+    let phrases: Vec<(usize, usize)> = spoken.iter().filter(|s| s.0 >= a && s.1 <= b).copied().collect();
+    if phrases.len() > 1 {
+        let mut words = Vec::new();
+        for phrase in phrases {
+            words.extend(once(ear, audio, phrase, cancelled)?);
+        }
+        tries.push(words);
+    }
+    // One that is sure because it says little is no better.
+    tries.retain(|t| t.len() * 10 >= first.len() * 7);
+    tries.push(first);
+    Ok(tries.into_iter().max_by(|x, y| surety(x).total_cmp(&surety(y))).expect("the first is there"))
+}
+
 /// The words of `a .. b`. The model can fall silent in the middle of speech,
 /// most often when it is let in on half a word, and say nothing up to the
 /// end. Asked again from another place it hears the same speech well. So
 /// where a second or more of speech has no word it is asked again, about
 /// that alone.
 fn hear(ear: &mut dyn Ear, audio: &[f32], voice: &[f32], spoken: &[(usize, usize)], (a, b): (usize, usize), again: usize, cancelled: &dyn Fn() -> bool) -> Result<Vec<Word>> {
-    // An error, never fewer words: what is kept of a piece is all of it.
-    if cancelled() {
-        return Err(Error::new(Code::Cancelled, "cancelled: what was heard so far is kept, and the next call goes on from there"));
-    }
-    let per = parakeet::FRAME_SECONDS * RATE as f64;
-    let mut out: Vec<Word> = Vec::new();
-    for w in ear.words(&audio[a..b], cancelled)? {
-        let start = (a + (w.first as f64 * per) as usize).min(b);
-        out.push(Word { text: w.text, start, end: (a + (w.end as f64 * per) as usize).min(b).max(start + 1), sure: w.sure });
-    }
+    let mut out = once(ear, audio, (a, b), cancelled)?;
     if again == 0 {
         return Ok(out);
+    }
+    if again == AGAIN && unsure(&out) {
+        out = surest(ear, audio, spoken, (a, b), out, cancelled)?;
     }
     let edges = std::iter::once(a).chain(out.iter().map(|w| w.end)).zip(out.iter().map(|w| w.start).chain([b]));
     let holes: Vec<(usize, usize)> = edges.collect();
@@ -465,5 +510,36 @@ mod tests {
         assert!(long.len() >= 2 && near(&long[0], 24) && long.windows(2).all(|w| w[0].end <= w[1].start), "{long:?}");
         assert_eq!(hear(&mut Shy, &audio, &voice, &spoken, spoken[3], AGAIN, &|| true).unwrap_err().code, Code::Cancelled);
         assert!(hear(&mut Shy, &audio, &voice, &spoken, spoken[3], 0, &|| false).unwrap().is_empty());
+    }
+
+    /// Guesses, in the wrong language, unless it heard what was said before.
+    struct Slips(Vec<usize>);
+    impl Ear for Slips {
+        fn voice(&mut self, audio: &[f32], c: &dyn Fn() -> bool) -> Result<Vec<f32>> {
+            Loud(0).voice(audio, c)
+        }
+        fn words(&mut self, audio: &[f32], _: &dyn Fn() -> bool) -> Result<Vec<parakeet::Said>> {
+            self.0.push(audio.len() / RATE as usize);
+            let good = audio.len() > 13 * RATE as usize;
+            let one = |i: usize| parakeet::Said { text: if good { "auf" } else { "of" }.into(), first: i * 12, end: i * 12 + 5, sure: if good { 0.95 } else { 0.4 } };
+            Ok((0..audio.len() / 1280 / 12).map(one).collect())
+        }
+    }
+
+    #[test]
+    fn guesses_are_listened_to_again_with_what_was_said_before() {
+        let s = RATE as usize;
+        let audio: Vec<f32> = (0..32 * s).map(|n| if n % (4 * s) < 3 * s { 0.3 } else { 0.0 }).collect();
+        let voice = Loud(0).voice(&audio, &|| false).unwrap();
+        let spoken = vad::stretches(&voice, audio.len(), &vad::Rules::default(), false);
+        let (from, to) = (spoken[3].0, spoken[5].1);
+        let mut ear = Slips(Vec::new());
+        let words = hear(&mut ear, &audio, &voice, &spoken, (from, to), AGAIN, &|| false).unwrap();
+        assert!(words.len() >= 8 && words.iter().all(|w| w.text == "auf" && w.start + s / 10 >= from && w.end <= to), "{words:?}");
+        assert_eq!(ear.0[..2], [11, 19], "itself, and with the ten seconds before");
+        // With nothing before it, the guesses stay, and nothing is asked for ever.
+        let mut ear = Slips(Vec::new());
+        assert!(hear(&mut ear, &audio, &voice, &spoken, (spoken[0].0, spoken[1].1), AGAIN, &|| false).unwrap().iter().all(|w| w.text == "of"));
+        assert!(ear.0.len() <= 3, "{:?}", ear.0);
     }
 }
