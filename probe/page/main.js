@@ -52,14 +52,19 @@ async function rates(name, small) {
   };
   const frames = async (what) => {
     if (!memory) return;
-    const [a, b] = [drawIn(mine), drawIn(canvas)];
+    const a = drawIn(mine);
+    const copy = canvas.ownerDocument.body.appendChild(canvas.ownerDocument.createElement("canvas"));
+    [copy.width, copy.height] = [960, 540];
+    const g = copy.getContext("2d", { alpha: false });
+    // As the app does it: the editor's canvas, just drawn, copied into the small window's.
+    const b = () => (g.drawImage(mine, 0, 0), g.getImageData(5, 5, 1, 1).data[0]);
     const seen = [new Set(), new Set()];
     let on = true, took = 0, n = 0;
     const each = () => { if (!on) return; const t = performance.now(); seen[0].add(a()); seen[1].add(b()); took += performance.now() - t; n++; small.requestAnimationFrame(each); };
     small.requestAnimationFrame(each);
     await new Promise((r) => small.setTimeout(r, 2000));
     on = false;
-    await say(`${name}, live frames, ${what}`, { editorsCanvas: seen[0].size, smallCanvas: seen[1].size, of: n, errors: [mine, canvas].map((c) => c.getContext("webgl2").getError()), msForBoth: +(took / n).toFixed(1) });
+    await say(`${name}, live frames, ${what}`, { editorsCanvas: seen[0].size, smallCanvas: seen[1].size, of: n, msForBoth: +(took / n).toFixed(1) });
   };
   await frames("both shown");
   await sleep(1500);
