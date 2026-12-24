@@ -778,7 +778,7 @@ mod tests {
         let still = Values { x: 0.0, y: 0.0, scale: (1.0, 1.0), rotation: 0.0, feather: 0.0, grow: 0.0, clean_edge: 0.0, background_blur: None };
         let turned = Values { rotation: 20.0, ..still };
         let mut kept = Painted::default();
-        let mut paint = |kept: &mut Painted, m: &Mask, v: &Values, size: (f64, f64)| {
+        let paint = |kept: &mut Painted, m: &Mask, v: &Values, size: (f64, f64)| {
             let (laid, fit) = (Laid::new(m, |_| unreachable!()).unwrap().unwrap(), Fit::new(size.0, size.1, v, true));
             let made = kept.image(&laid, m, v, fit, size, canvas);
             let right = laid.image(v, fit, size.0, size.1, canvas, false);
