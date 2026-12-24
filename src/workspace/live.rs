@@ -341,7 +341,12 @@ impl Workspace {
         self.warm.furthest(&wants)
     }
 
-    /// Whether the clock has passed the frame that is drawn next. Then a clip whose decoder has no
+    /// Whether a decoder is open that has no picture yet.
+    pub fn live_starting(&self) -> bool {
+        self.warm.starting()
+    }
+
+    /// Whether the clock has come to the frame that is drawn next. Then a clip whose decoder has no
     /// picture yet shows its small copy, if there is one, instead of being waited for.
     pub fn live_hurry(&mut self, late: bool) {
         self.hurried = late;

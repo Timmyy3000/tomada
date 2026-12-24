@@ -33,7 +33,7 @@ const BACK: i32 = 8;
 const STRIDE: i32 = 4;
 /// And where the decoders are what it waits for, and they are hardly faster than the film: they
 /// have to read every frame, so the more are left out the longer the next one takes.
-const SLOW: i32 = 12;
+const SLOW: i32 = 6;
 /// How much of the film's own time the decoders may take to count as slow.
 const KEEPS_UP: f64 = 0.8;
 /// Frames a decoder reads in a moment.
@@ -686,7 +686,12 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             // Now rather than in the middle. Most often it is done.
             opened.compile(ws, &to.film, || desk.past(id));
         }
-        ws.live_hurry(!start && opened.way.at(desk) > k);
+        // A decoder that has no picture yet has until the clock is here.
+        while !start && ws.live_starting() && opened.way.at(desk) < k && !desk.past(id) && !ws.live_there(&to.film, i64::from(k)) {
+            stall::stage("the first frame of a decoder");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ws.live_hurry(!start && opened.way.at(desk) >= k);
         let pixels = one(ws, desk, &to, k)?;
         if !opened.way.put(desk, &to.head(k, 1), &pixels, furthest.saturating_sub(BACK))? {
             // Something else was asked, or the clock went back: the start of the loop knows.

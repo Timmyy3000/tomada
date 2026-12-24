@@ -319,6 +319,15 @@ impl Warm {
         self.playing && !self.arriving
     }
 
+    /// Whether one of the kept picture decoders has none yet.
+    fn starting(&self) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter_mut().any(|(k, _)| match k {
+            Waiting::Frames(_, r) => !r.there(),
+            Waiting::Sound(..) => false,
+        })
+    }
+
     /// Let go of the decoders that are for these frames and have no picture yet.
     fn unstarted(&self, wanted: &[Want]) {
         let mut gone = Vec::new();
@@ -1083,7 +1092,7 @@ pub struct Workspace {
     from_small: HashSet<(String, bool)>,
     /// How large the live preview is shown.
     live_view: Option<(u32, u32)>,
-    /// The clock has passed what the live preview draws next.
+    /// The clock has come to what the live preview draws next.
     hurried: bool,
     /// Pictures that stand still in a playing live preview: there is no room for a decoder of their clips.
     standing: Frames,
