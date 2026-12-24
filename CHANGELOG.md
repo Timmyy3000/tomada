@@ -3,6 +3,7 @@
 ## Unreleased, with contract 0.58.0
 
 - **Real logos.** An SVG may have linear and radial gradients, rectangles with round corners, circles and the other shapes, faded groups, `<use>`, clip paths, and colours set by class, as Figma, Illustrator and Inkscape write them. It is drawn as a browser draws it and stays sharp at any size. Text, masks, filters and pictures inside one are still refused by name. See [the SVG subset](docs/editable-type.md#the-svg-subset).
+- `group_range` with `split` takes a stretch out of the middle of a clip with its sound. It was refused. Cut at one end across several clips with sound, it linked the pieces of all of them with each other; now each picture keeps to its own sound.
 - Contract 0.58.0. An older engine refuses such a drawing by name.
 
 ## Unreleased, with contract 0.57.0

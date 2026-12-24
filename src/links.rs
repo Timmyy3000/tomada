@@ -91,6 +91,12 @@ pub(crate) fn free_id(tl: &Timeline, wanted: String, taken: &[String]) -> String
     std::iter::once(short.clone()).chain((2..).map(|n| format!("{short}-{n}"))).find(|id| !used(id)).expect("one is free")
 }
 
+/// `wanted`, or the same with a number, that no clip is linked by.
+fn free_link(tl: &Timeline, wanted: String) -> String {
+    let used = |link: &str| tl.clips.iter().any(|c| c.link.as_deref() == Some(link));
+    std::iter::once(wanted.clone()).chain((2..).map(|n| format!("{wanted}-{n}"))).find(|link| !used(link)).expect("one is free")
+}
+
 /// The lowest track of a kind that is empty all the time a clip takes, and fit for it as it is set.
 fn free_track(tl: &Timeline, stream: Stream, start: Time, duration: Time) -> Result<u32> {
     let until = start.plus(duration)?;
@@ -199,8 +205,9 @@ impl<'a> Links<'a> {
             Op::SplitClip { id, at, frame, alone, .. } => {
                 let (Some(clip), Some(cut)) = (find(id), cut_at(tl, at, frame)) else { return Ok(only(op.clone())) };
                 let Some(link) = clip.link.clone() else { return Ok(only(op.clone())) };
-                // What is parted from the others has a link of its own.
-                let own = Some(format!("link-{rev}-{nth}"));
+                // What is parted from the others has a link of its own, also when one op cuts several times.
+                let new = free_link(tl, format!("link-{rev}-{nth}"));
+                let own = Some(new.clone());
                 if *alone {
                     return Ok(only(with_links(op, Some(link), own)));
                 }
@@ -215,7 +222,7 @@ impl<'a> Links<'a> {
                 }
                 // By the link and the place of the cut, so that a partner that is cut later in the
                 // batch comes to the same, also one that is not linked with this part any more.
-                let behind = self.behind.entry((link.clone(), cut)).or_insert_with(|| format!("link-{rev}-{nth}")).clone();
+                let behind = self.behind.entry((link.clone(), cut)).or_insert(new).clone();
                 let mut steps = only(with_links(op, Some(link.clone()), Some(behind.clone())));
                 let mut taken = Vec::new();
                 let first = if let Op::SplitClip { new_id: Some(new), .. } = op { new.clone() } else { format!("clip-{rev}-{nth}") };
