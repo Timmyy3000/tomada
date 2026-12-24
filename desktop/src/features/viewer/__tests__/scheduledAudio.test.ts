@@ -10,7 +10,7 @@ import { heardTracks, useScheduledAudio } from "../useScheduledAudio";
 // asked for a buffer. Each Scheduler made records the context it runs on.
 const audio = vi.hoisted(() => {
   const route = () => ({ ctx: { state: "running", currentTime: 0, sampleRate: 48000 }, sum: {}, monitor: { gain: { value: 1 } } });
-  return { route, now: route(), contexts: [] as unknown[] };
+  return { route, now: route(), contexts: [] as unknown[], heard: null as number | null };
 });
 vi.mock("../mixer", () => ({ scheduledRoute: () => audio.now, setTrackMetersUnavailable: () => {} }));
 vi.mock("../scheduler", async (orig) => {
@@ -19,6 +19,9 @@ vi.mock("../scheduler", async (orig) => {
     constructor(...args: ConstructorParameters<typeof real.Scheduler>) {
       super(...args);
       audio.contexts.push(args[0]);
+    }
+    override stop() {
+      return super.stop() ?? audio.heard;
     }
   }
   return { ...real, Scheduler };
@@ -85,6 +88,29 @@ describe("pictures wait for the scheduled sound", () => {
     const { result } = renderHook(() => useScheduledAudio(api, project([track("A1")]), true, false, () => Promise.resolve(), true, 0));
     act(() => result.current.current!.seek(0));
     expect(result.current.current!.heard(performance.now())).toBe(false);
+  });
+});
+
+describe("where the playhead stays", () => {
+  const stopped = (frame: number, heard: number) => {
+    const pin: PreviewPin = { project: "p.toma", revision: 1, fps: { n: 30n, d: 1n }, rate: 48000, total: 1_440_000 };
+    const engine = { window: () => new Promise<never>(() => {}), prewarm: async () => ({}) };
+    const film = { id: "p", sequence: { tracks: [track("A1")], clips: [{ id: "c", start: 0, duration: 900 }] } } as unknown as Project;
+    const api = createStore(() => ({ playing: true, frame, project: film, client: { previewAudio: () => ({ engine, pin }) }, notify: () => {}, setPlaying: () => {} })) as unknown as StoreApi<EditorStore>;
+    const { rerender } = renderHook(({ active }) => useScheduledAudio(api, film, active, false, () => Promise.resolve(), true, 0), { initialProps: { active: true } });
+    audio.heard = heard;
+    api.setState({ playing: false });
+    rerender({ active: false });
+    audio.heard = null;
+    return api.getState().frame;
+  };
+
+  it("paused: on the first sample not heard, which is a little before the picture", () => {
+    expect(stopped(420, 418)).toBe(418);
+  });
+
+  it("at the end of the film: there, so that Play starts it again from its top", () => {
+    expect(stopped(900, 899)).toBe(900);
   });
 });
 
