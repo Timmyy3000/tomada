@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::contract::{Animated, Clip, Code, Edge, Effect, Error, Gain, KeyEase, KeyValue, Keyframe, Keyframes, Layer, Motion, MotionTrack, Op, Result, State, Time, Timeline};
+use crate::contract::{Animated, Clip, Code, Edge, Effect, Error, Gain, KeyEase, KeyValue, Keyframe, Keyframes, Layer, Motion, MotionTrack, Op, Result, Role, State, Stream, Time, Timeline};
 use crate::effects::stored;
 use crate::links::{end, free_id, Step};
 use crate::state::{self, AssetCheck};
@@ -386,8 +386,35 @@ fn held(effects: &[Effect], lane: &Keyframes, value: KeyValue, check: &dyn Asset
     })
 }
 
-/// The edits a `take_out` comes to, and what to say of them.
-pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<(Vec<Step>, Vec<String>)> {
+/// A clip that went on through a cut and is shorter for it.
+pub(crate) struct On {
+    id: String,
+    /// It ended with the film, and still does.
+    to_the_end: bool,
+    music: bool,
+}
+
+/// What to say of those, each once.
+pub(crate) fn went_on(all: &[On]) -> Option<String> {
+    let mut ids: Vec<&str> = Vec::new();
+    all.iter().for_each(|c| if !ids.contains(&c.id.as_str()) { ids.push(&c.id) });
+    let ends = |id: &str| all.iter().filter(|c| c.id == id).all(|c| c.to_the_end);
+    let (last, others): (Vec<&str>, Vec<&str>) = ids.into_iter().partition(|id| ends(id));
+    let mut said = Vec::new();
+    if !last.is_empty() {
+        said.push(format!("not broken at the cuts, only trimmed at the end so it still ends with the film: {}", named(last.into_iter())));
+    }
+    if !others.is_empty() {
+        said.push(format!("goes on through the cuts and ends sooner by as much: {}", named(others.into_iter())));
+    }
+    if all.iter().any(|c| !c.music) {
+        said.push("One that belongs to the talk, such as a second camera or microphone, is out of step then: link it with the talk with link_clips first, and it is cut along".into());
+    }
+    (!said.is_empty()).then(|| said.join(". "))
+}
+
+/// The edits a `take_out` comes to, what to say of them, and what went on through it.
+pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<(Vec<Step>, Vec<String>, Vec<On>)> {
     let Op::TakeOut { stretches: gone, clips } = op else { return Err(invalid("not a take_out")) };
     let tl = state.timeline.as_ref().ok_or_else(|| invalid("this project has no timeline; create a project with frame_rate to place clips"))?;
     if gone.is_empty() || gone[0][0].is_negative() || gone.iter().any(|[a, b]| a >= b) || gone.windows(2).any(|w| w[0][1] > w[1][0]) {
@@ -444,13 +471,15 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
     }
     let mut made: Vec<Clip> = Vec::new();
     let mut lost: Vec<String> = Vec::new();
-    let mut shorter: Vec<&str> = Vec::new();
+    let mut on: Vec<On> = Vec::new();
+    let film = crate::timeline::duration(state)?;
     let mut names: BTreeMap<(String, usize), String> = BTreeMap::new();
     for c in &parts {
         if !part_of.contains_key(&c.id) {
             let new = runs_on(c, gone, tl.frame_rate, check)?;
             if new.duration != c.duration {
-                shorter.push(&c.id);
+                let music = c.stream == Stream::Audio && tl.audio_tracks.iter().any(|t| t.track == c.track && t.role == Role::Music);
+                on.push(On { id: c.id.clone(), to_the_end: end(c)? >= film, music });
             }
             if new != *c {
                 made.push(new);
@@ -517,10 +546,7 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
             ops.push(Op::SetGroup { group: g.group.clone(), hidden: None, locked: None, anchor: None, keyframes: new });
         }
     }
-    if !shorter.is_empty() {
-        said.push(format!("goes on through the cuts and ends sooner by as much: {}. One that belongs to the talk, such as a second camera or microphone, is out of step then: link it with the talk with link_clips first, and it is cut along", named(shorter.into_iter())));
-    }
-    Ok((ops.into_iter().map(|op| Step { op, partner: None }).collect(), said))
+    Ok((ops.into_iter().map(|op| Step { op, partner: None }).collect(), said, on))
 }
 
 /// The first few by name, and how many more.

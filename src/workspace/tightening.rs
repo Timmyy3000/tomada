@@ -9,12 +9,50 @@ use crate::{peaks, shorten};
 
 /// Seconds of quiet that are left between two words, unless told otherwise.
 const PAUSE: f64 = 0.5;
-const MOST_ROWS: usize = 200;
+/// Rows of what went, and of what is still in: a reply that is much longer is not read to its end.
+const MOST_ROWS: usize = 100;
 const NOTE: &str = "Only what the model wrote down as a filler was looked for: some it does not hear, in German most of them, and those are still in. Have the person listen to the cuts. Words such as like, so or you know stay unless the person names them, in words.";
 
 /// A word without its signs and capitals.
 fn bare(text: &str) -> String {
     text.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).replace('’', "'")
+}
+
+/// What to say of captions and titles, where there are any that a cut moves.
+fn moved(state: &State, words: &[Placed], place: &shorten::Gone, list: bool) -> Result<String> {
+    let other = |start: Time, end: Option<Time>| -> Result<bool> { Ok(place.now(start)? != start || end.map_or(Ok(false), |e| Ok::<_, Error>(place.now(e)? != e))?) };
+    let mut captions = false;
+    for q in state.timeline.iter().filter_map(|tl| tl.captions.as_ref()).flat_map(|c| &c.cues) {
+        captions |= other(q.start, Some(q.end))?;
+    }
+    // Titles over what is said, those over nothing that is said, and those that stay.
+    let (mut over, mut silent, mut stay) = (0, 0, 0);
+    for l in &state.layers {
+        let (start, lasts) = l.time().unwrap_or((Time::ZERO, None));
+        let end = lasts.map(|d| start.plus(d)).transpose()?;
+        match other(start, end)? {
+            false => stay += 1,
+            true if words.iter().any(|w| w.start < end.unwrap_or(w.end) && w.end > start) => over += 1,
+            true => silent += 1,
+        }
+    }
+    let what = match (captions, over > 0) {
+        (true, true) => "Captions and titles",
+        (true, false) => "Captions",
+        (false, true) => "Titles",
+        (false, false) => "",
+    };
+    let mut out = String::new();
+    if !what.is_empty() {
+        out.push_str(&format!("{what} {} with their words. ", if list { "will move" } else { "moved" }));
+    }
+    if silent > 0 {
+        out.push_str(&format!("{silent} with nothing said under them {} with the picture. ", if list { "will move" } else { "moved" }));
+    }
+    if stay > 0 && !out.is_empty() {
+        out.push_str(&format!("{stay} titles or graphics {}. ", if list { "will stay where they are" } else { "stayed where they were" }));
+    }
+    Ok(out)
 }
 
 /// The sound of a clip, by where the timeline plays it.
@@ -137,9 +175,9 @@ impl Workspace {
         let text = |ids: &[usize]| ids.iter().map(|i| said[*i].text.as_str()).collect::<Vec<_>>().join(" ");
         let row = |c: &tighten::Cut, why: String| -> Result<_> { Ok((if c.words.is_empty() { "pause".into() } else { text(&c.words) }, ms(c.start)?, ms(c.end)?, why)) };
         let why = |why: Why| match why {
-            Why::Unsure => "the model was not sure of it",
-            Why::Joined => "it runs into the word beside it, or it is not certain where that begins",
-            Why::Sound => "a sound in a pause that is no word: a breath, a laugh or something not understood",
+            Why::Unsure => "the model was not sure",
+            Why::Joined => "runs into the word beside it, or that is hard to tell",
+            Why::Sound => "no word: a breath, a laugh or unclear",
         };
         // Those that are cut, and what else on the timeline may stand in the way.
         let clips: Vec<String> = spoken.clips.iter().filter(|c| !music(c)).map(|c| c.id.clone()).collect();
@@ -227,10 +265,17 @@ impl Workspace {
             left: Vec::new(),
             not_transcribed: spoken.missing.clone(),
             notes: Vec::new(),
-            note: NOTE.into(),
+            note: moved(&state, &spoken.words, &place, order.list)? + NOTE,
             credit: speech::CREDIT.into(),
         };
         made.out.truncate(MOST_ROWS);
+        // The words first, when there is no room for every sound.
+        let mut sounds = MOST_ROWS.saturating_sub(kept.iter().filter(|r| r.0 != "sound").count());
+        kept.retain(|r| {
+            let room = r.0 != "sound" || sounds > 0;
+            sounds = sounds.saturating_sub(usize::from(r.0 == "sound"));
+            room
+        });
         kept.truncate(MOST_ROWS);
         if !gone.is_empty() {
             let op = [Op::TakeOut { stretches: gone.clone(), clips }];
@@ -269,7 +314,7 @@ impl Workspace {
         let first = made.left.iter().find(|r| r.0 != "sound" && r.0 != "pause");
         if let Some((_, start, end, _, clip)) = first.filter(|_| changed || made.out.is_empty()) {
             let op = serde_json::json!({ "op": "take_out", "stretches": [[format!("{start}/1000"), format!("{end}/1000")]], "clips": [clip] });
-            made.summary.push_str(&format!("; {words_left} ums are still in, because a cut could clip the word beside them: have the person listen to those in left, and take out each one they want gone with edit_apply, the last one first, such as {op}"));
+            made.summary.push_str(&format!("; {words_left} ums are still in, because a cut could clip the word beside them: have the person listen to those in left. Whoever cuts one that was not listened to names it afterwards as cut without having been heard, with its time, so that the person can check it. Each goes with edit_apply, the last one first, such as {op}"));
         }
         Ok(made)
     }

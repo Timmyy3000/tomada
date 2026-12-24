@@ -86,13 +86,13 @@ An hour of talk with 2,068 cuts, 500 captions and 100 titles takes 6 to 8 s, aft
 
 **In German it does not do yet for ums**: of about 350 in 120 recordings the model wrote down fewer than a quarter as any sound at all, and many of those as um, which is a German word. It shortens pauses there. The other languages were not tried.
 
-**The ums that are left** can go one by one, where the person has listened and wants it. `left` has them as `[what, start, end, why, clip]`, where they are now, and the summary has the edit for the first. Take the last one first, so that the times of the others stay right:
+**The ums that are left** can go one by one, where the person has listened and wants it. `left` has them as `[what, start, end, why, clip]`, where they are now, and the summary has the edit for the first. Whoever cuts one that nobody listened to says so afterwards, with its time, so that the person can check it. Take the last one first, so that the times of the others stay right:
 
 ```json
 { "op": "take_out", "stretches": [["12578/1000", "12620/1000"]], "clips": ["talk"] }
 ```
 
-`take_out` takes any stretch out of the film, cuts the clips named and moves up what comes after, by the same rules as above.
+The reply to `take_out` says how many clips, captions and layers it changed, and `project_status` with `detail: "full"` where each is. `take_out` takes any stretch out of the film, cuts the clips named and moves up what comes after, by the same rules as above.
 
 ## Where a cut is safe
 

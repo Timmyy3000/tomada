@@ -565,3 +565,64 @@ fn a_fade_is_not_cut_into() {
     assert!(made.left.iter().any(|l| l.0 == "uh," && l.3.contains("fades there")), "{:?}", made.left);
     assert_eq!(t.clip(&sound.id).fade_in, Time::int(2));
 }
+
+/// Five cuts in one edit of a film with captions: the reply counts what moved, and says each thing once.
+#[test]
+fn the_reply_to_many_cuts_stays_short() {
+    let mut t = talk("reply", LINE, &[]);
+    let music = t.import("music.wav");
+    let end = t.clips(Stream::Video)[0].duration;
+    let mut ops = vec![
+        json!({ "op": "add_clip", "id": "bed", "media": music, "stream": "audio", "track": 1, "start": 0, "duration": end }),
+        json!({ "op": "set_track", "stream": "audio", "track": 1, "role": "music" }),
+    ];
+    ops.extend((0..70).map(|n| json!({ "op": "add_cue", "id": format!("q{n}"), "start": format!("{}/1000", n * 110), "end": format!("{}/1000", n * 110 + 100), "text": "What is said here, in a line of some length" })));
+    t.edit(json!(ops));
+    let cut = |n: i64| json!({ "op": "take_out", "stretches": [[format!("{}/1000", n * 1000 + 5), format!("{}/1000", n * 1000 + 105)]], "clips": ["talk-sound"] });
+    let ask = json!({ "tool": "edit_apply", "args": { "project": P, "expected_revision": t.head, "batch_id": "five", "ops": [cut(6), cut(5), cut(4), cut(3), cut(2), { "op": "set_project_name", "name": "Kat" }] } });
+    let call = |t: &mut Talk| t.ws.execute(serde_json::from_value(ask.clone()).unwrap()).unwrap();
+    let reply = call(&mut t);
+    let size = reply.to_string().len();
+    assert!(size < 4000, "{size} bytes: {reply}");
+    let done = reply["ops"].as_array().unwrap();
+    assert_eq!(done.iter().map(|o| o["op"].as_str().unwrap()).collect::<Vec<_>>(), ["take_out", "take_out", "take_out", "take_out", "take_out", "set_project_name"]);
+    // As many as there are after each, and the ids to go on with.
+    let changed: Vec<u64> = done[..5].iter().map(|o| o["changed"]["captions"].as_u64().unwrap()).collect();
+    assert!(changed.windows(2).all(|w| w[0] < w[1]) && changed[0] >= 14 && changed[4] <= 70, "{changed:?}");
+    assert_eq!(done[0]["new_clips"].as_array().unwrap().len(), 2, "{}", done[0]);
+    let notes: Vec<&str> = reply["notes"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|n| n.contains("\"bed\"")).collect();
+    assert_eq!(notes, ["not broken at the cuts, only trimmed at the end so it still ends with the film: \"bed\""]);
+    // What is stored has all of it, and a retry is no longer.
+    let again = call(&mut t);
+    assert!(again["retried"] == json!(true) && again.to_string().len() < 4000, "{again}");
+    assert_eq!((again["revision"].clone(), t.state().name.as_deref()), (reply["revision"].clone(), Some("Kat")));
+    t.ws.project_replay(P).unwrap();
+}
+
+/// What the note says of captions and titles is so, and it says nothing where there are none.
+#[test]
+fn the_note_says_what_moved() {
+    let title = |id: &str, start: &str, duration: Value| json!({ "op": "add_text", "id": id, "text": "Kat", "font": "DM Sans 700", "size_px": 10, "x": 5, "y": 20, "start": start, "duration": duration });
+    let cue = |start: i64| json!({ "op": "add_cue", "start": start, "end": start + 1, "text": "is" });
+    let note = |t: &mut Talk| {
+        let list = t.tighten(&TightenOrder { list: true, ..Default::default() }).note;
+        let made = t.tighten(&TightenOrder::default());
+        t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
+        assert_eq!(list.contains("will move"), made.note.contains("moved"), "{list}\n{}", made.note);
+        assert!(made.left.is_empty() || made.summary.contains("without having been heard"));
+        made.note
+    };
+    let mut t = talk("note", LINE, &[]);
+    assert!(note(&mut t).starts_with("Only what the model"));
+    // Over before anything is cut: it did not move, and nothing is said of it.
+    t.edit(json!([cue(0)]));
+    assert!(note(&mut t).starts_with("Only what the model"));
+    t.edit(json!([cue(5)]));
+    assert!(note(&mut t).starts_with("Captions moved with their words. Only"));
+    t.edit(json!([title("name", "2", json!(3))]));
+    assert!(note(&mut t).starts_with("Captions and titles moved with their words. Only"));
+    // A mark for the whole film stays, and a title behind the talk is over no words.
+    t.edit(json!([title("mark", "0", Value::Null), title("end", "15/2", json!(1))]));
+    let said = note(&mut t);
+    assert!(said.starts_with("Captions and titles moved with their words. 1 with nothing said under them moved with the picture. 1 titles or graphics stayed where they were. Only"), "{said}");
+}

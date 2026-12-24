@@ -68,6 +68,8 @@ pub(crate) struct Links<'a> {
     carried: HashMap<(Option<bool>, String), String>,
     /// What to tell of the edit first, before all other notes.
     pub said: Vec<String>,
+    /// Clips that went on through what was taken out, whatever number of times.
+    pub on: Vec<crate::shorten::On>,
 }
 
 /// The other clips that `clip` is linked with.
@@ -111,7 +113,14 @@ fn free_track(tl: &Timeline, stream: Stream, start: Time, duration: Time) -> Res
 
 impl<'a> Links<'a> {
     pub fn new(batch: &'a [Op]) -> Links<'a> {
-        Links { batch, behind: HashMap::new(), carried: HashMap::new(), said: Vec::new() }
+        Links { batch, behind: HashMap::new(), carried: HashMap::new(), said: Vec::new(), on: Vec::new() }
+    }
+
+    /// All that is to be told first, once for the whole batch.
+    pub fn told(&mut self) -> Vec<String> {
+        let mut out = std::mem::take(&mut self.said);
+        out.extend(crate::shorten::went_on(&std::mem::take(&mut self.on)));
+        out
     }
 
     /// Whether `of` is the one that takes `clip` along: when it is moved, or for `Some` its start (true) or end is trimmed.
@@ -139,8 +148,9 @@ impl<'a> Links<'a> {
                 Ok(steps)
             }
             Op::TakeOut { .. } => {
-                let (steps, said) = crate::shorten::spread(state, op, rev, nth, check)?;
+                let (steps, said, on) = crate::shorten::spread(state, op, rev, nth, check)?;
                 self.said.extend(said);
+                self.on.extend(on);
                 Ok(steps)
             }
             Op::AddClip { sound: Some(sound), .. } if *sound != Sound::On(false) => self.placed(tl, op, *sound, rev, nth, check),
