@@ -83,6 +83,11 @@ fn behave(w: &WebviewWindow, bits: usize, panel: bool) {
     s(2);
 }
 
+static DRAWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[tauri::command]
+fn stop_drawing() { DRAWING.store(false, std::sync::atomic::Ordering::SeqCst) }
+
 /// Processor seconds the browser's processes have used so far.
 #[tauri::command(async)]
 fn cpu() -> f64 {
@@ -117,6 +122,7 @@ fn share(app: AppHandle) -> bool {
         std::thread::spawn(move || {
             let all = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, 64 + 960 * 540 * 4) };
             for n in 1u32.. {
+                if !DRAWING.load(std::sync::atomic::Ordering::SeqCst) { return }
                 for p in all[64..].chunks_exact_mut(4) { p.copy_from_slice(&[(n % 200) as u8, 90, 40, 255]) }
                 all[..4].copy_from_slice(&n.to_le_bytes());
                 sleep(Duration::from_millis(16));
@@ -160,7 +166,7 @@ fn main() {
     let full = std::env::args().nth(1).as_deref() == Some("full");
     std::thread::spawn(|| { s(150); println!("PROBE FAILED: too slow"); std::process::exit(1) });
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![say, memory, place, editor, over, done, cpu, share, awake])
+        .invoke_handler(tauri::generate_handler![say, memory, place, editor, over, done, cpu, share, awake, stop_drawing])
         .setup(move |app| {
             if full {
                 WebviewWindowBuilder::new(app, "full", WebviewUrl::App("full.html".into())).title("Another program").fullscreen(true).build()?;

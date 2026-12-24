@@ -35,7 +35,7 @@ async function rates(name, small) {
   const mine = document.body.appendChild(document.createElement("canvas"));
   const drawIn = (c) => {
     [c.width, c.height] = [960, 540];
-    const gl = c.getContext("webgl2", { preserveDrawingBuffer: true });
+    const gl = c.getContext("webgl2", { preserveDrawingBuffer: true, antialias: false });
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.framebufferTexture2D((gl.bindFramebuffer(gl.READ_FRAMEBUFFER, gl.createFramebuffer()), gl.READ_FRAMEBUFFER), gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
@@ -59,7 +59,7 @@ async function rates(name, small) {
     small.requestAnimationFrame(each);
     await new Promise((r) => small.setTimeout(r, 2000));
     on = false;
-    await say(`${name}, live frames, ${what}`, { editorsCanvas: seen[0].size, smallCanvas: seen[1].size, msForBoth: +(took / n).toFixed(1) });
+    await say(`${name}, live frames, ${what}`, { editorsCanvas: seen[0].size, smallCanvas: seen[1].size, of: n, errors: [mine, canvas].map((c) => c.getContext("webgl2").getError()), msForBoth: +(took / n).toFixed(1) });
   };
   await frames("both shown");
   await sleep(1500);
@@ -72,6 +72,8 @@ async function rates(name, small) {
   await sleep(1000);
   await rates(`${name}, editor's window and page hidden`, small);
   await frames("editor hidden");
+  await invoke("stop_drawing");
+  await new Promise((r) => small.setTimeout(r, 1000));
   const before = await invoke("cpu");
   await new Promise((r) => small.setTimeout(r, 15000));
   await say(`${name}, processor seconds in 15 s, editor hidden and nothing going on`, +((await invoke("cpu")) - before).toFixed(2));
