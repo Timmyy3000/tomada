@@ -294,8 +294,16 @@ impl Workspace {
                 missing.push((of, *source));
             }
         }
-        if missing.is_empty() || missing.iter().any(|(of, _)| self.no_leap.contains(&of.media)) || !self.warm.room_for(&missing) {
+        if missing.is_empty() || !self.warm.room_for(&missing) {
             return Ok(false);
+        }
+        // Where the key frame before that place is no further on than a decoder is, reading on is quicker, and one
+        // more decoder would only slow it down.
+        for (of, source) in &missing {
+            let on = self.warm.furthest(&[Want { of, frame: *source, within: i64::MAX }]).map(|away| source - away);
+            if on.is_some_and(|on| media::key_before(&of.file, &film.library[&of.media].index, *source).is_none_or(|key| key <= on)) {
+                return Ok(false);
+            }
         }
         for (of, source) in missing {
             let reader = self.new_reader(of, &film.library[&of.media], source, source, true)?;
@@ -333,11 +341,17 @@ impl Workspace {
         self.warm.furthest(&wants)
     }
 
-    /// The decoders [`Workspace::live_leap`] opened for `frame` came too late: their files have hardly any
-    /// key frames, and are read from far before it. It is not tried again with those.
-    pub fn live_leapt_short(&mut self, film: &Film, frame: i64) {
+    /// Whether the clock has passed the frame that is drawn next. Then a clip whose decoder has no
+    /// picture yet shows its small copy, if there is one, instead of being waited for.
+    pub fn live_hurry(&mut self, late: bool) {
+        self.hurried = late;
+    }
+
+    /// Let go of the decoders [`Workspace::live_leap`] opened for `frame` that have no picture yet: those behind go on.
+    pub fn live_stay(&mut self, film: &Film, frame: i64) {
         if let Ok(shown) = self.live_shown(film, frame, frame + 1, false) {
-            self.no_leap.extend(shown.into_iter().map(|(of, ..)| of.media));
+            let wants: Vec<Want> = shown.iter().map(|(of, source, _)| Want { of, frame: *source, within: READY }).collect();
+            self.warm.unstarted(&wants);
         }
     }
 

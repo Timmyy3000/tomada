@@ -319,6 +319,27 @@ impl Warm {
         self.playing && !self.arriving
     }
 
+    /// Let go of the decoders that are for these frames and have no picture yet.
+    fn unstarted(&self, wanted: &[Want]) {
+        let mut gone = Vec::new();
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let mut found: Vec<usize> = assign(&kept, wanted).into_iter().flatten().collect();
+            found.sort_unstable();
+            found.dedup();
+            for i in found.into_iter().rev() {
+                let waits = match &mut kept[i].0 {
+                    Waiting::Frames(_, r) => !r.there(),
+                    Waiting::Sound(..) => false,
+                };
+                if waits {
+                    gone.push(kept.remove(i));
+                }
+            }
+        }
+        self.let_go(gone);
+    }
+
     /// The most frames one of the kept decoders has to read for these, when there is one for each.
     fn furthest(&self, wanted: &[Want]) -> Option<i64> {
         let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
@@ -1062,8 +1083,8 @@ pub struct Workspace {
     from_small: HashSet<(String, bool)>,
     /// How large the live preview is shown.
     live_view: Option<(u32, u32)>,
-    /// Media in which going on further ahead takes longer than reading up to there.
-    no_leap: HashSet<String>,
+    /// The clock has passed what the live preview draws next.
+    hurried: bool,
     /// Pictures that stand still in a playing live preview: there is no room for a decoder of their clips.
     standing: Frames,
     /// Shapes of masks as the live preview showed them last.
@@ -1959,7 +1980,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), live_view: None, no_leap: HashSet::new(), standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3762,6 +3783,19 @@ impl Workspace {
                         }
                         wanted.push((of, frame));
                     }
+                }
+                // Late already: a decoder that has no picture yet is not waited for where there is a copy of this one.
+                if live_back && self.hurried && self.warm.playing && !self.warm.arriving {
+                    let wants: Vec<Want> = wanted.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
+                    let mut shows = self.warm.show(&wants).into_iter();
+                    wanted.retain(|(of, frame)| {
+                        if shows.next() == Some(true) || self.sources.get(&of.name(), *frame).is_some() {
+                            return true;
+                        }
+                        let Some(copy) = self.small.get(&of.name(), *frame) else { return true };
+                        copied.insert((of.name(), *frame), Arc::new(copy));
+                        false
+                    });
                 }
                 // A clip shown from its original gives the same frame to one that is not.
                 copied.retain(|(name, frame), _| !wanted.iter().any(|(of, f)| f == frame && of.name() == *name));

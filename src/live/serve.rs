@@ -663,10 +663,12 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             // Those behind go on until the others have a picture, but not for ever.
             let there = ws.live_there(&to.film, i64::from(place));
             if k >= place || at > place + 2 * second || there {
-                if !there {
-                    ws.live_leapt_short(&to.film, i64::from(place));
+                if there {
+                    k = k.max(place);
+                } else {
+                    ws.live_stay(&to.film, i64::from(place));
                 }
-                (k, leap, looked, behind) = (k.max(place), None, None, None);
+                (leap, looked, behind) = (None, None, None);
             }
         }
         if i64::from(k) >= to.film.frames {
@@ -684,6 +686,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             // Now rather than in the middle. Most often it is done.
             opened.compile(ws, &to.film, || desk.past(id));
         }
+        ws.live_hurry(!start && opened.way.at(desk) > k);
         let pixels = one(ws, desk, &to, k)?;
         if !opened.way.put(desk, &to.head(k, 1), &pixels, furthest.saturating_sub(BACK))? {
             // Something else was asked, or the clock went back: the start of the loop knows.

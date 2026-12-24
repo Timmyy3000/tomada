@@ -301,6 +301,16 @@ pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
     Ok(pts)
 }
 
+/// The key frame a decoder of `file` starts from to get to `frame`, without decoding or reading
+/// the whole file: a twentieth of a second. None when that cannot be told.
+pub fn key_before(file: &Path, index: &Index, frame: i64) -> Option<i64> {
+    let at = index.seek(frame, frame)?.at;
+    let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", &format!("{at}%+#1"), "-show_entries", "packet=pts", "-of", "csv=p=0"], file);
+    let said = output_of(c, "reading", Some(file)).ok()?;
+    let pts: i64 = String::from_utf8_lossy(&said).lines().next()?.trim().trim_end_matches(',').parse().ok()?;
+    Some((index.pts.partition_point(|p| *p <= pts) as i64 - 1).clamp(0, frame))
+}
+
 /// Every video frame's timestamp in display order, read from the packets
 /// the container holds, without decoding: the timestamps of the packets
 /// not marked to be discarded, sorted. `None` when that cannot be trusted
