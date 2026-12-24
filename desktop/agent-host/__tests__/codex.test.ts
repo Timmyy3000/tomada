@@ -57,7 +57,7 @@ describe("Codex through codex app-server", () => {
       "features.view_image": false,
       "mcp_servers.node_repl.enabled": false,
       "mcp_servers.pencil.enabled": false,
-      "mcp_servers.tomada": { command: "tomada-mcp", args: ["--root", "C:/work"], default_tools_approval_mode: "approve" },
+      "mcp_servers.tomada": { command: "tomada-mcp", args: ["--root", "C:/work"], default_tools_approval_mode: "approve", tool_timeout_sec: 14_460 },
     });
     expect(Object.keys(config)).toHaveLength(LOCKED_FEATURES.length + 4);
 
@@ -221,7 +221,7 @@ describe("Codex through codex app-server", () => {
   it("fails a turn when app-server goes away, and resumes a thread by id", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", resume: "th-old", mcp: { url: "http://127.0.0.1:7000/mcp" } });
-    expect(codex.sent[3]).toMatchObject({ method: "thread/resume", params: { threadId: "th-old", config: { "mcp_servers.tomada": { url: "http://127.0.0.1:7000/mcp", default_tools_approval_mode: "approve" } } } });
+    expect(codex.sent[3]).toMatchObject({ method: "thread/resume", params: { threadId: "th-old", config: { "mcp_servers.tomada": { url: "http://127.0.0.1:7000/mcp", default_tools_approval_mode: "approve", tool_timeout_sec: 14_460 } } } });
     const events: ProviderEvent[] = [];
     const done = session.send("Go", (e) => events.push(e));
     await flush();

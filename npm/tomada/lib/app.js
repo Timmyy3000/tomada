@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { words } from "./main.js";
-import { ask, download, HERE, megabytes, SYSTEM } from "./system.js";
+import { ask, download, HERE, intel, megabytes, SYSTEM } from "./system.js";
 
 function run(program, args) {
   const said = spawnSync(program, args, { encoding: "utf8", windowsHide: true });
@@ -67,8 +67,11 @@ export async function app(args) {
   const file = release.files[SYSTEM];
   const system = SYSTEMS[SYSTEM];
   if (!file || !system) {
+    if (SYSTEM === "darwin-x64") throw new Error(intel());
     const here = process.platform === "darwin" ? "the Mac" : process.platform === "linux" ? "Linux" : SYSTEM;
-    console.log(`There is no Tomada app for ${here} yet, only for Windows 10 and 11 (64-bit). Nothing was downloaded.`);
+    const names = { "win32-x64": "Windows 10 and 11 (64-bit)", "darwin-arm64": "Macs with Apple silicon" };
+    const known = Object.keys(release.files).map((s) => names[s] ?? s).join(" and ");
+    console.log(`Tomada ${release.version} has no app for ${here}${known ? `, only for ${known}` : ""}. Nothing was downloaded.`);
     if (process.platform === "linux") console.log("The engine works here without it: npx tomada setup");
     return 1;
   }

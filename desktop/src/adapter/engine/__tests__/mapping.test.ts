@@ -679,6 +679,20 @@ describe("keyframes (contract 0.31.0)", () => {
     ]);
   });
 
+  it("tells the engine that a new key in a held stretch is held, and sends a value typed before a jump to its key", () => {
+    const held = (ease: "hold" | "jump") => ctx([{ ...keyed, keyframes: [{ property: "opacity", keys: [{ at: "0", value: 0, ease: "linear" }, { at: "2", value: 1, ease }] }] }]);
+    const target = { property: "opacity" } as const;
+    expect(held("hold").seq.clips[0]!.keyframes![0]!.keys[1]!.ease).toBe("hold");
+    for (const ease of ["hold", "jump"] as const)
+      expect(toEngineOps({ type: "keyframe", clipId: "p", target, at: 15, set: { value: 40 } }, held(ease))).toEqual([{ op: "set_keyframe", clip: "p", property: "opacity", at: "1/2", value: 0.4, ease }]);
+    // On a key that is there the engine keeps the ease; one that is chosen goes as it is.
+    expect(toEngineOps({ type: "keyframe", clipId: "p", target, at: 60, set: { value: 40 } }, held("hold"))).toEqual([{ op: "set_keyframe", clip: "p", property: "opacity", at: "2", value: 0.4 }]);
+    expect(toEngineOps({ type: "keyframe", clipId: "p", target, at: 15, set: { value: 40, ease: "smooth" } }, held("hold"))).toMatchObject([{ ease: "smooth" }]);
+    const typed = (ease: "hold" | "jump") => toEngineOps({ type: "value", clipIds: ["p"], target, value: 40, frame: 45 }, held(ease));
+    expect(typed("hold")).toEqual([{ op: "set_keyframe", clip: "p", property: "opacity", at: "1/2", value: 0.4, ease: "hold" }]);
+    expect(typed("jump")).toEqual([{ op: "set_keyframe", clip: "p", property: "opacity", at: "2", value: 0.4 }]);
+  });
+
   it("round-trips a key's time and value exactly: frame 10 at 30 fps is \"1/3\" and reads back as 10", () => {
     const [out] = toEngineOps({ type: "keyframe", clipId: "p", target: { property: "scale" }, at: 10, set: { value: 33.3 } }, ctx([keyed]));
     expect(out).toEqual({ op: "set_keyframe", clip: "p", property: "scale", at: "1/3", value: 0.333 });

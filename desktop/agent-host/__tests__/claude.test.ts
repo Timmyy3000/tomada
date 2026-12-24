@@ -56,7 +56,7 @@ describe("Claude through the Agent SDK", () => {
       settingSources: [],
       env: { PATH: "C:/bin", ANTHROPIC_BASE_URL: "https://gw.example" },
       strictMcpConfig: true,
-      mcpServers: { tomada: { type: "stdio", command: "tomada-mcp", args: ["--root", "C:/work"] } },
+      mcpServers: { tomada: { type: "stdio", command: "tomada-mcp", args: ["--root", "C:/work"], timeout: 14_460_000 } },
     });
     // Shell and file writes aren't there to be asked for.
     expect(seen.options!.tools).not.toContain("Bash");

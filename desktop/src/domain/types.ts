@@ -183,8 +183,11 @@ export interface TextStyle {
 }
 
 export type AnimatedProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume" | "size";
-/** Incoming easing, named as the contract names it: how the value travels from the previous key to this one. */
-export type Ease = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | { cubic_bezier: [number, number, number, number] };
+/**
+ * Incoming easing, named as the contract names it: how the value travels from the previous key to this one. `hold` stays
+ * at the previous one until this key; `jump`, what a hold becomes in a clip turned backwards, is at this one from there on.
+ */
+export type Ease = "linear" | "ease_in" | "ease_out" | "smooth" | "back" | "spring" | "hold" | "jump" | { cubic_bezier: [number, number, number, number] };
 export interface Point {
   x: number;
   y: number;

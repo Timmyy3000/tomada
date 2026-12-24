@@ -21,6 +21,8 @@ export interface PreviewPin {
   total: number;
   /** Engine audio track numbers to hear; undefined for every track, [] for silence. */
   tracks?: number[];
+  /** All that decides what is heard, as text: two revisions with the same sound alike. Worked out when asked. */
+  sound?: () => string;
 }
 
 export interface PcmWindow {
@@ -38,8 +40,21 @@ export interface PcmWindow {
   decoded: number;
 }
 
-/** The pin of a project as the engine timeline has it at `revision`. */
-export function pinOf(project: string, revision: number, timeline: EngineTimeline, tracks?: number[]): PreviewPin {
+/**
+ * Everything of a timeline that its mix is made of. Of a clip and a track that is all but the few fields known to be
+ * silent, so what a later engine adds counts until somebody says it doesn't: taken for a change, it is only mixed again.
+ */
+export function soundOf(timeline: EngineTimeline, hidden: readonly string[] = []): string {
+  const silent = (group: string | undefined) => group !== undefined && hidden.some((h) => group === h || group.startsWith(`${h}/`));
+  return JSON.stringify([
+    timeline.clips.filter((c) => c.stream === "audio").map(({ link: _link, group, ...c }) => [c, silent(group)]),
+    (timeline.audio_tracks ?? []).map(({ locked: _locked, ...t }) => t),
+    timeline.master_gain_db ?? 0,
+  ]);
+}
+
+/** The pin of a project as the engine timeline has it at `revision`; `hidden`: the groups whose sound isn't heard. */
+export function pinOf(project: string, revision: number, timeline: EngineTimeline, tracks?: number[], hidden?: readonly string[]): PreviewPin {
   const rate = timeline.audio_rate;
   let end: Rational = { n: 0n, d: 1n };
   for (const c of timeline.clips) {
@@ -48,7 +63,7 @@ export function pinOf(project: string, revision: number, timeline: EngineTimelin
   }
   const x = mul(end, { n: BigInt(rate), d: 1n });
   const total = Number((x.n + x.d - 1n) / x.d); // durations are never negative
-  return { project, revision, fps: parseTime(timeline.frame_rate), rate, total, ...(tracks ? { tracks } : {}) };
+  return { project, revision, fps: parseTime(timeline.frame_rate), rate, total, sound: () => soundOf(timeline, hidden), ...(tracks ? { tracks } : {}) };
 }
 
 /** Window length W: half a second at R (the engine allows up to one). */

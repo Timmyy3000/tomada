@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { demoAgentTurn } from "../../../adapter/fixtures";
 import { createEditorStore, StoreContext } from "../../../state/store";
+import type { AgentActivity } from "../../../domain/types";
 import { AgentPanel } from "../AgentPanel";
+import { AgentTurn } from "../AgentTurn";
 
 vi.setConfig({ testTimeout: 20_000 });
 // jsdom draws no canvas: the orb as what it is told.
@@ -98,6 +100,19 @@ describe("an agent turn in the panel", () => {
     expect(screen.queryByText("1 edit on the timeline")).not.toBeInTheDocument();
   });
 
+  it("says what a step does in the words of the moment", () => {
+    for (const [tool, says] of [["transcribe", "Listening to what is said"], ["matte_make", "Cutting out a person"], ["render_png", "Rendering a frame"]] as const) {
+      const activity: AgentActivity = { status: "working", steps: [{ id: "s", tool, server: "tomada", state: "running" }], asks: [], edits: 0 };
+      const { unmount } = render(
+        <StoreContext.Provider value={createEditorStore(new FixtureClient({}))}>
+          <AgentTurn message={{ id: "m", role: "agent", text: "", at: Date.now(), references: [], activity }} />
+        </StoreContext.Provider>,
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(says);
+      unmount();
+    }
+  });
+
   it("offers to try again only after a turn that changed nothing, and sends the same request", async () => {
     const failed = { type: "turn.done", turnId: "t", status: "failed", error: "Lost." } as const;
     const step = (name: string) => ({ type: "tool.started", turnId: "t", toolId: name, name, server: "tomada" }) as const;
@@ -105,6 +120,8 @@ describe("an agent turn in the panel", () => {
     for (const [did, again] of [
       [[], true],
       [[step("timeline_inspect")], true],
+      [[step("guide")], true],
+      [[step("transcribe")], true],
       [[step("edit_apply")], false], // cut off: it may have landed
       [[step("timeline_inspect"), landed], false],
       [[step("shell")], false],

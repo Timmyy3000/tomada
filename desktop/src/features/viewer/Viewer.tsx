@@ -61,7 +61,7 @@ const PAINT_AHEAD_MS = 1000 / 60;
 function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: RefObject<AudioDriver | null>): { heard: boolean; stalled: boolean } {
   const playing = useEditor((s) => s.playing);
   const target = useEditor((s) => s.playTarget);
-  // State, not a read at render: a seek, an edit or a live refresh during play starts the sound again on a tick
+  // State, not a read at render: a seek during play starts the sound again on a tick
   // that may not move the playhead, and the pictures must hold again until it is heard.
   const [heard, setHeard] = useState(false);
   const [stalled, setStalled] = useState(false);
@@ -98,7 +98,7 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
     const tick = (now: number) => {
       const cur = read();
       const driver = direction > 0 ? audio.current : null;
-      // Scheduled sound: the picture follows the samples at the speaker. A new driver (Play, an edit) starts on the
+      // Scheduled sound: the picture follows the samples at the speaker. A new driver (Play) starts on the
       // next tick, after a play from the end has gone back to the top; a seek starts it again from there.
       if (driver && (driver.fresh || cur.frame !== last)) {
         driver.fresh = false;
@@ -436,7 +436,7 @@ function ViewerBody({ project }: { project: Project }) {
   }, []);
   const audioDriver = useScheduledAudio(api, project, forward && scheduled, previewMuted, primed, scheduled, frame);
   const { heard: soundHeard, stalled } = usePlaybackClock(api, reverse ? -1 : 1, audioDriver);
-  // Scheduled sound starts a little after Play, a seek or an edit (the picture's priming, the first window, the output
+  // Scheduled sound starts a little after Play or a seek (the picture's priming, the first window, the output
   // latency) and the playhead holds its frame until it is heard. Pictures start with it: started at once, a picture on
   // screen ran that far ahead for the whole clip, inside the drift tolerance (the skyline's steady +160 ms).
   const sounding = !scheduled || soundHeard;

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { CanUseTool, McpServerConfig, ModelInfo, Options, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { failure, landedRevision, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
+import { failure, landedRevision, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
 
 /*
  * Claude through the Claude Agent SDK, running the user's installed Claude under its existing sign-in. One streaming
@@ -62,7 +62,8 @@ export function claudeModels(list: ModelInfo[]): ProviderModel[] {
 
 function mcpServers(mcp: McpEndpoint | null): Record<string, McpServerConfig> {
   if (!mcp) return {};
-  return { [TOMADA_SERVER]: "url" in mcp ? { type: "http", url: mcp.url, ...(mcp.headers ? { headers: mcp.headers } : {}) } : { type: "stdio", command: mcp.command, args: mcp.args } };
+  const own = { timeout: PROVIDER_WAITS_MS };
+  return { [TOMADA_SERVER]: "url" in mcp ? { type: "http", url: mcp.url, ...(mcp.headers ? { headers: mcp.headers } : {}), ...own } : { type: "stdio", command: mcp.command, args: mcp.args, ...own } };
 }
 
 /** "mcp__tomada__edit_apply" → server "tomada", tool "edit_apply"; a built-in tool has no server. */

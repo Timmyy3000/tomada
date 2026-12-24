@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { PcmWindow, PreviewPin } from "../../../adapter/engine/previewAudio";
 import { frameOfSample, sampleOfFrame, Scheduler, type AudioClock, type WindowSource } from "../scheduler";
 
+/** `rev`: the revision it was mixed from. */
+type Started = { at: number; length: number; first: number; rev: number; right: Float32Array; stopped?: number };
+
 /** A context whose clock the test moves, recording every node it is asked to start. */
 class FakeCtx implements AudioClock {
   currentTime = 0;
   outputLatency = 0;
   baseLatency = 0;
-  started: { at: number; length: number; first: number; stopped?: number }[] = [];
+  started: Started[] = [];
   /** Those not played out yet: when they end, and what then happens. */
   private sounding: { end: number; over: () => void }[] = [];
   /** The clock goes on to `time`; what has played out by then says so, in order. */
@@ -30,7 +33,7 @@ class FakeCtx implements AudioClock {
     return { length, copyToChannel: (d: Float32Array, i: number) => ch[i]!.set(d), getChannelData: (i: number) => ch[i]! } as unknown as AudioBuffer;
   }
   createBufferSource() {
-    const rec: { at: number; length: number; first: number; stopped?: number } = { at: NaN, length: 0, first: NaN };
+    const rec: Started = { at: NaN, length: 0, first: NaN, rev: NaN, right: new Float32Array() };
     const node = {
       buffer: null as AudioBuffer | null,
       onended: null as (() => void) | null,
@@ -40,6 +43,8 @@ class FakeCtx implements AudioClock {
         rec.at = at;
         rec.length = node.buffer!.length;
         rec.first = node.buffer!.getChannelData(0)[0]!;
+        rec.right = node.buffer!.getChannelData(1);
+        rec.rev = rec.right.at(-1)!; // its first few may come out of another
         this.started.push(rec);
         this.sounding.push({ end: at + rec.length / this.sampleRate, over: () => node.onended?.() });
       },
@@ -51,27 +56,27 @@ class FakeCtx implements AudioClock {
 
 /** Windows whose samples carry their own index, answered when the test says. */
 class FakeSource implements WindowSource {
-  pending: { a: number; w: number; resolve: (w: PcmWindow) => void; reject: (e: unknown) => void }[] = [];
+  pending: { pin: PreviewPin; a: number; w: number; resolve: (w: PcmWindow) => void; reject: (e: unknown) => void }[] = [];
   asked: number[] = [];
   warms: { a: number; keep: boolean | undefined }[] = [];
   /** What the next warm replies: null as if cancelled. */
   warmReply: unknown = {};
-  constructor(private readonly pin: PreviewPin) {}
-  window(_pin: PreviewPin, a: number, w: number) {
+  constructor(_pin?: PreviewPin) {}
+  window(pin: PreviewPin, a: number, w: number) {
     this.asked.push(a);
-    return new Promise<PcmWindow>((resolve, reject) => this.pending.push({ a, w, resolve, reject }));
+    return new Promise<PcmWindow>((resolve, reject) => this.pending.push({ pin, a, w, resolve, reject }));
   }
   async prewarm(_pin: PreviewPin, a: number, _n: number, keep?: boolean) {
     this.warms.push({ a, keep });
     return this.warmReply;
   }
-  /** Answer the oldest request. */
-  async answer() {
-    const p = this.pending.shift()!;
-    const end = Math.min(p.a + p.w, this.pin.total);
+  /** Answer the oldest request, or the oldest for revision `rev`. */
+  async answer(rev?: number) {
+    const p = this.pending.splice(rev === undefined ? 0 : this.pending.findIndex((r) => r.pin.revision === rev), 1)[0]!;
+    const end = Math.min(p.a + p.w, p.pin.total);
     // Each sample carries its index, modulo what a float32 holds exactly.
     const left = Float32Array.from({ length: end - p.a }, (_, i) => (p.a + i) % 65536);
-    p.resolve({ first: p.a, end, left, right: left, exact: true, sha256: `s${p.a}`, stateHash: "h", reused: 0, decoded: 1 });
+    p.resolve({ first: p.a, end, left, right: new Float32Array(end - p.a).fill(p.pin.revision), exact: true, sha256: `s${p.a}`, stateHash: `h${p.pin.revision}`, reused: 0, decoded: 1 });
     await flush();
   }
 }
@@ -331,5 +336,171 @@ describe("scheduled preview audio", () => {
     await flush();
     expect(errors).toHaveLength(1);
     expect(s.playing).toBe(false);
+  });
+});
+
+describe("an edit while the sound plays", () => {
+  const RATE = 48000;
+  const like = (revision: number, sound: string, seconds = 20): PreviewPin => ({ ...pinOf(RATE, [30n, 1n], seconds), revision, sound: () => sound });
+  /** Playing revision 1 from the top, a second and a half in; every request answered. */
+  const playing = async (pin = like(1, "a")) => {
+    const ctx = new FakeCtx(RATE);
+    const src = new FakeSource();
+    const errors: unknown[] = [];
+    const s = new Scheduler(ctx, output, src, (e) => errors.push(e));
+    s.start(pin, 0);
+    const go = async (to: number, rev?: number) => {
+      while (ctx.currentTime < to) {
+        await ctx.play(Math.min(to, ctx.currentTime + 0.05));
+        while (src.pending.some((p) => rev === undefined || p.pin.revision === rev)) await src.answer(rev);
+      }
+    };
+    await flush();
+    while (src.pending.length) await src.answer();
+    const t0 = ctx.started[0]!.at;
+    await go(t0 + 1.5);
+    return { ctx, src, s, go, t0, errors };
+  };
+  /** What the speaker gets: [sample, revision, seconds], end to end, each cut where it was stopped. */
+  const heard = (ctx: FakeCtx) =>
+    ctx.started.map((n) => ({ ...n, end: Math.min(n.at + n.length / RATE, n.stopped ?? Infinity) })).filter((n) => n.end - n.at > 1e-9);
+  const seamless = (ctx: FakeCtx, t0: number) => {
+    let at = t0;
+    for (const n of heard(ctx)) {
+      expect(n.at).toBeCloseTo(at, 9);
+      expect(n.first).toBe(Math.round((n.at - t0) * RATE) % 65536);
+      at = n.end;
+    }
+    return at;
+  };
+
+  it("that changes no sound leaves it alone: nothing asked, nothing stopped", async () => {
+    const { ctx, src, s, go, t0 } = await playing();
+    const asked = src.asked.length;
+    expect(s.change(like(2, "a"))).toBe(false);
+    await flush();
+    expect(src.asked).toHaveLength(asked);
+    await go(t0 + 4);
+    expect(new Set(ctx.started.map((n) => n.rev))).toEqual(new Set([1]));
+    expect(ctx.started.every((n) => n.stopped === undefined)).toBe(true);
+    seamless(ctx, t0);
+  });
+
+  it("goes over to the new mix at one sample, with no gap, no overlap and the picture's clock as it was", async () => {
+    const { ctx, src, s, go, t0 } = await playing();
+    expect(s.change(like(2, "b"))).toBe(true);
+    // The old mix goes on for as long as the new one takes.
+    const frames: number[] = [];
+    const watch = async (to: number, rev?: number) => {
+      while (ctx.currentTime < to - 1e-9) {
+        await go(Math.min(to, ctx.currentTime + 1 / 30), rev);
+        frames.push(s.frameAt(P)!);
+        expect(s.heard(P)).toBe(true);
+        expect(s.stalled(P)).toBe(false);
+      }
+    };
+    await watch(t0 + 1.8, 1);
+    expect(ctx.started.every((n) => n.rev === 1 && n.stopped === undefined)).toBe(true);
+    const over = ctx.currentTime;
+    await watch(t0 + 6);
+    expect(frames.every((f, i) => i === 0 || (f - frames[i - 1]! >= 0 && f - frames[i - 1]! <= 2))).toBe(true);
+    expect(seamless(ctx, t0)).toBeGreaterThan(t0 + 6);
+    const played = heard(ctx).map((n) => n.rev);
+    expect(played).toEqual([...played].sort());
+    const first = heard(ctx).find((n) => n.rev === 2)!;
+    expect(first.at - over).toBeGreaterThan(0.03);
+    expect(first.at - over).toBeLessThan(0.12);
+    expect(s.stats.underruns).toBe(0);
+    expect(src.pending.every((p) => p.pin.revision === 2)).toBe(true);
+  });
+
+  it("fades from the old mix to the new one over 5 ms where they change over, and nowhere else", async () => {
+    const { ctx, s, go, t0 } = await playing();
+    s.change(like(2, "b"));
+    await go(t0 + 4);
+    const [first, ...others] = heard(ctx).filter((n) => n.rev === 2);
+    // The right channel is the revision: from 1 to 2 in equal steps, with no jump into it or out of it.
+    const steps = [1, ...first!.right.slice(0, 240), 2].map((v, i, all) => (i ? v - all[i - 1]! : 0)).slice(1);
+    expect(steps).toHaveLength(241);
+    for (const d of steps) expect(d).toBeCloseTo(1 / 241, 5);
+    expect(first!.right.slice(240).every((v) => v === 2)).toBe(true);
+    // Every other window is what the engine sent, to the bit.
+    expect(others.length).toBeGreaterThan(3);
+    expect(others.every((n) => n.right.every((v) => v === 2))).toBe(true);
+    expect(ctx.started.filter((n) => n.rev === 1).every((n) => n.right.every((v) => v === 1))).toBe(true);
+  });
+
+  it("whose sound is slow to come is asked for further on, and the old one plays until then", async () => {
+    const { ctx, src, s, go, t0 } = await playing();
+    s.change(like(2, "b"));
+    const first = src.pending.find((p) => p.pin.revision === 2)!.a;
+    await go(t0 + 2.5, 1); // both windows would be over
+    await src.answer(2);
+    await src.answer(2);
+    const again = src.pending.filter((p) => p.pin.revision === 2).map((p) => p.a);
+    expect(again).toHaveLength(2);
+    expect(again[0]!).toBeGreaterThan(first + RATE);
+    await go(t0 + 7);
+    seamless(ctx, t0);
+    // Asked for near the end of what the old one had placed, it still comes out of it, not out of silence.
+    expect(heard(ctx).find((n) => n.rev === 2)!.right[0]!).toBeCloseTo(1 + 1 / 241, 5);
+    expect(heard(ctx).at(-1)!.rev).toBe(2);
+    expect(s.stats.underruns).toBe(0);
+  });
+
+  it("and another before it was heard: only the last is made, and an undo of it none", async () => {
+    const { ctx, src, s, go, t0 } = await playing();
+    s.change(like(2, "b"));
+    s.change(like(3, "c"));
+    while (src.pending.length) await src.answer();
+    await go(t0 + 3);
+    expect(new Set(heard(ctx).map((n) => n.rev))).toEqual(new Set([1, 3]));
+    s.change(like(4, "d"));
+    expect(s.change(like(5, "c"))).toBe(false);
+    await go(t0 + 6);
+    expect(new Set(heard(ctx).map((n) => n.rev))).toEqual(new Set([1, 3]));
+    seamless(ctx, t0);
+  });
+
+  it("before anything was heard starts again from the same frame, once the picture is there", async () => {
+    const ctx = new FakeCtx(RATE);
+    const src = new FakeSource();
+    const s = new Scheduler(ctx, output, src);
+    let primed!: () => void;
+    s.start(like(1, "a"), 45, new Promise<void>((r) => (primed = r)));
+    expect(s.change(like(2, "b"))).toBe(true);
+    while (src.pending.length) await src.answer();
+    expect(ctx.started).toEqual([]);
+    primed();
+    await flush();
+    expect(ctx.started[0]).toMatchObject({ rev: 2, first: 72000 % 65536 });
+    expect(ctx.started.every((n) => n.rev === 2)).toBe(true);
+  });
+
+  it("that leaves the film shorter than the playhead ends it there", async () => {
+    const { ctx, src, s, go, t0 } = await playing();
+    s.change(like(2, "b", 1));
+    while (src.pending.length) await src.answer();
+    await go(t0 + 1.7);
+    expect(heard(ctx).every((n) => n.end <= t0 + 1.6)).toBe(true);
+    expect(s.frameAt(P)).toBe(30);
+  });
+
+  it("whose sound can't be had stops and says why", async () => {
+    const { src, s, errors } = await playing();
+    s.change(like(2, "b"));
+    src.pending.find((p) => p.pin.revision === 2)!.reject(new Error("engine stopped"));
+    await flush();
+    expect([errors.length, s.playing]).toEqual([1, false]);
+  });
+
+  it("is forgotten by a stop", async () => {
+    const { ctx, src, s } = await playing();
+    s.change(like(2, "b"));
+    const n = ctx.started.length;
+    s.stop();
+    while (src.pending.length) await src.answer();
+    expect(ctx.started).toHaveLength(n);
+    expect(s.change(like(3, "c"))).toBe(false);
   });
 });

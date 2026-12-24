@@ -51,7 +51,7 @@ export function Diamond({ clip, animated, disabled }: { clip: Clip; animated: An
   const when = formatCompact(frame, fps);
   const press = async () => {
     const value = target.property === "position" ? positionAt(clip, frame) : valueAt(clip, target, frame);
-    const op: EditOp = here ? { type: "keyframe", clipId: clip.id, target, at, remove: true } : { type: "keyframe", clipId: clip.id, target, at, set: { value, ease: "linear" } };
+    const op: EditOp = here ? { type: "keyframe", clipId: clip.id, target, at, remove: true } : { type: "keyframe", clipId: clip.id, target, at, set: { value } };
     const done = here
       ? await api.getState().edit(op, `Removed the ${label} keyframe at ${when}`, `Remove ${label} keyframe`)
       : await api.getState().edit(op, `Added a ${label} keyframe at ${when}`, `Add ${label} keyframe`);

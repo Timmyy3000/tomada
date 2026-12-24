@@ -30,7 +30,7 @@ export interface PicturePlan {
   key(from: number, to: number): string;
 }
 
-const EASES = ["linear", "ease_in", "ease_out", "smooth", "back", "spring"];
+const EASES = ["linear", "ease_in", "ease_out", "smooth", "back", "spring", "hold", "jump"];
 const drawsEase = (e: unknown) => EASES.includes(e as string) || only(e, ["cubic_bezier"]);
 const LANES = ["position", "scale", "rotation", "opacity", "effect"];
 

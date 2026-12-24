@@ -1,3 +1,4 @@
+import { LONGEST_CALL_MS } from "../../../agent-host/events";
 import { note } from "../host/note";
 import { version } from "../../../package.json";
 import type { LackingOriginal } from "../client";
@@ -69,6 +70,8 @@ export const PROTOCOL_VERSION = "2025-06-18";
 export const DEFAULT_TIMEOUT_MS = 30_000;
 /** An agent's tool call may render or measure a long timeline. */
 const AGENT_CALL_MS = 10 * 60_000;
+/** These can take far longer: the first use downloads a model, then they go through a whole recording. Both keep what they have done. */
+const LONG_CALLS = new Set(["transcribe", "matte_make"]);
 
 /** One progress notice for a call (contract 0.20.0): a percent, and what the engine is doing now. */
 export interface Progress {
@@ -180,8 +183,15 @@ export class McpClient {
    * A tools/list or tools/call passed on as it is, for an agent's MCP client (agent-host/bridge.ts): the engine's
    * result unchanged, a tool error included (isError), so the agent reads it as the engine wrote it.
    */
-  forward(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal, timeoutMs = AGENT_CALL_MS): Promise<unknown> {
-    return this.request(method, isObj(params) ? params : {}, { timeoutMs, ...(signal ? { signal } : {}) });
+  async forward(method: "tools/list" | "tools/call", params: unknown, signal?: AbortSignal): Promise<unknown> {
+    const call = isObj(params) ? params : {};
+    const long = method === "tools/call" && LONG_CALLS.has(String(call.name));
+    try {
+      return await this.request(method, call, { timeoutMs: long ? LONGEST_CALL_MS : AGENT_CALL_MS, ...(signal ? { signal } : {}) });
+    } catch (e) {
+      if (!long || !(e instanceof EngineError) || e.code !== "timeout") throw e;
+      throw new EngineError("timeout", `${e.message} It was stopped, and what it has done is kept: the same call again goes on where it stopped.`);
+    }
   }
 
   close(): void {

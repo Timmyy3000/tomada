@@ -1,24 +1,25 @@
 # Changelog
 
-## Unreleased, with contract 0.52.0
-
-- **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).
-- Such a group is hidden, with its sound silent, locked, trimmed, renamed, taken apart and removed like one of layers.
-- `move_group` and `set_speed` with `push` move what comes later along, whole parts with their captions and titles.
-- Your agent can look up how to do things in Tomada, and what to tell you when Windows, your screen or a download is in the way. The same guide is in [Tomada for agents](docs/agent-guide.md).
-- Ask for warmer or cooler colours and see the difference. An effect that's already on a clip keeps its look.
-- Contract 0.52.0. An older engine answers `newer_format` for a project with clips or captions in a group.
-
-## Unreleased, with contract 0.51.0
-
-- **Faster, slower and backwards.** `set_speed` plays a clip with its sound at any speed from 1/100 to 100, backwards below 0, or makes it last exactly as long as you say. The pitch follows, as from a tape, and the reply says so. See [speed](docs/speed.md).
-- **Freeze a frame.** `set_speed` with `speed` 0 holds a frame of a clip for as long as you say, from its middle or its end. The sound goes on under it, or waits. See [speed](docs/speed.md).
-- The sound of a clip at an odd speed, or set to an exact length, is ready up to eight times sooner while it plays: how it is resampled is worked out once and not for every half second. Every sample is the one it was.
-- Contract 0.51.0. An older engine answers `newer_format` for a project with a clip that has a speed or holds a frame.
-
-
-
 ## Unreleased
+
+- **The sound goes on while you edit.** An edit during playback no longer stops it for a moment: the old sound plays until the new one is ready and passes into it without a click, and an edit that changes no sound, such as a caption's words, leaves it alone. This is where Tomada mixes the sound itself, as in a film with a clip at another speed.
+
+## 0.6.0 (24 December 2026)
+
+Change a clip's speed or move a whole scene as a group.
+
+- Slow a clip down, speed it up or give it an exact length.
+- Play a clip backwards or hold a frame for as long as you choose.
+- Choose whether later clips move or stay put.
+- Group clips and pictures with sound, captions and titles. Drag one bar to move them together.
+- Choose the folder for a new project as you create it.
+- Ask your agent to look up how to make an edit in Tomada.
+- Ask for a warmer picture and see the difference.
+- Try Tomada on a Mac with Apple silicon. This is an early test.
+
+**Keep a copy of your project before you edit.** Once you change a clip's speed or put clips in a group, 0.5.0 can't open the project. Undoing the edit won't change that.
+
+Read the [release notes](docs/releases/v0.6.0.md) for how to update and the known limits.
 
 ## 0.5.0 (24 December 2026)
 

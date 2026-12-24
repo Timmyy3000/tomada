@@ -15,6 +15,8 @@ const NAMED: Record<Extract<Ease, string>, Curve> = {
     const turn = 4 * Math.PI * p;
     return 1 - decay * (Math.cos(turn) + (7 / (4 * Math.PI)) * Math.sin(turn));
   },
+  hold: () => 0,
+  jump: () => 1,
 };
 
 /** The CSS curve: the value where x is p, found by halving. */
@@ -32,6 +34,8 @@ function bezier([x1, y1, x2, y2]: readonly [number, number, number, number], p: 
 
 /** How far along the value is at progress `p` of the way into a key. An easing from a newer engine reads as linear. */
 export function eased(ease: Ease, p: number): number {
+  // On the key before it too: the engine shows this key's value there.
+  if (ease === "jump") return 1;
   if (p <= 0 || p >= 1) return Math.min(1, Math.max(0, p));
   if (typeof ease !== "string") return ease.cubic_bezier ? bezier(ease.cubic_bezier, p) : p;
   return (NAMED[ease] ?? NAMED.linear)(p);
