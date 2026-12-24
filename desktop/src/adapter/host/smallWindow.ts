@@ -1,4 +1,5 @@
-import { getCurrentWindow, Window } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
+import { Window } from "@tauri-apps/api/window";
 import { isTauri } from "./host";
 
 /** The floating preview's window, which the editor's page draws in. In a browser it is a pop-up. */
@@ -52,10 +53,5 @@ export async function openSmallWindow(width: number, height: number, closed: () 
   };
 }
 
-/** The editor's window, in front. */
-export async function showEditor(): Promise<void> {
-  if (!isTauri()) return window.focus();
-  const editor = getCurrentWindow();
-  await editor.unminimize();
-  await editor.setFocus();
-}
+/** The editor's window in front, also when it was closed and only this one was left (src-tauri/src/preview.rs). */
+export const showEditor = async (): Promise<void> => (isTauri() ? invoke("show_editor") : window.focus());

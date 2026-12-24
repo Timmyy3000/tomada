@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from "react";
 import type { Frames, Project } from "../domain/types";
+import { cancelFrame, filmSeen, nextFrame } from "../app/clock";
+import { usePreview } from "../features/preview/store";
 import { sequenceDuration } from "../domain/edits";
 import { useEditor, useEditorApi } from "../state/store";
 import { LiveEngine } from "./engine";
@@ -55,11 +57,11 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
       engine.tick(api.getState().frame);
       if (engine.busy) engine.wake();
     };
-    engine.wake = () => void (raf ||= requestAnimationFrame(tick));
+    engine.wake = () => void (raf ||= nextFrame(tick));
     const stop = onMirror(() => engine.again());
     return () => {
       stop();
-      cancelAnimationFrame(raf);
+      cancelFrame(raf);
       engine.close();
       live.current = null;
     };
@@ -82,10 +84,14 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
     };
   }, [start]);
 
-  const [seen, look] = useReducer(() => document.visibilityState !== "hidden", undefined, () => document.visibilityState !== "hidden");
+  const [seen, look] = useReducer(filmSeen, undefined, filmSeen);
   useEffect(() => {
     document.addEventListener("visibilitychange", look);
-    return () => document.removeEventListener("visibilitychange", look);
+    const stop = usePreview.subscribe(look);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", look);
+    };
   }, []);
 
   const seq = project.sequence;

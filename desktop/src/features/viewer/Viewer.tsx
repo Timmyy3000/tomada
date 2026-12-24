@@ -26,6 +26,7 @@ const CaptureControls = import.meta.env.VITE_PCM_CAPTURE === "1" ? lazy(() => im
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
 import { retryPoster } from "../media/posters";
 import { peaksCache } from "../media/peaks";
+import { cancelFrame, nextFrame } from "../../app/clock";
 import { usePreview, type Says } from "../preview/store";
 import styles from "./Viewer.module.css";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
@@ -127,11 +128,11 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       }
       if (next !== cur.frame) write(next);
       last = next;
-      raf = requestAnimationFrame(tick);
+      raf = nextFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
+    raf = nextFrame(tick);
     return () => {
-      cancelAnimationFrame(raf);
+      cancelFrame(raf);
       setHeard(false);
       setStalled(false);
     };

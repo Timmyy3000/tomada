@@ -37,8 +37,6 @@
             "core:window:allow-internal-toggle-maximize",
             "core:window:allow-is-maximized",
             "core:window:allow-get-all-windows",
-            "core:window:allow-set-focus",
-            "core:window:allow-unminimize",
             "core:window:allow-set-fullscreen",
             "core:event:allow-listen",
             "core:event:allow-unlisten",

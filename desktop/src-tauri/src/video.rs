@@ -11,6 +11,9 @@ const TAURIS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtec
 /// screen black. It is the name of a driver workaround in Chromium (gpu_workaround_list.txt), so with underscores; the same
 /// with hyphens does nothing.
 const NO_PLANES: &str = "--disable_direct_composition_video_overlays";
+/// The editor's page keeps its pace while its window is closed and the floating preview shows the film (preview.rs): else a
+/// hidden page's timers run once a second, and its videos stop. At rest this costs next to nothing.
+const AWAKE: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-background-media-suspend";
 const NO_CARD: &str = "--disable-accelerated-video-decode";
 
 pub struct Video {
@@ -39,7 +42,7 @@ fn read(file: &std::path::Path) -> bool {
 }
 
 fn arguments(without_card: bool) -> String {
-    [TAURIS, NO_PLANES].into_iter().chain(without_card.then_some(NO_CARD)).collect::<Vec<_>>().join(" ")
+    [TAURIS, NO_PLANES, AWAKE].into_iter().chain(without_card.then_some(NO_CARD)).collect::<Vec<_>>().join(" ")
 }
 
 impl Video {
@@ -83,6 +86,7 @@ mod tests {
             assert!(has("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
             assert!(has("--autoplay-policy=no-user-gesture-required"));
             assert!(has("--disable_direct_composition_video_overlays"));
+            assert!(has("--disable-background-timer-throttling") && has("--disable-renderer-backgrounding"));
             assert_eq!(has("--disable-accelerated-video-decode"), chosen);
         }
     }

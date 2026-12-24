@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { App } from "../../../app/App";
 import { mirror } from "../../../live/mirror";
+import { cancelFrame, filmSeen, nextFrame } from "../../../app/clock";
 import { usePreview } from "../store";
 
 /** A pop-up as the browser gives one: another page of the same origin, which this one draws in. */
@@ -64,7 +65,7 @@ describe("the floating preview", () => {
       const { page, close } = popUp();
       fireEvent.click(button);
       fireEvent.click(await within(page.document.body).findByRole("button", { name }));
-      expect(close).toHaveBeenCalled();
+      await waitFor(() => expect(close).toHaveBeenCalled());
       await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
     }
   });
@@ -75,6 +76,27 @@ describe("the floating preview", () => {
     fireEvent.click(button);
     await waitFor(() => expect(usePreview.getState().opening).toBe(false));
     expect(button).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("goes on by its own window's frames while the editor is hidden", () => {
+    const calls: FrameRequestCallback[] = [];
+    const small = { requestAnimationFrame: (c: FrameRequestCallback) => calls.push(c), cancelAnimationFrame: vi.fn() };
+    // A hidden page is given none.
+    vi.stubGlobal("requestAnimationFrame", vi.fn(() => 7));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    expect(filmSeen()).toBe(false);
+    usePreview.setState({ small: { window: small, drag() {}, fullScreen() {}, close() {} } as never });
+    expect(filmSeen()).toBe(true);
+    const tick = vi.fn();
+    nextFrame(tick);
+    calls[0]!(0);
+    expect(tick).toHaveBeenCalledTimes(1);
+    // The one asked for in the hidden page is taken back: once it is shown it must not call a second time.
+    expect(cancelAnimationFrame).toHaveBeenCalledWith(7);
+    cancelFrame(nextFrame(tick));
+    expect(small.cancelAnimationFrame).toHaveBeenCalledWith(2);
+    vi.unstubAllGlobals();
   });
 
   it("takes the live picture only while that is the one on screen", async () => {

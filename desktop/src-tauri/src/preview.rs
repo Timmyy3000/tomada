@@ -2,6 +2,7 @@
 //! `window.open` and draws in it itself (src/features/preview), so it runs no script of its own, has no capability, and
 //! the app's commands don't answer it (lib.rs, `for_the_editor`).
 
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
 use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
@@ -9,6 +10,47 @@ const LABEL: &str = "preview";
 /// Between it and the edges of the screen, where it first stands.
 const MARGIN: f64 = 24.0;
 const LEAST: LogicalSize<f64> = LogicalSize::new(240.0, 135.0);
+
+/// The editor was closed and the floating preview is left. Its page goes on, unseen: it plays the film and draws here.
+#[derive(Default)]
+pub struct Alone(AtomicBool);
+
+/// The person closes the editor. True when the floating preview stays: then the editor is only hidden. Its web view too,
+/// or the page would go on drawing.
+pub fn stays(app: &AppHandle) -> bool {
+    let (Some(editor), Some(small)) = (app.get_webview_window("main"), app.get_webview_window(LABEL)) else { return false };
+    if app.state::<Alone>().0.swap(true, SeqCst) {
+        return false;
+    }
+    let _ = small.set_skip_taskbar(false);
+    let _ = editor.hide();
+    let _ = editor.as_ref().hide();
+    true
+}
+
+/// The floating preview is gone. Left alone, it was all there was of Tomada: the editor closes as it always does.
+pub fn gone(app: &AppHandle) {
+    if app.state::<Alone>().0.load(SeqCst) {
+        if let Some(editor) = app.get_webview_window("main") {
+            let _ = editor.close();
+        }
+    }
+}
+
+/// The editor in front, wherever it was.
+#[tauri::command]
+pub fn show_editor(app: AppHandle) {
+    let Some(editor) = app.get_webview_window("main") else { return };
+    if app.state::<Alone>().0.swap(false, SeqCst) {
+        let _ = editor.as_ref().show();
+        if let Some(small) = app.get_webview_window(LABEL) {
+            let _ = small.set_skip_taskbar(true);
+        }
+    }
+    let _ = editor.show();
+    let _ = editor.unminimize();
+    let _ = editor.set_focus();
+}
 
 /// The one page a window may be opened for, of the app itself.
 fn is_ours(url: &Url, editor: &Url) -> bool {
@@ -39,6 +81,8 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
         .min_inner_size(LEAST.width, LEAST.height)
         .decorations(false)
         .always_on_top(true)
+        // The editor stands for both there, until this is all that is left.
+        .skip_taskbar(true)
         .shadow(false);
     // Its corners are round: what is beside them is seen through.
     #[cfg(windows)]

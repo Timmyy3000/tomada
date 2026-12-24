@@ -258,10 +258,7 @@ pub fn run() {
     builder
         // First, so a second start hands over its project and ends before anything else is set up.
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.unminimize();
-                let _ = w.set_focus();
-            }
+            preview::show_editor(app.clone());
             projects::opened_from_system(app, &args, Some(Path::new(&cwd)));
         }))
         .plugin(video.tell_page())
@@ -329,16 +326,20 @@ pub fn run() {
             Ok(())
         })
         .manage(Closing::default())
+        .manage(preview::Alone::default())
         .on_window_event(|window, event| {
             // What follows is the editor's window: the floating preview has nothing to save, and takes no files.
             if window.label() != "main" {
+                if let WindowEvent::Destroyed = event {
+                    preview::gone(window.app_handle());
+                }
                 return;
             }
             if let WindowEvent::Destroyed = event {
                 preview::close(window.app_handle());
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.state::<Closing>().wait_first(window) {
+                if preview::stays(window.app_handle()) || window.state::<Closing>().wait_first(window) {
                     api.prevent_close();
                 }
             }
@@ -358,6 +359,7 @@ pub fn run() {
             session_roots,
             files_on_disk,
             ready_to_close,
+            preview::show_editor,
             outside::outside_media,
             outside::answer_outside_media,
             scraps::remove_scrap,
@@ -404,6 +406,11 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let RunEvent::Opened { urls } = &event {
                 mac::opened(app, urls);
+            }
+            // Its icon in the Dock is clicked.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Reopen { .. } = event {
+                preview::show_editor(app.clone());
             }
             if let RunEvent::Exit = event {
                 if let Some(s) = app.state::<Option<Arc<Session>>>().as_ref() {

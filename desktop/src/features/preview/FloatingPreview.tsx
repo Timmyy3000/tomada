@@ -5,6 +5,7 @@ import { formatCompact } from "../../domain/time";
 import { sequenceDuration } from "../../domain/edits";
 import type { SmallWindow } from "../../adapter/host/smallWindow";
 import { useEditor, useEditorApi } from "../../state/store";
+import { installInputModality } from "../../app/inputModality";
 import { setMirror } from "../../live/mirror";
 import { backToEditor, closePreview, usePreview } from "./store";
 import { copyCanvas, copyLayers } from "./copy";
@@ -17,7 +18,7 @@ const LOOK_MS = 250;
 export function FloatingPreview() {
   const small = usePreview((s) => s.small);
   const shown = useEditor((s) => s.screen === "editor" && !!s.project);
-  // ponytail: it goes with the editor's film. Once the editor can be closed under it, it stays.
+  // It goes with the editor's film. The editor's window can be closed under it: its page goes on, unseen (src-tauri/src/preview.rs).
   useEffect(() => {
     if (small && !shown) closePreview();
   }, [small, shown]);
@@ -84,6 +85,7 @@ function Film({ small }: { small: SmallWindow }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const ready = useStyles(page);
   usePicture(canvas, small, ready);
+  useEffect(() => installInputModality(page.documentElement), [page]);
   useEffect(() => void (page.title = `${project.name} – Tomada`), [page, project.name]);
 
   const { fps } = project.sequence;

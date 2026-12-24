@@ -40,6 +40,8 @@ export const closePreview = () => get().small?.close();
 
 /** The editor in front, at the same picture: both have one playhead. */
 export function backToEditor(): void {
-  closePreview();
-  void showEditor().catch((e: unknown) => console.error("Showing the editor failed", e));
+  // First the editor: with neither window there is no Tomada.
+  void showEditor()
+    .catch((e: unknown) => console.error("Showing the editor failed", e))
+    .then(closePreview);
 }

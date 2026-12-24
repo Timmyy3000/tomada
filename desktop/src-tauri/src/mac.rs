@@ -115,10 +115,7 @@ pub fn opened(app: &AppHandle, urls: &[tauri::Url]) {
         *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
         return;
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    crate::preview::show_editor(app.clone());
     // As a program started with it: the first word is the program's own name.
     crate::projects::opened_from_system(app, &[String::new(), path], None);
 }
