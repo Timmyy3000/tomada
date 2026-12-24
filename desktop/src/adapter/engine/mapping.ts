@@ -8,7 +8,7 @@ import { animationOf, movesOf, type RawLane, type RawMotion } from "./layerMotio
 import { changesIn, groupChange } from "../../domain/layerEdits";
 import { layerOps, SEPARATORS, type RawLayer } from "./layerOps";
 import { layersOnly, layerTargets } from "../../domain/parts";
-import { basePosition, baseValue, DEFAULT_TRANSFORM, editValue, effectOfTarget, keyframesOf, transformOf } from "../../domain/properties";
+import { basePosition, baseValue, DEFAULT_TRANSFORM, easeOfNew, editValue, effectOfTarget, keyframesOf, transformOf, typedKey } from "../../domain/properties";
 import { around, atRest, type Count, type Separator } from "../../domain/count";
 import { EngineError } from "./mcp";
 import { mediaPath, outsideWorkspace, stripVerbatim } from "./paths";
@@ -545,11 +545,11 @@ function valueOps(op: Extract<EditOp, { type: "value" }>, ctx: EditContext): Eng
     if (!before) throw new EngineError("not_found", "That clip isn’t in the project any more.");
     const after = editValue(before, t, op.value, op.frame, op.axis);
     if (keyframesOf(before, t).length) {
-      const at = Math.min(Math.max(op.frame - before.start, 0), before.duration - 1);
+      const at = typedKey(before, t, op.frame);
       const was = keyframesOf(before, t).find((k) => k.at === at);
       const key = keyframesOf(after, t).find((k) => k.at === at)!;
       if (was && JSON.stringify(was.value) === JSON.stringify(key.value)) return [];
-      return [{ op: "set_keyframe", clip: id, ...lane, at: keyTime(ctx, id, t, at), value: toEngineValue(t, key.value) }];
+      return [{ op: "set_keyframe", clip: id, ...lane, at: keyTime(ctx, id, t, at), value: toEngineValue(t, key.value), ...(was || key.ease === "linear" ? {} : { ease: key.ease }) }];
     }
     if (t.property === "effect") {
       const radius = effectOfTarget(after, t)?.radius;
@@ -1072,7 +1072,12 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
       const lane = laneOf(op.target);
       if (op.remove) return [{ op: "remove_keyframe", clip: op.clipId, ...lane, at: keyTime(ctx, op.clipId, op.target, op.at) }];
       if (!op.set) return [];
-      const { value, ease } = op.set;
+      const { value } = op.set;
+      const clip = ctx.seq.clips.find((c) => c.id === op.clipId);
+      const keys = clip ? keyframesOf(clip, op.target) : [];
+      // The engine keeps the ease of a key that is there, and takes a new one without for linear.
+      const stands = keys.some((k) => k.at === op.at) ? "linear" : easeOfNew(keys, op.at);
+      const ease = op.set.ease ?? (stands === "linear" ? undefined : stands);
       return [{ op: "set_keyframe", clip: op.clipId, ...lane, at: keyTime(ctx, op.clipId, op.target, op.at), value: toEngineValue(op.target, value), ...(ease ? { ease } : {}) }];
     }
 

@@ -107,7 +107,7 @@ function keyValueAt(c: Clip, t: KeyTarget, frame: Frames): KeyValue {
 export function keysAt(keys: readonly AnyKey[], property: KeyTarget["property"], at: Frames): KeyValue {
   const first = keys[0]!;
   const last = keys[keys.length - 1]!;
-  if (at <= first.at) return first.value;
+  if (at < first.at) return first.value;
   if (at >= last.at) return last.value;
   const i = keys.findIndex((k) => k.at > at);
   const a = keys[i - 1]!;
@@ -214,11 +214,19 @@ export function resetSection(c: Clip, section: "transform" | "sound" | "text"): 
   return tracks.length ? { ...next, keyframes: tracks } : next;
 }
 
-/** Add or replace a keyframe at `at` (frames from clip start); the value lands in range. A new key eases linearly, as the contract's set_keyframe does. */
+/** How a new key at `at` comes in: where the value stands still between two keys it stays so, else linearly, as the contract's set_keyframe does. */
+export function easeOfNew(keys: readonly AnyKey[], at: Frames): Ease {
+  const next = keys.findIndex((k) => k.at > at);
+  const ease = next > 0 ? keys[next]!.ease : "linear";
+  return ease === "hold" || ease === "jump" ? ease : "linear";
+}
+
+/** Add or replace a keyframe at `at` (frames from clip start); the value lands in range. */
 export function setKeyframe(c: Clip, t: KeyTarget, at: Frames, value: KeyValue, ease?: Ease): Clip {
-  const prev = keyframesOf(c, t).find((k) => k.at === at);
-  const keys = keyframesOf(c, t).filter((k) => k.at !== at);
-  keys.push({ at, value: clampValue(t, value), ease: ease ?? prev?.ease ?? "linear" });
+  const all = keyframesOf(c, t);
+  const prev = all.find((k) => k.at === at);
+  const keys = all.filter((k) => k.at !== at);
+  keys.push({ at, value: clampValue(t, value), ease: ease ?? prev?.ease ?? easeOfNew(all, at) });
   keys.sort((a, b) => a.at - b.at);
   return withTrack(c, t, keys);
 }
@@ -239,16 +247,24 @@ export function withBase(c: Clip, t: KeyTarget, value: KeyValue): Clip {
   return patchClip(c, { transform: { [t.property]: v } });
 }
 
+/** Where a value typed at timeline `frame` puts its key, frames from the clip's start: at the playhead, on the clip. */
+export function typedKey(c: Clip, t: KeyTarget, frame: Frames): Frames {
+  const at = Math.min(Math.max(frame - c.start, 0), c.duration - 1);
+  const keys = keyframesOf(c, t);
+  const next = keys.findIndex((k) => k.at > at);
+  return next > 0 && keys[next]!.ease === "jump" ? keys[next]!.at : at;
+}
+
 /**
  * Typing a value: with keyframes on the property it sets a keyframe at the
  * playhead (as editors do), otherwise it changes the stored value. For
  * position, `axis` names the one typed; the other keeps its value there.
+ * Before a key with `jump` that key's value is what shows, so it is that key that changes.
  */
 export function editValue(c: Clip, t: KeyTarget, value: number, frame: Frames, axis?: "x" | "y"): Clip {
   const typed: KeyValue = t.property === "position" ? { ...positionAt(c, frame), [axis ?? "x"]: value } : value;
   if (keyframesOf(c, t).length === 0) return withBase(c, t, typed);
-  const at = Math.min(Math.max(frame - c.start, 0), c.duration - 1);
-  return setKeyframe(c, t, at, typed);
+  return setKeyframe(c, t, typedKey(c, t, frame), typed);
 }
 
 /**

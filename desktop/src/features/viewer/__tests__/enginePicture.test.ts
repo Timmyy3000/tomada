@@ -83,9 +83,9 @@ describe("what only the engine can draw", () => {
     expect(at({ motion: { trim: {} } })).toEqual([true, true, true, true]);
   });
 
-  it("draws the back, spring and curve easings itself", () => {
+  it("draws the back, spring, curve and held easings itself", () => {
     const keyed = (ease: unknown) => plan({ clips: [clip("a", "0", "10", { keyframes: [{ property: "scale", keys: [{ at: "0", value: 1, ease }] }] })] }).engineOnly(0, 1);
-    expect(["back", "spring", { cubic_bezier: [0, 0, 1, 1] }, "bounce"].map(keyed)).toEqual([false, false, false, true]);
+    expect(["back", "spring", { cubic_bezier: [0, 0, 1, 1] }, "hold", "jump", "bounce"].map(keyed)).toEqual([false, false, false, false, false, true]);
   });
 
   it("takes anything it has never heard of", () => {
