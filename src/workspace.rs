@@ -60,6 +60,15 @@ enum Drawing {
     Done(Vec<u8>),
 }
 
+/// A picture a playing live preview has on the card, and what it is a picture of.
+struct Prepared {
+    project: String,
+    revision: i64,
+    frame: i64,
+    view: (u32, u32),
+    drawing: Drawing,
+}
+
 /// One output frame, and how it came to be.
 struct OneFrame {
     rgb: Arc<Vec<u8>>,
@@ -1106,6 +1115,13 @@ pub struct Workspace {
     begun_with: Frames,
     /// How large the live preview is shown.
     live_view: Option<(u32, u32)>,
+    /// The picture after the one that is shown, given to the card already. One at the most.
+    prepared: Option<Prepared>,
+    /// A frame drawn by itself is left on the card, here, and not fetched.
+    apart: bool,
+    aloft: Option<Drawing>,
+    /// Two pictures at once were too much for the card.
+    one_at_once: bool,
     /// The clock has come to what the live preview draws next.
     hurried: bool,
     /// Pictures that stand still in a playing live preview: there is no room for a decoder of their clips.
@@ -2164,7 +2180,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, prepared: None, apart: false, aloft: None, one_at_once: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -4340,7 +4356,10 @@ impl Workspace {
             }
             (composited, _) = (true, how.push(How::Rendered));
         }
-        land!();
+        match self.apart {
+            true => self.aloft = flying.take().map(|(.., drawing)| drawing),
+            false => land!(),
+        }
         timing::report("frames", end - first);
         let clock = timing::start();
         // Keep the decoders that have frames left, for a request that follows on. A few at most.

@@ -543,6 +543,101 @@ fn copies_are_kept_for_the_next_time() {
     assert!(copied(1) == first);
 }
 
+/// While a picture is drawn the next is prepared. It is the still, to the bit, whichever comes next.
+#[test]
+fn a_prepared_picture_is_the_same_picture() {
+    let root = Root::new("ahead");
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    let (_, words) = build(&root);
+    let effects = with_effects(&mut stills, &root, "effects.toma", (W, H));
+    for (project, head) in [(P, words), ("effects.toma", effects)] {
+        let mut ws = Workspace::without_cache(&root.0).unwrap();
+        ws.watch_live();
+        ws.live_playing(true);
+        let film = ws.live_film(project, Some(head)).unwrap();
+        // The first is by itself; then one after another, and some left out.
+        let (mut frame, mut used) = (5, 0);
+        while frame < 58 {
+            let next = frame + if frame % 7 == 0 { 3 } else { 1 };
+            used += i32::from(ws.live_prepared() == Some(frame));
+            let seen = ws.live_played(&film, frame, Some(next), (W, H)).unwrap();
+            assert!(rgb(&seen) == stills.render_frame_pixels_clean(project, Some(head), frame).unwrap().1[..], "frame {frame} of {project}");
+            frame = next;
+        }
+        assert!(used > 30, "{used} were prepared");
+    }
+}
+
+/// A place, a pause, an edit, another size: what was prepared before it is never shown.
+#[test]
+fn what_was_prepared_is_not_shown_for_anything_else() {
+    let root = Root::new("stale");
+    let (plain, words) = build(&root);
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    let mut still = |revision: i64, frame: i64| stills.render_frame_pixels_clean(P, Some(revision), frame).unwrap().1.to_vec();
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    ws.live_playing(true);
+    let film = ws.live_film(P, Some(words)).unwrap();
+    let prepare = |ws: &mut Workspace| {
+        ws.live_playing(true);
+        ws.live_frame(&film, 19, (W, H)).unwrap();
+        ws.live_played(&film, 20, Some(21), (W, H)).unwrap();
+        assert_eq!(ws.live_prepared(), Some(21));
+    };
+    // Another place.
+    prepare(&mut ws);
+    assert!(rgb(&ws.live_played(&film, 40, None, (W, H)).unwrap()) == still(words, 40));
+    assert_eq!(ws.live_prepared(), None);
+    // The same place in another revision.
+    prepare(&mut ws);
+    let edited = ws.live_film(P, Some(plain)).unwrap();
+    let seen = rgb(&ws.live_played(&edited, 21, Some(22), (W, H)).unwrap());
+    assert!(seen == still(plain, 21) && seen != still(words, 21), "the edit shows");
+    assert!(rgb(&ws.live_played(&edited, 22, None, (W, H)).unwrap()) == still(plain, 22));
+    // Another size.
+    prepare(&mut ws);
+    assert_eq!(ws.live_played(&film, 21, None, (W / 2, H / 2)).unwrap().len(), (W / 2 * H / 2 * 4) as usize);
+    // A pause, and nothing is prepared while it lasts.
+    prepare(&mut ws);
+    ws.live_playing(false);
+    assert_eq!(ws.live_prepared(), None);
+    assert!(rgb(&ws.live_played(&film, 21, Some(22), (W, H)).unwrap()) == still(words, 21));
+    assert_eq!(ws.live_prepared(), None);
+    // The card fails with the one that is prepared: the one that is wanted is drawn anew, and all after it.
+    prepare(&mut ws);
+    ws.fail_gpu(0, tomada::render::GpuFault::Lost);
+    assert_eq!(ws.live_played(&film, 21, Some(22), (W, H)).unwrap_err().code, tomada::Code::GpuLost);
+    for frame in [21, 22, 23] {
+        assert!(rgb(&ws.live_played(&film, frame, Some(frame + 1), (W, H)).unwrap()) == still(words, frame), "frame {frame} after the card was lost");
+        assert_eq!(ws.live_prepared(), None, "one at a time from then on");
+    }
+}
+
+/// The same through the app's connection: it plays, jumps, is edited and paused, and each picture is the one asked for.
+#[test]
+fn a_play_that_is_interrupted_goes_on_with_the_right_picture() {
+    let root = Root::new("interrupted");
+    let (plain, words) = build(&root);
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    let mut live = Live::start(&root);
+    live.open(1);
+    let ask = |what: &str, id: i32, frame: i32, revision: i64| json!({ "do": what, "id": id, "frame": frame, "revision": revision, "width": W, "height": H });
+    let plan = [("play", 4, words), ("play", 34, words), ("play", 12, plain), ("show", 12, words), ("play", 13, words), ("show", 14, plain), ("play", 45, plain)];
+    for (n, (what, from, revision)) in (2..).zip(plan) {
+        live.say(ask(what, n, from, revision));
+        for frame in from..from + if what == "play" { 9 } else { 1 } {
+            let mut got = live.frame();
+            while got.request < n {
+                got = live.frame();
+            }
+            assert_eq!((got.request, got.frame), (n, frame));
+            let still = stills.render_frame_pixels_clean(P, Some(revision), i64::from(frame)).unwrap().1;
+            assert!(rgb(&got.pixels) == still[..], "{what} {n}, frame {frame} of revision {revision}");
+        }
+    }
+}
+
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
 #[test]
 fn a_frame_of_very_many_pictures_is_still_drawn() {

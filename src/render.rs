@@ -1026,6 +1026,12 @@ impl Renderer {
         out
     }
 
+    /// Nobody wants the pixels of this frame any more. The card draws it to its end; it is not waited for.
+    pub fn abandon(&mut self, flight: Flight) {
+        self.flying = self.flying.saturating_sub(1);
+        drop(flight);
+    }
+
     /// Give back the textures and buffers kept for the next frame.
     pub fn release(&mut self) {
         self.finished.clear();

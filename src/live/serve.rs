@@ -36,6 +36,9 @@ const STRIDE: i32 = 4;
 const SLOW: i32 = 6;
 /// How much of the film's own time the decoders may take to count as slow.
 const KEEPS_UP: f64 = 0.8;
+/// The part of a second by which the clock may have passed a picture that was prepared: a twentieth. By more it
+/// is let go of, and the picture goes on from where the clock is.
+const STILL_GOOD: i32 = 20;
 /// Frames a decoder reads in a moment.
 const NEAR: i64 = 12;
 /// How long the picture may stay more than half a second behind before the
@@ -578,7 +581,7 @@ fn still(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i
     if soft_at > 0.0 && !desk.rests(id, SETTLED) {
         return Ok(());
     }
-    let pixels = one(ws, desk, &to, frame)?;
+    let pixels = one(ws, desk, &to, frame, None)?;
     if !opened.way.put(desk, &to.head(frame, 1), &pixels, i32::MIN)? {
         return Ok(());
     }
@@ -617,6 +620,8 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     let mut leap: Option<i32> = None;
     // When there was last no room to do so.
     let mut refused: Option<Instant> = None;
+    // The frame that is prepared while the card draws the one before it.
+    let mut ahead: Option<i32> = None;
     loop {
         if desk.past(id) {
             return Ok(false);
@@ -635,7 +640,18 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         let waited = crate::media::waited().as_secs_f64() * f64::from(second);
         let (drawn, reads) = ((took - waited).max(0.0) as i32, waited / f64::from((k - 1 - last).max(1)));
         last = k - 1;
-        if start {
+        let prepared = ahead.take().filter(|_| !start);
+        if let Some(n) = prepared {
+            // Its decoders have read up to there: also where it is let go of, nothing before it comes any more.
+            k = n;
+        }
+        let prepared = prepared.is_some_and(|n| at <= n + second / STILL_GOOD);
+        if !prepared {
+            ws.live_unprepare();
+        }
+        if prepared {
+            behind = None;
+        } else if start {
             k = k.max(at);
         } else if at > k {
             // The clock has passed it.
@@ -687,12 +703,22 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             opened.compile(ws, &to.film, || desk.past(id));
         }
         // A decoder that has no picture yet has until the clock is here.
-        while !start && ws.live_starting() && opened.way.at(desk) < k && !desk.past(id) && !ws.live_ready(&to.film, i64::from(k)) {
+        while !start && !prepared && ws.live_starting() && opened.way.at(desk) < k && !desk.past(id) && !ws.live_ready(&to.film, i64::from(k)) {
             stall::stage("the first frame of a decoder");
             std::thread::sleep(Duration::from_millis(2));
         }
-        ws.live_hurry(!start && opened.way.at(desk) >= k);
-        let pixels = one(ws, desk, &to, k)?;
+        let at = opened.way.at(desk);
+        ws.live_hurry(!start && at >= k);
+        // With frames in hand the next one. Without, the one the clock will have come to when it is there. None
+        // where the picture is behind, or the decoders are: it would only be let go of.
+        let step = took.round() as i32;
+        let next = if at < k { k + 1 } else { (at + step.max(1)).max(k + 1) };
+        let next = (!start && leap.is_none() && reads < KEEPS_UP && at <= k + second / STILL_GOOD && step < second / 4 && i64::from(next) < to.film.frames).then_some(next);
+        ahead = next.filter(|next| ws.live_near(&to.film, i64::from(*next), NEAR));
+        let pixels = one(ws, desk, &to, k, ahead)?;
+        if ws.live_prepared().is_none() {
+            ahead = None;
+        }
         if !opened.way.put(desk, &to.head(k, 1), &pixels, furthest.saturating_sub(BACK))? {
             // Something else was asked, or the clock went back: the start of the loop knows.
             continue;
@@ -704,8 +730,10 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         if leap.is_none() && looked.is_none_or(|last| k - last >= LOOK_EVERY) {
             stall::stage("opening clips ahead");
             // A clip that cannot be opened is told by the frame that needs it.
-            let _ = ws.live_ahead(&to.film, i64::from(k), || desk.past(id));
-            let _ = ws.live_copies(&to.film, i64::from(k));
+            // From the frame that is prepared, whose decoders have gone past this one.
+            let from = i64::from(ahead.unwrap_or(k));
+            let _ = ws.live_ahead(&to.film, from, || desk.past(id));
+            let _ = ws.live_copies(&to.film, from);
             looked = Some(k);
         }
         k += 1;
@@ -726,9 +754,8 @@ fn now() -> f64 {
 
 /// One frame. A card that was lost or was full is tried once more: the
 /// engine starts anew on it by itself. So is a decoder that failed.
-fn one(ws: &mut Workspace, desk: &Desk, to: &Answered, frame: i32) -> Result<Arc<Vec<u8>>> {
-    let mut draw = || ws.live_frame(&to.film, i64::from(frame), to.view);
-    match draw() {
+fn one(ws: &mut Workspace, desk: &Desk, to: &Answered, frame: i32, next: Option<i32>) -> Result<Arc<Vec<u8>>> {
+    match ws.live_played(&to.film, i64::from(frame), next.map(i64::from), to.view) {
         Err(e) if matches!(e.code, Code::GpuLost | Code::GpuMemory) => {
             eprintln!("[tomada] live: frame {frame} is drawn once more: the graphics card failed ({:?})", e.code);
             // What was compiled went with the card. All of it now, rather than each at its own frame.
@@ -737,7 +764,7 @@ fn one(ws: &mut Workspace, desk: &Desk, to: &Answered, frame: i32) -> Result<Arc
         }
         Err(e) if e.code == Code::Media => {
             eprintln!("[tomada] live: frame {frame} is drawn once more: a decoder failed");
-            draw()
+            ws.live_frame(&to.film, i64::from(frame), to.view)
         }
         done => done,
     }

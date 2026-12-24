@@ -161,6 +161,7 @@ impl Workspace {
     /// others are started, every clip gets one that stays, and no small copies are made but
     /// for clips that play from them.
     pub fn live_playing(&mut self, playing: bool) {
+        self.live_unprepare();
         (self.warm.playing, self.warm.arriving) = (playing, playing);
         self.standing.clear();
         self.asked_keys.clear();
@@ -252,6 +253,91 @@ impl Workspace {
         // From the first sharp frame on.
         self.warm.arriving &= soft;
         out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
+    }
+
+    /// Give `frame` to the card, or have it at once where nothing of it needs drawing.
+    fn live_launch(&mut self, film: &Film, frame: i64, view: (u32, u32)) -> Result<Drawing> {
+        let mut out = None;
+        self.effects.spent.clear();
+        (self.view, self.apart) = (Some(view), true);
+        let done = self.frames_held(&film.conn, &film.state, &film.library, frame, frame + 1, false, false, None, &mut Told::default(), |_, pixels| {
+            out = Some(pixels.to_vec());
+            Ok(())
+        });
+        (self.view, self.apart) = (None, false);
+        let aloft = self.aloft.take();
+        if self.warm.live {
+            self.small.limit(self.live_shares.2 - self.painted.bytes());
+        }
+        done?;
+        aloft.or(out.map(Drawing::Done)).ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
+    }
+
+    /// [`Workspace::live_frame`] of a film that plays: the very same picture. While the card draws it, `next` is
+    /// prepared and given to the card as well, for the next call. Whatever else is asked for then, what was
+    /// prepared is let go of and never shown.
+    pub fn live_played(&mut self, film: &Film, frame: i64, next: Option<i64>, view: (u32, u32)) -> Result<Arc<Vec<u8>>> {
+        let ready = self.prepared.take_if(|p| (&p.project, p.revision, p.frame, p.view) == (&film.project, film.revision, frame, view));
+        self.live_unprepare();
+        let next = next.filter(|next| (0..film.frames).contains(next) && self.warm.playing && !self.warm.arriving && !self.one_at_once);
+        if ready.is_none() && next.is_none() {
+            return self.live_frame(film, frame, view);
+        }
+        let now = match ready {
+            Some(ready) => ready.drawing,
+            None if (0..film.frames).contains(&frame) => self.live_launch(film, frame, view)?,
+            None => return self.live_frame(film, frame, view),
+        };
+        if let Some(next) = next {
+            // It is not late: that is for the picture that is waited for.
+            let hurried = std::mem::take(&mut self.hurried);
+            let drawing = self.live_launch(film, next, view);
+            self.hurried = hurried;
+            match drawing {
+                Ok(drawing) => self.prepared = Some(Prepared { project: film.project.clone(), revision: film.revision, frame: next, view, drawing }),
+                // The card is gone, and the picture that was wanted with it.
+                Err(e) if self.renderer.is_none() => {
+                    self.one_at_once = true;
+                    return match e.code {
+                        Code::GpuLost | Code::GpuMemory => Err(e),
+                        _ => self.live_frame(film, frame, view),
+                    };
+                }
+                // Told when it is its turn.
+                Err(_) => {}
+            }
+        }
+        let done = self.landed(now);
+        if done.is_err() {
+            self.live_unprepare();
+        }
+        done.map(Arc::new)
+    }
+
+    /// Let go of the picture that was prepared.
+    pub fn live_unprepare(&mut self) {
+        if let Some(Prepared { drawing: Drawing::Flying(flight), .. }) = self.prepared.take() {
+            if let Some(renderer) = self.renderer.as_mut() {
+                renderer.abandon(flight);
+            }
+        }
+    }
+
+    /// The frame that is prepared.
+    pub fn live_prepared(&self) -> Option<i64> {
+        self.prepared.as_ref().map(|p| p.frame)
+    }
+
+    /// Whether `frame` can be prepared without waiting for footage: every decoder it takes is open and has it
+    /// within `most` frames. The picture before it would wait as well.
+    pub fn live_near(&mut self, film: &Film, frame: i64, most: i64) -> bool {
+        // A clip that goes backwards may wait for its copy, and has no decoder that says so.
+        if self.one_at_once || timeline::of(&film.state).map_or(true, |tl| tl.clips.iter().any(Clip::backwards)) {
+            return false;
+        }
+        let Ok(shown) = self.live_shown(film, frame, frame + 1, false) else { return false };
+        let wants = self.live_wants(&shown, frame);
+        self.warm.show(&wants).into_iter().all(|shows| shows) && self.warm.furthest(&wants).is_some_and(|away| away <= most)
     }
 
     /// Every clip that shows in frames `first .. end`, and the matte it reads,
@@ -648,6 +734,7 @@ impl Workspace {
     /// memory and the card's memory. The card itself stays ready, and so do the
     /// small copies made so far.
     pub fn live_rest(&mut self) {
+        self.live_unprepare();
         self.small.halt();
         self.warm.clear();
         self.sources.clear();
