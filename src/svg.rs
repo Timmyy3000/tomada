@@ -9,16 +9,18 @@
 
 mod css;
 mod cut;
+pub mod work;
 pub mod gradient;
 mod read;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use cut::{Budget, Clip, Left};
+use cut::{Clip, Left};
+use work::{Work, EDGE};
 pub use gradient::Brush;
 use gradient::Gradient;
-pub use read::parse;
+pub use read::{parse, weight as reading};
 use crate::contract::{Code, Error, Rect, Result, Vector};
 use crate::pose::Pose;
 use crate::stroke::{self, Cap, Join, Pen, Polyline};
@@ -32,12 +34,6 @@ pub const MAX_PATH_DATA: usize = 64 * 1024;
 const MAX_COMMANDS: usize = 100_000;
 /// Most line segments one path may flatten to at the scale it is placed at.
 pub const MAX_SEGMENTS: usize = 1_000_000;
-/// The same for all of a drawing, with what clips it. Without `<use>` and clip
-/// paths a file is as long as what it draws, and may come to more.
-const MAX_ALL_SEGMENTS: usize = 3_000_000;
-const MAX_PLAIN_SEGMENTS: usize = 30_000_000;
-/// Most dash lengths of all paths together.
-const MAX_ALL_DASHES: usize = 5_000_000;
 
 /// `[a, b, c, d, e, f]`: x' = a·x + c·y + e, y' = b·x + d·y + f.
 pub type Affine = [f64; 6];
@@ -155,8 +151,6 @@ pub struct Doc {
     pub view: [f64; 4],
     /// In paint order.
     pub paths: Vec<SvgPath>,
-    /// Something is drawn twice, or cut: a short file can come to very much.
-    pub repeats: bool,
 }
 
 fn unsupported(msg: impl Into<String>) -> Error {
@@ -424,8 +418,15 @@ pub(crate) fn moved(cmds: &[Cmd], m: Affine) -> Vec<Cmd> {
         .collect()
 }
 
-/// How many line segments path commands flatten to under `m`.
-fn segments(cmds: &[Cmd], m: Affine) -> usize {
+/// How many line segments path commands flatten to under `m`, for a picture that shows only `view`.
+fn segments(cmds: &[Cmd], m: Affine, view: Option<Rect>) -> usize {
+    // As [`Shape::add_outline_in`] has it.
+    let aside = |points: &[(f64, f64)]| {
+        view.is_some_and(|v| {
+            let all = |f: &dyn Fn(&(f64, f64)) -> bool| points.iter().all(f);
+            all(&|p| p.0 <= v.x0) || all(&|p| p.0 >= v.x1) || all(&|p| p.1 <= v.y0) || all(&|p| p.1 >= v.y1)
+        })
+    };
     // With the flattener's own step rule.
     let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
     let bend = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1);
@@ -438,12 +439,12 @@ fn segments(cmds: &[Cmd], m: Affine) -> usize {
             }
             Cmd::Quad(x1, y1, x, y) => {
                 let (c, p) = (point(m, x1, y1), point(m, x, y));
-                count += steps(2.0 * bend(cur, c, p));
+                count += if aside(&[cur, c, p]) { 1 } else { steps(2.0 * bend(cur, c, p)) };
                 cur = p;
             }
             Cmd::Cubic(x1, y1, x2, y2, x, y) => {
                 let (c1, c2, p) = (point(m, x1, y1), point(m, x2, y2), point(m, x, y));
-                count += steps(6.0 * bend(cur, c1, c2).max(bend(c1, c2, p)));
+                count += if aside(&[cur, c1, c2, p]) { 1 } else { steps(6.0 * bend(cur, c1, c2).max(bend(c1, c2, p))) };
                 cur = p;
             }
             Cmd::Close => count += 1,
@@ -454,7 +455,7 @@ fn segments(cmds: &[Cmd], m: Affine) -> usize {
 
 /// Path commands moved into device space. Refuses more than [`MAX_SEGMENTS`].
 fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
-    let segments = segments(cmds, m);
+    let segments = segments(cmds, m, None);
     if segments > MAX_SEGMENTS {
         return Err(unsupported(format!("the path would need {segments} line segments at this size; the limit is {MAX_SEGMENTS}. Use a smaller scale or a simpler path")));
     }
@@ -573,6 +574,61 @@ pub struct PlacedStroke {
     pub shape: Shape,
 }
 
+/// What one drawing is made with, once: how much work it may be, and its clip
+/// paths, each worked out once for every size however many paths it cuts.
+pub struct Making {
+    pub work: Work,
+    clips: HashMap<(*const ClipParts, [u64; 6]), Arc<Clip>>,
+}
+
+impl Making {
+    fn of(work: Work) -> Making {
+        Making { work, clips: HashMap::new() }
+    }
+
+    /// To pose a drawing for one frame: larger than it was placed at, by keys that were judged.
+    pub fn frame() -> Making {
+        Making::of(Work::placing(2))
+    }
+
+    /// Count path commands to be flattened under `m`.
+    fn count(&self, cmds: &[Cmd], m: Affine, view: Option<Rect>) -> Result<()> {
+        self.work.take(4 * cmds.len() as u64)?;
+        self.work.take(EDGE * segments(cmds, m, view) as u64)
+    }
+
+    fn outline(&self, lines: Vec<Polyline>, pen: &Pen) -> Result<Shape> {
+        self.work.take(stroke::work(&lines, pen))?;
+        Ok(stroke::outline(lines, pen))
+    }
+
+    fn clip(&mut self, parts: &Arc<ClipParts>, m: Affine) -> Result<Arc<Clip>> {
+        // The parts outlive this: whoever asks holds the drawing they are of.
+        let key = (Arc::as_ptr(parts), m.map(f64::to_bits));
+        if let Some(there) = self.clips.get(&key) {
+            return Ok(there.clone());
+        }
+        for (cmds, own, _) in parts.iter() {
+            self.count(cmds, compose(m, *own), None)?;
+        }
+        let made = Arc::new(Clip::new(parts.iter().map(|(cmds, own, even_odd)| (shape_through(cmds, compose(m, *own), None), *even_odd))));
+        self.clips.insert(key, made.clone());
+        Ok(made)
+    }
+
+    /// What some clip paths leave of a shape. `None`: all of it.
+    fn cut(&mut self, shape: &Shape, clips: &[(Arc<ClipParts>, Affine)], grown: Affine) -> Result<Option<Shape>> {
+        let mut left: Option<Shape> = None;
+        for (parts, m) in clips {
+            let clip = self.clip(parts, compose(grown, *m))?;
+            if let Left::Part(part) = cut::cut(left.as_ref().unwrap_or(shape), &clip, &self.work)? {
+                left = Some(part);
+            }
+        }
+        Ok(left)
+    }
+}
+
 /// Which shape of a path is cut: its fill, or so much of its stroke, and how much larger than at rest.
 #[derive(Clone, Copy, PartialEq)]
 struct Which {
@@ -581,11 +637,8 @@ struct Which {
     size: f64,
 }
 
-/// What a clip path leaves of it, ready to be moved.
-enum Kept {
-    Whole,
-    Part(Vec<[f64; 4]>),
-}
+/// What a clip path leaves of it, ready to be moved. `None`: all of it.
+type Kept = Option<Vec<[f64; 4]>>;
 
 /// Cutting takes long, and most drawings that move are only carried along: what
 /// was cut last, for the next frame. The size goes up by doubling.
@@ -594,14 +647,16 @@ struct Cuts(Mutex<Vec<(Which, Arc<Kept>)>>);
 
 impl Placed {
     /// The first `fraction` of its stroke, `size` times as large.
-    fn stroked(&self, fraction: f64, size: f64) -> Vec<Polyline> {
-        let lines = stroke::flatten(&moved(&self.cmds, compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix)));
-        if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) }
+    fn stroked(&self, fraction: f64, size: f64, making: &Making) -> Result<Vec<Polyline>> {
+        let m = compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix);
+        making.count(&self.cmds, m, None)?;
+        let lines = stroke::flatten(&moved(&self.cmds, m));
+        Ok(if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) })
     }
 
     /// What its clip paths leave of its fill, or of so much of its stroke,
     /// where `pose` has it. `None`: all of it, or nothing clips it.
-    fn clipped(&self, stroke: Option<f64>, map: Affine, size: f64) -> Result<Option<Shape>> {
+    fn clipped(&self, stroke: Option<f64>, map: Affine, size: f64, making: &mut Making) -> Result<Option<Shape>> {
         if self.clips.is_empty() {
             return Ok(None);
         }
@@ -613,20 +668,14 @@ impl Placed {
             Some(kept) => kept,
             None => {
                 let grown = [size, 0.0, 0.0, size, 0.0, 0.0];
-                let mut shape = match (stroke, &self.stroke) {
-                    (Some(fraction), Some(s)) => stroke::outline(self.stroked(fraction, size), &s.pen.sized(size)),
-                    _ => shape_through(&self.cmds, compose(grown, self.matrix), None),
-                };
-                // Judged when it was placed, at a size up to half of this.
-                let (mut budget, mut whole) = (Budget(8 * cut::MOST), true);
-                for (parts, m) in &self.clips {
-                    let clip = clip_on(parts, compose(grown, *m));
-                    match cut::cut(&shape, &clip, &mut budget).ok_or_else(too_much)? {
-                        Left::Whole => {}
-                        Left::Part(part) => (shape, whole) = (part, false),
+                let shape = match (stroke, &self.stroke) {
+                    (Some(fraction), Some(s)) => making.outline(self.stroked(fraction, size, making)?, &s.pen.sized(size))?,
+                    _ => {
+                        making.count(&self.cmds, compose(grown, self.matrix), None)?;
+                        shape_through(&self.cmds, compose(grown, self.matrix), None)
                     }
-                }
-                let kept = Arc::new(if whole { Kept::Whole } else { Kept::Part(cut::closed(&shape)) });
+                };
+                let kept: Arc<Kept> = Arc::new(making.cut(&shape, &self.clips, grown)?.map(|part| cut::closed(&part)));
                 let mut all = self.cuts.0.lock().unwrap_or_else(|e| e.into_inner());
                 // One of its fill and one of its stroke.
                 all.retain(|(w, _)| w.stroke.is_some() != which.stroke.is_some());
@@ -634,7 +683,8 @@ impl Placed {
                 kept
             }
         };
-        let Kept::Part(segs) = &*kept else { return Ok(None) };
+        let Some(segs) = &*kept else { return Ok(None) };
+        making.work.take(EDGE * segs.len() as u64)?;
         let to = compose(map, [1.0 / size, 0.0, 0.0, 1.0 / size, 0.0, 0.0]);
         let mut out = Shape::new();
         segs.iter().for_each(|s| out.seg(point(to, s[0], s[1]), point(to, s[2], s[3])));
@@ -642,56 +692,50 @@ impl Placed {
     }
 
     /// The first `drawn` pixels of its stroke, at rest.
-    pub fn drawn(&self, drawn: f64) -> Result<Shape> {
+    pub fn drawn(&self, drawn: f64, making: &mut Making) -> Result<Shape> {
         let Some(s) = &self.stroke else { return Ok(Shape::new()) };
         let fraction = if s.length > 0.0 { drawn / s.length } else { 1.0 };
-        Ok(self.clipped(Some(fraction), IDENTITY, 1.0)?.unwrap_or_else(|| stroke::outline(stroke::trim(&s.lines, drawn), &s.pen)))
+        match self.clipped(Some(fraction), IDENTITY, 1.0, making)? {
+            Some(part) => Ok(part),
+            None => making.outline(stroke::trim(&s.lines, drawn), &s.pen),
+        }
     }
 
     /// The path's fill as the layer's keys have it at a frame.
-    pub fn fill_at(&self, pose: &Pose, view: Option<Rect>) -> Result<Shape> {
+    pub fn fill_at(&self, pose: &Pose, view: Option<Rect>, making: &mut Making) -> Result<Shape> {
         let m = compose(pose.map(), self.matrix);
-        if !self.clips.is_empty() && view.is_some_and(|v| outside(hull(&moved(&self.cmds, m)), v)) {
+        making.work.take(4 * self.cmds.len() as u64)?;
+        if view.is_some_and(|v| outside(hull(&moved(&self.cmds, m)), v)) {
             return Ok(Shape::new());
         }
-        Ok(self.clipped(None, pose.map(), pose.size())?.unwrap_or_else(|| shape_through(&self.cmds, m, view)))
+        if let Some(part) = self.clipped(None, pose.map(), pose.size(), making)? {
+            return Ok(part);
+        }
+        making.count(&self.cmds, m, view)?;
+        Ok(shape_through(&self.cmds, m, view))
     }
 
     /// The first `fraction` of the path's stroke, cut and outlined at rest and
     /// then carried along, so an uneven scale stretches the stroke with it.
     /// With `view`, nothing when none of it can reach that.
-    pub fn stroke_at(&self, pose: &Pose, fraction: f64, view: Option<Rect>) -> Result<Option<Shape>> {
+    pub fn stroke_at(&self, pose: &Pose, fraction: f64, view: Option<Rect>, making: &mut Making) -> Result<Option<Shape>> {
         let Some(s) = self.stroke.as_ref() else { return Ok(None) };
         let size = pose.size();
         // A mitre reaches out by its limit times half the width.
         let limit = if let Join::Miter(limit) = s.pen.join { limit.max(1.0) } else { 1.0 };
         let reach = s.pen.width * size * limit;
         let wide = |v: Rect| Rect { x0: v.x0 - reach, y0: v.y0 - reach, x1: v.x1 + reach, y1: v.y1 + reach };
+        making.work.take(4 * self.cmds.len() as u64)?;
         if view.is_some_and(|v| outside(hull(&moved(&self.cmds, compose(pose.map(), self.matrix))), wide(v))) {
             return Ok(Some(Shape::new()));
         }
-        if let Some(part) = self.clipped(Some(fraction), pose.map(), size)? {
+        if let Some(part) = self.clipped(Some(fraction), pose.map(), size, making)? {
             return Ok(Some(part));
         }
-        Ok(Some(stroke::outline_through(self.stroked(fraction, size), &s.pen.sized(size), pose.map_sized())))
+        let (lines, pen) = (self.stroked(fraction, size, making)?, s.pen.sized(size));
+        making.work.take(stroke::work(&lines, &pen))?;
+        Ok(Some(stroke::outline_through(lines, &pen, pose.map_sized())))
     }
-}
-
-fn too_much() -> Error {
-    unsupported("clip-path has too many pieces to cut this drawing with at this size. Use a smaller scale or a simpler shape to clip with")
-}
-
-fn clip_on(parts: &ClipParts, m: Affine) -> Clip {
-    Clip::new(parts.iter().map(|(cmds, own, even_odd)| (shape_through(cmds, compose(m, *own), None), *even_odd)))
-}
-
-/// About how many edges the outline of a stroke has.
-fn stroke_segments(cmds: &[Cmd], centre: usize, s: &Stroke, m: Affine) -> usize {
-    let size = m[0].hypot(m[1]);
-    let half = s.width * size / 2.0;
-    // All the way round a circle of half the width.
-    let round = if s.cap == Cap::Round || s.join == Join::Round { (std::f64::consts::TAU * (half / (2.0 * FLATTEN_TOL)).sqrt()).max(8.0) as usize } else { 4 };
-    (2 * centre).saturating_add(cmds.len().saturating_mul(round))
 }
 
 /// One path of a vector layer with the layer's edits applied, on the canvas.
@@ -717,7 +761,7 @@ pub struct Placed {
 
 /// The stroke of `cmds` under `m`. A stroke keeps one width all the way
 /// round, so `m` may move, turn, mirror and scale evenly, and nothing else.
-fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke, bounds: Rect) -> Result<PlacedStroke> {
+fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke, bounds: Rect, making: &Making) -> Result<PlacedStroke> {
     let (a, b, c, d) = (m[0], m[1], m[2], m[3]);
     let (len_x, len_y) = (a * a + b * b, c * c + d * d);
     let even = (len_x - len_y).abs() <= 1.0e-9 * len_x.max(len_y) && (a * c + b * d).abs() <= 1.0e-9 * len_x.max(len_y);
@@ -725,6 +769,8 @@ fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke, bounds: Rect) -> Result<Pla
         return Err(unsupported("a stroke under a transform that skews or scales unevenly is not supported; its width would vary. Convert the stroke to a filled path"));
     }
     let size = len_x.sqrt();
+    making.count(cmds, m, None)?;
+    making.work.take(4 * s.dashes.len() as u64)?;
     let lines = stroke::flatten(&device(cmds, m)?);
     let length = stroke::length(&lines);
     // From the units of the dashes to canvas pixels.
@@ -736,24 +782,34 @@ fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke, bounds: Rect) -> Result<Pla
     if stroke::dashes(&lines, &pen).partial_cmp(&stroke::MAX_DASHES).is_none_or(|than| than.is_gt()) || !offset.is_finite() {
         return Err(unsupported(format!("stroke-dasharray would cut the path into more than {} dashes; make them longer", stroke::MAX_DASHES)));
     }
-    let shape = stroke::outline(lines.clone(), &pen);
+    let shape = making.outline(lines.clone(), &pen)?;
     Ok(PlacedStroke { ink: s.ink.on(bounds, m), opacity: s.opacity, pen, length, lines, shape })
 }
 
 /// Every path of `doc` as `v` places and edits it, in paint order.
 pub fn place(doc: &Doc, v: &Vector) -> Result<Vec<Placed>> {
-    let to_canvas = placement(doc, v.x, v.y, v.scale);
     let mut out = Vec::with_capacity(doc.paths.len());
-    let most = if doc.repeats { MAX_ALL_SEGMENTS } else { MAX_PLAIN_SEGMENTS };
-    let (mut all, mut dashes) = (0usize, 0usize);
-    // Counted before anything is made of it.
-    let mut count = |n: usize| {
-        all = all.saturating_add(n);
-        if all > most { Err(unsupported(format!("the drawing would need more than {most} line segments at this size, everything it clips or uses again counted each time. Use a smaller scale or a simpler drawing"))) } else { Ok(()) }
-    };
-    let mut budget = Budget(cut::MOST);
-    // A clip path is worked out once for all paths it lies alike on.
-    let mut made: HashMap<(*const ClipParts, [u64; 6]), Arc<Clip>> = HashMap::new();
+    each(doc, v, &mut Making::of(Work::placing(1)), |p| out.push(p))?;
+    Ok(out)
+}
+
+/// How much work of all there may be it is to place it.
+pub fn weight(doc: &Doc, v: &Vector) -> Result<(u64, u64)> {
+    let mut making = Making::of(Work::placing(1));
+    each(doc, v, &mut making, drop)?;
+    Ok(making.work.done())
+}
+
+/// Whether it can be drawn as large as `v` says, which keys will have it. Of a
+/// file that cuts nothing and draws nothing twice a frame shows only a part
+/// then, and what is outside that is not worked out finely.
+pub fn judge(doc: &Doc, v: &Vector) -> Result<()> {
+    let cuts = doc.paths.iter().any(|p| !p.clips.is_empty());
+    each(doc, v, &mut Making::of(Work::placing(if cuts { 1 } else { 8 })), drop)
+}
+
+fn each(doc: &Doc, v: &Vector, making: &mut Making, mut then: impl FnMut(Placed)) -> Result<()> {
+    let to_canvas = placement(doc, v.x, v.y, v.scale);
     for p in &doc.paths {
         let edit = v.paths.iter().find(|e| e.path == p.id);
         let d = edit.and_then(|e| e.d.clone()).unwrap_or_else(|| p.d.clone());
@@ -761,50 +817,37 @@ pub fn place(doc: &Doc, v: &Vector) -> Result<Vec<Placed>> {
             e.message = format!("path {:?}: {}", p.id, e.message);
             e
         };
+        making.work.take(64 + d.len() as u64)?;
         let (cmds, m) = (parse_path(&d)?, compose(to_canvas, p.transform));
         let bounds = bounds(&cmds);
         let fill = match edit.and_then(|e| e.fill.as_deref()) {
             Some(fill) => parse_fill(fill)?.map(Painted::Color),
             None => p.fill.as_ref().and_then(|ink| ink.on(bounds, m)),
         };
-        let centre = segments(&cmds, m);
-        count(centre).map_err(named)?;
-        if let Some(s) = p.stroke.as_ref().filter(|s| s.width > 0.0) {
-            count(stroke_segments(&cmds, centre, s, m)).map_err(named)?;
-            dashes += s.dashes.len();
-            if dashes > MAX_ALL_DASHES {
-                return Err(named(unsupported(format!("stroke-dasharray of all paths together has more than {MAX_ALL_DASHES} numbers"))));
-            }
-        }
-        let mut shape = shape(&cmds, m).map_err(named)?;
+        // One too large by itself says so first.
+        let moved = device(&cmds, m).map_err(named)?;
+        making.count(&cmds, m, None).map_err(named)?;
+        let mut shape = outline(&moved);
         let mut stroke = match &p.stroke {
-            Some(s) if s.width > 0.0 => Some(place_stroke(&cmds, m, s, bounds).map_err(named)?),
+            Some(s) if s.width > 0.0 => Some(place_stroke(&cmds, m, s, bounds, making).map_err(named)?),
             _ => None,
         };
-        let mut clips = Vec::with_capacity(p.clips.len());
-        for clip in p.clips.iter() {
-            let own = if clip.of_box { compose(clip.to, [bounds.x1 - bounds.x0, 0.0, 0.0, bounds.y1 - bounds.y0, bounds.x0, bounds.y0]) } else { clip.to };
-            let m = compose(to_canvas, own);
-            let key = (Arc::as_ptr(&clip.parts), m.map(f64::to_bits));
-            let there = match made.get(&key) {
-                Some(there) => there.clone(),
-                None => {
-                    for (cmds, own, _) in clip.parts.iter() {
-                        count(segments(cmds, compose(m, *own))).map_err(named)?;
-                    }
-                    made.entry(key).or_insert(Arc::new(clip_on(&clip.parts, m))).clone()
-                }
-            };
-            for shape in std::iter::once(&mut shape).chain(stroke.as_mut().map(|s| &mut s.shape)) {
-                if let Left::Part(part) = cut::cut(shape, &there, &mut budget).ok_or_else(|| named(too_much()))? {
-                    *shape = part;
-                }
+        let clips: Vec<(Arc<ClipParts>, Affine)> = p
+            .clips
+            .iter()
+            .map(|clip| {
+                let own = if clip.of_box { compose(clip.to, [bounds.x1 - bounds.x0, 0.0, 0.0, bounds.y1 - bounds.y0, bounds.x0, bounds.y0]) } else { clip.to };
+                (clip.parts.clone(), compose(to_canvas, own))
+            })
+            .collect();
+        for shape in std::iter::once(&mut shape).chain(stroke.as_mut().map(|s| &mut s.shape)) {
+            if let Some(part) = making.cut(shape, &clips, IDENTITY).map_err(named)? {
+                *shape = part;
             }
-            clips.push((clip.parts.clone(), m));
         }
-        out.push(Placed { id: p.id.clone(), d, cmds, matrix: m, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd, stroke, clips, cuts: Cuts::default(), folds: p.folds.clone() });
+        then(Placed { id: p.id.clone(), d, cmds, matrix: m, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd, stroke, clips, cuts: Cuts::default(), folds: p.folds.clone() });
     }
-    Ok(out)
+    Ok(())
 }
 
 // ------------------------------------------------------------------ attributes
@@ -950,7 +993,7 @@ mod tests {
                     xs.dedup();
                     xs
                 };
-                (edges(&s.shape), edges(&p[0].drawn(100.0).unwrap()))
+                (edges(&s.shape), edges(&p[0].drawn(100.0, &mut Making::frame()).unwrap()))
             })
         };
         assert_eq!(ink(r##"stroke-dasharray="30 20""##).unwrap(), (vec![0.0, 60.0, 100.0, 160.0], vec![0.0, 60.0]));
@@ -959,6 +1002,34 @@ mod tests {
         assert_eq!(ink(r##"stroke-dasharray=".5 .25" pathLength="1""##).unwrap().0, [0.0, 100.0, 150.0, 200.0]);
         let e = ink(r##"stroke-dasharray=".0001""##).unwrap_err();
         assert!(e.code == Code::Unsupported && e.message.contains("path-1") && e.message.contains("more than 100000 dashes"), "{e}");
+    }
+
+    /// A drawing that moves is cut once for each doubling of its size, and one clip path is worked out
+    /// once for all it cuts: after that a frame only carries what is left along.
+    #[test]
+    fn a_cut_is_made_once_while_a_layer_moves() {
+        let rects: String = (0..200).map(|i| format!(r##"<rect x="{}" y="{}" width="9" height="9" stroke="red"/>"##, i % 20 * 10, i / 20 * 10)).collect();
+        let curves: String = (0..300).map(|i| format!("M{} {}c9 -9 30 40 60 0z", i % 20 * 10, i / 20 * 7)).collect();
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><clipPath id="c"><path d="{curves}"/></clipPath><g clip-path="url(#c)">{rects}</g></svg>"##);
+        let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, staging: Default::default() };
+        let placed = place(&parse(svg.as_bytes()).unwrap(), &v).unwrap();
+        let frame = |scale: f64, turned: f64| {
+            let mut making = Making::frame();
+            let pose = Pose::moved((0.0, 0.0), (100.0, 50.0), (5.0 * turned, 0.0), (scale, scale), turned);
+            for p in &placed {
+                p.fill_at(&pose, None, &mut making).unwrap();
+                p.stroke_at(&pose, 1.0, None, &mut making).unwrap();
+            }
+            (making.clips.len(), making.work.done().0)
+        };
+        let first = frame(1.1, 0.0);
+        assert_eq!(first.0, 1, "one clip path for 200 fills and 200 strokes");
+        for i in 1..20 {
+            let next = frame(1.1 + i as f64 * 0.04, i as f64);
+            assert!(next.0 == 0 && next.1 * 4 < first.1, "{i}: {next:?} after {first:?}");
+        }
+        assert_eq!(frame(2.5, 0.0).0, 1, "twice as large it is cut again");
+        assert_eq!(frame(3.9, 9.0).0, 0);
     }
 
     #[test]

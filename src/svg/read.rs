@@ -6,8 +6,9 @@
 //! or element name, and from `style`, each over the one before. What is only a
 //! definition is read where something refers to it, wherever it stands.
 //!
-//! Files come from strangers. Nothing is loaded, what refers to itself is
-//! refused, and everything that `<use>` can multiply is counted.
+//! Files come from strangers. Nothing is loaded, and what refers to itself is
+//! refused. Every value that is read, every style that is matched and every step
+//! to another element is counted as [`Work`], whatever leads there.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -17,14 +18,12 @@ use roxmltree::{Node, NodeId, ParsingOptions};
 
 use super::css::{declarations, put, read, Set, Sheet};
 use super::gradient::{Gradient, Kind, Spread, MAX_STOPS};
+use super::work::Work;
 use super::*;
 use crate::text::Cmd;
 
 /// Levels of elements, those that `<use>` brings in counted too.
 const MAX_DEPTH: usize = 32;
-/// Most elements that `<use>` draws, and most bytes of properties read for it.
-const MAX_ELEMENTS: usize = 20_000;
-const MAX_READ: usize = 16 * MAX_SVG_BYTES;
 /// Most bytes of path data once everything used twice is there twice.
 const MAX_DATA: usize = 4 * MAX_SVG_BYTES;
 /// Most groups faded inside each other: each takes a picture of its own.
@@ -32,8 +31,6 @@ const MAX_FOLDS: usize = 4;
 /// Most shapes of one clip path, and most clip paths that cut one path.
 const MAX_CLIPS: usize = 100;
 const MAX_CUTS: usize = 64;
-/// Most attributes of one element.
-const MAX_ATTRIBUTES: usize = 10_000;
 /// Most entities a file gives a name.
 const MAX_ENTITIES: usize = 100;
 const SVG: &str = "http://www.w3.org/2000/svg";
@@ -53,6 +50,8 @@ const REFUSED: &[(&str, &str)] = &[
     ("paint-order", "normal"),
 ];
 
+/// About the picture, and no part of it.
+const WORDS: &[&str] = &["title", "desc", "metadata"];
 /// Read only where something refers to them.
 const DEFINITIONS: &[&str] = &["defs", "linearGradient", "radialGradient", "clipPath", "symbol", "style", "mask", "filter", "pattern", "marker"];
 
@@ -71,13 +70,15 @@ struct Known<'a, 'd> {
     /// Words beside its elements.
     text: bool,
     children: Vec<Node<'a, 'd>>,
-    /// Bytes to read each time it is drawn.
-    bytes: usize,
+    work: Rc<Work>,
 }
 
 impl Known<'_, '_> {
+    /// A value to be read, which is counted with all its length.
     fn get(&self, name: &str) -> Option<&str> {
-        self.set.iter().find(|(n, ..)| *n == name).map(|(_, v, _)| v.trim())
+        let found = self.set.iter().find(|(n, ..)| *n == name).map(|(_, v, _)| v.trim());
+        self.work.spend(4 + found.map_or(0, str::len) as u64);
+        found
     }
 }
 
@@ -210,24 +211,42 @@ struct Reader<'a, 'd> {
     passed: HashMap<(NodeId, &'static str), Option<Arc<str>>>,
     paths: Vec<SvgPath>,
     unnamed: Vec<usize>,
-    /// What `<use>` has drawn so far: elements and bytes of properties.
-    seen: usize,
-    read: usize,
+    work: Rc<Work>,
+    /// What the file calls its own elements.
+    namespace: Option<&'a str>,
+    /// Dashes by where they are written: many can have the same.
+    dashes: HashMap<(*const u8, usize), Arc<Vec<f64>>>,
     /// Bytes of path data so far.
     data: usize,
     folds: u32,
-    repeats: bool,
     gradients: HashMap<NodeId, Arc<Gradient>>,
     stops: HashMap<NodeId, Arc<Vec<(f64, [f32; 4])>>>,
     clips: HashMap<NodeId, Arc<ClipParts>>,
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Doc> {
+    parsed(bytes).map(|(doc, _)| doc).map_err(|mut e| {
+        // Words of the file may be in it, however long.
+        if e.message.len() > 2000 {
+            let (from, to): (String, String) = (e.message.chars().take(600).collect(), e.message.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect());
+            e.message = format!("{from} … {to}");
+        }
+        e
+    })
+}
+
+/// How much work of all there may be it is to read a file.
+pub fn weight(bytes: &[u8]) -> Result<(u64, u64)> {
+    parsed(bytes).map(|(_, work)| work.done())
+}
+
+fn parsed(bytes: &[u8]) -> Result<(Doc, Rc<Work>)> {
     if bytes.len() > MAX_SVG_BYTES {
         return Err(invalid(format!("the SVG is {} bytes; the limit is {MAX_SVG_BYTES}", bytes.len())));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("the SVG is not UTF-8 text"))?;
-    attributes(text)?;
+    let work = Rc::new(Work::reading());
+    markup(text, &work)?;
     let doc = match roxmltree::Document::parse(text) {
         // What follows is about files with a DOCTYPE only.
         Err(roxmltree::Error::DtdDetected) => {
@@ -248,8 +267,17 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
         }
     }
 
-    let mut reader = Reader { doc: &doc, view, ids: HashMap::new(), sheet: Sheet::default(), known: HashMap::new(), passed: HashMap::new(), paths: Vec::new(), unnamed: Vec::new(), seen: 0, read: 0, data: 0, folds: 0, repeats: false, gradients: HashMap::new(), stops: HashMap::new(), clips: HashMap::new() };
-    for node in root.descendants().filter(|n| n.is_element() && is_svg(*n)) {
+    let mut reader = Reader { doc: &doc, view, ids: HashMap::new(), sheet: Sheet::default(), known: HashMap::new(), passed: HashMap::new(), paths: Vec::new(), unnamed: Vec::new(), work: work.clone(), namespace: root.tag_name().namespace(), dashes: HashMap::new(), data: 0, folds: 0, gradients: HashMap::new(), stops: HashMap::new(), clips: HashMap::new() };
+    // What is written about the picture is not of it, whatever it holds.
+    let mut after = 0;
+    for node in root.descendants().filter(|n| n.is_element()) {
+        if node.range().start < after || !reader.is_svg(node) && !WORDS.contains(&node.tag_name().name()) {
+            continue;
+        }
+        if WORDS.contains(&node.tag_name().name()) {
+            after = node.range().end;
+            continue;
+        }
         if let Some(id) = node.attribute("id") {
             reader.ids.entry(id).or_insert(node);
         }
@@ -278,8 +306,8 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
         dash_offset: "0".into(),
         clips: Default::default(),
     };
-    reader.draw(root, &top, 0, &mut Vec::new())?;
-    let Reader { mut paths, unnamed, repeats, .. } = reader;
+    reader.draw(root, &top, false, &mut Vec::new())?;
+    let Reader { mut paths, unnamed, .. } = reader;
 
     let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for p in paths.iter().filter(|p| !p.id.is_empty()) {
@@ -297,11 +325,15 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
     if paths.is_empty() {
         return Err(invalid("the SVG has no <path> or shape to draw"));
     }
-    Ok(Doc { view, paths, repeats })
+    Ok((Doc { view, paths }, work))
 }
 
-/// The XML reader compares every attribute of an element with every other one.
-fn attributes(text: &str) -> Result<()> {
+/// Count what the XML reader will have to do: it compares every attribute of an
+/// element with every other one, looks names of namespaces up one by one, and
+/// copies all that are known to every element that brings one of its own.
+fn markup(text: &str, work: &Work) -> Result<()> {
+    // How many namespaces each open element knows.
+    let mut known: Vec<u64> = vec![1];
     let mut rest = text;
     while let Some(at) = rest.find('<') {
         rest = &rest[at..];
@@ -310,22 +342,39 @@ fn attributes(text: &str) -> Result<()> {
             rest = &rest[to..];
             continue;
         }
-        let (mut quote, mut count, mut end) = (None, 0, rest.len());
-        for (i, b) in rest.bytes().enumerate().skip(1) {
+        let bytes = rest.as_bytes();
+        let (mut quote, mut count, mut brings, mut end, mut name) = (None, 0u64, 0u64, rest.len(), 1);
+        for (i, &b) in bytes.iter().enumerate().skip(1) {
             match (quote, b) {
-                (Some(q), _) if q == b => quote = None,
+                (Some(q), _) if q == b => (quote, name) = (None, i + 1),
                 (Some(_), _) => {}
                 (None, b'"' | b'\'') => quote = Some(b),
-                (None, b'=') => count += 1,
+                (None, b'=') => {
+                    count += 1;
+                    let of = bytes[name..i].trim_ascii();
+                    brings += (of == b"xmlns" || of.starts_with(b"xmlns:")) as u64;
+                }
                 (None, b'<' | b'>') => {
                     end = i;
                     break;
                 }
+                (None, _) if b.is_ascii_whitespace() && !bytes[name..i].trim_ascii().is_empty() && bytes[i..].trim_ascii_start().first() != Some(&b'=') => name = i + 1,
                 _ => {}
             }
         }
-        if count > MAX_ATTRIBUTES {
-            return Err(invalid(format!("an element of the SVG has more than {MAX_ATTRIBUTES} attributes")));
+        match bytes.get(1) {
+            Some(b'/') => {
+                known.pop();
+            }
+            Some(b'!') | None => {}
+            Some(_) => {
+                let here = known.last().copied().unwrap_or(1);
+                let now = here + brings;
+                work.take(8 + count * count / 3 + (1 + count) * now / 4 + if brings > 0 { 4 * here * (1 + brings) } else { 0 })?;
+                if bytes.get(end.wrapping_sub(1)) != Some(&b'/') {
+                    known.push(now);
+                }
+            }
         }
         rest = &rest[end..];
     }
@@ -378,14 +427,6 @@ fn view_of(root: Node) -> Result<[f64; 4]> {
     Ok([0.0, 0.0, length("width")?, length("height")?])
 }
 
-/// An editor's own elements, in namespaces of their own, draw nothing. The
-/// file's own namespace is whatever it calls it, and `path` and `g` have always
-/// been drawn under any.
-fn is_svg(node: Node) -> bool {
-    let of = node.tag_name().namespace();
-    of.is_none_or(|n| n == SVG) || ["path", "g"].contains(&node.tag_name().name()) || of == node.document().root_element().tag_name().namespace()
-}
-
 /// What a length is a part of, in percent.
 #[derive(Clone, Copy)]
 enum Along {
@@ -395,6 +436,14 @@ enum Along {
 }
 
 impl<'a, 'd> Reader<'a, 'd> {
+    /// An editor's own elements, in namespaces of their own, draw nothing. The
+    /// file's own namespace is whatever it calls it, and `path` and `g` have
+    /// always been drawn under any.
+    fn is_svg(&self, node: Node) -> bool {
+        let of = node.tag_name().namespace();
+        of.is_none_or(|n| n == SVG) || ["path", "g"].contains(&node.tag_name().name()) || of == self.namespace
+    }
+
     fn place(&self, node: Node) -> String {
         let p = self.doc.text_pos_at(node.range().start);
         format!("line {}, column {}", p.row, p.col)
@@ -426,10 +475,13 @@ impl<'a, 'd> Reader<'a, 'd> {
         if let Some(known) = self.known.get(&node.id()) {
             return Ok(known.clone());
         }
-        let mut out = Known { set: Set::new(), id: None, href: None, d: None, points: None, path_length: None, frame: [None; 4], view_box: false, text: false, children: Vec::new(), bytes: 0 };
+        let mut out = Known { set: Set::new(), id: None, href: None, d: None, points: None, path_length: None, frame: [None; 4], view_box: false, text: false, children: Vec::new(), work: self.work.clone() };
+        self.work.take(32)?;
         let (mut class, mut style, mut linked) = (None, None, None);
         for a in node.attributes() {
             let value = a.value();
+            // Copied, or looked at for its spaces.
+            self.work.spend(4 + value.len() as u64);
             if a.namespace() == Some(XLINK) && a.name() == "href" {
                 linked = Some(value);
             }
@@ -456,17 +508,18 @@ impl<'a, 'd> Reader<'a, 'd> {
             }
         }
         out.href = out.href.or(linked);
-        self.sheet.apply(node.tag_name().name(), out.id, class, &mut out.set)?;
+        self.sheet.apply(node.tag_name().name(), out.id, class, &mut out.set, &self.work)?;
         if let Some(style) = style {
             declarations(style, &mut out.set).map_err(|e| self.at(node, e))?;
         }
         for child in node.children() {
-            if child.is_element() && is_svg(child) {
+            self.work.spend(4);
+            if child.is_element() && self.is_svg(child) {
                 out.children.push(child);
             }
             out.text |= child.is_text() && child.text().is_some_and(|t| !t.trim().is_empty());
         }
-        out.bytes = 16 + out.set.iter().map(|(_, v, _)| v.len()).sum::<usize>() + out.d.map_or(0, str::len) + out.points.map_or(0, str::len);
+        self.work.going()?;
         let out = Rc::new(out);
         self.known.insert(node.id(), out.clone());
         Ok(out)
@@ -481,6 +534,7 @@ impl<'a, 'd> Reader<'a, 'd> {
                 value = known.clone();
                 break;
             }
+            self.work.take(8)?;
             way.push(at);
             let known = self.know(at)?;
             value = known.get(name).filter(|v| *v != "inherit").map(Arc::from);
@@ -494,22 +548,9 @@ impl<'a, 'd> Reader<'a, 'd> {
         Ok(value)
     }
 
-    fn count(&mut self, node: Node, depth: usize, used: bool, bytes: usize) -> Result<()> {
-        if depth > MAX_DEPTH {
-            return Err(invalid(format!("elements are nested more than {MAX_DEPTH} deep at {}", self.place(node))));
-        }
-        if used {
-            self.seen += 1;
-            self.read += bytes;
-            if self.seen > MAX_ELEMENTS || self.read > MAX_READ {
-                return Err(invalid(format!("<use> draws more than {MAX_ELEMENTS} elements, or {MAX_READ} bytes of their properties")));
-            }
-        }
-        Ok(())
-    }
-
     /// What `#id` stands for.
     fn target(&self, node: Node, what: &str, reference: &str) -> Result<Node<'a, 'd>> {
+        self.work.take(8 + reference.len() as u64)?;
         let Some(id) = reference.trim().strip_prefix('#') else {
             let shown: String = reference.chars().take(80).collect();
             return Err(unsupported(format!("{what}={shown:?} on <{}> at {} is not in this file; nothing is loaded from elsewhere", node.tag_name().name(), self.place(node))));
@@ -604,13 +645,14 @@ impl<'a, 'd> Reader<'a, 'd> {
         for stop in self.know(node)?.children.iter().copied() {
             match stop.tag_name().name() {
                 "stop" => {}
-                "title" | "desc" | "metadata" => continue,
+                name if WORDS.contains(&name) => continue,
                 other => return Err(self.refused(stop, other)),
             }
             if stops.len() == MAX_STOPS {
                 return Err(unsupported(format!("the gradient at {} has more than {MAX_STOPS} stops", self.place(node))));
             }
             let known = self.know(stop)?;
+            self.work.going()?;
             let number = |name: &str, or: f64| match known.get(name) {
                 None => Ok(or),
                 Some(value) => part(value).map(|v| v.clamp(0.0, 1.0)).ok_or_else(|| unsupported(format!("{name}={value:?} on <stop> at {} is not a number or a percentage", self.place(stop)))),
@@ -636,6 +678,7 @@ impl<'a, 'd> Reader<'a, 'd> {
     fn gradient(&mut self, node: Node<'a, 'd>) -> Result<Gradient> {
         let mut chain = vec![(node, self.know(node)?)];
         while let Some(reference) = chain[chain.len() - 1].1.href {
+            self.work.take(8)?;
             let from = self.target(chain[chain.len() - 1].0, "href", reference)?;
             if !["linearGradient", "radialGradient"].contains(&from.tag_name().name()) {
                 return Err(unsupported(format!("<{}> at {} takes from a <{}>, which is no gradient", node.tag_name().name(), self.place(node), from.tag_name().name())));
@@ -652,6 +695,7 @@ impl<'a, 'd> Reader<'a, 'd> {
                 break;
             }
         }
+        self.work.going()?;
         let this = &*self;
         let radial = node.tag_name().name() == "radialGradient";
         // Only from one of its kind come the numbers of its kind.
@@ -700,13 +744,16 @@ impl<'a, 'd> Reader<'a, 'd> {
             Some("repeat") => Spread::Repeat,
             Some(other) => return Err(unsupported(format!("spreadMethod={other:?} at {} is not pad, reflect or repeat", this.place(node)))),
         };
-        let transform = get("gradientTransform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| this.at(node, e))?;
+        let transform = get("gradientTransform");
+        this.work.going()?;
+        let transform = transform.map_or(Ok(IDENTITY), parse_transform).map_err(|e| this.at(node, e))?;
         Ok(Gradient { id: chain[0].1.id.unwrap_or_default().to_string(), kind, of_box, transform, spread, stops })
     }
 
     /// The path data of a shape. `None`: it has no size and is not drawn.
     fn shape(&self, node: Node, known: &Known) -> Result<Option<String>> {
         let get = |name: &str| known.get(name);
+        self.work.take(known.d.or(known.points).map_or(0, |d| 4 * d.len() as u64))?;
         let length = |name: &str, along: Along| get(name).map_or(Ok(0.0), |v| self.length(node, name, v, along));
         use Along::{Both, X, Y};
         Ok(match node.tag_name().name() {
@@ -765,7 +812,8 @@ impl<'a, 'd> Reader<'a, 'd> {
         }
         let mut parts = ClipParts::new();
         for child in self.know(node)?.children.iter().copied() {
-            if ["title", "desc", "metadata"].contains(&child.tag_name().name()) {
+            self.work.take(16)?;
+            if WORDS.contains(&child.tag_name().name()) {
                 continue;
             }
             // Of the element, and for a <use> of what it refers to.
@@ -838,6 +886,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             }
             met.push(there.id());
             let known = self.know(there)?;
+            self.work.take(16 + clips.len() as u64)?;
             let of_box = match (known.get("clipPathUnits"), single) {
                 (None | Some("userSpaceOnUse"), _) => false,
                 (Some("objectBoundingBox"), true) => true,
@@ -852,7 +901,6 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     fn cut(&mut self, node: Node, clip: ClipPath, clips: &mut Arc<Vec<ClipPath>>) -> Result<()> {
-        self.repeats = true;
         // Inside the same twice is inside it once.
         if clips.iter().any(|c| Arc::ptr_eq(&c.parts, &clip.parts) && (c.to, c.of_box) == (clip.to, clip.of_box)) {
             return Ok(());
@@ -885,6 +933,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         }
         for (key, value, _) in &known.set {
             let value = value.trim();
+            self.work.take(4 + value.len() as u64)?;
             if value == "inherit" {
                 continue;
             }
@@ -927,7 +976,18 @@ impl<'a, 'd> Reader<'a, 'd> {
                         _ => return Err(unsupported(format!("stroke-linejoin={value:?} at {} is not miter, round or bevel", here()))),
                     }
                 }
-                "stroke-dasharray" => pass.dashes = Arc::new(parse_dashes(value).ok_or_else(|| unsupported(format!("stroke-dasharray={value:?} at {} is not none or a list of plain numbers of user units, none below 0", here())))?),
+                "stroke-dasharray" => {
+                    // Kept with the words it is of, which last as long as the reader.
+                    let written = (value.as_ptr(), value.len());
+                    pass.dashes = match self.dashes.get(&written) {
+                        Some(known) => known.clone(),
+                        None => {
+                            let made = Arc::new(parse_dashes(value).ok_or_else(|| unsupported(format!("stroke-dasharray={value:?} at {} is not none or a list of plain numbers of user units, none below 0", here())))?);
+                            self.dashes.insert(written, made.clone());
+                            made
+                        }
+                    }
+                }
                 "stroke-dashoffset" => pass.dash_offset = value.into(),
                 "fill-rule" => {
                     pass.even_odd = match value {
@@ -949,21 +1009,23 @@ impl<'a, 'd> Reader<'a, 'd> {
         Ok(Some(Own { pass, opacity }))
     }
 
-    /// Everything an element draws, in paint order. `using`: the elements that
-    /// `<use>` is on its way through.
-    fn draw(&mut self, node: Node<'a, 'd>, parent: &Inherited, depth: usize, using: &mut Vec<NodeId>) -> Result<()> {
+    /// Everything an element draws, in paint order. `on`: the elements it is in as
+    /// they are drawn, by the way through each `<use>`; `used`: the last is one.
+    fn draw(&mut self, node: Node<'a, 'd>, parent: &Inherited, used: bool, on: &mut Vec<NodeId>) -> Result<()> {
         let name = node.tag_name().name();
-        self.count(node, depth, !using.is_empty(), 0)?;
+        self.work.take(64)?;
+        if on.len() > MAX_DEPTH {
+            return Err(invalid(format!("elements are nested more than {MAX_DEPTH} deep at {}", self.place(node))));
+        }
         match name {
-            "title" | "desc" | "metadata" => return Ok(()),
-            "svg" if depth == 0 => {}
-            "symbol" if using.last() == Some(&node.id()) => {}
+            _ if WORDS.contains(&name) => return Ok(()),
+            "svg" if on.is_empty() => {}
+            "symbol" if used => {}
             _ if DEFINITIONS.contains(&name) => return Ok(()),
             "g" | "a" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {}
             other => return Err(self.refused(node, other)),
         }
         let known = self.know(node)?;
-        self.count(node, depth, !using.is_empty(), known.bytes)?;
         if name == "symbol" && known.view_box {
             return Err(unsupported(format!("<symbol> with a viewBox at {} is not supported; put its contents in a <g>", self.place(node))));
         }
@@ -975,10 +1037,9 @@ impl<'a, 'd> Reader<'a, 'd> {
         let extra = if name == "use" { [1.0, 0.0, 0.0, 1.0, length(self, "x", Along::X, 0.0)?, length(self, "y", Along::Y, 0.0)?] } else { IDENTITY };
         let Some(own) = self.own(node, &known, parent, false, extra)? else { return Ok(()) };
         if name == "use" {
-            self.repeats = true;
             let reference = known.href.ok_or_else(|| invalid(format!("<use> at {} has no href", self.place(node))))?;
             let there = self.target(node, "href", reference)?;
-            if using.contains(&there.id()) || node.ancestors().any(|a| a == there) {
+            if on.contains(&there.id()) {
                 return Err(invalid(format!("<use> at {} draws itself", self.place(node))));
             }
             let mut pass = own.pass;
@@ -996,11 +1057,12 @@ impl<'a, 'd> Reader<'a, 'd> {
                     self.cut(node, ClipPath { parts: Arc::new(vec![(window, IDENTITY, false)]), to: pass.transform, of_box: false }, &mut pass.clips)?;
                 }
             }
-            using.push(there.id());
-            self.draw(there, &pass, depth + 1, using)?;
-            using.pop();
+            on.push(node.id());
+            self.draw(there, &pass, true, on)?;
+            on.pop();
             // Named as it is used: what it draws again may have been drawn with its own name.
             let id = known.id.filter(|id| is_selector(id) && self.paths.len() == from + 1);
+            self.work.take(8 * (self.paths.len() - from) as u64)?;
             for i in from..self.paths.len() {
                 self.paths[i].id = id.unwrap_or_default().to_string();
             }
@@ -1010,9 +1072,11 @@ impl<'a, 'd> Reader<'a, 'd> {
             if known.text {
                 return Err(unsupported(format!("<{name}> at {} contains text", self.place(node))));
             }
+            on.push(node.id());
             for child in &known.children {
-                self.draw(*child, &own.pass, depth + 1, using)?;
+                self.draw(*child, &own.pass, false, on)?;
             }
+            on.pop();
         }
         if own.opacity != 1.0 {
             self.fade(node, from, own.opacity)?;
@@ -1022,6 +1086,7 @@ impl<'a, 'd> Reader<'a, 'd> {
 
     /// Fade all paths from `from` on as one picture.
     fn fade(&mut self, node: Node, from: usize, opacity: f64) -> Result<()> {
+        self.work.take(8 * (self.paths.len() - from) as u64)?;
         // One thing is one picture already.
         let things = self.paths[from..].iter().map(|p| p.fill.is_some() as usize + p.stroke.is_some() as usize).sum::<usize>();
         if things <= 1 {
@@ -1044,7 +1109,7 @@ impl<'a, 'd> Reader<'a, 'd> {
     /// One path or shape.
     fn path(&mut self, node: Node<'a, 'd>, known: &Known<'a, 'd>, parent: &Inherited) -> Result<()> {
         let name = node.tag_name().name();
-        if known.children.iter().any(|c| !["title", "desc", "metadata"].contains(&c.tag_name().name())) {
+        if known.children.iter().any(|c| !WORDS.contains(&c.tag_name().name())) {
             return Err(unsupported(format!("<{name}> at {} has child elements (animation is not supported)", self.place(node))));
         }
         self.data += known.d.or(known.points).map_or(0, str::len);
@@ -1239,7 +1304,7 @@ mod tests {
             bomb += &format!("<g id='l{n}'>{}</g>", format!("<use href='#l{}'/>", n - 1).repeat(10));
         }
         assert!(read(&(bomb.clone() + "</defs><use href='#l8'/>")).unwrap_err().message.contains("more than 1000 paths"));
-        assert!(read(&(bomb.replace("<rect width='1' height='1'/>", "") + "</defs><use href='#l8'/>")).unwrap_err().message.contains("more than 20000 elements"));
+        assert!(read(&(bomb.replace("<rect width='1' height='1'/>", "") + "</defs><use href='#l8'/>")).unwrap_err().message.contains("too much work to read"));
         let long = format!("<defs><path id='p' d='M0 0{}'/></defs>{}", "H1".repeat(20_000), "<use href='#p'/>".repeat(200));
         assert!(read(&long).unwrap_err().message.contains("bytes of path data"));
         // Entities as Illustrator writes them, and as nobody should.
@@ -1265,6 +1330,11 @@ mod tests {
         }
         assert_eq!(read(r##"<path d="M0 0H1" style="font-size:12px !important;fill:#f00"/>"##).unwrap()[0].fill, Some(Ink::Color([255, 0, 0])));
         assert_eq!(parse(br##"<svg viewBox="0 0 1 1"><!-- <!DOCTYPE x [<!ENTITY a SYSTEM "b">]> --><path d="M0 0H1"/></svg>"##).unwrap().paths.len(), 1);
+        // Whatever is written about the picture.
+        for word in ["title", "desc", "metadata"] {
+            let svg = format!(r##"<{word}><style>@import url(x.css); g > a {{</style><script>x()</script><set/><x id="p"/></{word}><path id="p" d="M0 0H1"/>"##);
+            assert_eq!(read(&svg).unwrap()[0].id, "p");
+        }
         // As many elements as there is room for, as long as nothing is drawn twice.
         assert_eq!(read(&format!(r##"{}<path d="M0 0H1"/>"##, "<g/>".repeat(100_000))).unwrap().len(), 1);
     }

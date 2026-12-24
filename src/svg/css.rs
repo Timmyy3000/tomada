@@ -8,14 +8,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::work::Work;
 use super::{invalid, unsupported};
 use crate::contract::Result;
 
 /// Most selectors in all rules, and most declarations.
 const MAX_RULES: usize = 2000;
 const MAX_DECLARATIONS: usize = 20_000;
-/// Most declarations tried and applied for one drawing.
-const MOST: u64 = 5_000_000;
 
 /// What an element, or a rule, sets: each property that is read once, by name.
 /// The flag is `!important`.
@@ -75,7 +74,6 @@ pub(super) struct Sheet {
     declared: usize,
     /// The rules that can fit, by an id, a class, an element's name or, "", for all.
     by: HashMap<String, Vec<usize>>,
-    done: u64,
 }
 
 impl Selector {
@@ -165,7 +163,7 @@ impl Sheet {
     }
 
     /// Set what the rules say of an element over what `set` has.
-    pub fn apply(&mut self, tag: &str, id: Option<&str>, class: Option<&str>, set: &mut Set) -> Result<()> {
+    pub fn apply(&self, tag: &str, id: Option<&str>, class: Option<&str>, set: &mut Set, work: &Work) -> Result<()> {
         if self.rules.is_empty() {
             return Ok(());
         }
@@ -177,13 +175,10 @@ impl Sheet {
         fit.sort_unstable();
         for i in fit {
             let (s, body) = &self.rules[i];
-            self.done += 1;
+            work.take(4)?;
             if s.tag.as_deref().is_none_or(|t| t == tag) && s.id.as_deref().is_none_or(|i| id == Some(i)) && s.classes.iter().all(|c| classes.binary_search(&c.as_str()).is_ok()) {
-                self.done += body.len() as u64;
+                work.take(4 * body.len() as u64)?;
                 body.iter().for_each(|one| put(set, one.clone()));
-            }
-            if self.done > MOST {
-                return Err(invalid("the style rules of the SVG fit too many of its elements to be worked out"));
             }
         }
         Ok(())

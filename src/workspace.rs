@@ -1724,6 +1724,7 @@ impl Drawn {
                 };
                 let view = view(trims.as_ref().and_then(|(_, pose)| pose.blur));
                 let mut out = Vec::new();
+                let mut making = svg::Making::frame();
                 for (i, p) in paths.iter().enumerate() {
                     // A gradient goes where its path goes.
                     let made = |shape, ink: &svg::Painted, opacity: f64, even_odd| {
@@ -1732,14 +1733,14 @@ impl Drawn {
                         Made { shapes: vec![shape], color, even_odd, brush, folds: p.folds.clone() }
                     };
                     if let Some(fill) = &p.fill {
-                        let shape = keyed.map_or_else(|| Ok(p.shape.clone()), |at| p.fill_at(&at, view))?;
+                        let shape = keyed.map_or_else(|| Ok(p.shape.clone()), |at| p.fill_at(&at, view, &mut making))?;
                         out.push(made(shape, fill, p.opacity, p.even_odd));
                     }
                     let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) else { continue };
                     let state = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n]));
                     let shape = match (&keyed, state) {
-                        (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction), view)?.unwrap_or_default(),
-                        (None, Some(state)) if state.fraction < 1.0 => p.drawn(state.drawn_length)?,
+                        (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction), view, &mut making)?.unwrap_or_default(),
+                        (None, Some(state)) if state.fraction < 1.0 => p.drawn(state.drawn_length, &mut making)?,
                         // A whole stroke is the stroke at rest, to the bit.
                         _ => s.shape.clone(),
                     };
@@ -1749,6 +1750,28 @@ impl Drawn {
             }
             _ => unreachable!("a rig is built for its own kind of layer"),
         }))
+    }
+
+    /// Refuse a drawing that would take the card too long, as `made` or at rest.
+    fn paintable(&self, made: Option<&Posed>, canvas: Canvas) -> Result<()> {
+        let Laid::Vector(..) = &self.laid else { return Ok(()) };
+        let work = svg::work::Work::painting(canvas);
+        let mut open: &[(u32, f32)] = &[];
+        let rest;
+        let all: Vec<(&text::Shape, bool, &svg::Folds)> = match made {
+            Some(posed) => posed.made.iter().flat_map(|m| m.shapes.iter().map(|s| (s, m.brush.is_some(), &m.folds))).collect(),
+            None => {
+                rest = self.paints();
+                rest.iter().flat_map(|p| p.shapes.iter().map(|s| (*s, p.brush.is_some(), &p.folds))).collect()
+            }
+        };
+        for (shape, shaded, folds) in all {
+            work.paint(shape, shaded, canvas)?;
+            let same = open.iter().zip(folds).take_while(|(a, b)| a == b).count();
+            folds[same..].iter().try_for_each(|_| work.fold(canvas))?;
+            open = folds;
+        }
+        Ok(())
     }
 
     /// The layer's box at rest: its line box, or its viewBox on the canvas.
@@ -3473,6 +3496,9 @@ impl Workspace {
     fn composite_ahead(&mut self, scene: &Scene, picture: Option<&image::Rgba>, over: &[Picture], seats: &[Option<usize>], frame: Option<i64>, plan: &whole::Plan) -> Result<Drawing> {
         let clock = timing::start();
         let made = scene.made(frame, &plan.lifted)?;
+        for ((layer, made), _) in scene.layers.iter().zip(&made).zip(seats).filter(|(_, seat)| seat.is_some()) {
+            layer.paintable(made.as_ref(), scene.canvas)?;
+        }
         let cues: Vec<(&CueDrawn, Vec<text::Shape>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| (c, c.laid.outline_shadow())).collect();
         let mut groups = scene.groups(&made, scene.looks(frame, &plan.lifted)?, scene.smears(frame, &plan.carried)?, seats);
         let mut scopes = plan.scopes.clone();

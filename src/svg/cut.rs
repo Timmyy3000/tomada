@@ -8,25 +8,12 @@
 //! are known between any two of them. Where the product of both changes, an
 //! edge of the cut shape is.
 
-use crate::contract::Rect;
+use super::work::{Work, EDGE};
+use crate::contract::{Rect, Result};
 use crate::text::Shape;
 
-/// How much is worked out for one drawing: edges looked at, pairs of them
-/// compared, and those in each band. About half a second.
-pub const MOST: u64 = 40_000_000;
 /// Most heights at which edges begin, end or cross, for one shape.
-const MAX_HEIGHTS: usize = 1_000_000;
-
-/// What is left of [`MOST`].
-pub struct Budget(pub u64);
-
-impl Budget {
-    /// `None`: it is used up.
-    fn take(&mut self, n: usize) -> Option<()> {
-        self.0 = self.0.checked_sub(n as u64)?;
-        Some(())
-    }
-}
+const MAX_HEIGHTS: u64 = 1_000_000;
 
 /// What clips, on the canvas: inside any of some shapes, each by its rule (`true`: even-odd).
 pub struct Clip {
@@ -102,23 +89,24 @@ pub enum Left {
 }
 
 /// The part of `shape` that is inside `clip`, to be filled by the shape's own
-/// rule. `None`: it takes more than is left of the budget.
-pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
+/// rule.
+pub fn cut(shape: &Shape, clip: &Clip, work: &Work) -> Result<Left> {
     if shape.is_empty() {
-        return Some(Left::Whole);
+        return Ok(Left::Whole);
     }
     let bounds = shape.bounds;
     // Of the clip only what is beside the shape, or left of it: how often that winds round goes on into it.
     let upper = clip.edges.partition_point(|e| e.y0 < bounds.y1);
-    budget.take(1 + upper / 8)?;
+    work.take(1 + upper as u64 / 8)?;
     let mut all: Vec<Edge> = clip.edges[..upper].iter().filter(|e| e.y1 > bounds.y0 && e.x0.min(e.x1) < bounds.x1).copied().collect();
     let mut windings = vec![0i64; clip.rules.len() + 1];
     if !all.iter().any(|e| enters(e, &bounds)) && !level(&all, &bounds) {
         // The clip has no edge there: it holds all of the shape or none.
         let (x, y) = ((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
         all.iter().filter(|e| e.y0 <= y && y < e.y1 && e.at(y) < x).for_each(|e| windings[e.of as usize] += e.way as i64);
-        return Some(if clip.holds(&windings) { Left::Whole } else { Left::Part(Shape::new()) });
+        return Ok(if clip.holds(&windings) { Left::Whole } else { Left::Part(Shape::new()) });
     }
+    work.take((all.len() + shape.segs.len()) as u64)?;
     all.extend(edges(shape, 0));
     all.sort_by(|a, b| a.y0.total_cmp(&b.y0));
 
@@ -131,7 +119,7 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
         }
         let (left, right) = (a.x0.min(a.x1), a.x0.max(a.x1));
         let beside = all[i + 1..].partition_point(|b| b.y0 < a.y1);
-        budget.take(beside)?;
+        work.take(beside as u64)?;
         for b in &all[i + 1..][..beside] {
             // Nor where the shape crosses itself.
             if (a.of == 0 && b.of == 0) || right < b.x0.min(b.x1) || b.x0.max(b.x1) < left {
@@ -143,8 +131,9 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
                 heights.push(top + (bottom - top) * (over / (over - under)));
             }
         }
-        if heights.len() > MAX_HEIGHTS {
-            return None;
+        if heights.len() as u64 > MAX_HEIGHTS {
+            // As many bands of at least two edges are more than there is.
+            work.take(u64::MAX)?;
         }
     }
     heights.retain(|y| (bounds.y0..=bounds.y1).contains(y));
@@ -156,16 +145,16 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
     // Of each edge the piece being made: from where, to where, and how often it counts.
     let mut open: Vec<Option<(f64, f64, i64)>> = vec![None; all.len()];
     let mut out = Shape::new();
-    let mut lay = |e: &Edge, (from, to, times): (f64, f64, i64), budget: &mut Budget| {
+    let mut lay = |e: &Edge, (from, to, times): (f64, f64, i64)| -> Result<()> {
         // On heights that coverage is added up in exactly: pieces end anywhere, and what
         // rounding leaves of many would be seen beside the shape.
         let on = |y: f64| (e.at(y), (y * 256.0).round() / 256.0);
         let (a, b) = (on(from), on(to));
-        budget.take(times.unsigned_abs() as usize)?;
+        work.take(EDGE * times.unsigned_abs())?;
         for _ in 0..times.unsigned_abs() {
             if times > 0 { out.seg(a, b) } else { out.seg(b, a) }
         }
-        Some(())
+        Ok(())
     };
     let mut across: Vec<(f64, usize)> = Vec::new();
     for band in heights.windows(2) {
@@ -176,7 +165,7 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
             waiting += 1;
         }
         now.retain(|i| all[*i].y1 > top);
-        budget.take(1 + now.len() * (4 + clip.rules.len() / 4))?;
+        work.take((1 + now.len() * (4 + clip.rules.len() / 4)) as u64)?;
         across.clear();
         across.extend(now.iter().map(|i| (all[*i].at(y), *i)));
         across.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -192,7 +181,7 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
                 Some((_, to, times)) if *to == top && *times == step => *to = bottom,
                 piece => {
                     if let Some(done) = piece.take().filter(|p| p.2 != 0) {
-                        lay(e, done, budget)?;
+                        lay(e, done)?;
                     }
                     *piece = Some((top, bottom, step));
                 }
@@ -201,10 +190,10 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
     }
     for (e, piece) in all.iter().zip(open) {
         if let Some(done) = piece.filter(|p| p.2 != 0) {
-            lay(e, done, budget)?;
+            lay(e, done)?;
         }
     }
-    Some(Left::Part(out))
+    Ok(Left::Part(out))
 }
 
 /// The edges of a shape with the level ones it leaves out, so that it can be
@@ -236,7 +225,7 @@ mod tests {
     /// As it was before there were budgets.
     fn cut(shape: Shape, clip: &[(Shape, bool)]) -> Shape {
         let clip = Clip::new(clip.iter().map(|(s, r)| (Shape { segs: s.segs.clone(), bounds: s.bounds }, *r)));
-        match super::cut(&shape, &clip, &mut Budget(MOST)).unwrap() {
+        match super::cut(&shape, &clip, &Work::placing(1)).unwrap() {
             Left::Whole => shape,
             Left::Part(part) => part,
         }
@@ -298,10 +287,10 @@ mod tests {
         let square = of("M0 0H1000V1000H0Z");
         for n in [1201, 20_001] {
             let began = std::time::Instant::now();
-            assert!(super::cut(&square, &Clip::new([(star(n), false)].into_iter()), &mut Budget(MOST)).is_none());
+            assert!(super::cut(&square, &Clip::new([(star(n), false)].into_iter()), &Work::placing(1)).is_err());
             assert!(began.elapsed().as_secs() < 10, "{n}: {:?}", began.elapsed());
         }
-        assert!(super::cut(&square, &Clip::new([(star(101), false)].into_iter()), &mut Budget(MOST)).is_some());
+        assert!(super::cut(&square, &Clip::new([(star(101), false)].into_iter()), &Work::placing(1)).is_ok());
     }
 
     /// Whatever the edges, what comes out is closed: no row is filled on to the side.
