@@ -62,7 +62,9 @@ export function claudeModels(list: ModelInfo[]): ProviderModel[] {
 
 function mcpServers(mcp: McpEndpoint | null): Record<string, McpServerConfig> {
   if (!mcp) return {};
-  return { [TOMADA_SERVER]: "url" in mcp ? { type: "http", url: mcp.url, ...(mcp.headers ? { headers: mcp.headers } : {}) } : { type: "stdio", command: mcp.command, args: mcp.args } };
+  // Left alone Claude gives a call up after a minute without an answer, and the bridge answers when the call is done. The app has its own limit.
+  const own = { timeout: 14_460_000 };
+  return { [TOMADA_SERVER]: "url" in mcp ? { type: "http", url: mcp.url, ...(mcp.headers ? { headers: mcp.headers } : {}), ...own } : { type: "stdio", command: mcp.command, args: mcp.args, ...own } };
 }
 
 /** "mcp__tomada__edit_apply" → server "tomada", tool "edit_apply"; a built-in tool has no server. */
