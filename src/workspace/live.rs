@@ -10,6 +10,9 @@ const AHEAD_SECONDS: i64 = 2;
 
 /// Copies that a playing film comes to within so many seconds are made at normal priority: without them a clip stands still.
 const COPIED_SOON: i64 = 10;
+/// And where there is none of a clip that comes in within so many, one picture of it is copied before all else. Not
+/// sooner: a file with one key frame is read from its start for it, which takes half as long as all of its copies.
+const NOTHING_YET: i64 = 1;
 
 /// Pieces of footage a film shows, by media and first source frame, with the first and last of its frames that show them,
 /// and whether a clip does that plays from small copies: it goes backwards, or too many play at once.
@@ -533,11 +536,12 @@ impl Workspace {
             let soon = soon.contains(&(of.media.clone(), first));
             pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix, stamp, soon, alone: false });
         }
-        // Each of those takes a while. A clip that comes in before its own is there holds one picture of it, made first.
+        // A clip that comes in before its copies are there holds one picture.
+        let at_once = Time::int(NOTHING_YET).times(film.frame_rate)?.ceil();
         let mut near = near;
         let mut alone = Vec::new();
         if playing {
-            for (hash, source, shot) in self.live_soon(film, frame, within)? {
+            for (hash, source, shot) in self.live_soon(film, frame, at_once)? {
                 // The one that is next anyway is as quick.
                 let next = pieces.first().is_some_and(|p| p.media == hash);
                 if next || alone.iter().any(|p: &Piece| p.media == hash && (shot.0..=shot.1).contains(&p.first)) {

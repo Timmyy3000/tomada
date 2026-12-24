@@ -1485,7 +1485,8 @@ impl Jpegs {
     #[allow(clippy::too_many_arguments)]
     pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, aside: bool) -> Result<Jpegs> {
         let mut c = ffmpeg();
-        c.args(["-threads", "2"]);
+        // Aside there is time, and otherwise a film that waits for it.
+        c.args(["-threads", if aside { "2" } else { "4" }]);
         let pick = pick(&mut c, file, first, last, seek);
         let read_as = read_as(lines, matrix).map(|m| format!("in_color_matrix={m}:")).unwrap_or_default();
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},scale={width}:{height}:{read_as}out_color_matrix=bt601:out_range=pc:flags=bilinear,format=yuvj420p"), "-fps_mode", "passthrough"]);
