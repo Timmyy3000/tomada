@@ -594,6 +594,8 @@ export const LINKS = "This Tomada’s engine is too old to keep which clips belo
 
 export const CLIP_SPEED = "This Tomada’s engine is too old to change the speed of a clip. Update Tomada.";
 
+export const HELD_KEYS = "This Tomada’s engine is too old for keys that hold. Update Tomada.";
+
 export const CLIP_GROUPS = "This Tomada’s engine is too old for groups with clips in them. Update Tomada.";
 
 export const UNSUPPORTED_EDITS: Partial<Record<EditOp["type"], string>> = {

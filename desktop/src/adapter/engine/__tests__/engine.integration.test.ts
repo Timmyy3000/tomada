@@ -913,6 +913,22 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(keys()).toEqual([[0, 100]]);
   });
 
+  it("lets a key hold the value before it, and be another again (0.56.0)", async () => {
+    await fresh();
+    if (a.unsupported("heldKeys")) return; // the pinned engine is older
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const id = project.sequence.clips.find((c) => c.trackId === "V1")!.id;
+    const keys = () => project.sequence.clips.find((c) => c.id === id)!.keyframes?.[0]?.keys.map((k) => [k.at, k.value, k.ease]) ?? [];
+    const target = { property: "opacity" } as const;
+    await apply({ type: "keyframe", clipId: id, target, at: 0, set: { value: 100 } });
+    await apply({ type: "keyframe", clipId: id, target, at: 15, set: { value: 50 } });
+    // As the key's choices do it.
+    await apply({ type: "keyframe", clipId: id, target, at: 15, set: { value: 50, ease: "hold" } });
+    expect(keys()).toEqual([[0, 100, "linear"], [15, 50, "hold"]]);
+    await apply({ type: "keyframe", clipId: id, target, at: 15, set: { value: 50, ease: "smooth" } });
+    expect(keys()).toEqual([[0, 100, "linear"], [15, 50, "smooth"]]);
+  });
+
   it("knows what goes along when a clip before a group, or in one, lasts longer or holds a frame (0.52.0)", async () => {
     await fresh();
     if (a.unsupported("group")) return;

@@ -16,6 +16,8 @@ const EASES: { id: Extract<Ease, string>; name: string }[] = [
   { id: "ease_out", name: "Ease out" },
   { id: "ease_in", name: "Ease in" },
 ];
+/** Stays at the key before until this one. The engine learnt it later than the others. */
+const HOLD: (typeof EASES)[number] = { id: "hold", name: "Hold" };
 
 /** One that only the agent sets, by its name: Back, Spring, or Custom for a curve of its own. */
 const easeName = (ease: Ease) => {
@@ -23,7 +25,9 @@ const easeName = (ease: Ease) => {
   const words = ease.replace(/_/g, " ");
   return words[0]!.toUpperCase() + words.slice(1);
 };
-const curve = (ease: Ease) => `M${Array.from({ length: 41 }, (_, i) => `${(3 + (28 * i) / 40).toFixed(1)} ${(23 - 16 * eased(ease, i / 40)).toFixed(1)}`).join("L")}`;
+/** The two that jump, as steps: a line through their points would lean. */
+const STEPS: Partial<Record<Extract<Ease, string>, string>> = { hold: "M3 23H31V7", jump: "M3 23V7H31" };
+const curve = (ease: Ease) => (typeof ease === "string" && STEPS[ease]) || `M${Array.from({ length: 41 }, (_, i) => `${(3 + (28 * i) / 40).toFixed(1)} ${(23 - 16 * eased(ease, i / 40)).toFixed(1)}`).join("L")}`;
 
 /** A row's keyed property, in the contract's tagged form (Position is one property, X and Y together). */
 export interface Animated {
@@ -90,7 +94,8 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
   };
   const edit = (op: EditOp, text: string, undo: string) => void api.getState().edit(op, text, undo);
   const playhead = frame - clip.start;
-  const agents = !EASES.some((e) => e.id === key.ease);
+  const eases = api.getState().unsupported("heldKeys") === null ? [...EASES, HOLD] : EASES;
+  const agents = !eases.some((e) => e.id === key.ease);
   return (
     <div className={styles.keys} role="group" aria-label={`${label} keyframe at ${when}`}>
       <div className={styles.lane}>
@@ -139,7 +144,7 @@ export function KeyCard({ clip, animated, fps, disabled }: { clip: Clip; animate
         </IconButton>
       </div>
       <div className={styles.eases} role="radiogroup" aria-label="Incoming easing">
-        {[...EASES, ...(agents ? [{ id: key.ease, name: easeName(key.ease) }] : [])].map((e) => (
+        {[...eases, ...(agents ? [{ id: key.ease, name: easeName(key.ease) }] : [])].map((e) => (
           <button
             key={e.name}
             type="button"
