@@ -41,6 +41,7 @@ pub mod mask;
 mod mask_pass;
 pub mod mcp;
 pub mod media;
+mod memory;
 pub mod motion;
 mod notes;
 mod order;

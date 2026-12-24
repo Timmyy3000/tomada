@@ -16,6 +16,7 @@ use ort::session::Session;
 
 use crate::contract::{Code, Error, Mark, Result};
 use crate::cutout::models::{self, Need, Source};
+use crate::memory::{self, Free};
 use crate::resample::Resampler;
 use words::Word;
 
@@ -99,9 +100,28 @@ impl Real {
     /// Have the models in place, downloaded if `download` says the user agreed, and open them.
     pub fn open(download: &crate::contract::Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<Real> {
         let dir = models::have(&SPEECH, download, progress, cancelled)?;
+        room(memory::free())?;
         models::load(&dir)?;
         Ok(Real { voice: session(&dir, VOICE)?, parakeet: None, dir })
     }
+}
+
+/// Memory it takes to listen, in bytes, and how much of that has to be free
+/// at once: the rest a computer makes room for by putting out what it does
+/// not use, without coming to a stand.
+const TAKES: u64 = 1_700_000_000;
+const AT_ONCE: u64 = 1_100_000_000;
+
+/// Refuse before the model is loaded into a memory it does not fit in. Past
+/// what there is a program gets no error it could tell of: it is ended.
+fn room(free: Option<Free>) -> Result<()> {
+    let Some(free) = free.filter(|f| f.quick < AT_ONCE || f.at_all < TAKES) else { return Ok(()) };
+    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+    let have = if free.quick < AT_ONCE { free.quick } else { free.at_all };
+    Err(Error::new(
+        Code::Unsupported,
+        format!("there is too little memory free to listen to speech: it takes about {}, and of the {} in this computer {} are free. Nothing was loaded and nothing is lost. Close other programs, a browser first, and call transcribe again", gb(TAKES), gb(free.total), gb(have)),
+    ))
 }
 
 impl Ear for Real {
@@ -541,5 +561,16 @@ mod tests {
         let mut ear = Slips(Vec::new());
         assert!(hear(&mut ear, &audio, &voice, &spoken, (spoken[0].0, spoken[1].1), AGAIN, &|| false).unwrap().iter().all(|w| w.text == "of"));
         assert!(ear.0.len() <= 3, "{:?}", ear.0);
+    }
+
+    #[test]
+    fn too_little_memory_is_said_before_anything_is_loaded() {
+        let gb = |n: f64| (n * 1e9) as u64;
+        let of = |quick: f64, at_all: f64| room(Some(Free { quick: gb(quick), at_all: gb(at_all), total: gb(8.0) }));
+        assert!(of(4.0, 9.0).is_ok() && of(1.2, 3.0).is_ok() && room(None).is_ok());
+        for (quick, at_all, says) in [(0.6, 6.0, "0.6 GB are free"), (1.2, 1.4, "1.4 GB are free")] {
+            let e = of(quick, at_all).unwrap_err();
+            assert!(e.code == Code::Unsupported && e.message.contains(says) && e.message.contains("8.0 GB in this computer"), "{e}");
+        }
     }
 }
