@@ -36,6 +36,9 @@ pub enum Code {
     NewerFormat,
     Io,
     Render,
+    /// The computer has no memory left, for the engine or for FFmpeg. Nothing
+    /// was kept; the same call works once there is room.
+    OutOfMemory,
     /// The graphics card has too little free memory to draw a frame, often
     /// because another program fills it. Nothing was kept; the same call
     /// works once there is room.

@@ -5,15 +5,38 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tomada::effects::apart;
-use tomada::{CacheConfig, Workspace};
+use tomada::{memory, CacheConfig, Workspace};
 
 /// The system's allocator, which ends the process when a helper that checks
-/// an effect file holds more than it may. Everywhere else it only passes on.
+/// an effect file holds more than it may. Everywhere else it passes on, and
+/// has [`memory::again`] see to what the system refuses.
 struct Counted;
 
 /// Bytes the process may hold. Zero: as many as there are.
 static MOST: AtomicUsize = AtomicUsize::new(0);
 static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// For tests, set by `TOMADA_TEST_MEMORY`: how many large requests are still to
+/// be granted before one is refused, and how often that one is. Zero refusals: none.
+static GRANT: AtomicUsize = AtomicUsize::new(0);
+static REFUSE: AtomicUsize = AtomicUsize::new(0);
+const LARGE: usize = 50_000;
+
+/// What the system gives, or what comes of being refused.
+fn asked(bytes: usize, ask: impl Fn() -> *mut u8) -> *mut u8 {
+    let ask = || if REFUSE.load(Ordering::Relaxed) > 0 && bytes >= LARGE && refused() { std::ptr::null_mut() } else { ask() };
+    let there = ask();
+    if there.is_null() {
+        return memory::again(bytes, ask);
+    }
+    there
+}
+
+#[cold]
+fn refused() -> bool {
+    let less = |n: usize| n.checked_sub(1);
+    GRANT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, less).is_err() && REFUSE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, less).is_ok()
+}
 
 impl Counted {
     fn take(&self, bytes: usize) {
@@ -35,12 +58,12 @@ impl Counted {
 unsafe impl GlobalAlloc for Counted {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         self.take(layout.size());
-        System.alloc(layout)
+        asked(layout.size(), || System.alloc(layout))
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         self.take(layout.size());
-        System.alloc_zeroed(layout)
+        asked(layout.size(), || System.alloc_zeroed(layout))
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
@@ -51,7 +74,7 @@ unsafe impl GlobalAlloc for Counted {
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         self.take(size);
         self.give(layout.size());
-        System.realloc(at, layout, size)
+        asked(size, || System.realloc(at, layout, size))
     }
 }
 
@@ -143,6 +166,14 @@ fn main() {
     match &status.path {
         Some(path) => eprintln!("[tomada] frame cache: {path} (limit {} bytes, {} bytes in {} frames)", status.max_bytes, status.bytes, status.entries),
         None => eprintln!("[tomada] frame cache: off"),
+    }
+    if !live {
+        // A preview has nobody to answer, and the app starts another.
+        memory::mind();
+        if let Some((grant, refuse)) = std::env::var("TOMADA_TEST_MEMORY").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))) {
+            GRANT.store(grant, Ordering::Relaxed);
+            REFUSE.store(refuse, Ordering::Relaxed);
+        }
     }
     let input = std::io::BufReader::new(std::io::stdin());
     let served = if live { tomada::live::serve(&mut workspace, input, std::io::stdout()) } else { tomada::mcp::serve(&mut workspace, input, std::io::stdout()) };

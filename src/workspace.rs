@@ -873,6 +873,8 @@ pub struct Job {
     report: Option<Arc<dyn Fn(f64, &str) + Send + Sync>>,
     /// The share of the whole call the current stage covers.
     range: (f64, f64),
+    /// How often memory had run out when the call began.
+    shortages: u32,
 }
 
 impl Default for Job {
@@ -884,7 +886,7 @@ impl Default for Job {
 impl Job {
     /// A job that reports nothing until given [`Job::on_progress`].
     pub fn new() -> Job {
-        Job { cancel: Arc::new(AtomicBool::new(false)), give_way: Arc::new(AtomicBool::new(false)), report: None, range: (0.0, 1.0) }
+        Job { cancel: Arc::new(AtomicBool::new(false)), give_way: Arc::new(AtomicBool::new(false)), report: None, range: (0.0, 1.0), shortages: crate::memory::shortages() }
     }
 
     /// Be told how far a call has got: a fraction from 0 to 1 of the whole
@@ -918,6 +920,9 @@ impl Job {
     fn check(&self) -> Result<()> {
         if self.is_cancelled() {
             return Err(Error::new(Code::Cancelled, "cancelled: the call was stopped before it finished, and any file it had started was removed"));
+        }
+        if self.shortages != crate::memory::shortages() {
+            return Err(crate::memory::error(""));
         }
         Ok(())
     }
@@ -5208,7 +5213,7 @@ impl Workspace {
         let encoder = Encoder::start(pending.tmp(), format, width, height, tl.frame_rate, pending.side(), tl.audio_rate)?;
         // Frames are hashed and given to the encoder on a thread of their own, a few behind the one being drawn.
         let (hand, take) = std::sync::mpsc::sync_channel::<Arc<Vec<u8>>>(FRAMES_AHEAD);
-        let handing = std::thread::spawn(move || -> Result<(Encoder, Sha256, Option<Vec<String>>)> {
+        let handing = crate::memory::thread(move || -> Result<(Encoder, Sha256, Option<Vec<String>>)> {
             let (mut encoder, mut all, mut each) = (encoder, Sha256::new(), frame_hashes.then(Vec::new));
             for rgb in take {
                 let clock = timing::start();
@@ -5221,7 +5226,7 @@ impl Workspace {
                 timing::add("beside: write to the encoder", clock);
             }
             Ok((encoder, all, each))
-        });
+        })?;
         self.job.stage(0.05, 0.97);
         let pass = self.frames(&conn, &state, &library, first_frame, end_frame, clean, |_, rgb| {
             hand.send(rgb.clone()).map_err(|_| Error::new(Code::Render, "the encoder stopped taking frames"))
@@ -5229,8 +5234,9 @@ impl Workspace {
         // The thread ends once it has taken every frame. A render that failed or was cancelled ends here, and its encoder with it.
         drop(hand);
         let handed = handing.join().unwrap_or_else(|_| Err(Error::new(Code::Render, "handing frames to the encoder failed")));
-        let pass = pass?;
+        // An encoder that failed first is why no more frames could be handed over.
         let (encoder, all, each) = handed?;
+        let pass = pass?;
         self.job.stage(0.97, 1.0);
         self.job.progress(0.0, "finishing the file");
         self.job.check()?;

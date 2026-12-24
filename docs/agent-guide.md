@@ -339,6 +339,7 @@ Say what a protection does and let the person decide. Never advise switching one
 **`effect_not_allowed`.** The project brings an effect from another computer: a small program that draws, with no access to files or the internet. The person allows it in the app if they trust where the project came from. Or set the effect's `bypass`.
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
+**`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 
 **Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.

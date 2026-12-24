@@ -240,8 +240,10 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
     let output = Arc::new(Mutex::new(output));
     fn send_to(output: &Mutex<impl Write>, message: &Value) -> std::io::Result<()> {
         let mut out = output.lock().unwrap_or_else(|e| e.into_inner());
-        writeln!(out, "{message}")?;
-        out.flush()
+        crate::memory::sending(|| {
+            writeln!(out, "{message}")?;
+            out.flush()
+        })
     }
     let send = |message: &Value| send_to(&output, message);
     // The call running now, by its id, and cancels that came before their call.
@@ -379,6 +381,8 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                         continue;
                     }
                     *now = Some((id, job.clone(), tool));
+                    drop((early, now));
+                    crate::memory::begin(|| format!("{}\n", call_reply(&msg["id"], Err(crate::memory::error("The engine had to end as well: it has to be started again.")))).into_bytes());
                 }
                 ws.set_job(job.clone());
                 let response = handle(ws, &msg);
@@ -388,6 +392,7 @@ pub fn serve(ws: &mut Workspace, input: impl BufRead + Send + 'static, output: i
                     job.progress_done();
                 }
                 *running.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                crate::memory::end();
                 if let Some(response) = response {
                     send(&response)?;
                 }
