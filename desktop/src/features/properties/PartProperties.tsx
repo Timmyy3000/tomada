@@ -10,6 +10,7 @@ import { withLinked } from "../../domain/edits";
 import { groupsOf } from "../../domain/layers";
 import { nameProblem, type Part } from "../../domain/parts";
 import type { Project, Sequence } from "../../domain/types";
+import { keyLabel } from "../../platform";
 import { useEditorApi } from "../../state/store";
 import { removePart, renamePart, setPart, takeApart } from "../timeline/partEdits";
 import { clipKind } from "./ClipProperties";
@@ -51,7 +52,7 @@ export function PartProperties({ project, part }: { project: Project; part: Part
           <Switch label="Lock it" checked={part.locked} onChange={(on) => setPart(api, part, "locked", on)} />
         </PropertyRow>
         <PropertyRow label="">
-          <Button title="Everything stays where it is  Ctrl+Shift+G" disabled={part.locked} onClick={() => void takeApart(api, path)}>
+          <Button title={`Everything stays where it is  ${keyLabel("Ctrl+Shift+G")}`} disabled={part.locked} onClick={() => void takeApart(api, path)}>
             Ungroup
           </Button>
         </PropertyRow>

@@ -74,6 +74,10 @@ keys 'keystroke space'; sleep 2; shot playing-1; sleep 1; shot playing-2; sleep 
 lit() { "$app/Contents/MacOS/ffmpeg" -v error -i "$1" -vf "crop=iw/8:ih/8:iw*0.32:ih*0.15,scale=1:1,format=rgb24" -f rawvideo - | od -An -tu1 | awk '{exit !($1+$2+$3>90)}'; }
 check "the viewer shows the film while it plays" "lit $shots/*playing-1.png"
 check "and it moves" "! cmp -s <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-1.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -) <($app/Contents/MacOS/ffmpeg -v error -i $shots/*playing-2.png -vf crop=iw/4:ih/4:iw*0.31:ih*0.14 -f md5 -)"
+echo "== two shots as a group, by the keys"
+keys 'keystroke "a" using command down'; sleep 1; keys 'keystroke "g" using command down'; sleep 3; shot grouped
+groups="$(limited 60 python3 "$repo/desktop/scripts/mac-film.py" "$app" ~/Documents/Tomada/trial --groups 2> /dev/null)"; echo "groups: $groups"
+check "Cmd+A and Cmd+G put all four clips in one group" "echo '$groups' | grep -qE '^\{\"[^\"]+\": 4\}$' && ! echo '$groups' | grep -q None"
 ax press Export; sleep 2; shot export-dialog; ax dump | head -80 > "$shots/ax-export.txt"
 ax press "Export video"; sleep 3; shot export-running
 for _ in $(seq 150); do find ~/Documents/Tomada -path '*/exports/*.mp4' | grep -q . && grep -q 'export of .* done' "$log" && break; sleep 1; done; sleep 4; shot export-done
@@ -81,7 +85,12 @@ film="$(find ~/Documents/Tomada -path '*/exports/*.mp4' | head -1)"; echo "expor
 "$app/Contents/MacOS/ffprobe" -v error -show_entries stream=codec_name,width,height,nb_frames,duration -of compact "$film"
 check "the file has 900 frames of H.264" "'$app/Contents/MacOS/ffprobe' -v error -select_streams v -show_entries stream=codec_name,nb_frames -of csv=p=0 '$film' | grep -q 'h264,900'"
 "$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -af volumedetect -f null - 2>&1; "$app/Contents/MacOS/ffmpeg" -hide_banner -i "$film" -af volumedetect -vn -f null - 2>&1 | grep mean_volume
-"$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -vf "select=eq(n\,90)" -frames:v 1 "$shots/film-frame-90.png"; cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
+"$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -vf "select=eq(n\,90)" -frames:v 1 "$shots/film-frame-90.png"
+# At twice the speed frame 90 of the film is frame 180 of the clip, not its 90th. Compared above the title.
+like() { "$app/Contents/MacOS/ffmpeg" -hide_banner -i "$film" -i ~/Documents/Tomada/trial/clip.mp4 -filter_complex "[0:v]select=eq(n\,90),crop=1280:240:0:0,setpts=0[a];[1:v]select=eq(n\,$1),crop=1280:240:0:0,setpts=0[b];[a][b]psnr" -frames:v 1 -f null - 2>&1 | sed -n 's/.*average:\([0-9]*\).*/\1/p'; }
+echo "like frame 180 of the clip: $(like 180) dB, like frame 90: $(like 90) dB"
+check "the fast shot runs at twice the speed" "[ $(like 180) -gt $(($(like 90) + 6)) ]"
+cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
 keys 'key code 53'; sleep 1
 keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Agent; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
 ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 3; shot not-live
