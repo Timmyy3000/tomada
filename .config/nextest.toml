@@ -17,7 +17,7 @@ threads-required = "num-test-threads"
 
 # These also print the longest gap and the memory taken, which are worth reading when they pass.
 [[profile.default.overrides]]
-filter = 'binary(live_gaps) | binary(live_memory)'
+filter = 'binary(live_gaps) | binary(live_memory) | binary(busy_film)'
 threads-required = "num-test-threads"
 success-output = "immediate"
 
