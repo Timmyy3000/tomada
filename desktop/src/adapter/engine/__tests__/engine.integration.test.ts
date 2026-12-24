@@ -929,7 +929,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(keys()).toEqual([[0, 100, "linear"], [15, 50, "smooth"]]);
   });
 
-  it("knows what goes along when a clip before a group, or in one, lasts longer or holds a frame (0.52.0)", async () => {
+  it("knows what goes along when a clip before a group, or in one, lasts longer or holds a frame (0.55.0)", async () => {
     await fresh();
     if (a.unsupported("group")) return;
     const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
@@ -966,9 +966,9 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
       return after;
     };
     const slower = (clipId: string, duration = 40): EditOp => ({ type: "speed", clipId, duration, backwards: false, push: true });
-    // Before the group, in none: all of the group goes along, and what is beside it stays.
+    // Before the group, in none: all of the group goes along, with its captions the later ones (0.55.0), and what else is beside it stays.
     const second = project.sequence.clips.find((c) => c.trackId === "V1" && c.start === 20)!.id;
-    expect((await same(slower(second))).beside).toMatchObject({ q1: [22, 30], q2: [62, 70], q3: [85, 95], title: [65, 80], own: [25, 40], logo: [30, 45] });
+    expect((await same(slower(second))).beside).toMatchObject({ q1: [22, 30], q2: [62, 70], q3: [105, 115], title: [65, 80], own: [25, 40], logo: [30, 45] });
     await same(slower(second, 10));
     await same({ type: "hold", clipId: second, at: 30, duration: 15 });
     // In a group itself: of that goes what begins later, and all later captions.
