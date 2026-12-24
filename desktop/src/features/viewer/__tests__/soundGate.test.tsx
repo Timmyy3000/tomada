@@ -8,7 +8,7 @@ import { Viewer } from "../Viewer";
 
 /*
  * Skyline +160 ms (L20): on the scheduled route the picture on screen waits for the sound. Started at Play, it ran
- * ahead by the sound's start latency for the whole clip. A seek or an edit during play starts the sound again, and
+ * ahead by the sound's start latency for the whole clip. A seek during play starts the sound again, and
  * the picture holds again until it is heard.
  */
 const fake = vi.hoisted(() => ({ heard: false, stalled: false, seeks: [] as number[] }));

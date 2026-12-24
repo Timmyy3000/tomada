@@ -1,6 +1,7 @@
 import { ENGINE_CONTRACT } from "../engineClient";
 import { describe, expect, it } from "vitest";
-import { PreviewAudio, type PreviewPin } from "../previewAudio";
+import { PreviewAudio, soundOf, type PreviewPin } from "../previewAudio";
+import type { EngineClip, EngineTimeline } from "../wire";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
 
 const pin: PreviewPin = { project: "cut.toma", revision: 3, fps: { n: 30n, d: 1n }, rate: 48_000, total: 48_000 * 60 };
@@ -40,5 +41,32 @@ describe("preview audio warm", () => {
   it("stops on a yielded reply that already reached the end of the range", async () => {
     expect(await calls({ yielded: true, end_sample: 480_000 })).toBe(1);
     expect(await calls({ yielded: true, end_sample: 500_000 })).toBe(1);
+  });
+});
+
+describe("what a timeline sounds like", () => {
+  const clip = (over: Partial<EngineClip>): EngineClip => ({ id: "s", media: "m", stream: "audio", track: 0, start: "0", source_in: "0", duration: "4", ...over });
+  const film = (over: Partial<EngineTimeline> = {}, sound: Partial<EngineClip> = {}): EngineTimeline => ({ frame_rate: "30", audio_rate: 48000, clips: [clip({ id: "v", stream: "video" }), clip(sound)], ...over });
+  const track = { track: 0, role: "dialogue" as const, muted: false, solo: false };
+  const was = soundOf(film({ audio_tracks: [track] }));
+
+  it("is the same after an edit of the picture, a caption, a link or a lock", () => {
+    const picture = film({ audio_tracks: [{ ...track, locked: true }], captions: { cues: [] } as never }, { link: "l", group: "part 1" });
+    picture.clips[0] = clip({ id: "v", stream: "video", start: "1", transform: { x: 4 } as never });
+    expect(soundOf(picture)).toBe(was);
+    expect(soundOf(picture, ["part 2", "part"])).toBe(was);
+  });
+
+  it("is another after one of a sound, its track, the master, or a group hidden with it", () => {
+    const others = [
+      soundOf(film({ audio_tracks: [track] }, { gain_db: -3 })),
+      soundOf(film({ audio_tracks: [track] }, { speed: "2" })),
+      soundOf(film({ audio_tracks: [{ ...track, muted: true }] })),
+      soundOf(film({ audio_tracks: [track], master_gain_db: -1 })),
+      soundOf(film({ audio_tracks: [track] }, { group: "part 1/titles" }), ["part 1"]),
+      // What this app doesn't know yet counts.
+      soundOf(film({ audio_tracks: [track] }, { pitch: "keep" } as never)),
+    ];
+    expect(new Set([was, ...others]).size).toBe(7);
   });
 });

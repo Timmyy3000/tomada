@@ -416,7 +416,8 @@ export class EngineClient implements TomadaClient {
     if (!spawn || !o || this.held(o)) return null;
     this.preview ??= new PreviewAudio(spawn, ENGINE_CONTRACT);
     const numbers = tracks?.map(parseTrackId).filter((r): r is TrackRef => r?.stream === "audio").map((r) => r.track);
-    return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers) };
+    const hidden = ((o.state.layer_groups as EngineLayerGroup[] | undefined) ?? []).filter((g) => g.hidden).map((g) => g.group);
+    return { engine: this.preview, pin: pinOf(o.rel, o.head, o.timeline, numbers, hidden) };
   }
 
   /** The film's length in frames, and its rate. */

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The sound goes on while you edit.** An edit during playback no longer stops it for a moment: the old sound plays until the new one is ready and passes into it without a click, and an edit that changes no sound, such as a caption's words, leaves it alone. This is where Tomada mixes the sound itself, as in a film with a clip at another speed.
+
 ## 0.6.0 (24 December 2026)
 
 Change a clip's speed or move a whole scene as a group.

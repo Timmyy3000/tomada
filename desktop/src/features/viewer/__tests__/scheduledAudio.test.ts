@@ -87,3 +87,30 @@ describe("pictures wait for the scheduled sound", () => {
     expect(result.current.current!.heard(performance.now())).toBe(false);
   });
 });
+
+describe("an edit during scheduled playback", () => {
+  it("keeps the driver, so the clock and the pictures go on, and the next start has the newest revision", () => {
+    let pin: PreviewPin = { project: "p.toma", revision: 1, fps: { n: 30n, d: 1n }, rate: 48000, total: 480000, sound: () => "a" };
+    const asked: number[] = [];
+    const engine = { window: (p: PreviewPin) => (asked.push(p.revision), new Promise<never>(() => {})), prewarm: async () => ({}) };
+    const api = createStore(() => ({ playing: true, client: { previewAudio: () => ({ engine, pin }) }, notify: () => {}, setPlaying: () => {} })) as unknown as StoreApi<EditorStore>;
+    const primed = () => Promise.resolve();
+    const { result, rerender } = renderHook(({ p }) => useScheduledAudio(api, p, true, false, primed, true, 0), { initialProps: { p: project([track("A1")]) } });
+    const driver = result.current.current!;
+    act(() => driver.seek(0));
+    expect(asked).toEqual([1, 1]);
+    // A caption's text: another revision with the same sound.
+    pin = { ...pin, revision: 2 };
+    rerender({ p: project([track("A1")]) });
+    expect(result.current.current).toBe(driver);
+    expect(asked).toEqual([1, 1]);
+    // Another sound: asked for at once, by the same driver.
+    pin = { ...pin, revision: 3, sound: () => "b" };
+    rerender({ p: project([track("A1")]) });
+    expect(result.current.current).toBe(driver);
+    expect(asked).toEqual([1, 1, 3, 3]);
+    pin = { ...pin, revision: 4 };
+    act(() => driver.seek(60));
+    expect(asked.slice(4)).toEqual([4, 4]);
+  });
+});
