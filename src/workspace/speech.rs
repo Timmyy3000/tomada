@@ -164,6 +164,8 @@ impl Workspace {
             Some(ear) => ear,
             None => {
                 self.job.stage(0.0, 0.3);
+                // The cutouts' models, kept for a minute, take more than the speech model needs.
+                *self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 let (stage, loaded) = (self.job.clone(), std::cell::Cell::new(false));
                 real = speech::Real::open(download, &|f| {
                     loaded.set(true);
