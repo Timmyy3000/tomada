@@ -8,6 +8,7 @@ Change a clip's speed or move a whole scene as a group.
 - Play a clip backwards or hold a frame for as long as you choose.
 - Choose whether later clips move or stay put.
 - Group clips and pictures with sound, captions and titles. Drag one bar to move them together.
+- Choose the folder for a new project as you create it.
 - Ask your agent to look up how to make an edit in Tomada.
 - Ask for a warmer picture and see the difference.
 - Try Tomada on a Mac with Apple silicon. This is an early test.
