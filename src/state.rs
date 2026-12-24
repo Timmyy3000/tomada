@@ -2931,4 +2931,46 @@ mod tests {
         let mut still = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: None, layer_groups: vec![] };
         assert!(apply(&mut still, &clip("x", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(1)), 1, 0, None).is_err(), "no timeline, no clips");
     }
+
+    /// A cut that a half of it has no room for puts the clip back where it was, with all that is on it.
+    #[test]
+    fn a_refused_split_leaves_the_state_as_it_was() {
+        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new() };
+        let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![] };
+        let op = |json: &str| serde_json::from_str::<Op>(json).unwrap();
+        for (k, json) in [
+            r#"{ "op": "add_clip", "id": "a", "media": "m", "stream": "video", "track": 0, "start": 0, "duration": 4 }"#,
+            r#"{ "op": "add_clip", "id": "b", "media": "m", "stream": "video", "track": 0, "start": 4, "duration": 4 }"#,
+            r#"{ "op": "add_clip", "id": "c", "media": "m", "stream": "video", "track": 0, "start": 8, "duration": 4 }"#,
+            r#"{ "op": "add_clip", "id": "s", "media": "m", "stream": "audio", "track": 0, "start": 4, "duration": 4 }"#,
+            r#"{ "op": "set_keyframes", "clip": "b", "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": 3, "value": 1 }] }"#,
+            r#"{ "op": "add_transition", "id": "in", "transition": "dissolve", "from": "a", "to": "b", "before": "1/2", "after": "1/2" }"#,
+            r#"{ "op": "add_transition", "id": "out", "transition": "dissolve", "from": "b", "to": "c", "before": "1/2", "after": "1/2" }"#,
+        ]
+        .iter()
+        .enumerate()
+        {
+            apply(&mut s, &op(json), 1, k, None).unwrap();
+        }
+        let cut = op(r#"{ "op": "split_clip", "id": "b", "at": 6, "new_id": "b2" }"#);
+        // Nothing an edit can do leaves two clips over each other, so one is put there by hand:
+        // over the second half, when the first is placed already, and over the first.
+        for (start, what) in [(7, "\"b2\" would overlap"), (5, "\"b\" would overlap")] {
+            let mut full = s.clone();
+            let clips = &mut full.timeline.as_mut().unwrap().clips;
+            let at = clips.iter().position(|c| c.id == "c").unwrap();
+            clips.insert(at, Clip { id: "x".into(), start: Time::new(2 * start + 1, 2).unwrap(), duration: Time::new(1, 4).unwrap(), keyframes: vec![], ..clips[at].clone() });
+            let before = full.clone();
+            let e = apply(&mut full, &cut, 2, 0, None).unwrap_err();
+            assert!(e.message.contains(what), "{e}");
+            assert!(full == before, "{what}: {full:?}");
+        }
+        // With room it goes, and joined again it is the same state.
+        let before = s.clone();
+        let (_, back) = apply(&mut s, &cut, 2, 0, None).unwrap();
+        let tl = s.timeline.as_ref().unwrap();
+        assert_eq!(tl.transitions.iter().map(|t| (t.from.as_str(), t.to.as_str())).collect::<Vec<_>>(), [("a", "b"), ("b2", "c")]);
+        apply(&mut s, &back, 3, 0, None).unwrap();
+        assert!(s == before);
+    }
 }
