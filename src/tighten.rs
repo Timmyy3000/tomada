@@ -1,10 +1,10 @@
-//! Where a talk can be made shorter without losing a word: at fillers with
-//! quiet on both sides, and in long pauses. Only times are worked out here;
+//! Where a talk can be made shorter without losing a word: at fillers with the
+//! voice down on both sides, and in long pauses. Only times are worked out here;
 //! what cuts them out is [`crate::shorten`].
 //!
 //! A word is known by its times and the sound by how loud it is, and both have
-//! to agree: a cut begins and ends where it is quiet, and a sound that no word
-//! was heard for stays.
+//! to agree: a cut begins and ends where the voice is down, never in it, and a
+//! sound that no word was heard for stays.
 
 use crate::contract::{Result, Time};
 

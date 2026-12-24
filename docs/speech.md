@@ -78,8 +78,8 @@ The reply has in `out` what went: `[what, start, end, now]`, the words or `pause
 
 | | Ums said | Heard | Taken out | Words lost |
 | --- | --- | --- | --- | --- |
-| English, 250 short recordings with hesitations read out | 134 | 128 | about 4 in 10 | none of 5,400 |
-| English, ten minutes of a live interview | not counted | 88 | 31, about 1 in 3 | none of 1,700 |
+| English, 250 short recordings with hesitations read out | 134 | 128 | 41 | none of 5,400 |
+| English, ten minutes of a live interview | not counted | 88 | 31 | none of 1,700 |
 
 **In German it does not do yet for ums**: of about 350 in 120 recordings the model wrote down fewer than a quarter as any sound at all, and many of those as um, which is a German word. It shortens pauses there. The other languages were not tried. Whatever is left can be cut by hand, by the times in `left`, with the person listening.
 
