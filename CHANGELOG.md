@@ -1,52 +1,6 @@
 # Changelog
 
-<<<<<<< HEAD
 ## Unreleased
-=======
-## Unreleased, with contract 0.58.0
-
-- **Real logos.** An SVG may have linear and radial gradients, rectangles with round corners, circles and the other shapes, faded groups, `<use>`, clip paths, and colours set by class, as Figma, Illustrator and Inkscape write them. It is drawn as a browser draws it and stays sharp at any size. Text, masks, filters and pictures inside one are still refused by name. See [the SVG subset](docs/editable-type.md#the-svg-subset).
-- Contract 0.58.0. An older engine refuses such a drawing by name.
-
-## Unreleased, with contract 0.57.0
-
-- **Captions from speech.** `captions_make` turns what `transcribe` heard into captions, broken where a person would break them, for the film, a clip or a stretch, in one edit you can undo. A few words at a time for vertical video. Captions you have stay, and after a cut they can be made again with your corrections. See [captions](docs/captions.md#captions-from-speech).
-- A downloaded model is no longer deleted as damaged when only the memory ran out while it was checked. `transcribe` says that too little memory is free before it loads its model, and how much it takes.
-- **Cutting people out takes a gigabyte less memory** on computers without a graphics card for it, with the same result. With too little free, `matte_make` says so before it begins. It and `transcribe` answer `out_of_memory` then.
-- **Busy films keep playing.** Where more clips play at once than the computer keeps up with, the live preview plays the smallest from small copies, softer while they move. Paused and exported, every clip is read from its original. The app keeps up to 512 MB of these copies in its own folder. See [live preview](docs/live-preview.md).
-- Media in the project's folder or below it is stored by its path from that folder. The project finds it after the folder is moved, and whichever folder above it, or that folder itself, is opened as the workspace. Engines since 0.1.2 read such a project. A project from before stays as it is; what is imported into it from now on is stored this way. A project moved without its media no longer finds media stored this way: import the files again.
-- `project_create` says so when the project is in a folder below the root and there is media outside that folder, which the app may not find.
-- A notice of new media (`project_watch`) names media of an exported project from the workspace root, as every other reply does, and no longer as `./media/…`.
-
-## Unreleased, with contract 0.56.0
-
-- **A value can jump.** With `ease` `hold` a key's value waits for its time and is there at once, for everything that takes keys: clips, their sound, effects and masks, text, drawings and groups. It took two keys a frame apart. See [keyframes](docs/effects-keyframes-transitions.md).
-- **Round and dashed lines.** A drawing's strokes keep their round or square ends, their round or cut corners and their dashes, also while they draw themselves. See [strokes](docs/motion.md#strokes).
-- **Running out of memory is said.** An export on a computer with no memory left ended without a word. Now the call says so and what helps, and the engine goes on, or answers before it has to end. An FFmpeg that ends by itself is told apart from that.
-- Contract 0.56.0. An older engine answers `newer_format` for a project with a held key. A drawing with such strokes it refuses by name.
-
-## Unreleased, with contract 0.55.0
-
-- **Motion blur.** `set_shutter` with `shutter` 180 blurs a clip, a picture, a text or a drawing along the way its own keys move, scale and turn it, as a film camera would. It is one number for each, or for a whole group, and off until it is set. What stands still is drawn as before. See [motion blur](docs/effects-keyframes-transitions.md#motion-blur).
-- With `push`, `set_speed` and `move_group` move later captions of no group too when captions of any group go along, so that they keep their order.
-- **A group blurs as one picture.** With `set_shutter` on a group, what its own keys move blurs as a whole, its clips and layers together.
-- Contract 0.55.0. An older engine answers `newer_format` for a project with motion blur.
-
-## Unreleased, with contract 0.54.0
-
-- **A part of a film fades as one picture.** A group's opacity keys are of all of it together, clips included: nothing in it shows through anything else any more. In an older film that changes a frame only where layers of a faded group overlap.
-- **An effect on a group.** `add_effect` takes `group`: blur, colour or a look of your own on a part of the film, titles and all.
-- A group's keys move, scale and turn its clips too.
-- Contract 0.54.0. An older engine answers `newer_format` for a project with keys on a group that has clips, or an effect on a group.
-
-## Unreleased, with contract 0.53.0
-
-- **Your agent can find what is said.** `transcribe` writes down a recording word by word, with a time for each word and how sure it is, on your own computer. The words follow a clip through cuts, moves and changes of speed. The first use asks before it downloads the speech model, about 0.7 GB, once for all your projects. See [speech](docs/speech.md).
-- A model download that is cut off, for speech or cutouts, goes on where it stopped.
-- Speech recognition by NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0.
-
-## Unreleased, with contract 0.52.0
->>>>>>> c8e1e6eab10614afa3c1a7bba7426e4f1cf0beb8
 
 - **The sound goes on while you edit.** An edit during playback no longer stops it for a moment: the old sound plays until the new one is ready and passes into it without a click, and an edit that changes no sound, such as a caption's words, leaves it alone. This is where Tomada mixes the sound itself, as in a film with a clip at another speed.
 
