@@ -222,6 +222,7 @@ fn stood(shown: &[(f64, i32)], from: f64, until: f64) -> f64 {
 }
 
 #[test]
+#[ignore = "a measurement of a minute and a half: cargo test --test busy_film -- --ignored --nocapture"]
 fn a_busy_film_plays() {
     let root = Root::new();
     let small = (480, 270);
