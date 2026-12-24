@@ -2298,7 +2298,7 @@ pub enum Op {
     /// Take stretches of time out of the film, and move up what comes after
     /// them. `clips` are cut there, with all that has to stay in step with
     /// them; what else lies over a cut goes on through it and ends sooner.
-    /// What `speech_tighten` asks for. Never stored: it comes to cuts and to
+    /// `speech_tighten` does it at many places at once. Never stored: it comes to cuts and to
     /// the places everything has then.
     TakeOut {
         /// `[start, end]` in timeline seconds, in order.
@@ -4385,9 +4385,10 @@ pub struct Tightened {
     /// the timeline as it was, and where that cut is afterwards, in
     /// thousandths of a second.
     pub out: Vec<(String, i64, i64, i64)>,
-    /// `[what, start, end, why]`: what was left in, on the timeline as it was.
+    /// `[what, start, end, why, clip]`: what was left in, where it is on the
+    /// timeline at `revision`, and the clip that says it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub left: Vec<(String, i64, i64, String)>,
+    pub left: Vec<(String, i64, i64, String, String)>,
     /// Rows of both that are not here.
     #[serde(default, skip_serializing_if = "nothing")]
     pub more: usize,

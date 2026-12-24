@@ -81,7 +81,15 @@ The reply has in `out` what went: `[what, start, end, now]`, the words or `pause
 | English, 250 short recordings with hesitations read out | 134 | 128 | 41 | none of 5,400 |
 | English, ten minutes of a live interview | not counted | 88 | 31 | none of 1,700 |
 
-**In German it does not do yet for ums**: of about 350 in 120 recordings the model wrote down fewer than a quarter as any sound at all, and many of those as um, which is a German word. It shortens pauses there. The other languages were not tried. Whatever is left can be cut by hand, by the times in `left`, with the person listening.
+**In German it does not do yet for ums**: of about 350 in 120 recordings the model wrote down fewer than a quarter as any sound at all, and many of those as um, which is a German word. It shortens pauses there. The other languages were not tried.
+
+**The ums that are left** can go one by one, where the person has listened and wants it. `left` has them as `[what, start, end, why, clip]`, where they are now, and the summary has the edit for the first. Take the last one first, so that the times of the others stay right:
+
+```json
+{ "op": "take_out", "stretches": [["12578/1000", "12620/1000"]], "clips": ["talk"] }
+```
+
+`take_out` takes any stretch out of the film, cuts the clips named and moves up what comes after, by the same rules as above.
 
 ## Where a cut is safe
 

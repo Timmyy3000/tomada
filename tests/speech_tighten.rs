@@ -139,6 +139,7 @@ fn fillers_and_long_pauses_go_in_one_edit_and_no_word_does() {
 
     // First only what it would be.
     let list = t.tighten(&TightenOrder { list: true, ..Default::default() });
+    assert!(!list.summary.contains("take_out"), "nothing is left in: {}", list.summary);
     assert_eq!((list.revision, &list.state_hash, whats(&list)), (first, &None, vec!["uh,", "pause", "uhm"]));
     assert!(list.summary.starts_with("Nothing was changed") && t.state() == before, "{}", list.summary);
 
@@ -199,6 +200,21 @@ fn what_is_not_certain_stays_and_is_named() {
     assert!(why("uh").contains("runs into") && why("uhm").contains("not sure") && why("sound").contains("no word"));
     assert_eq!(whats(&made), ["pause", "pause"]);
     assert_eq!(t.says().0, ["So", "uh", "I", "uhm", "went", "home."]);
+
+    // The summary has the edit that takes one of them out, by its place now, and it can be sent as it is.
+    assert!(made.summary.contains("2 ums are still in") && made.summary.contains("listen"), "{}", made.summary);
+    let first: Value = serde_json::from_str(&made.summary[made.summary.find("{\"").unwrap()..]).unwrap();
+    assert_eq!(first["op"], "take_out");
+    let last = made.left.iter().find(|l| l.0 == "uhm").unwrap();
+    t.edit(json!([{ "op": "take_out", "stretches": [[format!("{}/1000", last.1), format!("{}/1000", last.2)]], "clips": [last.4] }]));
+    t.edit(json!([first]));
+    let state = t.state();
+    let words = t.ws.transcribe(P, &SpeechOrder::default()).unwrap();
+    let words = serde_json::to_string(&words.said).unwrap();
+    assert!(!words.contains("\"uh") && words.contains("\"went\"") && words.contains("\"home.\""), "{words}");
+    let step = |c: &Clip| c.start.minus(c.source_in).unwrap();
+    let clips = state.timeline.unwrap().clips;
+    assert!(clips.iter().all(|c| clips.iter().filter(|o| o.link == c.link && step(o) == step(c)).count() == 2));
 }
 
 /// Captions, a title with keys, a picture over it, music and what comes after.

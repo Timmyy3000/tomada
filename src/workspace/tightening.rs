@@ -187,8 +187,8 @@ impl Workspace {
                 film.as_f64()
             ),
         };
-        if words_left > 0 {
-            summary.push_str(&format!("; {words_left} fillers were left in, see left"));
+        if order.list && words_left > 0 && !gone.is_empty() {
+            summary.push_str(&format!("; {words_left} ums would stay in, because a cut could clip the word beside them: once this is done, the reply says how to take out one by one those the person wants gone"));
         }
         let mut made = Tightened {
             revision: expected_revision,
@@ -196,18 +196,38 @@ impl Workspace {
             summary,
             more: (out.len() + kept.len()).saturating_sub(out.len().min(MOST_ROWS) + kept.len().min(MOST_ROWS)),
             out,
-            left: kept,
+            left: Vec::new(),
             not_transcribed: spoken.missing.clone(),
             notes: Vec::new(),
             note: NOTE.into(),
             credit: speech::CREDIT.into(),
         };
         made.out.truncate(MOST_ROWS);
-        made.left.truncate(MOST_ROWS);
+        kept.truncate(MOST_ROWS);
         if !order.list && !gone.is_empty() {
             let label = if fillers == 0 { "Shorten pauses" } else { "Take out fillers and long pauses" };
-            let commit = self.edit_apply_on(project, branch, expected_revision, &[Op::TakeOut { stretches: gone, clips }], None, Some(label))?;
+            let commit = self.edit_apply_on(project, branch, expected_revision, &[Op::TakeOut { stretches: gone.clone(), clips }], None, Some(label))?;
             (made.revision, made.state_hash, made.notes) = (commit.revision, Some(commit.state_hash), commit.notes);
+        }
+        // Where that is now, in which clip: what the next edit needs.
+        let changed = made.state_hash.is_some();
+        let after = if changed { Some(store::replay(&self.open(project)?, Some(made.revision))?.1) } else { None };
+        let tl = timeline::of(after.as_ref().unwrap_or(&state))?;
+        let at = |t: i64| -> Result<i64> {
+            let t = Time::int(t).over(Time::int(1000))?;
+            ms(if changed { shorten::now(t, &gone)? } else { t })
+        };
+        for (what, start, end, why) in kept {
+            let (start, end) = (at(start)?, at(end)?);
+            let middle = Time::int(start + end).over(Time::int(2000))?;
+            let there = |c: &&Clip| c.stream == Stream::Audio && files.contains_key(c.media.as_str()) && !tl.audio_tracks.iter().any(|t| t.track == c.track && t.role == Role::Music) && c.start <= middle && c.start.plus(c.duration).is_ok_and(|e| middle < e);
+            let clip = tl.clips.iter().find(there).map(|c| c.id.clone()).unwrap_or_default();
+            made.left.push((what, start, end, why, clip));
+        }
+        let first = made.left.iter().find(|r| r.0 != "sound" && r.0 != "pause");
+        if let Some((_, start, end, _, clip)) = first.filter(|_| changed || made.out.is_empty()) {
+            let op = serde_json::json!({ "op": "take_out", "stretches": [[format!("{start}/1000"), format!("{end}/1000")]], "clips": [clip] });
+            made.summary.push_str(&format!("; {words_left} ums are still in, because a cut could clip the word beside them: have the person listen to those in left, and take out each one they want gone with edit_apply, the last one first, such as {op}"));
         }
         Ok(made)
     }
