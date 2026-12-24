@@ -1,0 +1,90 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { App } from "../../../app/App";
+import { mirror } from "../../../live/mirror";
+import { usePreview } from "../store";
+
+/** A pop-up as the browser gives one: another page of the same origin, which this one draws in. */
+function popUp() {
+  const el = document.body.appendChild(document.createElement("iframe"));
+  const page = el.contentWindow!;
+  page.document.documentElement.setAttribute("data-small-window", "");
+  const close = vi.fn(() => {
+    page.dispatchEvent(new Event("pagehide"));
+    el.remove();
+  });
+  Object.assign(page, { close });
+  const open = vi.spyOn(window, "open").mockReturnValue(page);
+  return { page, open, close };
+}
+
+async function editor() {
+  render(<App client={new FixtureClient()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+  return screen.findByRole("button", { name: "Floating preview" });
+}
+
+describe("the floating preview", () => {
+  beforeEach(() => void vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null));
+  afterEach(() => {
+    act(() => usePreview.setState({ small: null, opening: false, muted: false }));
+    vi.restoreAllMocks();
+  });
+
+  it("opens in the film's shape and shows the film: play, another place and sound are the editor's own", async () => {
+    const { page, open } = popUp();
+    const button = await editor();
+    fireEvent.click(button);
+    await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "true"));
+    expect(open).toHaveBeenCalledWith("/preview.html", "preview", "width=480,height=270");
+    const small = within(page.document.body);
+    expect(await small.findByRole("main", { name: "First walkthrough, floating preview" })).toBeInTheDocument();
+    fireEvent.change(small.getByRole("slider", { name: "Playhead" }), { target: { value: "300" } });
+    expect(screen.getAllByRole("slider", { name: "Playhead" })[0]).toHaveAttribute("aria-valuenow", "300");
+    fireEvent.click(small.getByRole("button", { name: "Mute preview" }));
+    expect(screen.getByRole("button", { name: "Mute preview" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(small.getByRole("main"), { key: " " });
+    expect(small.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+    fireEvent.keyDown(small.getByRole("main"), { key: " " });
+    expect(small.getByRole("button", { name: "Play" })).toBeInTheDocument();
+  });
+
+  it("only shows the film: no button of it changes anything in it", async () => {
+    const { page } = popUp();
+    fireEvent.click(await editor());
+    const small = within(page.document.body);
+    await small.findByRole("main");
+    expect(small.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["Open editor", "Close the preview", "Play", "Mute preview", "Full screen"]);
+  });
+
+  it("goes away with its own button, and with Open editor", async () => {
+    const button = await editor();
+    for (const name of ["Close the preview", "Open editor"]) {
+      const { page, close } = popUp();
+      fireEvent.click(button);
+      fireEvent.click(await within(page.document.body).findByRole("button", { name }));
+      expect(close).toHaveBeenCalled();
+      await waitFor(() => expect(button).toHaveAttribute("aria-pressed", "false"));
+    }
+  });
+
+  it("stays shut when there can be no window", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const button = await editor();
+    fireEvent.click(button);
+    await waitFor(() => expect(usePreview.getState().opening).toBe(false));
+    expect(button).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("takes the live picture only while that is the one on screen", async () => {
+    const { page } = popUp();
+    fireEvent.click(await editor());
+    await within(page.document.body).findByRole("main");
+    expect(mirror.take).toBeNull();
+    act(() => usePreview.setState({ live: true }));
+    expect(mirror.take).not.toBeNull();
+    act(() => usePreview.setState({ live: false }));
+    expect(mirror.take).toBeNull();
+  });
+});

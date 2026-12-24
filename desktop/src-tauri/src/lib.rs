@@ -17,6 +17,7 @@ mod log;
 #[cfg(target_os = "macos")]
 mod mac;
 mod outside;
+mod preview;
 mod projects;
 mod reveal;
 mod scraps;
@@ -248,6 +249,8 @@ pub fn run() {
     let video = video::Video::load(&context.config().identifier);
     for window in &mut context.config_mut().app.windows {
         window.additional_browser_args = Some(video.browser_arguments());
+        // Made in `setup`, which says what a window its page asks for is.
+        window.create = false;
     }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
@@ -277,6 +280,10 @@ pub fn run() {
         .manage(update::Updates::default())
         .setup(|app| {
             log::start(app.handle());
+            for window in &app.config().app.windows {
+                let handle = app.handle().clone();
+                tauri::WebviewWindowBuilder::from_config(app, window)?.on_new_window(move |url, features| preview::asked_for(&handle, url, features)).build()?;
+            }
             #[cfg(target_os = "macos")]
             log::note(&mac::about());
             // No per-user folder (no APPDATA/HOME): the app runs, agents just can't see it.
@@ -323,6 +330,13 @@ pub fn run() {
         })
         .manage(Closing::default())
         .on_window_event(|window, event| {
+            // What follows is the editor's window: the floating preview has nothing to save, and takes no files.
+            if window.label() != "main" {
+                return;
+            }
+            if let WindowEvent::Destroyed = event {
+                preview::close(window.app_handle());
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<Closing>().wait_first(window) {
                     api.prevent_close();

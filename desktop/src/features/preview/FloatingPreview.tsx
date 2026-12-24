@@ -1,0 +1,156 @@
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
+import { Maximize, Minimize, Pause, Play, Volume2, VolumeX, X } from "lucide-react";
+import { formatCompact } from "../../domain/time";
+import { sequenceDuration } from "../../domain/edits";
+import type { SmallWindow } from "../../adapter/host/smallWindow";
+import { useEditor, useEditorApi } from "../../state/store";
+import { setMirror } from "../../live/mirror";
+import { backToEditor, closePreview, usePreview } from "./store";
+import { copyCanvas, copyLayers } from "./copy";
+import styles from "./FloatingPreview.module.css";
+
+/** Where the viewer's own picture is copied from its elements, and nothing plays: how often it is looked at (ms). */
+const LOOK_MS = 250;
+
+/** The film in a small window over all others. It only shows it: play, pause, another place, sound. */
+export function FloatingPreview() {
+  const small = usePreview((s) => s.small);
+  const shown = useEditor((s) => s.screen === "editor" && !!s.project);
+  // ponytail: it goes with the editor's film. Once the editor can be closed under it, it stays.
+  useEffect(() => {
+    if (small && !shown) closePreview();
+  }, [small, shown]);
+  return small && shown ? createPortal(<Film small={small} />, small.window.document.body) : null;
+}
+
+/** The editor's styles, in the small window's page. */
+function useStyles(page: Document): boolean {
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    const copies = [...document.querySelectorAll<HTMLLinkElement | HTMLStyleElement>('link[rel="stylesheet"], style')].map((from) => {
+      const to = page.importNode(from, true);
+      if (from instanceof HTMLLinkElement) (to as HTMLLinkElement).href = from.href;
+      return to;
+    });
+    const links = copies.filter((c) => c.localName === "link").map((c) => new Promise((r) => ["load", "error"].forEach((e) => c.addEventListener(e, r, { once: true }))));
+    page.head.append(...copies);
+    let over = false;
+    void Promise.all(links).then(() => over || setReady(true));
+    return () => {
+      over = true;
+      copies.forEach((c) => c.remove());
+    };
+  }, [page]);
+  return ready;
+}
+
+/** Draws the film's picture into `canvas`, whoever has it: the live preview, or the viewer's own elements. */
+function usePicture(canvas: React.RefObject<HTMLCanvasElement | null>, small: SmallWindow, ready: boolean) {
+  const live = usePreview((s) => s.live);
+  const playing = useEditor((s) => s.playing);
+  useEffect(() => {
+    if (!ready || !live) return;
+    return setMirror((from) => canvas.current && copyCanvas(from as HTMLCanvasElement, canvas.current));
+  }, [canvas, ready, live]);
+  useEffect(() => {
+    if (!ready || live) return;
+    const page = small.window;
+    const copy = () => {
+      const frame = document.querySelector<HTMLElement>("[data-film-frame]");
+      if (frame && canvas.current) copyLayers(frame, canvas.current);
+    };
+    if (!playing) {
+      copy();
+      const timer = page.setInterval(copy, LOOK_MS);
+      return () => page.clearInterval(timer);
+    }
+    let raf = page.requestAnimationFrame(function each() {
+      copy();
+      raf = page.requestAnimationFrame(each);
+    });
+    return () => page.cancelAnimationFrame(raf);
+  }, [canvas, small, ready, live, playing]);
+}
+
+function Film({ small }: { small: SmallWindow }) {
+  const api = useEditorApi();
+  const page = small.window.document;
+  const project = useEditor((s) => s.project)!;
+  const frame = useEditor((s) => s.frame);
+  const playing = useEditor((s) => s.playing);
+  const { muted, says } = usePreview();
+  const [full, setFull] = useState(false);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const ready = useStyles(page);
+  usePicture(canvas, small, ready);
+  useEffect(() => void (page.title = `${project.name} – Tomada`), [page, project.name]);
+
+  const { fps } = project.sequence;
+  const total = sequenceDuration(project.sequence);
+  const at = total > 0 ? (Math.min(frame, total) / total) * 100 : 0;
+  const size = (on: boolean) => {
+    setFull(on);
+    small.fullScreen(on);
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    // The editor's own keys listen in its window: here only these act.
+    if (e.key === " ") {
+      e.preventDefault();
+      if (!e.repeat) api.getState().togglePlay();
+    } else if (e.key === "Escape" && full) size(false);
+  };
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.button === 0 && !full && !(e.target as Element).closest("button, input")) small.drag();
+  };
+  if (!ready) return null;
+  return (
+    <main className={styles.film} aria-label={`${project.name}, floating preview`} data-full={full || undefined} onKeyDown={onKeyDown} onPointerDown={onPointerDown}>
+      <canvas ref={canvas} className={styles.picture} aria-hidden />
+      {says && (
+        <div className={styles.says} role="status">
+          <strong>{says.title}</strong>
+          <span>{says.text}</span>
+        </div>
+      )}
+      <div className={styles.shade} aria-hidden />
+      <div className={styles.top}>
+        <button type="button" className={styles.pill} onClick={backToEditor}>
+          Open editor
+        </button>
+        <button type="button" className={styles.pill} data-square aria-label="Close the preview" title="Close the preview" onClick={closePreview}>
+          <X size={15} aria-hidden />
+        </button>
+      </div>
+      <div className={styles.track}>
+        <span className={styles.rail} />
+        <span className={styles.played} style={{ width: `${at}%` }} />
+        <span className={styles.knob} style={{ left: `${at}%` }} />
+        <input
+          type="range"
+          aria-label="Playhead"
+          min={0}
+          max={total}
+          value={Math.min(frame, total)}
+          disabled={total <= 0}
+          aria-valuetext={`${formatCompact(frame, fps)} of ${formatCompact(total, fps)}`}
+          onChange={(e) => api.getState().seek(Number(e.currentTarget.value))}
+        />
+      </div>
+      <div className={styles.controls}>
+        <button type="button" className={styles.icon} data-play aria-label={playing ? "Pause" : "Play"} disabled={total <= 0} onClick={() => api.getState().togglePlay()}>
+          {playing ? <Pause size={19} aria-hidden /> : <Play size={19} aria-hidden />}
+        </button>
+        <span className={styles.time}>{formatCompact(frame, fps)}</span>
+        <span className={styles.total}>/ {formatCompact(total, fps)}</span>
+        <span className={styles.space} />
+        <button type="button" className={styles.icon} aria-label="Mute preview" aria-pressed={muted} onClick={() => usePreview.setState({ muted: !muted })}>
+          {muted ? <VolumeX size={17} aria-hidden /> : <Volume2 size={17} aria-hidden />}
+        </button>
+        <button type="button" className={styles.icon} aria-label={full ? "Leave full screen" : "Full screen"} onClick={() => size(!full)}>
+          {full ? <Minimize size={16} aria-hidden /> : <Maximize size={16} aria-hidden />}
+        </button>
+      </div>
+    </main>
+  );
+}

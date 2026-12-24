@@ -3,6 +3,7 @@ import type { Frames, Project } from "../domain/types";
 import { sequenceDuration } from "../domain/edits";
 import { useEditor, useEditorApi } from "../state/store";
 import { LiveEngine } from "./engine";
+import { onMirror } from "./mirror";
 import { useLivePreviewOn } from "./setting";
 import styles from "./live.module.css";
 
@@ -55,7 +56,9 @@ export function useLivePicture(project: Project, frame: Frames, playing: boolean
       if (engine.busy) engine.wake();
     };
     engine.wake = () => void (raf ||= requestAnimationFrame(tick));
+    const stop = onMirror(() => engine.again());
     return () => {
+      stop();
       cancelAnimationFrame(raf);
       engine.close();
       live.current = null;

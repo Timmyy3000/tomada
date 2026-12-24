@@ -5,6 +5,7 @@
  */
 import { note } from "../adapter/host/note";
 import { layout, SharedFrames, StreamFrames, type LiveFrame, type LiveSource } from "./frames";
+import { mirror } from "./mirror";
 import { LiveView } from "./view";
 
 /** The live engine's process. */
@@ -88,6 +89,7 @@ export class LiveEngine {
   private view: LiveView | null = null;
   private stream: AbortController | null = null;
   private closed = false;
+  private redraw = false;
   /** The canvas lost its picture, and has had none since: there is nothing on it to stay behind another. */
   blank = false;
   private memory: ArrayBuffer | null = null;
@@ -137,7 +139,7 @@ export class LiveEngine {
   get busy(): boolean {
     const [w, a] = [this.wanted, this.asked];
     if (this.closed || !w || !this.source || !this.view?.works) return false;
-    if (w.playing) return true;
+    if (w.playing || this.redraw) return true;
     if (!a || a.failed || this.failures >= MOST_FAILURES) return false;
     // A soft first look is followed by the sharp one.
     return a.frame !== w.frame || !this.shown || this.shown.request !== a.id || this.shown.part !== 1;
@@ -170,6 +172,13 @@ export class LiveEngine {
     this.wake();
   }
 
+  /** Draw the picture on screen once more, for a mirror that has just come. */
+  again() {
+    this.source?.forget();
+    this.redraw = true;
+    this.wake();
+  }
+
   private drop() {
     [this.of, this.shown] = [null, null];
   }
@@ -188,8 +197,11 @@ export class LiveEngine {
       this.asked.frame = frame;
       this.source.at(frame);
     }
+    this.redraw = false;
     const f = this.view.tick();
     if (f) {
+      // In the same moment: a canvas drawn with the card is empty again once the page has shown it.
+      mirror.take?.(this.canvas);
       if (this.shown && f.request === this.shown.request && f.frame > this.shown.frame) this.counts.skipped += f.frame - this.shown.frame - 1;
       this.counts.shown++;
       this.shown = f;
