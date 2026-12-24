@@ -13,7 +13,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), T0 = Date.now();
 const say = (...a) => { const l = `${((Date.now() - T0) / 1000).toFixed(0).padStart(4)} s  ${a.join(" ")}`; console.log(l); fs.appendFileSync(path.join(OUT, "results.txt"), `${part}: ${l}\n`); };
 let bad = 0;
 const check = (what, ok, more = "") => { if (!ok) bad++; say(ok ? "good " : "WRONG", what, more); return ok; };
-const win = (...a) => JSON.parse(execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "win.ps1"), ...a.map(String)], { encoding: "utf8", windowsHide: true, env: { ...process.env, SLOT_APP: APP } }).trim().split("\n").at(-1));
+const win = (...a) => JSON.parse(execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(HERE, "win.ps1"), ...a.map((x) => (typeof x === "number" && x < 0 ? `m${-x}` : String(x)))], { encoding: "utf8", windowsHide: true, env: { ...process.env, SLOT_APP: APP } }).trim().split("\n").at(-1));
 const film = (n) => path.join(FILMS, n);
 const ENV = { ...process.env, TOMADA_HOME: path.join(OUT, "home"), WEBVIEW2_USER_DATA_FOLDER: path.join(OUT, "profile"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT} --mute-audio --autoplay-policy=no-user-gesture-required`, TOMADA_ADAPTER: process.env.SLOT_ADAPTER ?? "" };
 if (!ENV.TOMADA_ADAPTER) delete ENV.TOMADA_ADAPTER;
@@ -233,10 +233,17 @@ const PARTS = {
     const w = its(); say("window", JSON.stringify(w), "by the page", JSON.stringify(await s.evaluate(() => [screenX, screenY, innerWidth, innerHeight, devicePixelRatio])));
     const ask = (c, a = {}) => q.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a).then((v) => v ?? "done", (e) => `REFUSED ${e?.message ?? JSON.stringify(e)}`), [c, a]);
     say("preview_place:", JSON.stringify(await ask("preview_place"))); say("place_preview 30 to the left:", JSON.stringify(await ask("place_preview", { x: w.x - 30, y: w.y, width: w.w, height: w.high }))); await wait(300); say("now", JSON.stringify(its()));
-    await s.evaluate(() => { window.__e = []; for (const n of ["pointerdown", "pointermove", "pointerup", "pointercancel", "gotpointercapture", "lostpointercapture", "mousedown", "dragstart"]) addEventListener(n, (e) => window.__e.length < 60 && window.__e.push(`${n} ${e.pointerId ?? ""} b${e.button}/${e.buttons} ${e.screenX},${e.screenY} ${e.target.tagName ?? "window"}.${String(e.target.className ?? "").slice(0, 14)}${e.defaultPrevented ? " prevented" : ""}`), true); const c = document.elementFromPoint(240, 135); window.__e.push(`there: ${c?.tagName}.${c?.className} ready ${document.readyState}`); });
-    const n = its(); win("drag", n.x + 240, n.y + 135, -120, -80); say("after the drag", JSON.stringify(its())); for (const l of await s.evaluate(() => window.__e)) say("   heard", l);
-    // The same, made in the page itself.
-    await s.evaluate(() => { const m = document.querySelector("main"), f = (t, x) => m.dispatchEvent(new PointerEvent(t, { bubbles: true, pointerId: 77, button: 0, buttons: 1, screenX: x, screenY: 500, isPrimary: true })); f("pointerdown", 700); setTimeout(() => f("pointermove", 650), 300); setTimeout(() => f("pointerup", 640), 600); }); await wait(1500); say("after one made in the page", JSON.stringify(its()));
+    // By a hand: as far as the hand went, whatever was held; a click before, in between and after moves nothing.
+    const near = (a, b) => Math.abs(a - b) <= 2, pull = (what, fx, fy, dx, dy, want) => { const f = its(); win("click", f.x + 120, f.y + 90); const c = its(); check("a click moves nothing", JSON.stringify(c) === JSON.stringify(f)); win("drag", f.x + fx(f), f.y + fy(f), dx, dy); const t = its(), g = { x: t.x - f.x, y: t.y - f.y, w: t.w - f.w, high: t.high - f.high }; check(what, Object.keys(want).every((k) => near(g[k], want[k])) && near(t.w / t.high * 90, 160), JSON.stringify(g)); };
+    const mid = (k) => (f) => Math.round(f[k] / 2), low = () => 2, far = (k) => (f) => f[k] - 3;
+    pull("moved left and up", mid("w"), mid("high"), -120, -80, { x: -120, y: -80, w: 0, high: 0 });
+    pull("moved right and down", mid("w"), mid("high"), 90, 60, { x: 90, y: 60, w: 0, high: 0 });
+    pull("wider by its left edge, the right one still", low, mid("high"), -160, 0, { x: -160, y: 0, w: 160, high: 90 });
+    pull("narrower by its right edge", far("w"), mid("high"), -80, 0, { x: 0, y: 0, w: -80, high: -45 });
+    pull("higher by its top edge, the bottom one still", mid("w"), low, 0, -45, { x: 0, y: -45, w: 80, high: 45 });
+    pull("smaller by its corner", far("w"), far("high"), -160, -90, { x: 0, y: 0, w: -160, high: -90 });
+    pull("no smaller than its controls need", far("w"), far("high"), -400, -300, { x: 0, y: 0, w: -240, high: -135 });
+    const e = its(); win("drag", e.x + 60, e.y + 65, 0, 0); await wait(300); check("not while nothing is held", JSON.stringify(its()) === JSON.stringify(e)); say("in the end", JSON.stringify(its()));
   },
   /** Who is busy while nothing goes on: by program, and what the page draws. */
   rest: async () => {

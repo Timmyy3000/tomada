@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [move]
+        part: [move, floating]
     defaults:
       run:
         shell: pwsh
