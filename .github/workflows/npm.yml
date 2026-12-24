@@ -7,6 +7,11 @@ on:
   push:
     branches: ["feat/npm*", "ci/mac-npm*"]
   workflow_dispatch:
+    inputs:
+      mac_app:
+        description: "`npx tomada app` installs the Mac app too. macOS then shows no warning, though Apple hasn't checked it"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -99,12 +104,13 @@ jobs:
       - id: pack
         env:
           GH_TOKEN: ${{ github.token }}
+          MAC_APP: ${{ inputs.mac_app }}
         run: |
           mkdir -p apps
           gh release download "v${{ steps.version.outputs.version }}" --dir apps --pattern "Tomada_*" || echo "::warning::there is no release v${{ steps.version.outputs.version }}: the package names no app"
           app=()
           for f in apps/*_x64-setup.exe; do [ -f "$f" ] && app+=(--app "win32-x64=$f"); done
-          for f in apps/*_aarch64.dmg; do [ -f "$f" ] && app+=(--app "darwin-arm64=$f"); done
+          for f in apps/*_aarch64.dmg; do [ "$MAC_APP" = true ] && [ -f "$f" ] && app+=(--app "darwin-arm64=$f"); done
           node npm/build.mjs --out packages "${app[@]}" \
             --engine win32-x64=engines/npm-engine-win32-x64/tomada-mcp.exe \
             --engine darwin-arm64=engines/npm-engine-darwin-arm64/tomada-mcp \
