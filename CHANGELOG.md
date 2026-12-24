@@ -15,6 +15,7 @@ Change a clip's speed or move a whole scene as a group.
 - Choose the folder for a new project as you create it.
 - Ask your agent to look up how to make an edit in Tomada.
 - Ask for a warmer picture and see the difference.
+- Cutouts and exports of more than a minute no longer break off in a chat with Claude Code.
 - Try Tomada on a Mac with Apple silicon. This is an early test.
 
 **Keep a copy of your project before you edit.** Once you change a clip's speed or put clips in a group, 0.5.0 can't open the project. Undoing the edit won't change that.
