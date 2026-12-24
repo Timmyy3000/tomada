@@ -382,6 +382,8 @@ export interface AgentStep {
   /** The tool as the provider names it, e.g. edit_apply or Read. */
   tool: string;
   server?: string;
+  /** What this call of the tool is for, where the tool alone doesn't say: only a list of what would go, or stretches taken out of the film. */
+  does?: "list" | "take_out";
   state: "running" | "done" | "failed";
   error?: string;
 }
