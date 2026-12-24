@@ -136,4 +136,4 @@ A project that uses any of this answers `newer_format` in an engine older than c
 ## Not yet
 
 - Keys on one part of an SVG, and a delay from part to part. A part that must move alone goes in an SVG and a layer of its own.
-- SVG shapes other than paths, and gradients.
+- Text, masks, filters and pictures inside an SVG.

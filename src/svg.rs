@@ -1,16 +1,26 @@
-//! A strict SVG subset: filled and stroked paths. Everything the renderer
+//! A strict SVG subset: what a logo is made of. Everything the renderer
 //! cannot draw exactly is refused by name, so an imported file never looks
 //! different from what it says.
 //!
-//! Accepted: `<svg>` with a `viewBox` (or unitless/px `width` and `height`),
-//! `<g>`, `<path>`, the attributes `id`, `d`, `transform`, `fill`,
-//! `fill-rule`, `fill-opacity`, `opacity` (on paths), `stroke`,
-//! `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`,
-//! `stroke-miterlimit`, `stroke-dasharray` and `stroke-dashoffset`, and the
-//! same properties in a `style` attribute; `pathLength` where a path is
-//! dashed. `<title>`,
-//! `<desc>`, `<metadata>` and an empty `<defs>` are skipped.
+//! [`parse`](read::parse) reads a file into paths, each with its fill and its
+//! stroke, a colour or a [gradient]; shapes become paths, and what `<use>`
+//! draws again is a path of its own. [`place`] puts them on the canvas with a
+//! layer's edits, [cut] by their clip paths.
 
+mod css;
+mod cut;
+pub mod work;
+pub mod gradient;
+mod read;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use cut::{Clip, Left};
+use work::{Work, EDGE};
+pub use gradient::Brush;
+use gradient::Gradient;
+pub use read::{parse, weight as reading};
 use crate::contract::{Code, Error, Rect, Result, Vector};
 use crate::pose::Pose;
 use crate::stroke::{self, Cap, Join, Pen, Polyline};
@@ -20,7 +30,6 @@ pub const MAX_SVG_BYTES: usize = 1024 * 1024;
 pub const MAX_PATHS: usize = 1000;
 /// Longest path data accepted in an edit.
 pub const MAX_PATH_DATA: usize = 64 * 1024;
-const MAX_DEPTH: usize = 32;
 /// Most commands in one path's data.
 const MAX_COMMANDS: usize = 100_000;
 /// Most line segments one path may flatten to at the scale it is placed at.
@@ -47,6 +56,59 @@ pub(crate) fn point(m: Affine, x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
+/// What a fill or a stroke is painted with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ink {
+    Color([u8; 3]),
+    Gradient(Arc<Gradient>),
+}
+
+/// The same on the canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Painted {
+    Color([u8; 3]),
+    Gradient(Brush),
+}
+
+impl Ink {
+    /// `None`: it paints nothing there.
+    fn on(&self, bounds: Rect, m: Affine) -> Option<Painted> {
+        match self {
+            Ink::Color(c) => Some(Painted::Color(*c)),
+            Ink::Gradient(g) => g.on(bounds, m).map(Painted::Gradient),
+        }
+    }
+}
+
+impl Painted {
+    /// `#rrggbb`, or `url(#id)` with the gradient's id in the file.
+    pub fn text(&self) -> String {
+        match self {
+            Painted::Color(c) => fill_text(Some(*c)),
+            Painted::Gradient(b) => format!("url(#{})", b.gradient.id),
+        }
+    }
+}
+
+/// The shapes of a `<clipPath>`: each as commands, with what puts it in the
+/// units of the clip path, and its rule.
+pub type ClipParts = Vec<(Vec<Cmd>, Affine, bool)>;
+
+/// What of a path shows: the inside of any of some shapes. However many paths
+/// it is for, the shapes are there once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipPath {
+    pub parts: Arc<ClipParts>,
+    /// To viewBox units, from the box round the path when it counts in that and
+    /// from the path's own otherwise.
+    pub to: Affine,
+    pub of_box: bool,
+}
+
+/// Groups of a drawing that are faded as one picture, the outermost first:
+/// which one, in this drawing, and its opacity.
+pub type Folds = Vec<(u32, f32)>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SvgPath {
     /// The selector: the element's `id`, or `path-N` (1-based, document order).
@@ -55,17 +117,20 @@ pub struct SvgPath {
     /// The path's own coordinates to viewBox units.
     pub transform: Affine,
     /// `None` is `fill="none"`.
-    pub fill: Option<[u8; 3]>,
+    pub fill: Option<Ink>,
     /// `fill-opacity` times the path's `opacity`.
     pub opacity: f64,
     pub even_odd: bool,
     /// `None` is `stroke="none"`, the default.
     pub stroke: Option<Stroke>,
+    /// It shows only inside all of them.
+    pub clips: Arc<Vec<ClipPath>>,
+    pub folds: Folds,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
-    pub color: [u8; 3],
+    pub ink: Ink,
     /// In the path's own units.
     pub width: f64,
     /// `stroke-opacity` times the path's `opacity`.
@@ -74,7 +139,7 @@ pub struct Stroke {
     pub join: Join,
     /// On and off in turn, an even number, in the path's own units or, with
     /// `path_length`, in parts of that. Empty: no dashes.
-    pub dashes: Vec<f64>,
+    pub dashes: Arc<Vec<f64>>,
     pub dash_offset: f64,
     /// How long the path says it is, for its dashes.
     pub path_length: Option<f64>,
@@ -353,35 +418,48 @@ pub(crate) fn moved(cmds: &[Cmd], m: Affine) -> Vec<Cmd> {
         .collect()
 }
 
-/// Path commands moved into device space, with the number of line segments
-/// they flatten to. Refuses more than [`MAX_SEGMENTS`].
-fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
-    let moved = moved(cmds, m);
-    // Count before flattening, with the flattener's own step rule.
+/// How many line segments path commands flatten to under `m`, for a picture that shows only `view`.
+fn segments(cmds: &[Cmd], m: Affine, view: Option<Rect>) -> usize {
+    // As [`Shape::add_outline_in`] has it.
+    let aside = |points: &[(f64, f64)]| {
+        view.is_some_and(|v| {
+            let all = |f: &dyn Fn(&(f64, f64)) -> bool| points.iter().all(f);
+            all(&|p| p.0 <= v.x0) || all(&|p| p.0 >= v.x1) || all(&|p| p.1 <= v.y0) || all(&|p| p.1 >= v.y1)
+        })
+    };
+    // With the flattener's own step rule.
     let steps = |deviation: f64| ((deviation / (8.0 * FLATTEN_TOL)).sqrt().ceil() as usize).clamp(1, 8192);
     let bend = |a: (f64, f64), b: (f64, f64), c: (f64, f64)| (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1);
-    let (mut cur, mut segments) = ((0.0, 0.0), 0usize);
-    for c in &moved {
+    let (mut cur, mut count) = ((0.0, 0.0), 0usize);
+    for c in cmds {
         match *c {
             Cmd::Move(x, y) | Cmd::Line(x, y) => {
-                segments += 1;
-                cur = (x, y);
+                count += 1;
+                cur = point(m, x, y);
             }
             Cmd::Quad(x1, y1, x, y) => {
-                segments += steps(2.0 * bend(cur, (x1, y1), (x, y)));
-                cur = (x, y);
+                let (c, p) = (point(m, x1, y1), point(m, x, y));
+                count += if aside(&[cur, c, p]) { 1 } else { steps(2.0 * bend(cur, c, p)) };
+                cur = p;
             }
             Cmd::Cubic(x1, y1, x2, y2, x, y) => {
-                segments += steps(6.0 * bend(cur, (x1, y1), (x2, y2)).max(bend((x1, y1), (x2, y2), (x, y))));
-                cur = (x, y);
+                let (c1, c2, p) = (point(m, x1, y1), point(m, x2, y2), point(m, x, y));
+                count += if aside(&[cur, c1, c2, p]) { 1 } else { steps(6.0 * bend(cur, c1, c2).max(bend(c1, c2, p))) };
+                cur = p;
             }
-            Cmd::Close => segments += 1,
+            Cmd::Close => count += 1,
         }
     }
+    count
+}
+
+/// Path commands moved into device space. Refuses more than [`MAX_SEGMENTS`].
+fn device(cmds: &[Cmd], m: Affine) -> Result<Vec<Cmd>> {
+    let segments = segments(cmds, m, None);
     if segments > MAX_SEGMENTS {
         return Err(unsupported(format!("the path would need {segments} line segments at this size; the limit is {MAX_SEGMENTS}. Use a smaller scale or a simpler path")));
     }
-    Ok(moved)
+    Ok(moved(cmds, m))
 }
 
 /// Path commands as one device-space shape. Open subpaths are closed, as fill
@@ -424,6 +502,59 @@ fn hull(cmds: &[Cmd]) -> Rect {
     out
 }
 
+/// The box round a path itself, in its own units: what a gradient counts in.
+fn bounds(cmds: &[Cmd]) -> Rect {
+    let mut out = Rect { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY };
+    let (mut start, mut cur) = ((0.0, 0.0), (0.0, 0.0));
+    let mut add = |x: f64, y: f64| out = Rect { x0: out.x0.min(x), y0: out.y0.min(y), x1: out.x1.max(x), y1: out.y1.max(y) };
+    for (i, c) in cmds.iter().enumerate() {
+        // A point moved to and left again is not of it.
+        let (x, y) = match *c {
+            Cmd::Move(x, y) => {
+                (start, cur) = ((x, y), (x, y));
+                if !matches!(cmds.get(i + 1), None | Some(Cmd::Move(..))) {
+                    add(x, y);
+                }
+                continue;
+            }
+            Cmd::Close => {
+                cur = start;
+                continue;
+            }
+            Cmd::Line(x, y) => (x, y),
+            Cmd::Quad(x1, y1, x, y) => {
+                // Where it turns, in either direction.
+                let turn = |a: f64, b: f64, c: f64| Some((a - b) / (a - 2.0 * b + c)).filter(|t| (0.0..1.0).contains(t));
+                for t in [turn(cur.0, x1, x), turn(cur.1, y1, y)].into_iter().flatten() {
+                    let on = |a: f64, b: f64, c: f64| (1.0 - t) * (1.0 - t) * a + 2.0 * t * (1.0 - t) * b + t * t * c;
+                    add(on(cur.0, x1, x), on(cur.1, y1, y));
+                }
+                (x, y)
+            }
+            Cmd::Cubic(x1, y1, x2, y2, x, y) => {
+                let turns = |p: [f64; 4]| {
+                    let (a, b, c) = (p[3] - 3.0 * p[2] + 3.0 * p[1] - p[0], p[2] - 2.0 * p[1] + p[0], p[1] - p[0]);
+                    let root = (b * b - a * c).sqrt();
+                    // The second way of writing the same holds where `a` is next to nothing.
+                    [(-b + root) / a, (-b - root) / a, c / (-b + root), c / (-b - root)]
+                };
+                let (px, py) = ([cur.0, x1, x2, x], [cur.1, y1, y2, y]);
+                for t in turns(px).into_iter().chain(turns(py)).filter(|t| (0.0..1.0).contains(t)) {
+                    let on = |p: [f64; 4]| {
+                        let s = 1.0 - t;
+                        s * s * s * p[0] + 3.0 * s * s * t * p[1] + 3.0 * s * t * t * p[2] + t * t * t * p[3]
+                    };
+                    add(on(px), on(py));
+                }
+                (x, y)
+            }
+        };
+        add(x, y);
+        cur = (x, y);
+    }
+    out
+}
+
 fn outside(r: Rect, view: Rect) -> bool {
     !(r.x1 > view.x0 && r.x0 < view.x1 && r.y1 > view.y0 && r.y0 < view.y1)
 }
@@ -431,7 +562,8 @@ fn outside(r: Rect, view: Rect) -> bool {
 /// A path's stroke on the canvas: its centre line, ready to be cut to a
 /// length, and the outline of all of it.
 pub struct PlacedStroke {
-    pub color: [u8; 3],
+    /// `None`: a gradient of a box without a width or a height, which paints nothing.
+    pub ink: Option<Painted>,
     pub opacity: f64,
     /// In canvas pixels.
     pub pen: Pen,
@@ -442,35 +574,167 @@ pub struct PlacedStroke {
     pub shape: Shape,
 }
 
-impl PlacedStroke {
-    /// The outline of the first `drawn` pixels of the stroke.
-    pub fn drawn(&self, drawn: f64) -> Shape {
-        stroke::outline(stroke::trim(&self.lines, drawn), &self.pen)
+/// What one drawing is made with, once: how much work it may be, and its clip
+/// paths, each worked out once for every size however many paths it cuts.
+pub struct Making {
+    pub work: Work,
+    clips: HashMap<(*const ClipParts, [u64; 6]), Arc<Clip>>,
+}
+
+impl Making {
+    fn of(work: Work) -> Making {
+        Making { work, clips: HashMap::new() }
+    }
+
+    /// To pose a drawing for one frame: larger than it was placed at, by keys that were judged.
+    pub fn frame() -> Making {
+        Making::of(Work::placing(2))
+    }
+
+    /// Count path commands to be flattened under `m`.
+    fn count(&self, cmds: &[Cmd], m: Affine, view: Option<Rect>) -> Result<()> {
+        self.work.take(4 * cmds.len() as u64)?;
+        self.work.take(EDGE * segments(cmds, m, view) as u64)
+    }
+
+    fn outline(&self, lines: Vec<Polyline>, pen: &Pen) -> Result<Shape> {
+        self.work.take(stroke::work(&lines, pen))?;
+        Ok(stroke::outline(lines, pen))
+    }
+
+    fn clip(&mut self, parts: &Arc<ClipParts>, m: Affine) -> Result<Arc<Clip>> {
+        // The parts outlive this: whoever asks holds the drawing they are of.
+        let key = (Arc::as_ptr(parts), m.map(f64::to_bits));
+        if let Some(there) = self.clips.get(&key) {
+            return Ok(there.clone());
+        }
+        for (cmds, own, _) in parts.iter() {
+            self.count(cmds, compose(m, *own), None)?;
+        }
+        let made = Arc::new(Clip::new(parts.iter().map(|(cmds, own, even_odd)| (shape_through(cmds, compose(m, *own), None), *even_odd))));
+        self.clips.insert(key, made.clone());
+        Ok(made)
+    }
+
+    /// What some clip paths leave of a shape. `None`: all of it.
+    fn cut(&mut self, shape: &Shape, clips: &[(Arc<ClipParts>, Affine)], grown: Affine) -> Result<Option<Shape>> {
+        let mut left: Option<Shape> = None;
+        for (parts, m) in clips {
+            let clip = self.clip(parts, compose(grown, *m))?;
+            if let Left::Part(part) = cut::cut(left.as_ref().unwrap_or(shape), &clip, &self.work)? {
+                left = Some(part);
+            }
+        }
+        Ok(left)
     }
 }
 
+/// Which shape of a path is cut: its fill, or so much of its stroke, and how much larger than at rest.
+#[derive(Clone, Copy, PartialEq)]
+struct Which {
+    /// The bits of the part drawn, from 0 to 1.
+    stroke: Option<u64>,
+    size: f64,
+}
+
+/// What a clip path leaves of it, ready to be moved. `None`: all of it.
+type Kept = Option<Vec<[f64; 4]>>;
+
+/// Cutting takes long, and most drawings that move are only carried along: what
+/// was cut last, for the next frame. The size goes up by doubling.
+#[derive(Default)]
+struct Cuts(Mutex<Vec<(Which, Arc<Kept>)>>);
+
 impl Placed {
+    /// The first `fraction` of its stroke, `size` times as large.
+    fn stroked(&self, fraction: f64, size: f64, making: &Making) -> Result<Vec<Polyline>> {
+        let m = compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix);
+        making.count(&self.cmds, m, None)?;
+        let lines = stroke::flatten(&moved(&self.cmds, m));
+        Ok(if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) })
+    }
+
+    /// What its clip paths leave of its fill, or of so much of its stroke,
+    /// where `pose` has it. `None`: all of it, or nothing clips it.
+    fn clipped(&self, stroke: Option<f64>, map: Affine, size: f64, making: &mut Making) -> Result<Option<Shape>> {
+        if self.clips.is_empty() {
+            return Ok(None);
+        }
+        // No smaller than it is drawn, so that curves stay curves.
+        let size = 2f64.powi(size.max(1.0).log2().ceil().min(60.0) as i32);
+        let which = Which { stroke: stroke.map(f64::to_bits), size };
+        let known = self.cuts.0.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(w, _)| *w == which).map(|(_, k)| k.clone());
+        let kept = match known {
+            Some(kept) => kept,
+            None => {
+                let grown = [size, 0.0, 0.0, size, 0.0, 0.0];
+                let shape = match (stroke, &self.stroke) {
+                    (Some(fraction), Some(s)) => making.outline(self.stroked(fraction, size, making)?, &s.pen.sized(size))?,
+                    _ => {
+                        making.count(&self.cmds, compose(grown, self.matrix), None)?;
+                        shape_through(&self.cmds, compose(grown, self.matrix), None)
+                    }
+                };
+                let kept: Arc<Kept> = Arc::new(making.cut(&shape, &self.clips, grown)?.map(|part| cut::closed(&part)));
+                let mut all = self.cuts.0.lock().unwrap_or_else(|e| e.into_inner());
+                // One of its fill and one of its stroke.
+                all.retain(|(w, _)| w.stroke.is_some() != which.stroke.is_some());
+                all.push((which, kept.clone()));
+                kept
+            }
+        };
+        let Some(segs) = &*kept else { return Ok(None) };
+        making.work.take(EDGE * segs.len() as u64)?;
+        let to = compose(map, [1.0 / size, 0.0, 0.0, 1.0 / size, 0.0, 0.0]);
+        let mut out = Shape::new();
+        segs.iter().for_each(|s| out.seg(point(to, s[0], s[1]), point(to, s[2], s[3])));
+        Ok(Some(out))
+    }
+
+    /// The first `drawn` pixels of its stroke, at rest.
+    pub fn drawn(&self, drawn: f64, making: &mut Making) -> Result<Shape> {
+        let Some(s) = &self.stroke else { return Ok(Shape::new()) };
+        let fraction = if s.length > 0.0 { drawn / s.length } else { 1.0 };
+        match self.clipped(Some(fraction), IDENTITY, 1.0, making)? {
+            Some(part) => Ok(part),
+            None => making.outline(stroke::trim(&s.lines, drawn), &s.pen),
+        }
+    }
+
     /// The path's fill as the layer's keys have it at a frame.
-    pub fn fill_at(&self, pose: &Pose, view: Option<Rect>) -> Shape {
-        shape_through(&self.cmds, compose(pose.map(), self.matrix), view)
+    pub fn fill_at(&self, pose: &Pose, view: Option<Rect>, making: &mut Making) -> Result<Shape> {
+        let m = compose(pose.map(), self.matrix);
+        making.work.take(4 * self.cmds.len() as u64)?;
+        if view.is_some_and(|v| outside(hull(&moved(&self.cmds, m)), v)) {
+            return Ok(Shape::new());
+        }
+        if let Some(part) = self.clipped(None, pose.map(), pose.size(), making)? {
+            return Ok(part);
+        }
+        making.count(&self.cmds, m, view)?;
+        Ok(shape_through(&self.cmds, m, view))
     }
 
     /// The first `fraction` of the path's stroke, cut and outlined at rest and
     /// then carried along, so an uneven scale stretches the stroke with it.
     /// With `view`, nothing when none of it can reach that.
-    pub fn stroke_at(&self, pose: &Pose, fraction: f64, view: Option<Rect>) -> Option<Shape> {
-        let s = self.stroke.as_ref()?;
+    pub fn stroke_at(&self, pose: &Pose, fraction: f64, view: Option<Rect>, making: &mut Making) -> Result<Option<Shape>> {
+        let Some(s) = self.stroke.as_ref() else { return Ok(None) };
         let size = pose.size();
         // A mitre reaches out by its limit times half the width.
         let limit = if let Join::Miter(limit) = s.pen.join { limit.max(1.0) } else { 1.0 };
         let reach = s.pen.width * size * limit;
         let wide = |v: Rect| Rect { x0: v.x0 - reach, y0: v.y0 - reach, x1: v.x1 + reach, y1: v.y1 + reach };
+        making.work.take(4 * self.cmds.len() as u64)?;
         if view.is_some_and(|v| outside(hull(&moved(&self.cmds, compose(pose.map(), self.matrix))), wide(v))) {
-            return Some(Shape::new());
+            return Ok(Some(Shape::new()));
         }
-        let lines = stroke::flatten(&moved(&self.cmds, compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix)));
-        let lines = if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) };
-        Some(stroke::outline_through(lines, &s.pen.sized(size), pose.map_sized()))
+        if let Some(part) = self.clipped(Some(fraction), pose.map(), size, making)? {
+            return Ok(Some(part));
+        }
+        let (lines, pen) = (self.stroked(fraction, size, making)?, s.pen.sized(size));
+        making.work.take(stroke::work(&lines, &pen))?;
+        Ok(Some(stroke::outline_through(lines, &pen, pose.map_sized())))
     }
 }
 
@@ -484,16 +748,20 @@ pub struct Placed {
     pub matrix: Affine,
     pub edited: bool,
     pub shape: Shape,
-    pub fill: Option<[u8; 3]>,
+    pub fill: Option<Painted>,
     pub opacity: f64,
     pub even_odd: bool,
     /// Painted over the fill.
     pub stroke: Option<PlacedStroke>,
+    /// With what puts them on the canvas.
+    clips: Vec<(Arc<ClipParts>, Affine)>,
+    cuts: Cuts,
+    pub folds: Folds,
 }
 
 /// The stroke of `cmds` under `m`. A stroke keeps one width all the way
 /// round, so `m` may move, turn, mirror and scale evenly, and nothing else.
-fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke) -> Result<PlacedStroke> {
+fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke, bounds: Rect, making: &Making) -> Result<PlacedStroke> {
     let (a, b, c, d) = (m[0], m[1], m[2], m[3]);
     let (len_x, len_y) = (a * a + b * b, c * c + d * d);
     let even = (len_x - len_y).abs() <= 1.0e-9 * len_x.max(len_y) && (a * c + b * d).abs() <= 1.0e-9 * len_x.max(len_y);
@@ -501,6 +769,8 @@ fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke) -> Result<PlacedStroke> {
         return Err(unsupported("a stroke under a transform that skews or scales unevenly is not supported; its width would vary. Convert the stroke to a filled path"));
     }
     let size = len_x.sqrt();
+    making.count(cmds, m, None)?;
+    making.work.take(4 * s.dashes.len() as u64)?;
     let lines = stroke::flatten(&device(cmds, m)?);
     let length = stroke::length(&lines);
     // From the units of the dashes to canvas pixels.
@@ -512,34 +782,72 @@ fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke) -> Result<PlacedStroke> {
     if stroke::dashes(&lines, &pen).partial_cmp(&stroke::MAX_DASHES).is_none_or(|than| than.is_gt()) || !offset.is_finite() {
         return Err(unsupported(format!("stroke-dasharray would cut the path into more than {} dashes; make them longer", stroke::MAX_DASHES)));
     }
-    let shape = stroke::outline(lines.clone(), &pen);
-    Ok(PlacedStroke { color: s.color, opacity: s.opacity, pen, length, lines, shape })
+    let shape = making.outline(lines.clone(), &pen)?;
+    Ok(PlacedStroke { ink: s.ink.on(bounds, m), opacity: s.opacity, pen, length, lines, shape })
 }
 
 /// Every path of `doc` as `v` places and edits it, in paint order.
 pub fn place(doc: &Doc, v: &Vector) -> Result<Vec<Placed>> {
-    let to_canvas = placement(doc, v.x, v.y, v.scale);
     let mut out = Vec::with_capacity(doc.paths.len());
+    each(doc, v, &mut Making::of(Work::placing(1)), |p| out.push(p))?;
+    Ok(out)
+}
+
+/// How much work of all there may be it is to place it.
+pub fn weight(doc: &Doc, v: &Vector) -> Result<(u64, u64)> {
+    let mut making = Making::of(Work::placing(1));
+    each(doc, v, &mut making, drop)?;
+    Ok(making.work.done())
+}
+
+/// Whether it can be drawn as large as `v` says, which keys will have it. Of a
+/// file that cuts nothing and draws nothing twice a frame shows only a part
+/// then, and what is outside that is not worked out finely.
+pub fn judge(doc: &Doc, v: &Vector) -> Result<()> {
+    let cuts = doc.paths.iter().any(|p| !p.clips.is_empty());
+    each(doc, v, &mut Making::of(Work::placing(if cuts { 1 } else { 8 })), drop)
+}
+
+fn each(doc: &Doc, v: &Vector, making: &mut Making, mut then: impl FnMut(Placed)) -> Result<()> {
+    let to_canvas = placement(doc, v.x, v.y, v.scale);
     for p in &doc.paths {
         let edit = v.paths.iter().find(|e| e.path == p.id);
         let d = edit.and_then(|e| e.d.clone()).unwrap_or_else(|| p.d.clone());
-        let fill = match edit.and_then(|e| e.fill.as_deref()) {
-            Some(fill) => parse_fill(fill)?,
-            None => p.fill,
-        };
         let named = |mut e: Error| {
             e.message = format!("path {:?}: {}", p.id, e.message);
             e
         };
+        making.work.take(64 + d.len() as u64)?;
         let (cmds, m) = (parse_path(&d)?, compose(to_canvas, p.transform));
-        let shape = shape(&cmds, m).map_err(named)?;
-        let stroke = match &p.stroke {
-            Some(s) if s.width > 0.0 => Some(place_stroke(&cmds, m, s).map_err(named)?),
+        let bounds = bounds(&cmds);
+        let fill = match edit.and_then(|e| e.fill.as_deref()) {
+            Some(fill) => parse_fill(fill)?.map(Painted::Color),
+            None => p.fill.as_ref().and_then(|ink| ink.on(bounds, m)),
+        };
+        // One too large by itself says so first.
+        let moved = device(&cmds, m).map_err(named)?;
+        making.count(&cmds, m, None).map_err(named)?;
+        let mut shape = outline(&moved);
+        let mut stroke = match &p.stroke {
+            Some(s) if s.width > 0.0 => Some(place_stroke(&cmds, m, s, bounds, making).map_err(named)?),
             _ => None,
         };
-        out.push(Placed { id: p.id.clone(), d, cmds, matrix: m, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd, stroke });
+        let clips: Vec<(Arc<ClipParts>, Affine)> = p
+            .clips
+            .iter()
+            .map(|clip| {
+                let own = if clip.of_box { compose(clip.to, [bounds.x1 - bounds.x0, 0.0, 0.0, bounds.y1 - bounds.y0, bounds.x0, bounds.y0]) } else { clip.to };
+                (clip.parts.clone(), compose(to_canvas, own))
+            })
+            .collect();
+        for shape in std::iter::once(&mut shape).chain(stroke.as_mut().map(|s| &mut s.shape)) {
+            if let Some(part) = making.cut(shape, &clips, IDENTITY).map_err(named)? {
+                *shape = part;
+            }
+        }
+        then(Placed { id: p.id.clone(), d, cmds, matrix: m, edited: edit.is_some(), shape, fill, opacity: edit.and_then(|e| e.opacity).unwrap_or(p.opacity), even_odd: p.even_odd, stroke, clips, cuts: Cuts::default(), folds: p.folds.clone() });
     }
-    Ok(out)
+    Ok(())
 }
 
 // ------------------------------------------------------------------ attributes
@@ -571,311 +879,6 @@ pub fn fill_text(fill: Option<[u8; 3]>) -> String {
         Some([r, g, b]) => format!("#{r:02x}{g:02x}{b:02x}"),
         None => "none".into(),
     }
-}
-
-fn parse_transform(value: &str) -> Result<Affine> {
-    let bad = || invalid(format!("transform {value:?} is not valid"));
-    let mut m = IDENTITY;
-    let mut rest = value.trim();
-    while !rest.is_empty() {
-        let open = rest.find('(').ok_or_else(bad)?;
-        let close = rest.find(')').ok_or_else(bad)?;
-        if close < open {
-            return Err(bad());
-        }
-        let name = rest[..open].trim();
-        let mut sc = Scan::new(&rest[open + 1..close]);
-        let mut args = Vec::new();
-        while !sc.done() {
-            args.push(sc.number().ok_or_else(bad)?);
-        }
-        let t = match (name, args.as_slice()) {
-            ("matrix", [a, b, c, d, e, f]) => [*a, *b, *c, *d, *e, *f],
-            ("translate", [x]) => [1.0, 0.0, 0.0, 1.0, *x, 0.0],
-            ("translate", [x, y]) => [1.0, 0.0, 0.0, 1.0, *x, *y],
-            ("scale", [s]) => [*s, 0.0, 0.0, *s, 0.0, 0.0],
-            ("scale", [x, y]) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
-            ("rotate", [a]) | ("rotate", [a, _, _]) => {
-                let (s, c) = a.to_radians().sin_cos();
-                let r = [c, s, -s, c, 0.0, 0.0];
-                match args.as_slice() {
-                    [_, cx, cy] => compose([1.0, 0.0, 0.0, 1.0, *cx, *cy], compose(r, [1.0, 0.0, 0.0, 1.0, -cx, -cy])),
-                    _ => r,
-                }
-            }
-            ("skewX", [a]) => [1.0, 0.0, a.to_radians().tan(), 1.0, 0.0, 0.0],
-            ("skewY", [a]) => [1.0, a.to_radians().tan(), 0.0, 1.0, 0.0, 0.0],
-            _ => return Err(bad()),
-        };
-        m = compose(m, t);
-        rest = rest[close + 1..].trim_start_matches(|c: char| c.is_whitespace() || c == ',');
-    }
-    if m.iter().any(|v| !v.is_finite()) {
-        return Err(bad());
-    }
-    Ok(m)
-}
-
-/// Properties that pass from a group to what it contains.
-#[derive(Clone)]
-struct Inherited {
-    transform: Affine,
-    fill: Option<[u8; 3]>,
-    fill_opacity: f64,
-    even_odd: bool,
-    stroke: Option<[u8; 3]>,
-    stroke_width: f64,
-    stroke_opacity: f64,
-    cap: Cap,
-    corner: Corner,
-    miter_limit: f64,
-    dashes: Vec<f64>,
-    /// As it is written: nothing reads it where there are no dashes.
-    dash_offset: String,
-}
-
-#[derive(Clone, Copy)]
-enum Corner {
-    Miter,
-    Round,
-    Bevel,
-}
-
-/// A length in user units: a plain number or one of px.
-fn user_units(value: &str) -> Option<f64> {
-    let v = value.trim();
-    v.strip_suffix("px").unwrap_or(v).trim_end().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() <= 1.0e6)
-}
-
-/// `stroke-dasharray`, an odd list twice over; none where nothing is off.
-fn parse_dashes(value: &str) -> Option<Vec<f64>> {
-    if value == "none" {
-        return Some(Vec::new());
-    }
-    let mut dashes = value.split(',').flat_map(|part| if part.trim().is_empty() { vec![""] } else { part.split_whitespace().collect() }).map(|v| user_units(v).filter(|v| *v >= 0.0)).collect::<Option<Vec<f64>>>()?;
-    if dashes.len() % 2 == 1 {
-        dashes.extend(dashes.clone());
-    }
-    if dashes.iter().sum::<f64>() == 0.0 {
-        dashes.clear();
-    }
-    Some(dashes)
-}
-
-/// Presentation attributes and `style` properties that would change the
-/// picture and are not drawn. `(name, the one value that is harmless)`.
-const REFUSED: &[(&str, &str)] = &[
-    ("clip-path", "none"),
-    ("mask", "none"),
-    ("filter", "none"),
-    ("marker", "none"),
-    ("marker-start", "none"),
-    ("marker-mid", "none"),
-    ("marker-end", "none"),
-    ("display", "inline"),
-    ("visibility", "visible"),
-    ("mix-blend-mode", "normal"),
-    ("isolation", "auto"),
-    ("vector-effect", "none"),
-    ("paint-order", "normal"),
-];
-
-fn is_selector(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
-}
-
-pub fn parse(bytes: &[u8]) -> Result<Doc> {
-    if bytes.len() > MAX_SVG_BYTES {
-        return Err(invalid(format!("the SVG is {} bytes; the limit is {MAX_SVG_BYTES}", bytes.len())));
-    }
-    let text = std::str::from_utf8(bytes).map_err(|_| invalid("the SVG is not UTF-8 text"))?;
-    let doc = roxmltree::Document::parse(text).map_err(|e| invalid(format!("the SVG is not well-formed XML: {e}")))?;
-    let root = doc.root_element();
-    let place = |node: roxmltree::Node| {
-        let p = doc.text_pos_at(node.range().start);
-        format!("line {}, column {}", p.row, p.col)
-    };
-    if root.tag_name().name() != "svg" {
-        return Err(invalid(format!("the root element is <{}>, not <svg>", root.tag_name().name())));
-    }
-    let view = match root.attribute("viewBox") {
-        Some(vb) => {
-            let mut sc = Scan::new(vb);
-            let v: Vec<f64> = std::iter::from_fn(|| sc.number()).collect();
-            match (v.as_slice(), sc.done()) {
-                ([x, y, w, h], true) if *w > 0.0 && *h > 0.0 => [*x, *y, *w, *h],
-                _ => return Err(invalid(format!("viewBox {vb:?} is not four numbers with a positive width and height"))),
-            }
-        }
-        None => {
-            let length = |name: &str| -> Result<f64> {
-                let raw = root.attribute(name).ok_or_else(|| unsupported(format!("the <svg> has no viewBox and no {name}; add viewBox=\"0 0 W H\"")))?;
-                let number = raw.trim().strip_suffix("px").unwrap_or(raw.trim());
-                match number.parse::<f64>() {
-                    Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
-                    _ => Err(unsupported(format!("{name}={raw:?} needs a viewBox: only plain numbers and px are read as a size"))),
-                }
-            };
-            [0.0, 0.0, length("width")?, length("height")?]
-        }
-    };
-    if let Some(par) = root.attribute("preserveAspectRatio") {
-        if par.trim() != "xMidYMid meet" && par.trim() != "xMidYMid" {
-            return Err(unsupported(format!("preserveAspectRatio={par:?} is not supported; the layer's scale is always uniform")));
-        }
-    }
-
-    let mut paths: Vec<SvgPath> = Vec::new();
-    let mut unnamed: Vec<usize> = Vec::new();
-    let top = Inherited { transform: IDENTITY, fill: Some([0, 0, 0]), fill_opacity: 1.0, even_odd: false, stroke: None, stroke_width: 1.0, stroke_opacity: 1.0, cap: Cap::Butt, corner: Corner::Miter, miter_limit: 4.0, dashes: Vec::new(), dash_offset: "0".into() };
-    // (node, what it inherits, depth); children are pushed in reverse to keep document order.
-    let mut stack: Vec<(roxmltree::Node, Inherited, usize)> = vec![(root, top, 0)];
-    while let Some((node, parent, depth)) = stack.pop() {
-        let name = node.tag_name().name();
-        let here = place(node);
-        if depth > MAX_DEPTH {
-            return Err(invalid(format!("elements are nested more than {MAX_DEPTH} deep at {here}")));
-        }
-        match name {
-            "svg" if depth == 0 => {}
-            "g" | "path" => {}
-            "title" | "desc" | "metadata" => continue,
-            "defs" if !node.children().any(|c| c.is_element()) => continue,
-            other => {
-                let hint = match other {
-                    "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => "; convert shapes to <path> before importing",
-                    "text" | "tspan" => "; convert text to outlines, or use a text layer",
-                    "defs" | "linearGradient" | "radialGradient" | "pattern" | "clipPath" | "mask" | "filter" | "use" | "symbol" | "style" | "image" => "; only plain filled paths are drawn",
-                    _ => "",
-                };
-                return Err(unsupported(format!("<{other}> at {here} is not supported{hint}")));
-            }
-        }
-        // Attributes first, then `style`, which wins as it does in a browser.
-        let mut props: Vec<(String, String)> = node.attributes().filter(|a| a.namespace().is_none()).map(|a| (a.name().to_string(), a.value().to_string())).collect();
-        if let Some(style) = node.attribute("style") {
-            for declaration in style.split(';').filter(|d| !d.trim().is_empty()) {
-                let (key, value) = declaration.split_once(':').ok_or_else(|| invalid(format!("style {style:?} at {here} is not valid")))?;
-                props.push((key.trim().to_string(), value.trim().to_string()));
-            }
-        }
-        let mut own = parent.clone();
-        let (mut transform, mut opacity) = (IDENTITY, 1.0f64);
-        let unit = |key: &str, value: &str| -> Result<f64> {
-            match value.trim().parse::<f64>() {
-                Ok(v) if (0.0..=1.0).contains(&v) => Ok(v),
-                _ => Err(unsupported(format!("{key}={value:?} at {here} is not a number from 0 to 1"))),
-            }
-        };
-        for (key, value) in &props {
-            let value = value.trim();
-            if let Some((_, harmless)) = REFUSED.iter().find(|(name, _)| name == key) {
-                if value != *harmless {
-                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {here} is not supported; nothing is clipped, masked or filtered")));
-                }
-                continue;
-            }
-            match key.as_str() {
-                "fill" => own.fill = parse_fill(value).map_err(|e| unsupported(format!("{} (on <{name}> at {here})", e.message)))?,
-                "fill-opacity" => own.fill_opacity = unit(key, value)?,
-                "stroke" => own.stroke = parse_fill(value).map_err(|e| unsupported(format!("{} (stroke on <{name}> at {here})", e.message.replacen("fill ", "", 1))))?,
-                "stroke-opacity" => own.stroke_opacity = unit(key, value)?,
-                "stroke-width" => {
-                    own.stroke_width = match value.strip_suffix("px").unwrap_or(value).trim().parse::<f64>() {
-                        Ok(v) if v.is_finite() && (0.0..=1.0e6).contains(&v) => v,
-                        _ => return Err(unsupported(format!("stroke-width={value:?} at {here} is not a plain number of user units"))),
-                    }
-                }
-                "stroke-miterlimit" => {
-                    own.miter_limit = match value.parse::<f64>() {
-                        Ok(v) if v.is_finite() && (1.0..=1.0e6).contains(&v) => v,
-                        _ => return Err(unsupported(format!("stroke-miterlimit={value:?} at {here} is not a number of at least 1"))),
-                    }
-                }
-                "stroke-linecap" => {
-                    own.cap = match value {
-                        "butt" => Cap::Butt,
-                        "round" => Cap::Round,
-                        "square" => Cap::Square,
-                        _ => return Err(unsupported(format!("stroke-linecap={value:?} at {here} is not butt, round or square"))),
-                    }
-                }
-                "stroke-linejoin" => {
-                    own.corner = match value {
-                        "miter" => Corner::Miter,
-                        "round" => Corner::Round,
-                        "bevel" => Corner::Bevel,
-                        _ => return Err(unsupported(format!("stroke-linejoin={value:?} at {here} is not miter, round or bevel"))),
-                    }
-                }
-                "stroke-dasharray" => own.dashes = parse_dashes(value).ok_or_else(|| unsupported(format!("stroke-dasharray={value:?} at {here} is not none or a list of plain numbers of user units, none below 0")))?,
-                "stroke-dashoffset" => own.dash_offset = value.to_string(),
-                "fill-rule" => {
-                    own.even_odd = match value {
-                        "evenodd" => true,
-                        "nonzero" => false,
-                        _ => return Err(unsupported(format!("fill-rule={value:?} at {here} is not nonzero or evenodd"))),
-                    }
-                }
-                "opacity" => opacity = unit(key, value)?,
-                "transform" => transform = parse_transform(value).map_err(|e| invalid(format!("{} (at {here})", e.message)))?,
-                _ => {} // ids, classes, sizes on the root, editor metadata: nothing that changes a fill
-            }
-        }
-        own.transform = compose(parent.transform, transform);
-        if name == "path" {
-            if node.children().any(|c| c.is_element()) {
-                return Err(unsupported(format!("<path> at {here} has child elements (animation is not supported)")));
-            }
-            let d = node.attribute("d").ok_or_else(|| invalid(format!("<path> at {here} has no d attribute")))?;
-            parse_path(d).map_err(|e| invalid(format!("<path> at {here}: {}", e.message)))?;
-            if paths.len() == MAX_PATHS {
-                return Err(invalid(format!("the SVG has more than {MAX_PATHS} paths")));
-            }
-            let id = node.attribute("id").filter(|id| is_selector(id)).map(str::to_string);
-            if id.is_none() {
-                unnamed.push(paths.len());
-            }
-            // Both were let pass before there were dashes, whatever they said.
-            let (mut dash_offset, mut path_length) = (0.0, None);
-            if own.stroke.is_some() && !own.dashes.is_empty() {
-                dash_offset = user_units(&own.dash_offset).ok_or_else(|| unsupported(format!("stroke-dashoffset={:?} at {here} is not a plain number of user units", own.dash_offset)))?;
-                path_length = match node.attribute("pathLength") {
-                    Some(raw) => Some(raw.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| unsupported(format!("pathLength={raw:?} at {here} is not a number above 0")))?),
-                    None => None,
-                };
-            }
-            let join = match own.corner {
-                Corner::Miter => Join::Miter(own.miter_limit),
-                Corner::Round => Join::Round,
-                Corner::Bevel => Join::Bevel,
-            };
-            let stroke = own.stroke.map(|color| Stroke { color, width: own.stroke_width, opacity: own.stroke_opacity * opacity, cap: own.cap, join, dashes: own.dashes, dash_offset, path_length });
-            paths.push(SvgPath { id: id.unwrap_or_default(), d: d.to_string(), transform: own.transform, fill: own.fill, opacity: own.fill_opacity * opacity, even_odd: own.even_odd, stroke });
-        } else {
-            if opacity != 1.0 {
-                return Err(unsupported(format!("opacity={opacity} on <{name}> at {here} is not supported: group opacity needs its own compositing pass. Put opacity on the paths")));
-            }
-            let children: Vec<_> = node.children().filter(|c| c.is_element()).collect();
-            if node.children().any(|c| c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty())) {
-                return Err(unsupported(format!("<{name}> at {here} contains text")));
-            }
-            stack.extend(children.into_iter().rev().map(|c| (c, own.clone(), depth + 1)));
-        }
-    }
-    for index in unnamed {
-        paths[index].id = format!("path-{}", index + 1);
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for p in &paths {
-        if !seen.insert(p.id.as_str()) {
-            return Err(invalid(format!("two paths share the id {:?}; path ids must be unique to be selectable", p.id)));
-        }
-    }
-    if paths.is_empty() {
-        return Err(invalid("the SVG has no <path> to draw"));
-    }
-    Ok(Doc { view, paths })
 }
 
 /// The viewBox on the canvas for a layer at `(x, y)` with `scale`.
@@ -957,8 +960,8 @@ mod tests {
         assert_eq!(doc.view, [0.0, 0.0, 100.0, 50.0]);
         assert_eq!(doc.paths.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["a", "path-2", "c.1"]);
         assert_eq!(doc.paths[0].transform, [2.0, 0.0, 0.0, 2.0, 10.0, 5.0]);
-        assert_eq!((doc.paths[0].fill, doc.paths[0].even_odd), (Some([255, 0, 0]), true));
-        assert_eq!((doc.paths[1].fill, doc.paths[1].opacity), (Some([0, 128, 255]), 0.25));
+        assert_eq!((doc.paths[0].fill.clone(), doc.paths[0].even_odd), (Some(Ink::Color([255, 0, 0])), true));
+        assert_eq!((doc.paths[1].fill.clone(), doc.paths[1].opacity), (Some(Ink::Color([0, 128, 255])), 0.25));
         assert_eq!(doc.paths[2].fill, None);
         let b = shape(&parse_path(&doc.paths[0].d).unwrap(), compose(placement(&doc, 100.0, 200.0, 3.0), doc.paths[0].transform)).unwrap().bounds;
         assert_eq!(b, Rect { x0: 130.0, y0: 215.0, x1: 190.0, y1: 275.0 });
@@ -990,7 +993,7 @@ mod tests {
                     xs.dedup();
                     xs
                 };
-                (edges(&s.shape), edges(&s.drawn(100.0)))
+                (edges(&s.shape), edges(&p[0].drawn(100.0, &mut Making::frame()).unwrap()))
             })
         };
         assert_eq!(ink(r##"stroke-dasharray="30 20""##).unwrap(), (vec![0.0, 60.0, 100.0, 160.0], vec![0.0, 60.0]));
@@ -1001,17 +1004,41 @@ mod tests {
         assert!(e.code == Code::Unsupported && e.message.contains("path-1") && e.message.contains("more than 100000 dashes"), "{e}");
     }
 
+    /// A drawing that moves is cut once for each doubling of its size, and one clip path is worked out
+    /// once for all it cuts: after that a frame only carries what is left along.
+    #[test]
+    fn a_cut_is_made_once_while_a_layer_moves() {
+        let rects: String = (0..200).map(|i| format!(r##"<rect x="{}" y="{}" width="9" height="9" stroke="red"/>"##, i % 20 * 10, i / 20 * 10)).collect();
+        let curves: String = (0..300).map(|i| format!("M{} {}c9 -9 30 40 60 0z", i % 20 * 10, i / 20 * 7)).collect();
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><clipPath id="c"><path d="{curves}"/></clipPath><g clip-path="url(#c)">{rects}</g></svg>"##);
+        let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 1.0, opacity: 1.0, paths: Vec::new(), motion: None, staging: Default::default() };
+        let placed = place(&parse(svg.as_bytes()).unwrap(), &v).unwrap();
+        let frame = |scale: f64, turned: f64| {
+            let mut making = Making::frame();
+            let pose = Pose::moved((0.0, 0.0), (100.0, 50.0), (5.0 * turned, 0.0), (scale, scale), turned);
+            for p in &placed {
+                p.fill_at(&pose, None, &mut making).unwrap();
+                p.stroke_at(&pose, 1.0, None, &mut making).unwrap();
+            }
+            (making.clips.len(), making.work.done().0)
+        };
+        let first = frame(1.1, 0.0);
+        assert_eq!(first.0, 1, "one clip path for 200 fills and 200 strokes");
+        for i in 1..20 {
+            let next = frame(1.1 + i as f64 * 0.04, i as f64);
+            assert!(next.0 == 0 && next.1 * 4 < first.1, "{i}: {next:?} after {first:?}");
+        }
+        assert_eq!(frame(2.5, 0.0).0, 1, "twice as large it is cut again");
+        assert_eq!(frame(3.9, 9.0).0, 0);
+    }
+
     #[test]
     fn what_cannot_be_drawn_is_refused_by_name() {
         let wrap = |inner: &str| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{inner}</svg>"##);
         let ok = r##"<path d="M0 0h1v1z"/>"##;
         for (inner, needle) in [
-            (r##"<rect width="1" height="1"/>"##, "<rect>"),
-            (r##"<circle r="1"/>"##, "<circle>"),
             (r##"<text>hi</text>"##, "<text>"),
-            (r##"<use href="#a"/>"##, "<use>"),
-            (r##"<style>path{fill:red}</style>"##, "<style>"),
-            (r##"<defs><linearGradient id="g"/></defs>"##, "<defs>"),
+            (r##"<use href="#a"/>"##, "#a, which is not in the file"),
             (r##"<image href="a.png"/>"##, "<image>"),
             (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4 50%"/>"##, "stroke-dasharray"),
             (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4 -2"/>"##, "stroke-dasharray"),
@@ -1019,15 +1046,12 @@ mod tests {
             (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4" pathLength="0"/>"##, "pathLength"),
             (r##"<path d="M0 0h1v1z" style="stroke:#000;stroke-linejoin:arcs;fill:none"/>"##, "stroke-linejoin"),
             (r##"<path d="M0 0h1v1z" stroke="#000" stroke-linecap="triangle"/>"##, "stroke-linecap"),
-            (r##"<path d="M0 0h1v1z" stroke="url(#g)"/>"##, "url(#g)"),
+            (r##"<path d="M0 0h1v1z" stroke="url(#g)"/>"##, "#g, which is not in the file"),
             (r##"<path d="M0 0h1v1z" stroke="#000" stroke-width="2em"/>"##, "stroke-width"),
-            (r##"<path d="M0 0h1v1z" fill="url(#g)"/>"##, "url(#g)"),
-            (r##"<path d="M0 0h1v1z" fill="currentColor"/>"##, "currentColor"),
+            (r##"<path d="M0 0h1v1z" fill="url(#g)"/>"##, "#g, which is not in the file"),
             (r##"<path d="M0 0h1v1z" clip-path="url(#c)"/>"##, "clip-path"),
             (r##"<path d="M0 0h1v1z" filter="url(#f)"/>"##, "filter"),
-            (r##"<g opacity="0.5"><path d="M0 0h1v1z"/></g>"##, "group opacity"),
             (r##"<path d="M0 0h1v1z"><animate attributeName="d"/></path>"##, "child elements"),
-            (r##"<g display="none"><path d="M0 0h1v1z"/></g>"##, "display"),
         ] {
             let e = parse(wrap(inner).as_bytes()).unwrap_err();
             assert_eq!(e.code, Code::Unsupported, "{inner}: {e}");

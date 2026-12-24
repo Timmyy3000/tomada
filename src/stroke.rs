@@ -238,6 +238,38 @@ pub fn dashes(lines: &[Polyline], pen: &Pen) -> f64 {
     if pen.dashes.is_empty() { 0.0 } else { length(lines) / period * (pen.dashes.len() / 2) as f64 }
 }
 
+/// About how much work the outline of `lines` is, for [`Work`](crate::svg::work::Work): every
+/// edge there will be, of dashes, corners and caps, and every step along the dashes.
+pub fn work(lines: &[Polyline], pen: &Pen) -> u64 {
+    let half = pen.width / 2.0;
+    // The edges of a whole circle: made by halving, so up to twice as many as it takes.
+    let circle = 8.0 + 2.0 * std::f64::consts::TAU * (half / (2.0 * FLATTEN_TOL)).sqrt();
+    let (mut points, mut turned) = (0.0, 0.0);
+    for line in lines {
+        points += line.points.len() as f64;
+        if pen.join == Join::Round {
+            let n = line.points.len();
+            for i in 0..if line.closed { n } else { n.saturating_sub(2) } {
+                let (a, b, c) = (line.points[i], line.points[(i + 1) % n], line.points[(i + 2) % n]);
+                let (u, v) = ((b.0 - a.0, b.1 - a.1), (c.0 - b.0, c.1 - b.1));
+                turned += (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1).abs() / std::f64::consts::TAU;
+            }
+        }
+    }
+    let cut = dashes(lines, pen);
+    let cap = match pen.cap {
+        Cap::Butt => 4.0,
+        Cap::Square => 8.0,
+        Cap::Round => 4.0 + circle,
+    };
+    // Each subpath begins the pattern anew, and walks to where that is.
+    let walk = if pen.offset > 0.0 { (lines.len() * pen.dashes.len()) as f64 } else { 0.0 };
+    let edges = 6.0 * points + turned * circle + (cut + lines.len() as f64) * cap;
+    // Whatever is no number is too much.
+    let all = crate::svg::work::EDGE as f64 * edges + 4.0 * cut + walk;
+    if all.is_nan() { u64::MAX } else { all as u64 }
+}
+
 /// The pieces of `lines` that `pen` draws. Each subpath begins the pattern
 /// anew. On a loop that is whole, a dash that goes on past its start is one
 /// piece with the one there, not two that meet.

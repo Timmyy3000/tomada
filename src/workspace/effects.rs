@@ -968,6 +968,7 @@ impl Workspace {
                 shapes: line.shapes.iter().collect(),
                 color: [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0],
                 even_odd: false,
+                ..Default::default()
             })
             .collect();
         self.drawn(

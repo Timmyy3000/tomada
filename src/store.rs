@@ -1025,7 +1025,7 @@ impl AssetCheck for Check<'_> {
         // Keys may draw it larger than it rests: judge it at that size too.
         let largest = crate::staging::largest_scale(&v.staging) * outer;
         if largest > 1.0 {
-            svg::place(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
+            svg::judge(&doc, &Vector { scale: v.scale * largest, ..v.clone() })?;
         }
         if v.motion.as_ref().is_some_and(|m| m.trim.is_some()) && !placed.iter().any(|p| p.stroke.is_some()) {
             return Err(Error::new(Code::InvalidOp, format!("motion.trim draws strokes over time, and the SVG of layer {:?} has no stroked path. Give a path a stroke and stroke-width in the SVG", v.id)));

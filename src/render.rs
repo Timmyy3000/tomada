@@ -31,7 +31,7 @@ use crate::effects::look::Step;
 use crate::image::Rgba;
 use crate::mask_pass::{self, Onto};
 use crate::shutter::{self, Move};
-use crate::svg::Affine;
+use crate::svg::{Affine, Brush, Folds};
 use crate::text::Shape;
 
 mod deep;
@@ -42,15 +42,23 @@ pub use effects::{apart, files, Frame, Limit, Looks, Raw, Side};
 
 const SEG_FLOATS: usize = 10;
 const TILE_FLOATS: usize = 12;
+/// Pixels in a row of the texture that holds gradients: as in shaders.wgsl.
+const INK_ROW: u32 = 1024;
+const TILE_ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
 /// A shape with more edges than this has their heights put on steps. See [`Renderer::render`].
 const MANY_EDGES: usize = 1000;
 
 /// Shapes painted with one straight-alpha colour. Each shape is filled on
 /// its own: glyphs and non-zero paths by winding, `even_odd` paths by parity.
+#[derive(Default)]
 pub struct Paint<'a> {
     pub shapes: Vec<&'a Shape>,
     pub color: [f32; 4],
     pub even_odd: bool,
+    /// A gradient in place of the colour, of which only the opacity counts then.
+    pub brush: Option<Brush>,
+    /// It is in groups of a drawing that are faded as one picture: see [`Folds`].
+    pub folds: Folds,
 }
 
 /// Paints that belong together, in paint order: one layer as it is in a frame.
@@ -271,7 +279,7 @@ struct Stage<'a> {
     over: usize,
     looks: Option<&'a Looks>,
     smear: &'a [Affine],
-    batches: Vec<Batch>,
+    work: Vec<Work>,
 }
 
 /// The pixels the corners of `area` reach through `maps`, and one round them.
@@ -343,6 +351,17 @@ impl Stage<'_> {
         for paint in &self.paints {
             h.update(bytemuck::cast_slice(&paint.color));
             h.update([paint.even_odd as u8]);
+            // As long as before for what has neither.
+            if let Some(brush) = &paint.brush {
+                let bits = brush.bits();
+                h.update((bits.len() as u64).to_le_bytes());
+                h.update(bits);
+            }
+            for (group, fade) in &paint.folds {
+                h.update([0xfe]);
+                h.update(group.to_le_bytes());
+                h.update(fade.to_le_bytes());
+            }
             for shape in &paint.shapes {
                 h.update((shape.segs.len() as u64).to_le_bytes());
                 h.update(bytemuck::cast_slice(&shape.segs));
@@ -652,6 +671,10 @@ pub struct Renderer {
     add_alpha_pipe: wgpu::RenderPipeline,
     solo: Solo,
     shader: wgpu::ShaderModule,
+    /// For gradients: as `tex_layout`, with one more texture.
+    ink_layout: wgpu::BindGroupLayout,
+    /// Tiles with gradients, on the picture and on a float layer: made when one is first drawn.
+    shade_pipes: [std::cell::OnceCell<wgpu::RenderPipeline>; 2],
     /// For pictures and layers that move while the shutter is open: made when one is first drawn.
     moving_pipes: [std::cell::OnceCell<wgpu::RenderPipeline>; 4],
     /// On the picture, and on the canvas of a group.
@@ -722,9 +745,20 @@ impl Marks {
     }
 }
 
+/// One coverage pass, and one composite pass of what it holds.
 struct Batch {
     segs: std::ops::Range<u32>,
-    tiles: std::ops::Range<u32>,
+    /// Those next to each other that are painted alike, and whether with gradients.
+    tiles: Vec<(std::ops::Range<u32>, bool)>,
+}
+
+/// What a stage does, in its order.
+enum Work {
+    Ink(Batch),
+    /// What follows goes on an empty canvas, inside so many others.
+    Open(usize),
+    /// That one is all there: down with it, so opaque, where it holds anything.
+    Close(usize, f32, Option<[u32; 4]>),
 }
 
 /// What coverage is added up in, and what the device needs for it. Apple's chips round each sum of half floats another way
@@ -811,10 +845,11 @@ impl Renderer {
             count: None,
         };
         let tex_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("uniform+texture"), entries: &[uniform_entry, tex_entry] });
+        let ink_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("uniform+two textures"), entries: &[uniform_entry, tex_entry, wgpu::BindGroupLayoutEntry { binding: 2, ..tex_entry }] });
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("uniform"), entries: &[uniform_entry] });
 
         let seg_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x2];
-        let tile_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let tile_attrs = TILE_ATTRS;
         let pipeline = |label: &str, layout: &wgpu::BindGroupLayout, vs: &str, fs: &str, buffers: &[wgpu::VertexBufferLayout], topology, format, blend| {
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: &[layout], push_constant_ranges: &[] });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -890,7 +925,31 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, moving_pipes: Default::default(), smear_pipes: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), compiled: Default::default(), masks })
+    }
+
+    /// For tiles painted with gradients, onto the picture or a `float` layer.
+    fn shade_pipe(&self, float: bool) -> &wgpu::RenderPipeline {
+        self.shade_pipes[float as usize].get_or_init(|| {
+            use wgpu::BlendFactor::{One, OneMinusSrcAlpha, SrcAlpha, Zero};
+            let part = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+            // The same two as for colours.
+            let (format, alpha) = if float { (wgpu::TextureFormat::Rgba16Float, part(One, OneMinusSrcAlpha)) } else { (wgpu::TextureFormat::Rgba8Unorm, part(Zero, One)) };
+            let blend = Some(wgpu::BlendState { color: part(SrcAlpha, OneMinusSrcAlpha), alpha });
+            let whole = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gradients"), bind_group_layouts: &[&self.ink_layout], push_constant_ranges: &[] });
+            let tiles = wgpu::VertexBufferLayout { array_stride: TILE_FLOATS as u64 * 4, step_mode: wgpu::VertexStepMode::Instance, attributes: &TILE_ATTRS };
+            self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("gradients"),
+                layout: Some(&whole),
+                vertex: wgpu::VertexState { module: &self.shader, entry_point: Some("vs_comp"), compilation_options: Default::default(), buffers: &[tiles] },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &self.shader, entry_point: Some("fs_shade"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })] }),
+                multiview: None,
+                cache: None,
+            })
+        })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -923,7 +982,7 @@ impl Renderer {
         self.asked.start();
         let out = faults.watch(|| {
             self.compile(effects::files(steps_of(plates, groups, scopes)))?;
-            if !scopes.is_empty() && self.deep.is_none() {
+            if self.deep.is_none() && (!scopes.is_empty() || groups.iter().flat_map(|g| &g.paints).any(|p| !p.folds.is_empty())) {
                 self.deep = Some(deep::Pipes::new(&self.device, &self.tex_layout, &self.masks));
             }
             self.draw(width, height, background, plates, groups, scopes)
@@ -1109,13 +1168,15 @@ impl Renderer {
         let size = |a: Area| ((a.x1 - a.x0) as u32, (a.y1 - a.y0) as u32);
         let plate_sizes: Vec<(u32, u32)> = (0..plates.len()).map(|i| size(area_of(&|s| s.plates.contains(&i)))).collect();
         let edge = |i: usize| scopes.iter().any(|s| !s.groups.is_empty() && (s.groups.start == i || s.groups.end == i));
+        // The groups inside a drawing are known only there.
+        let folded = |paints: &[Paint]| paints.iter().any(|p| !p.folds.is_empty());
         for (i, group) in groups.iter().enumerate() {
             let radius = blur_radius(group.blur);
             match stages.last_mut() {
-                Some(last) if radius == 0 && group.looks.is_none() && group.smear.is_empty() && !last.alone() && last.over == group.over && !edge(i) => last.paints.extend(group.paints.iter()),
+                Some(last) if radius == 0 && group.looks.is_none() && group.smear.is_empty() && !last.alone() && last.over == group.over && !edge(i) && !folded(&group.paints) && !last.paints.iter().any(|p| !p.folds.is_empty()) => last.paints.extend(group.paints.iter()),
                 _ => {
                     firsts.push(i);
-                    stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), smear: &group.smear, batches: Vec::new() });
+                    stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), smear: &group.smear, work: Vec::new() });
                 }
             }
         }
@@ -1374,6 +1435,8 @@ impl Renderer {
         // canvas; one drawn alone targets its own window.
         let mut segs: Vec<f32> = Vec::new();
         let mut tiles: Vec<f32> = Vec::new();
+        // What the gradients are, four numbers a pixel.
+        let mut inks: Vec<[f32; 4]> = Vec::new();
         for (((stage, plan), layer), first) in stages.iter_mut().zip(&plans).zip(&layers).zip(&firsts) {
             if stage.alone() && layer.is_none_or(|(_, again)| again.is_some()) {
                 continue;
@@ -1382,11 +1445,36 @@ impl Renderer {
             let target = plan.as_ref().map_or_else(|| area_of(&|s| s.groups.contains(first)), |p| p.window);
             let [left, top, right, bottom] = [target.x0, target.y0, target.x1, target.y1].map(|v| v as f64);
             let (mut cx, mut cy, mut shelf) = (0u32, 0u32, 0u32);
-            let (mut seg_start, mut tile_start) = ((segs.len() / SEG_FLOATS) as u32, (tiles.len() / TILE_FLOATS) as u32);
-            for paint in &stage.paints {
-                if paint.color[3] <= 0.0 {
+            let mut seg_start = (segs.len() / SEG_FLOATS) as u32;
+            // Of the tiles of this batch, up to where each run of gradients or of colours goes.
+            let mut alike: Vec<(std::ops::Range<u32>, bool)> = Vec::new();
+            // The faded groups that are open, each with the box round what is in it.
+            let mut open: Vec<((u32, f32), Option<Area>)> = Vec::new();
+            for paint in stage.paints.iter().map(Some).chain([None]) {
+                if paint.is_some_and(|p| p.color[3] <= 0.0) {
                     continue;
                 }
+                let folds = paint.map_or(&[][..], |p| &p.folds);
+                let same = open.iter().zip(folds).take_while(|(o, f)| o.0 == **f).count();
+                if same < open.len() || same < folds.len() {
+                    if !alike.is_empty() {
+                        stage.work.push(Work::Ink(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: std::mem::take(&mut alike) }));
+                    }
+                    seg_start = (segs.len() / SEG_FLOATS) as u32;
+                    (cx, cy, shelf) = (0, 0, 0);
+                    while open.len() > same {
+                        let ((_, fade), holds) = open.pop().expect("there is one");
+                        stage.work.push(Work::Close(open.len(), fade, holds.map(|a| a.within(&target))));
+                        if let Some((outer, holds)) = open.last_mut().zip(holds) {
+                            outer.1 = Some(outer.1.map_or(holds, |a| a.round(holds)));
+                        }
+                    }
+                    for fold in &folds[same..] {
+                        stage.work.push(Work::Open(open.len()));
+                        open.push((*fold, None));
+                    }
+                }
+                let Some(paint) = paint else { break };
                 for shape in paint.shapes.iter().copied() {
                     let tx0 = shape.bounds.x0.floor().max(left);
                     let ty0 = shape.bounds.y0.floor().max(top);
@@ -1402,9 +1490,8 @@ impl Renderer {
                         shelf = 0;
                     }
                     if cy + th > lh {
-                        stage.batches.push(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: tile_start..(tiles.len() / TILE_FLOATS) as u32 });
+                        stage.work.push(Work::Ink(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: std::mem::take(&mut alike) }));
                         seg_start = (segs.len() / SEG_FLOATS) as u32;
-                        tile_start = (tiles.len() / TILE_FLOATS) as u32;
                         (cx, cy, shelf) = (0, 0, 0);
                     }
                     let (ax, ay) = (cx as f32, cy as f32);
@@ -1448,13 +1535,39 @@ impl Renderer {
                     // Where the tile lands in its target, in the target's own pixels.
                     let dst = [(tx0 - left) as u32, (ty0 - top) as u32, (tx1 - left) as u32, (ty1 - top) as u32];
                     tiles.extend_from_slice(&[dst[0] as f32, dst[1] as f32, dst[2] as f32, dst[3] as f32, ax, ay, if paint.even_odd { 1.0 } else { 0.0 }, 0.0]);
-                    tiles.extend_from_slice(&paint.color);
+                    match &paint.brush {
+                        None => tiles.extend_from_slice(&paint.color),
+                        Some(brush) => {
+                            tiles.extend_from_slice(&[inks.len() as f32, 0.0, 0.0, paint.color[3]]);
+                            inks.extend(brush.texels((tx0, ty0)));
+                        }
+                    }
+                    let (n, shaded) = ((tiles.len() / TILE_FLOATS) as u32, paint.brush.is_some());
+                    match alike.last_mut().filter(|(_, was)| *was == shaded) {
+                        Some((run, _)) => run.end = n,
+                        None => alike.push((n - 1..n, shaded)),
+                    }
+                    if let Some((_, holds)) = open.last_mut() {
+                        let tile = Area::new(tx0 as i64, ty0 as i64, tx1 as i64, ty1 as i64);
+                        *holds = Some(holds.map_or(tile, |a| a.round(tile)));
+                    }
                 }
             }
-            if tiles.len() / TILE_FLOATS > tile_start as usize {
-                stage.batches.push(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: tile_start..(tiles.len() / TILE_FLOATS) as u32 });
+            if !alike.is_empty() {
+                stage.work.push(Work::Ink(Batch { segs: seg_start..(segs.len() / SEG_FLOATS) as u32, tiles: alike }));
             }
         }
+        if inks.len() as u32 > INK_ROW * 8192 {
+            return Err(err("the gradients of this frame are more than a graphics card takes at once"));
+        }
+        // The gradients of all stages on one texture, row by row.
+        let inks_view = (!inks.is_empty()).then(|| {
+            let rows = (inks.len() as u32).div_ceil(INK_ROW);
+            inks.resize((rows * INK_ROW) as usize, [0.0; 4]);
+            let held = tex("gradients", INK_ROW, rows, F::Rgba32Float, U::TEXTURE_BINDING | U::COPY_DST);
+            queue.write_texture(whole(&held), bytemuck::cast_slice(&inks), layout(INK_ROW * 16, rows), wgpu::Extent3d { width: INK_ROW, height: rows, depth_or_array_layers: 1 });
+            held.create_view(&Default::default())
+        });
         let seg_buf = buffer("segments", bytemuck::cast_slice(&segs), wgpu::BufferUsages::VERTEX);
         let tile_buf = buffer("tiles", bytemuck::cast_slice(&tiles), wgpu::BufferUsages::VERTEX);
 
@@ -1605,6 +1718,47 @@ impl Renderer {
                     let uniform = buffer("atlas", bytemuck::cast_slice(&[lw as f32, lh as f32, w as f32, h as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
                     bind("composite", &self.tex_layout, &uniform, Some(&acc_view))
                 })
+            })
+            .collect();
+
+        // What a stage needs beside that: the gradients for its canvas, and one more canvas for each group faded in it.
+        struct Extra {
+            shades: Option<wgpu::BindGroup>,
+            folds: Vec<wgpu::TextureView>,
+            closes: Vec<wgpu::BindGroup>,
+        }
+        let mut sheets: Vec<(usize, wgpu::Texture)> = Vec::new();
+        let extras: Vec<Extra> = stages
+            .iter()
+            .zip(&plans)
+            .zip(&firsts)
+            .map(|((stage, plan), first)| {
+                let (w, h) = size(plan.as_ref().map_or_else(|| area_of(&|s| s.groups.contains(first)), |p| p.window));
+                let shaded = stage.work.iter().any(|w| matches!(w, Work::Ink(b) if b.tiles.iter().any(|t| t.1)));
+                let shades = inks_view.as_ref().filter(|_| shaded).map(|inks| {
+                    let uniform = buffer("atlas", bytemuck::cast_slice(&[lw as f32, lh as f32, w as f32, h as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+                    let views = [&acc_view, inks].into_iter().zip(1..).map(|(v, binding)| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) });
+                    let entries: Vec<_> = std::iter::once(wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }).chain(views).collect();
+                    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("gradients"), layout: &self.ink_layout, entries: &entries })
+                });
+                let deepest = stage.work.iter().filter_map(|w| if let Work::Open(depth) = w { Some(depth + 1) } else { None }).max().unwrap_or(0);
+                let folds: Vec<wgpu::TextureView> = (0..deepest)
+                    .map(|depth| {
+                        let there = sheets.iter().find(|(d, t)| *d == depth && (t.width(), t.height()) == (w, h)).map(|(_, t)| t.clone());
+                        let sheet = there.unwrap_or_else(|| {
+                            let new = tex("faded group of a drawing", w, h, F::Rgba16Float, LAYER);
+                            sheets.push((depth, new.clone()));
+                            new
+                        });
+                        sheet.create_view(&Default::default())
+                    })
+                    .collect();
+                let closes = stage.work.iter().filter_map(|work| {
+                    let Work::Close(depth, fade, _) = work else { return None };
+                    let uniform = buffer("paste", bytemuck::cast_slice(&[0.0, 0.0, *fade, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+                    Some(bind("faded group of a drawing", &self.tex_layout, &uniform, Some(&folds[*depth])))
+                });
+                Extra { shades, closes: closes.collect(), folds }
             })
             .collect();
 
@@ -1814,7 +1968,35 @@ impl Renderer {
                 // Start the layer empty, also when it has no batches to draw.
                 drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("layer"), color_attachments: &[attach(target, clear)], ..Default::default() }));
             }
-            for b in &stage.batches {
+            let extra = &extras[s];
+            let mut closes = extra.closes.iter();
+            // What the tiles go on now: the target, or the canvas of a group faded in the drawing.
+            let mut on: Option<usize> = None;
+            for work in &stage.work {
+                let b = match work {
+                    Work::Ink(b) => b,
+                    Work::Open(depth) => {
+                        drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("faded group"), color_attachments: &[attach(&extra.folds[*depth], clear)], ..Default::default() }));
+                        on = Some(*depth);
+                        continue;
+                    }
+                    Work::Close(depth, _, holds) => {
+                        on = depth.checked_sub(1);
+                        let laid = closes.next().expect("one for each");
+                        let Some([x, y, across, down]) = holds.filter(|a| a[2] > 0 && a[3] > 0) else { continue };
+                        let (onto, float) = on.map_or((target, making.is_some() || deep.is_some()), |d| (&extra.folds[d], true));
+                        let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("faded group"), color_attachments: &[attach(onto, wgpu::LoadOp::Load)], ..Default::default() });
+                        p.set_pipeline(self.deep.as_ref().filter(|_| float).map_or(&self.fade_pipe, |d| &d.fade));
+                        p.set_bind_group(0, laid, &[]);
+                        p.set_scissor_rect(x, y, across, down);
+                        p.draw(0..3, 0..1);
+                        drop(p);
+                        mark(&mut enc, "card: groups as one picture");
+                        continue;
+                    }
+                };
+                let (target, pipe) = on.map_or((target, pipe), |d| (&extra.folds[d], &self.layer_pipe));
+                let float = on.is_some() || making.is_some() || deep.is_some();
                 {
                     let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("coverage"), color_attachments: &[attach(&acc_view, clear)], ..Default::default() });
                     if !b.segs.is_empty() {
@@ -1826,10 +2008,20 @@ impl Renderer {
                 }
                 mark(&mut enc, "card: rasterise outlines");
                 let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("composite"), color_attachments: &[attach(target, wgpu::LoadOp::Load)], ..Default::default() });
-                p.set_pipeline(pipe);
-                p.set_bind_group(0, target_bind, &[]);
                 p.set_vertex_buffer(0, tile_buf.slice(..));
-                p.draw(0..4, b.tiles.clone());
+                for (tiles, shaded) in &b.tiles {
+                    match extra.shades.as_ref().filter(|_| *shaded) {
+                        None => {
+                            p.set_pipeline(pipe);
+                            p.set_bind_group(0, target_bind, &[]);
+                        }
+                        Some(shades) => {
+                            p.set_pipeline(self.shade_pipe(float));
+                            p.set_bind_group(0, shades, &[]);
+                        }
+                    }
+                    p.draw(0..4, tiles.clone());
+                }
                 drop(p);
                 mark(&mut enc, "card: lay text and shapes");
             }
@@ -1974,7 +2166,7 @@ mod tests {
         let (near, far) = (square(4.0, 20.0), square(30.0, 9.0));
         let (red, veil) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.4, 1.0, 0.5]);
         let ink = |blur: f64| {
-            let paints = |shape, color| vec![Paint { shapes: vec![shape], color, even_odd: false }];
+            let paints = |shape, color| vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }];
             vec![Group { paints: paints(&near, red), blur, over: 0, looks: None, smear: Vec::new() }, Group { paints: paints(&far, veil), blur: 0.0, over: 1, looks: None, smear: Vec::new() }]
         };
         type Drawing<'a> = Box<dyn Fn(&mut Renderer) -> Vec<u8> + 'a>;
@@ -2006,7 +2198,7 @@ mod tests {
     fn a_layer_that_stays_as_it_is_is_drawn_once() {
         let (one, two) = (picture(64, 48, 1), picture(64, 48, 2));
         let (near, far) = (square(4.0, 20.0), square(30.0, 9.0));
-        let group = |shape, color, blur: f64, looks: Option<Looks>| Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false }], blur, over: 0, looks, smear: Vec::new() };
+        let group = |shape, color, blur: f64, looks: Option<Looks>| Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new() };
         let looks = |sigma: f64, at: f64, fade: f32| {
             let place = crate::effects::look::Place::layer(crate::contract::Rect { x0: 0.0, y0: 0.0, x1: 40.0, y1: 40.0 }, [1.0, 0.0, 0.0, 1.0, at, 0.0]);
             Some(Looks { steps: vec![Step::Blur(sigma)], place, fade })
@@ -2073,7 +2265,7 @@ mod tests {
         let textures = |steps: usize| {
             let place = crate::effects::look::Place::whole(64, 48);
             let looks = Looks { steps: vec![Step::Blur(1.0); steps], place: crate::effects::look::Place { open: true, ..place }, fade: 1.0 };
-            let group = Group { paints: vec![Paint { shapes: vec![&far], color: [1.0; 4], even_odd: false }], blur: 0.0, over: 0, looks: Some(looks), smear: Vec::new() };
+            let group = Group { paints: vec![Paint { shapes: vec![&far], color: [1.0; 4], even_odd: false, ..Default::default() }], blur: 0.0, over: 0, looks: Some(looks), smear: Vec::new() };
             let image = picture(64, 48, 1);
             let steps = vec![Step::Blur(1.0); steps];
             let mut renderer = Renderer::new().unwrap();
@@ -2100,7 +2292,7 @@ mod tests {
                     let looks = Some(Looks { steps: vec![Step::Blur(1.0 + i as f64 / 8.0), Step::Blur(1.0)], place, fade: 0.9 });
                     // The first one moves on in every frame.
                     let color = [if i == 0 { moved } else { 0.5 }, i as f32 / 8.0, 0.3, 0.6];
-                    Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false }], blur, over: 0, looks, smear: Vec::new() }
+                    Group { paints: vec![Paint { shapes: vec![shape], color, even_odd: false, ..Default::default() }], blur, over: 0, looks, smear: Vec::new() }
                 })
                 .collect();
             let before = renderer.asked.layers.get();
@@ -2149,7 +2341,7 @@ mod tests {
             let (a, b) = (from, from + 12.0);
             let shape = Shape { segs: vec![[b, a, b, b], [b, b, a, b], [a, b, a, a], [a, a, b, a]], ..square(from, 12.0) };
             let maps: Vec<Affine> = (0..9).map(|i| { let (cos, sin) = turn(i as f64 * 4.0 - 16.0); let k = 1.0 + i as f64 * 0.03; [cos * k, sin * k, -sin * k, cos * k, i as f64 * 2.5, i as f64] }).collect();
-            let group = |shape, smear| Group { paints: vec![Paint { shapes: vec![shape], color: [1.0, 0.5, 0.2, 0.9], even_odd: false }], blur: 0.0, over: 0, looks: None, smear };
+            let group = |shape, smear| Group { paints: vec![Paint { shapes: vec![shape], color: [1.0, 0.5, 0.2, 0.9], even_odd: false, ..Default::default() }], blur: 0.0, over: 0, looks: None, smear };
             let carried: Vec<Shape> = maps.iter().map(|m| {
                 let segs = shape.segs.iter().map(|s| { let (a, b) = (crate::svg::point(*m, s[0], s[1]), crate::svg::point(*m, s[2], s[3])); [a.0, a.1, b.0, b.1] }).collect::<Vec<_>>();
                 let x = segs.iter().flat_map(|s| [s[0], s[2]]);

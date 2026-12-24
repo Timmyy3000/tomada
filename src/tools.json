@@ -16,7 +16,7 @@
         "project": {"type": "string"},
         "revision": {"type": "integer"} } } },
   { "name": "asset_import",
-    "description": "Embed a PNG, OTF/TTF font or SVG; returns the hash edits refer to. Not an edit. Bundled fonts (DM Sans, Noto Sans) go by name, with no import. SVG: paths with fill and stroke; gradients, rect or text are refused.",
+    "description": "Embed a PNG, OTF/TTF font or SVG; returns the hash edits refer to. Not an edit. Bundled fonts (DM Sans, Noto Sans) go by name, with no import. SVG logos: paths, shapes, gradients, clip paths; text, masks and filters are refused.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "path", "kind"],
       "properties": {
         "kind": {"enum": ["image", "font", "svg"]},

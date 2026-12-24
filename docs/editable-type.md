@@ -88,7 +88,7 @@ The engine stores it as an SVG of the project and the op with its hash, so older
 
 `x`, `y` is where the top-left corner of the SVG's `viewBox` goes; `scale` is canvas pixels per viewBox unit.
 
-Each path is selectable by id: its own `id` attribute, or `path-N` by document order (counting from 1) when it has none. `layer_inspect` lists the paths in paint order with their path data, fill, opacity, fill rule, outline bounds and measured ink.
+Each path is selectable by id: its own `id` attribute, or `path-N` by the order they are drawn in (counting from 1) when it has none. `layer_inspect` lists the paths in paint order with their path data, fill, opacity, fill rule, outline bounds and measured ink.
 
 `update_path` edits one path and leaves every other path alone:
 
@@ -98,11 +98,27 @@ Each path is selectable by id: its own `id` attribute, or `path-N` by document o
 
 A value replaces the SVG's own. `null` returns that field to the SVG's own value. A field left out is not changed. The SVG asset itself is never modified; the layer keeps the edits by path id.
 
+What it does to a path with a gradient: a `fill` takes the gradient's place, and `null` brings it back. A new `d` keeps the gradient; one counted in the path's box is stretched over the new box, one in user units stays where it is. `opacity` fades it as any other. A gradient itself, and a stroke, are changed in the SVG file. `layer_inspect` gives `fill` and `stroke` of such a path as `url(#id)`, with the gradient's id in the file.
+
+`trim` in [`set_motion`](motion.md) draws a stroke with a gradient by its length: the colours stay in their place along the whole path. Keys of the layer move, scale and turn a gradient with its path. No key changes the colour of one path; an effect such as `colour_adjust` changes those of the whole layer.
+
 ### The SVG subset
 
-Accepted: `<svg>` with a `viewBox` (or a plain or `px` `width` and `height`), `<g>`, `<path>` with every path command including arcs, `transform`, `fill` (`#rgb`, `#rrggbb`, `rgb(r, g, b)`, `black`, `white`, `none`), `fill-rule`, `fill-opacity`, `stroke`, `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`, `stroke-dashoffset`, `opacity` on a path, and the same properties in a `style` attribute. `<title>`, `<desc>`, `<metadata>` and an empty `<defs>` are skipped.
+What logos are made of is drawn as a browser draws it, from Figma, Illustrator, Inkscape and Sketch:
 
-Everything else is refused at import with an `unsupported` error that names the element or attribute and its line and column: dashes in percent, gradients and patterns, `<rect>`, `<circle>` and the other basic shapes, `<text>`, `<use>`, `<image>`, `<style>` elements, clip paths, masks, filters, markers, hidden elements, and `opacity` on a group. Convert shapes to paths before importing. Strokes and drawing them by length are described in [motion.md](motion.md).
+- **Paths and shapes:** `<path>` with every path command, `<rect>` with round corners, `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`. A shape is a path from then on: `layer_inspect` lists it with its path data, and `update_path` changes it.
+- **Colours and gradients** for `fill` and `stroke`: `#rgb`, `#rrggbb`, `rgb(r, g, b)`, a colour's name, `currentColor`, `none`, and `url(#id)` of a `<linearGradient>` or `<radialGradient>`, with a colour behind it for when there is no such gradient. A gradient can have either of the `gradientUnits`, a `gradientTransform`, a `spreadMethod`, a focus, up to 256 stops with `stop-opacity`, and take from another with `href`, wherever in the file it stands.
+- **Groups:** `<g>` and `<a>`, with `transform`, whatever passes on to what is in them, and `opacity`, which fades a group as one picture.
+- **`<use>`** of anything in the same file, `<symbol>` without a `viewBox` among it, which shows in the `width` and `height` of the `<use>`, its own, or the whole picture, unless its `overflow` is `visible`. What it draws is a path of its own, called by the id of the `<use>` when that draws one thing, and `path-N` otherwise.
+- **`clip-path`** with a `<clipPath>` of paths and shapes, on a path, a group or a `<use>`.
+- **Strokes:** `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray` and `stroke-dashoffset`. See [motion.md](motion.md) for drawing them by length.
+- **Properties** as attributes, in `style`, and in a `<style>` element by class, id or element name, with `!important`.
+
+`<svg>` needs a `viewBox`, or a `width` and `height` in plain numbers or `px`. Titles, descriptions, metadata, an editor's own elements, and definitions nothing refers to are skipped, and so is what is hidden with `display` or `visibility`.
+
+**Refused by name,** with the line and column, so that no file looks different from what it says: `<text>` (turn it into outlines first, or use a text layer), masks, filters, patterns, markers and blend modes, pictures inside the SVG, scripts and animation, an `<svg>` in another, style rules that need more than a class, an id or a name, and everything that would be loaded from elsewhere.
+
+Three things differ from a browser. What lies outside the `viewBox` is drawn as well. A path with an `opacity` of its own fades its fill and its stroke each by itself, so half of the stroke's width shows the fill below. And a layer that fades, by its `opacity` or its keys, fades path by path; with an effect on the layer it fades as one picture.
 
 ## Limits
 
@@ -112,7 +128,8 @@ Everything else is refused at import with an `unsupported` error that names the 
 | Fonts | static OTF or TTF outlines. Up to 8 fallback fonts. No colour or bitmap glyphs, no font features or language tags to choose |
 | Ranges | up to 64 per text layer; each range is measured from pixels in a listing |
 | Tracking | added between clusters; any value other than 0 turns `liga` and `clig` off. It does not stretch cursive joins |
-| SVG | 1 MiB, 1000 paths, 100,000 commands per path, 32 levels of nesting |
+| SVG | 1 MiB, 1000 paths, 100,000 commands per path, 32 levels of nesting, those `<use>` brings in counted too, 4 MiB of path data with everything used again. 256 stops in a gradient, 100 shapes in a clip path, 64 clip paths round one path, 4 faded groups inside each other. 2000 selectors and 20,000 declarations in `<style>`, 100 entities. Lengths up to a million |
+| Work | Beside these, the work a drawing is is counted: every value read, style matched and element gone to as it is read, every line segment, dash, round end and cut as it is placed and in each frame, and every pixel gone over as it is painted, whatever asks for it and however often. A file that repeats long things too often is refused with a sentence that says so. It is a count and not a time, so the answer is the same on every computer. Of 380 real logos the heaviest takes 8% of it, 4000 pixels large. An old drawing can be refused by it only with some hundreds of shapes that each fill the canvas, or millions of line segments. Painting is counted in canvases, so without a graphics card the heaviest drawing that is taken can need about a minute for a frame at 1920 × 1080 |
 | Path edit | 65,536 bytes of path data |
 | Path detail | a path may flatten to at most 1,000,000 line segments at the size it is placed; the edit that would pass this is refused |
 | Vector layer | uniform scale above 0 up to 10,000; no rotation or skew of the layer |
