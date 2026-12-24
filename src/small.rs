@@ -418,7 +418,9 @@ fn work(desk: &Desk, shelf: Option<&Shelf>) {
                 }
                 if kept.halts != halts || !kept.room_for(&piece.key()) {
                     // Stopped half-way: this one from the start again when it is wanted again.
-                    run[i..].iter().for_each(|p| drop(kept.begun.remove(&p.key())));
+                    for p in &run[i..] {
+                        kept.begun.remove(&p.key());
+                    }
                     kept.making.clear();
                     break;
                 }

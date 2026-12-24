@@ -601,6 +601,44 @@ fn a_cut_leaves_another_part_whole() {
 }
 
 #[test]
+fn a_stretch_inside_clips_with_sound_is_cut_out_pair_by_pair() {
+    let mut s = Studio::new("inside");
+    let film = s.film.clone();
+    // Two pictures with their sound, one over the other, and music by itself.
+    s.edit(json!([
+        { "op": "add_clip", "id": "a", "media": film, "stream": "video", "track": 0, "start": 0, "duration": 9, "sound": 0 },
+        { "op": "add_clip", "id": "b", "media": film, "stream": "video", "track": 1, "start": 1, "duration": 9, "sound": 1 },
+        { "op": "add_clip", "id": "music", "media": film, "stream": "audio", "track": 2, "start": 0, "duration": 12 }
+    ]));
+    let before = s.hash();
+    let heard = s.sound();
+    let done = s.edit(json!([{ "op": "group_range", "group": "part", "start": 3, "end": 6, "split": true }]));
+    assert!(done["notes"][0].as_str().unwrap().starts_with("put in group \"part\": 5 clips"), "nothing is left out: {}", done["notes"]);
+    let clips = s.state().timeline.unwrap().clips;
+    assert_eq!(clips.len(), 15, "each in three");
+    for c in &clips {
+        assert_eq!(c.group.as_deref(), (c.start == Time::int(3)).then_some("part"), "{} at {}", c.id, c.start);
+        // A piece goes with the one of its own pair that begins where it does, and with nothing else.
+        let with: Vec<_> = clips.iter().filter(|o| o.id != c.id && c.link.is_some() && o.link == c.link).map(|o| (o.track, o.start, o.stream == c.stream)).collect();
+        let wanted = if c.track == 2 { vec![] } else { vec![(c.track, c.start, false)] };
+        assert_eq!(with, wanted, "{} at {}", c.id, c.start);
+    }
+    assert!(s.sound() == heard, "a cut is not heard");
+    let after = s.hash();
+    s.call("project_replay", json!({})).unwrap();
+    // One undo takes all of it back.
+    s.step("edit_undo");
+    assert_eq!(s.hash(), before);
+    s.step("edit_redo");
+    assert_eq!(s.hash(), after);
+    // The part goes by itself: what is before and after it stays.
+    s.edit(json!([{ "op": "move_group", "group": "part", "by": 20 }]));
+    let mut starts: Vec<Time> = s.state().timeline.unwrap().clips.iter().map(|c| c.start).collect();
+    starts.sort();
+    assert_eq!(starts, [0, 0, 0, 1, 1, 6, 6, 6, 6, 6, 23, 23, 23, 23, 23].map(Time::int));
+}
+
+#[test]
 fn a_part_whose_sound_is_over_sooner_grows_again() {
     let mut s = Studio::new("shorter");
     let made = Command::new("ffmpeg").current_dir(&s.root).args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=64x36:rate=10:duration=8", "-f", "lavfi", "-i", "sine=sample_rate=48000:duration=7.9", "-c:v", "ffv1", "-c:a", "pcm_s16le", "short.mkv"]).status().unwrap();
