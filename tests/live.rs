@@ -638,6 +638,63 @@ fn a_play_that_is_interrupted_goes_on_with_the_right_picture() {
     }
 }
 
+/// A file that is replaced while the film plays is noticed within a second. A pause, a new start, an edit and a
+/// still from the same workspace notice it at once.
+#[test]
+fn a_file_replaced_during_a_play_is_noticed() {
+    let root = Root::new("replaced");
+    let (_, words) = build(&root);
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    let (file, kept, other) = (root.0.join("one.mp4"), root.0.join("kept.mp4"), root.0.join("other.mp4"));
+    std::fs::copy(&file, &kept).unwrap();
+    std::fs::copy(root.0.join("two.mp4"), &other).unwrap();
+    // Put in its place at once, with a time of its own.
+    let replace = |with: &std::path::Path| {
+        let new = root.0.join("new.mp4");
+        std::fs::copy(with, &new).unwrap();
+        std::fs::rename(&new, &file).unwrap();
+    };
+    let gone = |done: Result<std::sync::Arc<Vec<u8>>, tomada::Error>| assert_eq!(done.unwrap_err().code, tomada::Code::NotFound);
+    let start = |ws: &mut Workspace| {
+        replace(&kept);
+        ws.live_playing(true);
+        let film = ws.live_film(P, Some(words)).unwrap();
+        ws.live_arrive(&film, 3).unwrap();
+        ws.live_frame(&film, 3, (W, H)).unwrap();
+        ws.live_played(&film, 4, Some(5), (W, H)).unwrap();
+        film
+    };
+    // It plays on for a moment, and no longer than that.
+    let film = start(&mut ws);
+    replace(&other);
+    let began = std::time::Instant::now();
+    let mut frame = 5;
+    while ws.live_played(&film, frame, Some(frame + 1), (W, H)).is_ok() {
+        assert!(began.elapsed().as_millis() < 1500, "not noticed");
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        frame = (frame + 1).min(28);
+    }
+    gone(ws.live_frame(&film, 20, (W, H)));
+    // A still beside it, as an export does.
+    let film = start(&mut ws);
+    replace(&other);
+    assert_eq!(ws.render_frame_pixels_clean(P, Some(words), 6).unwrap_err().code, tomada::Code::NotFound);
+    // A pause.
+    ws.live_playing(false);
+    gone(ws.live_frame(&film, 5, (W, H)));
+    // Another place in the same play.
+    let film = start(&mut ws);
+    replace(&other);
+    ws.live_arrive(&film, 12).unwrap();
+    gone(ws.live_played(&film, 12, None, (W, H)));
+    // An edit, which is read anew.
+    start(&mut ws);
+    replace(&other);
+    let film = ws.live_film(P, Some(words)).unwrap();
+    gone(ws.live_frame(&film, 6, (W, H)));
+}
+
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
 #[test]
 fn a_frame_of_very_many_pictures_is_still_drawn() {

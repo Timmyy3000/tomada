@@ -1115,6 +1115,8 @@ pub struct Workspace {
     begun_with: Frames,
     /// How large the live preview is shown.
     live_view: Option<(u32, u32)>,
+    /// Files a playing live preview found unchanged, by media: when, and where.
+    checked: HashMap<String, (Instant, PathBuf)>,
     /// The picture after the one that is shown, given to the card already. One at the most.
     prepared: Option<Prepared>,
     /// A frame drawn by itself is left on the card, here, and not fetched.
@@ -2180,7 +2182,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, prepared: None, apart: false, aloft: None, one_at_once: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, checked: HashMap::new(), prepared: None, apart: false, aloft: None, one_at_once: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3705,7 +3707,7 @@ impl Workspace {
                 let (width, height) = size_of(*clip)?;
                 let media = &tl.clips[*clip].media;
                 let clear = library[media].info.video.as_ref().and_then(|v| clear_of(&tl.clips[*clip], v));
-                files.insert(*clip, Source { media: media.clone(), file: self.locate_in(&library[media].info, &mut folders)?, width, height, clear });
+                files.insert(*clip, Source { media: media.clone(), file: self.locate_shown(&library[media].info, &mut folders)?, width, height, clear });
             }
         }
         let clock = timing::add("prepare: check the media files", clock);
@@ -3720,7 +3722,7 @@ impl Workspace {
             if let Some(hash) = &m.matte {
                 let info = &library.get(hash).ok_or_else(|| Error::new(Code::NotFound, format!("the matte of clip {:?}, media {hash}, is not imported in this project", tl.clips[clip].id)))?.info;
                 let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
-                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_in(info, &mut folders)?, width: video.width, height: video.height, clear: None });
+                mattes.insert(clip, Source { media: hash.clone(), file: self.locate_shown(info, &mut folders)?, width: video.width, height: video.height, clear: None });
             } else if let Some(laid) = mask::Laid::new(m, |hash| store::asset_bytes(conn, hash))? {
                 scene.masks.insert(clip, laid);
             }

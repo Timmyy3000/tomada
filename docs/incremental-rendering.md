@@ -43,6 +43,8 @@ Two more things are never cached, because they are cheaper to make again than to
 
 Media is checked on every render, cached or not: each file a range shows is found and its hash verified before any frame is used, and a missing or changed file is the same error either way.
 
+The one exception is a live preview while it plays: there each file is checked at most once a second, not for every picture, so a file that is replaced during a `play` may be noticed up to a second late. It is checked as ever when playing starts, at every jump, after an edit, and for a picture that rests. Exports, stills and sheets check every time.
+
 ## Reading what a render did
 
 `render_range`, `render_png` with `frame`, and each side of `render_compare` return `reuse`:

@@ -8,6 +8,9 @@ use crate::small::{Piece, PIECE};
 /// How far ahead of the playhead clips are opened, in seconds.
 const AHEAD_SECONDS: i64 = 2;
 
+/// How long a file that was found unchanged counts as that while a film plays.
+const CHECKED: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Copies that a playing film comes to within so many seconds are made at normal priority: without them a clip stands still.
 const COPIED_SOON: i64 = 10;
 /// And where there is none of a clip that comes in within so many, one picture of it is copied before all else. Not
@@ -162,6 +165,7 @@ impl Workspace {
     /// for clips that play from them.
     pub fn live_playing(&mut self, playing: bool) {
         self.live_unprepare();
+        self.checked.clear();
         (self.warm.playing, self.warm.arriving) = (playing, playing);
         self.standing.clear();
         self.asked_keys.clear();
@@ -214,6 +218,7 @@ impl Workspace {
         let conn = self.open(project)?;
         let (revision, state, _) = store::replay(&conn, revision)?;
         let state = crate::footage::shown(state);
+        self.checked.clear();
         let frame_rate = timeline::of(&state)?.frame_rate;
         let frames = timeline::frames(&state)?;
         let library = self.library(&conn)?;
@@ -253,6 +258,31 @@ impl Workspace {
         // From the first sharp frame on.
         self.warm.arriving &= soft;
         out.ok_or_else(|| Error::new(Code::Render, "the frame was not rendered"))
+    }
+
+    /// [`Workspace::locate_in`] for a frame. While a live preview plays, each file is asked at most once a
+    /// second; for anything else, a paused preview too, every time.
+    pub(super) fn locate_shown(&mut self, media: &MediaInfo, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<PathBuf> {
+        // Only a live preview's own frames have a view: not an export or a still from the same workspace.
+        if self.view.is_none() || !self.warm.playing {
+            return self.locate_in(media, folders);
+        }
+        self.locate_playing(media, folders)
+    }
+
+    fn locate_playing(&mut self, media: &MediaInfo, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<PathBuf> {
+        if !self.warm.playing {
+            return self.locate_in(media, folders);
+        }
+        if let Some((_, file)) = self.checked.get(&media.hash).filter(|(at, _)| at.elapsed() < CHECKED) {
+            return Ok(file.clone());
+        }
+        self.checked.remove(&media.hash);
+        // When it was begun: what changes meanwhile is seen a second after that at the latest.
+        let at = Instant::now();
+        let file = self.locate_in(media, folders)?;
+        self.checked.insert(media.hash.clone(), (at, file.clone()));
+        Ok(file)
     }
 
     /// Give `frame` to the card, or have it at once where nothing of it needs drawing.
@@ -367,7 +397,7 @@ impl Workspace {
                 if !all && (self.warm.playing || at > first) && self.from_small.contains(&(c.id.clone(), !own)) {
                     continue;
                 }
-                let Ok(file) = self.locate_in(&media.info, &mut folders) else { continue };
+                let Ok(file) = self.locate_playing(&media.info, &mut folders) else { continue };
                 let clear = clear_of(c, video).filter(|_| own);
                 shown.push((Source { media: hash.clone(), file, width: video.width, height: video.height, clear }, frame, at));
             }
@@ -384,6 +414,8 @@ impl Workspace {
     /// so that they do not take the processor from the ones needed here.
     pub fn live_arrive(&mut self, film: &Film, frame: i64) -> Result<()> {
         self.warm.arriving = self.warm.playing;
+        // Playing begins, or goes on from another place.
+        self.checked.clear();
         if self.warm.len().0 > 0 && (0..film.frames).contains(&frame) {
             let now = self.live_shown(film, frame, (frame + 1).min(film.frames), false)?;
             let soon = self.live_shown(film, frame + 1, Self::live_until(film, frame)?, false)?;
