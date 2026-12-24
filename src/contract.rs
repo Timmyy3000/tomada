@@ -3156,9 +3156,9 @@ pub struct AudioInfo {
 pub struct MediaInfo {
     pub hash: String,
     pub name: String,
-    /// Where the file was last seen, relative to the workspace root. In a
-    /// project `project_export` made, the file stores it as `./media/…`,
-    /// from the project's own folder; every reply gives it from the root.
+    /// Where the file was last seen, relative to the workspace root. A
+    /// project stores a file in its own folder or below as `./…`, from that
+    /// folder; every reply gives it from the root.
     pub path: String,
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -154,6 +154,10 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Small copies of footage are the app's own, and stay out of the person's folders.
+    if let Some(dir) = tomada::session::local().filter(|_| live) {
+        workspace.keep_copies(&dir.join("copies"));
+    }
     if let Some(home) = home {
         eprintln!("[tomada] following the app's records in {}", home.display());
         workspace.follow_app(home);

@@ -13,6 +13,21 @@ const PART: u64 = 10;
 /// Threads a decoder may have, the most first. Each holds pictures of its own.
 pub const THREADS: [u32; 4] = [8, 4, 2, 1];
 
+/// The most decoders at once, however small their pictures.
+pub const DECODERS: usize = 16;
+
+/// How many threads of the processor it takes to decode so many pictures a second, of so many
+/// pixels and so many bits each: H.264 on one of GitHub's machines, colours and all. A guess for any other.
+pub fn load(rate: f64, pixels: u64, bits: f64) -> f64 {
+    rate * (pixels as f64 * 3.6e-9 + bits * 8.5e-9)
+}
+
+/// As much of that as a live preview may count on: half of what there is. Two threads of one core
+/// do little more than one, and the film is drawn and heard besides.
+pub fn cores() -> f64 {
+    std::thread::available_parallelism().map_or(2.0, |n| n.get() as f64) / 2.0
+}
+
 /// What each may hold, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shares {

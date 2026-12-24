@@ -42,6 +42,8 @@ const OWN_KEPT: usize = 256;
 struct Watch {
     project: String,
     path: PathBuf,
+    /// The first root of the workspace that watches: media are named from it.
+    root: PathBuf,
     branch: String,
     conn: Connection,
     _watcher: Option<RecommendedWatcher>,
@@ -197,7 +199,7 @@ impl Watches {
     /// Start watching `branch` of the project file at `path`, or move an
     /// existing watch of that file to `branch`. `project` is how notices
     /// name it.
-    pub(crate) fn add(&self, project: &str, path: &Path, branch: &str) -> Result<Watching> {
+    pub(crate) fn add(&self, project: &str, path: &Path, branch: &str, root: &Path) -> Result<Watching> {
         let conn = store::open(path)?;
         let dirty = Arc::new(AtomicBool::new(true));
         let watcher = hints(path, dirty.clone(), self.0.signal.clone());
@@ -217,6 +219,7 @@ impl Watches {
             dirty,
             project: project.into(),
             path: path.to_path_buf(),
+            root: root.to_path_buf(),
             branch: branch.into(),
             conn,
             version,
@@ -331,9 +334,9 @@ fn look(w: &mut Watch, own: &[(PathBuf, i64)], events: &mut Vec<WatchEvent>) -> 
     if media != w.media {
         let mut added = Vec::new();
         for (hash, info) in media.iter().filter(|(hash, info)| w.media.get(*hash) != Some(*info)) {
-            added.push(
-                serde_json::from_str::<MediaInfo>(info).map_err(|e| Error::new(Code::Corrupt, format!("stored media record {hash} is unreadable: {e}")))?,
-            );
+            let mut info: MediaInfo = serde_json::from_str(info).map_err(|e| Error::new(Code::Corrupt, format!("stored media record {hash} is unreadable: {e}")))?;
+            crate::paths::placed(&w.root, w.path.parent(), &mut info.path);
+            added.push(info);
         }
         let removed: Vec<String> = w.media.keys().filter(|hash| !media.contains_key(*hash)).cloned().collect();
         w.media = media;
@@ -372,7 +375,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let mut writer = store::create(&path, Canvas { width: 64, height: 36 }, None).unwrap();
         let watches = Watches::default();
-        watches.add("project", &path, store::MAIN).unwrap();
+        watches.add("project", &path, store::MAIN, Path::new("/")).unwrap();
         // Simulate a filesystem without notifications or visible stamp changes.
         watches.lock().watches[0]._watcher.take();
         assert!(watches.poll().is_empty());

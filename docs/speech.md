@@ -69,7 +69,7 @@ Parakeet is used as [converted to ONNX and to 8-bit numbers by istupakov](https:
 
 Parakeet knows 25 European languages and finds out by itself which one it hears: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 
-It runs on the processor and takes about 1.5 GB of memory while it does. The runtime is the one the cutouts use, loaded once.
+It runs on the processor and takes about 1.7 GB of memory while it does. With too little free it says so before it loads anything. The runtime is the one the cutouts use, loaded once.
 
 ## Known limits
 
@@ -86,5 +86,6 @@ Measured on public recordings, in English; a word counts as wrong when it differ
 - **Two people at once**, or an interpreter over a speaker: the words of both come mixed, in both languages, without saying whose they are. Nothing tells speakers apart.
 - **The model can fall silent** in the middle of speech. Where a second or more of speech brought no word it is asked again, which finds most of it. A long gap between words in a stretch that is loud is worth a look.
 - **Edges**: on single words with a pause between them half the edges were within 10 ms, and a soft beginning or end can be off by about a tenth of a second. In running speech there is often no edge to find.
-- The other 24 languages were not measured.
+- **It can slip into another language**, most often in the first seconds after a pause, and spell German as if it were English. Where most words of a stretch are guesses it is asked again, with what was said before, and the surest answer is kept. That mends some of it. What is left has a low `sure` nearly throughout.
+- French read aloud had 2.5 % wrong words, German 8.7 %, most of them in two such stretches. The other 22 languages were not measured.
 - On Windows the speech model runs on the processor too, not on the graphics card.

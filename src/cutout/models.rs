@@ -120,20 +120,8 @@ const RUNTIME: Option<Runtime> = None;
 /// The models folder: `TOMADA_MODELS`, `models` in `TOMADA_HOME`, or the
 /// per-user local data folder.
 fn folder() -> Result<PathBuf> {
-    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let found = if let Some(dir) = var("TOMADA_MODELS") {
-        Some(dir)
-    } else if let Some(home) = var("TOMADA_HOME") {
-        Some(home.join("models"))
-    } else if cfg!(windows) {
-        var("LOCALAPPDATA").map(|d| d.join("Tomada").join("models"))
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|d| d.join("Library/Application Support/Tomada/models"))
-    } else {
-        var("XDG_DATA_HOME")
-            .or_else(|| var("HOME").map(|d| d.join(".local/share")))
-            .map(|d| d.join("tomada").join("models"))
-    };
+    let own = std::env::var_os("TOMADA_MODELS").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let found = own.or_else(|| crate::session::local().map(|d| d.join("models")));
     found.ok_or_else(|| Error::new(Code::NotFound, "no models folder: set TOMADA_MODELS to a folder for the cutout models"))
 }
 
@@ -374,10 +362,9 @@ fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() 
             }
         }
     });
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(to).map_err(|e| io("writing", to, e))?;
-    if from == 0 {
-        file.set_len(0).map_err(|e| io("writing", to, e))?;
-    }
+    // Not opened for appending: Windows gives such a handle no right to cut the file to nothing.
+    let mut file = std::fs::OpenOptions::new().create(true).write(true).truncate(from == 0).open(to).map_err(|e| io("writing", to, e))?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)).map_err(|e| io("writing", to, e))?;
     let mut heard = Instant::now();
     while got < s.bytes {
         if cancelled() {
@@ -654,6 +641,18 @@ fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'s
     }
 }
 
+/// Whether a file is not the one with this checksum. One that is gone is
+/// not; of one that cannot be read, as when there is no memory left, nothing
+/// is known, and it is not to be deleted for that.
+fn wrong(file: &Path, sha256: &str) -> bool {
+    let sum = || -> std::io::Result<String> {
+        let (mut file, mut hash) = (std::fs::File::open(file)?, Sha256::new());
+        std::io::copy(&mut file, &mut hash)?;
+        Ok(crate::state::hex(&hash.finalize()))
+    };
+    sum().map_or_else(|e| e.kind() == std::io::ErrorKind::NotFound, |is| is != sha256)
+}
+
 /// Whether the files of model `file` are no longer what was downloaded. Then
 /// they are deleted, so that the next call offers the download again.
 pub(crate) fn damaged(dir: &Path, files: &[Source], tool: &str, file: &str) -> Option<Error> {
@@ -661,7 +660,7 @@ pub(crate) fn damaged(dir: &Path, files: &[Source], tool: &str, file: &str) -> O
     let bad: Vec<PathBuf> = files
         .iter()
         .filter(own)
-        .filter(|s| std::fs::read(dir.join(s.path)).map_or(true, |b| crate::state::hex(&Sha256::digest(&b)) != s.sha256))
+        .filter(|s| wrong(&dir.join(s.path), s.sha256))
         .map(|s| dir.join(s.path))
         .collect();
     if bad.is_empty() {
@@ -1089,6 +1088,7 @@ mod tests {
         assert!(damaged(&dir, &files, "matte_make", "m/a.onnx").is_none(), "sound files: the card's fault");
         // The same size, but not the same.
         std::fs::write(dir.join("m/a.onnx_data"), "weighty").unwrap();
+        assert!(wrong(&dir.join("m/none"), "") && !wrong(&dir.join("m"), ""), "what cannot be read is not known to be wrong");
         let e = damaged(&dir, &files, "matte_make", "m/a.onnx").unwrap();
         assert!(e.code == Code::NotFound && e.message.contains("a.onnx_data") && e.message.contains("download"), "{e}");
         assert!(!dir.join("m/a.onnx_data").exists() && dir.join("m/a.onnx").exists() && dir.join("m/b.onnx").exists());

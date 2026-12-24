@@ -18,7 +18,7 @@ use crate::media::{Ahead, Encoder, Format, FrameReader, SoundReader};
 use crate::pose::{self, Pose, Poser};
 use crate::motion::rig::{self, PathRig, TextRig};
 use crate::cache::{self, FrameCache, Key};
-use crate::paths::{beside, portable_name, room_for, Kept, Root};
+use crate::paths::{from_beside, placed, portable_name, room_for, Kept, Root};
 use crate::picture::Look;
 use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
@@ -165,7 +165,7 @@ impl Taken {
 const WARM_DECODERS: usize = 4;
 /// The same while a live preview is watched, however small they are: one for each clip in the picture, and
 /// those opened ahead. How many large ones there is room for says [`budget`].
-const LIVE_DECODERS: usize = 16;
+const LIVE_DECODERS: usize = budget::DECODERS;
 /// Clips that are not in the picture yet are opened up to this many in all, and
 /// one of them also past it: the one that comes in next.
 const AHEAD_DECODERS: usize = 8;
@@ -319,6 +319,53 @@ impl Warm {
     /// Whether a decoder that is behind is read on, however far that is.
     fn reads_on(&self) -> bool {
         self.playing && !self.arriving
+    }
+
+    /// Whether one of the kept picture decoders has none yet.
+    fn starting(&self) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter_mut().any(|(k, _)| match k {
+            Waiting::Frames(_, r) => !r.there(),
+            Waiting::Sound(..) => false,
+        })
+    }
+
+    /// Let go of the decoders that are for these frames and have no picture yet.
+    fn unstarted(&self, wanted: &[Want]) {
+        let mut gone = Vec::new();
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            let mut found: Vec<usize> = assign(&kept, wanted).into_iter().flatten().collect();
+            found.sort_unstable();
+            found.dedup();
+            for i in found.into_iter().rev() {
+                let waits = match &mut kept[i].0 {
+                    Waiting::Frames(_, r) => !r.there(),
+                    Waiting::Sound(..) => false,
+                };
+                if waits {
+                    gone.push(kept.remove(i));
+                }
+            }
+        }
+        self.let_go(gone);
+    }
+
+    /// The most frames one of the kept decoders has to read for these, when there is one for each.
+    fn furthest(&self, wanted: &[Want]) -> Option<i64> {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        assign(&kept, wanted).into_iter().zip(wanted).try_fold(0, |most, (i, want)| Some(most.max(kept[i?].0.away(want.of, want.frame)?)))
+    }
+
+    /// For which of these frames a decoder is kept that need not be waited for, each with one of its own.
+    fn show(&self, wanted: &[Want]) -> Vec<bool> {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let found = assign(&kept, wanted);
+        let mut there = |i: usize| match &mut kept[i].0 {
+            Waiting::Frames(_, r) => r.there(),
+            Waiting::Sound(..) => false,
+        };
+        found.into_iter().map(|i| i.is_some_and(&mut there)).collect()
     }
 
     /// Whether the decoders kept for these frames can be read without waiting for them to start.
@@ -1048,6 +1095,21 @@ pub struct Workspace {
     pictures: Pictures,
     /// What a live preview's decoders may take in a film without pictures, and what pictures get of it.
     live_shares: (u64, usize, usize),
+    /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
+    from_small: HashSet<(String, bool)>,
+    /// The answers to come of [`media::key_before`], by media and its how manieth decoder, and for which frame it was asked.
+    asked_keys: HashMap<(String, usize), (i64, std::sync::mpsc::Receiver<Option<i64>>)>,
+    /// Those that came: the frame it was asked for and the key frame before it.
+    keys: HashMap<(String, usize), (i64, i64)>,
+    /// What the clips that play from small copies had in the first picture of a play, made as small: they
+    /// hold it until there is a copy.
+    begun_with: Frames,
+    /// How large the live preview is shown.
+    live_view: Option<(u32, u32)>,
+    /// The clock has come to what the live preview draws next.
+    hurried: bool,
+    /// Pictures that stand still in a playing live preview: there is no room for a decoder of their clips.
+    standing: Frames,
     /// Shapes of masks as the live preview showed them last.
     painted: mask::Painted,
     /// What files say of their colours, for media whose index does not hold it.
@@ -1057,7 +1119,7 @@ pub struct Workspace {
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
     /// Which of them the film needs and at which of its frames: by project and revision.
-    small_plan: Option<(String, i64, live::Plan)>,
+    small_plan: Option<(String, i64, Option<(u32, u32)>, live::Plan)>,
     /// Set for one frame of a live preview: the source frames to draw it from.
     soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
@@ -2011,6 +2073,43 @@ struct ImportTarget {
     stamp: (u64, SystemTime),
 }
 
+/// A media file outside `folder` that a film made in it may be meant to use:
+/// in a folder above it, up to the root `main`, or in one beside those. Only
+/// names are looked at, no link is followed, and no more than a few thousand.
+fn media_further_up(main: &Path, folder: &Path) -> Option<PathBuf> {
+    let mut left = 4000;
+    let mut look = |dir: &Path, not: &Path| {
+        let (mut files, mut folders) = (Vec::new(), Vec::new());
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+            let (path, Ok(kind)) = (entry.path(), entry.file_type()) else { continue };
+            if entry.file_name().to_string_lossy().starts_with('.') || path == not {
+                continue;
+            }
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() && media::EXTENSIONS.contains(&extension.as_str()) {
+                files.push(path);
+            }
+        }
+        folders.sort();
+        (files.into_iter().min(), folders)
+    };
+    let mut below = folder;
+    while let Some(up) = below.parent().filter(|up| below != main && up.starts_with(main)) {
+        let (file, folders) = look(up, below);
+        if let Some(found) = file.or_else(|| folders.iter().find_map(|dir| look(dir, below).0)) {
+            return Some(found);
+        }
+        below = up;
+    }
+    None
+}
+
 /// What reading a file to import found.
 struct ImportRead {
     probed: Result<(MediaInfo, media::Index)>,
@@ -2042,7 +2141,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2256,10 +2355,13 @@ impl Workspace {
             return Err(e);
         }
         let mut status = self.project_status(project, None)?;
-        // Media paths count from the first root, and the app takes the project's own folder for it.
+        // Media beside the project are found from its folder. Those further up count from the first root, and the app takes the project's own folder for it.
         let below = path.strip_prefix(self.root.path()).ok().and_then(Path::parent).filter(|folder| !folder.as_os_str().is_empty());
         if let (Some(folder), Some(name)) = (below, path.file_name()) {
-            status.notes.push(format!("this project is in {:?}, a folder below the workspace root, and the paths of its media count from the root. The Tomada app opens a project from the folder it is in, so it may not find the media. Unless there is a reason for this folder, make the project in the root itself, as {:?}, before anything is in it", folder.to_string_lossy().replace('\\', "/"), name.to_string_lossy()));
+            if let Some(found) = media_further_up(self.root.path(), path.parent().unwrap_or(self.root.path())) {
+                let plain = |p: &Path| p.to_string_lossy().replace('\\', "/");
+                status.notes.push(format!("this project is in {:?}, a folder below the workspace root, and there is media outside that folder, such as {:?}. The Tomada app opens a project from the folder it is in: it finds the media in that folder and below it, and may not find any other. If the film uses media from outside it, make the project in the root itself, as {:?}, before anything is in it", plain(folder), self.root.short(&found), name.to_string_lossy()));
+            }
         }
         Ok(status)
     }
@@ -2488,7 +2590,14 @@ impl Workspace {
         let (mut info, index) = read.probed?;
         info.hash = hash;
         store::tell_of_older_clips(conn, &mut info)?;
+        // A file beside the project is stored from the project's folder, so
+        // that the two are found wherever they are and whatever the root is.
+        let from_root = info.path.clone();
+        if let Some(stored) = conn.path().and_then(|p| Path::new(p).parent()).and_then(|folder| from_beside(folder, file)) {
+            info.path = stored;
+        }
         store::import_media(conn, &info, &index)?;
+        info.path = from_root;
         // What the file looked like when it was read, so a later process need
         // not read it all; it is unchanged since, as checked above.
         let (size, modified) = target.stamp;
@@ -2901,9 +3010,7 @@ impl Workspace {
     /// path from the root, or in full, as an import gives it.
     fn place(&self, conn: &Connection, info: &mut MediaInfo) {
         let folder = conn.path().and_then(|p| Path::new(p).parent());
-        if let Some(file) = folder.and_then(|dir| beside(dir, &info.path)) {
-            info.path = self.root.short(&file);
-        }
+        placed(self.root.path(), folder, &mut info.path);
     }
 
     /// Refuse media whose file this workspace may not read any more, before
@@ -3049,7 +3156,7 @@ impl Workspace {
     /// finds as notifications; an SDK caller calls it itself.
     pub fn project_watch(&mut self, project: &str, branch: Option<&str>) -> Result<Watching> {
         let path = self.root.existing(project, "toma")?;
-        self.watches.add(project, &path, branch.unwrap_or(store::MAIN))
+        self.watches.add(project, &path, branch.unwrap_or(store::MAIN), self.root.path())
     }
 
     pub fn project_unwatch(&mut self, project: &str) -> Result<Unwatched> {
@@ -3845,6 +3952,8 @@ impl Workspace {
             // A preview is likely asked for again, after an edit: its source frames are kept in
             // memory, and those found there are not decoded. A clean one has no part in that.
             let mut held: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
+            // Clips of which there is nothing to show yet.
+            let mut absent: HashSet<usize> = HashSet::new();
             if preview && !direct[offset] {
                 // While a live preview plays, the next frame of such a clip is one before this one.
                 let live_back = self.warm.live && remember && self.soft.is_none();
@@ -3852,11 +3961,59 @@ impl Workspace {
                 let sharing: usize = stack.iter().map(|(clip, _)| &tl.clips[*clip]).filter(|c| c.backwards()).map(|c| 1 + c.mask.as_ref().is_some_and(|m| m.matte.is_some()) as usize).sum();
                 let mut copied: HashMap<(String, i64), Arc<image::Rgba>> = HashMap::new();
                 let mut wanted: Vec<(&Source, i64)> = Vec::new();
+                // The source frames that the clip of each of them shows: another clip may show another shot of the file.
+                let mut within: HashMap<(String, i64), (i64, i64)> = HashMap::new();
                 for (clip, source) in stack {
                     let c = &tl.clips[*clip];
+                    let shot = |is_matte: bool| -> Result<(i64, i64)> {
+                        if c.still {
+                            return Ok((0, i64::MAX));
+                        }
+                        let index = &library[&c.media].index;
+                        let end = c.duration.minus(Time::int(1).over(tl.frame_rate)?)?.max(Time::ZERO);
+                        let (mut a, mut b) = (c.frame_at(index, Time::ZERO)?, c.frame_at(index, end)?);
+                        if is_matte {
+                            let k = first + offset as i64;
+                            let of = |frame: i64| Ok::<_, Error>(mask::matte_frame(tl, *clip, library, frame, k)?.map_or(0, |(_, frame)| frame));
+                            (a, b) = (of(a)?, of(b)?);
+                        }
+                        Ok((a.min(b), a.max(b)))
+                    };
                     let own = (!stills.contains(clip)).then(|| (&files[clip], *source));
                     let matte = matte_of(*clip, *source, offset)?.map(|frame| (&mattes[clip], frame));
                     for ((of, frame), is_matte) in own.map(|o| (o, false)).into_iter().chain(matte.map(|m| (m, true))) {
+                        if live_back && self.warm.playing {
+                            within.insert((of.name(), frame), shot(is_matte)?);
+                        }
+                        // Too many play at once for this one to have a decoder. It holds still where its copy is not
+                        // made yet, and stays away where there is none at all: the others play on. Not in the first
+                        // picture, which is waited for.
+                        let key = (c.id.clone(), is_matte);
+                        if live_back && self.warm.playing && !c.backwards() && self.from_small.contains(&key) {
+                            // Asked before it is looked for, as the last one comes just before the piece is done.
+                            let can = self.small.coming(&of.name(), frame);
+                            let coming = can && !self.warm.arriving;
+                            let mut copy = self.small.get(&of.name(), frame);
+                            if copy.is_none() && coming {
+                                let shot = within[&(of.name(), frame)];
+                                copy = self.small.nearest(&of.name(), frame, shot).or_else(|| self.begun_with.nearest(&of.name(), frame, shot).map(|made| image::Rgba::clone(&made)));
+                            }
+                            // One that could not be made: from now on this clip is read from its file.
+                            if copy.is_none() && !can {
+                                self.from_small.remove(&key);
+                            }
+                            if copy.is_some() || coming {
+                                let copy = copy.unwrap_or_else(|| {
+                                    let under = !is_matte && place(*clip, offset).plain(scene.canvas);
+                                    if !under && !is_matte {
+                                        absent.insert(*clip);
+                                    }
+                                    image::Rgba { width: 2, height: 2, data: Arc::new([0, 0, 0, if under { 255 } else { 0 }].repeat(4)) }
+                                });
+                                copied.insert((of.name(), frame), Arc::new(copy));
+                                continue;
+                            }
+                        }
                         if live_back && c.backwards() {
                             if let Some(copy) = self.warm.playing.then(|| self.small.get_soon(&of.name(), frame, COPY_WAIT)).flatten() {
                                 copied.insert((of.name(), frame), Arc::new(copy));
@@ -3873,9 +4030,24 @@ impl Workspace {
                         wanted.push((of, frame));
                     }
                 }
+                // Late already: a decoder that has no picture yet is not waited for where there is a copy of this one.
+                if live_back && self.hurried && self.warm.playing && !self.warm.arriving {
+                    let wants: Vec<Want> = wanted.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
+                    let mut shows = self.warm.show(&wants).into_iter();
+                    wanted.retain(|(of, frame)| {
+                        if shows.next() == Some(true) || self.sources.get(&of.name(), *frame).is_some() {
+                            return true;
+                        }
+                        let Some(copy) = self.small.get(&of.name(), *frame) else { return true };
+                        copied.insert((of.name(), *frame), Arc::new(copy));
+                        false
+                    });
+                }
+                // A clip shown from its original gives the same frame to one that is not.
+                copied.retain(|(name, frame), _| !wanted.iter().any(|(of, f)| f == frame && of.name() == *name));
                 held = match self.soft.take() {
                     Some(small) => small,
-                    None => self.held(&wanted, library, remember)?,
+                    None => self.held(&wanted, &within, library, remember)?,
                 };
                 held.extend(copied);
             }
@@ -4071,8 +4243,9 @@ impl Workspace {
             };
             let mut pictures: Vec<Picture> = Vec::new();
             let mut kept_mattes: Vec<(String, i64, Arc<image::Rgba>)> = Vec::new();
-            for (clip, source, placed) in over {
+            for (clip, source, mut placed) in over {
                 let image = picture(clip, source)?;
+                placed.clear |= absent.contains(&clip);
                 let mask = match (&tl.clips[clip].mask, placed.mask) {
                     (Some(m), Some(values)) => {
                         let fit = mask::Fit::new(placed.width, placed.height, &values, m.matte.is_none());
@@ -4116,6 +4289,22 @@ impl Workspace {
                 pictures.push((image, placed, steps(clip, offset)?, mask, join(clip, offset)?, smear(clip, offset, &plan)?));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
+            if live && self.warm.playing && self.warm.arriving {
+                for (clip, source) in stack {
+                    let matte = matte_of(*clip, *source, offset)?.map(|frame| (&mattes[clip], frame, true));
+                    for (of, frame, is_matte) in Some((&files[clip], *source, false)).into_iter().chain(matte) {
+                        if !self.from_small.contains(&(tl.clips[*clip].id.clone(), is_matte)) {
+                            continue;
+                        }
+                        let named = (of.name(), frame);
+                        let Some(made) = held.get(&named).or_else(|| read.get(&named)).cloned().or_else(|| self.sources.get(&named.0, frame)) else { continue };
+                        let (w, h) = crate::small::size(made.width, made.height);
+                        let whole = PixelRect { x0: 0, y0: 0, x1: made.width, y1: made.height };
+                        let data = crate::picture::sized(made.width, &made.data, 4, whole, (w, h));
+                        self.begun_with.put(&named.0, frame, &Arc::new(image::Rgba { width: w, height: h, data: Arc::new(data) }));
+                    }
+                }
+            }
             // The card starts on this frame before the one before it is fetched.
             let drawing = self.composite_ahead(&scene, under.as_deref(), &pictures, &seats[offset], at(k), &plan)?;
             land!();
@@ -4194,7 +4383,7 @@ impl Workspace {
     /// clips is quicker with those), the missing ones are decoded here, many
     /// at once, and are among them. Without `remember` the memory is neither
     /// read nor filled.
-    fn held(&mut self, wanted: &[(&Source, i64)], library: &Library, remember: bool) -> Result<HashMap<(String, i64), Arc<image::Rgba>>> {
+    fn held(&mut self, wanted: &[(&Source, i64)], within: &HashMap<(String, i64), (i64, i64)>, library: &Library, remember: bool) -> Result<HashMap<(String, i64), Arc<image::Rgba>>> {
         let mut held = HashMap::new();
         let mut missing: Vec<(&Source, i64)> = Vec::new();
         for (of, frame) in wanted {
@@ -4206,6 +4395,28 @@ impl Workspace {
                 None => missing.push((of, *frame)),
             }
         }
+        if self.warm.live && self.warm.playing {
+            let before = held.len();
+            // What stands still does so until a decoder of its own has a picture.
+            let wants: Vec<Want> = missing.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
+            let mut shows = self.warm.show(&wants).into_iter();
+            missing.retain(|(of, frame)| {
+                if shows.next() == Some(true) {
+                    return true;
+                }
+                let shot = within.get(&(of.name(), *frame));
+                let Some(picture) = shot.and_then(|shot| self.standing.nearest(&of.name(), *frame, *shot)) else { return true };
+                held.insert((of.name(), *frame), picture);
+                false
+            });
+            // Nothing does any more: the room is for decoders again.
+            if held.len() == before {
+                self.standing.clear();
+            }
+            if missing.is_empty() {
+                return Ok(held);
+            }
+        }
         if self.warm.live {
             // Decoders that are open have the next frame there already.
             let wants: Vec<Want> = missing.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
@@ -4214,7 +4425,7 @@ impl Workspace {
             // of them, some must be left for those that the others share.
             let all: u64 = missing.iter().map(|(of, frame)| self.warm.price(of, *frame)).sum();
             self.warm.crowded = false;
-            self.warm.crowded = self.warm.playing && self.warm.too_many(missing.len(), all);
+            self.warm.crowded = self.warm.playing && (self.warm.too_many(missing.len(), all) || !self.standing.is_empty());
             let (mut count, mut bytes) = (0, 0);
             for ((of, frame), _) in missing.iter().zip(&have).filter(|(_, have)| **have) {
                 (count, bytes) = (count + 1, bytes + self.warm.price(of, *frame));
@@ -4252,6 +4463,10 @@ impl Workspace {
             let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(data) });
             if remember {
                 self.sources.put(&of.name(), frame, &picture);
+            }
+            // Read once. Anew for every frame, all the others would stand still as well.
+            if self.warm.live && self.warm.playing {
+                self.standing.put(&of.name(), frame, &picture);
             }
             held.insert((of.name(), frame), picture);
         }
@@ -5947,7 +6162,7 @@ impl Workspace {
 
         let source = Source { media: info.hash.clone(), file: self.locate(&info)?, width: video.width, height: video.height, clear: None };
         self.ask_matrices(&library, std::iter::once(&source))?;
-        let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..index.clone() };
+        let index = &media::Index { matrix: self.matrix(&library[&info.hash])?, ..(**index).clone() };
         let job = self.job.clone();
         // Five key frames a second.
         let seconds = covered.1.minus(covered.0)?.as_f64().max(0.001);
