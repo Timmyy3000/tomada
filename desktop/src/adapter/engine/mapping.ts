@@ -511,9 +511,12 @@ export function keyTracks(c: EngineClip, fps: Rational): KeyTrack[] {
   return (c.keyframes ?? []).filter((l) => l.keys.length && l.property !== "mask" && l.property !== "gain" && (l.property !== "effect" || (l.param === "radius" && blur(l.effect)))).map(({ property, effect, param, keys }) => ({
     property,
     ...(property === "effect" ? { effect, param } : {}),
-    keys: keys.map((k) => ({ at: frameAt(parseTime(k.at), fps), value: fromEngineValue(property, k.value), ease: k.ease })),
+    keys: keys.map((k) => ({ at: keyFrame(c.start, k.at, fps), value: fromEngineValue(property, k.value), ease: k.ease })),
   }) as KeyTrack);
 }
+
+/** The frame of the film a clip's key first counts in, from the one the clip begins in: a clip can begin between two frames. */
+const keyFrame = (start: Time, at: Time, fps: Rational) => frameAt(add(parseTime(start), parseTime(at)), fps) - frameAt(parseTime(start), fps);
 
 /** The engine's lane for a key target; sound and text properties have none. */
 export function laneOf(t: KeyTarget): EngineLaneRef {
@@ -528,8 +531,9 @@ export function laneOf(t: KeyTarget): EngineLaneRef {
  */
 function keyTime(ctx: EditContext, clip: Id, t: KeyTarget, frame: number): Time {
   const lane = laneOf(t);
-  const keys = ctx.clips.get(clip)?.keyframes?.find((l) => l.property === lane.property && l.effect === lane.effect && l.param === lane.param)?.keys;
-  return keys?.find((k) => frameAt(parseTime(k.at), ctx.fps) === frame)?.at ?? framesToTime(frame, ctx.fps);
+  const c = ctx.clips.get(clip);
+  const keys = c?.keyframes?.find((l) => l.property === lane.property && l.effect === lane.effect && l.param === lane.param)?.keys;
+  return keys?.find((k) => keyFrame(c!.start, k.at, ctx.fps) === frame)?.at ?? framesToTime(frame, ctx.fps);
 }
 
 /**

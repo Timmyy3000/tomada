@@ -1,4 +1,4 @@
-import { placedAt } from "../../../domain/properties";
+import { placedAt, valueAt } from "../../../domain/properties";
 import type { Project } from "../../../domain/types";
 import { picturesAt } from "../../../features/viewer/playback";
 import { EngineClient } from "../engineClient";
@@ -72,6 +72,9 @@ describe.skipIf(!BIN)("preview layers against the engine's render_png (TOMADA_MC
         { op: "set_transform", clip: "inset", x: 480, y: -240, scale: 0.25, framing: "fit" },
         { op: "add_clip", id: "veil", media: hash("green"), stream: "video", track: 1, start: "2", source_in: "0", duration: "2" },
         { op: "set_transform", clip: "veil", opacity: 0.5 },
+        // From 7 s on, off the frames: there for 76/75 s, then gone at once.
+        { op: "add_clip", id: "late", media: hash("green"), stream: "video", track: 0, start: "526/75", source_in: "0", duration: "3/2" },
+        { op: "set_keyframes", clip: "late", property: "opacity", keys: [{ at: "0", value: 1 }, { at: "76/75", value: 0, ease: "hold" }] },
         { op: "add_clip", id: "cover", media: hash("red"), stream: "video", track: 1, start: "4", source_in: "0", duration: "2", framing: "fill" },
       ],
     });
@@ -89,6 +92,13 @@ describe.skipIf(!BIN)("preview layers against the engine's render_png (TOMADA_MC
     };
     const near = (a: readonly number[], b: readonly number[], tol: number) => a.every((v, i) => Math.abs(v - b[i]!) <= tol);
     const ids = (frame: number) => picturesAt(seq, project.media, frame).map((l) => l.clip.id);
+
+    // A held key of a clip between two frames: the app has it jump at the very frame the engine draws it gone.
+    const late = seq.clips.find((c) => c.id === "late")!;
+    const jump = late.start + late.keyframes![0]!.keys[1]!.at;
+    const there = async (frame: number) => (await render(frame))(W >> 1, H >> 1)[1] > 60;
+    expect([valueAt(late, { property: "opacity" }, jump - 1), valueAt(late, { property: "opacity" }, jump)]).toEqual([100, 0]);
+    expect([await there(late.start - 1), await there(late.start), await there(jump - 1), await there(jump)]).toEqual([false, true, true, false]);
 
     // The inset: two layers, and the red box the engine drew is the box the viewer places.
     const f1 = Math.round(seq.fps);

@@ -693,6 +693,16 @@ describe("keyframes (contract 0.31.0)", () => {
     expect(typed("jump")).toEqual([{ op: "set_keyframe", clip: "p", property: "opacity", at: "2", value: 0.4 }]);
   });
 
+  it("counts a key of a clip that begins between two frames from its place in the film, as the engine does", () => {
+    // 1/75 s and 76/75 s later: 77/75 s is before frame 31, so frame 31 is the first that has it, and frame 1 the clip's.
+    const c = ctx([{ ...clip("p", "video", 0, "1/75", "4"), keyframes: [{ property: "opacity", keys: [{ at: "0", value: 1, ease: "linear" }, { at: "76/75", value: 0, ease: "hold" }] }] }]);
+    const made = c.seq.clips[0]!;
+    expect([made.start, ...made.keyframes![0]!.keys.map((k) => made.start + k.at)]).toEqual([1, 1, 31]);
+    // And the key is found again by that frame.
+    const target = { property: "opacity" } as const;
+    expect(toEngineOps({ type: "keyframe", clipId: "p", target, at: 30, set: { value: 40 } }, c)).toEqual([{ op: "set_keyframe", clip: "p", property: "opacity", at: "76/75", value: 0.4 }]);
+  });
+
   it("round-trips a key's time and value exactly: frame 10 at 30 fps is \"1/3\" and reads back as 10", () => {
     const [out] = toEngineOps({ type: "keyframe", clipId: "p", target: { property: "scale" }, at: 10, set: { value: 33.3 } }, ctx([keyed]));
     expect(out).toEqual({ op: "set_keyframe", clip: "p", property: "scale", at: "1/3", value: 0.333 });
