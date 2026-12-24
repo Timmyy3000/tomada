@@ -700,6 +700,8 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             })?;
             (lane.set_all_op(id, new), lane.set_all_op(id, was))
         }
+        // A group's: see `groups::apply`.
+        Op::AddEffect { group: Some(_), .. } | Op::UpdateEffect { group: Some(_), .. } | Op::RemoveEffect { group: Some(_), .. } => return Ok(None),
         Op::AddEffect {
             layer: Some(id), clip: None, ..
         }
@@ -734,7 +736,7 @@ pub(crate) fn apply(state: &mut State, op: &Op, rev: i64, index_in_batch: usize,
             return match (clip, layer) {
                 (Some(_), None) => Ok(None),
                 (Some(_), Some(_)) => Err(invalid("an effect op is for a clip or a layer, not both")),
-                _ => Err(invalid("an effect op needs clip (a video clip) or layer (a text or vector layer)")),
+                _ => Err(invalid("an effect op needs clip (a video clip), layer (a text or vector layer) or group (all of it as one picture)")),
             }
         }
         Op::SetKeyframe { clip, layer, .. }

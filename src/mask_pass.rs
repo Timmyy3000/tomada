@@ -39,6 +39,34 @@ pub struct Pipes {
     edge_layout: BindGroupLayout,
 }
 
+/// The pictures with a mask onto the clear canvas of a group.
+pub struct Deep {
+    pub plate: RenderPipeline,
+    pub plate_alpha: RenderPipeline,
+    pub before: RenderPipeline,
+}
+
+/// A pipeline that draws `entry` of `shader` over the whole target.
+fn drawing(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &BindGroupLayout, entry: &str, format: TextureFormat, blend: Option<wgpu::BlendState>) -> RenderPipeline {
+    let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("mask"), bind_group_layouts: &[layout], push_constant_ranges: &[] });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&whole),
+        vertex: wgpu::VertexState { module: shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview: None,
+        cache: None,
+    })
+}
+
 /// Which pipeline a pass uses: one here, or the renderer's blur.
 pub enum Pipe {
     Load,
@@ -241,6 +269,13 @@ impl Pipes {
             before_layout,
             edge_layout,
         }
+    }
+
+    /// Those that draw onto a group's canvas: of a colour with its alpha beside it, and multiplied by it.
+    pub fn deep(&self, device: &wgpu::Device, straight: wgpu::BlendState, multiplied: wgpu::BlendState) -> Deep {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("mask"), source: wgpu::ShaderSource::Wgsl(include_str!("mask.wgsl").into()) });
+        let pipe = |layout, entry, blend| drawing(device, &shader, layout, entry, FOUR, Some(blend));
+        Deep { plate: pipe(&self.layout, "fs_masked", straight), plate_alpha: pipe(&self.layout, "fs_masked_alpha", multiplied), before: pipe(&self.before_layout, "fs_before", multiplied) }
     }
 
     /// `blur`: the renderer's, of four channels and of one.

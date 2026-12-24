@@ -205,13 +205,9 @@ fn what_is_in_the_way_is_named_and_nothing_moves() {
     // Half a frame goes as far as any: the times are exact.
     s.edit(json!([{ "op": "move_group", "group": "part 3", "by": "1/20" }]));
     assert_eq!(s.at("b3").0, Time::new(201, 20).unwrap());
-    // On the canvas footage does not move with a group, and it takes no keys.
+    // On the canvas footage moves by the keys of its group, not by a step.
     let said = s.refused(json!([{ "op": "move_group", "group": "part 3", "dx": 5 }]));
     assert!(said.contains("set_transform"), "{said}");
-    let said = s.refused(json!([{ "op": "set_group", "group": "part 3", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 0 }] }] }]));
-    assert!(said.contains("groups of layers only"), "{said}");
-    let said = s.refused(json!([{ "op": "group_range", "group": "part 3/title", "cues": ["c3"] }]));
-    assert!(said.contains("groups of layers only"), "{said}");
 }
 
 #[test]

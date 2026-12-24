@@ -1225,7 +1225,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             inverse.push(inv);
         }
     }
-    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
     let first = std::mem::take(&mut links.said);
     told |= !first.is_empty();

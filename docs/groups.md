@@ -55,7 +55,7 @@ The name is the group: there is no other id. A thing named goes to exactly that 
 - **Moving** is judged by where everything comes to lie, so what is in the group never stands in its own way. Another clip or caption there is: the move is refused and names it, unless `push` makes room. A transition inside the group goes along. One to a clip outside goes when they no longer meet, and the reply says so.
 - **`push: true`** makes room, by the rules of [`set_speed`](speed.md#with-groups): what comes later on the tracks of the part's clips, and captions after its own, move along by the same time, with all they are linked with. A clip in another group takes that whole group along, captions and titles too. Dissolves stay, and a move to an earlier time closes up the same way. If something that has to move cannot, for a clip that stays or a locked track, the edit is refused and names it. Layers and captions in no group stay where they are, and a note says how many clips left them behind.
 - **To put a part behind others,** take it out of the way first, all in one edit. Here the second of three parts of 10 seconds goes to the end: `move_group` part 2 `by` 1000, part 3 `by` -10, part 2 `by` -990.
-- **Keyframes, an anchor, `dx` and `dy`** are for groups with nothing but layers. Such a group can be inside a part, as `boss fight/title`, and its keys go along in time.
+- **[Keyframes](#keyframes)** move, scale, turn and fade its clips as well. Captions stay where they are, and fade with it. `dx` and `dy` in `move_group` are for groups with nothing but layers.
 - A locked track refuses every edit of what is on it, putting it in a group too, and a locked caption track that of a part with captions.
 - **Putting two clips together** with `join_clips` takes both in one group or in none.
 - **`set_captions`** leaves a caption whose id stays in its group. The reply says how many left one.
@@ -97,10 +97,39 @@ A group's keys come on top of what each layer does: first the layer's motion and
 - `position` is how far the group is moved, in canvas pixels; `scale`, `rotation` and `opacity` are as for a layer. At rest they are 0, 0, then 1, 0 and 1.
 - It scales and turns about `anchor`, in canvas pixels from the middle of the canvas, x to the right and y down. Without one that is the middle.
 - A layer is drawn at most 100 times its size, by its own scale keys and those of all its groups together. An edit that asks for more is refused.
-- `opacity` multiplies each layer's. Two layers that overlap show through each other as the group fades; it does not fade as one flat picture. That is what a scene will be for.
+- `opacity` is that of the group's finished picture: see [one picture](#one-picture).
+- `effect` with `effect`, the id of an effect of the group, and `param` sets what that effect takes: `{ "property": "effect", "effect": "soft", "param": "radius", "keys": [ … ] }`.
+- With clips in the group, `scale` takes one number: a clip is scaled the same across and down.
 - `keyframes` has an entry for each property to set, which replaces all keys of that property. An empty `keys` clears them.
 
 Outlines are drawn afresh at the size they have in each frame, so words stay sharp however far a push goes in. A layer's `blur` is in canvas pixels and does not grow with the group.
+
+## One picture
+
+A group's opacity and its effects are of everything in it together, footage included. As it fades, nothing in it shows through anything else.
+
+```json
+[
+  { "op": "add_effect", "group": "boss fight", "effect": "blur", "radius": 12, "id": "soft" },
+  { "op": "set_group", "group": "boss fight", "keyframes": [
+    { "property": "opacity", "keys": [{ "at": 57, "value": 1 }, { "at": 58, "value": 0 }] },
+    { "property": "effect", "effect": "soft", "param": "radius", "keys": [{ "at": 42, "value": 30 }, { "at": 43, "value": 0 }] } ] }
+]
+```
+
+`add_effect`, `update_effect` and `remove_effect` take `group` where they take `clip` or `layer`. An effect sees the group as it is in the frame, after its keys have moved it, on a clear canvas: `radius` is in canvas pixels, and what lies outside the canvas it does not see. The opacity comes after the effects.
+
+**Nothing may lie in between.** A group with opacity keys or an effect must be one unbroken run in the order of drawing: video tracks from the lowest up, each layer with `below_track` just under that track, then the other layers. Something of nobody that is drawn between two things of the group, while all three are there, is refused, and the message names all three. Put it in the group too, or take it under or over all of the group. Hidden things count, so that showing one again breaks nothing. Groups that only move, scale or turn may have others in between.
+
+A transition that mixes a clip of the group with one outside is refused too, when it is made by an effect file or one of the two is a photo or a video with transparency. A dissolve from one video to another is fine.
+
+**Captions** lie over everything. They fade with their group; its effects, and keys that move it, leave them alone.
+
+**From one part to the next** there is no transition of its own. Let the second begin a little before the first ends, on tracks above it, and give it opacity keys from 0 to 1 over that time. A title of the first part that lies over all clips goes under the second with `below_track`, and the sounds cross with `set_fade`.
+
+**Films from before contract 0.54.0** keep their state. A frame looks different only where a group was partly faded and two of its layers overlapped: they no longer show through each other. One in which something lies between such layers is drawn as it was, and can be edited.
+
+Drawing a group so takes another canvas on the graphics card, 17 MB at 1920 x 1080 and 66 MB at 3840 x 2160, a second one with effects, and one more for each group inside it that needs its own. A frame in which a group is whole and has no effects, or nothing in it overlaps, takes none.
 
 ## Reading
 
@@ -108,4 +137,4 @@ Outlines are drawn afresh at the size they have in each frame, so words stay sha
 
 What is set on a group stays when its last layer leaves, for the next one to enter; `remove_group` clears it.
 
-Contract 0.44.0, and 0.52.0 for clips and captions in groups. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.
+Contract 0.44.0, 0.52.0 for clips and captions in groups, and 0.54.0 for keyframes of a group with clips and for effects on a group. An older engine answers `newer_format` for a project that uses them. Projects that don't are read, hashed and drawn as before.

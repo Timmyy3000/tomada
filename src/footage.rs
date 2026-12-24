@@ -7,10 +7,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{AudioTrack, Clip, Code, Cue, Error, Layer, Op, Result, Role, State, Stream, Time, Timeline, VideoTrack};
+use crate::contract::{Animated, AudioTrack, Clip, Code, Cue, Error, KeyValue, Layer, Op, Result, Role, State, Stream, Time, Timeline, VideoTrack};
 use crate::groups::{self, within};
 use crate::speed;
 use crate::state::place_clip;
+use crate::whole;
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
@@ -456,7 +457,7 @@ pub(crate) fn pushed(state: &State, op: &Op) -> Result<(Op, Vec<String>)> {
 }
 
 /// Held of a state once an edit is done: linked clips are in one group or in
-/// none, and what has clips or captions in it has no keys of its own.
+/// none, and groups with clips in them scale evenly.
 pub fn settled(state: &State) -> Result<()> {
     let Some(tl) = &state.timeline else { return Ok(()) };
     if named(state).next().is_none() {
@@ -471,10 +472,9 @@ pub fn settled(state: &State) -> Result<()> {
             return Err(invalid(format!("clip {:?} would be {} and clip {:?}, which it is linked to, {}: linked clips are in one group or in none. Name both, or separate them with link_clips first", first.id, place(first), c.id, place(c))));
         }
     }
-    for g in state.layer_groups.iter().filter(|g| g.anchor.is_some() || !g.keyframes.is_empty()) {
-        if any(state, &g.group) {
-            return Err(invalid(format!("group {:?} has clips or captions in it, and keyframes and an anchor are for groups of layers only: they would leave the footage where it is. Give the keys to the clips, or to a group inside it that has only layers", g.group)));
-        }
+    let uneven = |g: &&groups::LayerGroup| g.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys).any(|k| matches!(k.value, KeyValue::Point { .. }));
+    if let Some(g) = state.layer_groups.iter().filter(uneven).find(|g| clips_in(state, &g.group).any(|c| c.stream == Stream::Video)) {
+        return Err(invalid(format!("group {:?} has clips in it, and a clip is scaled the same across and down: give its scale keys one number, not x and y", g.group)));
     }
     Ok(())
 }
@@ -500,7 +500,18 @@ fn shows(state: &State) -> bool {
 /// their own, hidden and muted, so that whatever leaves out such a track leaves
 /// them out and the film keeps its length; their cues are not there at all.
 /// Only for drawing, mixing and writing files, never to be stored.
+/// What moves clips with their group or has effects is beside them as well.
 pub fn shown(state: State) -> State {
+    let mut state = without_hidden(state);
+    let moves = |g: &&groups::LayerGroup| whole::changes_clips(g) && clips_in(&state, &g.group).next().is_some();
+    let around: Vec<groups::LayerGroup> = state.layer_groups.iter().filter(moves).cloned().collect();
+    if let Some(tl) = &mut state.timeline {
+        tl.around = around;
+    }
+    state
+}
+
+fn without_hidden(state: State) -> State {
     if !shows(&state) {
         return state;
     }

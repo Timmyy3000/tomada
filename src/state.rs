@@ -1252,7 +1252,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
     if let Some(done) = staging::apply(state, op, rev, index_in_batch, check)? {
         return Ok(done);
     }
-    if let Some(done) = groups::apply(state, op, check)? {
+    if let Some(done) = groups::apply(state, op, format!("fx-{rev}-{index_in_batch}"), check)? {
         return Ok(done);
     }
     match op {
@@ -2326,7 +2326,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let on = (Some(clip.clone()), None);
             let held = |id: &String| was.iter().enumerate().find(|(_, e)| &e.id == id).map(|(i, e)| (i as u32, e.clone())).expect("it was found");
             let inverse = match &done {
-                Op::AddEffect { id, .. } => Op::RemoveEffect { clip: Some(clip.clone()), layer: None, id: id.clone().expect("an id was given") },
+                Op::AddEffect { id, .. } => Op::RemoveEffect { clip: Some(clip.clone()), layer: None, group: None, id: id.clone().expect("an id was given") },
                 Op::UpdateEffect { id, .. } => {
                     let (i, e) = held(id);
                     stored::update_op(on, &e, i)
@@ -2647,7 +2647,7 @@ mod tests {
             }).collect());
         }
         for layers in cases {
-            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }), layer_groups: vec![] };
+            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new() }), layer_groups: vec![] };
             s.layers = layers;
             let whole = state_hash(&s);
             for id in ["a", "b", "c"] {
@@ -2671,7 +2671,7 @@ mod tests {
     /// another part of the track still works.
     #[test]
     fn stored_cue_times_past_the_bound_replay_and_only_live_edits_are_refused() {
-        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None };
+        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new() };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![] };
         let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
         let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None, group: None };
@@ -2861,7 +2861,7 @@ mod tests {
     /// 0.4.0 began a picture's clock again at each cut and said nothing of it.
     #[test]
     fn a_picture_cut_by_an_older_engine_keeps_its_clock_as_it_was() {
-        let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+        let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new() };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(timeline), layer_groups: Vec::new() };
         let clocks = |s: &State| s.timeline.as_ref().unwrap().clips.iter().map(|c| c.source_in).collect::<Vec<_>>();
         let mut undo = Vec::new();
@@ -2893,7 +2893,7 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new() }),
             layer_groups: Vec::new(),
         };
         let clip = |id: &str, stream, track: u32, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };

@@ -21,6 +21,8 @@
 
 With `push`, a clip that moves and is in another group takes that whole group along: its other clips, sound, captions, layers and keys. The changed clip's own group is not moved as a whole. Of it goes what begins at the clip's old end or later: clips on any track, captions, layers, and groups inside it that any of that is in. When captions of its own group go, later captions outside it make room as well.
 
+The keys of its own group stay where they are.
+
 A clip whose group cannot move, for something that stays in its way or a lock, refuses the edit. All this holds for a held frame too, from the frame on for `pause`, and from the clip's end on when the hold goes past it.
 
 ## Backwards

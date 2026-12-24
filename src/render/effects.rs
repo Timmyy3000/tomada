@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::window::{self, Area};
-use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Plate, Renderer, MAX_FRAMED};
+use super::{blur_radius, err, gaussian, turn, whole, Group, Lies, Paint, Plate, Renderer, Scope, MAX_FRAMED};
 use crate::contract::{Code, Error, Result};
 use crate::effects::check::TELLERS;
 use crate::effects::file::Kind;
@@ -111,11 +111,13 @@ pub struct Frame {
     background: Option<Rgba>,
     plates: Vec<OwnPlate>,
     groups: Vec<OwnGroup>,
+    scopes: Vec<Scope>,
 }
 
 impl Frame {
-    pub fn new(width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Frame {
+    pub fn new(width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Frame {
         Frame {
+            scopes: scopes.to_vec(),
             width,
             height,
             background: background.cloned(),
@@ -188,7 +190,7 @@ impl Frame {
                 looks: g.looks.clone(),
             })
             .collect();
-        renderer.render(self.width, self.height, self.background.as_ref(), &plates, &groups)
+        renderer.render_in(self.width, self.height, self.background.as_ref(), &plates, &groups, &self.scopes)
     }
 }
 

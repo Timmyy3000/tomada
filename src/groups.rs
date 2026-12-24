@@ -5,7 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Animated, Clip, Code, Cue, Edge, Error, GroupState, Keyframes, Layer, LayerPlace, Op, Result, State, Time, MAX_KEYS, MAX_SCALE, Timeline};
+use crate::contract::{Animated, Clip, Code, Cue, Edge, Effect, Error, GroupState, Keyframes, Layer, LayerPlace, Op, Result, State, Time, MAX_KEYS, MAX_SCALE, Timeline};
+use crate::effects::stored;
 use crate::footage::{self, Who};
 use crate::links::{partners, source_ends};
 use crate::staging::{self, Anchor, Times};
@@ -33,6 +34,11 @@ pub struct LayerGroup {
     /// the rotation 0 and the opacity 1. The opacity multiplies each layer's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keyframes: Vec<Keyframes>,
+    /// Effects on the finished picture of the group, in order: everything in
+    /// it as the frame has it, but for captions. Its opacity comes after them.
+    /// What keys set of them is among `keyframes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<Effect>,
 }
 
 /// A layer and its place in the paint order.
@@ -190,17 +196,26 @@ fn check(g: &LayerGroup) -> Result<()> {
     {
         return Err(invalid("a group's anchor is x and y in canvas pixels from the middle of the canvas"));
     }
-    if g.keyframes.windows(2).any(|w| w[0].property >= w[1].property) || g.keyframes.iter().map(|l| l.keys.len()).sum::<usize>() > MAX_KEYS {
+    stored::valid(&format!("group {:?}", g.group), &g.effects, &g.keyframes)?;
+    let mut sorted = g.keyframes.clone();
+    stored::sort_lanes(&g.effects, &mut sorted);
+    let lane = |l: &Keyframes| (l.property, l.effect.clone(), l.param);
+    if sorted != g.keyframes || g.keyframes.windows(2).any(|w| lane(&w[0]) == lane(&w[1])) || g.keyframes.iter().map(|l| l.keys.len()).sum::<usize>() > MAX_KEYS {
         return Err(invalid(format!("a group has one lane of keys for a property and at most {MAX_KEYS} keys")));
     }
     for lane in &g.keyframes {
-        if lane.keys.is_empty() || lane.effect.is_some() || lane.param.is_some() || lane.keys.windows(2).any(|w| w[0].at >= w[1].at) {
+        let known = match (lane.property, &lane.effect, lane.param) {
+            (Animated::Effect, Some(e), Some(_)) => g.effects.iter().any(|o| o.id == *e),
+            (Animated::Position | Animated::Scale | Animated::Rotation | Animated::Opacity, None, None) => true,
+            _ => false,
+        };
+        if lane.keys.is_empty() || !known || lane.keys.windows(2).any(|w| w[0].at >= w[1].at) {
             return Err(invalid(
-                "a group's keys are in order of time, never two at one time, and set position, scale, rotation and opacity",
+                "a group's keys are in order of time, never two at one time, and set position, scale, rotation, opacity and what its effects take",
             ));
         }
         for k in &lane.keys {
-            if staging::valid_value(lane.property, k.value)? != k.value {
+            if lane.property != Animated::Effect && staging::valid_value(lane.property, k.value)? != k.value {
                 return Err(invalid("a key's value has a negative zero; write it as zero"));
             }
             crate::easing::valid_ease(k.ease)?;
@@ -364,7 +379,7 @@ pub(crate) fn trims(state: &State, group: &str, edge: Edge, to: Option<Time>, de
 }
 
 /// Apply `op` when it is one of a group's: its stored form and its inverse.
-pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
+pub(crate) fn apply(state: &mut State, op: &Op, new_id: String, check_assets: Option<&dyn AssetCheck>) -> Result<Option<(Op, Op)>> {
     let live = check_assets.is_some();
     let undo = match op {
         Op::SetGroup {
@@ -393,24 +408,31 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 new.anchor = anchor.map(|a| Anchor { x: a.x + 0.0, y: a.y + 0.0 }).filter(|a| (a.x, a.y) != (0.0, 0.0));
             }
             for lane in keyframes {
-                if lane.effect.is_some() || lane.param.is_some() || matches!(lane.property, Animated::Effect | Animated::Mask | Animated::Number | Animated::Gain) {
-                    return Err(invalid("a group's keyframes set position, scale, rotation and opacity"));
+                let of_effect = lane.property == Animated::Effect;
+                if matches!(lane.property, Animated::Mask | Animated::Number | Animated::Gain) || of_effect != (lane.effect.is_some() && lane.param.is_some()) {
+                    return Err(invalid("a group's keyframes set position, scale, rotation and opacity, or property effect with effect, the id of one of its effects, and param"));
+                }
+                if let Some(id) = lane.effect.as_ref().filter(|id| !new.effects.iter().any(|e| e.id == **id)) {
+                    return Err(invalid(format!("group {group:?} has no effect {id:?}")));
                 }
                 let mut keys = lane.keys.clone();
                 for k in &mut keys {
                     if live {
                         crate::state::valid_key_time(k.at)?;
                     }
-                    k.value = staging::valid_value(lane.property, k.value)?;
+                    k.value = if of_effect { crate::state::valid_key_value(lane.property, lane.param, k.value)? } else { staging::valid_value(lane.property, k.value)? };
                 }
                 keys.sort_by(|a, b| a.at.cmp(&b.at));
                 staging::apart(lane.property, &keys)?;
-                new.keyframes.retain(|l| l.property != lane.property);
+                new.keyframes.retain(|l| (l.property, &l.effect, l.param) != (lane.property, &lane.effect, lane.param));
                 if !keys.is_empty() {
                     new.keyframes.push(Keyframes { keys, ..lane.clone() });
                 }
             }
-            new.keyframes.sort_by_key(|l| l.property);
+            stored::sort_lanes(&new.effects, &mut new.keyframes);
+            if let Some(check) = check_assets {
+                stored::checked(&new.effects, &new.keyframes, check)?;
+            }
             if new == old {
                 return Err(invalid("set_group changes nothing"));
             }
@@ -425,6 +447,29 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
                 groups: had,
                 footage: None,
             }
+        }
+        Op::AddEffect { group: Some(group), clip, layer, .. } | Op::UpdateEffect { group: Some(group), clip, layer, .. } | Op::RemoveEffect { group: Some(group), clip, layer, .. } => {
+            if clip.is_some() || layer.is_some() {
+                return Err(invalid("an effect op is for a clip, a layer or a group, one of them"));
+            }
+            known(state, group)?;
+            if state.timeline.is_none() {
+                return Err(invalid("a group's effects need a timeline, and this project has none. Create the project with frame_rate"));
+            }
+            let mut new = state.layer_groups.iter().find(|g| g.group == *group).cloned().unwrap_or(LayerGroup { group: group.clone(), ..Default::default() });
+            let mut stored = stored::apply(&format!("group {group:?}"), &mut new.effects, &mut new.keyframes, op, new_id, check_assets)?;
+            if let Op::AddEffect { group: of, .. } | Op::UpdateEffect { group: of, .. } = &mut stored {
+                *of = Some(group.clone());
+            }
+            stored::sort_lanes(&new.effects, &mut new.keyframes);
+            check(&new)?;
+            if let Some(assets) = check_assets {
+                stored::checked(&new.effects, &new.keyframes, assets)?;
+            }
+            let had = state.layer_groups.clone();
+            put(&mut state.layer_groups, new);
+            few(&state.layer_groups)?;
+            return Ok(Some((stored, Op::RestoreLayers { layers: Vec::new(), gone: Vec::new(), changed: Vec::new(), groups: had, footage: None })));
         }
         Op::GroupRange { group, start, end, split, clips, cues, layers } => {
             if start.is_some() || end.is_some() || *split {
@@ -562,16 +607,18 @@ pub(crate) fn apply(state: &mut State, op: &Op, check_assets: Option<&dyn AssetC
             } else if let Some(g) = state
                 .layer_groups
                 .iter()
-                .find(|g| g.group == *group && (g.hidden || g.locked || !g.keyframes.is_empty()))
+                .find(|g| g.group == *group && (g.hidden || g.locked || !g.keyframes.is_empty() || !g.effects.is_empty()))
             {
                 // An anchor alone does nothing, and goes with the name.
-                let set = if g.keyframes.is_empty() {
+                let set = if !g.effects.is_empty() {
+                    "drawn with effects"
+                } else if g.keyframes.is_empty() {
                     "hidden or locked"
                 } else {
                     "moved by keyframes of its own"
                 };
                 return Err(invalid(format!(
-                    "group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group"
+                    "group {group:?} is {set}, and without it its layers would look or act otherwise; clear that first with set_group, or its effects with remove_effect"
                 )));
             }
             // What is left of a path below the group, on its new place.
@@ -780,6 +827,7 @@ pub(crate) fn edits(op: &Op) -> Option<&str> {
     match op {
         Op::SetGroup { group, anchor, keyframes, .. } if anchor.is_some() || !keyframes.is_empty() => Some(group),
         Op::MoveGroup { group, .. } | Op::TrimGroup { group, .. } | Op::RenameGroup { group, .. } | Op::RemoveGroup { group } => Some(group),
+        Op::AddEffect { group, .. } | Op::UpdateEffect { group, .. } | Op::RemoveEffect { group, .. } => group.as_deref(),
         _ => None,
     }
 }

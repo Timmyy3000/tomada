@@ -22,9 +22,9 @@ pub struct Poser {
     start: Time,
     rate: Time,
     rest: Pose,
-    /// The groups it is in that have keys, the outermost first: their lanes
+    /// The groups it is in that have keys, the outermost first: their paths, their lanes
     /// and the canvas point each turns about.
-    groups: Vec<(Vec<Keyframes>, (f64, f64))>,
+    groups: Vec<(String, Vec<Keyframes>, (f64, f64))>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,9 +88,11 @@ impl Poser {
     /// The same layer moved by the keys of the groups it is in as well.
     pub fn grouped(mut self, state: &State, layer: &Layer) -> Poser {
         let middle = (state.canvas.width as f64 / 2.0, state.canvas.height as f64 / 2.0);
-        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| !g.keyframes.is_empty());
+        // The keys of a group's effects are no matter of its layers.
+        let lanes = |g: &crate::groups::LayerGroup| g.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect::<Vec<_>>();
+        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| !lanes(g).is_empty());
         self.groups = keyed
-            .map(|g| (g.keyframes.clone(), g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y))))
+            .map(|g| (g.group.clone(), lanes(g), g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y))))
             .collect();
         self
     }
@@ -110,11 +112,17 @@ impl Poser {
     }
 
     pub fn at(&self, frame: i64) -> Result<Pose> {
+        self.at_but(frame, &[])
+    }
+
+    /// [`Poser::at`] without the opacity of the groups in `lifted`, which are
+    /// drawn as one picture and faded as that.
+    pub fn at_but(&self, frame: i64, lifted: &[String]) -> Result<Pose> {
         let at = self.seconds(frame)?;
         let mut p = self.rest;
         read(&self.lanes, at, &mut p)?;
         p.by = (p.x - self.rest.x, p.y - self.rest.y);
-        for (lanes, pivot) in &self.groups {
+        for (path, lanes, pivot) in &self.groups {
             let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
             read(lanes, Time::int(frame).over(self.rate)?, &mut g)?;
             g.by = (g.x, g.y);
@@ -123,7 +131,9 @@ impl Poser {
             g.scale = (g.scale.0.min(most), g.scale.1.min(most));
             p.outer = svg::compose(p.outer, g.map());
             p.outer_size *= g.size();
-            p.opacity *= g.opacity;
+            if !lifted.contains(path) {
+                p.opacity *= g.opacity;
+            }
         }
         Ok(p)
     }

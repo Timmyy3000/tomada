@@ -15,6 +15,9 @@
 //! 4. Blur: a group with a blur is composited alone into a float layer wider
 //!    than the canvas, blurred across and down with a Gaussian whose weights
 //!    are worked out here, and laid over the picture.
+//! 5. Scopes: a run of plates and groups that is one picture is drawn onto a
+//!    clear float canvas of its own, and that is laid down once, with the
+//!    effects and the opacity of the whole.
 //!
 //! All colour maths is on sRGB-encoded 8-bit values; targets are never *Srgb.
 
@@ -29,6 +32,7 @@ use crate::image::Rgba;
 use crate::mask_pass;
 use crate::text::Shape;
 
+mod deep;
 mod effects;
 mod window;
 use window::Area;
@@ -135,9 +139,9 @@ impl Plate<'_> {
 }
 
 /// Every effect step of a frame.
-pub fn steps_of<'a>(plates: &'a [Plate], groups: &'a [Group]) -> impl Iterator<Item = &'a Step> {
+pub fn steps_of<'a>(plates: &'a [Plate], groups: &'a [Group], scopes: &'a [Scope]) -> impl Iterator<Item = &'a Step> {
     let joins = plates.iter().filter_map(|p| p.join).map(|(step, _)| step);
-    plates.iter().flat_map(|p| p.steps).chain(joins).chain(groups.iter().filter_map(|g| g.looks.as_ref()).flat_map(|l| &l.steps))
+    scopes.iter().flat_map(|s| &s.steps).chain(plates.iter().flat_map(|p| p.steps).chain(joins).chain(groups.iter().filter_map(|g| g.looks.as_ref()).flat_map(|l| &l.steps)))
 }
 
 /// Cosine and sine of an angle in degrees, exact at every quarter turn.
@@ -215,6 +219,12 @@ struct Finished {
     key: LayerKey,
     plan: window::Plan,
     texture: (TextureKey, wgpu::Texture),
+}
+
+/// One thing in the order in which a frame is drawn.
+enum Drawn {
+    Plate(usize),
+    Stage(usize),
 }
 
 /// A run of groups drawn to one target.
@@ -482,7 +492,22 @@ struct Solo {
     alpha: wgpu::RenderPipeline,
 }
 
+/// A run of plates and groups drawn as one picture: next to each other in the
+/// order in which they are drawn. One scope holds another whole or not at all;
+/// the outer one comes first.
+#[derive(Clone, Debug)]
+pub struct Scope {
+    pub plates: std::ops::Range<usize>,
+    pub groups: std::ops::Range<usize>,
+    /// What is done to the picture. It is as large as the canvas, and its edge goes on past that.
+    pub steps: Vec<Step>,
+    /// Its opacity, which comes last.
+    pub fade: f32,
+}
+
 pub struct Renderer {
+    /// The pipelines that draw onto a scope's canvas, once a frame has a scope.
+    deep: Option<deep::Pipes>,
     asked: Asked,
     /// The layers the last frame drew alone, for the next that has one as it
     /// was. See [`Renderer::forget`].
@@ -747,7 +772,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, compiled: Default::default(), masks })
+        Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -763,19 +788,27 @@ impl Renderer {
     /// error, and no pixels are returned. The renderer is then best dropped:
     /// that gives back all its memory, and a lost device never recovers.
     pub fn render(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Vec<u8>> {
-        let flight = self.launch(width, height, background, plates, groups)?;
+        self.render_in(width, height, background, plates, groups, &[])
+    }
+
+    /// [`Renderer::render`] with runs of them drawn as one picture.
+    pub fn render_in(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Vec<u8>> {
+        let flight = self.launch(width, height, background, plates, groups, scopes)?;
         self.land(flight)
     }
 
     /// Give a frame to the card and return while it is drawn; [`Renderer::land`]
     /// waits for its pixels. The next frame can be launched before this one lands.
-    pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
+    pub fn launch(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
         let faults = self.faults.clone();
         let late = self.injected == Some(GpuFault::LostLate);
         self.asked.start();
         let out = faults.watch(|| {
-            self.compile(effects::files(steps_of(plates, groups)))?;
-            self.draw(width, height, background, plates, groups)
+            self.compile(effects::files(steps_of(plates, groups, scopes)))?;
+            if !scopes.is_empty() && self.deep.is_none() {
+                self.deep = Some(deep::Pipes::new(&self.device, &self.tex_layout, &self.masks));
+            }
+            self.draw(width, height, background, plates, groups, scopes)
         });
         if out.is_err() {
             let before = if self.flying > 0 { "; or the frame before it failed, which was still being drawn" } else { "" };
@@ -861,10 +894,10 @@ impl Renderer {
         Ok(())
     }
 
-    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group]) -> Result<Flight> {
+    fn draw(&mut self, width: u32, height: u32, background: Option<&Rgba>, plates: &[Plate], groups: &[Group], scopes: &[Scope]) -> Result<Flight> {
         self.spent.clear();
         // Which effect files are drawn, in the places where each can say that it ran out of turns.
-        let files = effects::apart_from_each_other(effects::files(steps_of(plates, groups)));
+        let files = effects::apart_from_each_other(effects::files(steps_of(plates, groups, scopes)));
         let told = self.told.as_ref().filter(|_| !files.is_empty());
         let (w, h) = (width, height);
         let clock = crate::timing::start();
@@ -933,11 +966,17 @@ impl Renderer {
         // the picture, exactly as a frame without any blur is drawn. Each
         // blurred group is a stage of its own.
         let mut stages: Vec<Stage> = Vec::new();
-        for group in groups {
+        // The first group of each. No stage lies over the edge of a scope.
+        let mut firsts: Vec<usize> = Vec::new();
+        let edge = |i: usize| scopes.iter().any(|s| !s.groups.is_empty() && (s.groups.start == i || s.groups.end == i));
+        for (i, group) in groups.iter().enumerate() {
             let radius = blur_radius(group.blur);
             match stages.last_mut() {
-                Some(last) if radius == 0 && group.looks.is_none() && !last.alone() && last.over == group.over => last.paints.extend(group.paints.iter()),
-                _ => stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), batches: Vec::new() }),
+                Some(last) if radius == 0 && group.looks.is_none() && !last.alone() && last.over == group.over && !edge(i) => last.paints.extend(group.paints.iter()),
+                _ => {
+                    firsts.push(i);
+                    stages.push(Stage { paints: group.paints.iter().collect(), sigma: group.blur, radius, over: group.over, looks: group.looks.as_ref(), batches: Vec::new() });
+                }
             }
         }
         // A layer drawn alone has a texture of its own, as large as what it can
@@ -1321,6 +1360,50 @@ impl Renderer {
             })
             .collect();
 
+        // Everything that is drawn, in its order, and which stretch of that each scope is.
+        let mut order: Vec<Drawn> = Vec::new();
+        let mut next = 0;
+        for (s, stage) in stages.iter().enumerate() {
+            let over = stage.over.min(plates.len());
+            order.extend((next..over).map(Drawn::Plate));
+            next = next.max(over);
+            order.push(Drawn::Stage(s));
+        }
+        order.extend((next..plates.len()).map(Drawn::Plate));
+        // A canvas for each depth, drawn into by one scope after the other.
+        let mut canvases: Vec<wgpu::Texture> = Vec::new();
+        struct Whole {
+            from: usize,
+            to: usize,
+            canvas: wgpu::TextureView,
+            steps: Vec<effects::Run>,
+            laid: wgpu::BindGroup,
+        }
+        let mut wholes: Vec<Whole> = Vec::new();
+        for scope in scopes {
+            let holds = |d: &Drawn| match d {
+                Drawn::Plate(i) => scope.plates.contains(i),
+                Drawn::Stage(s) => scope.groups.contains(&firsts[*s]),
+            };
+            let (Some(from), Some(last)) = (order.iter().position(holds), order.iter().rposition(holds)) else { continue };
+            let depth = wholes.iter().filter(|w| w.from <= from && last < w.to).count();
+            if canvases.len() <= depth {
+                canvases.push(tex("group", w, h, F::Rgba16Float, LAYER));
+            }
+            let first = canvases[depth].clone();
+            let canvas_view = first.create_view(&Default::default());
+            let make = effects::Make { tex: &scratch, done: &done, buffer: &buffer, bind: &bind, files: &files };
+            let mut turn = effects::Turn::new((w, h), first.clone());
+            let mut steps = Vec::new();
+            self.chain(&scope.steps, &vec![[0, 0, w, h]; scope.steps.len()], &crate::effects::look::Place::whole(w, h), 1.0, &mut turn, &make, &mut steps);
+            let held = turn.last();
+            let uniform = buffer("group", bytemuck::cast_slice(&[0.0f32, 0.0, scope.fade, 0.0, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
+            let laid = bind("group", &self.tex_layout, &uniform, Some(&held.create_view(&Default::default())));
+            // What it was drawn through serves again, but for the canvas: the next scope of this depth starts there.
+            turn.rest().into_iter().chain([held]).filter(|t| *t != first).for_each(&done);
+            wholes.push(Whole { from, to: last + 1, canvas: canvas_view, steps, laid });
+        }
+
         inject(injected, device, &self.faults);
         self.sound()?;
         let clock = crate::timing::add("gpu: make textures and upload", clock);
@@ -1386,7 +1469,7 @@ impl Renderer {
             let uniform = buffer("two clips mixed", bytemuck::cast_slice(&[0f32; 8]), wgpu::BufferUsages::UNIFORM);
             mixes[i] = Some(bind("two clips mixed", &self.tex_layout, &uniform, Some(view)));
         }
-        let draw_plate = |p: &mut wgpu::RenderPass, i: usize| {
+        let draw_plate = |p: &mut wgpu::RenderPass, i: usize, deep: Option<&deep::Pipes>| {
             if matches!(plates.get(i + 1), Some(Plate { join: Some((_, Side::In { with: true })), .. })) {
                 return;
             }
@@ -1395,14 +1478,14 @@ impl Renderer {
             }
             if let Some(mixed) = &mixes[i] {
                 p.set_scissor_rect(0, 0, w, h);
-                p.set_pipeline(&self.paste_pipe);
+                p.set_pipeline(deep.map_or(&self.paste_pipe, |d| &d.paste));
                 p.set_bind_group(0, mixed, &[]);
             } else if let Some(joined) = &joined[i] {
                 p.set_scissor_rect(0, 0, w, h);
-                p.set_pipeline(&self.fade_pipe);
+                p.set_pipeline(deep.map_or(&self.fade_pipe, |d| &d.fade));
                 p.set_bind_group(0, &joined.laid, &[]);
             } else if scissor(p, i) {
-                p.set_pipeline(plate_pipe(&plates[i], false));
+                p.set_pipeline(deep.map_or_else(|| plate_pipe(&plates[i], false), |d| d.plate(&plates[i])));
                 p.set_bind_group(0, &plate_binds[i], &[]);
             } else {
                 return;
@@ -1425,8 +1508,14 @@ impl Renderer {
             }
             effects::draw(&mut enc, &joined.run);
         }
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        // The scopes that begin at a place in the order, the outer ones first, and where they all end or begin.
+        let begins = |at: usize| wholes.iter().enumerate().filter(move |(_, s)| s.from == at).map(|(i, _)| i);
+        let bounds = |at: usize| wholes.iter().any(|s| s.from == at || s.to == at);
+        // Plates next to each other from `at` on, up to the edge of a scope.
+        let run = |at: usize| (at..order.len()).take_while(|i| matches!(order[*i], Drawn::Plate(_)) && (*i == at || !bounds(*i))).count();
         // The plates below every group go down with the background.
-        let mut drawn = stages.first().map_or(plate_binds.len(), |s| s.over.min(plate_binds.len()));
+        let mut at = if begins(0).next().is_some() { 0 } else { run(0) };
         {
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("background"),
@@ -1438,31 +1527,66 @@ impl Renderer {
                 p.set_bind_group(0, bg_bind, &[]);
                 p.draw(0..3, 0..1);
             }
-            for i in 0..drawn {
-                draw_plate(&mut p, i);
+            for drawn in &order[..at] {
+                if let Drawn::Plate(i) = drawn {
+                    draw_plate(&mut p, *i, None);
+                }
             }
         }
         mark(&mut enc, "card: lay background and clips");
-        // The plates from `from` up to `to`, over what is there.
-        let lay = |enc: &mut wgpu::CommandEncoder, from: usize, to: usize| {
-            if to <= from {
-                return;
+        // Those being drawn, the innermost last.
+        let mut open: Vec<usize> = Vec::new();
+        loop {
+            while let Some(whole) = open.last().map(|i| &wholes[*i]).filter(|s| s.to == at) {
+                // It is all there: its effects, and down with it on what it lies on.
+                open.pop();
+                effects::draw(&mut enc, &whole.steps);
+                let (onto, pipe) = match open.last() {
+                    Some(outer) => (&wholes[*outer].canvas, self.deep.as_ref().map_or(&self.fade_pipe, |d| &d.fade)),
+                    None => (&out_view, &self.fade_pipe),
+                };
+                let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("group"), color_attachments: &[attach(onto, wgpu::LoadOp::Load)], ..Default::default() });
+                p.set_pipeline(pipe);
+                p.set_bind_group(0, &whole.laid, &[]);
+                p.draw(0..3, 0..1);
+                drop(p);
+                mark(&mut enc, "card: groups as one picture");
             }
-            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("plates"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
-            for i in from..to {
-                draw_plate(&mut p, i);
+            if at == order.len() {
+                break;
             }
-        };
-        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        for ((stage, plan), alone) in stages.iter().zip(&plans).zip(&alone) {
-            lay(&mut enc, drawn, stage.over.min(plate_binds.len()));
-            drawn = drawn.max(stage.over.min(plate_binds.len()));
-            mark(&mut enc, "card: lay background and clips");
+            for i in begins(at) {
+                drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("group"), color_attachments: &[attach(&wholes[i].canvas, clear)], ..Default::default() }));
+                open.push(i);
+            }
+            // The picture, or the canvas of the innermost scope.
+            let (onto, deep) = match open.last() {
+                Some(i) => (&wholes[*i].canvas, self.deep.as_ref()),
+                None => (&out_view, None),
+            };
+            let s = match order[at] {
+                Drawn::Stage(s) => s,
+                Drawn::Plate(_) => {
+                    let count = run(at);
+                    let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("plates"), color_attachments: &[attach(onto, wgpu::LoadOp::Load)], ..Default::default() });
+                    for drawn in &order[at..at + count] {
+                        if let Drawn::Plate(i) = drawn {
+                            draw_plate(&mut p, *i, deep);
+                        }
+                    }
+                    drop(p);
+                    at += count;
+                    mark(&mut enc, "card: lay background and clips");
+                    continue;
+                }
+            };
+            at += 1;
+            let (stage, plan, alone) = (&stages[s], &plans[s], &alone[s]);
             let making = alone.as_ref().and_then(|a| a.making.as_ref());
             // Where the stage's tiles are composited: the picture, or a layer of its own.
             let (target, pipe, target_bind) = match making {
                 Some(m) => (&m.layer, &self.layer_pipe, &m.ink),
-                None => (&out_view, &self.comp_pipe, &comp_bind),
+                None => (onto, if deep.is_some() { &self.layer_pipe } else { &self.comp_pipe }, &comp_bind),
             };
             if making.is_some() {
                 // Start the layer empty, also when it has no batches to draw.
@@ -1492,9 +1616,14 @@ impl Renderer {
                 effects::draw(&mut enc, &m.steps);
             }
             let (Some(alone), Some(plan)) = (alone, plan) else { continue };
-            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(&out_view, wgpu::LoadOp::Load)], ..Default::default() });
+            let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("paste"), color_attachments: &[attach(onto, wgpu::LoadOp::Load)], ..Default::default() });
             // Without effects there is no opacity to come: the layer as it is.
-            p.set_pipeline(if stage.looks.is_some() { &self.fade_pipe } else { &self.paste_pipe });
+            p.set_pipeline(match (stage.looks.is_some(), deep) {
+                (true, None) => &self.fade_pipe,
+                (false, None) => &self.paste_pipe,
+                (true, Some(d)) => &d.fade,
+                (false, Some(d)) => &d.paste,
+            });
             p.set_bind_group(0, &alone.laid, &[]);
             let [x, y, across, down] = plan.laid.within(&canvas);
             p.set_scissor_rect(x, y, across, down);
@@ -1502,8 +1631,6 @@ impl Renderer {
             drop(p);
             mark(&mut enc, "card: blur layers");
         }
-        lay(&mut enc, drawn, plate_binds.len());
-        mark(&mut enc, "card: lay background and clips");
         // For a viewer of another size, the picture is laid on one of that size as a clip would be.
         let (out_tex, w, h) = match self.view.filter(|view| *view != (w, h)) {
             None => (out_tex, w, h),
@@ -1822,8 +1949,8 @@ mod tests {
         let mut renderer = Renderer::new().unwrap();
         let plain = renderer.render(64, 48, Some(&one), &[], &[]).unwrap();
         let busy = renderer.render(64, 48, Some(&two), &[plate(&one, 3.0)], &[]).unwrap();
-        let first = renderer.launch(64, 48, Some(&one), &[], &[]).unwrap();
-        let second = renderer.launch(64, 48, Some(&two), &[plate(&one, 3.0)], &[]).unwrap();
+        let first = renderer.launch(64, 48, Some(&one), &[], &[], &[]).unwrap();
+        let second = renderer.launch(64, 48, Some(&two), &[plate(&one, 3.0)], &[], &[]).unwrap();
         assert_eq!((first.asked.frames.get(), second.asked.frames.get()), (3, 4));
         assert!(first.asked.textures.get() < second.asked.textures.get());
         assert!(renderer.land(first).unwrap() == plain);
