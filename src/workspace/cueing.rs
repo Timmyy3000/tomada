@@ -38,7 +38,7 @@ impl Workspace {
         let (_, state, _) = store::replay(&conn, Some(expected_revision))?;
         let tl = timeline::of(&state)?;
         let film = ms(timeline::duration(&state)?)?;
-        let spoken = Self::spoken(&conn, &state, &library, order.clip.as_deref())?;
+        let spoken = self.spoken(&conn, &state, &library, order.clip.as_deref())?;
 
         // The stretch: the clip's, and of that what start and end leave.
         let (mut from, mut until) = match &order.clip {
@@ -46,7 +46,11 @@ impl Workspace {
                 let clip = sound_of(tl, id)?;
                 (clip.start, clip.start.plus(clip.duration)?)
             }
-            None => (Time::ZERO, timeline::duration(&state)?),
+            // All of it, with the cues left past its end when it got shorter.
+            None => {
+                let last = tl.captions.iter().flat_map(|c| &c.cues).map(|c| c.end).max().unwrap_or(Time::ZERO);
+                (Time::ZERO, timeline::duration(&state)?.max(last))
+            }
         };
         from = order.start.map_or(from, |t| t.max(from));
         until = order.end.map_or(until, |t| t.min(until));

@@ -136,9 +136,9 @@ fn edit(ws: &mut Workspace, revision: i64, op: Value) {
 fn a_file_is_heard_once_and_kept_with_the_project() {
     let (root, mut ws, media) = project("once");
     let before = ws.project_status(P, None).unwrap();
-    let mut ear = Stand::new(&["Um,", "go", "go", "now."]);
+    let mut ear = Stand::new(&["Uhm,", "go", "go", "now."]);
     let made = ws.transcribe_with(P, &of("talk.wav"), &mut ear).unwrap();
-    near(&made, &[("Um,", 1000, 1400), ("go", 2000, 2400), ("go", 3000, 3400), ("now.", 5000, 5400)]);
+    near(&made, &[("Uhm,", 1000, 1400), ("go", 2000, 2400), ("go", 3000, 3400), ("now.", 5000, 5400)]);
     assert!(!made.reused && made.credit.contains("NVIDIA") && made.credit.contains("CC BY 4.0"));
     let marks: Vec<Option<Mark>> = made.said[0].words.iter().map(|w| if let Heard::Marked(.., m) = w { Some(*m) } else { None }).collect();
     assert_eq!(marks, [Some(Mark::Filler), Some(Mark::Repeat), None, None]);
@@ -161,6 +161,21 @@ fn a_file_is_heard_once_and_kept_with_the_project() {
     // Part of it, by the times it gave.
     let part = ws.transcribe_with(P, &SpeechOrder { start: Some(t(3, 2)), end: Some(Time::int(4)), ..of(&media) }, &mut deaf).unwrap();
     assert_eq!(words(&part).len(), 2);
+    let none = ws.transcribe_with(P, &SpeechOrder { start: Some(Time::int(3000)), ..of(&media) }, &mut deaf).unwrap();
+    assert!(none.said[0].words.is_empty() && none.summary.starts_with("No words in this range"), "{}", none.summary);
+
+    // What this engine may not read any more it says nothing of either: here the file is a link out of its folder.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(root.0.join("inner")).unwrap();
+        std::fs::copy(root.0.join(P), root.0.join("inner").join(P)).unwrap();
+        std::os::unix::fs::symlink(root.0.join("talk.wav"), root.0.join("inner/talk.wav")).unwrap();
+        let mut inner = Workspace::without_cache(root.0.join("inner")).unwrap();
+        for order in [of(&media), SpeechOrder::default(), clip("talk")] {
+            let e = inner.transcribe_with(P, &order, &mut deaf).unwrap_err();
+            assert!(e.code == Code::NotFound && e.message.contains("may not read"), "{e}");
+        }
+    }
 }
 
 #[test]

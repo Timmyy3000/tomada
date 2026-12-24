@@ -12,7 +12,7 @@
 {
   "summary": "4 words from 1.012 s to 5.390 s; filler words: 1, repeats: 1",
   "said": [{ "media": "3f…", "name": "interview.mp4", "words": [
-    ["Um,", 1012, 1390, 96, "filler"], ["go", 2010, 2390, 99, "repeat"], ["go", 3010, 3400, 99], ["now.", 5010, 5390, 87]
+    ["Uh,", 1012, 1390, 96, "filler"], ["go", 2010, 2390, 99, "repeat"], ["go", 3010, 3400, 99], ["now.", 5010, 5390, 87]
   ] }],
   "reused": false,
   "credit": "Speech recognition: NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0"
@@ -21,8 +21,8 @@
 
 - **A word** is `[text, start, end, sure]`, with a mark at the end if there is something to say of it. `start` and `end` are whole thousandths of a second. In an edit, write 1012 as `"1012/1000"`. `sure` is how sure the model was, in percent, of the least sure part of the word.
 - **Times of a file** are on the file's own clock, as `source_in` counts them.
-- **At most 500 words** come at once. `next_start` is there when there are more: ask again with it as `start`. `start` and `end` also pick a part, in the seconds the reply has.
-- **It is heard once.** The words are kept in the project, so asking again is immediate, also in a copy made with `project_export`. It is no edit: no revision, nothing to undo.
+- **At most 500 words** come at once. `next_start` is there when there are more: ask again with it as `start`. `start` and `end` also pick a part, in seconds: 12 or `"25/2"`, not the thousandths the words have.
+- **It is heard once.** The words are kept in the project, so asking again is immediate, also in a copy made with `project_export`. It is no edit: no revision, nothing to undo. Older versions of Tomada open such a project and pass the words by.
 - **A long file takes a while**: about a third of its length on four processor cores. What was heard is kept every two minutes, so after a cancel the next call goes on from there.
 
 ## As the timeline plays it
@@ -38,11 +38,13 @@ With neither `media` nor `clip` they are the words of every clip that is heard, 
 
 A word that an edge of a clip goes through belongs to the clip that plays half of it or more, and is marked `cut`.
 
+To caption what is said, see [captions from speech](captions.md#captions-from-speech).
+
 ## Marks
 
 | Mark | |
 | --- | --- |
-| `filler` | A sound of thinking, such as um or uh. |
+| `filler` | A sound of thinking, such as uh or ähm. Um and er are words in German, Dutch, Portuguese and Danish, so they are marked only where the words around them are English. |
 | `repeat` | The next word is the same, at once. |
 | `broken_off` | The model wrote it as a word that was not finished. |
 | `cut` | An edge of the clip goes through it. |
@@ -55,7 +57,7 @@ Between two words, where `end` of one and `start` of the next are apart. The mod
 
 ## The download
 
-The first call is refused with the size of the download, about 0.7 GB, and a phrase. Ask the user, and when they agree call again with `download` set to that phrase, word for word. It works as for [cutouts](cutouts.md#the-models): every file is checked by SHA-256 and kept only when all passed, in the same folder, once for all projects on the computer. Nothing is loaded from the network after that.
+The first call is refused with the size of the download, about 0.7 GB, and a phrase. Ask the user, and when they agree call again with `download` set to that phrase, word for word. It works as for [cutouts](cutouts.md#the-models): every file is checked by SHA-256 before it is used, in the same folder, once for all projects on the computer. Nothing is loaded from the network after that. A download that is cut off is no loss: the same call again, with the same phrase, goes on where it stopped.
 
 | | For | Licence |
 | --- | --- | --- |

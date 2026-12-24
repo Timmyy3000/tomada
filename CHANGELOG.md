@@ -1,8 +1,13 @@
 # Changelog
 
+## Unreleased, with contract 0.57.0
+
+- **Captions from speech.** `captions_make` turns what `transcribe` heard into captions, broken where a person would break them, for the film, a clip or a stretch, in one edit you can undo. A few words at a time for vertical video. Captions you have stay, and after a cut they can be made again with your corrections. See [captions](docs/captions.md#captions-from-speech).
+
 ## Unreleased, with contract 0.53.0
 
 - **Your agent can find what is said.** `transcribe` writes down a recording word by word, with a time for each word and how sure it is, on your own computer. The words follow a clip through cuts, moves and changes of speed. The first use asks before it downloads the speech model, about 0.7 GB, once for all your projects. See [speech](docs/speech.md).
+- A model download that is cut off, for speech or cutouts, goes on where it stopped.
 - Speech recognition by NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0.
 
 ## Unreleased, with contract 0.52.0

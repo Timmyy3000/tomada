@@ -15,6 +15,8 @@ const SHORT_PAUSE: i64 = 700;
 /// How long a cue stays after its last word, and a gap to the next too short to see.
 const LINGER: i64 = 250;
 const FLICKER: i64 = 250;
+/// No word takes longer: over music the end of one can be put seconds late.
+const LONGEST_WORD: i64 = 1500;
 
 pub struct Word {
     pub text: String,
@@ -51,6 +53,8 @@ const LEANING: &[&str] = &[
     "a", "an", "the", "of", "to", "in", "on", "at", "and", "or", "but", "with", "for", "from", "by", "as", "if", "so", "my", "your", "his", "her", "its", "our", "their", "is", "are", "was", "were", "i", "we", "you", "he", "she", "they", "that", "this", "not", "very",
     "der", "die", "das", "ein", "eine", "und", "zu", "mit", "le", "la", "les", "de", "du", "des", "un", "une", "et", "el", "los", "las", "y", "il", "e", "o", "het", "een", "en", "van",
 ];
+/// Words that begin a part of a sentence: a good place to break is before them.
+const BEGINNING: &[&str] = &["and", "but", "or", "because", "so", "which", "who", "when", "where", "while", "if", "then", "und", "aber", "weil", "dass", "et", "mais", "que", "y", "pero", "porque", "maar", "omdat"];
 /// Ends in a dot and ends no sentence.
 const SHORTENED: &[&str] = &["mr.", "mrs.", "ms.", "dr.", "st.", "prof.", "e.g.", "i.e.", "vs.", "no."];
 
@@ -68,16 +72,24 @@ fn broken_after(words: &[Word], i: usize) -> f64 {
     }
     let pause = words.get(i + 1).map_or(i64::MAX, |n| n.start - word.end);
     let mut cost = match pause {
-        _ if word.text.ends_with([',', ';', ':', '–', '—']) => 4.0,
+        _ if word.text.ends_with([',', ';', ':', '–', '—']) => 3.0,
         300.. => 5.0,
-        150.. => 9.0,
-        _ => 14.0,
+        150.. => 10.0,
+        _ => 16.0,
     };
-    let bare: String = word.text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-    if LEANING.contains(&bare.as_str()) {
+    let bare = |w: &Word| -> String { w.text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect() };
+    if cost > 4.0 && words.get(i + 1).is_some_and(|n| BEGINNING.contains(&bare(n).as_str())) {
+        cost *= 0.5;
+    }
+    if LEANING.contains(&bare(word).as_str()) {
         cost += 8.0;
     }
     cost
+}
+
+/// When a word was said to its end.
+fn spoken(w: &Word) -> i64 {
+    w.end.min(w.start + LONGEST_WORD)
 }
 
 /// How wide each word is drawn, and a space.
@@ -139,7 +151,7 @@ pub fn make(words: &[Word], taken: &[(i64, i64)], rules: &Rules, measure: &mut d
             }
             until += 1;
         }
-        divide(&words[first..until], rules, measure, &mut |a, b, text| out.push(Made { text, start: words[first + a].start, end: words[first + b - 1].end, first: first + a, until: first + b }));
+        divide(&words[first..until], rules, measure, &mut |a, b, text| out.push(Made { text, start: words[first + a].start, end: spoken(&words[first + b - 1]), first: first + a, until: first + b }));
         first = until;
     }
     times(&mut out, words, taken, rules);
@@ -155,16 +167,18 @@ fn divide(words: &[Word], rules: &Rules, measure: &mut dyn FnMut(&str) -> f64, e
     for b in 1..=n {
         let mut least = (f64::INFINITY, b - 1, b);
         for a in (0..b).rev() {
-            let speech = words[b - 1].end - words[a].start;
+            let speech = spoken(&words[b - 1]) - words[a].start;
             if b - a > 1 && (speech > MOST || rules.words.is_some_and(|w| b - a > w)) {
                 break;
             }
             let Some((second, mut cost)) = lines(words, &ruler, rules, a, b) else { break };
-            cost += 10.0 + if b < n { broken_after(words, b - 1) } else { 0.0 };
-            cost += 6.0 * words[a..b - 1].iter().filter(|w| ends(&w.text)).count() as f64;
+            cost += 5.0 + if b < n { broken_after(words, b - 1) } else { 0.0 };
+            // A sentence that begins in a cue should end there too.
+            let whole = b == n || ends(&words[b - 1].text);
+            cost += words[a..b - 1].iter().filter(|w| ends(&w.text)).count() as f64 * if whole { 4.0 } else { 20.0 };
             match rules.words {
                 // As many as there may be, but for the last.
-                Some(w) => cost += 2.0 * (w - (b - a)) as f64,
+                Some(w) => cost += 2.0 * (w - (b - a)) as f64 + if w > 1 && b - a == 1 { 4.0 } else { 0.0 },
                 None => {
                     let shown = words.get(b).map_or(i64::MAX, |next| next.start - words[a].start);
                     if shown < LEAST {
@@ -268,12 +282,12 @@ mod tests {
     #[test]
     fn cues_end_where_a_person_would_end_them() {
         let talk = said("I only can get this function because all the people that preceded me did an excellent job, and we have built up a lot of expertise in the European Astronaut Corps. We have our own transportation vehicle.");
-        let made = cut(&talk, &[], &rules(38));
+        let made = cut(&talk, &[], &rules(40));
         assert_eq!(
             texts(&made),
             [
-                "I only can get this function because\nall the people that preceded me",
-                "did an excellent job,",
+                "I only can get this function",
+                "because all the people that preceded\nme did an excellent job,",
                 "and we have built up a lot of expertise\nin the European Astronaut Corps.",
                 "We have our own transportation vehicle."
             ]
@@ -290,6 +304,9 @@ mod tests {
         assert_eq!(made[0].start, 1000);
         // Nothing is left on screen for long after it was said.
         assert_eq!(made[1].end, 1000 + 350 + 2000 + 5 * 350 + 500 - 50 + LINGER);
+        let mut late = said("Bye.");
+        late[0].end = 9000;
+        assert_eq!(cut(&late, &[], &rules(38))[0].end, 1000 + LONGEST_WORD + LINGER);
         // Up to the end of the film and no further.
         let end = cut(&said("Bye."), &[], &Rules { end: 1500, ..rules(38) });
         assert_eq!((end[0].start, end[0].end), (700, 1500));
@@ -318,7 +335,7 @@ mod tests {
         two[3].place = 1;
         let made = cut(&two, &[], &Rules { places: vec![Some((900, 1650)), Some((1650, 2400))], ..rules(38) });
         assert_eq!(texts(&made), ["one two", "three four"]);
-        assert_eq!((made[0].end, made[1].start, made[1].end), (1650, 1700, 2400));
+        assert_eq!((made[0].end, made[1].start, made[1].end), (1650, 1650, 2400));
     }
 
     /// A line is held to what the canvas has room for, and long words are not lost.
