@@ -319,6 +319,12 @@ impl Warm {
         self.playing && !self.arriving
     }
 
+    /// The most frames one of the kept decoders has to read for these, when there is one for each.
+    fn furthest(&self, wanted: &[Want]) -> Option<i64> {
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        assign(&kept, wanted).into_iter().zip(wanted).try_fold(0, |most, (i, want)| Some(most.max(kept[i?].0.away(want.of, want.frame)?)))
+    }
+
     /// For which of these frames a decoder is kept that need not be waited for, each with one of its own.
     fn show(&self, wanted: &[Want]) -> Vec<bool> {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
@@ -1054,6 +1060,10 @@ pub struct Workspace {
     live_shares: (u64, usize, usize),
     /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
     from_small: HashSet<(String, bool)>,
+    /// How large the live preview is shown.
+    live_view: Option<(u32, u32)>,
+    /// Media in which going on further ahead takes longer than reading up to there.
+    no_leap: HashSet<String>,
     /// Pictures that stand still in a playing live preview: there is no room for a decoder of their clips.
     standing: Frames,
     /// Shapes of masks as the live preview showed them last.
@@ -1065,7 +1075,7 @@ pub struct Workspace {
     /// Small copies of footage, for the first look at a new place of a live preview.
     small: Small,
     /// Which of them the film needs and at which of its frames: by project and revision.
-    small_plan: Option<(String, i64, live::Plan)>,
+    small_plan: Option<(String, i64, Option<(u32, u32)>, live::Plan)>,
     /// Set for one frame of a live preview: the source frames to draw it from.
     soft: Option<HashMap<(String, i64), Arc<image::Rgba>>>,
 }
@@ -1949,7 +1959,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), live_view: None, no_leap: HashSet::new(), standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.

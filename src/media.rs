@@ -11,6 +11,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1049,6 +1050,30 @@ pub fn reach(pixels: usize) -> i64 {
     WARM_REACH.min(WARM_BYTES / (pixels as i64 * 3).max(1))
 }
 
+thread_local! {
+    static WAITED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// How long this thread has waited for decoders since it last asked.
+pub fn waited() -> Duration {
+    WAITED.take()
+}
+
+/// Counts the time until it is dropped as waiting for a decoder.
+struct Waits(std::time::Instant);
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits(std::time::Instant::now())
+    }
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        WAITED.set(WAITED.get() + self.0.elapsed());
+    }
+}
+
 /// What a decoder is started with, to start it again.
 struct Run {
     file: PathBuf,
@@ -1297,6 +1322,7 @@ impl FrameReader {
         if self.at != index && !self.reaches(index) && self.run.among.is_some() {
             return Err(err(format!("source frame {index} was not asked for")));
         }
+        let _waits = (self.at < index).then(Waits::default);
         if let Some(aside) = &self.aside {
             aside.note.wants(index);
             if self.at < index {

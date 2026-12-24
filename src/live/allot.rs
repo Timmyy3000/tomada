@@ -17,7 +17,7 @@ pub struct Need {
     pub pixels: u64,
     /// How much there is to decode, in processor threads: see [`budget::load`].
     pub load: f64,
-    /// The pixels of the canvas it takes at its largest.
+    /// The pixels it takes on the screen at its largest.
     pub shown: f64,
     /// Whether that is no more than a small copy has. None: it cannot be shown from one.
     pub fits_copy: Option<bool>,

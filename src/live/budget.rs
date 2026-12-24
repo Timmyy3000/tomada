@@ -22,9 +22,10 @@ pub fn load(rate: f64, pixels: u64, bits: f64) -> f64 {
     rate * (pixels as f64 * 3.6e-9 + bits * 8.5e-9)
 }
 
-/// As much of that as a live preview may count on: three quarters of what there is.
+/// As much of that as a live preview may count on: half of what there is. Two threads of one core
+/// do little more than one, and the film is drawn and heard besides.
 pub fn cores() -> f64 {
-    std::thread::available_parallelism().map_or(2.0, |n| n.get() as f64) * 0.75
+    std::thread::available_parallelism().map_or(2.0, |n| n.get() as f64) / 2.0
 }
 
 /// What each may hold, in bytes.

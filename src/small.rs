@@ -178,6 +178,12 @@ impl Small {
         picture(&jpeg)
     }
 
+    /// Whether every frame from `first` to `last` is copied.
+    pub fn whole(&self, media: &str, first: i64, last: i64) -> bool {
+        let kept = self.desk.look();
+        (first..=last).all(|frame| kept.frames.contains_key(&(media.to_string(), frame)))
+    }
+
     /// Whether the copy of a source frame is being made, or will be.
     pub fn coming(&self, media: &str, frame: i64) -> bool {
         let first = frame.div_euclid(PIECE) * PIECE;

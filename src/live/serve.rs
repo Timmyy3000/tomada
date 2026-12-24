@@ -31,6 +31,13 @@ const BACK: i32 = 8;
 /// While the clock is ahead of the picture, the most frames that are left out between two
 /// that are drawn, so that the picture moves while it catches up. More when drawing alone takes longer.
 const STRIDE: i32 = 4;
+/// And where the decoders are what it waits for, and they are hardly faster than the film: they
+/// have to read every frame, so the more are left out the longer the next one takes.
+const SLOW: i32 = 12;
+/// How much of the film's own time the decoders may take to count as slow.
+const KEEPS_UP: f64 = 0.8;
+/// Frames a decoder reads in a moment.
+const NEAR: i64 = 12;
 /// How long the picture may stay more than half a second behind before the
 /// clips are opened anew further on, for the clock to come to.
 const BEHIND: Duration = Duration::from_millis(300);
@@ -532,6 +539,7 @@ impl Answered {
     fn new(ws: &mut Workspace, project: &str, id: i32, revision: i64, view: (u32, u32), heard: f64) -> Result<Answered> {
         stall::stage("reading the project");
         let begun = now();
+        ws.live_view(view);
         let film = ws.live_film(project, Some(revision))?;
         Ok(Answered { film, id, view, heard, begun, read: now() })
     }
@@ -599,6 +607,9 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     // The furthest the clock has been, and when the last frame was begun.
     let mut furthest = opened.way.at(desk);
     let mut before = Instant::now();
+    // And which that was.
+    let mut last = k;
+    crate::media::waited();
     // The last frame clips were looked for ahead from.
     let mut looked: Option<i32> = None;
     // Since when the picture is far behind, and where it will go on instead.
@@ -619,8 +630,11 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
         }
         furthest = furthest.max(at);
         // By the time and not by the clock, which may have leapt.
-        let took = (before.elapsed().as_secs_f64() * f64::from(second)) as i32;
+        let took = before.elapsed().as_secs_f64() * f64::from(second);
         before = Instant::now();
+        let waited = crate::media::waited().as_secs_f64() * f64::from(second);
+        let (drawn, reads) = ((took - waited).max(0.0) as i32, waited / f64::from((k - 1 - last).max(1)));
+        last = k - 1;
         if start {
             k = k.max(at);
         } else if at > k {
@@ -628,21 +642,30 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             let late = at - k;
             behind = if late > second / 2 { behind.or_else(|| Some(Instant::now())) } else { None };
             if leap.is_none() && behind.is_some_and(|since| since.elapsed() > BEHIND) && refused.is_none_or(|at| at.elapsed() > REFUSED) {
-                // Reading on does not catch up. Decoders for a place the clock is still to come to have the time to start.
+                // Reading on does not catch up. From small copies it does, where they are there. Otherwise decoders
+                // for a place the clock is still to come to have the time to start.
                 let place = at + second;
-                if i64::from(place) < to.film.frames && ws.live_leap(&to.film, i64::from(place)).unwrap_or(false) {
+                if ws.live_fall(&to.film, i64::from(k)).unwrap_or(false) {
+                    (behind, looked) = (None, None);
+                } else if i64::from(place) < to.film.frames && ws.live_leap(&to.film, i64::from(place)).unwrap_or(false) {
                     leap = Some(place);
                 } else {
                     refused = Some(Instant::now());
                 }
             }
-            k = if leap.is_none() && late > 2 * second { at } else { k + stride(late, took) };
+            let far = leap.is_none() && late > second / 2;
+            let there = far && (late > 2 * second && reads < KEEPS_UP || ws.live_away(&to.film, i64::from(at)).is_some_and(|n| n <= NEAR));
+            k = if there { at } else { k + stride(late, drawn, reads) };
         } else {
             behind = None;
         }
         if let Some(place) = leap.filter(|place| at >= *place || k >= *place) {
             // Those behind go on until the others have a picture, but not for ever.
-            if k >= place || at > place + 2 * second || ws.live_there(&to.film, i64::from(place)) {
+            let there = ws.live_there(&to.film, i64::from(place));
+            if k >= place || at > place + 2 * second || there {
+                if !there {
+                    ws.live_leapt_short(&to.film, i64::from(place));
+                }
                 (k, leap, looked, behind) = (k.max(place), None, None, None);
             }
         }
@@ -681,10 +704,11 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
     }
 }
 
-/// How many frames to go on by when the clock is `late` frames ahead and the last one
-/// took as long as `took` frames last. The decoders read past what is left out.
-fn stride(late: i32, took: i32) -> i32 {
-    late.min(took.max(STRIDE))
+/// How many frames to go on by when the clock is `late` frames ahead, to draw one took as long as
+/// `drawn` frames last, and the decoders took `reads` of a frame's time for each. They read past what is left out.
+fn stride(late: i32, drawn: i32, reads: f64) -> i32 {
+    let most = if reads < KEEPS_UP { (f64::from(drawn) / (1.0 - reads)).ceil() as i32 } else { drawn.max(SLOW) };
+    late.min(most.max(STRIDE))
 }
 
 /// In milliseconds since 1970.
@@ -717,11 +741,13 @@ mod tests {
 
     #[test]
     fn a_late_picture_moves_while_it_catches_up() {
-        assert_eq!([stride(3, 1), stride(24, 1), stride(24, 12), stride(5, 40)], [3, 4, 12, 5]);
+        assert_eq!([stride(3, 1, 0.0), stride(24, 1, 0.0), stride(24, 12, 0.0), stride(5, 40, 0.0)], [3, 4, 12, 5]);
+        // Reading takes most of a frame's time: further on at once. It takes all of it or more: never further and further.
+        assert_eq!([stride(60, 6, 0.5), stride(60, 1, 1.2), stride(60, 20, 1.2)], [12, SLOW, 20]);
         // Drawing takes half a frame's time: from two seconds behind it is there within one.
         let (mut k, mut at, mut drawn) = (0, 60, 0);
         while k < at {
-            k += stride(at - k, 1) + 1;
+            k += stride(at - k, 1, 0.0) + 1;
             drawn += 1;
             at += drawn % 2;
         }
