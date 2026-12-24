@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - run: rustup toolchain install 1.94.0 --profile minimal && rustup default 1.94.0
       - run: cargo build
       - run: ./target/debug/float-probe 2>&1 | tee probe.txt; grep -q "PROBE done" probe.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
