@@ -6,7 +6,7 @@ import { Select } from "../../components/Select";
 import { Slider } from "../../components/Slider";
 import { Switch } from "../../components/Switch";
 import { clipEnd } from "../../domain/edits";
-import { backwards, behindHold, groupOf, holds, laterThan, lasting, lengths, nextPercent, percent, played, SPEEDS } from "../../domain/speed";
+import { anyLater, backwards, behindHold, groupOf, holds, laterThan, lasting, lengths, nextPercent, percent, played, SPEEDS } from "../../domain/speed";
 import type { Clip, Project } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { holdAt, holdTime, setHoldTime, setLength, setSpeed, turn, usePush } from "../timeline/speedEdits";
@@ -30,7 +30,7 @@ export function SpeedSection({ project, clip, name, picture, disabled }: { proje
   const [wait, setWait] = useState(holdTime);
   const say = (why: string | null) => void (why && api.getState().notify(why));
 
-  const later = (holds(clip) ? behindHold(seq, clip) : laterThan(seq, groupOf(seq, clip))).length > 0 && (
+  const later = anyLater(holds(clip) ? behindHold(seq, clip) : laterThan(seq, groupOf(seq, clip))) && (
     <PropertyRow label="Later clips">
       <Select
         label="Later clips"

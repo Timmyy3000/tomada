@@ -1,5 +1,5 @@
 import { cuesOf } from "./captions";
-import { layersAfter } from "./layerEdits";
+import { groupChange, groupsAfter, layersAfter } from "./layerEdits";
 import { groupsOf, withGroups, within, type Layer, type LayerTargets } from "./layers";
 import type { Clip, Cue, Frames, Id, Sequence } from "./types";
 
@@ -109,6 +109,15 @@ export function partShift(seq: Sequence, part: Part, by: Frames): { by: Frames; 
   return { by };
 }
 
+/** Whether a group can lie `by` from where it is. Judged by where it comes to, as the engine does: it can pass over others. */
+function fits(seq: Sequence, path: string, by: Frames): boolean {
+  const split = <T extends { group?: string }>(all: readonly T[]) => [all.filter((o) => within(o.group, path)), all.filter((o) => !within(o.group, path))] as const;
+  const free = <T extends Clip | Cue>(mine: readonly T[], others: readonly T[], until: (o: T) => Frames) => mine.every((m) => others.every((o) => until(o) <= m.start + by || o.start >= until(m) + by));
+  const [clips, others] = split(seq.clips);
+  const [cues, spoken] = split(cuesOf(seq));
+  return [...clips, ...cues].every((o) => o.start + by >= 0) && clips.every((c) => free([c], others.filter((o) => o.trackId === c.trackId), end)) && free(cues, spoken, (c) => c.end);
+}
+
 /** The longest name the engine takes. */
 const LONGEST = 64;
 const taken = (seq: Sequence) => new Set([...seq.clips, ...cuesOf(seq), ...(seq.layers ?? [])].flatMap((o) => top(o.group) ?? []).concat((seq.layerGroups ?? []).map((g) => top(g.path)!)));
@@ -143,6 +152,21 @@ function inGroup<T extends Grouped>(o: T, group: string | undefined): T {
   return (group === undefined ? rest : { ...rest, group }) as T;
 }
 
+/** The film with these clips, captions, text and graphics so much later, and the keys of the groups that go whole. */
+export function shifted(seq: Sequence, goes: (o: { id: Id; group?: string }) => boolean, by: Frames): Sequence {
+  let now = seq;
+  const act = { do: "shift", by } as const;
+  for (const b of groupsOf(seq.layers ?? [], seq.fps)) {
+    const mine = b.layers.filter(goes);
+    if (mine.length === b.layers.length) {
+      const change = b.group === undefined ? null : groupChange(now, b.group, act);
+      now = { ...now, layers: layersAfter(now, mine.map((l) => l.id), act, b.group), ...(change && change !== "nothing" && now.layerGroups ? { layerGroups: groupsAfter(now.layerGroups, b.group!, change) } : {}) };
+    } else for (const l of mine) now = { ...now, layers: layersAfter(now, [l.id], act) };
+  }
+  const clips = seq.clips.map((c) => (goes(c) ? { ...c, start: c.start + by } : c));
+  return { ...now, clips, ...(seq.captions ? { captions: { ...seq.captions, cues: seq.captions.cues.map((c) => (goes(c) ? { ...c, start: c.start + by, end: c.end + by } : c)).sort((a, b) => a.start - b.start) } } : {}) };
+}
+
 /** The film after one of these, as the engine does it. */
 export function applyPartOp(seq: Sequence, op: PartOp): Sequence {
   const cues = seq.captions && ((f: (c: Cue) => Cue | null) => ({ captions: { ...seq.captions!, cues: seq.captions!.cues.flatMap((c) => f(c) ?? []) } }));
@@ -159,13 +183,8 @@ export function applyPartOp(seq: Sequence, op: PartOp): Sequence {
       return regrouped({ ...seq, clips: seq.clips.map((c) => inGroup(c, now(c.group))), ...cues?.((c) => inGroup(c, now(c.group))), ...(seq.layers ? { layers: seq.layers.map((l) => inGroup(l, now(l.group))) } : {}), ...(groups ? { layerGroups: groups } : {}) });
     }
     case "moveGroup": {
-      const part = partNamed(seq, op.path);
-      const by = part ? partShift(seq, part, op.delta).by : 0;
-      if (!part || !by) return seq;
-      const mine = (o: Grouped) => within(o.group, op.path);
-      const bars = groupsOf(seq.layers ?? [], seq.fps).filter((b) => mine(b.layers[0]!));
-      const layers = bars.length ? { layers: bars.reduce((now, b) => layersAfter({ ...seq, layers: now }, b.layers.map((l) => l.id), { do: "shift", by }, b.group), seq.layers!) } : {};
-      return { ...seq, clips: seq.clips.map((c) => (mine(c) ? { ...c, start: c.start + by } : c)), ...cues?.((c) => (mine(c) ? { ...c, start: c.start + by, end: c.end + by } : c)), ...layers };
+      if (!op.delta || !fits(seq, op.path, op.delta)) return seq;
+      return shifted(seq, (o) => within(o.group, op.path), op.delta);
     }
     case "groupState": {
       const others = (seq.layerGroups ?? []).filter((g) => g.path !== op.path);

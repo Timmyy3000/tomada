@@ -2,11 +2,13 @@ import { ripplePlan } from "../../../features/timeline/editMath";
 import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { EditorShell } from "../../../app/EditorShell";
-import { sequenceDuration, withLinked, type EditOp } from "../../../domain/edits";
+import { applyEdit, sequenceDuration, withLinked, type EditOp } from "../../../domain/edits";
 import { radiusTarget } from "../../../domain/properties";
 import type { LayerAct } from "../../../domain/layerEdits";
-import type { Clip, Project } from "../../../domain/types";
+import type { Clip, Project, Sequence } from "../../../domain/types";
 import { partsOf } from "../../../domain/parts";
+import { behindHold } from "../../../domain/speed";
+import { shiftOps } from "../../../features/timeline/speedEdits";
 import { plainError } from "../errors";
 import { captionTrack } from "../../../domain/captions";
 import { insertOps } from "../../../features/timeline/editMath";
@@ -909,6 +911,62 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect(keys()).toEqual([[0, 100], [8, 30]]);
     await apply({ type: "keyframe", clipId: id, target, at: 8, remove: true });
     expect(keys()).toEqual([[0, 100]]);
+  });
+
+  it("knows what goes along when a clip before a group, or in one, lasts longer or holds a frame (0.52.0)", async () => {
+    await fresh();
+    if (a.unsupported("group")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const mcp = new McpClient(await spawnEngine(BIN!, root).then((t) => (procs.push(t), t)));
+    await mcp.initialize();
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
+    const text = (id: string, start: string) => ({ op: "add_text", id, text: id, font: "DM Sans 700", size_px: 60, x: 900, y: 500, start, duration: "1/2" });
+    const sound = (id: string, track: number, start: string) => ({ op: "add_clip", id, media: clip().id, stream: "audio", track, start, source_in: "0", duration: "1" });
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, ops: [sound("music", 1, "7/6"), sound("free", 1, "4"), text("title", "3/2"), text("own", "5/6"), text("logo", "1")] });
+    project = await a.openProject(project.id);
+    const [v] = project.sequence.clips.filter((c) => c.trackId === "V1");
+    for (const at of [20, 40]) await apply({ type: "split", clipIds: [project.sequence.clips.filter((c) => c.trackId === "V1").sort((x, y) => y.start - x.start)[0]!.id], at });
+    await apply({ type: "setCaptions", captions: captionTrack([[5, 9], [22, 30], [42, 50], [85, 95]].map(([start, end], i) => ({ id: `q${i}`, start: start!, end: end!, text: `${i}` }))) });
+    const from = (start: number) => project.sequence.clips.filter((c) => c.start === start && !["music", "free"].includes(c.id)).map((c) => c.id);
+    await apply({ type: "group", path: "fight", clipIds: [...from(40), "music"], cueIds: ["q2"], layerIds: ["title"] });
+
+    /** Where everything is: the halves of a cut clip have names of the engine's own. */
+    const places = (s: Sequence) => ({
+      clips: s.clips.map((c) => `${c.trackId} ${c.start}+${c.duration}${c.speed === undefined ? "" : ` at ${c.speed}`}`).sort(),
+      beside: Object.fromEntries([...s.captions!.cues, ...s.layers!].map((o) => [o.id, [o.start, o.end]])),
+    });
+    /** What the app says will be is what the engine makes of it; and undone, it is as it was. */
+    const same = async (...ops: EditOp[]) => {
+      const before = project;
+      for (const op of ops) {
+        const said = places(applyEdit(project.sequence, op, () => 60));
+        await apply(op);
+        expect(places(project.sequence)).toEqual(said);
+      }
+      const after = places(project.sequence);
+      for (const _ of ops) await a.undo(project.id);
+      project = await a.openProject(project.id);
+      expect(places(project.sequence)).toEqual(places(before.sequence));
+      return after;
+    };
+    const slower = (clipId: string, duration = 40): EditOp => ({ type: "speed", clipId, duration, backwards: false, push: true });
+    // Before the group, in none: all of the group goes along, and what is beside it stays.
+    const second = project.sequence.clips.find((c) => c.trackId === "V1" && c.start === 20)!.id;
+    expect((await same(slower(second))).beside).toMatchObject({ q1: [22, 30], q2: [62, 70], q3: [85, 95], title: [65, 80], own: [25, 40], logo: [30, 45] });
+    await same(slower(second, 10));
+    await same({ type: "hold", clipId: second, at: 30, duration: 15 });
+    // In a group itself: of that goes what begins later, and all later captions.
+    await apply({ type: "group", path: "talk", clipIds: [...from(0), ...from(20)], cueIds: ["q0", "q1"], layerIds: ["own"] });
+    expect((await same(slower(v!.id))).beside).toMatchObject({ q0: [5, 9], q1: [42, 50], q2: [62, 70], q3: [105, 115], own: [45, 60], title: [65, 80], logo: [30, 45] });
+    await same(slower(v!.id, 10));
+    // And a held frame that is made longer, or shorter, as the app sends it.
+    await apply({ type: "hold", clipId: v!.id, at: 10, duration: 15 });
+    const hold = project.sequence.clips.find((c) => c.speed === 0)!;
+    for (const by of [12, -6]) {
+      const trim: EditOp = { type: "trim", clipId: hold.id, edge: "end", delta: by };
+      const move = shiftOps(behindHold(project.sequence, hold), by, sequenceDuration(project.sequence));
+      await same({ type: "batch", ops: by > 0 ? [...move, trim] : [trim, ...move] });
+    }
   });
 
   it("makes a part of the film, moves, names, hides and locks it, and takes it apart (0.52.0)", async () => {

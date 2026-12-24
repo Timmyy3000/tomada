@@ -45,6 +45,7 @@ describe("engine errors in plain words", () => {
       says('group "Boss fight" has captions in it or behind it, and the caption track is locked; unlock it with set_caption_track first'),
       says('group "Boss fight" is locked; unlock it first with set_group, locked false, in an op of its own'),
     ];
+    expect(says('cues cannot overlap: cue "q3" runs from 11/6 s to 2 s and cue "q2" from 19/10 s to 13/6 s once every operation is done. Move or shorten one of them in the same edit')).toBe("A caption would land on another one. Move or shorten one of them first.");
     expect(out).toEqual([
       "“Boss fight” can’t go there: another clip or caption is in the way, or the film begins.",
       "The group “Boss fight” is locked. Unlock it first.",

@@ -1,6 +1,7 @@
 import { create, type StoreApi } from "zustand";
-import { clipEnd, type EditOp } from "../../domain/edits";
-import { backwards, behindHold, groupOf, holds, lasting, percent, speedProblem, type SpeedOp } from "../../domain/speed";
+import { clipEnd, sequenceDuration, type EditOp } from "../../domain/edits";
+import { within } from "../../domain/layers";
+import { backwards, behindHold, groupOf, holds, lasting, percent, speedProblem, type Later, type SpeedOp } from "../../domain/speed";
 import { framesText } from "../../domain/time";
 import type { Clip, Frames, Id } from "../../domain/types";
 import type { EditorStore } from "../../state/store";
@@ -30,6 +31,24 @@ export const setSpeed = (api: Api, clip: Clip, name: string, to: number, push: b
 export const turn = (api: Api, clip: Clip, name: string, push: boolean) =>
   speed(api, clip, { duration: clip.duration, backwards: !backwards(clip), push }, `Turned ${name} to play ${backwards(clip) ? "forwards" : "backwards"}`, `Turn ${name} round`);
 
+/**
+ * `later` moved by `by`, as edits. Groups go as groups. Between two edits nothing may lie over anything: where a group and
+ * others have to pass by each other, all go past the end of the film first and come back to their places.
+ */
+export function shiftOps({ clips, cues, layers, groups }: Later, by: Frames, film: Frames): EditOp[] {
+  if (!by) return [];
+  const alone = <T extends { group?: string }>(all: readonly T[]) => all.filter((o) => !groups.some((g) => within(o.group, g)));
+  const clipIds = alone(clips).map((c) => c.id);
+  const move = (delta: Frames): EditOp[] => [...(clipIds.length ? [{ type: "move" as const, clipIds, delta }] : []), ...groups.map((path) => ({ type: "moveGroup" as const, path, delta }))];
+  const beside: EditOp[] = [
+    // The furthest first, so that none comes over the next on the way.
+    ...alone(cues).sort((a, b) => (b.start - a.start) * Math.sign(by)).map((c) => ({ type: "cueTime" as const, cueId: c.id, start: c.start + by, end: c.end + by })),
+    ...alone(layers).map((l) => ({ type: "layers" as const, ids: [l.id], act: { do: "shift" as const, by } })),
+  ];
+  const away = film + Math.abs(by);
+  return groups.length && clipIds.length + groups.length > 1 ? [...move(away), ...beside, ...move(by - away)] : [...move(by), ...beside];
+}
+
 export async function setLength(api: Api, clip: Clip, name: string, frames: Frames, push: boolean): Promise<string | null> {
   const says = `Made ${name} ${framesText(frames)} long`;
   if (!holds(clip)) return speed(api, clip, { duration: frames, backwards: backwards(clip), push }, says, `Set length of ${name}`);
@@ -37,9 +56,8 @@ export async function setLength(api: Api, clip: Clip, name: string, frames: Fram
   const seq = s.project?.sequence;
   if (!seq) return null;
   const by = frames - clip.duration;
-  const later = push ? behindHold(seq, clip).map((c) => c.id) : [];
   const trim: EditOp = { type: "trim", clipId: clip.id, edge: "end", delta: by };
-  const move: EditOp[] = later.length ? [{ type: "move", clipIds: later, delta: by }] : [];
+  const move = push ? shiftOps(behindHold(seq, clip), by, sequenceDuration(seq)) : [];
   const next = Math.min(...seq.clips.filter((c) => c.trackId === clip.trackId && c.start >= clipEnd(clip)).map((c) => c.start));
   if (!push && clip.start + frames > next) return "The next clip is in the way. Let the later clips move along.";
   // Out of the way first, or up to it after.

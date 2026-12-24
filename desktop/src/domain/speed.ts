@@ -1,4 +1,7 @@
-import type { Clip, Frames, Id, Sequence } from "./types";
+import { cuesOf } from "./captions";
+import { heldBy, within, type Layer } from "./layers";
+import { shifted } from "./parts";
+import type { Clip, Cue, Frames, Id, Sequence } from "./types";
 
 /*
  * How fast a clip goes through its file (docs/speed.md). One rule gives every place in it: where it starts, and the time
@@ -71,23 +74,59 @@ const end = (c: Clip) => c.start + c.duration;
 export const groupOf = (seq: Sequence, c: Clip) => (c.linkId === undefined ? [c] : [c, ...seq.clips.filter((o) => o.linkId === c.linkId && o.id !== c.id)]);
 /** Where the last of them on a track ends. */
 const lastEnd = (clips: readonly Clip[], trackId: Id) => Math.max(...clips.filter((c) => c.trackId === trackId).map(end));
-/** What comes after them on their tracks (at `from` or later), with all that is linked with, wherever it begins: so a sound that begins before its picture still does. */
-export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames, tracks = group.map((g) => g.trackId)): Clip[] {
-  const others = seq.clips.filter((c) => !group.some((g) => g.id === c.id));
-  const on = others.filter((c) => tracks.includes(c.trackId) && c.start >= (from ?? lastEnd(group, c.trackId)));
+/** What goes along when a clip lasts longer or shorter, all by one time (docs/speed.md of the engine, "With groups"). */
+export interface Later {
+  clips: Clip[];
+  cues: Cue[];
+  layers: Layer[];
+  /** The groups that go whole; what is in them is in the lists above too. */
+  groups: string[];
+}
+export const anyLater = (l: Later) => l.clips.length + l.cues.length + l.layers.length > 0;
+
+/** The picture among linked clips: a cut is one of the picture. */
+const pictureOf = (seq: Sequence, group: readonly Clip[]) => group.find((c) => seq.tracks.find((t) => t.id === c.trackId)?.ref.startsWith("V")) ?? group[0]!;
+
+/**
+ * What comes after `group`, a clip and those it is linked with: on their tracks (at `from` or later), with all that is
+ * linked with, wherever it begins, so a sound that begins before its picture still does. A clip in another group takes
+ * that whole group along. Of the clip's own group goes what begins then or later, on any track, text and captions too;
+ * and with captions of it all later captions.
+ */
+export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames, tracks = group.map((g) => g.trackId)): Later {
+  const own = group[0]!.group;
+  const since = from ?? end(pictureOf(seq, group));
+  const mine = new Set(group.map((g) => g.id));
+  const others = seq.clips.filter((c) => !mine.has(c.id));
+  const inside = (o: { group?: string; start: Frames }) => own !== undefined && within(o.group, own) && o.start >= since;
+  const on = others.filter((c) => inside(c) || (tracks.includes(c.trackId) && c.start >= (from ?? lastEnd(group, c.trackId))));
   const links = new Set(on.flatMap((c) => c.linkId ?? []));
-  return others.filter((c) => on.includes(c) || (c.linkId !== undefined && links.has(c.linkId)));
+  const clips = others.filter((c) => on.includes(c) || (c.linkId !== undefined && links.has(c.linkId)));
+  const cues = cuesOf(seq).some(inside) ? cuesOf(seq).filter((c) => c.start >= since) : [];
+  const layers = (seq.layers ?? []).filter(inside);
+  /** The outermost group around something that the changed clip isn't in. */
+  const whole = ({ group: path }: { group?: string }) => path?.split("/").map((_, i, names) => names.slice(0, i + 1).join("/")).find((p) => !within(own, p));
+  const groups = [...new Set([...clips, ...cues, ...layers].flatMap((o) => whole(o) ?? []))].sort();
+  const goes = <T extends { id: Id; group?: string }>(all: readonly T[], some: readonly T[]) => all.filter((o) => some.includes(o) || groups.some((g) => within(o.group, g)));
+  return { clips: goes(others, clips), cues: goes(cuesOf(seq), cues), layers: goes(seq.layers ?? [], layers), groups };
 }
 /** What waits behind a held frame: on its own track, and on those of the sound of the clip it was cut from. */
-export function behindHold(seq: Sequence, hold: Clip): Clip[] {
+export function behindHold(seq: Sequence, hold: Clip): Later {
   const beside = seq.clips.filter((c) => c.trackId === hold.trackId && c.assetId === hold.assetId && (end(c) === hold.start || c.start === end(hold)));
   return laterThan(seq, [hold], end(hold), [hold.trackId, ...beside.flatMap((c) => groupOf(seq, c).map((p) => p.trackId))]);
 }
-/** How far later clips go when `group` is `made`: as much as the track needs that needs most. */
+/** How far later clips go when `group` is `made`: as the end of the picture does, or further where a sound that is longer needs it. */
 function needed(seq: Sequence, group: readonly Clip[], made: readonly Clip[]): Frames {
-  const tracks = [...new Set(group.map((c) => c.trackId))].filter((t) => seq.clips.some((c) => c.trackId === t && !group.some((g) => g.id === c.id) && c.start >= lastEnd(group, t)));
-  return tracks.length ? Math.max(...tracks.map((t) => lastEnd(made, t) - lastEnd(group, t))) : 0;
+  const shown = pictureOf(seq, group);
+  let by = end(made.find((c) => c.id === shown.id)!) - end(shown);
+  for (const o of seq.clips) if (!group.some((g) => g.id === o.id) && group.some((g) => g.trackId === o.trackId) && o.start >= lastEnd(group, o.trackId)) by = Math.max(by, lastEnd(made, o.trackId) - o.start);
+  return by;
 }
+/** The film with `later` moved along. */
+const along = (seq: Sequence, later: Later, by: Frames): Sequence => {
+  const ids = new Set([...later.clips, ...later.cues, ...later.layers].map((o) => o.id));
+  return by && ids.size ? shifted(seq, (o) => ids.has(o.id), by) : seq;
+};
 
 /** The clip and those it is linked with, at their new speed. */
 function atSpeed(seq: Sequence, c: Clip, op: SpeedOp): Clip[] {
@@ -116,8 +155,13 @@ export function speedProblem(seq: Sequence, op: SpeedOp): string | null {
   if (!c) return "That clip isn’t in the project any more.";
   const group = groupOf(seq, c);
   if (op.push) {
-    const held = needed(seq, group, atSpeed(seq, c, op)) === 0 ? undefined : laterThan(seq, group).map((l) => seq.tracks.find((t) => t.id === l.trackId)).find((t) => t?.locked);
-    return held ? `${held.ref} is locked, so its later clips can’t move along. Unlock it, or let them stay.` : null;
+    if (needed(seq, group, atSpeed(seq, c, op)) === 0) return null;
+    const later = laterThan(seq, group);
+    const track = later.clips.map((l) => seq.tracks.find((t) => t.id === l.trackId)).find((t) => t?.locked);
+    if (track) return `${track.ref} is locked, so its later clips can’t move along. Unlock it, or let them stay.`;
+    const shut = later.groups.find((g) => heldBy(seq.layerGroups, g, "locked"));
+    if (shut) return `The group “${shut}” is locked, so it can’t move along. Unlock it, or let the later clips stay.`;
+    return later.cues.length && seq.captions?.locked ? "The captions are locked, so later ones can’t move along. Unlock them, or let the later clips stay." : null;
   }
   for (const now of atSpeed(seq, c, op)) {
     const next = Math.min(...seq.clips.filter((o) => o.trackId === now.trackId && o.start >= now.start && !group.some((g) => g.id === o.id)).map((o) => o.start));
@@ -133,9 +177,8 @@ export function applySpeed(seq: Sequence, op: SpeedOp): Sequence {
   const group = groupOf(seq, c);
   const now = atSpeed(seq, c, op);
   const made = new Map(now.map((p) => [p.id, p]));
-  const by = needed(seq, group, now);
-  if (op.push) for (const l of laterThan(seq, group)) made.set(l.id, { ...l, start: l.start + by });
-  return { ...seq, clips: seq.clips.map((x) => made.get(x.id) ?? x) };
+  const film = op.push ? along(seq, laterThan(seq, group), needed(seq, group, now)) : seq;
+  return { ...film, clips: film.clips.map((x) => made.get(x.id) ?? x) };
 }
 
 /** After a cut at `op.at`: the later half and all behind it wait while one frame stands still between them. */
@@ -143,9 +186,9 @@ export function applyHold(cut: Sequence, op: HoldOp, id: Id): Sequence {
   const before = cut.clips.find((x) => x.id === op.clipId);
   const after = before && cut.clips.find((x) => x.trackId === before.trackId && x.start === op.at);
   if (!before || !after) return cut;
-  const behind = new Set(laterThan(cut, groupOf(cut, before), op.at).map((c) => c.id));
+  const film = along(cut, laterThan(cut, groupOf(cut, before), op.at), op.duration);
   const { linkId: _link, keyframes: _keys, ...as } = after;
   // ponytail: without the values its keys had at that moment, in demo mode; the engine keeps them.
   const hold: Clip = { ...as, id, duration: op.duration, speed: 0 };
-  return { ...cut, clips: [...cut.clips.map((c) => (behind.has(c.id) ? { ...c, start: c.start + op.duration } : c)), hold] };
+  return { ...film, clips: [...film.clips, hold] };
 }
