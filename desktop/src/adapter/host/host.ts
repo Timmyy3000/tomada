@@ -4,6 +4,7 @@ import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
 import { devApp } from "../../devApp";
+import type { FolderProblem } from "../client";
 import type { OutsideMedia } from "../engine/engineClient";
 import type { PreviewFile, PreviewFolder } from "../engine/previewStore";
 import { isRenderScrap } from "../engine/paths";
@@ -103,6 +104,12 @@ export const rootProject = (path: string, own: boolean, made = false): Promise<v
 export const newProjectsFolder = (): Promise<string | null> => ask<string | null>("new_projects_folder").catch(() => null);
 export const pickNewProjectsFolder = (): Promise<string | null> => ask("pick_new_projects_folder");
 export const resetNewProjectsFolder = (): Promise<void> => ask("reset_new_projects_folder");
+/** Ask for the folder of one new project. Null when cancelled. */
+export const pickProjectFolder = (): Promise<string | null> => ask("pick_project_folder");
+/** New projects go to `folder`, picked just now, from here on. */
+export const useForNewProjects = (folder: string): Promise<void> => ask("use_for_new_projects", { folder });
+/** Why a project called `name` can't be made in `folder`; null when it can. */
+export const folderProblem = (folder: string, name: string): Promise<FolderProblem | null> => ask("folder_problem", { folder, name });
 
 /** Calls `open` with each project Windows hands to the app (a double-click, or "Open with") until `signal` aborts. */
 export async function onProjectFromSystem(open: (path: string) => void, signal: AbortSignal): Promise<void> {
@@ -392,6 +399,9 @@ export interface Host {
   newProjectsFolder(): Promise<string | null>;
   pickNewProjectsFolder(): Promise<string | null>;
   resetNewProjectsFolder(): Promise<void>;
+  pickProjectFolder(): Promise<string | null>;
+  useForNewProjects(folder: string): Promise<void>;
+  folderProblem(folder: string, name: string): Promise<FolderProblem | null>;
   showWorkspace(): Promise<void>;
   revealPath(path: string): Promise<void>;
   playVideo(path: string): Promise<void>;
@@ -427,6 +437,9 @@ export const host: Host = {
   newProjectsFolder,
   pickNewProjectsFolder,
   resetNewProjectsFolder,
+  pickProjectFolder,
+  useForNewProjects,
+  folderProblem,
   showWorkspace,
   revealPath,
   playVideo,

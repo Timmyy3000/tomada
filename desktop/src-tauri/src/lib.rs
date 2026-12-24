@@ -108,12 +108,12 @@ fn media_file(p: &Path) -> Result<std::path::PathBuf, String> {
 /// The one workspace folder, Documents/Tomada. capabilities/default.json, tauri.conf.json's asset scope and
 /// `src/adapter/host/host.ts` name it too; workspaceFolder.test.ts checks that they agree.
 #[cfg(not(feature = "dev-app"))]
-fn workspace(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+fn workspace<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Result<std::path::PathBuf, String> {
     Ok(app.path().document_dir().map_err(|e| e.to_string())?.join("Tomada"))
 }
 
 #[cfg(feature = "dev-app")]
-fn workspace(_: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+fn workspace<R: tauri::Runtime>(_: &tauri::AppHandle<R>) -> Result<std::path::PathBuf, String> {
     dev_app::workspace()
 }
 
@@ -351,6 +351,9 @@ pub fn run() {
             projects::root_project,
             projects::new_projects_folder,
             projects::pick_new_projects_folder,
+            projects::pick_project_folder,
+            projects::use_for_new_projects,
+            projects::folder_problem,
             projects::reset_new_projects_folder,
             #[cfg(feature = "dev-app")]
             dev_app::dev_projects,

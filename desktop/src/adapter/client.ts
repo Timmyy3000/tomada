@@ -19,6 +19,9 @@ export interface NewProject {
   settings?: Omit<SettingsPatch, "title">;
 }
 
+/** Why a project can't be made in a folder: it isn't there, takes no files, or has one of that name. */
+export type FolderProblem = "gone" | "unwritable" | "taken";
+
 export interface EditResult {
   sequence: Sequence;
   canUndo: boolean;
@@ -178,7 +181,13 @@ export interface TomadaClient {
   /** Desktop app: ask for the folder new projects go to (defaultFolder), or go back to the workspace. */
   pickNewProjectsFolder?(): Promise<void>;
   resetNewProjectsFolder?(): Promise<void>;
-  /** Whether that folder is one the user chose. */
+  /** Desktop app: ask for the folder of one new project. Null when cancelled. */
+  pickProjectFolder?(): Promise<string | null>;
+  /** Desktop app: why a project called `name` can't be made in `folder`; null when it can. */
+  folderProblem?(folder: string, name: string): Promise<FolderProblem | null>;
+  /** Desktop app: new projects go to `folder`, picked just now, from here on. */
+  useForNewProjects?(folder: string): Promise<void>;
+  /** Whether defaultFolder is one the user chose. */
   readonly newProjectsElsewhere?: boolean;
 
   /**

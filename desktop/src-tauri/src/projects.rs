@@ -67,6 +67,8 @@ pub struct Projects {
     removed: Mutex<Vec<Remembered>>,
     /// The last project dropped on the window. Opening it chooses it; a drop that was cancelled is never opened.
     dropped: Mutex<Option<PathBuf>>,
+    /// Folders picked in this run for one new project each: what is made there may be opened, and is then remembered itself.
+    picked: Mutex<Vec<PathBuf>>,
 }
 
 fn now() -> u64 {
@@ -105,7 +107,7 @@ impl Projects {
     pub fn load(dir: Option<PathBuf>) -> Self {
         let file = dir.map(|d| d.join("projects.json"));
         let saved = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Projects { file, saved: Mutex::new(saved), waiting: Mutex::new(None), removed: Mutex::new(Vec::new()), dropped: Mutex::new(None) }
+        Projects { file, saved: Mutex::new(saved), waiting: Mutex::new(None), removed: Mutex::new(Vec::new()), dropped: Mutex::new(None), picked: Mutex::new(Vec::new()) }
     }
 
     fn change(&self, f: impl FnOnce(&mut Saved)) {
@@ -146,12 +148,12 @@ impl Projects {
     }
 
     /// Where the project at `path` really is, when the user chose it: now or in an earlier run, by dropping it, or by
-    /// having new projects go to its folder. Any other is refused by its name alone, before anything looks at it.
+    /// having new projects go to its folder, or picking that for this one. Any other is refused by its name alone, before anything looks at it.
     fn admit(&self, path: &Path) -> Result<PathBuf, String> {
         let known = self.remembered(path);
         let dropped = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|d| same(d, path));
         // One made in the folder for new projects is the user's own choice too.
-        let folder = self.new_projects().filter(|d| path.parent().is_some_and(|p| same(p, d)));
+        let folder = path.parent().and_then(|p| self.given(p));
         if known.is_none() && !dropped && folder.is_none() {
             return Err(format!("Choose {} with Open project first.", path.file_name().unwrap_or_default().to_string_lossy()));
         }
@@ -204,6 +206,12 @@ impl Projects {
 
     pub fn new_projects(&self) -> Option<PathBuf> {
         self.saved.lock().unwrap_or_else(|e| e.into_inner()).new_projects.clone()
+    }
+
+    /// `folder` as the user chose it: for new projects, or for one in this run.
+    fn given(&self, folder: &Path) -> Option<PathBuf> {
+        let picked = self.picked.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.new_projects().into_iter().chain(picked).find(|d| same(d, folder))
     }
 
     /// Whether `path` is in the folder of a remembered project, or the one new projects go to.
@@ -346,20 +354,98 @@ pub fn new_projects_folder<R: Runtime>(app: AppHandle<R>, state: State<'_, Proje
     dir.to_str().map(str::to_owned)
 }
 
-/// Ask for that folder. Null when cancelled.
-#[tauri::command]
-pub async fn pick_new_projects_folder(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+/// The native folder picker, starting in `start` or else the workspace. None when cancelled.
+fn pick_folder(app: &AppHandle, window: &tauri::WebviewWindow, title: &str, start: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let mut dialog = app.dialog().file().set_parent(&window).set_title("Folder for new projects");
-    if let Some(dir) = there(app.state::<Projects>().new_projects(), Path::is_dir).or_else(|| crate::workspace(&app).ok()) {
+    let mut dialog = app.dialog().file().set_parent(window).set_title(title);
+    if let Some(dir) = there(start, Path::is_dir).or_else(|| crate::workspace(app).ok()) {
         dialog = dialog.set_directory(dir);
     }
     let Some(picked) = dialog.blocking_pick_folder() else { return Ok(None) };
     let picked = picked.into_path().map_err(|e| e.to_string())?;
     let dir = folder_ok(&picked).map_err(|_| format!("Tomada can't use {}, because it would reach everything there. Choose or make a folder inside it.", picked.display()))?;
-    app.state::<Projects>().change(|s| s.new_projects = Some(dir.clone()));
-    open_up(&app, &dir)?;
-    Ok(Some(dir.to_str().ok_or("the folder's name isn't valid text")?.to_owned()))
+    open_up(app, &dir)?;
+    Ok(Some(dir))
+}
+
+fn text(dir: &Path) -> Result<String, String> {
+    Ok(dir.to_str().ok_or("the folder's name isn't valid text")?.to_owned())
+}
+
+/// Ask for that folder. Null when cancelled.
+#[tauri::command]
+pub async fn pick_new_projects_folder(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let state = app.state::<Projects>();
+    let Some(dir) = pick_folder(&app, &window, "Folder for new projects", state.new_projects())? else { return Ok(None) };
+    let said = text(&dir)?;
+    state.change(|s| s.new_projects = Some(dir));
+    Ok(Some(said))
+}
+
+/// Ask for the folder of one new project, starting where the last one was picked. Null when cancelled.
+#[tauri::command]
+pub async fn pick_project_folder(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let state = app.state::<Projects>();
+    let last = state.picked.lock().unwrap_or_else(|e| e.into_inner()).last().cloned();
+    let Some(dir) = pick_folder(&app, &window, "Folder for this project", last.or_else(|| state.new_projects()))? else { return Ok(None) };
+    let said = text(&dir)?;
+    let mut picked = state.picked.lock().unwrap_or_else(|e| e.into_inner());
+    picked.retain(|d| !same(d, &dir));
+    picked.push(dir);
+    Ok(Some(said))
+}
+
+/// New projects go to `folder` from now on: one the user picked in this run.
+#[tauri::command]
+pub fn use_for_new_projects(state: State<'_, Projects>, folder: String) -> Result<(), String> {
+    let dir = state.given(Path::new(&folder)).ok_or("Choose that folder first.")?;
+    state.change(|s| s.new_projects = Some(dir));
+    Ok(())
+}
+
+/// Why a project called `name` can't be made in `folder`: "gone", "unwritable" or "taken"; null when it can. Only for the
+/// workspace and folders the user chose. Nothing is written to find out.
+#[tauri::command(async)]
+pub fn folder_problem<R: Runtime>(app: AppHandle<R>, state: State<'_, Projects>, folder: String, name: String) -> Result<Option<&'static str>, String> {
+    let dir = PathBuf::from(folder);
+    if state.given(&dir).is_none() && !crate::workspace(&app).is_ok_and(|w| same(&w, &dir)) {
+        return Err("Choose that folder first.".into());
+    }
+    Ok(answers_in_time(vec![dir], move |d| problem_in(&d, &name)).remove(0).unwrap_or(Some("gone")))
+}
+
+fn problem_in(dir: &Path, name: &str) -> Option<&'static str> {
+    if !dir.is_dir() {
+        return Some("gone");
+    }
+    if !writable(dir) {
+        return Some("unwritable");
+    }
+    // A name with a separator in it is no file's: the page says so itself.
+    let named = !name.trim().is_empty() && !name.contains(['/', '\\', ':']);
+    (named && dir.join(format!("{}.toma", name.trim())).symlink_metadata().is_ok()).then_some("taken")
+}
+
+/// Whether a file may be made in `dir`, by asking for the right to: nothing is made.
+#[cfg(windows)]
+fn writable(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_ADD_FILE: u32 = 2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new().access_mode(FILE_ADD_FILE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(dir).is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn writable(dir: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: `path` is nul-terminated and outlives the call.
+    std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+}
+
+/// ponytail: elsewhere it isn't asked; making the project says so.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn writable(_: &Path) -> bool {
+    true
 }
 
 /// New projects go to the workspace again.
@@ -508,6 +594,65 @@ mod tests {
                 assert!(said.unwrap_err().contains("replaced by a link"), "{folder}");
             }
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_picked_for_one_project_opens_what_is_made_there_and_changes_nothing_else() {
+        let dir = temp("picked");
+        let cut = dir.join("film/cut.toma");
+        let p = Projects::load(Some(dir.join("data")));
+        p.picked.lock().unwrap().push(dir.join("film"));
+        let (said, granted) = opened(p, &cut);
+        assert!(same(Path::new(&said.unwrap()), &cut));
+        assert!(granted);
+        // At the next start the folder is no longer given, and the project is.
+        let again = Projects::load(Some(dir.join("data")));
+        assert_eq!(again.new_projects(), None);
+        assert!(again.given(&dir.join("film")).is_none());
+        assert!(again.admit(&cut).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn says_why_a_project_cannot_be_made_only_of_folders_that_were_chosen() {
+        let dir = temp("problem");
+        let p = Projects::load(None);
+        p.picked.lock().unwrap().extend([dir.join("film"), dir.join("gone")]);
+        let app = tauri::test::mock_builder().plugin(tauri_plugin_fs::init()).manage(p).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let ask = |folder: &str, name: &str| folder_problem(app.handle().clone(), app.state(), dir.join(folder).to_str().unwrap().into(), name.into());
+        assert_eq!(ask("film", " cut "), Ok(Some("taken")));
+        assert_eq!(ask("film", "Another"), Ok(None));
+        assert_eq!(ask("film", "../film/cut"), Ok(None));
+        assert_eq!(ask("gone", "Another"), Ok(Some("gone")));
+        assert!(ask(".", "cut").is_err());
+        assert!(use_for_new_projects(app.state(), dir.to_str().unwrap().into()).is_err());
+        use_for_new_projects(app.state(), dir.join("film").to_str().unwrap().into()).unwrap();
+        assert!(app.state::<Projects>().new_projects().is_some_and(|d| same(&d, &dir.join("film"))));
+        // Asking left nothing behind.
+        assert_eq!(std::fs::read_dir(dir.join("film")).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_folder_that_takes_no_files_is_told_from_one_that_does() {
+        let dir = temp("readonly");
+        let film = dir.join("film");
+        assert!(writable(&film));
+        #[cfg(windows)]
+        let rights = |a: &[&str]| assert!(std::process::Command::new("icacls").arg(&film).args(a).output().unwrap().status.success());
+        #[cfg(windows)]
+        rights(&["/deny", "*S-1-1-0:(WD)"]);
+        #[cfg(target_os = "macos")]
+        let rights = |mode: u32| std::fs::set_permissions(&film, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        #[cfg(target_os = "macos")]
+        rights(0o555);
+        assert_eq!(problem_in(&film, "Another"), Some("unwritable"));
+        #[cfg(windows)]
+        rights(&["/remove:d", "*S-1-1-0"]);
+        #[cfg(target_os = "macos")]
+        rights(0o755);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

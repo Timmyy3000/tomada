@@ -109,6 +109,9 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
       newProjectsFolder: async () => newFolder,
       pickNewProjectsFolder: async () => newFolder,
       resetNewProjectsFolder: async () => {},
+      pickProjectFolder: async () => null,
+      useForNewProjects: async () => {},
+      folderProblem: async () => null,
     };
     return withProjectsAnywhere(await client(root), root, client, host, newFolder);
   };

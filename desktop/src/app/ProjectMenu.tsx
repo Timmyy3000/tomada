@@ -51,7 +51,6 @@ export function ProjectMenu() {
   const canRedo = useEditor((st) => st.canRedo);
   const railTool = useEditor((st) => st.railTool);
   const theme = useEditor((st) => st.theme);
-  const client = useEditor((st) => st.client);
   const switchTheme = useSwitchTheme();
   const s = api.getState();
   const layout = useLayout((l) => l.layout);
@@ -351,8 +350,8 @@ export function ProjectMenu() {
       {newProject && (
         <ProjectSettingsDialog
           initial={draftOf("Untitled project")}
-          onSubmit={async (d) => {
-            await api.getState().createProject(d.name, client.defaultFolder, newSettings(d));
+          onSubmit={async (d, folder) => {
+            await api.getState().createProject(d.name, folder, newSettings(d));
             // The new project is open in this same editor, so nothing unmounts the dialog: close it here, and give
             // no focus back to a control of the project that was shown before.
             dialogReturn.current = null;
