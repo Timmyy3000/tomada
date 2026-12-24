@@ -662,7 +662,7 @@ fn a_file_replaced_during_a_play_is_noticed() {
         let film = ws.live_film(P, Some(words)).unwrap();
         ws.live_arrive(&film, 3).unwrap();
         ws.live_frame(&film, 3, (W, H)).unwrap();
-        ws.live_played(&film, 4, Some(5), (W, H)).unwrap();
+        ws.live_frame(&film, 4, (W, H)).unwrap();
         film
     };
     // It plays on for a moment, and no longer than that.
@@ -670,7 +670,7 @@ fn a_file_replaced_during_a_play_is_noticed() {
     replace(&other);
     let began = std::time::Instant::now();
     let mut frame = 5;
-    while ws.live_played(&film, frame, Some(frame + 1), (W, H)).is_ok() {
+    while ws.live_frame(&film, frame, (W, H)).is_ok() {
         assert!(began.elapsed().as_millis() < 1500, "not noticed");
         std::thread::sleep(std::time::Duration::from_millis(60));
         frame = (frame + 1).min(28);
@@ -687,7 +687,7 @@ fn a_file_replaced_during_a_play_is_noticed() {
     let film = start(&mut ws);
     replace(&other);
     ws.live_arrive(&film, 12).unwrap();
-    gone(ws.live_played(&film, 12, None, (W, H)));
+    gone(ws.live_frame(&film, 12, (W, H)));
     // An edit, which is read anew.
     start(&mut ws);
     replace(&other);
