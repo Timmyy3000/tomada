@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{AudioTrack, Clip, Code, Cue, Error, Op, Result, Role, State, Stream, Time, Timeline, VideoTrack};
+use crate::contract::{AudioTrack, Clip, Code, Cue, Error, Layer, Op, Result, Role, State, Stream, Time, Timeline, VideoTrack};
 use crate::groups::{self, within};
 use crate::speed;
 use crate::state::place_clip;
@@ -236,11 +236,31 @@ impl<'a> Who<'a> {
     }
 }
 
+/// The timeline with some cues, and those of `groups`, `by` later.
+pub(crate) fn cues_moved(state: &State, ids: &[String], groups: &[String], by: Time, live: bool) -> Result<Option<Timeline>> {
+    let who = Who { groups: groups.iter().map(String::as_str).collect(), clips: HashSet::new(), cues: ids.iter().map(String::as_str).collect() };
+    let tl = state.timeline.iter().flat_map(cues);
+    if !tl.clone().any(|c| who.cue(c)) {
+        return Ok(None);
+    }
+    each(state, &who, live, |c| Ok(Some(c.clone())), |c| later(c, by).map(Some))
+}
+
+/// A cue moved in time.
+fn later(c: &Cue, by: Time) -> Result<Cue> {
+    let mut now = c.clone();
+    now.to(c.start.plus(by)?)?;
+    if now.start.is_negative() {
+        return Err(invalid(format!("caption {:?} would start at {} s, before the timeline", c.id, now.start)));
+    }
+    Ok(now)
+}
+
 /// Give everything `who` names what `clip` and `cue` make of it. `None`: it is to go.
 pub(crate) fn each(state: &State, who: &Who, live: bool, clip: impl Fn(&Clip) -> Result<Option<Clip>>, cue: impl Fn(&Cue) -> Result<Option<Cue>>) -> Result<Option<Timeline>> {
     let Some(tl) = state.timeline.as_ref().filter(|tl| tl.clips.iter().any(|c| who.clip(c)) || cues(tl).iter().any(|c| who.cue(c))) else { return Ok(None) };
     if live && cues(tl).iter().any(|c| who.cue(c)) && tl.captions.as_ref().is_some_and(|c| c.locked) {
-        return Err(invalid(format!("group {:?} has captions in it or behind it, and the caption track is locked; unlock it with set_caption_track first", who.groups[0])));
+        return Err(invalid("captions have to move or change with this, and the caption track is locked; unlock it with set_caption_track first"));
     }
     let clips = tl.clips.iter().map(|c| if who.clip(c) { clip(c) } else { Ok(Some(c.clone())) });
     let clips = clips.filter_map(Result::transpose).collect::<Result<_>>()?;
@@ -297,6 +317,105 @@ pub(crate) fn moved(state: &State, group: &str, along: Option<&Along>, by: Time,
     each(state, &who, live, there, cue)
 }
 
+/// What moves along when room is made on the timeline: the later clips with all
+/// they are linked with, and every group that any of it is in, whole. Of the
+/// group the edit is about, `own`, only what is named goes, and groups inside
+/// it that any of that is in.
+pub(crate) struct Behind<'a> {
+    /// Each clip with the one it goes along with.
+    pub with: Vec<(&'a Clip, &'a Clip)>,
+    lines: Vec<&'a Cue>,
+    /// Layers in none of `units`.
+    layers: Vec<&'a Layer>,
+    /// The groups that go whole.
+    units: Vec<String>,
+}
+
+fn many(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+impl<'a> Behind<'a> {
+    pub fn new(state: &'a State, own: &str, later: Vec<&'a Clip>, mut lines: Vec<&'a Cue>, mut layers: Vec<&'a Layer>) -> Behind<'a> {
+        let Some(tl) = &state.timeline else { return Behind { with: Vec::new(), lines, layers, units: Vec::new() } };
+        let mut with = speed::along(tl, later);
+        let unit = |path: Option<&str>| crate::stretch::unit(path, own);
+        let paths = with.iter().map(|(c, _)| c.group.as_deref()).chain(lines.iter().map(|c| c.group.as_deref())).chain(layers.iter().map(|l| groups::of(l)));
+        let mut units: Vec<String> = paths.filter_map(unit).collect();
+        units.sort();
+        units.dedup();
+        let in_unit = |path: &Option<String>| units.iter().any(|u| inside(path, u));
+        for c in tl.clips.iter().filter(|c| in_unit(&c.group)) {
+            if !with.iter().any(|(w, _)| w.id == c.id) {
+                with.push((c, c));
+            }
+        }
+        lines.extend(cues(tl).iter().filter(|c| in_unit(&c.group)));
+        lines.sort_by_key(|c| (c.start, &c.id));
+        lines.dedup_by_key(|c| &c.id);
+        layers.retain(|l| !groups::of(l).is_some_and(|p| units.iter().any(|u| within(p, u))));
+        Behind { with, lines, layers, units }
+    }
+
+    /// What goes along when a clip in `own`, or in no group, lasts longer or
+    /// shorter, from `from` on: `later` on its tracks, and in its own group all
+    /// that begins there, captions and layers too. When captions of its group
+    /// go, the other later ones make room.
+    pub fn of_clip(state: &'a State, own: Option<&'a str>, mut later: Vec<&'a Clip>, from: Time, mine: impl Fn(&str) -> bool) -> Behind<'a> {
+        let (mut lines, mut layers) = (Vec::new(), Vec::new());
+        if let (Some(own), Some(tl)) = (own, &state.timeline) {
+            for c in clips_in(state, own).filter(|c| c.start >= from && !mine(&c.id)) {
+                if !later.iter().any(|l| l.id == c.id) {
+                    later.push(c);
+                }
+            }
+            if cues_in(state, own).any(|c| c.start >= from) {
+                lines.extend(cues(tl).iter().filter(|c| c.start >= from));
+            }
+            layers.extend(state.layers.iter().filter(|l| groups::of(l).is_some_and(|p| within(p, own)) && l.time().is_some_and(|(start, _)| start >= from)));
+        }
+        Behind::new(state, own.unwrap_or_default(), later, lines, layers)
+    }
+
+    fn in_unit(&self, path: Option<&str>) -> bool {
+        path.is_some_and(|p| self.units.iter().any(|u| within(p, u)))
+    }
+
+    fn ids(&self) -> (Vec<String>, Vec<String>) {
+        let clips = self.with.iter().map(|(c, _)| c).filter(|c| !self.in_unit(c.group.as_deref())).map(|c| c.id.clone());
+        let lines = self.lines.iter().filter(|c| !self.in_unit(c.group.as_deref())).map(|c| c.id.clone());
+        (clips.collect(), lines.collect())
+    }
+
+    /// The op that moves what is no clip: captions, layers and the keys of groups. `None`: there is none.
+    pub fn beside(&self, state: &State, by: Time) -> Option<Op> {
+        let in_groups = state.layers.iter().any(|l| self.in_unit(groups::of(l))) || state.layer_groups.iter().any(|g| !g.keyframes.is_empty() && self.in_unit(Some(&g.group)));
+        if self.lines.is_empty() && self.layers.is_empty() && !in_groups || by.is_zero() {
+            return None;
+        }
+        let layers = self.layers.iter().map(|l| l.id().to_string()).collect();
+        Some(Op::ShiftBeside { by, cues: self.ids().1, layers, groups: self.units.clone() })
+    }
+
+    /// What went along: clips, captions and whole groups. `None`: nothing did.
+    fn told(&self, with: &str, by: Time) -> Option<String> {
+        if self.with.is_empty() && self.lines.is_empty() && self.layers.is_empty() {
+            return None;
+        }
+        let named: Vec<String> = self.units.iter().take(3).map(|u| format!("{u:?}")).collect();
+        let more = self.units.len().saturating_sub(3);
+        let of = if self.units.is_empty() { String::new() } else { format!(", among them all of {}{}", named.join(", "), if more > 0 { format!(" and {more} more groups") } else { String::new() }) };
+        let layers = if self.layers.is_empty() { String::new() } else { format!(" and {}", many(self.layers.len(), "layer")) };
+        Some(format!("moved along with {with} by {by} s: {} and {}{layers}{of}", many(self.with.len(), "clip"), many(self.lines.len(), "caption")))
+    }
+
+    /// The same when a clip changed its length, only where groups had a part in it.
+    pub fn told_of_clip(&self, clip: &str, by: Time) -> Option<String> {
+        let grouped = !self.units.is_empty() || !self.lines.is_empty() || !self.layers.is_empty();
+        self.told(&format!("clip {clip:?}"), by).filter(|_| grouped)
+    }
+}
+
 /// `move_group` with `push`: the same edit with what moves along, and what to
 /// say of it. What comes later on a track of the group's clips goes along, and
 /// on that of the captions when it has any, as with `set_speed`; and a group
@@ -312,45 +431,26 @@ pub(crate) fn pushed(state: &State, op: &Op) -> Result<(Op, Vec<String>)> {
         *e = (*e).max(end(c)?);
     }
     let later = tl.clips.iter().filter(|c| !inside(&c.group, group) && last.get(&(c.stream, c.track)).is_some_and(|e| c.start >= *e)).collect();
-    let mut with = speed::along(tl, later);
     let spoken = cues_in(state, group).map(|c| c.end).max();
-    let mut lines: Vec<&Cue> = cues(tl).iter().filter(|c| !inside(&c.group, group) && spoken.is_some_and(|e| c.start >= e)).collect();
-    let unit = |path: &Option<String>| crate::stretch::unit(path.as_deref(), group);
-    let mut units: Vec<String> = with.iter().filter_map(|(c, _)| unit(&c.group)).chain(lines.iter().filter_map(|c| unit(&c.group))).collect();
-    units.sort();
-    units.dedup();
-    let in_unit = |path: &Option<String>| units.iter().any(|u| inside(path, u));
-    for c in tl.clips.iter().filter(|c| in_unit(&c.group)) {
-        if !with.iter().any(|(w, _)| w.id == c.id) {
-            with.push((c, c));
-        }
-    }
-    lines.extend(cues(tl).iter().filter(|c| in_unit(&c.group)));
-    lines.sort_by_key(|c| (c.start, &c.id));
-    lines.dedup_by_key(|c| &c.id);
+    let lines: Vec<&Cue> = cues(tl).iter().filter(|c| !inside(&c.group, group) && spoken.is_some_and(|e| c.start >= e)).collect();
+    let behind = Behind::new(state, group, later, lines, Vec::new());
+    let Behind { with, lines, units, .. } = &behind;
     let ours = own.iter().map(|c| Ok(Clip { start: c.start.plus(time)?, ..(*c).clone() })).collect::<Result<Vec<_>>>()?;
     let goes: HashSet<&str> = own.iter().map(|c| c.id.as_str()).chain(with.iter().map(|(c, _)| c.id.as_str())).collect();
     let stay: Vec<&Clip> = tl.clips.iter().filter(|c| !goes.contains(c.id.as_str())).chain(&ours).collect();
-    speed::moved(&with, time, &stay)?;
+    speed::moved(with, time, &stay)?;
 
-    let mut said = Vec::new();
-    let many = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    if !(with.is_empty() && lines.is_empty()) {
-        let named: Vec<String> = units.iter().take(3).map(|u| format!("{u:?}")).collect();
-        let more = units.len().saturating_sub(3);
-        let of = if units.is_empty() { String::new() } else { format!(", among them all of {}{}", named.join(", "), if more > 0 { format!(" and {more} more groups") } else { String::new() }) };
-        said.push(format!("moved along with group {group:?} by {time} s: {} and {}{of}", many(with.len(), "clip"), many(lines.len(), "caption")));
-    }
+    let mut said: Vec<String> = behind.told(&format!("group {group:?}"), time).into_iter().collect();
     // What stays while the picture or sound under it goes.
-    let singles: Vec<&Clip> = with.iter().map(|(c, _)| *c).filter(|c| !in_unit(&c.group)).collect();
+    let singles: Vec<&Clip> = with.iter().map(|(c, _)| *c).filter(|c| !behind.in_unit(c.group.as_deref())).collect();
     let over = |start: Time, to: Option<Time>| singles.iter().any(|c| end(c).is_ok_and(|e| start >= c.start && start < e && to.is_none_or(|t| t > c.start)));
-    let behind = cues(tl).iter().filter(|c| !inside(&c.group, group) && !lines.iter().any(|l| l.id == c.id) && over(c.start, Some(c.end))).count();
+    let left = cues(tl).iter().filter(|c| !inside(&c.group, group) && !lines.iter().any(|l| l.id == c.id) && over(c.start, Some(c.end))).count();
     let titles = state.layers.iter().filter(|l| !groups::of(l).is_some_and(|p| within(p, group) || units.iter().any(|u| within(p, u))) && l.time().is_some_and(|(s, d)| d.is_some() && over(s, None))).count();
-    if behind + titles > 0 {
-        said.push(format!("{} and {} stay where they were, though clips under them moved along: only what is in a group goes with its clips. Move them too, or put each part in a group first", many(behind, "caption"), many(titles, "layer")));
+    if left + titles > 0 {
+        said.push(format!("{} and {} stay where they were, though clips under them moved along: only what is in a group goes with its clips. Move them too, or put each part in a group first", many(left, "caption"), many(titles, "layer")));
     }
-    let ids = |of: Vec<&String>| of.into_iter().cloned().collect::<Vec<_>>();
-    let along = Along { clips: ids(singles.iter().map(|c| &c.id).collect()), cues: ids(lines.iter().filter(|c| !in_unit(&c.group)).map(|c| &c.id).collect()), groups: units.clone() };
+    let (clips, cues) = behind.ids();
+    let along = Along { clips, cues, groups: units.clone() };
     let along = (along != Along::default()).then(|| Box::new(along));
     Ok((Op::MoveGroup { group: group.clone(), dx: *dx, dy: *dy, by: *by, delta_frames: *delta_frames, push: false, along }, said))
 }
