@@ -7,6 +7,15 @@ import { modelName } from "./modelName";
 
 export type ProviderId = "claude" | "codex";
 
+/** The longest a call of Tomada's tools may take: one that downloads a model or listens to a long recording. */
+export const LONGEST_CALL_MS = 4 * 3600_000;
+/**
+ * What the providers are told to wait. Left alone Claude gives a call up after a minute without an answer, and the bridge
+ * answers when the call is done; Codex's own limit is documented as a minute too. Longer than the app waits, so that its
+ * words are the ones the agent reads.
+ */
+export const PROVIDER_WAITS_MS = LONGEST_CALL_MS + 60_000;
+
 /** What a provider emits for one session. The host adds the chat it belongs to. */
 export type ProviderEvent =
   /** The provider's own id for this conversation, to resume it later (Claude session, Codex thread). */

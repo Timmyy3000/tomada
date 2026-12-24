@@ -1,4 +1,4 @@
-import { failure, landedRevision, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
+import { failure, landedRevision, PROVIDER_WAITS_MS, resultText, TOMADA_SERVER, unlessAborted, type AgentProvider, type AgentSession, type McpEndpoint, type ProviderEvent, type ProviderModel, type SessionOptions } from "./events";
 import { RpcPeer, type LineIO } from "./jsonRpc";
 import { version as VERSION } from "../package.json";
 
@@ -42,8 +42,8 @@ export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): R
   for (const f of LOCKED_FEATURES) config[`features.${f}`] = false;
   for (const name of userServers) if (name !== TOMADA_SERVER) config[`mcp_servers.${name}.enabled`] = false;
   // Tomada's own tools run without asking, as Claude's allowedTools lets them (Codex would otherwise ask for each call).
-  const approve = { default_tools_approval_mode: "approve" };
-  if (mcp) config[`mcp_servers.${TOMADA_SERVER}`] = "url" in mcp ? { url: mcp.url, ...(mcp.headers ? { http_headers: mcp.headers } : {}), ...approve } : { command: mcp.command, args: mcp.args, ...approve };
+  const own = { default_tools_approval_mode: "approve", tool_timeout_sec: PROVIDER_WAITS_MS / 1000 };
+  if (mcp) config[`mcp_servers.${TOMADA_SERVER}`] = "url" in mcp ? { url: mcp.url, ...(mcp.headers ? { http_headers: mcp.headers } : {}), ...own } : { command: mcp.command, args: mcp.args, ...own };
   return config;
 }
 

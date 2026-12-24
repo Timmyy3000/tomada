@@ -1,3 +1,4 @@
+import { LONGEST_CALL_MS, PROVIDER_WAITS_MS } from "../../../../agent-host/events";
 import { ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
 import { FakeTransport, initResult, toolResult } from "./fakeTransport";
@@ -89,6 +90,28 @@ describe("McpClient", () => {
       const b = mcp.callTool("next", {});
       await vi.advanceTimersByTimeAsync(0);
       await expect(b).resolves.toBe("next");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives an agent's call ten minutes, and hours to one that downloads a model or listens to a recording", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = new FakeTransport();
+      const mcp = new McpClient(t);
+      const after = async (name: string, ms: number) => {
+        let said: unknown = null;
+        const call = mcp.forward("tools/call", { name, arguments: {} }).catch((e: unknown) => (said = e));
+        await vi.advanceTimersByTimeAsync(ms - 1);
+        expect(said).toBeNull();
+        await vi.advanceTimersByTimeAsync(2);
+        await call;
+        return said as EngineError;
+      };
+      expect((await after("render_png", 600_000)).message).toBe("The engine didn’t answer render_png within 600 s.");
+      for (const name of ["transcribe", "matte_make"]) expect(await after(name, LONGEST_CALL_MS)).toMatchObject({ code: "timeout", message: expect.stringMatching(/the same call again goes on where it stopped\.$/) });
+      expect(PROVIDER_WAITS_MS).toBeGreaterThan(LONGEST_CALL_MS);
     } finally {
       vi.useRealTimers();
     }

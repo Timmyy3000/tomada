@@ -48,6 +48,7 @@ const STEP_LABEL: Record<string, string> = {
   effect_create: "Write an effect",
   effect_test: "Try an effect",
   matte_make: "Cut out a person",
+  transcribe: "Listen to what is said",
   guide: "Read the guide",
   Read: "Read a file",
   Glob: "Find files",
@@ -58,7 +59,7 @@ const STEP_LABEL: Record<string, string> = {
 };
 /** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
 const LOOKS = new Set(
-  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session guide Read Glob Grep".split(" "),
+  "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session guide transcribe Read Glob Grep".split(" "),
 );
 /** Whether asking the same again can't do something twice. */
 export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => LOOKS.has(s.tool) && (!s.server || s.server === "tomada"));
@@ -66,8 +67,8 @@ export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.eve
 /** A tool missing from the map: its own name, in sentence case. */
 const stepLabel = (s: AgentStep) => STEP_LABEL[s.tool] ?? s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
-/** The same step while it runs: "Render a frame" becomes "Rendering a frame". */
-const running = (label: string) => label.replace(/^(\w+)( .*)$/, (_, verb: string, rest: string) => (verb === "Stop" ? "Stopping" : `${verb.replace(/e$/, "")}ing`) + rest);
+/** The same step while it runs: "Render a frame" becomes "Rendering a frame", "Cut out a person" "Cutting out a person". */
+const running = (label: string) => label.replace(/^(\w+)( .*)$/, (_, verb: string, rest: string) => `${verb.replace(/e$/, "").replace(/^(Cut|Run|Stop)$/, (v) => v + v.at(-1))}ing${rest}`);
 
 /** What it is doing now: the running step, a question, or thinking. */
 function workingLabel(a: AgentActivity, hasText: boolean): string {
