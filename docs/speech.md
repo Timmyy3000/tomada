@@ -23,7 +23,7 @@
 - **Times of a file** are on the file's own clock, as `source_in` counts them.
 - **At most 500 words** come at once. `next_start` is there when there are more: ask again with it as `start`. `start` and `end` also pick a part, in the seconds the reply has.
 - **It is heard once.** The words are kept in the project, so asking again is immediate, also in a copy made with `project_export`. It is no edit: no revision, nothing to undo.
-- **A long file takes a while**: about a quarter of its length on four processor cores. What was heard is kept every two minutes, so after a cancel the next call goes on from there.
+- **A long file takes a while**: about a third of its length on four processor cores. What was heard is kept every two minutes, so after a cancel the next call goes on from there.
 
 ## As the timeline plays it
 
@@ -67,7 +67,7 @@ Parakeet is used as [converted to ONNX and to 8-bit numbers by istupakov](https:
 
 Parakeet knows 25 European languages and finds out by itself which one it hears: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 
-It runs on the processor and takes about 1.3 GB of memory while it does. The runtime is the one the cutouts use, loaded once.
+It runs on the processor and takes about 1.5 GB of memory while it does. The runtime is the one the cutouts use, loaded once.
 
 ## Known limits
 
