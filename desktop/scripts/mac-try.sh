@@ -114,17 +114,19 @@ if [ "$first" != none ]; then
   cliclick "m:$(at 50 40)"; sleep 1; shot float-pointed-at
   from="$(at 50 40)"; cliclick -w 60 "dd:$from" "dm:$((${from%,*} - 100)),$((${from#*,} - 60))" "dm:$((${from%,*} - 200)),$((${from#*,} - 120))" "du:$((${from%,*} - 200)),$((${from#*,} - 120))"; sleep 1; echo "pulled by its picture: $first -> $(small)"
   check "it moves by its picture" "[ '$(small)' = '$(IFS=, read -r x y a b <<< "$first"; echo "$((x - 200)),$((y - 120)),$a,$b")' ]"
-  IFS=, read -r x y a b <<< "$(small)"; corner="$((x + a - 3)),$((y + b - 3))"; cliclick -w 60 "dd:$corner" "dm:$((x + a + 60)),$((y + b + 30))" "dm:$((x + a + 157)),$((y + b + 87))" "du:$((x + a + 157)),$((y + b + 87))"; sleep 1; echo "pulled by its corner: $(small)"
+  IFS=, read -r x y a b <<< "$(small)"; corner="$((x + a - 6)),$((y + b - 6))"; cliclick -w 60 "dd:$corner" "dm:$((x + a + 60)),$((y + b + 30))" "dm:$((x + a + 157)),$((y + b + 87))" "du:$((x + a + 157)),$((y + b + 87))"; sleep 1; echo "pulled by its corner: $(small)"
   check "and is sized by its corner" "[ '$(small)' = '$x,$y,$((a + 160)),$((b + 90))' ]"
-  open -a TextEdit; sleep 3; shot float-other-program; cliclick "m:$(at 40 40)"; sleep 1; shot float-pointed-at-from-another-program
+  echo "a note" > "$RUNNER_TEMP/note.txt"; open -a TextEdit "$RUNNER_TEMP/note.txt"; sleep 3; shot float-other-program; cliclick "m:$(at 40 40)"; sleep 1; shot float-pointed-at-from-another-program
   ax press Play; sleep 2; IFS=, read -r x y a b <<< "$(small)"; check "it plays over another program" "goes_on float-plays"
-  osascript -e 'tell application "System Events" to tell process "tomada-desktop" to repeat with w in windows' -e 'if item 1 of (get size of w) > 700 then click button 1 of w' -e 'end repeat' -e 'end tell' 2>&1 | head -2; sleep 3
+  osascript -e 'tell application "System Events" to tell process "tomada-desktop"' -e 'repeat with w in windows' -e 'set {a, b} to size of w' -e 'if a > 700 then' -e 'click button 1 of w' -e 'return "clicked"' -e 'end if' -e 'end repeat' -e 'end tell' 2>&1 | head -2; sleep 3
   check "the editor is closed, the small window stays" "[ '$(of ">")' = none ] && [ '$(small)' != none ]"; check "and the film goes on in it" "goes_on float-alone"
   sleep 8; check "still after a while" "goes_on float-alone-later"
-  osascript -e 'tell application "TextEdit" to activate' -e 'tell application "TextEdit" to make new document'; sleep 2; keys 'keystroke "f" using {control down, command down}'; sleep 5; check "over a program that is full screen too" "goes_on float-over-full-screen"
-  keys 'keystroke "f" using {control down, command down}'; sleep 4; osascript -e 'tell application "TextEdit" to quit saving no'
+  # From its top again: the film is half a minute long.
+  sleep 8; ax press Play; open -a TextEdit; sleep 1; keys 'keystroke "f" using {control down, command down}'; sleep 5; check "over a program that is full screen too" "goes_on float-over-full-screen"
+  keys 'keystroke "f" using {control down, command down}'; sleep 4; pkill TextEdit; sleep 1
   ax press "Full screen"; sleep 2; shot float-fills-the-screen; echo "full: $(of ">") $(small)"; ax press "Leave full screen"; sleep 2; echo "back: $(small)"; shot float-back
   ax press "Open editor"; sleep 3; shot float-editor-back; check "Open editor brings it back" "[ '$(of ">")' != none ] && [ '$(small)' = none ]"
+  for f in ~/Library/Logs/DiagnosticReports/tomada-desktop-*.ips; do [ -f "$f" ] && { echo "FAIL it broke down"; bad=$((bad + 1)); cp "$f" "$shots/"; python3 -c 'import json,sys; t=open(sys.argv[1]).read().split("\n",1)[1]; r=json.loads(t); print(r.get("exception"), r.get("asi")); [print("  ", r["usedImages"][f["imageIndex"]].get("name"), f.get("symbol"), f.get("symbolLocation")) for f in r["threads"][r["faultingThread"]]["frames"][:25]]' "$f"; }; done
 fi
 
 echo "== 4. closing and opening again"

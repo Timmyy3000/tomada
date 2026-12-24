@@ -121,11 +121,14 @@ fn panel_class() -> &'static objc2::runtime::AnyClass {
     })
 }
 
+/// The class its window was made with, while it is a panel.
+static WAS: Mutex<Option<&'static objc2::runtime::AnyClass>> = Mutex::new(None);
+const NON_ACTIVATING: usize = 1 << 7;
+
 /// Makes the floating preview a panel. An ordinary window stays away from the space of a program that is full screen,
 /// whatever it asks for; a panel that leaves the program in front as it is comes along. Its corners are round.
 pub fn as_panel(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use objc2::{class, ffi::object_setClass, msg_send, runtime::AnyObject};
-    const NON_ACTIVATING: usize = 1 << 7;
     const ON_EVERY_SPACE: usize = 1;
     const BESIDE_FULL_SCREEN: usize = 1 << 8;
     let own = window.clone();
@@ -135,7 +138,8 @@ pub fn as_panel(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         // SAFETY: on the main thread, with a window that is open. NSPanel is an NSWindow without fields of its own to set
         // up, and what is asked of it are properties of either.
         unsafe {
-            object_setClass(it, panel_class());
+            let was = object_setClass(it, panel_class());
+            *WAS.lock().unwrap_or_else(|e| e.into_inner()) = was.as_ref();
             let style: usize = msg_send![it, styleMask];
             let _: () = msg_send![it, setStyleMask: style | NON_ACTIVATING];
             let _: () = msg_send![it, setHidesOnDeactivate: false];
@@ -146,6 +150,46 @@ pub fn as_panel(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         }
         shape(&own, false);
     })
+}
+
+/// Its own window again, before it closes: the library that made it takes down what it made, and nothing else.
+pub fn as_window(window: &tauri::WebviewWindow) {
+    use objc2::{ffi::object_setClass, msg_send, runtime::AnyObject};
+    let own = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Some(was) = WAS.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let Ok(it) = own.ns_window() else { return };
+        let it = it as *mut AnyObject;
+        // SAFETY: on the main thread, with a window that is still open, and the class it had.
+        unsafe {
+            let style: usize = msg_send![it, styleMask];
+            let _: () = msg_send![it, setStyleMask: style & !NON_ACTIVATING];
+            object_setClass(it, was);
+        }
+    });
+}
+
+/// Tells the page when the pointer comes to the floating preview and when it goes. The system tells a page only while its
+/// window has the keys, and this one is looked at from another program. Ends with the window.
+pub fn watch_pointer(app: &AppHandle, label: &'static str) {
+    use tauri::Emitter;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut was = false;
+        while let Some(window) = app.get_webview_window(label) {
+            let there = (|| {
+                let (p, at, size) = (app.cursor_position().ok()?, window.outer_position().ok()?, window.outer_size().ok()?);
+                let within = |v: f64, from: i32, long: u32| v >= f64::from(from) && v < f64::from(from) + f64::from(long);
+                Some(within(p.x, at.x, size.width) && within(p.y, at.y, size.height))
+            })()
+            .unwrap_or(false);
+            if there != was {
+                let _ = app.emit_to("main", "tomada://preview-pointed", there);
+                was = there;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    });
 }
 
 /// Over the whole screen, the menu bar too, or as the small window it is.

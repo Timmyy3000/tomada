@@ -27,6 +27,14 @@ pub fn stays(app: &AppHandle) -> bool {
     true
 }
 
+/// The floating preview is about to close.
+#[cfg(target_os = "macos")]
+pub fn closing(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(LABEL) {
+        crate::mac::as_window(&window);
+    }
+}
+
 /// The floating preview is gone. Left alone, it was all there was of Tomada: the editor closes as it always does.
 pub fn gone(app: &AppHandle) {
     if app.state::<Alone>().0.load(SeqCst) {
@@ -149,7 +157,10 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
     let window = window.accept_first_mouse(true);
     let window = window.build()?;
     #[cfg(target_os = "macos")]
-    crate::mac::as_panel(&window)?;
+    {
+        crate::mac::as_panel(&window)?;
+        crate::mac::watch_pointer(app, LABEL);
+    }
     if let Some(screen) = editor.current_monitor()? {
         let (area, size, margin) = (screen.work_area(), window.outer_size()?, (MARGIN * screen.scale_factor()) as i32);
         window.set_position(PhysicalPosition::new(area.position.x + area.size.width as i32 - size.width as i32 - margin, area.position.y + area.size.height as i32 - size.height as i32 - margin))?;
@@ -160,6 +171,8 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
 /// The editor is gone, and with it the page that draws here.
 pub fn close(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(LABEL) {
+        #[cfg(target_os = "macos")]
+        crate::mac::as_window(&window);
         let _ = window.destroy();
     }
 }

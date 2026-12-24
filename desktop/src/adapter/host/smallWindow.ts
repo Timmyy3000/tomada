@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { Window } from "@tauri-apps/api/window";
 import type { Place } from "../../features/preview/grab";
 import { isTauri } from "./host";
@@ -26,9 +27,11 @@ export async function openSmallWindow(width: number, height: number, closed: () 
     await new Promise((r) => setTimeout(r, 50));
   }
   let over = false;
+  let pointed = () => {};
   const gone = () => {
     if (over) return;
     over = true;
+    pointed();
     closed();
   };
   if (!isTauri()) {
@@ -43,6 +46,8 @@ export async function openSmallWindow(width: number, height: number, closed: () 
   }
   const native = await Window.getByLabel(LABEL);
   if (!native) return null;
+  // On a Mac the page isn't told of a pointer over it while another program is in front (src-tauri/src/mac.rs).
+  pointed = await listen<boolean>("tomada://preview-pointed", (e) => page.document.documentElement.toggleAttribute("data-pointed", e.payload));
   const stop = await native.once("tauri://destroyed", gone);
   return {
     window: page,

@@ -333,6 +333,10 @@ pub fn run() {
         .on_window_event(|window, event| {
             // What follows is the editor's window: the floating preview has nothing to save, and takes no files.
             if window.label() != "main" {
+                #[cfg(target_os = "macos")]
+                if let WindowEvent::CloseRequested { .. } = event {
+                    preview::closing(window.app_handle());
+                }
                 if let WindowEvent::Destroyed = event {
                     preview::gone(window.app_handle());
                 }
