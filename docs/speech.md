@@ -38,7 +38,7 @@ With neither `media` nor `clip` they are the words of every clip that is heard, 
 
 A word that an edge of a clip goes through belongs to the clip that plays half of it or more, and is marked `cut`.
 
-To caption what is said, see [captions from speech](captions.md#captions-from-speech).
+To take out ums, see [ums and long pauses](#ums-and-long-pauses). To caption what is said, see [captions from speech](captions.md#captions-from-speech).
 
 ## Marks
 
@@ -50,6 +50,38 @@ To caption what is said, see [captions from speech](captions.md#captions-from-sp
 | `cut` | An edge of the clip goes through it. |
 
 The words are what was said, not a tidied version: in 80 recordings of people hesitating, the model wrote 43 of 49 fillers and 29 of 32 repeats. It leaves out some, and words that were broken off mostly come out as whole ones, so `broken_off` is rare.
+
+## Ums and long pauses
+
+```json
+{ "project": "film.toma", "expected_revision": 12, "list": true }
+{ "project": "film.toma", "expected_revision": 12, "clip": "talk", "pause": 0.4, "keep": [31.2] }
+```
+
+`speech_tighten` takes the fillers out of what was transcribed, and shortens long pauses, in one edit that one undo takes back. With `list: true` it changes nothing and says what it would do: show that first. Without more it takes everything that is said on the timeline; `clip` takes one clip, `start` and `end` a stretch of the timeline.
+
+- **`pause`** is the longest pause to leave between two words, in seconds, 0.5 unless given. A shorter one stays as it is, and half of what stays is left beside each word. The quiet before the first word and after the last is no pause, nor is a cut to another recording. With `pause: 3600` only fillers go.
+- **Only sounds of thinking are fillers**: what `transcribe` marks `filler`. Like, so and you know are words. Give them in `words`, such as `["like", "you know"]`, when the person names them. With `fillers: false` only pauses go, and `words`.
+- **`keep`** has times on the timeline in seconds: the filler or pause there stays.
+- **It cuts only where the voice is down.** A filler that runs into the word beside it stays, and so does one the model was less than 60 % sure of, or one beside words that do not sound where the model put them. A pause is cut only where it is quiet. A sound in it that no word was heard for, such as a laugh or a breath, stays, with the quiet beside it. Each is in `left`, with the reason.
+
+The reply has in `out` what went: `[what, start, end, now]`, the words or `pause`, from when to when on the timeline as it was, and where the cut is now, in thousandths of a second.
+
+**The film gets shorter there**, and everything after moves up by as much, on every track:
+
+- Picture and sound that are linked are cut together, and so is another clip that plays the same recording in step, and every clip with transcribed speech.
+- What else lies over a cut, such as music or a picture over the talk, goes on through it and ends sooner by as much. A fade stays at its end. To have it cut along, link it with the clip first.
+- Captions, titles, their keys and the keys of groups keep their place over what is said.
+- A cut that would take away the whole of a clip, a title or a caption, or go through a fade, is left out and named in `left`. A locked track is named and nothing is changed.
+
+**How much it finds.** People run their ums into the words beside them, and those stay:
+
+| | Ums said | Heard | Taken out | Words lost |
+| --- | --- | --- | --- | --- |
+| English, 250 short recordings with hesitations read out | 134 | 128 | about 4 in 10 | none of 5,400 |
+| English, ten minutes of a live interview | not counted | 88 | 31, about 1 in 3 | none of 1,700 |
+
+**In German it does not do yet for ums**: of about 350 in 120 recordings the model wrote down fewer than a quarter as any sound at all, and many of those as um, which is a German word. It shortens pauses there. The other languages were not tried. Whatever is left can be cut by hand, by the times in `left`, with the person listening.
 
 ## Where a cut is safe
 

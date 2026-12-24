@@ -132,6 +132,11 @@ impl<'a> Links<'a> {
                 self.said.extend(crate::speed::unasked_pitch(state, op, &steps));
                 Ok(steps)
             }
+            Op::TakeOut { .. } => {
+                let (steps, said) = crate::shorten::spread(state, op, rev, nth, check)?;
+                self.said.extend(said);
+                Ok(steps)
+            }
             Op::AddClip { sound: Some(sound), .. } if *sound != Sound::On(false) => self.placed(tl, op, *sound, rev, nth, check),
             Op::MoveClip { id, start, delta_frames, alone: false, .. } => {
                 let Some(clip) = find(id) else { return Ok(only(op.clone())) };

@@ -39,6 +39,7 @@ mod cueing;
 mod sheet;
 mod speech;
 mod start;
+mod tightening;
 pub use sheet::Moments;
 
 pub use live::Film;
@@ -6637,6 +6638,9 @@ impl Workspace {
             Request::Transcribe { project, media, clip, revision, start, end, download } => out(self.transcribe(&project, &SpeechOrder { media, clip, revision, start, end, download })?),
             Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {
                 out(self.captions_make_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &CaptionOrder { clip, start, end, line, words, replace })?)
+            }
+            Request::SpeechTighten { project, expected_revision, branch, clip, start, end, pause, fillers, words, keep, list } => {
+                out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
             }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),

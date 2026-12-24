@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased, with contract 0.59.0
+
+- **Ums and long pauses go in one step.** `speech_tighten` takes the fillers `transcribe` heard out of a clip, a stretch or the film, and shortens pauses longer than you like. It cuts only where it is quiet, never through a word, and says what went and what it left in. It can show the list first. Picture, sound, captions and titles stay together, and one undo brings all of it back. See [speech](docs/speech.md#ums-and-long-pauses).
+- On a Mac, `transcribe` and `matte_make` ask for about two seconds how much memory is free before they refuse for too little: the number is too low for a moment while the system makes room.
+
 ## Unreleased, with contract 0.57.0
 
 - **Captions from speech.** `captions_make` turns what `transcribe` heard into captions, broken where a person would break them, for the film, a clip or a stretch, in one edit you can undo. A few words at a time for vertical video. Captions you have stay, and after a cut they can be made again with your corrections. See [captions](docs/captions.md#captions-from-speech).

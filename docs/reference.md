@@ -46,6 +46,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `layer_inspect` | Ink bounds from pixels, outline bounds, line box, clipping. Text: runs, clusters and each named range. Vector: each path. With `frame`, the layer as posed at that frame, its keyframed position, scale, rotation and opacity, and every evaluated motion value. Without `layer`: the box of everything that shows in a frame, topmost first. |
 | `timeline_export` | Write a cuts-only `.otio` timeline and report what it keeps. |
 | `captions_make` | Captions from words `transcribe` found, for all that is heard, a clip or a stretch, as one edit; keeps the cues there are, or makes them anew. See [captions](captions.md#captions-from-speech). |
+| `speech_tighten` | Take fillers and long pauses out of what `transcribe` found, as one edit, or only list them. What comes after moves up, and picture, sound, captions and layers stay together. See [speech](speech.md#ums-and-long-pauses). |
 | `captions_export` | Write the caption track as an `.srt` or `.vtt` subtitle file. |
 | `project_export` | Copy a project and its original media into a new folder to move, send and edit elsewhere. |
 | `project_replay` | Rebuild from stored operations and verify every hash on every branch. |

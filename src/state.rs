@@ -2486,6 +2486,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             };
             Ok((Op::RemoveClip { id: id.clone(), alone: false }, inverse))
         }
+        Op::TakeOut { .. } => Err(invalid("take_out comes to other edits; it is not one itself")),
         Op::SetSpeed { .. } => Err(invalid("set_speed comes to other edits; it is not one itself")),
         Op::ReplaceClips { clips } => replace_clips(timeline(state)?, clips, check),
         Op::ShiftClips { clips, by } => crate::speed::shift(timeline(state)?, clips, *by),
