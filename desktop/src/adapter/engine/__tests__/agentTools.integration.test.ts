@@ -1,8 +1,9 @@
 import { McpBridge } from "../../../../agent-host/bridge";
-import type { AgentProvider, AgentSession, ProviderEvent, SessionOptions } from "../../../../agent-host/events";
+import { landedRevision, type AgentProvider, type AgentSession, type ProviderEvent, type SessionOptions } from "../../../../agent-host/events";
 import { AgentHost, type HostCommand } from "../../../../agent-host/host";
 import { AgentLink } from "../../agent";
 import { EngineClient } from "../engineClient";
+import { McpClient } from "../mcp";
 import { framesToTime } from "../time";
 import type { LineTransport } from "../transport";
 import { env, makeClip, nodeModule, spawnEngine, type NodeTransport } from "./nodeTransport";
@@ -115,5 +116,40 @@ describe.skipIf(!BIN)("the agent edits through Tomada's MCP (TOMADA_MCP)", { tim
       link.close();
       app.close();
     }
+  });
+
+  it("shows a stretch the agent takes out of the film as the engine keeps it, though the reply names no clips", async () => {
+    const app = new EngineClient(await spawn(), root);
+    await app.connect();
+    const { id } = await app.createProject({ name: "Shorter", folder: root });
+    const media = (await app.importPaths(id, [`${root}/media/clip.mp4`])).imported[0]!.id;
+    const agent = new McpClient(await spawn(), { clientName: "an agent" });
+    await agent.initialize();
+    const edit = async (ops: object[]) =>
+      agent.callTool<{ revision: number; state_hash: string; ops: Record<string, unknown>[] }>("edit_apply", {
+        project: id,
+        expected_revision: (await agent.callTool<{ head_revision: number }>("project_status", { project: id })).head_revision,
+        ops,
+      });
+    const clip = (name: string, start: string) => ({ op: "add_clip", id: name, media, stream: "video", track: 0, start, source_in: "0", duration: "2", sound: true });
+    await edit([clip("talk", "0"), clip("later", "2"), { op: "add_cue", id: "q", start: "5/2", end: "3", text: "Later" }]);
+    const whole = await app.openProject(id);
+    // Half a second in the middle of the first clip.
+    const out = await edit([{ op: "take_out", stretches: [["1/2", "1"]], clips: ["talk"] }]);
+    expect(out.ops).toEqual([expect.objectContaining({ op: "take_out", changed: expect.objectContaining({ captions: 1 }) })]);
+    expect(landedRevision("tomada", "edit_apply", JSON.stringify(out))).toEqual({ revision: out.revision });
+    const shown = await app.openProject(id); // catches up with the open project
+    const spans = (track: string) => shown.sequence.clips.filter((c) => c.trackId === track).map((c) => [c.start, c.duration]).sort((a, b) => a[0]! - b[0]!);
+    expect(spans("V1")).toEqual([[0, 15], [15, 30], [45, 60]]);
+    expect(spans("A1")).toEqual(spans("V1"));
+    const fresh = new EngineClient(await spawn(), root);
+    await fresh.connect();
+    expect(shown.sequence).toEqual((await fresh.openProject(id)).sequence);
+    await app.undo(id);
+    expect((await app.openProject(id)).sequence).toEqual(whole.sequence);
+    // Nothing was transcribed: only looking is refused or finds nothing, and is no edit.
+    const looked = await agent.callTool<object>("speech_tighten", { project: id, expected_revision: (await agent.callTool<{ head_revision: number }>("project_status", { project: id })).head_revision, list: true }).catch(() => ({}));
+    expect(landedRevision("tomada", "speech_tighten", JSON.stringify(looked))).toBeNull();
+    for (const c of [app, fresh, agent]) c.close();
   });
 });
