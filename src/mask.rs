@@ -541,10 +541,12 @@ fn path_doc(d: &str) -> Doc {
             id: "path".into(),
             d: d.into(),
             transform: svg::IDENTITY,
-            fill: Some([255; 3]),
+            fill: Some(svg::Ink::Color([255; 3])),
             opacity: 1.0,
             even_odd: false,
             stroke: None,
+            clips: Default::default(),
+            folds: Vec::new(),
         }],
     }
 }
@@ -572,7 +574,7 @@ impl Laid {
     }
 
     /// The shape at a moment, `fit` pixels of a picture framed `width` x `height` on `canvas`.
-    pub fn image(&self, v: &Values, fit: Fit, width: f64, height: f64, canvas: Canvas, invert: bool) -> Image {
+    pub fn image(&self, v: &Values, fit: Fit, width: f64, height: f64, canvas: Canvas, invert: bool) -> Result<Image> {
         let (w, h) = (fit.width + 2 * fit.margin, fit.height + 2 * fit.margin);
         // From the canvas to the grid: the picture is centred on both.
         let (sx, sy) = (fit.width as f64 / width, fit.height as f64 / height);
@@ -581,23 +583,113 @@ impl Laid {
         let mut out = vec![0f32; w as usize * h as usize];
         if v.scale.0 > 0.0 && v.scale.1 > 0.0 {
             let pose = Pose::moved(self.rest, self.pivot, (v.x, v.y), v.scale, v.rotation);
-            for p in &self.paths {
-                if p.fill.is_some() {
-                    lay(&mut out, w, h, &p.fill_at(&pose, None), p.even_odd, p.opacity, to);
+            let mut making = svg::Making::frame();
+            // Groups faded as one picture, each on a grid of its own over the one before.
+            let mut open: Vec<((u32, f32), Vec<f32>)> = Vec::new();
+            let close = |open: &mut Vec<((u32, f32), Vec<f32>)>, to: usize, out: &mut Vec<f32>| {
+                while open.len() > to {
+                    let ((_, fade), grid) = open.pop().expect("there is one");
+                    let under = open.last_mut().map_or(&mut *out, |o| &mut o.1);
+                    under.iter_mut().zip(grid).for_each(|(o, a)| *o += a * fade * (1.0 - *o));
                 }
-                if let (Some(shape), Some(s)) = (p.stroke_at(&pose, 1.0, None), &p.stroke) {
-                    lay(&mut out, w, h, &shape, false, s.opacity, to);
+            };
+            for p in &self.paths {
+                let same = open.iter().zip(&p.folds).take_while(|(o, f)| o.0 == **f).count();
+                close(&mut open, same, &mut out);
+                for fold in &p.folds[same..] {
+                    making.work.take(out.len() as u64 / PIXELS)?;
+                    open.push((*fold, vec![0f32; out.len()]));
+                }
+                let fill = match &p.fill {
+                    Some(ink) => Some((p.fill_at(&pose, None, &mut making)?, ink, p.even_odd, p.opacity)),
+                    None => None,
+                };
+                let stroke = match p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) {
+                    Some((s, ink)) => p.stroke_at(&pose, 1.0, None, &mut making)?.map(|shape| (shape, ink, false, s.opacity)),
+                    None => None,
+                };
+                let out = open.last_mut().map_or(&mut out, |o| &mut o.1);
+                for (shape, ink, even_odd, opacity) in fill.into_iter().chain(stroke) {
+                    match ink {
+                        svg::Painted::Color(_) => lay(out, w, h, &shape, even_odd, |_, _| opacity, to, &making.work)?,
+                        // A gradient hides as much as it is see-through there.
+                        svg::Painted::Gradient(brush) => {
+                            let there = shape.pixels(u32::MAX, u32::MAX).1 as f64 * sx * sy;
+                            making.work.take((there as u64).min(out.len() as u64) / SHADED)?;
+                            let brush = brush.moved(pose.map());
+                            let across = |v: usize, per: f64, from: f64| (v as f64 + 0.5 - fit.margin as f64) / per + from;
+                            lay(out, w, h, &shape, even_odd, |x, y| opacity * brush.opacity(across(x, sx, left), across(y, sy, top)), to, &making.work)?;
+                        }
+                    }
                 }
             }
+            close(&mut open, 0, &mut out);
         }
-        Image {
+        Ok(Image {
             alpha: Arc::new(out.iter().map(|a| (a * 255.0).round() as u8).collect()),
             width: w,
             height: h,
             fit,
             invert,
             edge: Edge::default(),
+        })
+    }
+}
+
+/// All that decides what the shape of a mask comes to.
+#[derive(Clone, PartialEq)]
+struct Of {
+    mask: Mask,
+    values: Values,
+    fit: Fit,
+    size: (f64, f64),
+    canvas: Canvas,
+}
+
+/// Shapes a live preview painted, the one used last at the end: it asks for one
+/// frame at a time, and most masks hold still from one to the next.
+#[derive(Default)]
+pub struct Painted {
+    kept: Vec<(Of, Arc<Vec<u8>>)>,
+    most: usize,
+}
+
+impl Painted {
+    /// The most bytes they take together. None is kept until this is said.
+    pub fn limit(&mut self, most: usize) {
+        self.most = most;
+        self.room_for(0);
+    }
+
+    pub fn clear(&mut self) {
+        self.kept.clear();
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.kept.iter().map(|(_, alpha)| alpha.len()).sum()
+    }
+
+    fn room_for(&mut self, bytes: usize) {
+        while !self.kept.is_empty() && self.bytes() + bytes > self.most {
+            self.kept.remove(0);
         }
+    }
+
+    /// [`Laid::image`] of `m`, which `laid` was made from.
+    pub fn image(&mut self, laid: &Laid, m: &Mask, values: &Values, fit: Fit, (width, height): (f64, f64), canvas: Canvas) -> Result<Image> {
+        let of = Of { mask: m.clone(), values: *values, fit, size: (width, height), canvas };
+        if let Some(i) = self.kept.iter().position(|(o, _)| *o == of) {
+            let one = self.kept.remove(i);
+            let alpha = one.1.clone();
+            self.kept.push(one);
+            return Ok(Image { alpha, width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: Edge::default() });
+        }
+        let image = laid.image(values, fit, width, height, canvas, m.invert)?;
+        if image.alpha.len() <= self.most {
+            self.room_for(image.alpha.len());
+            self.kept.push((of, image.alpha.clone()));
+        }
+        Ok(image)
     }
 }
 
@@ -610,40 +702,53 @@ pub fn brightness(picture: &[u8], channels: usize) -> Vec<u8> {
         .collect()
 }
 
+/// How many pixels of a mask are as much work as one unit of a drawing's, and with a gradient.
+const PIXELS: u64 = 16;
+const SHADED: u64 = 2;
+
 /// Mix the exact area coverage of `shape` into `out`, a `w` x `h` picture.
 ///
 /// Each outline segment adds, in every row it crosses, its signed height to
 /// the pixels right of it and a share to the pixels it passes through; summed
-/// along the row that is the winding-weighted area each pixel holds.
-fn lay(out: &mut [f32], w: u32, h: u32, shape: &Shape, even_odd: bool, opacity: f64, to: impl Fn(f64, f64) -> (f64, f64)) {
-    if shape.is_empty() || opacity <= 0.0 {
-        return;
+/// along the row that is the winding-weighted area each pixel holds. Only the
+/// box round the shape is looked at: left and right of it nothing winds.
+#[allow(clippy::too_many_arguments)]
+fn lay(out: &mut [f32], w: u32, h: u32, shape: &Shape, even_odd: bool, opacity: impl Fn(usize, usize) -> f64, to: impl Fn(f64, f64) -> (f64, f64), work: &svg::work::Work) -> Result<()> {
+    if shape.is_empty() {
+        return Ok(());
     }
-    let Rect { y0, y1, .. } = shape.bounds;
+    let Rect { x0, y0, x1, y1 } = shape.bounds;
     let row0 = to(0.0, y0).1.floor().clamp(0.0, h as f64) as usize;
     let row1 = to(0.0, y1).1.ceil().clamp(0.0, h as f64) as usize;
     let (cols, wide) = (w as usize, w as f64);
-    let mut sums = vec![0f64; (cols + 2) * (row1 - row0)];
+    let first_col = (to(x0, y0).0.floor().clamp(0.0, wide) as usize).min(cols);
+    let last_col = (to(x1, y0).0.ceil().clamp(0.0, wide) as usize).max(first_col);
+    let row_long = last_col - first_col + 2;
+    let rows = row1.saturating_sub(row0);
+    work.take((row_long * rows) as u64 / PIXELS)?;
+    let mut sums = vec![0f64; row_long * rows];
     for s in &shape.segs {
         let (a, b) = (to(s[0], s[1]), to(s[2], s[3]));
         let (dir, (xa, ya), (xb, yb)) = if a.1 < b.1 { (1.0, a, b) } else { (-1.0, b, a) };
         let slope = (xb - xa) / (yb - ya);
+        // Every pixel it goes through.
+        work.take(2 + ((yb.min(row1 as f64) - ya.max(row0 as f64)).max(0.0) + (xb - xa).abs().min(wide)) as u64 / 4)?;
         let (from, until) = (ya.max(row0 as f64), yb.min(row1 as f64));
         let mut row = from.floor() as usize;
         while (row as f64) < until {
             let (top, bottom) = (from.max(row as f64), until.min(row as f64 + 1.0));
-            let line = &mut sums[(row - row0) * (cols + 2)..][..cols + 2];
+            let line = &mut sums[(row - row0) * row_long..][..row_long];
             row += 1;
             let height = (bottom - top) * dir;
-            let at = |y: f64| (xa + (y - ya) * slope).clamp(0.0, wide);
+            let at = |y: f64| (xa + (y - ya) * slope).clamp(first_col as f64, last_col as f64);
             let (p, q) = (at(top), at(bottom));
             let (x0, x1) = (p.min(q), p.max(q));
             let first = x0.floor();
             if x1 <= first + 1.0 {
                 // Within one column: what lies right of the middle of the piece.
                 let share = 0.5 * (x0 + x1) - first;
-                line[first as usize] += height * (1.0 - share);
-                line[first as usize + 1] += height * share;
+                line[first as usize - first_col] += height * (1.0 - share);
+                line[first as usize + 1 - first_col] += height * share;
                 continue;
             }
             // Across several: the running sum of the area right of the piece, column by column.
@@ -656,16 +761,17 @@ fn lay(out: &mut [f32], w: u32, h: u32, shape: &Shape, even_odd: bool, opacity: 
                 let crossed = (r - l) * per;
                 let earlier = (l - x0) * per;
                 let area = earlier + crossed * (col + 1.0 - 0.5 * (l + r));
-                line[col as usize] += area - held;
+                line[col as usize - first_col] += area - held;
                 held = area;
                 col += 1.0;
             }
-            line[col as usize] += height - held;
+            line[col as usize - first_col] += height - held;
         }
     }
-    for (row, line) in sums.chunks_exact(cols + 2).enumerate() {
+    for (row, line) in sums.chunks_exact(row_long).enumerate() {
         let mut winding = 0.0;
-        for (o, add) in out[(row0 + row) * cols..][..cols].iter_mut().zip(line) {
+        let row = row0 + row;
+        for (col, (o, add)) in out[row * cols..][..cols][first_col..].iter_mut().zip(line).enumerate() {
             winding += add;
             let n = winding.abs();
             let cover = if even_odd {
@@ -673,10 +779,14 @@ fn lay(out: &mut [f32], w: u32, h: u32, shape: &Shape, even_odd: bool, opacity: 
             } else {
                 n.min(1.0)
             };
-            let a = (cover * opacity) as f32;
+            if cover <= 0.0 {
+                continue;
+            }
+            let a = (cover * opacity(first_col + col, row)) as f32;
             *o += a * (1.0 - *o);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -686,7 +796,7 @@ mod tests {
     fn covered(d: &str, w: u32, h: u32, even_odd: bool) -> Vec<f32> {
         let shape = svg::shape(&svg::parse_path(d).unwrap(), svg::IDENTITY).unwrap();
         let mut out = vec![0.0; (w * h) as usize];
-        lay(&mut out, w, h, &shape, even_odd, 1.0, |x, y| (x, y));
+        lay(&mut out, w, h, &shape, even_odd, |_, _| 1.0, |x, y| (x, y), &svg::work::Work::placing(1)).unwrap();
         out
     }
 
@@ -711,5 +821,35 @@ mod tests {
         // Rings: a hole by parity, none by winding.
         let ring = "M0 0H4V4H0ZM1 1H3V3H1Z";
         assert_eq!((covered(ring, 4, 4, true)[5], covered(ring, 4, 4, false)[5]), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_shape_that_holds_still_is_painted_once() {
+        let canvas = Canvas { width: 40, height: 20 };
+        let mask = |d: &str| serde_json::from_value::<Mask>(serde_json::json!({ "path": d })).unwrap();
+        let (one, two) = (mask("M4 4H30V15H4Z"), mask("M0 0H9L20 20H0Z"));
+        let still = Values { x: 0.0, y: 0.0, scale: (1.0, 1.0), rotation: 0.0, feather: 0.0, grow: 0.0, clean_edge: 0.0, background_blur: None };
+        let turned = Values { rotation: 20.0, ..still };
+        let mut kept = Painted::default();
+        let paint = |kept: &mut Painted, m: &Mask, v: &Values, size: (f64, f64)| {
+            let (laid, fit) = (Laid::new(m, |_| unreachable!()).unwrap().unwrap(), Fit::new(size.0, size.1, v, true));
+            let made = kept.image(&laid, m, v, fit, size, canvas).unwrap();
+            let right = laid.image(v, fit, size.0, size.1, canvas, false).unwrap();
+            assert!((made.width, made.height, &made.alpha) == (right.width, right.height, &right.alpha));
+            made.alpha
+        };
+        let full = (40.0, 20.0);
+        // Nothing is kept without room for it.
+        paint(&mut kept, &one, &still, full);
+        assert_eq!(kept.bytes(), 0);
+        kept.limit(2 * 800);
+        let first = paint(&mut kept, &one, &still, full);
+        for (m, v, size) in [(&two, &still, full), (&one, &turned, full), (&one, &still, (30.0, 20.0))] {
+            paint(&mut kept, m, v, size);
+            assert!(Arc::ptr_eq(&first, &paint(&mut kept, &one, &still, full)), "it is used all the time, so it stays");
+            assert!(kept.bytes() <= 1600);
+        }
+        kept.limit(0);
+        assert_eq!(kept.bytes(), 0);
     }
 }

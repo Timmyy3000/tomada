@@ -561,6 +561,10 @@ fn put_audio_track(tl: &mut Timeline, after: AudioTrack) {
 /// A transform is kept only when it changes something, on a video clip,
 /// within the limits. `NONE` is never stored: the clip has no transform.
 fn valid_transform(clip: &Clip) -> Result<()> {
+    crate::shutter::valid(clip.shutter)?;
+    if clip.shutter.is_some() && clip.stream != Stream::Video {
+        return Err(invalid(format!("clip {:?} is an audio clip; motion blur needs a video clip", clip.id)));
+    }
     match clip.framing {
         None => {}
         Some(_) if clip.stream != Stream::Video => return Err(invalid(format!("clip {:?} is an audio clip; framing needs a video clip", clip.id))),
@@ -1252,7 +1256,10 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
     if let Some(done) = staging::apply(state, op, rev, index_in_batch, check)? {
         return Ok(done);
     }
-    if let Some(done) = groups::apply(state, op, check)? {
+    if let Some(done) = groups::apply(state, op, format!("fx-{rev}-{index_in_batch}"), check)? {
+        return Ok(done);
+    }
+    if let Some(done) = crate::shutter::apply(state, op)? {
         return Ok(done);
     }
     match op {
@@ -1650,7 +1657,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             if tl.clips.iter().any(|c| c.id == id) {
                 return Err(invalid(format!("a clip with id {id:?} already exists")));
             }
-            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, group: None };
+            let mut clip = Clip { id: id.clone(), media: media.clone(), stream: *stream, track, start: *start, source_in: *source_in, duration: *duration, gain_db: 0.0, gains: gains.clone(), fade_in: Time::ZERO, fade_out: Time::ZERO, resampler: resampler.clone(), transform: None, framing: framing.filter(|f| *f != Framing::Stretch), effects: Vec::new(), keyframes: Vec::new(), mask: None, still: *still, clear: *clear, link: link.clone(), speed: None, shutter: None, group: None };
             if framing.is_some() && *stream != Stream::Video {
                 return Err(invalid(format!("clip {id:?} is an audio clip; framing needs a video clip")));
             }
@@ -1937,6 +1944,9 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             }
             if (a.transform, a.framing) != (b.transform, b.framing) {
                 return Err(apart("their pictures are not drawn alike: the transform or the framing differs. Give both the same with set_transform first".into()));
+            }
+            if a.shutter != b.shutter {
+                return Err(apart("their motion blur differs; give both the same with set_shutter first".into()));
             }
             if a.effects != b.effects {
                 return Err(apart("their effects differ; give both the same effects first".into()));
@@ -2326,7 +2336,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let on = (Some(clip.clone()), None);
             let held = |id: &String| was.iter().enumerate().find(|(_, e)| &e.id == id).map(|(i, e)| (i as u32, e.clone())).expect("it was found");
             let inverse = match &done {
-                Op::AddEffect { id, .. } => Op::RemoveEffect { clip: Some(clip.clone()), layer: None, id: id.clone().expect("an id was given") },
+                Op::AddEffect { id, .. } => Op::RemoveEffect { clip: Some(clip.clone()), layer: None, group: None, id: id.clone().expect("an id was given") },
                 Op::UpdateEffect { id, .. } => {
                     let (i, e) = held(id);
                     stored::update_op(on, &e, i)
@@ -2469,7 +2479,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let tl = timeline(state)?;
             let c = tl.clips.remove(find_clip(tl, id)?);
             // A clip that holds no more than add_clip can say is put back by add_clip, as it always was.
-            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && c.group.is_none() {
+            let inverse = if c.fade_in.is_zero() && c.fade_out.is_zero() && c.transform.is_none() && c.framing.is_none() && c.gain_db == 0.0 && c.effects.is_empty() && c.keyframes.is_empty() && c.mask.is_none() && c.speed.is_none() && c.shutter.is_none() && c.group.is_none() {
                 Op::AddClip { id: Some(c.id), media: c.media, stream: c.stream, track: Some(c.track), start: c.start, source_in: c.source_in, duration: c.duration, gains: c.gains, resampler: c.resampler, framing: None, still: c.still, clear: c.clear, sound: None, link: c.link }
             } else {
                 Op::RestoreClip { clip: c }
@@ -2529,6 +2539,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             Ok((op.clone(), set_gain_op(clip, g)))
         }
         Op::SetMask { .. } | Op::SetLayer { .. } | Op::RestoreLayer { .. } | Op::AddEffect { .. } | Op::UpdateEffect { .. } | Op::RemoveEffect { .. } | Op::SetKeyframe { .. } | Op::MoveKeyframe { .. } | Op::RemoveKeyframe { .. } | Op::ClearKeyframes { .. } | Op::SetKeyframes { .. } => unreachable!("mask::apply and staging::apply answer these first"),
+        Op::SetShutter { .. } => unreachable!("shutter::apply answers it first"),
         Op::SetGroup { .. } | Op::MoveGroup { .. } | Op::TrimGroup { .. } | Op::RenameGroup { .. } | Op::RemoveGroup { .. } | Op::ShiftBeside { .. } | Op::GroupRange { .. } | Op::RestoreLayers { .. } => unreachable!("groups::apply answers these first"),
         Op::RestoreState { .. } => unreachable!("apply_whole answers it"),
     }
@@ -2594,6 +2605,7 @@ mod tests {
             below_track: Some(2),
             hidden: true,
             locked: true,
+            shutter: Some(90),
             group: Some("a/b".into()),
             effects: vec![serde_json::from_str(r#"{ "id": "e", "effect": "blur", "radius": 3 }"#).unwrap()],
             keyframes: vec![crate::contract::Keyframes { property: Animated::Opacity, effect: None, param: None, keys: vec![Keyframe { at: Time::ZERO, value: KeyValue::Number(0.5), ease: Default::default() }] }],
@@ -2647,7 +2659,7 @@ mod tests {
             }).collect());
         }
         for layers in cases {
-            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }), layer_groups: vec![] };
+            let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }), layer_groups: vec![] };
             s.layers = layers;
             let whole = state_hash(&s);
             for id in ["a", "b", "c"] {
@@ -2671,7 +2683,7 @@ mod tests {
     /// another part of the track still works.
     #[test]
     fn stored_cue_times_past_the_bound_replay_and_only_live_edits_are_refused() {
-        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None };
+        let tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: vec![], captions: None, around: Vec::new(), began: Vec::new() };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(tl), layer_groups: vec![] };
         let far = Time::new(9_000_000_000_000_000_000, 1).unwrap();
         let big = Cue { id: "big".into(), start: Time::ZERO, end: far, text: "Far".into(), heard: None, style: None, group: None };
@@ -2861,7 +2873,7 @@ mod tests {
     /// 0.4.0 began a picture's clock again at each cut and said nothing of it.
     #[test]
     fn a_picture_cut_by_an_older_engine_keeps_its_clock_as_it_was() {
-        let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+        let timeline = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() };
         let mut s = State { name: None, canvas: Canvas { width: 64, height: 64 }, background: None, layers: vec![], timeline: Some(timeline), layer_groups: Vec::new() };
         let clocks = |s: &State| s.timeline.as_ref().unwrap().clips.iter().map(|c| c.source_in).collect::<Vec<_>>();
         let mut undo = Vec::new();
@@ -2893,7 +2905,7 @@ mod tests {
             canvas: Canvas { width: 64, height: 64 },
             background: None,
             layers: vec![],
-            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None }),
+            timeline: Some(Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() }),
             layer_groups: Vec::new(),
         };
         let clip = |id: &str, stream, track: u32, start: Time, source_in: Time, duration: Time| Op::AddClip { id: Some(id.into()), media: "m".into(), stream, track: Some(track), start, source_in, duration, gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };

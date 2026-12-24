@@ -146,6 +146,9 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
     for c in written.iter().filter(|c| c.transform.is_some()) {
         note(&mut report.dropped, &c.id, "the transform of this clip (its position, scale, rotation and opacity) is not part of a cuts-only export; the receiving editor places the clip its own way".to_string());
     }
+    for c in written.iter().filter(|c| c.shutter.is_some()) {
+        note(&mut report.dropped, &c.id, "the motion blur of this clip is not part of a cuts-only export".to_string());
+    }
     for c in written.iter().filter(|c| c.framing.is_some()) {
         note(&mut report.dropped, &c.id, "the framing of this clip (fit or fill) is not part of a cuts-only export; the receiving editor sizes the picture its own way".to_string());
     }
@@ -203,6 +206,22 @@ pub fn otio(name: &str, state: &State, library: &Library, url: &dyn Fn(&MediaInf
             None => format!("audio track {}", t.track),
         };
         note(&mut report.dropped, &item, format!("{} {} not part of a cuts-only export; every exported track plays", set.join(" and "), if set.len() == 1 { "is" } else { "are" }));
+    }
+    // What a group does to its clips is said once for all of them.
+    for g in state.layer_groups.iter().filter(|g| !g.hidden && written.iter().any(|c| c.group.as_deref().is_some_and(|p| crate::groups::within(p, &g.group)))) {
+        let mut does = Vec::new();
+        if !g.keyframes.is_empty() {
+            does.push("its keyframes".to_string());
+        }
+        if !g.effects.is_empty() {
+            does.push(format!("its effects ({})", g.effects.iter().map(|e| format!("{:?}", e.id)).collect::<Vec<_>>().join(", ")));
+        }
+        if g.shutter.is_some() {
+            does.push("its motion blur".to_string());
+        }
+        if !does.is_empty() {
+            note(&mut report.dropped, &format!("group {}", g.group), format!("{} are not part of a cuts-only export; the receiving editor shows the clips of the group without them", does.join(" and ")));
+        }
     }
     // A hidden group is one note, whatever is in it.
     for g in state.layer_groups.iter().filter(|g| g.hidden) {

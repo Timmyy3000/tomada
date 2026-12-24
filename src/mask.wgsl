@@ -132,7 +132,7 @@ fn mixed(t: texture_2d<f32>, at: vec2<f32>) -> vec4<f32> {
     return mix(mix(a, b, f.x), mix(c, e, f.x), f.y);
 }
 
-fn seen(pos: vec2<f32>) -> Seen {
+fn seen(pos: vec2<f32>, plate: Plate) -> Seen {
     let d = pos - plate.centres.xy;
     let q = vec2<f32>(plate.back.x * d.x + plate.back.y * d.y, plate.back.z * d.x + plate.back.w * d.y) + plate.centres.zw;
     let inside = min(min(q.x, plate.sizes.z - q.x), min(q.y, plate.sizes.w - q.y)) * plate.look.x;
@@ -156,14 +156,14 @@ fn seen(pos: vec2<f32>) -> Seen {
 
 @fragment
 fn fs_masked(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let s = seen(pos.xy);
+    let s = seen(pos.xy, plate);
     return vec4<f32>(s.color.rgb, s.cover);
 }
 
 // For what effect files leave: it has an alpha of its own, premultiplied.
 @fragment
 fn fs_masked_alpha(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let s = seen(pos.xy);
+    let s = seen(pos.xy, plate);
     return s.color * s.cover;
 }
 
@@ -219,9 +219,8 @@ fn fs_fill(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 // A picture before its own background, which was made soft. Premultiplied.
-@fragment
-fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let d = pos.xy - plate.centres.xy;
+fn before(pos: vec2<f32>, plate: Plate) -> vec4<f32> {
+    let d = pos - plate.centres.xy;
     let q = vec2<f32>(plate.back.x * d.x + plate.back.y * d.y, plate.back.z * d.x + plate.back.w * d.y) + plate.centres.zw;
     let inside = min(min(q.x, plate.sizes.z - q.x), min(q.y, plate.sizes.w - q.y)) * plate.look.x;
     let cover = clamp(inside + 0.5, 0.0, 1.0);
@@ -241,6 +240,53 @@ fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         return mix(as_it_is, behind, max(plate.behind.x, clamp(a * 10.0, 0.0, 1.0))) * (cover * plate.look.y);
     }
     return mix(as_it_is, mix(behind, mixed(one, part * plate.sizes.xy), a), plate.behind.x) * (cover * plate.look.y);
+}
+
+@fragment
+fn fs_before(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return before(pos.xy, plate);
+}
+
+// ---------- the same at every moment of an open shutter ----------
+//
+// The mean of what they would be, premultiplied: see shaders.wgsl.
+
+struct Moving {
+    plate: Plate,
+    count: vec4<f32>, // how many moments; 1 when the picture has an alpha
+    at: array<vec4<f32>, 128>,
+};
+@group(0) @binding(0) var<uniform> moving: Moving;
+
+// The plate where it lies at moment `k`.
+fn moved(k: i32) -> Plate {
+    let lies = moving.at[k * 2 + 1];
+    var p = moving.plate;
+    p.back = moving.at[k * 2];
+    p.centres = vec4<f32>(lies.xy, p.centres.zw);
+    p.look = vec4<f32>(lies.z, p.look.y, 0.0, 0.0);
+    return p;
+}
+
+@fragment
+fn fs_masked_moving(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = i32(moving.count.x);
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < n; k = k + 1) {
+        let s = seen(pos.xy, moved(k));
+        sum = sum + vec4<f32>(s.color.rgb, select(1.0, s.color.a, moving.count.y > 0.5)) * s.cover;
+    }
+    return sum / f32(n);
+}
+
+@fragment
+fn fs_before_moving(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = i32(moving.count.x);
+    var sum = vec4<f32>(0.0);
+    for (var k = 0; k < n; k = k + 1) {
+        sum = sum + before(pos.xy, moved(k));
+    }
+    return sum / f32(n);
 }
 
 // ---------- the edge: which colours meet there ----------

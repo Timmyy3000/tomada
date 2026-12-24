@@ -48,8 +48,13 @@ const STEP_LABEL: Record<string, string> = {
   effect_create: "Write an effect",
   effect_test: "Try an effect",
   matte_make: "Cut out a person",
+<<<<<<< HEAD
   transcribe: "Listen to what is said",
   guide: "Read the guide",
+=======
+  transcribe: "Write down what is said",
+  captions_make: "Make captions",
+>>>>>>> c8e1e6eab10614afa3c1a7bba7426e4f1cf0beb8
   Read: "Read a file",
   Glob: "Find files",
   Grep: "Search files",

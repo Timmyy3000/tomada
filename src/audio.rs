@@ -140,6 +140,9 @@ impl Envelope {
         if from == to && matches!(ease, KeyEase::Linear) {
             return from;
         }
+        if let Some(level) = ease.stands(from, to) {
+            return level;
+        }
         (from + (to - from) * ease.weight((n - at) / (until - at))).clamp(GAIN_DB.0, GAIN_DB.1)
     }
 
@@ -541,6 +544,9 @@ mod tests {
         // Bits, not tolerances: the same on every machine.
         assert_eq!([all[13], all[37]].map(f64::to_bits), [4594257223138223322, 4517329193108106638]);
         // A key between samples is where it is, not on one of them.
+        // Held: up to the key the level before it, to the sample.
+        let held = Envelope::new(&[key(Time::ZERO, -3.0, KeyEase::Linear), key(t(1, 100), -9.0, KeyEase::Hold), key(t(2, 100), 0.0, KeyEase::Jump)], Time::ZERO, 1000).unwrap().unwrap();
+        assert_eq!([0, 9, 10, 11, 20, 30].map(|n| held.db(n)), [-3.0, -3.0, 0.0, 0.0, 0.0, 0.0]);
         let between = Envelope::new(&[key(Time::ZERO, 0.0, KeyEase::Linear), key(t(3, 2000), -3.0, KeyEase::Linear)], Time::ZERO, 1000).unwrap().unwrap();
         assert_eq!([0, 1, 2].map(|n| between.db(n)), [0.0, -2.0, -3.0]);
         assert!(Envelope::new(&[], Time::ZERO, 1000).unwrap().is_none());

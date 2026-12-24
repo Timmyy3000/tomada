@@ -284,6 +284,8 @@ fn turned(ease: KeyEase) -> Option<KeyEase> {
         KeyEase::EaseIn => KeyEase::EaseOut,
         KeyEase::EaseOut => KeyEase::EaseIn,
         KeyEase::CubicBezier(x1, y1, x2, y2) => KeyEase::CubicBezier(from_one(x2), from_one(y2), from_one(x1), from_one(y1)),
+        KeyEase::Hold => KeyEase::Jump,
+        KeyEase::Jump => KeyEase::Hold,
         same => same,
     };
     crate::easing::valid_ease(made).is_ok().then_some(made)

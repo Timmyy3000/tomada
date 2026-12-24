@@ -8,9 +8,10 @@
 //!
 //! Like the motion evaluator, this uses `+ - * /` and its own sine alone.
 
-use crate::contract::{Animated, Code, Error, KeyValue, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
+use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
 use crate::motion::rig::Span;
 use crate::motion::sin_turns;
+use crate::shutter;
 use crate::staging::Anchor;
 use crate::svg::{self, Affine, IDENTITY};
 use crate::timeline::value_at;
@@ -22,9 +23,12 @@ pub struct Poser {
     start: Time,
     rate: Time,
     rest: Pose,
-    /// The groups it is in that have keys, the outermost first: their lanes
+    /// The groups it is in that have keys, the outermost first: their paths, their lanes
     /// and the canvas point each turns about.
-    groups: Vec<(Vec<Keyframes>, (f64, f64))>,
+    groups: Vec<(String, Vec<Keyframes>, (f64, f64))>,
+    /// The layer's box at rest, and how long the shutter is open.
+    bounds: Rect,
+    shutter: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,15 +86,20 @@ impl Poser {
                 outer_size: 1.0,
             },
             groups: Vec::new(),
+            bounds: line_box,
+            shutter: staging.and_then(|s| s.shutter),
         }
     }
 
     /// The same layer moved by the keys of the groups it is in as well.
     pub fn grouped(mut self, state: &State, layer: &Layer) -> Poser {
         let middle = (state.canvas.width as f64 / 2.0, state.canvas.height as f64 / 2.0);
-        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| !g.keyframes.is_empty());
+        // The keys of a group's effects are no matter of its layers.
+        let lanes = |g: &crate::groups::LayerGroup| g.keyframes.iter().filter(|l| l.property != Animated::Effect).cloned().collect::<Vec<_>>();
+        let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| !lanes(g).is_empty());
+        self.shutter = crate::groups::shutter(state, layer);
         self.groups = keyed
-            .map(|g| (g.keyframes.clone(), g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y))))
+            .map(|g| (g.group.clone(), lanes(g), g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y))))
             .collect();
         self
     }
@@ -110,29 +119,81 @@ impl Poser {
     }
 
     pub fn at(&self, frame: i64) -> Result<Pose> {
-        let at = self.seconds(frame)?;
+        self.at_but(frame, &[])
+    }
+
+    /// [`Poser::at`] without the opacity of the groups in `lifted`, which are
+    /// drawn as one picture and faded as that.
+    pub fn at_but(&self, frame: i64, lifted: &[String]) -> Result<Pose> {
+        let own = Time::int(frame).over(self.rate)?;
+        self.when(own, own, lifted, &[])
+    }
+
+    /// Where the layer is drawn in output frame `frame` when its keys move it
+    /// while the shutter is open: for each of the moments, the map from the
+    /// canvas back to where the layer lies at the frame's own time. Empty: only there.
+    /// Without the keys of the groups in `carried`, whose whole picture is blurred.
+    pub fn smear(&self, frame: i64, carried: &[String]) -> Result<Vec<Affine>> {
+        let moving = |lanes: &[Keyframes]| lanes.iter().any(|l| shutter::moves(l.property));
+        let goes = moving(&self.lanes) || self.groups.iter().any(|(path, lanes, _)| !carried.contains(path) && moving(lanes));
+        let Some(shutter) = self.shutter.filter(|_| goes) else { return Ok(Vec::new()) };
+        let own = self.at(frame)?;
+        if own.flat() {
+            return Ok(Vec::new());
+        }
+        let time = Time::int(frame).over(self.rate)?;
+        let at = |t: &Time| self.when(*t, time, &[], carried).unwrap_or(own).map();
+        let b = self.bounds;
+        shutter::maps(frame, self.rate, shutter, [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)], own.map(), at)
+    }
+
+    /// Whether a group with keys that move it has the layer blurred with them.
+    pub fn swept(&self) -> bool {
+        self.shutter.is_some() && self.groups.iter().any(|(_, lanes, _)| lanes.iter().any(|l| shutter::moves(l.property)))
+    }
+
+    /// How long the shutter is open for it, and whether keys of its own move it.
+    pub fn shutter(&self) -> (Option<u32>, bool) {
+        (self.shutter, self.lanes.iter().any(|l| shutter::moves(l.property)))
+    }
+
+    /// How the layer lies `t` seconds into the timeline, for the frame at `own`:
+    /// of a jump between the two it stays on the frame's side. The groups in `still` lie as at `own`.
+    fn when(&self, t: Time, own: Time, lifted: &[String], still: &[String]) -> Result<Pose> {
+        let at = t.minus(self.start)?;
+        let frame = Time::int(1).over(self.rate)?;
         let mut p = self.rest;
-        read(&self.lanes, at, &mut p)?;
+        between(&self.lanes, at, own.minus(self.start)?, frame, &mut p)?;
         p.by = (p.x - self.rest.x, p.y - self.rest.y);
-        for (lanes, pivot) in &self.groups {
+        for (path, lanes, pivot) in &self.groups {
             let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
-            read(lanes, Time::int(frame).over(self.rate)?, &mut g)?;
+            between(lanes, if still.contains(path) { own } else { t }, own, frame, &mut g)?;
             g.by = (g.x, g.y);
             // However the groups are nested, and whatever a file asks for, no more than one layer may.
             let most = MAX_SCALE / (p.outer_size * p.scale.0.max(p.scale.1).max(1.0));
             g.scale = (g.scale.0.min(most), g.scale.1.min(most));
             p.outer = svg::compose(p.outer, g.map());
             p.outer_size *= g.size();
-            p.opacity *= g.opacity;
+            if !lifted.contains(path) {
+                p.opacity *= g.opacity;
+            }
         }
         Ok(p)
     }
 }
 
-/// Set what `lanes` have at `at`, in their own seconds.
-fn read(lanes: &[Keyframes], at: Time, p: &mut Pose) -> Result<()> {
+/// What `lanes` have at `at` for the frame at `own`, on that frame's side of a jump.
+fn between(lanes: &[Keyframes], at: Time, own: Time, frame: Time, p: &mut Pose) -> Result<()> {
+    match at == own {
+        true => read(lanes, |_| at, p),
+        false => read(lanes, |keys| shutter::this_side(keys, own, at, frame), p),
+    }
+}
+
+/// Set what `lanes` have, each at the time `at` says for its keys, in their own seconds.
+fn read(lanes: &[Keyframes], at: impl Fn(&[Keyframe]) -> Time, p: &mut Pose) -> Result<()> {
     for lane in lanes {
-        match (lane.property, value_at(&lane.keys, at)?) {
+        match (lane.property, value_at(&lane.keys, at(&lane.keys))?) {
             (Animated::Position, KeyValue::Point { x, y }) => (p.x, p.y) = (x, y),
             (Animated::Scale, KeyValue::Number(v)) => p.scale = (scales(v), scales(v)),
             (Animated::Scale, KeyValue::Point { x, y }) => p.scale = (scales(x), scales(y)),

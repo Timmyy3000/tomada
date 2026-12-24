@@ -11,7 +11,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 - [Speed](#speed): faster, slower, backwards, a held frame
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
-- [Captions](#captions): cues, their look, .srt files
+- [Captions and speech](#captions-and-speech): what is said, cues, their look, .srt files
 - [Cutouts](#cutouts): a person cut out, soft backgrounds, words behind someone
 - [Sound and loudness](#sound-and-loudness): music under a voice, levels, fades, -14 LUFS
 - [Checking your work](#checking-your-work): what to look at before you say it's done
@@ -20,7 +20,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 
 ## A first film
 
-1. `project_create` with the size of the finished video and `frame_rate`. Paths are relative to the workspace root.
+1. `project_create` with the size of the finished video and `frame_rate`. Paths are relative to the workspace root. Make it in the folder its media is in, or above it: the app opens a project from its own folder, and may not find media from outside it.
 2. `media_import` for each file. The reply has the `hash` that edits use, the length, and `audio` if it has sound. The file stays where it is.
 3. `edit_apply` with everything for one step in one batch. It commits whole or not at all.
 4. `render_sheet` with `moments: "all"`, look, and correct with another `edit_apply`.
@@ -54,6 +54,7 @@ render_range {"project":"first.toma","output":"first.mp4"}
 A picture and its sound placed with `sound: true` are linked: `move_clip`, `trim_clip`, `split_clip`, `join_clips` and `remove_clip` on one also change the other. Name one of them, not both.
 
 - **Take out a middle part:** split at both ends, remove the piece, move the rest up. All in one batch, with `new_id` so you can name the pieces.
+- **Cut by what is said:** `transcribe` first, with `clip`: every word with its start and end on the timeline, in thousandths of a second. Its first use needs the person's yes to a download, see topic captions. Cut in the pause between two words, where one ends before the next starts, never through a word. Where they touch there is no pause: look at `media_peaks` there, and ask the person to listen to that cut.
 - **Cut pauses in speech:** `media_silences` gives quiet stretches from the first sample. Source time = `source_start` + that time. Leave about 0.1 s of air on both sides.
 - **J or L cut** (sound before or after its picture): put the sound on another audio track, then trim it with `alone: true`. The two stay linked at that distance. Don't tell the person that they are unlinked.
 - **Unlink:** `link_clips` with `linked: false`. Link again: the same without `linked`. Neither moves a clip.
@@ -121,6 +122,7 @@ A group can hold clips, their sound, captions and layers. Then one operation mov
 4. **`move_group`** `by` seconds. `push: true` makes room: later clips, and whole parts with their captions and titles, move along.
 
 - **Hide:** `set_group` with `hidden: true`. Its sound is silent too, and its captions are out of the `.srt`. The film keeps its length.
+- **Fade, blur or colour it as one picture:** keys of `opacity` in `set_group`, `add_effect` with `group`, `set_shutter` with `group`. Not on each clip and layer in it: they would show through each other.
 - **Shorten or lengthen:** `trim_group` with `edge` and `to`. What reaches past the new end is cut there.
 - **Take the group apart, all left in place:** `rename_group` with `to: null`. **Remove it with all that's in it:** `remove_group`.
 
@@ -139,18 +141,19 @@ timeline_inspect {"project":"film.toma"}
 **Usual mistakes**
 - Moving on after `LEFT OUT` without telling the person or widening the stretch.
 - Grouping and moving in one batch: then you read the note too late. Group first.
-- `dx`, `dy`, `keyframes` on a part with clips: those are for groups with nothing but text and graphics.
+- `dx`, `dy` on a part with clips: those are for groups with nothing but text and graphics. Keys in `set_group` move clips too.
 - Taking a gap out by moving clip by clip. Group what comes after and move that.
 
 ## Titles and motion
 
 - `add_text` is one line. `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
-- **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot.
+- **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
+- **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
-- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`.
-- **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`.
+- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
+- **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG logo goes through `asset_import` and `add_vector`, sharp at any size: paths, shapes, gradients, clip paths. With text, masks or filters in it it is refused; ask for one with outlines, or use a PNG.
 - **Several layers as one:** give them the same `group`, then `set_group`. Its keys count in timeline seconds, not from a layer's start.
 
 Here `film.toma` is at revision 1 and lasts at least 6 s.
@@ -170,17 +173,25 @@ render_sheet {"project":"film.toma","of":"card"}
 - A group faded to 0 stays at 0: a later layer in it is never seen. The reply notes it.
 - Too short to read: allow about a second and a third of a second for each word.
 
-## Captions
+## Captions and speech
 
-Tomada doesn't turn speech into text yet. You need the words from the person, from a file, or from a tool of your own; say so if you have none, and don't guess what is said.
+1. `transcribe` the clip or file. The first time it is refused with a download size: ask the person, then repeat with its phrase as `download`.
+2. Set the look with `set_caption_style` if there are captions already; lines are fitted to it.
+3. `captions_make` with `expected_revision`. For vertical video add `words` 2 or 3.
+4. Show the person the words in `check`, and ask about every name: a wrong name can look sure. Correct with `update_cue`.
 
-1. Time the words. `media_silences` shows where phrases begin and end in the sound.
-2. `add_cue` for each caption, in timeline seconds. An `.srt` you were given becomes one `add_cue` for each entry.
-3. `set_caption_style` once for all of them. With `cue` it's for that one alone.
-4. Look at a few frames. Captions are drawn over everything, in every render.
-5. If a file is wanted too: `captions_export` to `.srt` or `.vtt`. It has the words and times, not the look.
+Without speech recognition, use `add_cue` for each caption, in timeline seconds; an `.srt` you were given becomes one for each entry. Don't guess what is said: ask for the words.
 
-Here `film.toma` is at revision 1 and lasts at least 6 s.
+Look at a few frames: captions are drawn over everything, in every render. `captions_export` writes an `.srt` or `.vtt` too, with the words and times, not the look.
+
+Here `film.toma` is at revision 1, with clip `talk` and its sound from 0 to 6 s.
+
+```
+transcribe {"project":"film.toma","clip":"talk"}
+captions_make {"project":"film.toma","expected_revision":1}
+```
+
+Or by hand, from the same revision:
 
 ```
 edit_apply {"project":"film.toma","expected_revision":1,"label":"Captions","ops":[
@@ -195,7 +206,8 @@ captions_export {"project":"film.toma","output":"film.srt"}
 
 **Usual mistakes**
 - Two cues that overlap at the end of the batch are refused; the message names both. One may start at the very moment another ends.
-- After cutting the film, cues stay where they were in time. Move them with `update_cue` in the same batch as the cut.
+- After a cut, a move or a change of speed, captions stay where they were. Call `captions_make` again with `replace: true`, for that stretch or the whole film.
+- Two people talking at once come out mixed. Listen there.
 - A character the font doesn't have is refused. The bundled fonts cover Latin, Greek and Cyrillic; for other scripts `asset_import` a font and set it as `font`.
 - Captions as text layers: use cues, so that the person can edit them as captions and export them.
 
@@ -203,8 +215,8 @@ captions_export {"project":"film.toma","output":"film.srt"}
 
 1. `matte_make` with `clip`, and `person` (a point on the face) if only one of several is wanted. At most 3,600 frames; without a good graphics card it's slow, so cut the clip to what you need first.
 2. **The first time it's refused** with the size of a download, about 140 MB. Ask the person. If they agree, repeat the call with the phrase from the refusal as `download`. Never agree for them.
-3. **Look at `sheet`** in the reply: the cutout over green, the frames most likely wrong first.
-4. To correct, call again with the same `person` and add `points`: `belongs: true` where something is missing, `false` where there is too much.
+3. **Look at `sheet`** in the reply: the cutout over green, the frames most likely wrong first, each with its source time.
+4. To correct, call again with the same `person` and add `points`: `belongs: true` where something is missing, `false` where there is too much. Wall left along hair: a `false` point on plain wall. Points are source pixels, and `shows` says what a cell shows: x = `shows.x0` + px × (`shows.x1` − `shows.x0`) ÷ `cell_width`.
 5. `set_mask` with the `mask` from the reply, as it is, plus what you want to see behind it.
 
 **A soft background** needs one clip: add `background_blur` to that mask.
@@ -326,16 +338,17 @@ Say what a protection does and let the person decide. Never advise switching one
 
 **Windows: "Windows protected your PC".** SmartScreen doesn't know the installer, because it isn't signed yet. If it's from Tomada's own releases page on GitHub: **More info**, then **Run anyway**.
 **Windows: Smart App Control blocked it.** There's no way past for unsigned apps, so Tomada won't run on that PC until it's signed. Don't suggest turning it off.
-**Mac: "Tomada" was blocked.** There's an early test for Apple silicon since version 0.5.0, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Windows and Linux only for now.
+**Mac: "Tomada" was blocked.** There's an early test for Apple silicon, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Macs with Apple silicon too, not on Intel Macs.
 **Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us, either way it goes. Exports aren't affected.
 **Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
-**`matte_make` asks for a download.** About 140 MB of models, once. Ask, then repeat with the phrase from the refusal.
+**`matte_make` or `transcribe` asks for a download.** About 140 MB for cutouts, 0.7 GB for speech, once. Ask, then repeat with the phrase from the refusal. If it was cut off, the same call goes on where it stopped.
 **"cannot run ffmpeg".** With npm: ask, then run `npx tomada ffmpeg --yes`; no restart needed. Otherwise install FFmpeg. The Windows app brings its own.
 **`newer_format`.** A newer Tomada saved this project. Update Tomada; the file is fine. Nothing makes it open in the old one.
 **`effect_not_allowed`.** The project brings an effect from another computer: a small program that draws, with no access to files or the internet. The person allows it in the app if they trust where the project came from. Or set the effect's `bypass`.
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
 **`gpu_lost`, `gpu_memory`.** The graphics card stopped or was full. Call again; if it comes back, update the driver.
+**`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 
 **Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.

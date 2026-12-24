@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.52.0";
+pub const CONTRACT_VERSION: &str = "0.58.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -36,6 +36,9 @@ pub enum Code {
     NewerFormat,
     Io,
     Render,
+    /// The computer has no memory left, for the engine or for FFmpeg. Nothing
+    /// was kept; the same call works once there is room.
+    OutOfMemory,
     /// The graphics card has too little free memory to draw a frame, often
     /// because another program fills it. Nothing was kept; the same call
     /// works once there is room.
@@ -595,6 +598,11 @@ pub struct Clip {
     /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<Time>,
+    /// Video clips: how long the shutter is open, in degrees of a frame. The
+    /// clip's own keys then blur it as they move it. Absent: no motion blur.
+    /// See [`Op::SetShutter`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<u32>,
     /// The group it is in, a path as a layer's: a part of the film that is
     /// moved as one. See [`Op::GroupRange`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -645,6 +653,11 @@ pub enum KeyEase {
     /// The curve CSS calls `cubic-bezier(x1, y1, x2, y2)`: `x1` and `x2` from
     /// 0 to 1, `y1` and `y2` from -10 to 10.
     CubicBezier(f64, f64, f64, f64),
+    /// Nothing changes until this key; there the value jumps to it.
+    Hold,
+    /// The other way round: from the key before on it is this key's value. What
+    /// `hold` becomes in a clip that is turned to play backwards.
+    Jump,
 }
 
 impl KeyEase {
@@ -657,6 +670,18 @@ impl KeyEase {
             KeyEase::Back => crate::easing::back(p),
             KeyEase::Spring => crate::easing::spring(p),
             KeyEase::CubicBezier(x1, y1, x2, y2) => crate::easing::cubic_bezier(x1, y1, x2, y2, p),
+            KeyEase::Hold => f64::from(p >= 1.0),
+            KeyEase::Jump => 1.0,
+        }
+    }
+
+    /// Of a key's value and the one before it, the one that stands all the way
+    /// between them, when nothing moves there. The key itself has its own.
+    pub fn stands<T>(self, before: T, own: T) -> Option<T> {
+        match self {
+            KeyEase::Hold => Some(before),
+            KeyEase::Jump => Some(own),
+            _ => None,
         }
     }
 }
@@ -926,6 +951,14 @@ pub struct Timeline {
     /// The caption track, when there is one. See [`Captions`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub captions: Option<Captions>,
+    /// The groups that move clips or have effects. Only in the state as it is
+    /// drawn, from [`crate::footage::shown`]; never stored.
+    #[serde(skip)]
+    pub around: Vec<LayerGroup>,
+    /// When each group with effects begins, what is hidden in it counted too:
+    /// its effects read the time from there. Kept and left out as `around` is.
+    #[serde(skip)]
+    pub began: Vec<(String, Time)>,
 }
 
 /// The timeline's caption track: cues on timeline time, in time order and
@@ -1646,6 +1679,22 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
     },
+    /// Motion blur of a video clip or picture, a text or vector layer, or
+    /// everything in a group that has none of its own: how long the shutter is open, in
+    /// degrees of the time a frame lasts. 180 is what a film camera has, 360 the most, 0 off.
+    ///
+    /// Only keys of position, scale and rotation blur a thing, a layer's own
+    /// and those of the groups it is in. What a motion moves inside a layer is
+    /// not blurred by it; its `blur` is softness, comes first, and both can be used.
+    SetShutter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        shutter: u32,
+    },
     /// Adds an effect to a video clip's stack, at `index` (default: the end,
     /// where it applies last). `id` is assigned when omitted and must be
     /// new in the clip. The stored form has `id` and `index`.
@@ -1659,6 +1708,9 @@ pub enum Op {
         clip: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        /// A whole group, drawn as one picture. Its keys are set with `set_group`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
         effect: EffectKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hash: Option<String>,
@@ -1689,6 +1741,9 @@ pub enum Op {
         clip: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        /// A whole group, drawn as one picture. Its keys are set with `set_group`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effect: Option<EffectKind>,
@@ -1710,6 +1765,9 @@ pub enum Op {
         clip: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
+        /// A whole group, drawn as one picture. Its keys are set with `set_group`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
         id: String,
     },
     /// Adds a key to a property of a video clip at `at`, or changes the key
@@ -2537,6 +2595,31 @@ pub enum Request {
         #[serde(default)]
         download: Agreed,
     },
+    /// What is said in a media file, word by word with times, written down on
+    /// this machine; or what is said on the timeline, from files that were
+    /// written down before. Kept in the project, and no edit.
+    Transcribe {
+        project: String,
+        /// A media file, by SHA-256 or by a file name only one media has.
+        /// Times are source seconds, as `source_in` counts them.
+        #[serde(default)]
+        media: Option<String>,
+        /// Or one clip with sound: the words it plays, on timeline seconds.
+        /// Neither: those of every clip that is heard.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Without `media`: default the head.
+        #[serde(default)]
+        revision: Option<i64>,
+        /// The words from here on, in the seconds the reply has.
+        #[serde(default, deserialize_with = "crate::asked::go_on")]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// The user has agreed to download the models.
+        #[serde(default)]
+        download: Agreed,
+    },
     /// The quiet stretches of a media file's sound, from its peak levels.
     MediaSilences {
         project: String,
@@ -2789,6 +2872,32 @@ pub enum Request {
         #[serde(default)]
         overwrite: bool,
     },
+    /// Captions from words that were transcribed before, as one edit.
+    CaptionsMake {
+        project: String,
+        expected_revision: i64,
+        /// Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
+        /// Only what this clip says. Default every clip that is heard.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Only words from here on, and before `end`, in timeline seconds.
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// Characters in a line at most. Default 38, or as many as fit.
+        #[serde(default)]
+        line: Option<usize>,
+        /// Words at a time at most, in one line.
+        #[serde(default)]
+        words: Option<usize>,
+        /// Take out the cues that are there and make them anew. Default:
+        /// they stay, and nothing is put over them.
+        #[serde(default)]
+        replace: bool,
+    },
     /// Copy a project and its original media into a new folder that can be
     /// moved, handed to someone else and edited there.
     ProjectExport {
@@ -2955,11 +3064,13 @@ pub const TOOLS: &[&str] = &[
     "media_peaks",
     "media_silences",
     "matte_make",
+    "transcribe",
     "branch_create",
     "timeline_inspect",
     "render_range",
     "render_compare",
     "timeline_export",
+    "captions_make",
     "captions_export",
     "project_export",
     "render_verify",
@@ -3045,9 +3156,9 @@ pub struct AudioInfo {
 pub struct MediaInfo {
     pub hash: String,
     pub name: String,
-    /// Where the file was last seen, relative to the workspace root. In a
-    /// project `project_export` made, the file stores it as `./media/…`,
-    /// from the project's own folder; every reply gives it from the root.
+    /// Where the file was last seen, relative to the workspace root. A
+    /// project stores a file in its own folder or below as `./…`, from that
+    /// folder; every reply gives it from the root.
     pub path: String,
     pub bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3094,6 +3205,9 @@ pub struct ProjectStatus {
     pub embedded_bytes: u64,
     pub branches: Vec<Branch>,
     pub media: Vec<MediaInfo>,
+    /// From `project_create` alone: what to know of where the project lies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -3636,7 +3750,7 @@ pub struct PathInspection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub d: Option<String>,
     pub d_bytes: u64,
-    /// `#rrggbb` or `none`.
+    /// `#rrggbb`, `none`, or `url(#id)` for a gradient of the SVG.
     pub fill: String,
     pub opacity: f64,
     /// `nonzero` or `evenodd`.
@@ -3649,7 +3763,7 @@ pub struct PathInspection {
     pub ink_bounds: Option<PixelRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ink_pixels: Option<u64>,
-    /// `#rrggbb` of the path's stroke, when it has one.
+    /// The path's stroke, when it has one, as `fill`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<String>,
     /// Stroke width in canvas pixels.
@@ -4114,6 +4228,108 @@ pub struct MatteOrder {
     pub person: Option<MattePoint>,
     pub points: Vec<MatteTouch>,
     pub download: Agreed,
+}
+
+/// What to write down. See [`Request::Transcribe`].
+#[derive(Clone, Debug, Default)]
+pub struct SpeechOrder {
+    pub media: Option<String>,
+    pub clip: Option<String>,
+    pub revision: Option<i64>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub download: Agreed,
+}
+
+/// The words of a file, or of the timeline as it plays them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Transcript {
+    pub summary: String,
+    /// The file's words, or those of each clip that says something, by when it starts.
+    pub said: Vec<Said>,
+    /// There are more words: ask again with this as `start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_start: Option<Time>,
+    /// Files heard on the timeline that were not written down yet, by name:
+    /// their words are missing here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_transcribed: Vec<String>,
+    /// Nothing had to be listened to.
+    pub reused: bool,
+    /// To be shown with the words, as the model's licence asks.
+    pub credit: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Said {
+    pub media: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<u32>,
+    pub words: Vec<Heard>,
+}
+
+/// A word: `[text, start, end, sure]` or `[text, start, end, sure, mark]`.
+/// `start` and `end` are whole thousandths of a second, and `sure` is how
+/// sure the model was, in percent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Heard {
+    Marked(String, i64, i64, u8, Mark),
+    Plain(String, i64, i64, u8),
+}
+
+/// What to make captions of. See [`Request::CaptionsMake`].
+#[derive(Clone, Debug, Default)]
+pub struct CaptionOrder {
+    pub clip: Option<String>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub line: Option<usize>,
+    pub words: Option<usize>,
+    pub replace: bool,
+}
+
+/// The captions that were made, and what to look at.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CaptionsMade {
+    pub revision: i64,
+    pub state_hash: String,
+    pub summary: String,
+    /// The new cues, the first sixty: `[id, start, end, text]`, in
+    /// thousandths of a timeline second.
+    pub cues: Vec<(String, i64, i64, String)>,
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub more_cues: usize,
+    /// The words the model was least sure of, those first: `[word, start,
+    /// percent, cue]`, at most twenty. Whoever spoke knows if they are right.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check: Vec<(String, i64, u8, String)>,
+    /// Texts somebody had changed by hand that are not in the new cues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
+    /// Files heard here that were not transcribed yet: they have no captions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_transcribed: Vec<String>,
+    /// What to tell the person of all captions made this way.
+    pub note: String,
+    pub credit: String,
+}
+
+/// What there is to say of a word.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// A sound of thinking, such as um.
+    Filler,
+    /// Said again at once: the next word is the same.
+    Repeat,
+    /// The model wrote it as a word that was not finished.
+    BrokenOff,
+    /// The clip begins or ends inside it.
+    Cut,
 }
 
 /// What the user agreed to download.

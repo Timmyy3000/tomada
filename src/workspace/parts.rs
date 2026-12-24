@@ -176,7 +176,7 @@ impl Workspace {
         };
         let tl = timeline::of(state)?;
         let stacks = timeline::stacks(tl, library, state.canvas, k, k + 1)?;
-        let clear = |clip: usize| Ok(timeline::placed_at_frame(tl, clip, library, state.canvas, k)?.transform.opacity <= 0.0);
+        let clear = |clip: usize| timeline::placed_at_frame(tl, clip, library, state.canvas, k).map(|p| p.transform.opacity * p.faded <= 0.0);
         let clear: Vec<&str> = stacks[0]
             .iter()
             .map(|(clip, _)| Ok(clear(*clip)?.then_some(tl.clips[*clip].id.as_str())))
