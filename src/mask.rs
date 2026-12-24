@@ -545,9 +545,10 @@ fn path_doc(d: &str) -> Doc {
             opacity: 1.0,
             even_odd: false,
             stroke: None,
-            clips: Vec::new(),
+            clips: Default::default(),
             folds: Vec::new(),
         }],
+        repeats: false,
     }
 }
 
@@ -574,7 +575,7 @@ impl Laid {
     }
 
     /// The shape at a moment, `fit` pixels of a picture framed `width` x `height` on `canvas`.
-    pub fn image(&self, v: &Values, fit: Fit, width: f64, height: f64, canvas: Canvas, invert: bool) -> Image {
+    pub fn image(&self, v: &Values, fit: Fit, width: f64, height: f64, canvas: Canvas, invert: bool) -> Result<Image> {
         let (w, h) = (fit.width + 2 * fit.margin, fit.height + 2 * fit.margin);
         // From the canvas to the grid: the picture is centred on both.
         let (sx, sy) = (fit.width as f64 / width, fit.height as f64 / height);
@@ -612,22 +613,22 @@ impl Laid {
                     }
                 };
                 if let Some(fill) = &p.fill {
-                    ink(fill, &p.fill_at(&pose, None), p.even_odd, p.opacity);
+                    ink(fill, &p.fill_at(&pose, None)?, p.even_odd, p.opacity);
                 }
-                if let (Some(shape), Some((s, stroke))) = (p.stroke_at(&pose, 1.0, None), p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?)))) {
+                if let (Some(shape), Some((s, stroke))) = (p.stroke_at(&pose, 1.0, None)?, p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?)))) {
                     ink(stroke, &shape, false, s.opacity);
                 }
             }
             close(&mut open, 0, &mut out);
         }
-        Image {
+        Ok(Image {
             alpha: Arc::new(out.iter().map(|a| (a * 255.0).round() as u8).collect()),
             width: w,
             height: h,
             fit,
             invert,
             edge: Edge::default(),
-        }
+        })
     }
 }
 
@@ -671,20 +672,20 @@ impl Painted {
     }
 
     /// [`Laid::image`] of `m`, which `laid` was made from.
-    pub fn image(&mut self, laid: &Laid, m: &Mask, values: &Values, fit: Fit, (width, height): (f64, f64), canvas: Canvas) -> Image {
+    pub fn image(&mut self, laid: &Laid, m: &Mask, values: &Values, fit: Fit, (width, height): (f64, f64), canvas: Canvas) -> Result<Image> {
         let of = Of { mask: m.clone(), values: *values, fit, size: (width, height), canvas };
         if let Some(i) = self.kept.iter().position(|(o, _)| *o == of) {
             let one = self.kept.remove(i);
             let alpha = one.1.clone();
             self.kept.push(one);
-            return Image { alpha, width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: Edge::default() };
+            return Ok(Image { alpha, width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: Edge::default() });
         }
-        let image = laid.image(values, fit, width, height, canvas, m.invert);
+        let image = laid.image(values, fit, width, height, canvas, m.invert)?;
         if image.alpha.len() <= self.most {
             self.room_for(image.alpha.len());
             self.kept.push((of, image.alpha.clone()));
         }
-        image
+        Ok(image)
     }
 }
 
@@ -808,10 +809,10 @@ mod tests {
         let still = Values { x: 0.0, y: 0.0, scale: (1.0, 1.0), rotation: 0.0, feather: 0.0, grow: 0.0, clean_edge: 0.0, background_blur: None };
         let turned = Values { rotation: 20.0, ..still };
         let mut kept = Painted::default();
-        let mut paint = |kept: &mut Painted, m: &Mask, v: &Values, size: (f64, f64)| {
+        let paint = |kept: &mut Painted, m: &Mask, v: &Values, size: (f64, f64)| {
             let (laid, fit) = (Laid::new(m, |_| unreachable!()).unwrap().unwrap(), Fit::new(size.0, size.1, v, true));
-            let made = kept.image(&laid, m, v, fit, size, canvas);
-            let right = laid.image(v, fit, size.0, size.1, canvas, false);
+            let made = kept.image(&laid, m, v, fit, size, canvas).unwrap();
+            let right = laid.image(v, fit, size.0, size.1, canvas, false).unwrap();
             assert!((made.width, made.height, &made.alpha) == (right.width, right.height, &right.alpha));
             made.alpha
         };

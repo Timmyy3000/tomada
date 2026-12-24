@@ -9,27 +9,33 @@
 //! Files come from strangers. Nothing is loaded, what refers to itself is
 //! refused, and everything that `<use>` can multiply is counted.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use roxmltree::{Node, NodeId, ParsingOptions};
 
-use super::css::{declarations, Sheet};
+use super::css::{declarations, put, read, Set, Sheet};
 use super::gradient::{Gradient, Kind, Spread, MAX_STOPS};
 use super::*;
 use crate::text::Cmd;
 
 /// Levels of elements, those that `<use>` brings in counted too.
 const MAX_DEPTH: usize = 32;
-/// Most elements drawn or read, each time it is.
+/// Most elements that `<use>` draws, and most bytes of properties read for it.
 const MAX_ELEMENTS: usize = 20_000;
+const MAX_READ: usize = 16 * MAX_SVG_BYTES;
 /// Most bytes of path data once everything used twice is there twice.
 const MAX_DATA: usize = 4 * MAX_SVG_BYTES;
 /// Most groups faded inside each other: each takes a picture of its own.
 const MAX_FOLDS: usize = 4;
-/// Most shapes of one clip path.
+/// Most shapes of one clip path, and most clip paths that cut one path.
 const MAX_CLIPS: usize = 100;
+const MAX_CUTS: usize = 64;
+/// Most attributes of one element.
+const MAX_ATTRIBUTES: usize = 10_000;
+/// Most entities a file gives a name.
+const MAX_ENTITIES: usize = 100;
 const SVG: &str = "http://www.w3.org/2000/svg";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 
@@ -50,13 +56,43 @@ const REFUSED: &[(&str, &str)] = &[
 /// Read only where something refers to them.
 const DEFINITIONS: &[&str] = &["defs", "linearGradient", "radialGradient", "clipPath", "symbol", "style", "mask", "filter", "pattern", "marker"];
 
-type Props = Vec<(String, String)>;
+/// All that is ever read of one element, worked out once however often it is drawn.
+struct Known<'a, 'd> {
+    /// What it sets, by attributes, style rules and `style`, each over the one before.
+    set: Set,
+    id: Option<&'a str>,
+    href: Option<&'a str>,
+    d: Option<&'a str>,
+    points: Option<&'a str>,
+    path_length: Option<&'a str>,
+    /// `x`, `y`, `width` and `height` as attributes: of a `<symbol>` no style sets them.
+    frame: [Option<&'a str>; 4],
+    view_box: bool,
+    /// Words beside its elements.
+    text: bool,
+    children: Vec<Node<'a, 'd>>,
+    /// Bytes to read each time it is drawn.
+    bytes: usize,
+}
+
+impl Known<'_, '_> {
+    fn get(&self, name: &str) -> Option<&str> {
+        self.set.iter().find(|(n, ..)| *n == name).map(|(_, v, _)| v.trim())
+    }
+}
+
+/// `color`, which only `currentColor` reads: what it says is asked no sooner.
+#[derive(Clone)]
+enum Current {
+    Color([u8; 3]),
+    Unread(Arc<str>),
+}
 
 /// Properties that pass from a group to what it contains.
 #[derive(Clone)]
 struct Inherited {
     transform: Affine,
-    color: [u8; 3],
+    color: Current,
     fill: Option<Ink>,
     fill_opacity: f64,
     even_odd: bool,
@@ -67,10 +103,10 @@ struct Inherited {
     cap: Cap,
     corner: Corner,
     miter_limit: f64,
-    dashes: Vec<f64>,
+    dashes: Arc<Vec<f64>>,
     /// As it is written: nothing reads it where there are no dashes.
-    dash_offset: String,
-    clips: Vec<ClipPath>,
+    dash_offset: Arc<str>,
+    clips: Arc<Vec<ClipPath>>,
 }
 
 #[derive(Clone, Copy)]
@@ -164,25 +200,26 @@ fn is_selector(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
 }
 
-/// The box round a unit square of a [`Gradient`] or a clip counted in the path's own.
-fn box_of(bounds: Rect) -> Affine {
-    [bounds.x1 - bounds.x0, 0.0, 0.0, bounds.y1 - bounds.y0, bounds.x0, bounds.y0]
-}
-
 struct Reader<'a, 'd> {
     doc: &'a roxmltree::Document<'d>,
     view: [f64; 4],
     ids: HashMap<&'a str, Node<'a, 'd>>,
     sheet: Sheet,
+    known: HashMap<NodeId, Rc<Known<'a, 'd>>>,
+    /// What passes down to an element from what it is in, in the file: by element and property.
+    passed: HashMap<(NodeId, &'static str), Option<Arc<str>>>,
     paths: Vec<SvgPath>,
     unnamed: Vec<usize>,
-    /// Elements and bytes of path data so far.
+    /// What `<use>` has drawn so far: elements and bytes of properties.
     seen: usize,
+    read: usize,
+    /// Bytes of path data so far.
     data: usize,
     folds: u32,
-    gradients: RefCell<HashMap<NodeId, Arc<Gradient>>>,
-    /// Each with what `clipPathUnits` says and its own clip path.
-    clips: HashMap<NodeId, Arc<Vec<(Arc<Vec<Cmd>>, Affine, bool)>>>,
+    repeats: bool,
+    gradients: HashMap<NodeId, Arc<Gradient>>,
+    stops: HashMap<NodeId, Arc<Vec<(f64, [f32; 4])>>>,
+    clips: HashMap<NodeId, Arc<ClipParts>>,
 }
 
 pub fn parse(bytes: &[u8]) -> Result<Doc> {
@@ -190,9 +227,16 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
         return Err(invalid(format!("the SVG is {} bytes; the limit is {MAX_SVG_BYTES}", bytes.len())));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| invalid("the SVG is not UTF-8 text"))?;
-    entities(text)?;
-    let options = ParsingOptions { allow_dtd: true, nodes_limit: 200_000, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(text, options).map_err(|e| invalid(format!("the SVG is not well-formed XML: {e}")))?;
+    attributes(text)?;
+    let doc = match roxmltree::Document::parse(text) {
+        // What follows is about files with a DOCTYPE only.
+        Err(roxmltree::Error::DtdDetected) => {
+            entities(text)?;
+            roxmltree::Document::parse_with_options(text, ParsingOptions { allow_dtd: true, ..Default::default() })
+        }
+        parsed => parsed,
+    };
+    let doc = doc.map_err(|e| invalid(format!("the SVG is not well-formed XML: {e}")))?;
     let root = doc.root_element();
     if root.tag_name().name() != "svg" {
         return Err(invalid(format!("the root element is <{}>, not <svg>", root.tag_name().name())));
@@ -204,7 +248,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
         }
     }
 
-    let mut reader = Reader { doc: &doc, view, ids: HashMap::new(), sheet: Sheet::default(), paths: Vec::new(), unnamed: Vec::new(), seen: 0, data: 0, folds: 0, gradients: Default::default(), clips: HashMap::new() };
+    let mut reader = Reader { doc: &doc, view, ids: HashMap::new(), sheet: Sheet::default(), known: HashMap::new(), passed: HashMap::new(), paths: Vec::new(), unnamed: Vec::new(), seen: 0, read: 0, data: 0, folds: 0, repeats: false, gradients: HashMap::new(), stops: HashMap::new(), clips: HashMap::new() };
     for node in root.descendants().filter(|n| n.is_element() && is_svg(*n)) {
         if let Some(id) = node.attribute("id") {
             reader.ids.entry(id).or_insert(node);
@@ -216,9 +260,10 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
             _ => {}
         }
     }
+    reader.sheet.sort();
     let top = Inherited {
         transform: IDENTITY,
-        color: [0, 0, 0],
+        color: Current::Color([0, 0, 0]),
         fill: Some(Ink::Color([0, 0, 0])),
         fill_opacity: 1.0,
         even_odd: false,
@@ -229,12 +274,12 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
         cap: Cap::Butt,
         corner: Corner::Miter,
         miter_limit: 4.0,
-        dashes: Vec::new(),
+        dashes: Default::default(),
         dash_offset: "0".into(),
-        clips: Vec::new(),
+        clips: Default::default(),
     };
     reader.draw(root, &top, 0, &mut Vec::new())?;
-    let Reader { mut paths, unnamed, .. } = reader;
+    let Reader { mut paths, unnamed, repeats, .. } = reader;
 
     let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for p in paths.iter().filter(|p| !p.id.is_empty()) {
@@ -252,7 +297,39 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
     if paths.is_empty() {
         return Err(invalid("the SVG has no <path> or shape to draw"));
     }
-    Ok(Doc { view, paths })
+    Ok(Doc { view, paths, repeats })
+}
+
+/// The XML reader compares every attribute of an element with every other one.
+fn attributes(text: &str) -> Result<()> {
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at..];
+        let skipped = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")].iter().find(|(from, _)| rest.starts_with(from)).map(|(from, to)| rest[from.len()..].find(to).map_or(rest.len(), |i| from.len() + i));
+        if let Some(to) = skipped {
+            rest = &rest[to..];
+            continue;
+        }
+        let (mut quote, mut count, mut end) = (None, 0, rest.len());
+        for (i, b) in rest.bytes().enumerate().skip(1) {
+            match (quote, b) {
+                (Some(q), _) if q == b => quote = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') => quote = Some(b),
+                (None, b'=') => count += 1,
+                (None, b'<' | b'>') => {
+                    end = i;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if count > MAX_ATTRIBUTES {
+            return Err(invalid(format!("an element of the SVG has more than {MAX_ATTRIBUTES} attributes")));
+        }
+        rest = &rest[end..];
+    }
+    Ok(())
 }
 
 /// Illustrator writes the names of its namespaces as entities, and those are
@@ -261,7 +338,10 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
 fn entities(text: &str) -> Result<()> {
     let refuse = || unsupported("an <!ENTITY> that is loaded, or stands for another, is not supported; save the SVG again without entities");
     let mut long = 0usize;
-    for one in text.split("<!ENTITY").skip(1) {
+    for (i, one) in text.split("<!ENTITY").skip(1).enumerate() {
+        if i == MAX_ENTITIES {
+            return Err(invalid(format!("the SVG has more than {MAX_ENTITIES} entities")));
+        }
         let one = one.trim_start();
         let (name, rest) = one.split_once(char::is_whitespace).ok_or_else(refuse)?;
         let rest = rest.trim_start();
@@ -298,13 +378,12 @@ fn view_of(root: Node) -> Result<[f64; 4]> {
     Ok([0.0, 0.0, length("width")?, length("height")?])
 }
 
-/// An editor's own elements, in namespaces of their own, draw nothing.
+/// An editor's own elements, in namespaces of their own, draw nothing. The
+/// file's own namespace is whatever it calls it, and `path` and `g` have always
+/// been drawn under any.
 fn is_svg(node: Node) -> bool {
-    node.tag_name().namespace().is_none_or(|n| n == SVG)
-}
-
-fn elements<'a, 'd>(node: Node<'a, 'd>) -> impl DoubleEndedIterator<Item = Node<'a, 'd>> {
-    node.children().filter(|c| c.is_element() && is_svg(*c))
+    let of = node.tag_name().namespace();
+    of.is_none_or(|n| n == SVG) || ["path", "g"].contains(&node.tag_name().name()) || of == node.document().root_element().tag_name().namespace()
 }
 
 /// What a length is a part of, in percent.
@@ -342,38 +421,100 @@ impl<'a, 'd> Reader<'a, 'd> {
         unsupported(format!("<{name}> at {} is not supported{hint}", self.place(node)))
     }
 
-    /// Everything set on an element, what counts for more later.
-    fn props(&self, node: Node<'a, 'd>) -> Result<Props> {
-        let mut out: Props = node.attributes().filter(|a| a.namespace().is_none()).map(|a| (a.name().to_string(), a.value().to_string())).collect();
-        out.extend(self.sheet.of(&node).cloned());
-        if let Some(style) = node.attribute("style") {
-            out.extend(declarations(style).map_err(|e| self.at(node, e))?);
+    /// What an element sets and holds.
+    fn know(&mut self, node: Node<'a, 'd>) -> Result<Rc<Known<'a, 'd>>> {
+        if let Some(known) = self.known.get(&node.id()) {
+            return Ok(known.clone());
         }
+        let mut out = Known { set: Set::new(), id: None, href: None, d: None, points: None, path_length: None, frame: [None; 4], view_box: false, text: false, children: Vec::new(), bytes: 0 };
+        let (mut class, mut style, mut linked) = (None, None, None);
+        for a in node.attributes() {
+            let value = a.value();
+            if a.namespace() == Some(XLINK) && a.name() == "href" {
+                linked = Some(value);
+            }
+            if a.namespace().is_some() {
+                continue;
+            }
+            match a.name() {
+                "id" => out.id = Some(value),
+                "class" => class = Some(value),
+                "style" => style = Some(value),
+                "href" => out.href = Some(value),
+                "d" => out.d = Some(value),
+                "points" => out.points = Some(value),
+                "pathLength" => out.path_length = Some(value),
+                "viewBox" => out.view_box = true,
+                name => {
+                    if let Some(i) = ["x", "y", "width", "height"].iter().position(|n| *n == name) {
+                        out.frame[i] = Some(value);
+                    }
+                    if let Some(name) = read(name) {
+                        put(&mut out.set, (name, value.into(), false));
+                    }
+                }
+            }
+        }
+        out.href = out.href.or(linked);
+        self.sheet.apply(node.tag_name().name(), out.id, class, &mut out.set)?;
+        if let Some(style) = style {
+            declarations(style, &mut out.set).map_err(|e| self.at(node, e))?;
+        }
+        for child in node.children() {
+            if child.is_element() && is_svg(child) {
+                out.children.push(child);
+            }
+            out.text |= child.is_text() && child.text().is_some_and(|t| !t.trim().is_empty());
+        }
+        out.bytes = 16 + out.set.iter().map(|(_, v, _)| v.len()).sum::<usize>() + out.d.map_or(0, str::len) + out.points.map_or(0, str::len);
+        let out = Rc::new(out);
+        self.known.insert(node.id(), out.clone());
         Ok(out)
     }
 
-    fn count(&mut self, node: Node, depth: usize) -> Result<()> {
-        self.seen += 1;
+    /// What an element has of a property that passes down, by itself or from what it is in, in the file.
+    fn passed(&mut self, node: Node<'a, 'd>, name: &'static str) -> Result<Option<Arc<str>>> {
+        let mut way = Vec::new();
+        let mut value = None;
+        for at in node.ancestors().filter(|n| n.is_element()) {
+            if let Some(known) = self.passed.get(&(at.id(), name)) {
+                value = known.clone();
+                break;
+            }
+            way.push(at);
+            let known = self.know(at)?;
+            value = known.get(name).filter(|v| *v != "inherit").map(Arc::from);
+            if value.is_some() {
+                break;
+            }
+        }
+        for at in way {
+            self.passed.insert((at.id(), name), value.clone());
+        }
+        Ok(value)
+    }
+
+    fn count(&mut self, node: Node, depth: usize, used: bool, bytes: usize) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(invalid(format!("elements are nested more than {MAX_DEPTH} deep at {}", self.place(node))));
         }
-        if self.seen > MAX_ELEMENTS {
-            return Err(invalid(format!("the SVG draws more than {MAX_ELEMENTS} elements, each <use> counted with what it draws")));
+        if used {
+            self.seen += 1;
+            self.read += bytes;
+            if self.seen > MAX_ELEMENTS || self.read > MAX_READ {
+                return Err(invalid(format!("<use> draws more than {MAX_ELEMENTS} elements, or {MAX_READ} bytes of their properties")));
+            }
         }
         Ok(())
     }
 
     /// What `#id` stands for.
     fn target(&self, node: Node, what: &str, reference: &str) -> Result<Node<'a, 'd>> {
-        let here = self.place(node);
         let Some(id) = reference.trim().strip_prefix('#') else {
-            return Err(unsupported(format!("{what}={reference:?} on <{}> at {here} is not in this file; nothing is loaded from elsewhere", node.tag_name().name())));
+            let shown: String = reference.chars().take(80).collect();
+            return Err(unsupported(format!("{what}={shown:?} on <{}> at {} is not in this file; nothing is loaded from elsewhere", node.tag_name().name(), self.place(node))));
         };
-        self.ids.get(id).copied().ok_or_else(|| unsupported(format!("{what} on <{}> at {here} refers to #{id}, which is not in the file", node.tag_name().name())))
-    }
-
-    fn href(&self, node: Node<'a, 'd>) -> Option<&'a str> {
-        node.attribute("href").or_else(|| node.attribute((XLINK, "href")))
+        self.ids.get(id).copied().ok_or_else(|| unsupported(format!("{what} on <{}> at {} refers to #{:.80}, which is not in the file", node.tag_name().name(), self.place(node), id)))
     }
 
     /// `url(#id)`, and what comes after it.
@@ -382,40 +523,60 @@ impl<'a, 'd> Reader<'a, 'd> {
         Some((inside.trim().trim_matches(['"', '\'']).trim(), after.trim()))
     }
 
-    fn color(value: &str, current: [u8; 3]) -> Result<Option<[u8; 3]>> {
+    /// What `color` says, once something asks for it.
+    fn current(color: &Current) -> Result<[u8; 3]> {
+        match color {
+            Current::Color(rgb) => Ok(*rgb),
+            Current::Unread(value) => Ok(Self::color(value, &Current::Color([0, 0, 0])).map_err(|mut e| {
+                e.message = format!("currentColor is the color {}", e.message);
+                e
+            })?.unwrap_or([0, 0, 0])),
+        }
+    }
+
+    fn color(value: &str, current: &Current) -> Result<Option<[u8; 3]>> {
         let v = value.trim();
         match v.to_ascii_lowercase().as_str() {
-            "currentcolor" => Ok(Some(current)),
+            "currentcolor" => Self::current(current).map(Some),
             "transparent" => Ok(None),
             name => match NAMED.binary_search_by(|(n, _)| n.cmp(&name)) {
                 Ok(i) => Ok(Some(NAMED[i].1.to_be_bytes()[1..].try_into().expect("three bytes"))),
-                Err(_) => parse_fill(v).map_err(|_| unsupported(format!("{v:?} is not supported; use #rrggbb, #rgb, rgb(r, g, b), a colour's name, none or url(#id) of a gradient in the file"))),
+                Err(_) => parse_fill(v).map_err(|_| {
+                    let shown: String = v.chars().take(80).collect();
+                    unsupported(format!("{shown:?} is not supported; use #rrggbb, #rgb, rgb(r, g, b), a colour's name, none or url(#id) of a gradient in the file"))
+                }),
             },
         }
     }
 
     /// A `fill` or a `stroke`.
-    fn ink(&self, node: Node<'a, 'd>, key: &str, value: &str, current: [u8; 3]) -> Result<Option<Ink>> {
-        let Some((reference, instead)) = Self::url(value) else {
-            return Ok(Self::color(value, current).map_err(|mut e| { e.message = format!("{key} {}", e.message); self.at(node, e) })?.map(Ink::Color));
-        };
-        let there = match self.target(node, key, reference) {
-            Ok(there) => there,
-            // What is not there gives way to what is written behind it.
-            Err(_) if reference.starts_with('#') && !instead.is_empty() => return self.ink(node, key, instead, current),
-            Err(e) => return Err(e),
-        };
-        match there.tag_name().name() {
-            "linearGradient" | "radialGradient" => {
-                if let Some(known) = self.gradients.borrow().get(&there.id()) {
-                    return Ok(Some(Ink::Gradient(known.clone())).filter(|_| !known.stops.is_empty()));
+    fn ink(&mut self, node: Node<'a, 'd>, key: &str, value: &str, current: &Current) -> Result<Option<Ink>> {
+        let mut plain = value;
+        if let Some((reference, instead)) = Self::url(value) {
+            let id = reference.strip_prefix('#');
+            match id.and_then(|id| self.ids.get(id)).copied() {
+                // What is not there gives way to the colour written behind it.
+                None if id.is_some() && !instead.is_empty() => plain = instead,
+                None => return Err(self.target(node, key, reference).err().unwrap_or_else(|| invalid("a reference is not valid"))),
+                Some(there) if ["linearGradient", "radialGradient"].contains(&there.tag_name().name()) => {
+                    let made = match self.gradients.get(&there.id()) {
+                        Some(known) => known.clone(),
+                        None => {
+                            let made = Arc::new(self.gradient(there)?);
+                            self.gradients.insert(there.id(), made.clone());
+                            made
+                        }
+                    };
+                    return Ok(Some(Ink::Gradient(made.clone())).filter(|_| !made.stops.is_empty()));
                 }
-                let made = Arc::new(self.gradient(there)?);
-                self.gradients.borrow_mut().insert(there.id(), made.clone());
-                Ok(Some(Ink::Gradient(made.clone())).filter(|_| !made.stops.is_empty()))
+                Some(there) => return Err(unsupported(format!("{key} with a <{}> (#{}) on <{}> at {} is not supported; colours and gradients are", there.tag_name().name(), id.unwrap_or_default(), node.tag_name().name(), self.place(node)))),
             }
-            name => Err(unsupported(format!("{key} with a <{name}> (#{}) on <{}> at {} is not supported; colours and gradients are", &reference[1..], node.tag_name().name(), self.place(node)))),
         }
+        let color = Self::color(plain, current).map_err(|mut e| {
+            e.message = format!("{key} {}", e.message);
+            self.at(node, e)
+        });
+        Ok(color?.map(Ink::Color))
     }
 
     /// A length in user units: a number, px, another unit of print, or a part of the viewBox.
@@ -434,27 +595,72 @@ impl<'a, 'd> Reader<'a, 'd> {
         }
     }
 
+    /// The stops an element has itself.
+    fn stops(&mut self, node: Node<'a, 'd>) -> Result<Arc<Vec<(f64, [f32; 4])>>> {
+        if let Some(known) = self.stops.get(&node.id()) {
+            return Ok(known.clone());
+        }
+        let mut stops: Vec<(f64, [f32; 4])> = Vec::new();
+        for stop in self.know(node)?.children.iter().copied() {
+            match stop.tag_name().name() {
+                "stop" => {}
+                "title" | "desc" | "metadata" => continue,
+                other => return Err(self.refused(stop, other)),
+            }
+            if stops.len() == MAX_STOPS {
+                return Err(unsupported(format!("the gradient at {} has more than {MAX_STOPS} stops", self.place(node))));
+            }
+            let known = self.know(stop)?;
+            let number = |name: &str, or: f64| match known.get(name) {
+                None => Ok(or),
+                Some(value) => part(value).map(|v| v.clamp(0.0, 1.0)).ok_or_else(|| unsupported(format!("{name}={value:?} on <stop> at {} is not a number or a percentage", self.place(stop)))),
+            };
+            let (offset, opacity) = (number("offset", 0.0)?, number("stop-opacity", 1.0)?);
+            let color = known.get("stop-color").unwrap_or("black");
+            // Of where the stop stands, and not of what the gradient paints.
+            let current = match self.passed(stop, "color")?.filter(|_| color.eq_ignore_ascii_case("currentcolor")) {
+                Some(value) => Current::Unread(value),
+                None => Current::Color([0, 0, 0]),
+            };
+            let color = Self::color(color, &current).map_err(|e| self.at(stop, e))?;
+            let last = stops.last().map_or(0.0, |s| s.0);
+            let [r, g, b] = color.unwrap_or_default().map(|c| c as f32 / 255.0);
+            stops.push((offset.max(last), [r, g, b, if color.is_some() { opacity as f32 } else { 0.0 }]));
+        }
+        let stops = Arc::new(stops);
+        self.stops.insert(node.id(), stops.clone());
+        Ok(stops)
+    }
+
     /// A gradient with what it takes from others.
-    fn gradient(&self, node: Node<'a, 'd>) -> Result<Gradient> {
-        let mut chain = vec![node];
-        while let Some(reference) = self.href(chain[chain.len() - 1]) {
-            let from = self.target(chain[chain.len() - 1], "href", reference)?;
+    fn gradient(&mut self, node: Node<'a, 'd>) -> Result<Gradient> {
+        let mut chain = vec![(node, self.know(node)?)];
+        while let Some(reference) = chain[chain.len() - 1].1.href {
+            let from = self.target(chain[chain.len() - 1].0, "href", reference)?;
             if !["linearGradient", "radialGradient"].contains(&from.tag_name().name()) {
                 return Err(unsupported(format!("<{}> at {} takes from a <{}>, which is no gradient", node.tag_name().name(), self.place(node), from.tag_name().name())));
             }
-            if chain.contains(&from) || chain.len() == MAX_DEPTH {
+            if chain.iter().any(|(n, _)| *n == from) || chain.len() == MAX_DEPTH {
                 return Err(invalid(format!("the gradient at {} takes from itself", self.place(node))));
             }
-            chain.push(from);
+            chain.push((from, self.know(from)?));
         }
+        let mut stops = Arc::default();
+        for (from, _) in &chain {
+            stops = self.stops(*from)?;
+            if !stops.is_empty() {
+                break;
+            }
+        }
+        let this = &*self;
         let radial = node.tag_name().name() == "radialGradient";
         // Only from one of its kind come the numbers of its kind.
-        let get = |name: &str| chain.iter().find_map(|n| n.attribute(name));
-        let like = |name: &str| chain.iter().filter(|n| n.tag_name() == node.tag_name()).find_map(|n| n.attribute(name));
-        let of_box = match get("gradientUnits").map(str::trim) {
+        let get = |name: &str| chain.iter().find_map(|(_, k)| k.get(name));
+        let like = |name: &str| chain.iter().filter(|(n, _)| n.tag_name().name() == node.tag_name().name()).find_map(|(_, k)| k.get(name));
+        let of_box = match get("gradientUnits") {
             None | Some("objectBoundingBox") => true,
             Some("userSpaceOnUse") => false,
-            Some(other) => return Err(unsupported(format!("gradientUnits={other:?} at {} is not objectBoundingBox or userSpaceOnUse", self.place(node)))),
+            Some(other) => return Err(unsupported(format!("gradientUnits={other:?} at {} is not objectBoundingBox or userSpaceOnUse", this.place(node)))),
         };
         let number = |name: &str, along: Along, or: Option<f64>, else_: &str| -> Result<f64> {
             let value = match (like(name), or) {
@@ -464,42 +670,16 @@ impl<'a, 'd> Reader<'a, 'd> {
             };
             match (of_box, part(value)) {
                 (true, Some(v)) if v.abs() <= 1.0e6 => Ok(v),
-                (true, _) => Err(unsupported(format!("{name}={value:?} on <{}> at {} is not a number or a percentage", node.tag_name().name(), self.place(node)))),
-                (false, _) => self.length(node, name, value, along),
+                (true, _) => Err(unsupported(format!("{name}={value:?} on <{}> at {} is not a number or a percentage", node.tag_name().name(), this.place(node)))),
+                (false, _) => this.length(node, name, value, along),
             }
         };
-        let mut stops = Vec::new();
-        for stop in chain.iter().find_map(|n| elements(*n).any(|c| c.has_tag_name((c.tag_name().namespace().unwrap_or(""), "stop")) || c.tag_name().name() == "stop").then(|| elements(*n))).into_iter().flatten() {
-            if stop.tag_name().name() != "stop" {
-                return Err(self.refused(stop, stop.tag_name().name()));
-            }
-            if stops.len() == MAX_STOPS {
-                return Err(unsupported(format!("the gradient at {} has more than {MAX_STOPS} stops", self.place(node))));
-            }
-            let (mut offset, mut color, mut opacity, mut current) = (0.0f64, Some([0, 0, 0]), 1.0, [0, 0, 0]);
-            let props = self.props(stop)?;
-            for (_, value) in props.iter().filter(|(k, _)| k == "color") {
-                current = Self::color(value, current).map_err(|e| self.at(stop, e))?.unwrap_or(current);
-            }
-            for (key, value) in &props {
-                let bad = || unsupported(format!("{key}={value:?} on <stop> at {} is not a number or a percentage", self.place(stop)));
-                match key.as_str() {
-                    "offset" => offset = part(value).ok_or_else(bad)?.clamp(0.0, 1.0),
-                    "stop-color" => color = Self::color(value, current).map_err(|e| self.at(stop, e))?,
-                    "stop-opacity" => opacity = part(value).ok_or_else(bad)?.clamp(0.0, 1.0),
-                    _ => {}
-                }
-            }
-            let last = stops.last().map_or(0.0, |s: &(f64, [f32; 4])| s.0);
-            let [r, g, b] = color.unwrap_or_default().map(|c| c as f32 / 255.0);
-            stops.push((offset.max(last), [r, g, b, if color.is_some() { opacity as f32 } else { 0.0 }]));
-        }
         use Along::{Both, X, Y};
         let kind = if radial {
             let (cx, cy, r) = (number("cx", X, None, "50%")?, number("cy", Y, None, "50%")?, number("r", Both, None, "50%")?);
             let (fx, fy, fr) = (number("fx", X, Some(cx), "")?, number("fy", Y, Some(cy), "")?, number("fr", Both, Some(0.0), "")?);
             if r < 0.0 || fr < 0.0 {
-                return Err(invalid(format!("the radius of <radialGradient> at {} is below 0", self.place(node))));
+                return Err(invalid(format!("the radius of <radialGradient> at {} is below 0", this.place(node))));
             }
             Kind::Radial([((fx, fy), fr), ((cx, cy), r)])
         } else {
@@ -511,28 +691,27 @@ impl<'a, 'd> Reader<'a, 'd> {
             Kind::Radial([_, (_, r)]) => r == 0.0,
         };
         let kind = if still { Kind::Linear([(0.0, 0.0), (1.0, 0.0)]) } else { kind };
-        if still && stops.len() > 1 {
-            stops.drain(..stops.len() - 1);
+        if still {
+            stops = Arc::new(stops.last().copied().into_iter().collect());
         }
-        let spread = match get("spreadMethod").map(str::trim) {
+        let spread = match get("spreadMethod") {
             None | Some("pad") => Spread::Pad,
             Some("reflect") => Spread::Reflect,
             Some("repeat") => Spread::Repeat,
-            Some(other) => return Err(unsupported(format!("spreadMethod={other:?} at {} is not pad, reflect or repeat", self.place(node)))),
+            Some(other) => return Err(unsupported(format!("spreadMethod={other:?} at {} is not pad, reflect or repeat", this.place(node)))),
         };
-        let transform = get("gradientTransform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| self.at(node, e))?;
-        let id = node.attribute("id").unwrap_or_default().to_string();
-        Ok(Gradient { id, kind, of_box, transform, spread, stops })
+        let transform = get("gradientTransform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| this.at(node, e))?;
+        Ok(Gradient { id: chain[0].1.id.unwrap_or_default().to_string(), kind, of_box, transform, spread, stops })
     }
 
     /// The path data of a shape. `None`: it has no size and is not drawn.
-    fn shape(&self, node: Node, props: &Props) -> Result<Option<String>> {
-        let get = |name: &str| props.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    fn shape(&self, node: Node, known: &Known) -> Result<Option<String>> {
+        let get = |name: &str| known.get(name);
         let length = |name: &str, along: Along| get(name).map_or(Ok(0.0), |v| self.length(node, name, v, along));
         use Along::{Both, X, Y};
         Ok(match node.tag_name().name() {
             "path" => {
-                let d = node.attribute("d").ok_or_else(|| invalid(format!("<path> at {} has no d attribute", self.place(node))))?;
+                let d = known.d.ok_or_else(|| invalid(format!("<path> at {} has no d attribute", self.place(node))))?;
                 Some(d.to_string())
             }
             "rect" => {
@@ -566,10 +745,11 @@ impl<'a, 'd> Reader<'a, 'd> {
             }
             "line" => Some(format!("M{} {}L{} {}", length("x1", X)?, length("y1", Y)?, length("x2", X)?, length("y2", Y)?)),
             _ => {
-                let raw = node.attribute("points").unwrap_or_default();
+                let raw = known.points.unwrap_or_default();
                 let mut sc = Scan::new(raw);
                 let points: Vec<f64> = std::iter::from_fn(|| sc.number()).collect();
                 if !sc.done() || points.len() % 2 == 1 {
+                    let raw: String = raw.chars().take(80).collect();
                     return Err(invalid(format!("points={raw:?} on <{}> at {} is not a list of pairs of numbers", node.tag_name().name(), self.place(node))));
                 }
                 let list: Vec<String> = points.chunks(2).map(|p| format!("{} {}", p[0], p[1])).collect();
@@ -579,53 +759,58 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     /// The shapes of a `<clipPath>`, in the units it is counted in, with their rules.
-    fn clip_parts(&mut self, node: Node<'a, 'd>) -> Result<Arc<Vec<(Arc<Vec<Cmd>>, Affine, bool)>>> {
+    fn clip_parts(&mut self, node: Node<'a, 'd>) -> Result<Arc<ClipParts>> {
         if let Some(known) = self.clips.get(&node.id()) {
             return Ok(known.clone());
         }
-        let own = |reader: &Self, node: Node<'a, 'd>| -> Result<(Affine, Option<bool>, bool)> {
-            let (mut transform, mut rule, mut shown) = (IDENTITY, None, true);
-            for (key, value) in reader.props(node)? {
-                match (key.as_str(), value.trim()) {
-                    ("transform", t) => transform = parse_transform(t).map_err(|e| reader.at(node, e))?,
-                    ("clip-rule", v) => rule = Some(v == "evenodd").filter(|_| v != "inherit"),
-                    ("display", v) => shown = v != "none",
-                    ("visibility", v) => shown &= v == "visible",
-                    ("clip-path" | "mask" | "filter", v) if v != "none" && node.tag_name().name() != "clipPath" => return Err(unsupported(format!("{key} on <{}> at {} is not supported inside a <clipPath>", node.tag_name().name(), reader.place(node)))),
-                    _ => {}
-                }
+        let mut parts = ClipParts::new();
+        for child in self.know(node)?.children.iter().copied() {
+            if ["title", "desc", "metadata"].contains(&child.tag_name().name()) {
+                continue;
             }
-            Ok((transform, rule, shown))
-        };
-        let (outer, base, _) = own(self, node)?;
-        let mut parts = Vec::new();
-        for child in elements(node) {
-            self.count(child, 0)?;
-            let (mut transform, mut rule, shown) = own(self, child)?;
-            let mut shape = child;
-            match child.tag_name().name() {
-                "title" | "desc" | "metadata" => continue,
-                "use" => {
-                    let reference = self.href(child).unwrap_or("#");
-                    shape = self.target(child, "href", reference)?;
-                    let along = |name, a| child.attribute(name).map_or(Ok(0.0), |v| self.length(child, name, v, a));
-                    let (inner, its, _) = own(self, shape)?;
-                    transform = compose(transform, compose([1.0, 0.0, 0.0, 1.0, along("x", Along::X)?, along("y", Along::Y)?], inner));
-                    rule = its.or(rule);
+            // Of the element, and for a <use> of what it refers to.
+            let mut own = |node: Node<'a, 'd>| -> Result<(Rc<Known<'a, 'd>>, Affine)> {
+                let known = self.know(node)?;
+                if let Some((key, _)) = ["clip-path", "mask", "filter"].iter().find_map(|k| known.get(k).filter(|v| *v != "none").map(|v| (k, v))) {
+                    return Err(unsupported(format!("{key} on <{}> at {} is not supported inside a <clipPath>", node.tag_name().name(), self.place(node))));
                 }
-                _ => {}
+                let transform = known.get("transform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| self.at(node, e))?;
+                Ok((known, transform))
+            };
+            let (mut known, mut transform) = own(child)?;
+            let (mut shape, mut rule) = (child, None);
+            let shown = |k: &Known| k.get("display") != Some("none") && k.get("visibility").is_none_or(|v| v == "visible" || v == "inherit");
+            let mut visible = shown(&known);
+            if child.tag_name().name() == "use" {
+                let by = [1.0, 0.0, 0.0, 1.0, known.get("x").map_or(Ok(0.0), |v| self.length(child, "x", v, Along::X))?, known.get("y").map_or(Ok(0.0), |v| self.length(child, "y", v, Along::Y))?];
+                shape = self.target(child, "href", known.href.unwrap_or("#"))?;
+                let (inner, its) = {
+                    let known = self.know(shape)?;
+                    if let Some(key) = ["clip-path", "mask", "filter"].into_iter().find(|k| known.get(k).is_some_and(|v| v != "none")) {
+                        return Err(unsupported(format!("{key} on <{}> at {} is not supported inside a <clipPath>", shape.tag_name().name(), self.place(shape))));
+                    }
+                    let its = known.get("transform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| self.at(shape, e))?;
+                    (known, its)
+                };
+                // What it draws is in the <use>, not in where it stands.
+                rule = inner.get("clip-rule").filter(|v| *v != "inherit").map(Arc::from);
+                visible &= shown(&inner);
+                (known, transform) = (inner, compose(transform, compose(by, its)));
             }
             let name = shape.tag_name().name();
             if !["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"].contains(&name) {
                 return Err(unsupported(format!("<{name}> at {} is not supported inside a <clipPath>; paths and simple shapes are", self.place(child))));
             }
-            let Some(d) = self.shape(shape, &self.props(shape)?)?.filter(|_| shown) else { continue };
-            self.data += d.len();
+            self.data += known.d.or(known.points).map_or(0, str::len);
             if parts.len() == MAX_CLIPS || self.data > MAX_DATA {
                 return Err(unsupported(format!("<clipPath> at {} has more than {MAX_CLIPS} shapes, or longer ones than are drawn", self.place(node))));
             }
-            let cmds = parse_path(&d).map_err(|e| self.at(shape, e))?;
-            parts.push((Arc::new(cmds), compose(outer, transform), rule.or(base).unwrap_or(false)));
+            let Some(d) = self.shape(shape, &known)?.filter(|_| visible) else { continue };
+            let rule = match rule {
+                Some(rule) => Some(rule),
+                None => self.passed(child, "clip-rule")?,
+            };
+            parts.push((parse_path(&d).map_err(|e| self.at(shape, e))?, transform, rule.as_deref() == Some("evenodd")));
         }
         let parts = Arc::new(parts);
         self.clips.insert(node.id(), parts.clone());
@@ -633,12 +818,12 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     /// Add what `clip-path` says to `clips`. `to`: from the element's units to
-    /// the viewBox's; `bounds`: the box round it, when it is a single shape.
-    fn clip(&mut self, node: Node<'a, 'd>, value: &str, to: Affine, bounds: Option<Rect>, clips: &mut Vec<ClipPath>) -> Result<()> {
+    /// the viewBox's; `single`: the element is one shape, with a box of its own.
+    fn clip(&mut self, node: Node<'a, 'd>, value: &str, to: Affine, single: bool, clips: &mut Arc<Vec<ClipPath>>) -> Result<()> {
         let mut next = Some((node, value.to_string()));
         let mut met: Vec<NodeId> = Vec::new();
         while let Some((from, value)) = next.take() {
-            if value == "none" {
+            if value == "none" || value == "inherit" {
                 break;
             }
             let there = match Self::url(&value) {
@@ -652,57 +837,78 @@ impl<'a, 'd> Reader<'a, 'd> {
                 return Err(invalid(format!("the <clipPath> at {} is clipped by itself", self.place(there))));
             }
             met.push(there.id());
-            let to = match (there.attribute("clipPathUnits").map(str::trim), bounds) {
-                (None | Some("userSpaceOnUse"), _) => to,
-                (Some("objectBoundingBox"), Some(b)) => compose(to, box_of(b)),
+            let known = self.know(there)?;
+            let of_box = match (known.get("clipPathUnits"), single) {
+                (None | Some("userSpaceOnUse"), _) => false,
+                (Some("objectBoundingBox"), true) => true,
                 (units, _) => return Err(unsupported(format!("clipPathUnits={:?} at {} is not supported for a <{}>", units.unwrap_or_default(), self.place(there), node.tag_name().name()))),
             };
+            let own = known.get("transform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| self.at(there, e))?;
             let parts = self.clip_parts(there)?;
-            clips.push(ClipPath { parts: parts.iter().map(|(cmds, m, even_odd)| (cmds.clone(), compose(to, *m), *even_odd)).collect() });
-            next = self.props(there)?.into_iter().rev().find(|(k, _)| k == "clip-path").map(|(_, v)| (there, v.trim().to_string()));
+            self.cut(node, ClipPath { parts, to: compose(to, own), of_box }, clips)?;
+            next = known.get("clip-path").map(|v| (there, v.to_string()));
         }
         Ok(())
     }
 
+    fn cut(&mut self, node: Node, clip: ClipPath, clips: &mut Arc<Vec<ClipPath>>) -> Result<()> {
+        self.repeats = true;
+        // Inside the same twice is inside it once.
+        if clips.iter().any(|c| Arc::ptr_eq(&c.parts, &clip.parts) && (c.to, c.of_box) == (clip.to, clip.of_box)) {
+            return Ok(());
+        }
+        if clips.len() == MAX_CUTS {
+            return Err(unsupported(format!("more than {MAX_CUTS} clip paths cut the same <{}> at {}", node.tag_name().name(), self.place(node))));
+        }
+        Arc::make_mut(clips).push(clip);
+        Ok(())
+    }
+
     /// What an element says, on top of what it is in. `None`: it is not shown.
-    /// `extra` moves its contents once more, as the place of a `<use>`; its clip path stays.
-    fn own(&mut self, node: Node<'a, 'd>, props: &Props, parent: &Inherited, bounds: Option<Rect>, extra: Affine) -> Result<Option<Own>> {
-        let (name, here) = (node.tag_name().name(), self.place(node));
-        if props.iter().rev().find(|(k, _)| k == "display").is_some_and(|(_, v)| v.trim() == "none") {
+    /// `extra` moves it once more, as the place of a `<use>`.
+    fn own(&mut self, node: Node<'a, 'd>, known: &Known<'a, 'd>, parent: &Inherited, single: bool, extra: Affine) -> Result<Option<Own>> {
+        let name = node.tag_name().name();
+        if known.get("display") == Some("none") {
             return Ok(None);
         }
         let mut pass = parent.clone();
-        let (mut transform, mut opacity, mut clip) = (IDENTITY, 1.0f64, String::from("none"));
-        let unit = |key: &str, value: &str| part(value).filter(|v| (0.0..=1.0).contains(v)).ok_or_else(|| unsupported(format!("{key}={value:?} at {here} is not a number from 0 to 1")));
-        for (_, value) in props.iter().filter(|(k, v)| k == "color" && v.trim() != "inherit") {
-            pass.color = Self::color(value, parent.color).map_err(|e| self.at(node, e))?.unwrap_or(parent.color);
+        let (mut transform, mut opacity) = (IDENTITY, 1.0f64);
+        // Where it is costs a look at the whole file, and only an error says it.
+        let doc = self.doc;
+        let here = || {
+            let p = doc.text_pos_at(node.range().start);
+            format!("line {}, column {}", p.row, p.col)
+        };
+        let unit = |key: &str, value: &str| part(value).filter(|v| (0.0..=1.0).contains(v)).ok_or_else(|| unsupported(format!("{key}={value:?} at {} is not a number from 0 to 1", here())));
+        if let Some(value) = known.get("color").filter(|v| !["inherit", "currentcolor", "currentColor"].contains(v)) {
+            pass.color = Current::Unread(value.into());
         }
-        for (key, value) in props {
+        for (key, value, _) in &known.set {
             let value = value.trim();
             if value == "inherit" {
                 continue;
             }
             if let Some((_, harmless)) = REFUSED.iter().find(|(name, _)| name == key) {
                 if value != *harmless {
-                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {here} is not supported; nothing is masked, filtered or blended")));
+                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {} is not supported; nothing is masked, filtered or blended", here())));
                 }
                 continue;
             }
-            match key.as_str() {
-                "fill" => pass.fill = self.ink(node, key, value, pass.color)?,
+            match *key {
+                "fill" => pass.fill = self.ink(node, key, value, &pass.color.clone())?,
                 "fill-opacity" => pass.fill_opacity = unit(key, value)?,
-                "stroke" => pass.stroke = self.ink(node, key, value, pass.color)?,
+                "stroke" => pass.stroke = self.ink(node, key, value, &pass.color.clone())?,
                 "stroke-opacity" => pass.stroke_opacity = unit(key, value)?,
                 "stroke-width" => {
                     pass.stroke_width = self.length(node, key, value, Along::Both)?;
                     if pass.stroke_width < 0.0 {
-                        return Err(unsupported(format!("stroke-width={value:?} at {here} is below 0")));
+                        return Err(unsupported(format!("stroke-width={value:?} at {} is below 0", here())));
                     }
                 }
                 "stroke-miterlimit" => {
                     pass.miter_limit = match value.parse::<f64>() {
                         Ok(v) if v.is_finite() && (1.0..=1.0e6).contains(&v) => v,
-                        _ => return Err(unsupported(format!("stroke-miterlimit={value:?} at {here} is not a number of at least 1"))),
+                        _ => return Err(unsupported(format!("stroke-miterlimit={value:?} at {} is not a number of at least 1", here()))),
                     }
                 }
                 "stroke-linecap" => {
@@ -710,7 +916,7 @@ impl<'a, 'd> Reader<'a, 'd> {
                         "butt" => Cap::Butt,
                         "round" => Cap::Round,
                         "square" => Cap::Square,
-                        _ => return Err(unsupported(format!("stroke-linecap={value:?} at {here} is not butt, round or square"))),
+                        _ => return Err(unsupported(format!("stroke-linecap={value:?} at {} is not butt, round or square", here()))),
                     }
                 }
                 "stroke-linejoin" => {
@@ -718,86 +924,94 @@ impl<'a, 'd> Reader<'a, 'd> {
                         "miter" => Corner::Miter,
                         "round" => Corner::Round,
                         "bevel" => Corner::Bevel,
-                        _ => return Err(unsupported(format!("stroke-linejoin={value:?} at {here} is not miter, round or bevel"))),
+                        _ => return Err(unsupported(format!("stroke-linejoin={value:?} at {} is not miter, round or bevel", here()))),
                     }
                 }
-                "stroke-dasharray" => pass.dashes = parse_dashes(value).ok_or_else(|| unsupported(format!("stroke-dasharray={value:?} at {here} is not none or a list of plain numbers of user units, none below 0")))?,
-                "stroke-dashoffset" => pass.dash_offset = value.to_string(),
+                "stroke-dasharray" => pass.dashes = Arc::new(parse_dashes(value).ok_or_else(|| unsupported(format!("stroke-dasharray={value:?} at {} is not none or a list of plain numbers of user units, none below 0", here())))?),
+                "stroke-dashoffset" => pass.dash_offset = value.into(),
                 "fill-rule" => {
                     pass.even_odd = match value {
                         "evenodd" => true,
                         "nonzero" => false,
-                        _ => return Err(unsupported(format!("fill-rule={value:?} at {here} is not nonzero or evenodd"))),
+                        _ => return Err(unsupported(format!("fill-rule={value:?} at {} is not nonzero or evenodd", here()))),
                     }
                 }
                 "visibility" => pass.visible = value == "visible",
                 "opacity" => opacity = unit(key, value)?,
-                "clip-path" => clip = value.to_string(),
-                "transform" => transform = parse_transform(value).map_err(|e| invalid(format!("{} (at {here})", e.message)))?,
+                "transform" => transform = parse_transform(value).map_err(|e| invalid(format!("{} (at {})", e.message, here())))?,
                 _ => {} // ids, classes, sizes on the root, editor metadata: nothing that changes a fill
             }
         }
-        let to = compose(parent.transform, transform);
-        self.clip(node, &clip, to, bounds, &mut pass.clips)?;
-        pass.transform = compose(to, extra);
+        pass.transform = compose(compose(parent.transform, transform), extra);
+        if let Some(value) = known.get("clip-path") {
+            self.clip(node, value, pass.transform, single, &mut pass.clips)?;
+        }
         Ok(Some(Own { pass, opacity }))
     }
 
     /// Everything an element draws, in paint order. `using`: the elements that
     /// `<use>` is on its way through.
     fn draw(&mut self, node: Node<'a, 'd>, parent: &Inherited, depth: usize, using: &mut Vec<NodeId>) -> Result<()> {
-        self.count(node, depth)?;
         let name = node.tag_name().name();
-        let used = using.last() == Some(&node.id());
+        self.count(node, depth, !using.is_empty(), 0)?;
         match name {
             "title" | "desc" | "metadata" => return Ok(()),
             "svg" if depth == 0 => {}
-            "symbol" if used => {
-                if node.has_attribute("viewBox") {
-                    return Err(unsupported(format!("<symbol> with a viewBox at {} is not supported; put its contents in a <g>", self.place(node))));
-                }
-            }
+            "symbol" if using.last() == Some(&node.id()) => {}
             _ if DEFINITIONS.contains(&name) => return Ok(()),
             "g" | "a" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {}
             other => return Err(self.refused(node, other)),
         }
-        let props = self.props(node)?;
-        let from = self.paths.len();
-        if !["svg", "g", "a", "symbol", "use"].contains(&name) {
-            return self.path(node, &props, parent);
+        let known = self.know(node)?;
+        self.count(node, depth, !using.is_empty(), known.bytes)?;
+        if name == "symbol" && known.view_box {
+            return Err(unsupported(format!("<symbol> with a viewBox at {} is not supported; put its contents in a <g>", self.place(node))));
         }
-        let (mut extra, mut next) = (IDENTITY, None);
+        if !["svg", "g", "a", "symbol", "use"].contains(&name) {
+            return self.path(node, &known, parent);
+        }
+        let from = self.paths.len();
+        let length = |to: &Self, name: &str, along, or: f64| known.get(name).filter(|v| *v != "auto").map_or(Ok(or), |v| to.length(node, name, v, along));
+        let extra = if name == "use" { [1.0, 0.0, 0.0, 1.0, length(self, "x", Along::X, 0.0)?, length(self, "y", Along::Y, 0.0)?] } else { IDENTITY };
+        let Some(own) = self.own(node, &known, parent, false, extra)? else { return Ok(()) };
         if name == "use" {
-            let reference = self.href(node).ok_or_else(|| invalid(format!("<use> at {} has no href", self.place(node))))?;
+            self.repeats = true;
+            let reference = known.href.ok_or_else(|| invalid(format!("<use> at {} has no href", self.place(node))))?;
             let there = self.target(node, "href", reference)?;
             if using.contains(&there.id()) || node.ancestors().any(|a| a == there) {
                 return Err(invalid(format!("<use> at {} draws itself", self.place(node))));
             }
-            let along = |name, a| node.attribute(name).map_or(Ok(0.0), |v| self.length(node, name, v, a));
-            extra = [1.0, 0.0, 0.0, 1.0, along("x", Along::X)?, along("y", Along::Y)?];
-            next = Some(there);
-        }
-        let Some(own) = self.own(node, &props, parent, None, extra)? else { return Ok(()) };
-        match next {
-            Some(there) => {
-                using.push(there.id());
-                self.draw(there, &own.pass, depth + 1, using)?;
-                using.pop();
-                // Named as it is used: what it draws again may have been drawn with its own name.
-                let id = node.attribute("id").filter(|id| is_selector(id) && self.paths.len() == from + 1);
-                for i in from..self.paths.len() {
-                    self.paths[i].id = id.unwrap_or_default().to_string();
+            let mut pass = own.pass;
+            if there.tag_name().name() == "symbol" {
+                // Shown where it says, in as much room as the <use> has for it, or it for itself, or all there is.
+                let its = self.know(there)?;
+                let own = |i: usize, along, or: f64| its.frame[i].filter(|v| v.trim() != "auto").map_or(Ok(or), |v| self.length(there, ["x", "y", "width", "height"][i], v, along));
+                let (w, h) = (length(self, "width", Along::X, own(2, Along::X, self.view[2])?)?, length(self, "height", Along::Y, own(3, Along::Y, self.view[3])?)?);
+                pass.transform = compose(pass.transform, [1.0, 0.0, 0.0, 1.0, own(0, Along::X, 0.0)?, own(1, Along::Y, 0.0)?]);
+                if !(w > 0.0 && h > 0.0) {
+                    return Ok(());
                 }
-                self.unnamed.retain(|i| *i < from);
-                self.unnamed.extend((from..self.paths.len()).filter(|_| id.is_none()));
+                if !matches!(its.get("overflow"), Some("visible" | "auto")) {
+                    let window = vec![Cmd::Move(0.0, 0.0), Cmd::Line(w, 0.0), Cmd::Line(w, h), Cmd::Line(0.0, h), Cmd::Close];
+                    self.cut(node, ClipPath { parts: Arc::new(vec![(window, IDENTITY, false)]), to: pass.transform, of_box: false }, &mut pass.clips)?;
+                }
             }
-            None => {
-                if node.children().any(|c| c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty())) {
-                    return Err(unsupported(format!("<{name}> at {} contains text", self.place(node))));
-                }
-                for child in elements(node) {
-                    self.draw(child, &own.pass, depth + 1, using)?;
-                }
+            using.push(there.id());
+            self.draw(there, &pass, depth + 1, using)?;
+            using.pop();
+            // Named as it is used: what it draws again may have been drawn with its own name.
+            let id = known.id.filter(|id| is_selector(id) && self.paths.len() == from + 1);
+            for i in from..self.paths.len() {
+                self.paths[i].id = id.unwrap_or_default().to_string();
+            }
+            self.unnamed.truncate(self.unnamed.partition_point(|i| *i < from));
+            self.unnamed.extend((from..self.paths.len()).filter(|_| id.is_none()));
+        } else {
+            if known.text {
+                return Err(unsupported(format!("<{name}> at {} contains text", self.place(node))));
+            }
+            for child in &known.children {
+                self.draw(*child, &own.pass, depth + 1, using)?;
             }
         }
         if own.opacity != 1.0 {
@@ -828,33 +1042,35 @@ impl<'a, 'd> Reader<'a, 'd> {
     }
 
     /// One path or shape.
-    fn path(&mut self, node: Node<'a, 'd>, props: &Props, parent: &Inherited) -> Result<()> {
-        let (name, here) = (node.tag_name().name(), self.place(node));
-        if elements(node).any(|c| !["title", "desc", "metadata"].contains(&c.tag_name().name())) {
-            return Err(unsupported(format!("<{name}> at {here} has child elements (animation is not supported)")));
+    fn path(&mut self, node: Node<'a, 'd>, known: &Known<'a, 'd>, parent: &Inherited) -> Result<()> {
+        let name = node.tag_name().name();
+        if known.children.iter().any(|c| !["title", "desc", "metadata"].contains(&c.tag_name().name())) {
+            return Err(unsupported(format!("<{name}> at {} has child elements (animation is not supported)", self.place(node))));
         }
-        let d = self.shape(node, props)?;
-        let cmds = d.as_deref().map(|d| parse_path(d).map_err(|e| invalid(format!("<{name}> at {here}: {}", e.message)))).transpose()?;
-        // What is wrong with one that has no size is said all the same.
-        let Some(Own { pass: own, opacity }) = self.own(node, props, parent, Some(cmds.as_deref().map_or(Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 }, bounds)), IDENTITY)? else { return Ok(()) };
-        let Some(d) = d.filter(|_| own.visible) else { return Ok(()) };
-        self.data += d.len();
-        if self.paths.len() == MAX_PATHS {
-            return Err(invalid(format!("the SVG has more than {MAX_PATHS} paths")));
-        }
+        self.data += known.d.or(known.points).map_or(0, str::len);
         if self.data > MAX_DATA {
             return Err(invalid(format!("the SVG draws more than {MAX_DATA} bytes of path data, each <use> counted with what it draws")));
         }
-        let id = node.attribute("id").filter(|id| is_selector(id)).map(str::to_string);
+        let d = self.shape(node, known)?;
+        // What is wrong with one that is not shown is said all the same.
+        if let Some(d) = &d {
+            parse_path(d).map_err(|e| invalid(format!("<{name}> at {}: {}", self.place(node), e.message)))?;
+        }
+        let Some(Own { pass: own, opacity }) = self.own(node, known, parent, true, IDENTITY)? else { return Ok(()) };
+        let Some(d) = d.filter(|_| own.visible) else { return Ok(()) };
+        if self.paths.len() == MAX_PATHS {
+            return Err(invalid(format!("the SVG has more than {MAX_PATHS} paths")));
+        }
+        let id = known.id.filter(|id| is_selector(id)).map(str::to_string);
         if id.is_none() {
             self.unnamed.push(self.paths.len());
         }
         // Both were let pass before there were dashes, whatever they said.
         let (mut dash_offset, mut path_length) = (0.0, None);
         if own.stroke.is_some() && !own.dashes.is_empty() {
-            dash_offset = user_units(&own.dash_offset).ok_or_else(|| unsupported(format!("stroke-dashoffset={:?} at {here} is not a plain number of user units", own.dash_offset)))?;
-            path_length = match node.attribute("pathLength") {
-                Some(raw) => Some(raw.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| unsupported(format!("pathLength={raw:?} at {here} is not a number above 0")))?),
+            dash_offset = user_units(&own.dash_offset).ok_or_else(|| unsupported(format!("stroke-dashoffset={:?} at {} is not a plain number of user units", own.dash_offset, self.place(node))))?;
+            path_length = match known.path_length {
+                Some(raw) => Some(raw.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| unsupported(format!("pathLength={raw:?} at {} is not a number above 0", self.place(node))))?),
                 None => None,
             };
         }
@@ -937,8 +1153,13 @@ mod tests {
         assert_eq!(fills[..4], [[1, 2, 3], [0, 0, 128], [0, 255, 0], [10, 11, 12]].map(Ink::Color));
         let s = all[4].stroke.as_ref().unwrap();
         assert_eq!((&s.ink, s.width), (&Ink::Color([0, 128, 128]), 2.0));
+        // What is important holds over what is written closer, and only over what is not.
+        let all = read(r##"<style>.a{fill:red !important;stroke:red} .b{fill:lime ! important}</style><rect class="a" style="fill:blue;stroke:blue !important;font-size:3px!important" width="1" height="1"/><rect class="a b" width="1" height="1"/>
+            <g fill="blue"><rect fill="red" style="fill:inherit" width="1" height="1"/></g>"##).unwrap();
+        assert_eq!((&all[0].fill, &all[0].stroke.as_ref().unwrap().ink), (&Some(Ink::Color([255, 0, 0])), &Ink::Color([0, 0, 255])));
+        assert_eq!((&all[1].fill, &all[2].fill), (&Some(Ink::Color([0, 255, 0])), &Some(Ink::Color([0, 0, 255]))));
         assert!(NAMED.windows(2).all(|w| w[0].0 < w[1].0));
-        for (inner, needle) in [("<style>g .a{fill:red}</style>", "selector"), ("<style>@import url(x.css);</style>", "@import"), ("<style>.a:hover{fill:red}</style>", "selector"), (r##"<style>.a{fill:red !important}</style>"##, "!important")] {
+        for (inner, needle) in [("<style>g .a{fill:red}</style>", "selector"), ("<style>@import url(x.css);</style>", "@import"), ("<style>.a:hover{fill:red}</style>", "selector")] {
             let e = read(&format!(r##"{inner}<rect width="1" height="1"/>"##)).unwrap_err();
             assert!(e.code == Code::Unsupported && e.message.contains(needle) && e.message.contains("line 1"), "{e}");
         }
@@ -951,10 +1172,13 @@ mod tests {
             <linearGradient id="a" x1=".25" spreadMethod="reflect"><stop offset="20%" stop-color="red"/><stop offset=".1" style="stop-color:#00f;stop-opacity:.5"/></linearGradient>"##).unwrap();
         let b = gradient(&all[0]);
         assert_eq!((b.kind, b.of_box, b.spread, b.id.as_str()), (Kind::Linear([(0.25, 0.0), (0.5, 0.0)]), true, Spread::Reflect, "b"));
-        assert_eq!(b.stops, [(0.2, [1.0, 0.0, 0.0, 1.0]), (0.2, [0.0, 0.0, 1.0, 0.5])]);
+        assert_eq!(b.stops[..], [(0.2, [1.0, 0.0, 0.0, 1.0]), (0.2, [0.0, 0.0, 1.0, 0.5])]);
         // The middle of the viewBox across, and half its size down.
         let c = gradient(&all[1]);
         assert_eq!((c.kind, c.of_box), (Kind::Radial([((50.0, 25.0), 0.0), ((50.0, 25.0), 20.0)]), false));
+        // currentColor in a stop is that of where the stop stands.
+        let all = read(r##"<g color="lime"><linearGradient id="k"><stop stop-color="currentColor"/><stop offset="1" color="red" stop-color="currentcolor"/></linearGradient></g><g color="blue"><rect width="5" height="5" fill="url(#k)"/></g>"##).unwrap();
+        assert_eq!(gradient(&all[0]).stops[..], [(0.0, [0.0, 1.0, 0.0, 1.0]), (1.0, [1.0, 0.0, 0.0, 1.0])]);
         // No stops paint nothing, one is a colour, and so is one that goes nowhere.
         let all = read(r##"<linearGradient id="n"/><linearGradient id="z" x2="0"><stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient><path d="M0 0H1" fill="url(#n)"/><path d="M0 0H1" fill="url(#z)"/><path d="M0 0H1" fill="url(#gone) green"/>"##).unwrap();
         assert_eq!((&all[0].fill, gradient(&all[1]).stops.len(), &all[2].fill), (&None, 1, &Some(Ink::Color([0, 128, 0]))));
@@ -967,6 +1191,12 @@ mod tests {
         assert_eq!(all.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["path-1", "path-2", "path-3", "dot", "path-5"]);
         assert_eq!((all[1].transform, &all[1].fill), ([1.0, 0.0, 0.0, 1.0, 10.0, 0.0], &Some(Ink::Color([255, 0, 0]))));
         assert_eq!(all[3].transform, [2.0, 0.0, 0.0, 2.0, 0.0, 6.0]);
+        // A symbol shows in as much room as its <use> has, or the whole picture.
+        assert_eq!(all[3].clips[0].parts[0].0[2], Cmd::Line(100.0, 50.0));
+        let all = read(r##"<symbol id="s"><circle r="1"/></symbol><symbol id="t" overflow="visible"><circle r="1"/></symbol><use href="#s" width="3" height="20%"/><use href="#t" width="3"/><use href="#s" width="0"/>"##).unwrap();
+        assert_eq!((all.len(), &all[0].clips[0].parts[0].0[2], all[1].clips.len()), (2, &Cmd::Line(3.0, 10.0), 0));
+        let own = &read(r##"<symbol id="s" x="4" y="5" width="30" height="20" style="width:9px"><circle r="1"/></symbol><use href="#s" x="1" height="7"/>"##).unwrap()[0];
+        assert_eq!((own.transform, &own.clips[0].parts[0].0[2], own.clips[0].to), ([1.0, 0.0, 0.0, 1.0, 5.0, 5.0], &Cmd::Line(30.0, 7.0), own.transform));
     }
 
     #[test]
@@ -1021,13 +1251,35 @@ mod tests {
         assert!(with(&format!(r##"{ns}<!ENTITY a "{}">"##, "x".repeat(10_000)), &format!("<desc>{}</desc>{rect}", "&a;".repeat(200))).unwrap_err().message.contains("come to more than"));
     }
 
+    /// What the engine took before it read any of this, it still takes, and as it was.
+    #[test]
+    fn what_was_not_read_before_is_no_reason_to_refuse() {
+        for color in ["rgba(1, 2, 3, .5)", "hsl(120 50% 50%)", "var(--ink)", "context-fill"] {
+            let all = read(&format!(r##"<g color="{color}" style="color:{color}"><path d="M0 0H1" fill="#fff"/></g>"##)).unwrap();
+            assert_eq!(all[0].fill, Some(Ink::Color([255; 3])));
+            assert!(read(&format!(r##"<g color="{color}"><path d="M0 0H1" fill="currentColor"/></g>"##)).unwrap_err().message.contains("currentColor is the color"));
+        }
+        for ns in ["https://www.w3.org/2000/svg", "urn:mine"] {
+            let doc = parse(format!(r##"<svg xmlns="{ns}" xmlns:x="urn:x" viewBox="0 0 1 1"><g fill="#f00"><path d="M0 0H1"/><x:path d="M0 0H1"/><x:note>words</x:note></g></svg>"##).as_bytes()).unwrap();
+            assert_eq!((doc.paths.len(), &doc.paths[0].fill), (2, &Some(Ink::Color([255, 0, 0]))), "{ns}");
+        }
+        assert_eq!(read(r##"<path d="M0 0H1" style="font-size:12px !important;fill:#f00"/>"##).unwrap()[0].fill, Some(Ink::Color([255, 0, 0])));
+        assert_eq!(parse(br##"<svg viewBox="0 0 1 1"><!-- <!DOCTYPE x [<!ENTITY a SYSTEM "b">]> --><path d="M0 0H1"/></svg>"##).unwrap().paths.len(), 1);
+        // As many elements as there is room for, as long as nothing is drawn twice.
+        assert_eq!(read(&format!(r##"{}<path d="M0 0H1"/>"##, "<g/>".repeat(100_000))).unwrap().len(), 1);
+    }
+
     #[test]
     fn a_clip_path_keeps_its_place() {
         let all = read(r##"<clipPath id="c" transform="translate(1 0)" clip-rule="evenodd"><rect width="4" height="4"/><use href="#q" x="2"/></clipPath><defs><circle id="q" r="3" clip-rule="nonzero"/></defs>
             <g transform="scale(2)" clip-path="url(#c)"><rect width="10" height="10" transform="translate(5 5)"/></g><clipPath id="b" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath><rect x="4" y="2" width="8" height="6" clip-path="url(#b)"/>"##).unwrap();
-        let parts = &all[0].clips[0].parts;
-        assert_eq!((parts[0].1, parts[0].2, parts[1].1, parts[1].2), ([2.0, 0.0, 0.0, 2.0, 2.0, 0.0], true, [2.0, 0.0, 0.0, 2.0, 6.0, 0.0], false));
-        assert_eq!(all[1].clips[0].parts[0].1, [8.0, 0.0, 0.0, 6.0, 4.0, 2.0]);
+        let clip = &all[0].clips[0];
+        assert_eq!((clip.to, clip.of_box), ([2.0, 0.0, 0.0, 2.0, 2.0, 0.0], false));
+        assert_eq!((clip.parts[0].1, clip.parts[0].2, clip.parts[1].1, clip.parts[1].2), (IDENTITY, true, [1.0, 0.0, 0.0, 1.0, 2.0, 0.0], false));
+        assert!(all[1].clips[0].of_box);
+        // The rule passes down to the shapes of a clip path from what that is in.
+        let all = read(r##"<g style="clip-rule:evenodd"><clipPath id="c"><path d="M0 0H9V9H0ZM3 3H6V6H3Z"/></clipPath></g><g clip-rule="nonzero"><rect width="9" height="9" clip-path="url(#c)"/></g>"##).unwrap();
+        assert!(all[0].clips[0].parts[0].2);
         assert!(read(r##"<clipPath id="b"><text>x</text></clipPath><rect width="4" height="4" clip-path="url(#b)"/>"##).unwrap_err().message.contains("inside a <clipPath>"));
     }
 }

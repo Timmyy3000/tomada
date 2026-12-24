@@ -109,10 +109,10 @@ What logos are made of is drawn as a browser draws it, from Figma, Illustrator, 
 - **Paths and shapes:** `<path>` with every path command, `<rect>` with round corners, `<circle>`, `<ellipse>`, `<line>`, `<polyline>` and `<polygon>`. A shape is a path from then on: `layer_inspect` lists it with its path data, and `update_path` changes it.
 - **Colours and gradients** for `fill` and `stroke`: `#rgb`, `#rrggbb`, `rgb(r, g, b)`, a colour's name, `currentColor`, `none`, and `url(#id)` of a `<linearGradient>` or `<radialGradient>`, with a colour behind it for when there is no such gradient. A gradient can have either of the `gradientUnits`, a `gradientTransform`, a `spreadMethod`, a focus, up to 256 stops with `stop-opacity`, and take from another with `href`, wherever in the file it stands.
 - **Groups:** `<g>` and `<a>`, with `transform`, whatever passes on to what is in them, and `opacity`, which fades a group as one picture.
-- **`<use>`** of anything in the same file, `<symbol>` without a `viewBox` among it. What it draws is a path of its own, called by the id of the `<use>` when that draws one thing, and `path-N` otherwise.
-- **`clip-path`** with a `<clipPath>` of paths and shapes, on a path or a group.
+- **`<use>`** of anything in the same file, `<symbol>` without a `viewBox` among it, which shows in the `width` and `height` of the `<use>`, its own, or the whole picture, unless its `overflow` is `visible`. What it draws is a path of its own, called by the id of the `<use>` when that draws one thing, and `path-N` otherwise.
+- **`clip-path`** with a `<clipPath>` of paths and shapes, on a path, a group or a `<use>`.
 - **Strokes:** `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray` and `stroke-dashoffset`. See [motion.md](motion.md) for drawing them by length.
-- **Properties** as attributes, in `style`, and in a `<style>` element by class, id or element name.
+- **Properties** as attributes, in `style`, and in a `<style>` element by class, id or element name, with `!important`.
 
 `<svg>` needs a `viewBox`, or a `width` and `height` in plain numbers or `px`. Titles, descriptions, metadata, an editor's own elements, and definitions nothing refers to are skipped, and so is what is hidden with `display` or `visibility`.
 
@@ -128,7 +128,7 @@ Three things differ from a browser. What lies outside the `viewBox` is drawn as 
 | Fonts | static OTF or TTF outlines. Up to 8 fallback fonts. No colour or bitmap glyphs, no font features or language tags to choose |
 | Ranges | up to 64 per text layer; each range is measured from pixels in a listing |
 | Tracking | added between clusters; any value other than 0 turns `liga` and `clig` off. It does not stretch cursive joins |
-| SVG | 1 MiB, 1000 paths, 100,000 commands per path, 32 levels of nesting, those `<use>` brings in counted too. All `<use>` together may draw 20,000 elements and 4 MiB of path data. 256 stops in a gradient, 100 shapes in a clip path, 4 faded groups inside each other. Lengths up to a million |
+| SVG | 1 MiB, 1000 paths, 100,000 commands per path, 32 levels of nesting, those `<use>` brings in counted too. All `<use>` together may draw 20,000 elements and 4 MiB of path data. With `<use>` or clip paths, 3,000,000 line segments at the size it is placed, everything counted each time. 256 stops in a gradient, 100 shapes in a clip path, 64 clip paths round one path, 4 faded groups inside each other. 2000 selectors and 20,000 declarations in `<style>`, 10,000 attributes on an element, 100 entities. Lengths up to a million. A clip path that would take too long to work out is refused |
 | Path edit | 65,536 bytes of path data |
 | Path detail | a path may flatten to at most 1,000,000 line segments at the size it is placed; the edit that would pass this is refused |
 | Vector layer | uniform scale above 0 up to 10,000; no rotation or skew of the layer |

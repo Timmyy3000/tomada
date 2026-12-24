@@ -35,7 +35,7 @@ pub struct Gradient {
     pub transform: Affine,
     pub spread: Spread,
     /// Each from 0 to 1, none before the one before it: red, green, blue and opacity.
-    pub stops: Vec<(f64, [f32; 4])>,
+    pub stops: Arc<Vec<(f64, [f32; 4])>>,
 }
 
 /// A gradient where it lies: `back` goes from the canvas to its own numbers.
@@ -130,7 +130,7 @@ impl Brush {
             [((to.0 - from.0) / size) as f32, ((to.1 - from.1) / size) as f32, (r0 / size) as f32, (r1 / size) as f32],
             [g.stops.len() as f32, 0.0, 0.0, 0.0],
         ];
-        for (at, color) in &g.stops {
+        for (at, color) in g.stops.iter() {
             out.push([*at as f32, 0.0, 0.0, 0.0]);
             out.push(*color);
         }

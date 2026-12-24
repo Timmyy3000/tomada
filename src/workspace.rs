@@ -1670,14 +1670,14 @@ impl Drawn {
                         Made { shapes: vec![shape], color, even_odd, brush, folds: p.folds.clone() }
                     };
                     if let Some(fill) = &p.fill {
-                        let shape = keyed.map_or_else(|| p.shape.clone(), |at| p.fill_at(&at, view));
+                        let shape = keyed.map_or_else(|| Ok(p.shape.clone()), |at| p.fill_at(&at, view))?;
                         out.push(made(shape, fill, p.opacity, p.even_odd));
                     }
                     let Some((s, ink)) = p.stroke.as_ref().and_then(|s| Some((s, s.ink.as_ref()?))) else { continue };
                     let state = trims.as_ref().and_then(|(rig, pose)| rig.paths.iter().position(|at| *at == i).map(|n| pose.states[n]));
                     let shape = match (&keyed, state) {
-                        (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction), view).unwrap_or_default(),
-                        (None, Some(state)) if state.fraction < 1.0 => p.drawn(state.drawn_length),
+                        (Some(at), _) => p.stroke_at(at, state.map_or(1.0, |s| s.fraction), view)?.unwrap_or_default(),
+                        (None, Some(state)) if state.fraction < 1.0 => p.drawn(state.drawn_length)?,
                         // A whole stroke is the stroke at rest, to the bit.
                         _ => s.shape.clone(),
                     };
@@ -4080,8 +4080,8 @@ impl Workspace {
                             (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: mask::Edge::default() },
                             (Some(laid), _) => {
                                 let image = match live {
-                                    true => self.painted.image(laid, m, &values, fit, (placed.width, placed.height), scene.canvas),
-                                    false => laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert),
+                                    true => self.painted.image(laid, m, &values, fit, (placed.width, placed.height), scene.canvas)?,
+                                    false => laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert)?,
                                 };
                                 shapes.insert(clip, (values, fit, image.alpha.clone()));
                                 image

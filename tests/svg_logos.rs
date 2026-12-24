@@ -285,3 +285,51 @@ fn a_logo_masks_by_how_opaque_it_is() {
         assert!(near(&at(&f, x, 50), &[128; 3], 1) && at(&f, x, 35) == [0; 3]);
     }
 }
+
+/// A film of contract 0.52.0 with a drawing that says things the engine then passed over: a colour nothing uses, a
+/// namespace with https, `!important`. With pictures of it from then.
+#[test]
+fn a_drawing_from_before_looks_the_same() {
+    let mut s = Studio::new("before");
+    let from = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/old-svg");
+    std::fs::copy(from.join("made-by-0.52.0.toma"), s.root.join("old.toma")).unwrap();
+    s.ws.project_replay("old.toma").unwrap();
+    for k in [5, 10, 15] {
+        let was = tomada::image::decode_png(&std::fs::read(from.join(format!("frame-{k}.png"))).unwrap()).unwrap();
+        let was: Vec<u8> = was.data.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+        let now = s.ws.render_frame_pixels_clean("old.toma", None, k).unwrap().1;
+        println!("frame {k}: {} values differ", now.iter().zip(&was).filter(|(a, b)| a != b).count());
+        // Another graphics driver may round otherwise.
+        assert!(near(&now, &was, 1), "frame {k}");
+    }
+}
+
+/// A drawing cut by a clip path is cut once and carried along: turned, grown and drawn by length it is what the
+/// clip path itself leaves of it there.
+#[test]
+fn a_cut_drawing_moves_whole() {
+    let mut s = Studio::new("carried");
+    let ring = "M50 5A25 25 0 0 1 50 55A25 25 0 0 1 50 5ZM50 20A10 10 0 0 0 50 40A10 10 0 0 0 50 20Z";
+    // The same picture without a clip path: the ring itself, and the inside of a level stroke.
+    let cut = format!(r##"<clipPath id="c"><path d="{ring}"/></clipPath><g clip-path="url(#c)"><rect width="100" height="60" fill="#c00"/></g><clipPath id="d"><rect x="20" y="28" width="60" height="4"/></clipPath><path id="l" d="M10 30H90" stroke="#00c" stroke-width="12" clip-path="url(#d)"/>"##);
+    let plain = format!(r##"<path d="{ring}" fill="#c00"/><path id="l" d="M20 28H80V32H20Z" fill="#00c"/>"##);
+    let mut of = |inner: &str| {
+        s.add(inner);
+        s.edit(json!([{ "op": "set_keyframes", "layer": "logo", "property": "rotation", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": 90 }] },
+            { "op": "set_keyframes", "layer": "logo", "property": "scale", "keys": [{ "at": 0, "value": 1 }, { "at": 1, "value": { "x": 2.7, "y": 1.3 } }] }]));
+        let out: Vec<Vec<u8>> = [0, 3, 6, 9, 10, 4].iter().map(|k| s.frame(*k)).collect();
+        s.undo();
+        s.undo();
+        out
+    };
+    let (a, b) = (of(&cut), of(&plain));
+    for (i, (a, b)) in a.iter().zip(&b).enumerate() {
+        let off = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(off <= 6, "{i}: {off}");
+    }
+    // Half of the stroke, by its own length and not by what is left of it.
+    let svg = s.import(&cut);
+    s.edit(json!([{ "op": "add_vector", "id": "half", "svg": svg, "x": 0, "y": 0, "start": 0, "duration": 3 }, { "op": "set_motion", "layer": "half", "motion": { "trim": { "base": 0.5 } } }]));
+    let f = s.frame(5);
+    assert!(at(&f, 30, 30) == [0, 0, 204] && at(&f, 49, 30) == [0, 0, 204] && at(&f, 51, 30) != [0, 0, 204]);
+}
