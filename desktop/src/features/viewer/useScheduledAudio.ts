@@ -58,13 +58,16 @@ export interface AudioDriver {
 
 /**
  * Whether the timeline plays through the scheduler here: the switch is on or the film needs it, the client can, and the one context
- * runs (or can be made to run) at the project's sample rate. Decided before Play, never mid-play.
+ * runs (or can be made to run) at the project's sample rate. Once `playing` this way it stays so until playback stops:
+ * the clip that needed it can be muted or taken out meanwhile, and the rest must not change over to elements for that.
  */
-export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean): boolean {
-  const must = !isSource && heardAtSpeed(project.sequence);
+export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, isSource: boolean, playing: boolean): boolean {
+  const stays = useRef(false);
+  const must = !isSource && ((playing && stays.current) || heardAtSpeed(project.sequence));
   const r = must || (!isSource && scheduledAudioSwitch()) ? api.getState().client.previewAudio?.(project.id) : null;
   const rate = r?.pin.rate;
   const can = rate !== undefined && !!scheduledRoute(rate);
+  stays.current = playing && can;
   // The sound may have begun at the speakers' own rate, before there was such a clip.
   useEffect(() => {
     if (must && rate !== undefined && !can) reopenAt(rate);

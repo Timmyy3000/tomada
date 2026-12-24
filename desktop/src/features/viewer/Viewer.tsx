@@ -418,7 +418,7 @@ function ViewerBody({ project }: { project: Project }) {
   const current = isSource ? source.frame : frame;
   const forward = playing && !reverse;
   // Scheduled preview sound (0046, behind a switch): the engine mixes the timeline, decided before Play.
-  const scheduled = useScheduledRoute(api, project, isSource);
+  const scheduled = useScheduledRoute(api, project, isSource, forward);
   /** Settles once the pictures at the playhead have presented: the first window waits for it (at most 300 ms). */
   const primed = useCallback(() => {
     if (keysNow.current.every((k) => presented.current.has(k))) return Promise.resolve();
