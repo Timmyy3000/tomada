@@ -114,15 +114,15 @@ if [ "$first" != none ]; then
   cliclick "m:$(at 50 40)"; sleep 1; shot float-pointed-at
   from="$(at 50 40)"; cliclick -w 60 "dd:$from" "dm:$((${from%,*} - 100)),$((${from#*,} - 60))" "dm:$((${from%,*} - 200)),$((${from#*,} - 120))" "du:$((${from%,*} - 200)),$((${from#*,} - 120))"; sleep 1; echo "pulled by its picture: $first -> $(small)"
   check "it moves by its picture" "[ '$(small)' = '$(IFS=, read -r x y a b <<< "$first"; echo "$((x - 200)),$((y - 120)),$a,$b")' ]"
-  IFS=, read -r x y a b <<< "$(small)"; corner="$((x + a - 6)),$((y + b - 6))"; cliclick -w 60 "dd:$corner" "dm:$((x + a + 60)),$((y + b + 30))" "dm:$((x + a + 157)),$((y + b + 87))" "du:$((x + a + 157)),$((y + b + 87))"; sleep 1; echo "pulled by its corner: $(small)"
+  IFS=, read -r x y a b <<< "$(small)"; corner="$((x + a - 6)),$((y + b - 6))"; cliclick -w 60 "dd:$corner" "dm:$((x + a + 60)),$((y + b + 30))" "dm:$((x + a + 154)),$((y + b + 84))" "du:$((x + a + 154)),$((y + b + 84))"; sleep 1; echo "pulled by its corner: $(small)"
   check "and is sized by its corner" "[ '$(small)' = '$x,$y,$((a + 160)),$((b + 90))' ]"
   echo "a note" > "$RUNNER_TEMP/note.txt"; open -a TextEdit "$RUNNER_TEMP/note.txt"; sleep 3; shot float-other-program; cliclick "m:$(at 40 40)"; sleep 1; shot float-pointed-at-from-another-program
-  ax press Play; sleep 2; IFS=, read -r x y a b <<< "$(small)"; check "it plays over another program" "goes_on float-plays"
+  # To its end and from there again: the film is half a minute long.
+  ax press Play; sleep 18; ax press Play; sleep 2; IFS=, read -r x y a b <<< "$(small)"; check "it plays over another program" "goes_on float-plays"
   osascript -e 'tell application "System Events" to tell process "tomada-desktop"' -e 'repeat with w in windows' -e 'set {a, b} to size of w' -e 'if a > 700 then' -e 'click button 1 of w' -e 'return "clicked"' -e 'end if' -e 'end repeat' -e 'end tell' 2>&1 | head -2; sleep 3
   check "the editor is closed, the small window stays" "[ '$(of ">")' = none ] && [ '$(small)' != none ]"; check "and the film goes on in it" "goes_on float-alone"
   sleep 8; check "still after a while" "goes_on float-alone-later"
-  # From its top again: the film is half a minute long.
-  sleep 8; ax press Play; open -a TextEdit; sleep 1; keys 'keystroke "f" using {control down, command down}'; sleep 5; check "over a program that is full screen too" "goes_on float-over-full-screen"
+  sleep 12; ax press Play; open -a TextEdit; sleep 1; keys 'keystroke "f" using {control down, command down}'; sleep 5; check "over a program that is full screen too" "goes_on float-over-full-screen"
   keys 'keystroke "f" using {control down, command down}'; sleep 4; pkill TextEdit; sleep 1
   ax press "Full screen"; sleep 2; shot float-fills-the-screen; echo "full: $(of ">") $(small)"; ax press "Leave full screen"; sleep 2; echo "back: $(small)"; shot float-back
   ax press "Open editor"; sleep 3; shot float-editor-back; check "Open editor brings it back" "[ '$(of ">")' != none ] && [ '$(small)' = none ]"
