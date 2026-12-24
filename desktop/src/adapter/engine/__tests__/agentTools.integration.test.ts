@@ -134,6 +134,7 @@ describe.skipIf(!BIN)("the agent edits through Tomada's MCP (TOMADA_MCP)", { tim
     const clip = (name: string, start: string) => ({ op: "add_clip", id: name, media, stream: "video", track: 0, start, source_in: "0", duration: "2", sound: true });
     await edit([clip("talk", "0"), clip("later", "2"), { op: "add_cue", id: "q", start: "5/2", end: "3", text: "Later" }]);
     const whole = await app.openProject(id);
+    app.showing(id); // as App.tsx does: without it, reading it again counts as opening it, and Undo starts there
     // Half a second in the middle of the first clip.
     const out = await edit([{ op: "take_out", stretches: [["1/2", "1"]], clips: ["talk"] }]);
     expect(out.ops).toEqual([expect.objectContaining({ op: "take_out", changed: expect.objectContaining({ captions: 1 }) })]);
