@@ -2,6 +2,7 @@
 //! and handed over as pixels. Nothing of them reaches the disk.
 
 use super::*;
+use crate::live::allot::{self, Need};
 use crate::small::{Piece, PIECE};
 
 /// How far ahead of the playhead clips are opened, in seconds.
@@ -47,33 +48,50 @@ impl Workspace {
         self.small.limit(shares.copies - self.painted.bytes());
     }
 
-    /// The most threads with which the decoders of the film's fullest moment fit in the memory there
-    /// is: those of the clips in the picture, and of those that come in within two seconds.
-    fn live_threads(&self, state: &State, library: &Library) -> Result<u32> {
+    /// How many threads each decoder of the film gets, by the clips that play while it is open: from two
+    /// seconds before its own shows until that ends.
+    fn live_plan(&self, state: &State, library: &Library) -> Result<Vec<(String, i64, i64, u32)>> {
         let tl = timeline::of(state)?;
         let hidden = |c: &Clip| tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden);
-        let mut turns: Vec<(Time, bool, u64)> = Vec::new();
-        for c in tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c)) {
+        let mut reads: Vec<(&str, i64, i64)> = Vec::new();
+        let mut needs: Vec<Need> = Vec::new();
+        // Which of them ends where: a clip that goes on in the same file there is read by the same decoder.
+        let mut ends: HashMap<(&str, Time, i64), usize> = HashMap::new();
+        let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Video && !hidden(c)).collect();
+        clips.sort_by_key(|c| c.start);
+        for c in clips {
+            let (from, until) = (c.start.minus(Time::int(AHEAD_SECONDS))?, c.start.plus(c.duration)?);
             // A picture that holds still takes no decoder.
-            for hash in Some(&c.media).filter(|_| !c.still).into_iter().chain(c.mask.as_ref().and_then(|m| m.matte.as_ref())) {
-                let Some(video) = library.get(hash).and_then(|media| media.info.video.as_ref()) else { continue };
-                let pixels = budget::weight(u64::from(video.width) * u64::from(video.height), c.clear && *hash == c.media);
-                turns.push((c.start.minus(Time::int(AHEAD_SECONDS))?, true, pixels));
-                turns.push((c.start.plus(c.duration)?, false, pixels));
+            for (hash, matte) in Some((&c.media, false)).filter(|_| !c.still).into_iter().chain(c.mask.as_ref().and_then(|m| m.matte.as_ref()).map(|hash| (hash, true))) {
+                let Some((media, video)) = library.get(hash).and_then(|media| Some((media, media.info.video.as_ref()?))) else { continue };
+                let last = media.index.pts.len() as i64 - 1;
+                let (first, last) = match matte {
+                    true => (0, last),
+                    false => {
+                        let one = Time::int(1).over(tl.frame_rate)?;
+                        let (a, b) = (c.frame_at(&media.index, Time::ZERO)?, c.frame_at(&media.index, c.duration.minus(one)?.max(Time::ZERO))?);
+                        (a.min(b), a.max(b))
+                    }
+                };
+                let need = Need { from, until, pixels: budget::weight(u64::from(video.width) * u64::from(video.height), c.clear && !matte), load: media.info.bytes as f64 / (video.end.minus(video.start)?.as_f64()).max(0.01) };
+                let goes_on = (!matte).then(|| (first - 1..=first).find_map(|end| ends.remove(&(hash.as_str(), c.start, end)))).flatten();
+                let i = match goes_on {
+                    Some(i) => {
+                        needs[i].until = until;
+                        reads[i].2 = last;
+                        i
+                    }
+                    None => {
+                        needs.push(need);
+                        reads.push((hash.as_str(), first, last));
+                        needs.len() - 1
+                    }
+                };
+                ends.insert((hash, until, last), i);
             }
         }
-        // One that ends makes room for one that begins at the same time.
-        turns.sort();
-        let fits = |threads: u32| {
-            let (mut now, mut most) = (0, 0);
-            for (_, begins, pixels) in &turns {
-                let takes = budget::decoder(*pixels, threads);
-                now = if *begins { now + takes } else { now - takes };
-                most = now.max(most);
-            }
-            most <= self.warm.most
-        };
-        Ok(budget::THREADS.into_iter().find(|threads| fits(*threads)).unwrap_or(1))
+        let threads = allot::threads(&needs, self.warm.most);
+        Ok(reads.into_iter().zip(threads).map(|((media, first, last), n)| (media.to_string(), first, last, n)).collect())
     }
 
     /// Whether the film plays from now on. Then the decoders read on further before
@@ -124,7 +142,8 @@ impl Workspace {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
             self.warm.most = decoders - if some { pictures as u64 } else { 0 };
         }
-        self.warm.threads = self.live_threads(&state, &library)?;
+        self.warm.plan = self.live_plan(&state, &library)?;
+        self.warm.threads = self.warm.plan.iter().map(|(.., n)| *n).min().unwrap_or(budget::THREADS[0]);
         Ok(Film { project: project.to_string(), revision, conn, state, library, frames, frame_rate })
     }
 
@@ -219,7 +238,7 @@ impl Workspace {
                 missing.push((of, *source));
             }
         }
-        if missing.is_empty() || !self.warm.room_for(&missing.iter().map(|(of, _)| *of).collect::<Vec<_>>()) {
+        if missing.is_empty() || !self.warm.room_for(&missing) {
             return Ok(false);
         }
         for (of, source) in missing {
@@ -252,7 +271,7 @@ impl Workspace {
                 continue;
             }
             let ahead = *first > frame + 1;
-            if stop() || self.warm.full(of, ahead && next) {
+            if stop() || self.warm.full(of, *source, ahead && next) {
                 break;
             }
             next |= ahead;
@@ -393,7 +412,7 @@ impl Workspace {
         }
     }
 
-    /// What the open decoders are reckoned to take, the threads of the next one, and the bytes of
+    /// What the open decoders are reckoned to take, the threads of the one with the fewest, and the bytes of
     /// source frames and of small copies and painted masks held. For tests.
     #[doc(hidden)]
     pub fn live_memory(&self) -> (u64, u32, usize, usize) {
