@@ -172,6 +172,42 @@ pub fn error(more: &str) -> Error {
     Error::new(Code::OutOfMemory, format!("The computer ran out of memory, so this was stopped before it was done.{space}{more} Close other programs, or render a shorter part at a time, then try again."))
 }
 
+/// What models take while they work on the processor, in bytes, and how much
+/// of that has to be free at once: the rest a computer makes room for by
+/// putting out what it does not use, without coming to a stand.
+pub(crate) struct Need {
+    pub takes: u64,
+    pub at_once: u64,
+    /// What for, as in "too little memory free to …".
+    pub to: &'static str,
+    /// The tool to call again.
+    pub tool: &'static str,
+}
+
+/// Refuse before models are loaded into a memory they do not fit in. Past
+/// what there is a program may get no error it could tell of: it is ended.
+pub(crate) fn room(need: &Need, free: Option<Free>) -> Result<(), Error> {
+    let Some(free) = free.filter(|f| f.quick < need.at_once || f.at_all < need.takes) else { return Ok(()) };
+    let gb = |bytes: u64| format!("{:.1} GB", bytes as f64 / 1e9);
+    let have = if free.quick < need.at_once { free.quick } else { free.at_all };
+    Err(Error::new(
+        Code::OutOfMemory,
+        format!(
+            "there is too little memory free to {}: it takes about {}, and of the {} in this computer {} are free. Nothing was loaded and nothing is lost. Close other programs, a browser first, and call {} again",
+            need.to,
+            gb(need.takes),
+            gb(free.total),
+            gb(have),
+            need.tool
+        ),
+    ))
+}
+
+/// Whether ONNX Runtime or the C++ library says that there was no memory left.
+pub(crate) fn told(said: &str) -> bool {
+    ["Failed to allocate memory", "bad allocation", "bad_alloc"].iter().any(|s| said.contains(s))
+}
+
 /// Whether the system refused something for want of memory.
 pub(crate) fn refused(e: &std::io::Error) -> bool {
     // Windows: not enough memory, not enough storage, no system resources, the paging file is too small.
@@ -252,12 +288,26 @@ pub(crate) fn free() -> Option<Free> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn what_is_free_is_less_than_there_is() {
-        let free = super::free();
+        let free = free();
         if cfg!(any(target_os = "linux", windows, target_os = "macos")) {
             let free = free.unwrap();
             assert!(free.quick > 1 << 20 && free.quick <= free.total && free.total > 1 << 29, "{free:?}");
+        }
+    }
+
+    #[test]
+    fn too_little_memory_is_said_before_anything_is_loaded() {
+        let gb = |n: f64| (n * 1e9) as u64;
+        let need = Need { takes: gb(1.7), at_once: gb(1.1), to: "listen to speech", tool: "transcribe" };
+        let of = |quick: f64, at_all: f64| room(&need, Some(Free { quick: gb(quick), at_all: gb(at_all), total: gb(8.0) }));
+        assert!(of(4.0, 9.0).is_ok() && of(1.2, 3.0).is_ok() && room(&need, None).is_ok());
+        for (quick, at_all, says) in [(0.6, 6.0, "0.6 GB are free"), (1.2, 1.4, "1.4 GB are free")] {
+            let e = of(quick, at_all).unwrap_err();
+            assert!(e.code == Code::OutOfMemory && e.message.contains(says) && e.message.contains("8.0 GB in this computer") && e.message.contains("call transcribe again"), "{e}");
         }
     }
 }

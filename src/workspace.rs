@@ -6185,7 +6185,9 @@ impl Workspace {
                 stages.stage(0.0, 0.2);
                 let dir = cutout::models::ready(&order.download, &|f| stages.progress(f, "downloading the models"), &|| job.is_cancelled())?;
                 stages.stage(if order.download != Agreed::default() { 0.2 } else { 0.0 }, 0.99);
-                let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take();
+                // Those of the cutout before, unless there is no room for them to work: then they are let go of, and it is asked anew.
+                let fits = |m: &cutout::models::Real| m.on_card() || crate::memory::room(&cutout::models::MEMORY, crate::memory::free()).is_ok();
+                let held = self.cutout_models.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, models)| fits(models));
                 let mut models = Some(held.map_or_else(|| cutout::models::Real::open(&dir, true), |(_, models)| Ok(models))?);
                 let on_card = models.as_ref().is_some_and(|m| m.on_card());
                 let mut tries = 0;
@@ -6203,7 +6205,7 @@ impl Workspace {
                         }
                         make(models.as_mut().expect("opened above"), progress)
                     },
-                    |e| on_card && e.code == Code::Render,
+                    |e| on_card && matches!(e.code, Code::Render | Code::OutOfMemory),
                 )?;
                 let models = models.expect("opened above");
                 let device = cutout::Models::device(&models);
