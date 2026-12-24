@@ -21,6 +21,7 @@ use super::grid::G;
 use super::kept::Kept;
 use super::{Candidate, Models, Prompt, Rect, SEE};
 use crate::contract::{Agreed, Code, Error, Result};
+use crate::memory;
 
 /// One file to download: where it is kept in the models folder, where it
 /// comes from, pinned, and what it must be.
@@ -475,8 +476,15 @@ fn card() -> Option<(i32, String)> {
 }
 
 fn failed(what: &str, e: impl std::fmt::Display) -> Error {
-    Error::new(Code::Render, format!("{what}: {e}"))
+    let said = e.to_string();
+    if memory::told(&said) {
+        return Error::new(Code::OutOfMemory, "the memory ran out while finding people, and no matte was written. Close other programs, a browser first, and call matte_make again");
+    }
+    Error::new(Code::Render, format!("{what}: {said}"))
 }
+
+/// What they take on the processor. On a graphics card it is another amount, which was not measured.
+pub(crate) const MEMORY: memory::Need = memory::Need { takes: 2_300_000_000, at_once: 1_600_000_000, to: "cut people out", tool: "matte_make" };
 
 /// A model that is loaded, or being loaded on another thread.
 struct Slot {
@@ -562,8 +570,11 @@ pub struct Real {
 impl Real {
     /// Models from `dir`, on the graphics card if `card` allows and one will do.
     pub fn open(dir: &Path, on_card: bool) -> Result<Real> {
-        load(dir)?;
         let card = card().filter(|_| on_card);
+        if card.is_none() {
+            memory::room(&MEMORY, memory::free())?;
+        }
+        load(dir)?;
         let load = |file, sizes, on_card| load_model(dir, card.as_ref().filter(|_| on_card).map(|c| c.0), file, sizes);
         // The largest first: it takes longest.
         let seer = answering(load(SEER, vec![("batch_size", 1)], true), look);
@@ -613,6 +624,10 @@ fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'s
         let mut b = Session::builder()?;
         for (name, size) in sizes {
             b = b.with_dimension_override(name, size as i64)?;
+        }
+        if card.is_none() {
+            // Without a pool that keeps the most it ever took: a gigabyte less, the same answers, and no slower.
+            b = b.with_memory_pattern(false)?.with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])?;
         }
         if let Some(id) = card {
             // Not the last level, which is for the processor: it takes longer to load and runs no faster on a card.

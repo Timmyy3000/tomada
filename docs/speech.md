@@ -69,7 +69,7 @@ Parakeet is used as [converted to ONNX and to 8-bit numbers by istupakov](https:
 
 Parakeet knows 25 European languages and finds out by itself which one it hears: Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish and Ukrainian.
 
-It runs on the processor and takes about 1.7 GB of memory while it does. With too little free it says so before it loads anything. The runtime is the one the cutouts use, loaded once.
+It runs on the processor and takes about 1.7 GB of memory while it does. With too little free it is refused with `out_of_memory` before it loads anything, and says how much is free. If the memory runs out while it listens, it stops with the same code, and what was heard is kept. The runtime is the one the cutouts use, loaded once.
 
 ## Known limits
 
