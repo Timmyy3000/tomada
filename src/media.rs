@@ -1481,8 +1481,9 @@ pub struct Jpegs {
 
 impl Jpegs {
     /// Frames `first ..= last` of a picture `lines` high, made `width` x
-    /// `height`: the very frames [`FrameReader::open`] gives.
-    pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>) -> Result<Jpegs> {
+    /// `height`: the very frames [`FrameReader::open`] gives. With `aside` below normal priority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(file: &Path, (width, height): (u32, u32), lines: u32, first: i64, last: i64, seek: Option<&Seek>, matrix: Option<&str>, aside: bool) -> Result<Jpegs> {
         let mut c = ffmpeg();
         c.args(["-threads", "2"]);
         let pick = pick(&mut c, file, first, last, seek);
@@ -1490,7 +1491,7 @@ impl Jpegs {
         c.args(["-map", "0:v:0", "-vf", &format!("{pick},scale={width}:{height}:{read_as}out_color_matrix=bt601:out_range=pc:flags=bilinear,format=yuvj420p"), "-fps_mode", "passthrough"]);
         c.args(["-frames:v", &(last - first + 1).max(1).to_string(), "-c:v", "mjpeg", "-q:v", "4", "-huffman", "default", "-f", "image2pipe", "-"]);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = spawn_at(c, true)?;
+        let mut child = spawn_at(c, aside)?;
         let stdout = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
         Ok(Jpegs { child, stdout })
     }

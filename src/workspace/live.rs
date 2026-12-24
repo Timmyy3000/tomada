@@ -8,6 +8,9 @@ use crate::small::{Piece, PIECE};
 /// How far ahead of the playhead clips are opened, in seconds.
 const AHEAD_SECONDS: i64 = 2;
 
+/// Copies that a playing film comes to within so many seconds are made at normal priority: without them a clip stands still.
+const COPIED_SOON: i64 = 10;
+
 /// Pieces of footage a film shows, by media and first source frame, with the first and last of its frames that show them,
 /// and whether a clip does that plays from small copies: it goes backwards, or too many play at once.
 pub(super) type Plan = HashMap<(String, i64), (i64, i64, bool)>;
@@ -513,6 +516,8 @@ impl Workspace {
         let near: HashMap<(String, i64), i64> = plan.iter().map(|(key, shown)| (key.clone(), away(shown))).collect();
         let mut next: Vec<(i64, (String, i64))> = near.iter().filter(|(key, _)| (!playing || plan[*key].2 && plan[*key].1 >= frame) && !self.small.begun(&key.0, key.1)).map(|(key, away)| (*away, key.clone())).collect();
         next.sort();
+        let within = Time::int(COPIED_SOON).times(film.frame_rate)?.ceil();
+        let soon: HashSet<(String, i64)> = plan.iter().filter(|(_, (shows, _, played))| playing && *played && shows - frame <= within).map(|(key, _)| key.clone()).collect();
         let (mut pieces, mut folders) = (Vec::new(), HashMap::new());
         for (_, (hash, first)) in next {
             let Some(media) = film.library.get(&hash) else { continue };
@@ -525,7 +530,8 @@ impl Workspace {
             let (seek, matrix) = (media.index.seek(first, last), self.matrix(media)?);
             // Found to be this media just now.
             let stamp = Self::size_and_time(&of.file).ok();
-            pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix, stamp });
+            let soon = soon.contains(&(of.media.clone(), first));
+            pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix, stamp, soon });
         }
         self.small.want(pieces, near);
         Ok(())

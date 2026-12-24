@@ -44,6 +44,8 @@ pub struct Piece {
     pub matrix: Option<String>,
     /// The size and time of the file when it was found to be this media.
     pub stamp: Option<(u64, SystemTime)>,
+    /// The film that plays comes to it soon, and shows its clip from it. Any other gives way to the rest of the computer.
+    pub soon: bool,
 }
 
 impl Piece {
@@ -400,7 +402,7 @@ fn work(desk: &Desk, shelf: Option<&Shelf>) {
                     if jpegs.is_none() {
                         let last = run.last().expect("one at least");
                         let seek = piece.seek.as_ref().map(|seek| seek.until(last.seek.as_ref()));
-                        jpegs = Jpegs::open(&piece.file, size(piece.width, piece.height), piece.height, piece.first, last.last, seek.as_ref(), piece.matrix.as_deref()).ok();
+                        jpegs = Jpegs::open(&piece.file, size(piece.width, piece.height), piece.height, piece.first, last.last, seek.as_ref(), piece.matrix.as_deref(), !piece.soon).ok();
                     }
                     Box::new(jpegs.iter_mut().flatten())
                 }
@@ -478,7 +480,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tomada-shelf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let shelf = Shelf { dir: dir.join("copies"), most: 800 };
-        let piece = |media: &str, first: i64| Piece { media: media.into(), first, last: first + 2, file: "x.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None };
+        let piece = |media: &str, first: i64| Piece { media: media.into(), first, last: first + 2, file: "x.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None, soon: false };
         let jpegs = |n: u8| -> Vec<Arc<[u8]>> { [1, 90, 40].iter().map(|length| vec![n; *length].into()).collect() };
         assert!(shelf.read(&piece("a", 0)).is_none());
         shelf.write(&piece("a", 0), &jpegs(1)).unwrap();
@@ -509,7 +511,7 @@ mod tests {
     }
 
     fn piece(media: &str, first: i64) -> Piece {
-        Piece { media: media.into(), first, last: first + PIECE - 1, file: "not there.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None }
+        Piece { media: media.into(), first, last: first + PIECE - 1, file: "not there.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None, soon: false }
     }
 
     fn until(done: impl Fn() -> bool) {
