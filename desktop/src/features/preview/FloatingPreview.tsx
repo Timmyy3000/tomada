@@ -11,6 +11,7 @@ import { setMirror } from "../../live/mirror";
 import { backToEditor, closePreview, usePreview, type Says } from "./store";
 import { ago, editAt, useEdits, useGoToEdit, useNoteEnds, type Edit } from "./edits";
 import { copyCanvas, copyLayers } from "./copy";
+import { EDGES, grab, type Held } from "./grab";
 import styles from "./FloatingPreview.module.css";
 
 /** Where the viewer's own picture is copied from its elements, and nothing plays: how often it is looked at (ms). */
@@ -139,8 +140,9 @@ function Film({ small }: { small: SmallWindow }) {
       if (!e.repeat) api.getState().togglePlay();
     } else if (e.key === "Escape" && full) size(false);
   };
+  const hold = (held: Held, e: PointerEvent) => void grab(small, held, e).catch((err: unknown) => console.error("Floating preview: moving failed", err));
   const onPointerDown = (e: PointerEvent) => {
-    if (e.button === 0 && !full && !(e.target as Element).closest("button, input")) small.drag();
+    if (e.button === 0 && !full && !(e.target as Element).closest("button, input")) hold("move", e);
   };
   if (!ready) return null;
   return (
@@ -225,6 +227,19 @@ function Film({ small }: { small: SmallWindow }) {
           {full ? <Minimize size={16} aria-hidden /> : <Maximize size={16} aria-hidden />}
         </button>
       </div>
+      {!full &&
+        EDGES.map((edge) => (
+          <span
+            key={edge}
+            className={styles.edge}
+            data-edge={edge}
+            aria-hidden
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (e.button === 0) hold(edge, e);
+            }}
+          />
+        ))}
     </main>
   );
 }

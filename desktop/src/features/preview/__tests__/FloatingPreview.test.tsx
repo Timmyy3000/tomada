@@ -110,7 +110,7 @@ describe("the floating preview", () => {
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
     expect(filmSeen()).toBe(false);
-    usePreview.setState({ small: { window: small, drag() {}, fullScreen() {}, close() {} } as never });
+    usePreview.setState({ small: { window: small, place: async () => ({ x: 0, y: 0, width: 480, height: 270 }), setPlace: async () => {}, fullScreen() {}, close() {} } as never });
     expect(filmSeen()).toBe(true);
     const tick = vi.fn();
     nextFrame(tick);

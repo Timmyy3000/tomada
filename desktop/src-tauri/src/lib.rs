@@ -362,6 +362,8 @@ pub fn run() {
             files_on_disk,
             ready_to_close,
             preview::show_editor,
+            preview::preview_place,
+            preview::place_preview,
             outside::outside_media,
             outside::answer_outside_media,
             scraps::remove_scrap,

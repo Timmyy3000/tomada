@@ -1,12 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { Window } from "@tauri-apps/api/window";
+import type { Place } from "../../features/preview/grab";
 import { isTauri } from "./host";
 
 /** The floating preview's window, which the editor's page draws in. In a browser it is a pop-up. */
 export interface SmallWindow {
   window: globalThis.Window;
-  /** Follows the pointer until its button is let go. */
-  drag(): void;
+  /** Where it is on the screen, in the screen's pixels. */
+  place(): Promise<Place>;
+  setPlace(to: Place): Promise<void>;
   fullScreen(on: boolean): void;
   close(): void;
 }
@@ -33,7 +35,8 @@ export async function openSmallWindow(width: number, height: number, closed: () 
     page.addEventListener("pagehide", gone);
     return {
       window: page,
-      drag: () => {},
+      place: async () => ({ x: page.screenX, y: page.screenY, width: page.innerWidth, height: page.innerHeight }),
+      setPlace: async (to) => page.moveTo(to.x, to.y),
       fullScreen: (on) => void (on ? page.document.documentElement.requestFullscreen() : page.document.exitFullscreen()).catch(said("full screen")),
       close: () => page.close(),
     };
@@ -43,7 +46,11 @@ export async function openSmallWindow(width: number, height: number, closed: () 
   const stop = await native.once("tauri://destroyed", gone);
   return {
     window: page,
-    drag: () => void native.startDragging().catch(said("moving")),
+    place: async () => {
+      const [x, y, width, height] = await invoke<[number, number, number, number]>("preview_place");
+      return { x, y, width, height };
+    },
+    setPlace: (to) => invoke("place_preview", { ...to }),
     fullScreen: (on) => void native.setFullscreen(on).catch(said("full screen")),
     close: () => {
       stop();

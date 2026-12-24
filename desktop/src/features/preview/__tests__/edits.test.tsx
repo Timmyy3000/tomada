@@ -17,7 +17,7 @@ async function watching() {
   fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
   const page = document.body.appendChild(document.createElement("iframe")).contentWindow!;
   await screen.findByRole("button", { name: "Floating preview" });
-  act(() => usePreview.setState({ small: { window: page, drag() {}, fullScreen() {}, close() {} } }));
+  act(() => usePreview.setState({ small: { window: page, place: async () => ({ x: 0, y: 0, width: 480, height: 270 }), setPlace: async () => {}, fullScreen() {}, close() {} } }));
   const small = within(page.document.body);
   const slider = await small.findByRole<HTMLInputElement>("slider", { name: "Playhead" });
   /** The clip from 0:24 on is a second later. */
@@ -76,7 +76,7 @@ describe("what an agent changed, in the floating preview", () => {
     const store = createEditorStore(new FixtureClient());
     await store.getState().openProject("p-walkthrough");
     const page = document.body.appendChild(document.createElement("iframe")).contentWindow!;
-    usePreview.setState({ small: { window: page, drag() {}, fullScreen() {}, close() {} } });
+    usePreview.setState({ small: { window: page, place: async () => ({ x: 0, y: 0, width: 480, height: 270 }), setPlace: async () => {}, fullScreen() {}, close() {} } });
     render(
       <StoreContext.Provider value={store}>
         <FloatingPreview />

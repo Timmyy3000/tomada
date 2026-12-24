@@ -4,12 +4,11 @@
 
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use tauri::webview::{NewWindowFeatures, NewWindowResponse};
-use tauri::{AppHandle, LogicalSize, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const LABEL: &str = "preview";
 /// Between it and the edges of the screen, where it first stands.
 const MARGIN: f64 = 24.0;
-const LEAST: LogicalSize<f64> = LogicalSize::new(240.0, 135.0);
 
 /// The editor was closed and the floating preview is left. Its page goes on, unseen: it plays the film and draws here.
 #[derive(Default)]
@@ -52,6 +51,29 @@ pub fn show_editor(app: AppHandle) {
     let _ = editor.set_focus();
 }
 
+/// Where it is on the screen: x, y, width and height in the screen's pixels.
+#[tauri::command]
+pub fn preview_place(app: AppHandle) -> Result<(i32, i32, u32, u32), String> {
+    let window = app.get_webview_window(LABEL).ok_or("there is no preview")?;
+    let (at, size) = window.outer_position().and_then(|at| Ok((at, window.outer_size()?))).map_err(|e| e.to_string())?;
+    Ok((at.x, at.y, size.width, size.height))
+}
+
+/// Move and size it at once.
+#[tauri::command]
+pub fn place_preview(app: AppHandle, x: i32, y: i32, width: u32, height: u32) -> Result<(), String> {
+    let window = app.get_webview_window(LABEL).ok_or("there is no preview")?;
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER};
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        // SAFETY: a plain call on this process's own window. In one step: moved and then sized, its far edge would tremble.
+        unsafe { SetWindowPos(hwnd, None, x, y, width as i32, height as i32, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER) }.map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    window.set_size(tauri::PhysicalSize::new(width, height)).and_then(|()| window.set_position(PhysicalPosition::new(x, y))).map_err(|e| e.to_string())
+}
+
 /// The one page a window may be opened for, of the app itself.
 fn is_ours(url: &Url, editor: &Url) -> bool {
     url.path() == "/preview.html" && url.scheme() == editor.scheme() && url.host_str() == editor.host_str() && url.port() == editor.port()
@@ -78,14 +100,18 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
         .additional_browser_args(&app.state::<crate::video::Video>().browser_arguments())
         .window_features(features)
         .title("Tomada preview")
-        .min_inner_size(LEAST.width, LEAST.height)
         .decorations(false)
+        // Its page sizes it, by its edges and in the film's shape (src/features/preview/grab.ts).
+        .resizable(false)
         .always_on_top(true)
         // The editor stands for both there, until this is all that is left.
         .skip_taskbar(true)
         // A click on its place there would hide the one window there is.
         .minimizable(false)
-        .shadow(false);
+        .shadow(false)
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(&title);
+        });
     // Its corners are round: what is beside them is seen through.
     #[cfg(windows)]
     let window = window.transparent(true);

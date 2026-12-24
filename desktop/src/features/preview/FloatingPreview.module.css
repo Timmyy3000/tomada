@@ -52,4 +52,15 @@
 .time { font-weight: 600; font-variant-numeric: tabular-nums; }
 .total { margin-left: 5px; opacity: 0.7; font-variant-numeric: tabular-nums; }
 .space { flex: 1; }
+/* Where it is taken to size it: thin, over all else, corners over edges. */
+.edge { position: absolute; z-index: 1; }
+.edge:is([data-edge="n"], [data-edge="s"]) { left: 0; right: 0; height: 5px; cursor: ns-resize; }
+.edge:is([data-edge="e"], [data-edge="w"]) { top: 0; bottom: 0; width: 5px; cursor: ew-resize; }
+.edge[data-edge*="n"] { top: 0; }
+.edge[data-edge*="s"] { bottom: 0; }
+.edge[data-edge*="e"] { right: 0; }
+.edge[data-edge*="w"] { left: 0; }
+.edge:is([data-edge="ne"], [data-edge="nw"], [data-edge="se"], [data-edge="sw"]) { z-index: 2; width: 12px; height: 12px; }
+.edge:is([data-edge="nw"], [data-edge="se"]) { cursor: nwse-resize; }
+.edge:is([data-edge="ne"], [data-edge="sw"]) { cursor: nesw-resize; }
 @media (prefers-reduced-motion: reduce) { .shade, .top, .track, .controls { transition: none; } }
