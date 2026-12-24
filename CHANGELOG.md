@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased, with contract 0.56.0
+
+- **A value can jump.** With `ease` `hold` a key's value waits for its time and is there at once, for everything that takes keys: clips, their sound, effects and masks, text, drawings and groups. It took two keys a frame apart. See [keyframes](docs/effects-keyframes-transitions.md).
+- **Round and dashed lines.** A drawing's strokes keep their round or square ends, their round or cut corners and their dashes, also while they draw themselves. See [strokes](docs/motion.md#strokes).
+- Contract 0.56.0. An older engine answers `newer_format` for a project with a held key. A drawing with such strokes it refuses by name.
+
 ## Unreleased, with contract 0.52.0
 
 - **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).

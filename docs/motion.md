@@ -75,7 +75,7 @@ An edit that leaves the target unresolved is refused: removing the range, deleti
 
 ### Strokes
 
-The SVG subset now takes strokes: `stroke`, `stroke-width`, `stroke-opacity` and `stroke-miterlimit`, with butt caps and mitre joins (bevelled beyond the mitre limit). A stroke is outlined into a filled shape and rasterised like every other path, after its path's fill. `trim` draws the first fraction of each stroked path's length; a layer with no stroked path refuses a `trim`.
+The SVG subset now takes strokes: `stroke`, `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin` (`miter`, `round`, `bevel`; a mitre beyond `stroke-miterlimit` is bevelled), and `stroke-dasharray` with `stroke-dashoffset`. Caps, round and bevelled joins and dashes are new in contract 0.56.0. A stroke is outlined into a filled shape and rasterised like every other path, after its path's fill. `trim` draws the first fraction of each stroked path's length; a layer with no stroked path refuses a `trim`. Dashes and the gaps between them count alike, so they stay where they are while the line is drawn, and its end has the path's cap. Each subpath begins the dashes anew, `pathLength` is what they are counted in when the path has one, and round a closed path the last dash goes on into the first.
 
 ```json
 { "op": "add_vector", "id": "rule", "svg": "<sha256>", "x": 0, "y": 0, "scale": 1,
@@ -105,7 +105,7 @@ The evaluator uses only additions, multiplications, divisions, integer powers an
 | Camera | Scale only, about one cluster; it stays above zero and at most 100,000. One camera per layer, and it moves that layer alone. |
 | Line | One line. Clusters are counted in visual order, left to right, also for right-to-left text. Tested with left-to-right Latin. |
 | Kerning | Stays on. A moving line keeps its font's kerning; animated tracking turns optional ligatures off, as static tracking does. |
-| Strokes | Butt caps and mitre joins only; no dashes, no round caps or joins. A stroke under a transform that skews or scales unevenly is refused. |
+| Strokes | At most 100,000 dashes a path. Dash lengths are plain numbers, not percent. A stroke under a transform that skews or scales unevenly is refused. |
 | Timeline length | A motion does not extend it. A layer with a duration of its own does: see [moving graphics](moving-graphics.md#time-on-screen). |
 | Background | No animated crop, pan or scale of a clip. |
 | Speed | A frame with a moving layer is composited once, about 0.23 s per 1920 × 1080 frame on Mesa llvmpipe, and then kept in the frame cache. See [incremental-rendering.md](incremental-rendering.md). |

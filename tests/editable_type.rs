@@ -759,7 +759,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     let assets = ws.project_status(p, None).unwrap().assets.len();
     let wrap = |inner: &str| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{inner}</svg>"##);
     for (name, body, code, needle) in [
-        ("stroke.svg", wrap(r##"<path d="M0 0h5v5z" stroke="#000" stroke-linecap="round" fill="none"/>"##), Code::Unsupported, "stroke-linecap"),
+        ("stroke.svg", wrap(r##"<path d="M0 0h5v5z" stroke="#000" stroke-linecap="triangle" fill="none"/>"##), Code::Unsupported, "stroke-linecap"),
         ("gradient.svg", wrap(r##"<defs><linearGradient id="g"/></defs><path d="M0 0h5v5z" fill="url(#g)"/>"##), Code::Unsupported, "<defs>"),
         ("rect.svg", wrap(r##"<rect width="5" height="5"/>"##), Code::Unsupported, "convert shapes to <path>"),
         ("text.svg", wrap(r##"<text x="0" y="5">hi</text>"##), Code::Unsupported, "use a text layer"),

@@ -5,14 +5,15 @@
 //! Accepted: `<svg>` with a `viewBox` (or unitless/px `width` and `height`),
 //! `<g>`, `<path>`, the attributes `id`, `d`, `transform`, `fill`,
 //! `fill-rule`, `fill-opacity`, `opacity` (on paths), `stroke`,
-//! `stroke-width`, `stroke-opacity` and `stroke-miterlimit`, and the same
-//! properties in a `style` attribute. A stroke has butt caps and mitre joins,
-//! the SVG defaults; other caps, joins and dashes are refused. `<title>`,
+//! `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`,
+//! `stroke-miterlimit`, `stroke-dasharray` and `stroke-dashoffset`, and the
+//! same properties in a `style` attribute; `pathLength` where a path is
+//! dashed. `<title>`,
 //! `<desc>`, `<metadata>` and an empty `<defs>` are skipped.
 
 use crate::contract::{Code, Error, Rect, Result, Vector};
 use crate::pose::Pose;
-use crate::stroke::{self, Polyline};
+use crate::stroke::{self, Cap, Join, Pen, Polyline};
 use crate::text::{Cmd, Shape, Xf, FLATTEN_TOL};
 
 pub const MAX_SVG_BYTES: usize = 1024 * 1024;
@@ -62,14 +63,21 @@ pub struct SvgPath {
     pub stroke: Option<Stroke>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub color: [u8; 3],
     /// In the path's own units.
     pub width: f64,
     /// `stroke-opacity` times the path's `opacity`.
     pub opacity: f64,
-    pub miter_limit: f64,
+    pub cap: Cap,
+    pub join: Join,
+    /// On and off in turn, an even number, in the path's own units or, with
+    /// `path_length`, in parts of that. Empty: no dashes.
+    pub dashes: Vec<f64>,
+    pub dash_offset: f64,
+    /// How long the path says it is, for its dashes.
+    pub path_length: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -425,9 +433,8 @@ fn outside(r: Rect, view: Rect) -> bool {
 pub struct PlacedStroke {
     pub color: [u8; 3],
     pub opacity: f64,
-    /// Canvas pixels.
-    pub width: f64,
-    pub miter_limit: f64,
+    /// In canvas pixels.
+    pub pen: Pen,
     pub lines: Vec<Polyline>,
     /// Canvas pixels along `lines`.
     pub length: f64,
@@ -438,7 +445,7 @@ pub struct PlacedStroke {
 impl PlacedStroke {
     /// The outline of the first `drawn` pixels of the stroke.
     pub fn drawn(&self, drawn: f64) -> Shape {
-        stroke::outline(&stroke::trim(&self.lines, drawn), self.width, self.miter_limit)
+        stroke::outline(stroke::trim(&self.lines, drawn), &self.pen)
     }
 }
 
@@ -455,14 +462,15 @@ impl Placed {
         let s = self.stroke.as_ref()?;
         let size = pose.size();
         // A mitre reaches out by its limit times half the width.
-        let reach = s.width * size * s.miter_limit.max(1.0);
+        let limit = if let Join::Miter(limit) = s.pen.join { limit.max(1.0) } else { 1.0 };
+        let reach = s.pen.width * size * limit;
         let wide = |v: Rect| Rect { x0: v.x0 - reach, y0: v.y0 - reach, x1: v.x1 + reach, y1: v.y1 + reach };
         if view.is_some_and(|v| outside(hull(&moved(&self.cmds, compose(pose.map(), self.matrix))), wide(v))) {
             return Some(Shape::new());
         }
         let lines = stroke::flatten(&moved(&self.cmds, compose([size, 0.0, 0.0, size, 0.0, 0.0], self.matrix)));
         let lines = if fraction >= 1.0 { lines } else { stroke::trim(&lines, fraction * stroke::length(&lines)) };
-        Some(stroke::outline_through(&lines, s.width * size, s.miter_limit, pose.map_sized()))
+        Some(stroke::outline_through(lines, &s.pen.sized(size), pose.map_sized()))
     }
 }
 
@@ -492,10 +500,20 @@ fn place_stroke(cmds: &[Cmd], m: Affine, s: &Stroke) -> Result<PlacedStroke> {
     if !even {
         return Err(unsupported("a stroke under a transform that skews or scales unevenly is not supported; its width would vary. Convert the stroke to a filled path"));
     }
-    let width = s.width * len_x.sqrt();
+    let size = len_x.sqrt();
     let lines = stroke::flatten(&device(cmds, m)?);
-    let shape = stroke::outline(&lines, width, s.miter_limit);
-    Ok(PlacedStroke { color: s.color, opacity: s.opacity, width, miter_limit: s.miter_limit, length: stroke::length(&lines), lines, shape })
+    let length = stroke::length(&lines);
+    // From the units of the dashes to canvas pixels.
+    let unit = s.path_length.map_or(size, |says| length / says);
+    let dashes: Vec<f64> = if unit > 0.0 { s.dashes.iter().map(|d| d * unit).collect() } else { Vec::new() };
+    let offset = if dashes.is_empty() { 0.0 } else { (s.dash_offset * unit).rem_euclid(dashes.iter().sum()) };
+    let pen = Pen { width: s.width * size, cap: s.cap, join: s.join, dashes, offset };
+    // Not so many, and neither endlessly small nor large.
+    if stroke::dashes(&lines, &pen).partial_cmp(&stroke::MAX_DASHES).is_none_or(|than| than.is_gt()) || !offset.is_finite() {
+        return Err(unsupported(format!("stroke-dasharray would cut the path into more than {} dashes; make them longer", stroke::MAX_DASHES)));
+    }
+    let shape = stroke::outline(lines.clone(), &pen);
+    Ok(PlacedStroke { color: s.color, opacity: s.opacity, pen, length, lines, shape })
 }
 
 /// Every path of `doc` as `v` places and edits it, in paint order.
@@ -599,7 +617,7 @@ fn parse_transform(value: &str) -> Result<Affine> {
 }
 
 /// Properties that pass from a group to what it contains.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Inherited {
     transform: Affine,
     fill: Option<[u8; 3]>,
@@ -608,15 +626,45 @@ struct Inherited {
     stroke: Option<[u8; 3]>,
     stroke_width: f64,
     stroke_opacity: f64,
+    cap: Cap,
+    corner: Corner,
     miter_limit: f64,
+    dashes: Vec<f64>,
+    /// As it is written: nothing reads it where there are no dashes.
+    dash_offset: String,
+}
+
+#[derive(Clone, Copy)]
+enum Corner {
+    Miter,
+    Round,
+    Bevel,
+}
+
+/// A length in user units: a plain number or one of px.
+fn user_units(value: &str) -> Option<f64> {
+    let v = value.trim();
+    v.strip_suffix("px").unwrap_or(v).trim_end().parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() <= 1.0e6)
+}
+
+/// `stroke-dasharray`, an odd list twice over; none where nothing is off.
+fn parse_dashes(value: &str) -> Option<Vec<f64>> {
+    if value == "none" {
+        return Some(Vec::new());
+    }
+    let mut dashes = value.split(',').flat_map(|part| if part.trim().is_empty() { vec![""] } else { part.split_whitespace().collect() }).map(|v| user_units(v).filter(|v| *v >= 0.0)).collect::<Option<Vec<f64>>>()?;
+    if dashes.len() % 2 == 1 {
+        dashes.extend(dashes.clone());
+    }
+    if dashes.iter().sum::<f64>() == 0.0 {
+        dashes.clear();
+    }
+    Some(dashes)
 }
 
 /// Presentation attributes and `style` properties that would change the
 /// picture and are not drawn. `(name, the one value that is harmless)`.
 const REFUSED: &[(&str, &str)] = &[
-    ("stroke-linecap", "butt"),
-    ("stroke-linejoin", "miter"),
-    ("stroke-dasharray", "none"),
     ("clip-path", "none"),
     ("mask", "none"),
     ("filter", "none"),
@@ -679,7 +727,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
 
     let mut paths: Vec<SvgPath> = Vec::new();
     let mut unnamed: Vec<usize> = Vec::new();
-    let top = Inherited { transform: IDENTITY, fill: Some([0, 0, 0]), fill_opacity: 1.0, even_odd: false, stroke: None, stroke_width: 1.0, stroke_opacity: 1.0, miter_limit: 4.0 };
+    let top = Inherited { transform: IDENTITY, fill: Some([0, 0, 0]), fill_opacity: 1.0, even_odd: false, stroke: None, stroke_width: 1.0, stroke_opacity: 1.0, cap: Cap::Butt, corner: Corner::Miter, miter_limit: 4.0, dashes: Vec::new(), dash_offset: "0".into() };
     // (node, what it inherits, depth); children are pushed in reverse to keep document order.
     let mut stack: Vec<(roxmltree::Node, Inherited, usize)> = vec![(root, top, 0)];
     while let Some((node, parent, depth)) = stack.pop() {
@@ -711,7 +759,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
                 props.push((key.trim().to_string(), value.trim().to_string()));
             }
         }
-        let mut own = parent;
+        let mut own = parent.clone();
         let (mut transform, mut opacity) = (IDENTITY, 1.0f64);
         let unit = |key: &str, value: &str| -> Result<f64> {
             match value.trim().parse::<f64>() {
@@ -723,7 +771,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
             let value = value.trim();
             if let Some((_, harmless)) = REFUSED.iter().find(|(name, _)| name == key) {
                 if value != *harmless {
-                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {here} is not supported; a stroke has butt caps, mitre joins and no dashes, and nothing is clipped, masked or filtered")));
+                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {here} is not supported; nothing is clipped, masked or filtered")));
                 }
                 continue;
             }
@@ -744,6 +792,24 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
                         _ => return Err(unsupported(format!("stroke-miterlimit={value:?} at {here} is not a number of at least 1"))),
                     }
                 }
+                "stroke-linecap" => {
+                    own.cap = match value {
+                        "butt" => Cap::Butt,
+                        "round" => Cap::Round,
+                        "square" => Cap::Square,
+                        _ => return Err(unsupported(format!("stroke-linecap={value:?} at {here} is not butt, round or square"))),
+                    }
+                }
+                "stroke-linejoin" => {
+                    own.corner = match value {
+                        "miter" => Corner::Miter,
+                        "round" => Corner::Round,
+                        "bevel" => Corner::Bevel,
+                        _ => return Err(unsupported(format!("stroke-linejoin={value:?} at {here} is not miter, round or bevel"))),
+                    }
+                }
+                "stroke-dasharray" => own.dashes = parse_dashes(value).ok_or_else(|| unsupported(format!("stroke-dasharray={value:?} at {here} is not none or a list of plain numbers of user units, none below 0")))?,
+                "stroke-dashoffset" => own.dash_offset = value.to_string(),
                 "fill-rule" => {
                     own.even_odd = match value {
                         "evenodd" => true,
@@ -770,7 +836,21 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
             if id.is_none() {
                 unnamed.push(paths.len());
             }
-            let stroke = own.stroke.map(|color| Stroke { color, width: own.stroke_width, opacity: own.stroke_opacity * opacity, miter_limit: own.miter_limit });
+            // Both were let pass before there were dashes, whatever they said.
+            let (mut dash_offset, mut path_length) = (0.0, None);
+            if own.stroke.is_some() && !own.dashes.is_empty() {
+                dash_offset = user_units(&own.dash_offset).ok_or_else(|| unsupported(format!("stroke-dashoffset={:?} at {here} is not a plain number of user units", own.dash_offset)))?;
+                path_length = match node.attribute("pathLength") {
+                    Some(raw) => Some(raw.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| unsupported(format!("pathLength={raw:?} at {here} is not a number above 0")))?),
+                    None => None,
+                };
+            }
+            let join = match own.corner {
+                Corner::Miter => Join::Miter(own.miter_limit),
+                Corner::Round => Join::Round,
+                Corner::Bevel => Join::Bevel,
+            };
+            let stroke = own.stroke.map(|color| Stroke { color, width: own.stroke_width, opacity: own.stroke_opacity * opacity, cap: own.cap, join, dashes: own.dashes, dash_offset, path_length });
             paths.push(SvgPath { id: id.unwrap_or_default(), d: d.to_string(), transform: own.transform, fill: own.fill, opacity: own.fill_opacity * opacity, even_odd: own.even_odd, stroke });
         } else {
             if opacity != 1.0 {
@@ -780,7 +860,7 @@ pub fn parse(bytes: &[u8]) -> Result<Doc> {
             if node.children().any(|c| c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty())) {
                 return Err(unsupported(format!("<{name}> at {here} contains text")));
             }
-            stack.extend(children.into_iter().rev().map(|c| (c, own, depth + 1)));
+            stack.extend(children.into_iter().rev().map(|c| (c, own.clone(), depth + 1)));
         }
     }
     for index in unnamed {
@@ -885,6 +965,43 @@ mod tests {
     }
 
     #[test]
+    fn caps_joins_and_dashes_are_read_and_passed_on() {
+        let of = |inner: &str| parse(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{inner}</svg>"##).as_bytes()).unwrap().paths.into_iter().map(|p| p.stroke.unwrap()).collect::<Vec<_>>();
+        let all = of(r##"<g stroke="#000" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4, 2 1px" stroke-dashoffset="-3"><path d="M0 0h9"/><path d="M0 0h9" style="stroke-linecap:square;stroke-linejoin:bevel;stroke-dasharray:none"/></g><path d="M0 0h9" stroke="#000" stroke-miterlimit="7"/>"##);
+        assert_eq!((all[0].cap, all[0].join, &all[0].dashes[..], all[0].dash_offset), (Cap::Round, Join::Round, &[4.0, 2.0, 1.0, 4.0, 2.0, 1.0][..], -3.0));
+        assert_eq!((all[1].cap, all[1].join, all[1].dashes.len()), (Cap::Square, Join::Bevel, 0));
+        assert_eq!((all[2].cap, all[2].join, all[2].dashes.len()), (Cap::Butt, Join::Miter(7.0), 0));
+        // What an SVG was taken with before stays taken: without dashes nobody reads these.
+        let old = of(r##"<path d="M0 0h9" stroke="#000" stroke-dasharray="none" stroke-dashoffset="1em" pathLength="x"/><path d="M0 0h9" stroke="#000" stroke-dasharray="0 0" stroke-dashoffset="5%"/>"##);
+        assert!(old.iter().all(|s| s.dashes.is_empty() && s.dash_offset == 0.0 && s.path_length.is_none()));
+    }
+
+    /// Dashes are as long as the path's own units are large, begin where the offset says, and count in `pathLength`.
+    #[test]
+    fn dashes_are_placed_with_their_path() {
+        let ink = |more: &str| {
+            let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><path d="M0 5h100" fill="none" stroke="#000" stroke-width="2" {more}/></svg>"##);
+            let v = Vector { kind: crate::contract::VectorKind::Vector, id: "v".into(), svg: String::new(), x: 0.0, y: 0.0, scale: 2.0, opacity: 1.0, paths: Vec::new(), motion: None, staging: Default::default() };
+            place(&parse(svg.as_bytes()).unwrap(), &v).map(|p| {
+                let s = p[0].stroke.as_ref().unwrap();
+                let edges = |shape: &Shape| {
+                    let mut xs: Vec<f64> = shape.segs.iter().map(|s| s[0]).collect();
+                    xs.sort_by(f64::total_cmp);
+                    xs.dedup();
+                    xs
+                };
+                (edges(&s.shape), edges(&s.drawn(100.0)))
+            })
+        };
+        assert_eq!(ink(r##"stroke-dasharray="30 20""##).unwrap(), (vec![0.0, 60.0, 100.0, 160.0], vec![0.0, 60.0]));
+        assert_eq!(ink(r##"stroke-dasharray="30 20" stroke-dashoffset="10""##).unwrap(), (vec![0.0, 40.0, 80.0, 140.0, 180.0, 200.0], vec![0.0, 40.0, 80.0, 100.0]));
+        assert_eq!(ink(r##"stroke-dasharray="30 20" stroke-dashoffset="-10""##).unwrap().0, [20.0, 80.0, 120.0, 180.0]);
+        assert_eq!(ink(r##"stroke-dasharray=".5 .25" pathLength="1""##).unwrap().0, [0.0, 100.0, 150.0, 200.0]);
+        let e = ink(r##"stroke-dasharray=".0001""##).unwrap_err();
+        assert!(e.code == Code::Unsupported && e.message.contains("path-1") && e.message.contains("more than 100000 dashes"), "{e}");
+    }
+
+    #[test]
     fn what_cannot_be_drawn_is_refused_by_name() {
         let wrap = |inner: &str| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">{inner}</svg>"##);
         let ok = r##"<path d="M0 0h1v1z"/>"##;
@@ -896,8 +1013,12 @@ mod tests {
             (r##"<style>path{fill:red}</style>"##, "<style>"),
             (r##"<defs><linearGradient id="g"/></defs>"##, "<defs>"),
             (r##"<image href="a.png"/>"##, "<image>"),
-            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4 2"/>"##, "stroke-dasharray"),
-            (r##"<path d="M0 0h1v1z" style="stroke:#000;stroke-linejoin:round;fill:none"/>"##, "stroke-linejoin"),
+            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4 50%"/>"##, "stroke-dasharray"),
+            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4 -2"/>"##, "stroke-dasharray"),
+            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4" stroke-dashoffset="1em"/>"##, "stroke-dashoffset"),
+            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-dasharray="4" pathLength="0"/>"##, "pathLength"),
+            (r##"<path d="M0 0h1v1z" style="stroke:#000;stroke-linejoin:arcs;fill:none"/>"##, "stroke-linejoin"),
+            (r##"<path d="M0 0h1v1z" stroke="#000" stroke-linecap="triangle"/>"##, "stroke-linecap"),
             (r##"<path d="M0 0h1v1z" stroke="url(#g)"/>"##, "url(#g)"),
             (r##"<path d="M0 0h1v1z" stroke="#000" stroke-width="2em"/>"##, "stroke-width"),
             (r##"<path d="M0 0h1v1z" fill="url(#g)"/>"##, "url(#g)"),

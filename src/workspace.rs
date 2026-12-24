@@ -6205,7 +6205,7 @@ impl Workspace {
                         ink_bounds: ink.and_then(|i| i.0),
                         ink_pixels: ink.map(|i| i.1),
                         stroke: p.stroke.as_ref().map(|s| svg::fill_text(Some(s.color))),
-                        stroke_width: p.stroke.as_ref().map(|s| s.width),
+                        stroke_width: p.stroke.as_ref().map(|s| s.pen.width),
                         stroke_opacity: p.stroke.as_ref().map(|s| s.opacity),
                         length: p.stroke.as_ref().map(|s| s.length),
                     });

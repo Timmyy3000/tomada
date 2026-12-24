@@ -16,7 +16,7 @@
         "project": {"type": "string"},
         "revision": {"type": "integer"} } } },
   { "name": "asset_import",
-    "description": "Embed a PNG, OTF/TTF font or SVG; returns the hash edits refer to. Not an edit. Bundled fonts by name as path: DM Sans or Noto Sans, optionally with weight 400-700, e.g. DM Sans 700. SVG: only path and g, viewBox, transforms, fill, fill-rule, opacity, stroke with butt caps and mitre joins; gradients, dashes, round caps, rect or text are refused.",
+    "description": "Embed a PNG, OTF/TTF font or SVG; returns the hash edits refer to. Not an edit. Bundled fonts by name as path: DM Sans or Noto Sans, optionally with weight 400-700, e.g. DM Sans 700. SVG: only path and g, viewBox, transforms, fill, fill-rule, opacity, strokes with caps, joins and dashes; gradients, rect or text are refused.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "path", "kind"],
       "properties": {
         "kind": {"enum": ["image", "font", "svg"]},
@@ -28,7 +28,7 @@
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"},
         "scale": {"additionalProperties": false, "properties": {"base": {}, "tracks": {}}, "required": ["base"], "type": "object"},
-        "ease": {"oneOf": [{"enum": ["linear", "ease_in", "ease_out", "smooth", "back", "spring"]}, {"additionalProperties": false, "properties": {"cubic_bezier": {"items": {"type": "number"}, "maxItems": 4, "minItems": 4, "type": "array"}}, "required": ["cubic_bezier"], "type": "object"}], "description": "Curve into this value; default linear; back and spring overshoot"},
+        "ease": {"oneOf": [{"enum": ["linear", "ease_in", "ease_out", "smooth", "back", "spring", "hold"]}, {"additionalProperties": false, "properties": {"cubic_bezier": {"items": {"type": "number"}, "maxItems": 4, "minItems": 4, "type": "array"}}, "required": ["cubic_bezier"], "type": "object"}], "description": "Curve into this value; default linear; back and spring overshoot; hold: no change until this key, then a jump"},
         "ranges": {"items": {"additionalProperties": false, "properties": {"end": {"minimum": 1, "type": "integer"}, "id": {"type": "string"}, "start": {"$ref": "#/$defs/index"}}, "required": ["id", "start", "end"], "type": "object"}, "maxItems": 64, "type": "array"},
         "hex": {"type": ["string", "null"], "description": "#rrggbb"},
         "outline": {"maximum": 200, "minimum": 0, "type": ["number", "null"], "description": "Px past the letters; 0 none"},

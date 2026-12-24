@@ -158,8 +158,11 @@ Each easing curve gives the progress p from 0 to 1 over the segment:
 | `back` | past 1 by a tenth, then back to it |
 | `spring` | swings past 1, short of it, and settles |
 | `{ "cubic_bezier": [x1, y1, x2, y2] }` | the CSS curve of that name |
+| `hold` | 0 all the way, and 1 at the key |
 
-The last three are worked out in [moving-graphics.md](moving-graphics.md#easing).
+`hold` is a jump: the value of the key before stays until this key's time, and the frame there has this one's. One key does it, not two a frame apart. In a clip that `set_speed` turns to play backwards it is stored as `jump`, this key's value from the key before on, so the change stays on its picture.
+
+`back`, `spring` and `cubic_bezier` are worked out in [moving-graphics.md](moving-graphics.md#easing).
 A value that runs past the range of its property stops at the end of the range.
 
 A new key's default is `linear`, in `set_keyframes` too.

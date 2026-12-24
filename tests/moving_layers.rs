@@ -903,3 +903,90 @@ fn a_motion_with_a_start_is_taken_on_the_layers_own_clock() {
     s.edit(json!([{ "op": "add_vector", "id": "x", "svg": svg, "x": 1, "y": 1 }, { "op": "set_motion", "layer": "x", "motion": { "start": 1, "duration": 1, "blur": { "base": 1 } } }]));
     assert_eq!(s.layer("x").motion().unwrap().start, Time::int(1));
 }
+
+/// `hold` is what took two keys a frame apart: the value of the key before until this one, then this
+/// one's. The same picture either way, for everything that takes keys.
+#[test]
+fn a_held_key_jumps_when_its_time_comes() {
+    let root = Root::new("hold");
+    let mut s = Studio::new(&root, "test.mkv");
+    s.add("card.svg", 100.0, 80.0);
+    s.edit(json!([
+        { "op": "set_layer", "layer": "v", "group": "g" },
+        { "op": "add_text", "id": "n", "text": "{number}", "number": {}, "font": "DM Sans 700", "size_px": 40, "x": 20, "y": 60, "color": "#ffffff" },
+        { "op": "add_effect", "clip": "under", "id": "soft", "effect": "blur", "radius": 0 },
+        { "op": "set_mask", "clip": "under", "mask": { "path": "M0 0H320V180H0Z" } }
+    ]));
+    let own = |more: Value, property: &str| {
+        let mut op = json!({ "op": "set_keyframes", "property": property });
+        op.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        op
+    };
+    let (clip, layer) = (json!({ "clip": "under" }), json!({ "layer": "v" }));
+    let place = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let cases = [
+        (own(clip.clone(), "position"), [place(0.0, 0.0), place(30.5, 0.0), place(-20.0, 11.0)]),
+        (own(clip.clone(), "scale"), [json!(1), json!(0.4), json!(0.7)]),
+        (own(clip.clone(), "rotation"), [json!(0), json!(30), json!(-45)]),
+        (own(clip, "opacity"), [json!(1), json!(0.1), json!(0.7)]),
+        (own(json!({ "clip": "under", "effect": "soft", "param": "radius" }), "effect"), [json!(0), json!(9), json!(3)]),
+        (own(json!({ "clip": "under", "param": "grow" }), "mask"), [json!(0), json!(-20), json!(-5)]),
+        (own(layer.clone(), "position"), [place(100.0, 80.0), place(10.1, 10.0), place(200.0, 90.0)]),
+        // One number, then both ways apart.
+        (own(layer.clone(), "scale"), [json!(1), place(2.0, 0.5), json!(0.5)]),
+        (own(layer.clone(), "rotation"), [json!(0), json!(45), json!(10)]),
+        (own(layer, "opacity"), [json!(1), json!(0), json!(0.3)]),
+        (own(json!({ "layer": "n" }), "number"), [json!(1), json!(20), json!(7)]),
+        (json!({ "op": "set_group", "group": "g" }), [place(0.0, 0.0), place(40.0, 0.0), place(0.0, 30.0)]),
+    ];
+    for (op, [a, b, c]) in cases {
+        let with = |keys: Value| {
+            let mut op = op.clone();
+            if op["op"] == "set_group" {
+                op["keyframes"] = json!([{ "property": "position", "keys": keys }]);
+            } else {
+                op["keys"] = keys;
+            }
+            json!([op])
+        };
+        let looks = |s: &mut Studio| [0, 28, 29, 30, 31, 58, 59, 60, 80].map(|k| s.frame(k));
+        s.edit(with(json!([{ "at": 0, "value": a }, { "at": 1, "value": b, "ease": "hold" }, { "at": 2, "value": c, "ease": "hold" }])));
+        let held = looks(&mut s);
+        s.edit(with(json!([{ "at": 0, "value": a }, { "at": t(29), "value": a }, { "at": 1, "value": b }, { "at": t(59), "value": b }, { "at": 2, "value": c }])));
+        assert!(looks(&mut s) == held, "{op}");
+        s.edit(with(json!([{ "at": 0, "value": a }, { "at": 1, "value": b }, { "at": 2, "value": c }])));
+        let moved = looks(&mut s);
+        assert!([0, 3, 7, 8].iter().all(|i| moved[*i] == held[*i]) && [2, 4, 6].iter().all(|i| moved[*i] != held[*i]), "{op}");
+        s.edit(with(json!([])));
+    }
+    // Over the wire it is a word like the others, one key at a time too, and undo takes it back.
+    let before = s.state_hash();
+    s.edit(json!([{ "op": "set_keyframe", "layer": "v", "property": "opacity", "at": 0, "value": 1 }, { "op": "set_keyframe", "layer": "v", "property": "opacity", "at": 1, "value": 0, "ease": "hold" }]));
+    s.head = s.ws.edit_undo(P, s.head).unwrap().revision;
+    assert_eq!(s.state_hash(), before);
+}
+
+/// Round caps, dashes and a trim together, at rest, drawn over time and as large again by a key.
+#[test]
+fn a_dashed_line_draws_itself_and_grows() {
+    let root = Root::new("dashes");
+    std::fs::write(root.0.join("dash.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 20"><path d="M0 10H100" fill="none" stroke="#ffffff" stroke-width="6" stroke-dasharray="20 20" stroke-linecap="round"/></svg>"##).unwrap();
+    let mut s = Studio::new(&root, "black.mkv");
+    s.add("dash.svg", 50.0, 40.0);
+    // The rows and columns the dashes cover: on from 0 to 20, 40 to 60 and 80 to 100, and 3 more at each end.
+    let lit = |rgb: &[u8]| (0..W).filter(|x| at(rgb, *x, 50)[0] > 127).collect::<Vec<_>>();
+    let runs = |of: &[(usize, usize)]| of.iter().flat_map(|(a, b)| *a..*b).collect::<Vec<_>>();
+    let rest = s.frame(0);
+    assert_eq!(lit(&rest), runs(&[(47, 73), (87, 113), (127, 153)]));
+    // The end is round: less of it at the edge of the line than in its middle.
+    let high = |x: usize| (0..H).map(|y| f64::from(at(&rest, x, y)[0]) / 255.0).sum::<f64>();
+    assert!((high(60) - 6.0).abs() < 0.05 && high(72) < 4.0 && high(72) > 2.0, "{} {}", high(60), high(72));
+    s.edit(json!([{ "op": "set_motion", "layer": "v", "motion": { "start": 0, "duration": 2, "trim": { "base": 0, "tracks": [{ "amount": 1, "start": 0, "duration": 1, "ease": "linear" }] } } }]));
+    assert!(lit(&s.frame(0)).is_empty());
+    // Half of the line, the gaps counted: the second dash is half there, with its round end.
+    assert_eq!(lit(&s.frame(15)), runs(&[(47, 73), (87, 103)]));
+    assert_eq!(lit(&s.frame(9)), runs(&[(47, 73)]));
+    assert!(s.frame(30) == rest);
+    s.edit(json!([{ "op": "set_motion", "layer": "v", "motion": null }, { "op": "set_layer", "layer": "v", "anchor": { "x": 0, "y": 10 } }, { "op": "set_keyframe", "layer": "v", "property": "scale", "at": 0, "value": 2 }]));
+    assert_eq!(lit(&s.frame(0)), runs(&[(44, 96), (124, 176), (204, 256)]));
+}
