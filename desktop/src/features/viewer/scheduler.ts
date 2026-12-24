@@ -12,7 +12,8 @@ import { trace } from "./trace";
  *
  * An edit while it plays doesn't stop it (`change`). One that changes no sound is nothing to it. For any other the old
  * mix goes on until two windows of the new one are there, and gives way to them at one sample of the same run: the
- * clock, and the picture on it, know nothing of it.
+ * clock, and the picture on it, know nothing of it. The first of the new samples come out of the old ones, so that a
+ * jump in level is no click.
  */
 
 /** The part of an AudioContext the scheduler uses (a fake in tests). */
@@ -35,6 +36,8 @@ export interface WindowSource {
 
 /** Lead from "ready" to the first sample (s): room for the graph to take the first buffer. */
 const START_LEAD = 0.04;
+/** How long the old mix takes to become the new one after an edit (s). */
+const FADE_S = 0.005;
 /** Windows asked for at once. */
 const AHEAD = 2;
 /** No window is asked for that starts later than this after the sample sounding (s): enough for one that is slow to come. */
@@ -46,6 +49,15 @@ const WARM_S = 3;
 interface Run {
   t0: number;
   s0: number;
+}
+
+/** A stretch of sound that was handed to the clock: its samples from `first` on, heard up to `end`. */
+interface Placed {
+  node: AudioBufferSourceNode;
+  first: number;
+  end: number;
+  left: Float32Array;
+  right: Float32Array;
 }
 
 export interface SchedulerStats {
@@ -68,7 +80,7 @@ export class Scheduler {
   /** Bumped by every start and stop: replies for an older play are dropped. */
   private generation = 0;
   private runs: Run[] = [];
-  private nodes: AudioBufferSourceNode[] = [];
+  private placed: Placed[] = [];
   /** End of what is scheduled: the next window's first sample. */
   private cursor = 0;
   private fetchAt = 0;
@@ -182,7 +194,9 @@ export class Scheduler {
     const run = this.runs.at(-1)!;
     const when = Math.max(now, run.t0 + (at - run.s0) / this.ctx.sampleRate);
     // One that would start later never does. Each drops itself when it ends.
-    for (const n of this.nodes) n.stop(when);
+    for (const p of this.placed) p.node.stop(when);
+    const before = this.placed;
+    this.placed = before.map((p) => ({ ...p, end: Math.min(p.end, at) }));
     const g2 = ++this.generation;
     this.pin = pin;
     this.sound = pin.sound?.();
@@ -192,8 +206,24 @@ export class Scheduler {
     this.cursor = at;
     this.fetchAt = this.warmedTo = end;
     trace("pcmChange", null, { revision: pin.revision, sample: at, ms: Math.round((now - asked) * 1000) });
-    for (const win of windows) if (win.end > at) this.place(win, Math.max(at, win.first));
+    for (const win of windows) if (win.end > at) this.place(this.outOf(before, at, win));
     this.pump(g2);
+  }
+
+  /** The part of `w` from sample `at` on, its first FADE_S after `at` coming out of what was to be heard there `before`. */
+  private outOf(before: Placed[], at: number, w: PcmWindow): PcmWindow {
+    const n = Math.round(this.ctx.sampleRate * FADE_S);
+    const first = Math.max(at, w.first);
+    const left = w.left.slice(first - w.first);
+    const right = w.right.slice(first - w.first);
+    for (let s = first; s < Math.min(at + n, w.end); s++) {
+      const old = before.find((p) => s >= p.first && s < p.end);
+      const part = (s - at + 1) / (n + 1);
+      const mix = (to: Float32Array, was: Float32Array | undefined) => (to[s - first] = (was?.[s - old!.first] ?? 0) * (1 - part) + to[s - first]! * part);
+      mix(left, old?.left);
+      mix(right, old?.right);
+    }
+    return { ...w, first, left, right };
   }
 
   /**
@@ -206,7 +236,7 @@ export class Scheduler {
     this.pin = null;
     if (!pin) return null;
     const at = Math.ceil(this.ctx.currentTime * this.ctx.sampleRate) / this.ctx.sampleRate;
-    for (const n of this.nodes) {
+    for (const { node: n } of this.placed) {
       try {
         n.stop(at);
       } catch {
@@ -214,7 +244,7 @@ export class Scheduler {
       }
       n.disconnect();
     }
-    this.nodes = [];
+    this.placed = [];
     this.ready.clear();
     const heard = this.sampleAt(at);
     trace("pcmStop", null, { at, sample: heard, underruns: this.stats.underruns });
@@ -322,26 +352,26 @@ export class Scheduler {
     if (g === this.generation) this.pump(g);
   }
 
-  /** Schedule a window at its place on the clock, from sample `from` of it on. */
-  private place(w: PcmWindow, from = w.first) {
+  /** Schedule a window at its place on the clock. */
+  private place(w: PcmWindow) {
     const rate = this.ctx.sampleRate;
     let run = this.runs.at(-1);
-    const due = run ? run.t0 + (from - run.s0) / rate : 0;
+    const due = run ? run.t0 + (w.first - run.s0) / rate : 0;
     const now = this.ctx.currentTime;
     if (!run || due < now) {
       // First window, or one that came after its time: a new run starts at this very sample.
       if (run) {
         this.stats.underruns++;
-        trace("underrun", null, { sample: from, late: Math.round((now - due) * 1000) });
+        trace("underrun", null, { sample: w.first, late: Math.round((now - due) * 1000) });
       }
-      run = { t0: Math.ceil((now + START_LEAD) * rate) / rate, s0: from };
+      run = { t0: Math.ceil((now + START_LEAD) * rate) / rate, s0: w.first };
       this.runs.push(run);
     }
-    const at = run.t0 + (from - run.s0) / rate;
+    const at = run.t0 + (w.first - run.s0) / rate;
     this.stats.minLead = Math.min(this.stats.minLead, at - now);
-    const buffer = this.ctx.createBuffer(2, w.end - from, rate);
-    buffer.copyToChannel(w.left.subarray(from - w.first) as Float32Array<ArrayBuffer>, 0);
-    buffer.copyToChannel(w.right.subarray(from - w.first) as Float32Array<ArrayBuffer>, 1);
+    const buffer = this.ctx.createBuffer(2, w.end - w.first, rate);
+    buffer.copyToChannel(w.left as Float32Array<ArrayBuffer>, 0);
+    buffer.copyToChannel(w.right as Float32Array<ArrayBuffer>, 1);
     const node = this.ctx.createBufferSource();
     node.buffer = buffer;
     node.connect(this.output);
@@ -349,12 +379,12 @@ export class Scheduler {
     // Played out: drop it (a stop() before then stops it with the rest), and there is room for one more.
     const g = this.generation;
     node.onended = () => {
-      const i = this.nodes.indexOf(node);
-      if (i >= 0) this.nodes.splice(i, 1);
+      const i = this.placed.findIndex((p) => p.node === node);
+      if (i >= 0) this.placed.splice(i, 1);
       node.disconnect();
       if (g === this.generation) this.pump(g);
     };
-    this.nodes.push(node);
+    this.placed.push({ node, first: w.first, end: w.end, left: w.left, right: w.right });
     this.cursor = w.end;
     this.stats.windows.push({ first: w.first, end: w.end, sha256: w.sha256, exact: w.exact });
     trace("pcmSchedule", null, { first: w.first, end: w.end, at, lead: Math.round((at - now) * 1000) });

@@ -3,7 +3,7 @@ import type { PcmWindow, PreviewPin } from "../../../adapter/engine/previewAudio
 import { frameOfSample, sampleOfFrame, Scheduler, type AudioClock, type WindowSource } from "../scheduler";
 
 /** `rev`: the revision it was mixed from. */
-type Started = { at: number; length: number; first: number; rev: number; stopped?: number };
+type Started = { at: number; length: number; first: number; rev: number; right: Float32Array; stopped?: number };
 
 /** A context whose clock the test moves, recording every node it is asked to start. */
 class FakeCtx implements AudioClock {
@@ -33,7 +33,7 @@ class FakeCtx implements AudioClock {
     return { length, copyToChannel: (d: Float32Array, i: number) => ch[i]!.set(d), getChannelData: (i: number) => ch[i]! } as unknown as AudioBuffer;
   }
   createBufferSource() {
-    const rec: Started = { at: NaN, length: 0, first: NaN, rev: NaN };
+    const rec: Started = { at: NaN, length: 0, first: NaN, rev: NaN, right: new Float32Array() };
     const node = {
       buffer: null as AudioBuffer | null,
       onended: null as (() => void) | null,
@@ -43,7 +43,8 @@ class FakeCtx implements AudioClock {
         rec.at = at;
         rec.length = node.buffer!.length;
         rec.first = node.buffer!.getChannelData(0)[0]!;
-        rec.rev = node.buffer!.getChannelData(1)[0]!;
+        rec.right = node.buffer!.getChannelData(1);
+        rec.rev = rec.right.at(-1)!; // its first few may come out of another
         this.started.push(rec);
         this.sounding.push({ end: at + rec.length / this.sampleRate, over: () => node.onended?.() });
       },
@@ -411,6 +412,22 @@ describe("an edit while the sound plays", () => {
     expect(first.at - over).toBeLessThan(0.12);
     expect(s.stats.underruns).toBe(0);
     expect(src.pending.every((p) => p.pin.revision === 2)).toBe(true);
+  });
+
+  it("fades from the old mix to the new one over 5 ms where they change over, and nowhere else", async () => {
+    const { ctx, s, go, t0 } = await playing();
+    s.change(like(2, "b"));
+    await go(t0 + 4);
+    const [first, ...others] = heard(ctx).filter((n) => n.rev === 2);
+    // The right channel is the revision: from 1 to 2 in equal steps, with no jump into it or out of it.
+    const steps = [1, ...first!.right.slice(0, 240), 2].map((v, i, all) => (i ? v - all[i - 1]! : 0)).slice(1);
+    expect(steps).toHaveLength(241);
+    for (const d of steps) expect(d).toBeCloseTo(1 / 241, 5);
+    expect(first!.right.slice(240).every((v) => v === 2)).toBe(true);
+    // Every other window is what the engine sent, to the bit.
+    expect(others.length).toBeGreaterThan(3);
+    expect(others.every((n) => n.right.every((v) => v === 2))).toBe(true);
+    expect(ctx.started.filter((n) => n.rev === 1).every((n) => n.right.every((v) => v === 1))).toBe(true);
   });
 
   it("whose sound is slow to come is asked for further on, and the old one plays until then", async () => {
