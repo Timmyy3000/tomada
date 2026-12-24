@@ -279,6 +279,18 @@ impl Small {
         }
     }
 
+    /// Let go of the copies of this media, also of those in the making. They are made anew when they are wanted.
+    pub fn forget(&mut self, media: &str) {
+        let mut kept = self.desk.look();
+        kept.frames.retain(|(m, _), _| m != media);
+        kept.bytes = kept.frames.values().map(|jpeg| jpeg.len()).sum();
+        kept.begun.retain(|(m, _)| m != media);
+        kept.todo.retain(|p| p.media != media);
+        if kept.making.iter().any(|(m, _)| m == media) {
+            kept.halts += 1;
+        }
+    }
+
     /// The most bytes they may take from now on.
     pub fn limit(&mut self, most: usize) {
         self.desk.look().most = Some(most);

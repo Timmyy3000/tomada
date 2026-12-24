@@ -494,6 +494,7 @@ fn open(ws: &mut Workspace, desk: &Arc<Desk>, project: String, most: (u32, u32),
         asked.opens += 1;
         asked.opens
     };
+    ws.live_opened();
     let film = ws.live_film(&project, None)?;
     let (way, stream) = match shared {
         Some(shared) => {

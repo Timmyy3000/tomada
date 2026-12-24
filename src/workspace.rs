@@ -330,6 +330,32 @@ impl Warm {
         self.playing && !self.arriving
     }
 
+    /// Let go of the decoders of this media, those of its sound too.
+    fn forget(&mut self, media: &str) {
+        let mut gone = Vec::new();
+        {
+            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            for one in std::mem::take(&mut *kept) {
+                let its = match &one.0 {
+                    Waiting::Frames(of, _) => of.media == media,
+                    Waiting::Sound(hash, _) => hash == media,
+                };
+                if its { gone.push(one) } else { kept.push(one) }
+            }
+        }
+        self.idle.retain(|(of, _)| of.media != media);
+        self.let_go(gone);
+    }
+
+    /// Whether a decoder of this media has no picture yet: it may still be about to open its file.
+    fn starts(&self, media: &str) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter_mut().any(|(k, _)| matches!(k, Waiting::Frames(of, _) if of.media == media) && match k {
+            Waiting::Frames(_, r) => !r.there(),
+            Waiting::Sound(..) => false,
+        })
+    }
+
     /// Whether one of the kept picture decoders has none yet.
     fn starting(&self) -> bool {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
@@ -1117,6 +1143,10 @@ pub struct Workspace {
     live_view: Option<(u32, u32)>,
     /// Files a playing live preview found unchanged, by media: when, and where.
     checked: HashMap<String, (Instant, PathBuf)>,
+    /// Each media's file as it was last found to be right: where, how large and of when.
+    seen: HashMap<String, (PathBuf, (u64, SystemTime))>,
+    /// Counts the times that a file was found changed.
+    forgotten: u64,
     /// The picture after the one that is shown, given to the card already. One at the most.
     prepared: Option<Prepared>,
     /// A frame drawn by itself is left on the card, here, and not fetched.
@@ -2182,7 +2212,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, checked: HashMap::new(), prepared: None, apart: false, aloft: None, one_at_once: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, checked: HashMap::new(), seen: HashMap::new(), forgotten: 0, prepared: None, apart: false, aloft: None, one_at_once: false, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3115,6 +3145,47 @@ impl Workspace {
 
     /// [`Workspace::locate`] for many at one time; see [`Root::existing_in`].
     fn locate_in(&mut self, media: &MediaInfo, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<PathBuf> {
+        let found = self.find_in(media, folders);
+        // Missing, another file, or only touched: what was read of it since it was last seen may be another's.
+        let same = matches!((&found, self.seen.get(&media.hash)), (Ok(now), Some(before)) if now == before);
+        if !same && self.seen.contains_key(&media.hash) {
+            self.forget(&media.hash);
+        }
+        let found = found?;
+        self.seen.insert(media.hash.clone(), found.clone());
+        Ok(found.0)
+    }
+
+    /// Let go of all that is open or kept of this media.
+    fn forget(&mut self, media: &str) {
+        self.forgotten += 1;
+        self.seen.remove(media);
+        self.checked.remove(media);
+        self.warm.forget(media);
+        self.sources.forget(media);
+        self.standing.forget(media);
+        self.begun_with.forget(media);
+        self.pictures.forget(media);
+        self.small.forget(media);
+    }
+
+    /// A file is about to be opened for a frame. While a live preview plays it was not asked for every frame
+    /// whether it is still the one: it is now, and again by the next frame. An error where it was changed since
+    /// it was last seen, also where it is right again: other decoders of this frame may have read what it was.
+    fn opening(&mut self, media: &MediaInfo) -> Result<()> {
+        if !self.warm.playing {
+            return Ok(());
+        }
+        let before = self.forgotten;
+        self.checked.remove(&media.hash);
+        self.locate_in(media, &mut HashMap::new())?;
+        match self.forgotten == before {
+            true => Ok(()),
+            false => Err(Error::new(Code::Media, format!("media {:?} (sha256 {}) was written to while it was read", media.name, media.hash))),
+        }
+    }
+
+    fn find_in(&mut self, media: &MediaInfo, folders: &mut HashMap<PathBuf, PathBuf>) -> Result<(PathBuf, (u64, SystemTime))> {
         let wanted = format!("media {:?} (sha256 {})", media.name, media.hash);
         let (file, meta) = self
             .media_file_in(media, folders)
@@ -3124,7 +3195,7 @@ impl Workspace {
         let (size, modified) = (meta.len(), meta.modified().map_err(io)?);
         if let Some((len, time, hash)) = self.hashed.get(&file) {
             if (*len, *time) == (size, modified) && *hash == media.hash {
-                return Ok(file);
+                return Ok((file, (size, modified)));
             }
         }
         let modified_ns = nanos(modified);
@@ -3148,7 +3219,7 @@ impl Workspace {
             self.keep_stamp(&media.hash, store::Stamp { size, modified_ns, sample });
         }
         self.hashed.insert(file.clone(), (size, modified, media.hash.clone()));
-        Ok(file)
+        Ok((file, (size, modified)))
     }
 
     /// Edit `main`.
@@ -4111,7 +4182,13 @@ impl Workspace {
                 // A clean render has no part in what is remembered.
                 let made = match clean {
                     true => Arc::new(crate::still::read(&of.file, &video, size)?),
-                    false => self.pictures.get(&Wanted { media: of.media.clone(), file: of.file.clone(), video, size })?,
+                    false => {
+                        let wanted = Wanted { media: of.media.clone(), file: of.file.clone(), video, size };
+                        if !self.pictures.has(&wanted) {
+                            self.opening(&library[&of.media].info)?;
+                        }
+                        self.pictures.get(&wanted)?
+                    }
                 };
                 timing::add("decode: read a picture", clock);
                 pictured.insert(*clip, (size, made));
@@ -4501,6 +4578,7 @@ impl Workspace {
         let mut asked = Vec::new();
         for (of, frame) in &missing {
             let media = &library[&of.media];
+            self.opening(&media.info)?;
             asked.push(media::Wanted { file: of.file.clone(), width: of.width, height: of.height, frame: *frame, seek: media.index.seek(*frame, *frame), matrix: self.matrix(media)?, media: of.media.clone(), clear: of.clear.clone() });
         }
         let (made, started) = media::frames_at_once(&asked, self.warm.live)?;
@@ -4563,6 +4641,7 @@ impl Workspace {
     /// those frames of them alone.
     fn reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool, among: Option<&[i64]>) -> Result<FrameReader> {
         if let Some(wanted) = among {
+            self.opening(&media.info)?;
             let clock = timing::start();
             self.frame_starts += 1;
             let reader = FrameReader::open_among(&of.file, of.width, of.height, wanted, &media.index, self.matrix(media)?.as_deref(), of.clear.as_deref(), self.warm.live.then(|| self.warm.threads_for(of, wanted[0])));
@@ -4577,6 +4656,7 @@ impl Workspace {
 
     /// [`Workspace::reader`], never one that is kept for another clip.
     fn new_reader(&mut self, of: &Source, media: &timeline::Media, first: i64, last: i64, preview: bool) -> Result<FrameReader> {
+        self.opening(&media.info)?;
         let clock = timing::start();
         // One frame on its own is a preview: the frames after it are likely next.
         let index = &media.index;

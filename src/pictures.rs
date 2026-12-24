@@ -41,6 +41,8 @@ struct Kept {
     todo: VecDeque<Wanted>,
     /// What is being read ahead now.
     reading: Option<String>,
+    /// Its file was found changed meanwhile: what comes of it is not kept.
+    void: bool,
     /// The thread that reads ahead is there.
     running: bool,
     /// How many files were read. For tests.
@@ -54,7 +56,7 @@ pub struct Pictures(Shared);
 impl Default for Pictures {
     fn default() -> Pictures {
         let frames = Frames::new(MOST_BYTES).with_one();
-        Pictures(Arc::new((Mutex::new(Kept { frames, most: MOST_BYTES, todo: VecDeque::new(), reading: None, running: false, read: 0 }), Condvar::new())))
+        Pictures(Arc::new((Mutex::new(Kept { frames, most: MOST_BYTES, todo: VecDeque::new(), reading: None, void: false, running: false, read: 0 }), Condvar::new())))
     }
 }
 
@@ -125,13 +127,22 @@ impl Pictures {
             let Some((_, wanted)) = next else { return };
             let made = still::read(&wanted.file, &wanted.video, wanted.size);
             let mut kept = held(&shared);
-            if let Ok(made) = made {
+            let void = std::mem::take(&mut kept.void);
+            if let (Ok(made), false) = (made, void) {
                 kept.frames.put(&wanted.name(), 0, &Arc::new(made));
             }
             kept.reading = None;
             drop(kept);
             shared.1.notify_all();
         });
+    }
+
+    /// Let go of this media at every size, also of what is being read of it.
+    pub fn forget(&self, media: &str) {
+        let mut kept = held(&self.0);
+        kept.todo.retain(|w| w.media != media);
+        kept.void |= kept.reading.as_ref().is_some_and(|name| name.starts_with(media));
+        kept.frames.forget(media);
     }
 
     /// Let go of all of them, and read none ahead.

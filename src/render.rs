@@ -1026,6 +1026,11 @@ impl Renderer {
         out
     }
 
+    /// Frames given to the card and neither fetched nor let go of. For tests.
+    pub fn flying(&self) -> u32 {
+        self.flying
+    }
+
     /// Nobody wants the pixels of this frame any more. The card draws it to its end; it is not waited for.
     pub fn abandon(&mut self, flight: Flight) {
         self.flying = self.flying.saturating_sub(1);

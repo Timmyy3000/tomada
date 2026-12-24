@@ -695,6 +695,175 @@ fn a_file_replaced_during_a_play_is_noticed() {
     gone(ws.live_frame(&film, 6, (W, H)));
 }
 
+/// Nothing that was read of a file while another lay in its place outlives that: once it is back, a paused
+/// preview, a new play, a still and a range from the same workspace are those of a fresh one.
+#[test]
+fn nothing_of_a_replaced_file_is_kept() {
+    let root = Root::new("outlives");
+    let footage = |name: &str, source: &str| {
+        let made = Command::new("ffmpeg")
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", source, "-c:v", "libx264", "-preset", "ultrafast", "-g", "30", "-pix_fmt", "yuv420p"])
+            .arg(root.0.join(name))
+            .status()
+            .expect("run ffmpeg");
+        assert!(made.success());
+    };
+    footage("long.mp4", "testsrc2=size=160x90:rate=30:duration=5");
+    footage("other.mp4", "testsrc2=size=160x90:rate=30:duration=5,negate");
+    let (file, other, aside) = (root.0.join("long.mp4"), root.0.join("other.mp4"), root.0.join("aside.mp4"));
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let media = ws.media_import(P, "long.mp4").unwrap().hash;
+    let clip = |id: &str, start: i64, source_in: i64| Op::AddClip { id: Some(id.into()), media: media.clone(), stream: Stream::Video, track: Some(0), start: Time::int(start), source_in: Time::int(source_in), duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
+    let head = ws.edit_apply(P, 0, &[clip("a", 0, 0), clip("b", 1, 3)], None, None).unwrap().revision;
+    let mut fresh = Workspace::without_cache(&root.0).unwrap();
+    let right: Vec<Vec<u8>> = (0..60).map(|k| fresh.render_frame_pixels_clean(P, Some(head), k).unwrap().1.to_vec()).collect();
+    let bytes = (std::fs::read(&file).unwrap(), std::fs::read(&other).unwrap());
+    ws.watch_live();
+    // Put in its place as another file, and written over it.
+    for written_over in [false, true] {
+        ws.live_playing(true);
+        let film = ws.live_film(P, Some(head)).unwrap();
+        ws.live_arrive(&film, 5).unwrap();
+        for frame in 5..8 {
+            ws.live_frame(&film, frame, (W, H)).unwrap();
+        }
+        match written_over {
+            true => std::fs::write(&file, &bytes.1).unwrap(),
+            false => {
+                std::fs::rename(&file, &aside).unwrap();
+                std::fs::copy(&other, &file).map(drop).unwrap();
+            }
+        }
+        // The second clip's decoder is opened now, and must not read this.
+        ws.live_ahead(&film, 8, || false).unwrap();
+        for frame in 30..34 {
+            let seen = ws.live_frame(&film, frame, (W, H));
+            assert!(seen.is_err_and(|e| e.code == tomada::Code::NotFound), "frame {frame} is of a file that is not the one");
+        }
+        match written_over {
+            true => std::fs::write(&file, &bytes.0).unwrap(),
+            false => std::fs::rename(&aside, &file).unwrap(),
+        }
+        ws.live_playing(false);
+        for frame in [30, 31, 32, 33, 6, 7] {
+            assert!(rgb(&ws.live_frame(&film, frame, (W, H)).unwrap()) == right[frame as usize], "frame {frame} at rest");
+            assert!(ws.render_frame_pixels(P, Some(head), frame).unwrap().1[..] == right[frame as usize][..], "a still of frame {frame}");
+        }
+        ws.live_playing(true);
+        let film = ws.live_film(P, Some(head)).unwrap();
+        for frame in 28..36 {
+            assert!(rgb(&ws.live_played(&film, frame, Some(frame + 1), (W, H)).unwrap()) == right[frame as usize], "frame {frame} of a new play");
+        }
+        ws.live_playing(false);
+    }
+}
+
+/// A file that is written over and put right again within the second, while its decoder is open: the next check
+/// sees that it was touched, also that of an export, and nothing read meanwhile is used.
+#[test]
+fn a_file_touched_during_a_play_is_read_anew() {
+    let root = Root::new("touched");
+    let (plain, _) = build(&root);
+    let mut fresh = Workspace::without_cache(&root.0).unwrap();
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    ws.live_playing(true);
+    let film = ws.live_film(P, Some(plain)).unwrap();
+    ws.live_arrive(&film, 3).unwrap();
+    for frame in 3..6 {
+        ws.live_frame(&film, frame, (W, H)).unwrap();
+    }
+    let started = ws.frame_decoders_started();
+    let file = root.0.join("one.mp4");
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, vec![0; bytes.len()]).unwrap();
+    std::fs::write(&file, &bytes).unwrap();
+    ws.live_playing(false);
+    for frame in [5, 6] {
+        assert!(ws.render_frame_pixels(P, Some(plain), frame).unwrap().1 == fresh.render_frame_pixels_clean(P, Some(plain), frame).unwrap().1);
+    }
+    assert!(ws.frame_decoders_started() > started, "the decoder of before is not read on");
+}
+
+/// Two pictures at once are given up where the card fails with two of them on it, also after both were handed
+/// over, and only for that. The next project begins with two again.
+#[test]
+fn one_picture_at_a_time_after_the_card_failed_with_two() {
+    use tomada::render::GpuFault;
+    let root = Root::new("two");
+    let (plain, _) = build(&root);
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    for (fault, code, again) in [(GpuFault::LostLate, Some(tomada::Code::GpuLost), false), (GpuFault::Memory, Some(tomada::Code::GpuMemory), false), (GpuFault::Refused, None, true)] {
+        let mut ws = Workspace::without_cache(&root.0).unwrap();
+        ws.watch_live();
+        ws.live_opened();
+        ws.live_playing(true);
+        let film = ws.live_film(P, Some(plain)).unwrap();
+        ws.live_frame(&film, 9, (W, H)).unwrap();
+        // The second of the two that are given to it now.
+        ws.fail_gpu(1, fault);
+        let done = ws.live_played(&film, 10, Some(11), (W, H));
+        assert_eq!(done.as_ref().err().map(|e| e.code), code, "{fault:?}");
+        for frame in [10, 11, 12] {
+            let seen = ws.live_played(&film, frame, Some(frame + 1), (W, H)).unwrap();
+            assert!(rgb(&seen) == stills.render_frame_pixels_clean(P, Some(plain), frame).unwrap().1[..], "frame {frame} after {fault:?}");
+            assert_eq!(ws.live_prepared(), again.then_some(frame + 1), "{fault:?}");
+        }
+        ws.live_opened();
+        ws.live_played(&film, 13, Some(14), (W, H)).unwrap();
+        assert_eq!(ws.live_prepared(), Some(14), "{fault:?}");
+    }
+}
+
+/// A still picture that has not been read is not at hand: the picture before it does not wait for it.
+#[test]
+fn a_still_that_is_not_read_yet_is_not_prepared() {
+    let root = Root::new("unread");
+    let made = Command::new("ffmpeg").args(["-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1600x900", "-frames:v", "1"]).arg(root.0.join("photo.png")).status().expect("run ffmpeg");
+    assert!(made.success());
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, W, H, Time::int(30), Some(48000)).unwrap();
+    let (video, photo) = (ws.media_import(P, "one.mp4").unwrap().hash, ws.media_import(P, "photo.png").unwrap().hash);
+    let ops: Vec<Op> = serde_json::from_value(json!([
+        { "op": "add_clip", "id": "v", "media": video, "stream": "video", "track": 0, "start": 0, "source_in": 0, "duration": 1 },
+        { "op": "add_clip", "id": "p", "media": photo, "stream": "video", "track": 0, "start": 1, "source_in": 0, "duration": 1 },
+        { "op": "set_transform", "clip": "p", "scale": 0.5, "x": 10.0, "y": 5.0 }
+    ]))
+    .unwrap();
+    let head = ws.edit_apply(P, 0, &ops, None, None).unwrap().revision;
+    ws.watch_live();
+    ws.live_playing(true);
+    let film = ws.live_film(P, Some(head)).unwrap();
+    for frame in 26..30 {
+        ws.live_frame(&film, frame, (W, H)).unwrap();
+    }
+    assert_eq!(ws.pictures_held().1, 0);
+    assert!(!ws.live_near(&film, 30, 12));
+    ws.live_frame(&film, 30, (W, H)).unwrap();
+    assert!(ws.live_near(&film, 31, 12) && ws.pictures_held().1 == 1);
+}
+
+/// Resting with a picture prepared gives all of the card's memory back, and it goes on right afterwards.
+#[test]
+fn a_rest_with_a_picture_prepared_leaves_nothing_on_the_card() {
+    let root = Root::new("rested");
+    let (_, words) = build(&root);
+    let mut stills = Workspace::without_cache(&root.0).unwrap();
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.watch_live();
+    for _ in 0..3 {
+        ws.live_playing(true);
+        let film = ws.live_film(P, Some(words)).unwrap();
+        ws.live_frame(&film, 19, (W, H)).unwrap();
+        ws.live_played(&film, 20, Some(21), (W, H)).unwrap();
+        assert_eq!(ws.live_prepared(), Some(21));
+        ws.live_rest();
+        assert_eq!((ws.live_prepared(), ws.live_card(), ws.live_flying()), (None, 0, 0));
+        assert!(rgb(&ws.live_frame(&film, 21, (W, H)).unwrap()) == stills.render_frame_pixels_clean(P, Some(words), 21).unwrap().1[..]);
+    }
+}
+
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
 #[test]
 fn a_frame_of_very_many_pictures_is_still_drawn() {

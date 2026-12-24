@@ -278,10 +278,14 @@ impl Workspace {
             return Ok(file.clone());
         }
         self.checked.remove(&media.hash);
+        // A decoder that has yet to open the file: it only counts as checked once that is behind it.
+        let starts = self.warm.starts(&media.hash);
         // When it was begun: what changes meanwhile is seen a second after that at the latest.
         let at = Instant::now();
         let file = self.locate_in(media, folders)?;
-        self.checked.insert(media.hash.clone(), (at, file.clone()));
+        if !starts {
+            self.checked.insert(media.hash.clone(), (at, file.clone()));
+        }
         Ok(file)
     }
 
@@ -327,9 +331,11 @@ impl Workspace {
                 Ok(drawing) => self.prepared = Some(Prepared { project: film.project.clone(), revision: film.revision, frame: next, view, drawing }),
                 // The card is gone, and the picture that was wanted with it.
                 Err(e) if self.renderer.is_none() => {
-                    self.one_at_once = true;
                     return match e.code {
-                        Code::GpuLost | Code::GpuMemory => Err(e),
+                        Code::GpuLost | Code::GpuMemory => {
+                            self.one_at_once = true;
+                            Err(e)
+                        }
                         _ => self.live_frame(film, frame, view),
                     };
                 }
@@ -338,10 +344,17 @@ impl Workspace {
             }
         }
         let done = self.landed(now);
-        if done.is_err() {
+        if let Err(e) = &done {
+            // The second one may be what was too much, also where only the first says so.
+            self.one_at_once |= self.prepared.is_some() && matches!(e.code, Code::GpuLost | Code::GpuMemory);
             self.live_unprepare();
         }
         done.map(Arc::new)
+    }
+
+    /// A project is opened: what was too much for the card before may not be now.
+    pub fn live_opened(&mut self) {
+        self.one_at_once = false;
     }
 
     /// Let go of the picture that was prepared.
@@ -358,11 +371,32 @@ impl Workspace {
         self.prepared.as_ref().map(|p| p.frame)
     }
 
+    /// Whether every picture that holds still in `frame` has been read, at the size it has there.
+    fn live_stills_there(&self, film: &Film, frame: i64) -> Result<bool> {
+        let tl = timeline::of(&film.state)?;
+        if !tl.clips.iter().any(|c| c.still) {
+            return Ok(true);
+        }
+        for (clip, _) in timeline::stacks(tl, &film.library, film.state.canvas, frame, frame + 1)?.into_iter().flatten() {
+            let c = &tl.clips[clip];
+            let Some(video) = film.library.get(&c.media).and_then(|m| m.info.video.clone()).filter(|_| c.still) else { continue };
+            let size = still_size_of(tl, c, &video, &timeline::placed_at_frame(tl, clip, &film.library, film.state.canvas, frame)?);
+            // Known by its media and size: the file plays no part.
+            if !self.pictures.has(&Wanted { media: c.media.clone(), file: PathBuf::new(), video, size }) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether `frame` can be prepared without waiting for footage: every decoder it takes is open and has it
     /// within `most` frames. The picture before it would wait as well.
     pub fn live_near(&mut self, film: &Film, frame: i64, most: i64) -> bool {
         // A clip that goes backwards may wait for its copy, and has no decoder that says so.
         if self.one_at_once || timeline::of(&film.state).map_or(true, |tl| tl.clips.iter().any(Clip::backwards)) {
+            return false;
+        }
+        if !self.live_stills_there(film, frame).unwrap_or(false) {
             return false;
         }
         let Ok(shown) = self.live_shown(film, frame, frame + 1, false) else { return false };
@@ -773,8 +807,11 @@ impl Workspace {
         self.pictures.clear();
         self.painted.clear();
         self.cues.clear();
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.release();
+        // What was let go of while the card was drawing it is given back once that is done.
+        match self.renderer.as_mut().map(Renderer::settle) {
+            Some(Err(e)) => drop(self.let_go(e, &[])),
+            Some(Ok(())) => self.renderer.iter_mut().for_each(Renderer::release),
+            None => {}
         }
     }
 
@@ -796,6 +833,12 @@ impl Workspace {
     #[doc(hidden)]
     pub fn live_card(&self) -> u64 {
         self.renderer.as_ref().map_or(0, |r| r.held())
+    }
+
+    /// Pictures that are still on the card. For tests.
+    #[doc(hidden)]
+    pub fn live_flying(&self) -> u32 {
+        self.renderer.as_ref().map_or(0, |r| r.flying())
     }
 
     /// Clips held open, and bytes of source frames held in memory. For tests.

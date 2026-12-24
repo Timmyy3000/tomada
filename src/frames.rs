@@ -84,6 +84,12 @@ impl Frames {
         }
     }
 
+    /// Let go of every frame of this media, whatever is said of it after its hash.
+    pub fn forget(&mut self, media: &str) {
+        self.kept.retain(|(m, _), _| !m.starts_with(media));
+        self.bytes = self.kept.values().map(|(picture, _)| picture.data.len()).sum();
+    }
+
     /// Let go of every frame.
     pub fn clear(&mut self) {
         (self.bytes, self.kept) = (0, HashMap::new());
