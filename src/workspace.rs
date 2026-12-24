@@ -323,7 +323,10 @@ impl Warm {
     fn shows(&self, want: Want) -> bool {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
         let Some(i) = assign(&kept, &[want])[0] else { return false };
-        matches!(&mut kept[i].0, Waiting::Frames(_, r) if r.there())
+        match &mut kept[i].0 {
+            Waiting::Frames(_, r) => r.there(),
+            Waiting::Sound(..) => false,
+        }
     }
 
     /// Whether the decoders kept for these frames can be read without waiting for them to start.
