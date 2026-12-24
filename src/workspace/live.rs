@@ -159,6 +159,7 @@ impl Workspace {
         self.standing.clear();
         self.asked_keys.clear();
         self.keys.clear();
+        self.begun_with.clear();
         if playing {
             let plan = self.small_plan.as_ref().map(|(.., plan)| plan);
             self.small.halt_but(|piece| plan.and_then(|plan| plan.get(piece)).is_some_and(|(.., played)| *played));
@@ -326,10 +327,11 @@ impl Workspace {
         // Where the key frame before that place is no further on than a decoder is, reading on is quicker, and one
         // more decoder would only slow it down.
         let mut asks = false;
-        for (of, source) in &missing {
+        for (nth, (of, source)) in missing.iter().enumerate() {
+            let named = (of.media.clone(), nth);
             let Some(away) = self.warm.furthest(&[Want { of, frame: *source, within: i64::MAX }]) else { continue };
             let (on, index) = (source - away, &film.library[&of.media].index);
-            if let Some((place, answer)) = self.asked_keys.get(&of.media) {
+            if let Some((place, answer)) = self.asked_keys.get(&named) {
                 let said = match answer.try_recv() {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
                         asks = true;
@@ -338,18 +340,18 @@ impl Workspace {
                     said => said.ok().flatten(),
                 };
                 let place = *place;
-                self.asked_keys.remove(&of.media);
+                self.asked_keys.remove(&named);
                 match said.map(|pts| index.pts.partition_point(|p| *p <= pts) as i64 - 1).filter(|key| *key > on) {
-                    Some(key) => drop(self.keys.insert(of.media.clone(), (place, key))),
+                    Some(key) => drop(self.keys.insert(named.clone(), (place, key))),
                     None => return Ok(false),
                 }
             }
             // That of a place further on is no earlier.
-            if self.keys.get(&of.media).is_some_and(|(place, key)| *place <= *source && *key > on) {
+            if self.keys.get(&named).is_some_and(|(place, key)| *place <= *source && *key > on) {
                 continue;
             }
             let Some(answer) = media::key_before(&of.file, index, *source) else { return Ok(false) };
-            self.asked_keys.insert(of.media.clone(), (*source, answer));
+            self.asked_keys.insert(named, (*source, answer));
             asks = true;
         }
         if asks {

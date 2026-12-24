@@ -1090,10 +1090,13 @@ pub struct Workspace {
     live_shares: (u64, usize, usize),
     /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
     from_small: HashSet<(String, bool)>,
-    /// The answers to come of [`media::key_before`], by media, and for which frame it was asked.
-    asked_keys: HashMap<String, (i64, std::sync::mpsc::Receiver<Option<i64>>)>,
+    /// The answers to come of [`media::key_before`], by media and its how manieth decoder, and for which frame it was asked.
+    asked_keys: HashMap<(String, usize), (i64, std::sync::mpsc::Receiver<Option<i64>>)>,
     /// Those that came: the frame it was asked for and the key frame before it.
-    keys: HashMap<String, (i64, i64)>,
+    keys: HashMap<(String, usize), (i64, i64)>,
+    /// What the clips that play from small copies had in the first picture of a play, made as small: they
+    /// hold it until there is a copy.
+    begun_with: Frames,
     /// How large the live preview is shown.
     live_view: Option<(u32, u32)>,
     /// The clock has come to what the live preview draws next.
@@ -1993,7 +1996,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3790,13 +3793,15 @@ impl Workspace {
                         let key = (c.id.clone(), is_matte);
                         if live_back && self.warm.playing && !c.backwards() && self.from_small.contains(&key) {
                             // Asked before it is looked for, as the last one comes just before the piece is done.
-                            let coming = self.small.coming(&of.name(), frame) && !self.warm.arriving;
+                            let can = self.small.coming(&of.name(), frame);
+                            let coming = can && !self.warm.arriving;
                             let mut copy = self.small.get(&of.name(), frame);
                             if copy.is_none() && coming {
-                                copy = within.get(&(of.name(), frame)).and_then(|shot| self.small.nearest(&of.name(), frame, *shot));
+                                let shot = within[&(of.name(), frame)];
+                                copy = self.small.nearest(&of.name(), frame, shot).or_else(|| self.begun_with.nearest(&of.name(), frame, shot).map(|made| image::Rgba::clone(&made)));
                             }
                             // One that could not be made: from now on this clip is read from its file.
-                            if copy.is_none() && !coming && !self.warm.arriving {
+                            if copy.is_none() && !can {
                                 self.from_small.remove(&key);
                             }
                             if copy.is_some() || coming {
@@ -4085,6 +4090,22 @@ impl Workspace {
                 pictures.push((image, placed, steps(clip, offset)?, mask, join(clip, offset)?, smear(clip, offset)?));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
+            if live && self.warm.playing && self.warm.arriving {
+                for (clip, source) in stack {
+                    let matte = matte_of(*clip, *source, offset)?.map(|frame| (&mattes[clip], frame, true));
+                    for (of, frame, is_matte) in Some((&files[clip], *source, false)).into_iter().chain(matte) {
+                        if !self.from_small.contains(&(tl.clips[*clip].id.clone(), is_matte)) {
+                            continue;
+                        }
+                        let named = (of.name(), frame);
+                        let Some(made) = held.get(&named).or_else(|| read.get(&named)).cloned().or_else(|| self.sources.get(&named.0, frame)) else { continue };
+                        let (w, h) = crate::small::size(made.width, made.height);
+                        let whole = PixelRect { x0: 0, y0: 0, x1: made.width, y1: made.height };
+                        let data = crate::picture::sized(made.width, &made.data, 4, whole, (w, h));
+                        self.begun_with.put(&named.0, frame, &Arc::new(image::Rgba { width: w, height: h, data: Arc::new(data) }));
+                    }
+                }
+            }
             // The card starts on this frame before the one before it is fetched.
             let drawing = self.composite_ahead(&scene, under.as_deref(), &pictures, &seats[offset], at(k))?;
             land!();

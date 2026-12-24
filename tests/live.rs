@@ -340,7 +340,8 @@ fn a_soft_frame_is_the_same_frame() {
     assert!(ws.live_soft(&film, 7, (W, H)).unwrap().is_none(), "no copies yet");
     ws.live_copies(&film, 7).unwrap();
     let began = std::time::Instant::now();
-    while ws.live_copied().0 < 180 {
+    // Of each file the first sixty: the clips show thirty.
+    while ws.live_copied().0 < 120 {
         assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -363,7 +364,7 @@ fn a_soft_frame_is_the_same_frame() {
     // Asked for again, nothing is copied twice.
     ws.live_copies(&film, 50).unwrap();
     ws.live_rest();
-    assert_eq!(ws.live_copied().0, 180);
+    assert_eq!(ws.live_copied().0, 120);
 }
 
 /// Many short clips of long files: those that have ended make room, so the next is open before every cut.
@@ -491,6 +492,10 @@ fn very_many_pictures_play_from_small_copies() {
     assert!(off < 5.0, "the first picture is off by {off}");
     ws.live_ahead(&film, 0, || false).unwrap();
     let started = ws.frame_decoders_started();
+    // The next is not waited for, and no clip has gone.
+    let seen = rgb(&ws.live_frame(&film, 1, (640, 360)).unwrap());
+    let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
+    assert!(off < 5.0, "the second picture is off by {off}");
     let began = std::time::Instant::now();
     while ws.live_copied().0 < 90 {
         assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
@@ -524,7 +529,7 @@ fn copies_are_kept_for_the_next_time() {
         ws.live_copies(&film, 0).unwrap();
         let began = std::time::Instant::now();
         // The last of them is written after it is there to be shown.
-        while ws.live_copied().0 < 180 || std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 4 {
+        while ws.live_copied().0 < 120 || std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 2 {
             assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -532,10 +537,10 @@ fn copies_are_kept_for_the_next_time() {
         rgb(&ws.live_soft(&film, 7, (W, H)).unwrap().expect("copied"))
     };
     let first = copied(0);
-    assert!(copied(4) == first);
+    assert!(copied(2) == first);
     let one = std::fs::read_dir(&shelf).unwrap().next().unwrap().unwrap().path();
     std::fs::write(&one, &std::fs::read(&one).unwrap()[..1000]).unwrap();
-    assert!(copied(3) == first);
+    assert!(copied(1) == first);
 }
 
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
