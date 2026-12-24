@@ -9,14 +9,25 @@ use crate::store::transcripts;
 const MOST_WORDS: usize = 500;
 
 /// A word with its place in seconds, in the file or on the timeline.
-struct Placed {
-    start: Time,
-    end: Time,
-    text: String,
-    sure: f32,
-    mark: Option<Mark>,
+#[derive(Clone)]
+pub(super) struct Placed {
+    pub start: Time,
+    pub end: Time,
+    pub text: String,
+    pub sure: f32,
+    pub mark: Option<Mark>,
     /// Which of the clips or files says it.
-    of: usize,
+    pub of: usize,
+}
+
+/// What the clips of a timeline say.
+#[derive(Default)]
+pub(super) struct Spoken<'t> {
+    /// By time, each with its clip by number.
+    pub words: Vec<Placed>,
+    pub clips: Vec<&'t Clip>,
+    /// Files that were not listened to yet, by name.
+    pub missing: Vec<String>,
 }
 
 impl Workspace {
@@ -55,37 +66,16 @@ impl Workspace {
         } else {
             let (_, state, _) = store::replay(&conn, order.revision)?;
             let tl = timeline::of(&state)?;
-            let clips: Vec<&Clip> = match &order.clip {
-                Some(id) => vec![sound_of(tl, id)?],
-                None => {
-                    let samples = timeline::duration(&state)?.times(Time::int(tl.audio_rate as i64))?.ceil();
-                    let heard = Self::heard(tl, &library, 0, samples, None)?;
-                    let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && heard.spans.iter().any(|s| s.clip == c.id)).collect();
-                    clips.sort_by(|a, b| (a.start, a.track, &a.id).cmp(&(b.start, b.track, &b.id)));
-                    clips
-                }
-            };
-            let mut files: HashMap<&str, Option<Vec<Placed>>> = HashMap::new();
             if let Some(id) = &order.clip {
-                let info = Self::media_named(&library, &clips[0].media)?;
-                let kept = self.heard_in(&conn, &info, &order.download, ear, &mut out.reused).map_err(|e| Error::new(e.code, format!("clip {id:?}: {}", e.message)))?;
-                files.insert(&clips[0].media, Some(in_seconds(&kept, &info)?));
+                let info = Self::media_named(&library, &sound_of(tl, id)?.media)?;
+                self.heard_in(&conn, &info, &order.download, ear, &mut out.reused).map_err(|e| Error::new(e.code, format!("clip {id:?}: {}", e.message)))?;
             }
-            for clip in clips {
-                let info = &library.get(&clip.media).ok_or_else(|| Error::new(Code::NotFound, format!("clip {:?} uses media {} which is not imported", clip.id, clip.media)))?.info;
-                if !files.contains_key(clip.media.as_str()) {
-                    let kept = transcripts::of(&conn, &info.hash, speech::RECIPE);
-                    files.insert(&clip.media, if kept.done { Some(in_seconds(&kept.words, info)?) } else { None });
-                }
-                let Some(file) = &files[clip.media.as_str()] else {
-                    if !out.not_transcribed.contains(&info.name) {
-                        out.not_transcribed.push(info.name.clone());
-                    }
-                    continue;
-                };
-                words.extend(played(tl, clip, file, out.said.len())?);
-                out.said.push(Said { media: info.hash.clone(), name: info.name.clone(), clip: Some(clip.id.clone()), track: Some(clip.track), words: Vec::new() });
+            let spoken = Self::spoken(&conn, &state, &library, order.clip.as_deref())?;
+            for clip in spoken.clips {
+                let info = Self::media_named(&library, &clip.media)?;
+                out.said.push(Said { media: info.hash, name: info.name, clip: Some(clip.id.clone()), track: Some(clip.track), words: Vec::new() });
             }
+            (words, out.not_transcribed) = (spoken.words, spoken.missing);
         }
         words.retain(|w| order.start.is_none_or(|t| w.start >= t) && order.end.is_none_or(|t| w.start < t));
         words.sort_by(|a, b| (a.start, a.of).cmp(&(b.start, b.of)));
@@ -96,7 +86,6 @@ impl Workspace {
             _ if !out.not_transcribed.is_empty() => "No words: nothing heard here was transcribed yet. Transcribe each of not_transcribed that has speech, with media".into(),
             _ => "No speech was found".into(),
         };
-        let ms = |t: Time| -> Result<i64> { Ok(t.times(Time::int(2000))?.plus(Time::int(1))?.floor().div_euclid(2)) };
         if words.len() > MOST_WORDS {
             out.next_start = Some(words[MOST_WORDS].start);
             words.truncate(MOST_WORDS);
@@ -113,6 +102,40 @@ impl Workspace {
         if out.said.len() > 1 {
             out.said.retain(|s| !s.words.is_empty());
         }
+        Ok(out)
+    }
+
+    /// The words kept of what clip `only` plays, or every clip that is heard.
+    pub(super) fn spoken<'t>(conn: &Connection, state: &'t State, library: &Library, only: Option<&str>) -> Result<Spoken<'t>> {
+        let tl = timeline::of(state)?;
+        let clips: Vec<&Clip> = match only {
+            Some(id) => vec![sound_of(tl, id)?],
+            None => {
+                let samples = timeline::duration(state)?.times(Time::int(tl.audio_rate as i64))?.ceil();
+                let heard = Self::heard(tl, library, 0, samples, None)?;
+                let mut clips: Vec<&Clip> = tl.clips.iter().filter(|c| c.stream == Stream::Audio && heard.spans.iter().any(|s| s.clip == c.id)).collect();
+                clips.sort_by(|a, b| (a.start, a.track, &a.id).cmp(&(b.start, b.track, &b.id)));
+                clips
+            }
+        };
+        let mut out = Spoken::default();
+        let mut files: HashMap<&str, Option<Vec<Placed>>> = HashMap::new();
+        for clip in clips {
+            let info = Self::media_named(library, &clip.media)?;
+            if !files.contains_key(clip.media.as_str()) {
+                let kept = transcripts::of(conn, &info.hash, speech::RECIPE);
+                files.insert(&clip.media, if kept.done { Some(in_seconds(&kept.words, &info)?) } else { None });
+            }
+            let Some(file) = &files[clip.media.as_str()] else {
+                if !out.missing.contains(&info.name) {
+                    out.missing.push(info.name);
+                }
+                continue;
+            };
+            out.words.extend(played(tl, clip, file, out.clips.len())?);
+            out.clips.push(clip);
+        }
+        out.words.sort_by(|a, b| (a.start, a.of).cmp(&(b.start, b.of)));
         Ok(out)
     }
 
@@ -166,6 +189,11 @@ impl Workspace {
     }
 }
 
+/// A time to the nearest thousandth of a second.
+pub(super) fn ms(t: Time) -> Result<i64> {
+    Ok(t.times(Time::int(2000))?.plus(Time::int(1))?.floor().div_euclid(2))
+}
+
 /// A file's words on its own clock.
 fn in_seconds(words: &[Word], info: &MediaInfo) -> Result<Vec<Placed>> {
     let from = info.audio.as_ref().map_or(Time::ZERO, |a| a.start);
@@ -193,7 +221,7 @@ fn played(tl: &Timeline, clip: &Clip, file: &[Placed], of: usize) -> Result<Vec<
 }
 
 /// The sound clip `id`, or the one linked with the picture `id`.
-fn sound_of<'a>(tl: &'a Timeline, id: &str) -> Result<&'a Clip> {
+pub(super) fn sound_of<'a>(tl: &'a Timeline, id: &str) -> Result<&'a Clip> {
     let clip = tl.clips.iter().find(|c| c.id == id).ok_or_else(|| Error::new(Code::NotFound, format!("no clip {id:?} at this revision")))?;
     if clip.stream == Stream::Audio {
         return Ok(clip);

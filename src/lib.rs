@@ -21,6 +21,7 @@ pub mod audio;
 pub mod cache;
 pub mod captions;
 pub mod contract;
+mod cueing;
 pub mod cutout;
 mod easing;
 pub mod effects;

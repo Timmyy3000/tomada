@@ -298,21 +298,33 @@ fn hear(ear: &mut dyn Ear, audio: &[f32], voice: &[f32], spoken: &[(usize, usize
 }
 
 /// Sounds people make while they think, as models write them.
-const FILLERS: &[&str] = &["um", "umm", "uhm", "uh", "uhh", "er", "erm", "hm", "hmm", "mm", "mmm", "mhm", "ah", "eh", "äh", "ähm", "öh", "euh", "eh", "ehm"];
+const FILLERS: &[&str] = &["um", "umm", "uhm", "uh", "uhh", "er", "erm", "hm", "hmm", "mm", "mmm", "mhm", "ah", "eh", "äh", "ähm", "öh", "euh", "ehm"];
+/// Those of them that are words in other languages: um in German and
+/// Portuguese, er in German, Dutch and Danish.
+const WORDS_TOO: &[&str] = &["um", "er"];
+/// Common words that tell English from those languages.
+const ENGLISH: &[&str] = &["the", "and", "of", "to", "that", "you", "this", "with", "it's", "have", "are", "for", "we", "i'm", "is", "it"];
+const OTHERS: &[&str] = &["und", "ist", "nicht", "ich", "das", "der", "ein", "zu", "que", "não", "uma", "para", "é", "do", "da", "os", "het", "een", "niet", "ik", "og", "det", "ikke", "jeg", "at", "en", "de", "van", "sie", "wir", "es"];
 
 /// What to say of each word beside what it is: a filler, a word broken off,
 /// or one said again at once.
 pub fn marks(words: &[Word]) -> Vec<Option<Mark>> {
-    let bare = |w: &Word| w.text.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let bare: Vec<String> = words.iter().map(|w| w.text.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()).to_string()).collect();
+    // Of the words around one, which language they are more like.
+    let foreign = |i: usize| {
+        let around = &bare[i.saturating_sub(20)..(i + 20).min(bare.len())];
+        let of = |list: &[&str]| around.iter().filter(|w| list.contains(&w.as_str())).count();
+        of(OTHERS) > of(ENGLISH)
+    };
     (0..words.len())
         .map(|i| {
-            let word = bare(&words[i]);
+            let word = bare[i].as_str();
             let next = words.get(i + 1);
-            if FILLERS.contains(&word.as_str()) {
+            if FILLERS.contains(&word) && !(WORDS_TOO.contains(&word) && foreign(i)) {
                 Some(Mark::Filler)
             } else if words[i].text.ends_with(['-', '–', '—']) {
                 Some(Mark::BrokenOff)
-            } else if next.is_some_and(|n| bare(n) == word && n.start.saturating_sub(words[i].end) < RATE as usize) {
+            } else if next.is_some_and(|n| bare[i + 1] == word && n.start.saturating_sub(words[i].end) < RATE as usize) {
                 Some(Mark::Repeat)
             } else {
                 None
@@ -335,6 +347,16 @@ mod tests {
         let said = [word("Um,", 0, 100), word("I", 200, 300), word("I", 400, 500), word("wan-", 600, 700), word("want", 800, 900), word("it.", s, s + 10), word("It", 3 * s, 3 * s + 10)];
         let m = marks(&said);
         assert_eq!(m, [Some(Mark::Filler), Some(Mark::Repeat), None, Some(Mark::BrokenOff), None, None, None], "a repeat after a pause is another sentence");
+    }
+
+    #[test]
+    fn a_word_of_another_language_is_no_filler() {
+        let marked = |text: &str| marks(&text.split(' ').enumerate().map(|(i, w)| word(w, i * 9000, i * 9000 + 8000)).collect::<Vec<_>>()).iter().filter(|m| **m == Some(Mark::Filler)).count();
+        assert_eq!(marked("Er sagt, es ist nicht um neun, und ich bin um zehn da."), 0);
+        assert_eq!(marked("Isso é um dia que não tem um fim."), 0);
+        assert_eq!(marked("Er is een man die niet komt."), 0);
+        assert_eq!(marked("Um, I think er that is it, uh, and you know."), 3);
+        assert_eq!(marked("Ich, äh, bin um zehn da, und das ist, ähm, gut."), 2);
     }
 
     /// Hears speech where the sound is loud, and one word in each window.
