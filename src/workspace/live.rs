@@ -531,10 +531,63 @@ impl Workspace {
             // Found to be this media just now.
             let stamp = Self::size_and_time(&of.file).ok();
             let soon = soon.contains(&(of.media.clone(), first));
-            pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix, stamp, soon });
+            pieces.push(Piece { media: of.media, first, last, file: of.file, width: of.width, height: of.height, seek, matrix, stamp, soon, alone: false });
         }
-        self.small.want(pieces, near);
+        // Each of those takes a while. A clip that comes in before its own is there holds one picture of it, made first.
+        let mut near = near;
+        let mut alone = Vec::new();
+        if playing {
+            for (hash, source, shot) in self.live_soon(film, frame, within)? {
+                // The one that is next anyway is as quick.
+                let next = pieces.first().is_some_and(|p| p.media == hash);
+                if next || alone.iter().any(|p: &Piece| p.media == hash && (shot.0..=shot.1).contains(&p.first)) {
+                    continue;
+                }
+                if self.small.place(&hash, source, shot).is_some() || self.begun_with.nearest(&hash, source, shot).is_some() {
+                    continue;
+                }
+                let block = (hash, source.div_euclid(PIECE) * PIECE);
+                let Some(of) = pieces.iter().find(|p| p.key() == block) else { continue };
+                let Some(media) = film.library.get(&block.0) else { continue };
+                let one = Piece { media: block.0.clone(), first: source, last: source, file: of.file.clone(), width: of.width, height: of.height, seek: media.index.seek(source, source), matrix: of.matrix.clone(), stamp: None, soon: true, alone: true };
+                near.insert(one.key(), near.get(&block).copied().unwrap_or(0));
+                alone.push(one);
+            }
+        }
+        self.small.want(alone.into_iter().chain(pieces), near);
         Ok(())
+    }
+
+    /// The clips and mattes that play from small copies and show at `frame` or within so many frames after
+    /// it, those that come first at the start: their media, the source frame they begin with, and all they show.
+    fn live_soon(&self, film: &Film, frame: i64, within: i64) -> Result<Vec<(String, i64, (i64, i64))>> {
+        let tl = timeline::of(&film.state)?;
+        let mut out = Vec::new();
+        for (i, c) in tl.clips.iter().enumerate() {
+            let small = |matte: bool| self.from_small.contains(&(c.id.clone(), matte));
+            if !small(false) && !small(true) {
+                continue;
+            }
+            let (from, end) = (timeline::frame_at_or_after(tl, c.start)?, timeline::frame_at_or_after(tl, c.start.plus(c.duration)?)?);
+            let first = from.max(frame);
+            if first >= end || first > frame + within {
+                continue;
+            }
+            let Some(media) = film.library.get(&c.media) else { continue };
+            let at = |k: i64| c.frame_at(&media.index, Time::int(k).over(tl.frame_rate)?.minus(c.start)?.max(Time::ZERO));
+            let (a, now, b) = (at(from)?, at(first)?, at(end - 1)?);
+            if small(false) {
+                out.push((first, c.media.clone(), now, (a.min(b), a.max(b))));
+            }
+            if small(true) {
+                let of = |source: i64, k: i64| mask::matte_frame(tl, i, &film.library, source, k);
+                if let (Some((hash, a)), Some((_, now)), Some((_, b))) = (of(a, from)?, of(now, first)?, of(b, end - 1)?) {
+                    out.push((first, hash, now, (a.min(b), a.max(b))));
+                }
+            }
+        }
+        out.sort_by_key(|(first, ..)| *first);
+        Ok(out.into_iter().map(|(_, media, now, shot)| (media, now, shot)).collect())
     }
 
     /// Have the film's pictures read beside the preview, those nearest to `frame` first.

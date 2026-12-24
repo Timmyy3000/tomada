@@ -46,11 +46,14 @@ pub struct Piece {
     pub stamp: Option<(u64, SystemTime)>,
     /// The film that plays comes to it soon, and shows its clip from it. Any other gives way to the rest of the computer.
     pub soon: bool,
+    /// One picture by itself, for a clip to hold until its piece is there.
+    pub alone: bool,
 }
 
 impl Piece {
-    fn key(&self) -> (String, i64) {
-        (self.media.clone(), self.first)
+    /// What it is known by. A picture by itself is not the piece that begins with it.
+    pub fn key(&self) -> (String, i64) {
+        (self.media.clone(), if self.alone { -1 - self.first } else { self.first })
     }
 
     /// Whether the file is still the one it was.
@@ -300,7 +303,7 @@ impl Small {
     }
 
     /// Among the source frames `first ..= last` the last one before `frame` that is copied, or the first after it.
-    fn place(&self, media: &str, frame: i64, (first, last): (i64, i64)) -> Option<i64> {
+    pub fn place(&self, media: &str, frame: i64, (first, last): (i64, i64)) -> Option<i64> {
         let kept = self.desk.look();
         let of = kept.frames.keys().filter(|(m, f)| m == media && (first..=last).contains(f)).map(|(_, f)| *f);
         of.min_by_key(|f| (*f > frame, f.abs_diff(frame)))
@@ -374,7 +377,7 @@ fn work(desk: &Desk, shelf: Option<&Shelf>) {
                             continue;
                         }
                         let mut run = vec![piece];
-                        while run.len() < RUN {
+                        while run.len() < RUN && !run[0].alone {
                             let next = (run[0].media.clone(), run[0].first + run.len() as i64 * PIECE);
                             let Some(i) = kept.todo.iter().position(|p| p.key() == next) else { break };
                             run.extend(kept.todo.remove(i));
@@ -389,7 +392,7 @@ fn work(desk: &Desk, shelf: Option<&Shelf>) {
         };
         let mut jpegs: Option<Jpegs> = None;
         for (i, piece) in run.iter().enumerate() {
-            let there = shelf.and_then(|shelf| shelf.read(piece));
+            let there = shelf.filter(|_| !piece.alone).and_then(|shelf| shelf.read(piece));
             let found = there.is_some();
             let from: Box<dyn Iterator<Item = Vec<u8>> + '_> = match there {
                 Some(there) => {
@@ -435,7 +438,7 @@ fn work(desk: &Desk, shelf: Option<&Shelf>) {
                 // What failed is not coming: its clip goes back to its original.
                 kept.making.pop_front();
             }
-            if let Some(shelf) = shelf.filter(|_| !found && whole && piece.same()) {
+            if let Some(shelf) = shelf.filter(|_| !found && whole && !piece.alone && piece.same()) {
                 let _ = shelf.write(piece, &made);
             }
         }
@@ -480,7 +483,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("tomada-shelf-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let shelf = Shelf { dir: dir.join("copies"), most: 800 };
-        let piece = |media: &str, first: i64| Piece { media: media.into(), first, last: first + 2, file: "x.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None, soon: false };
+        let piece = |media: &str, first: i64| Piece { media: media.into(), first, last: first + 2, file: "x.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None, soon: false, alone: false };
         let jpegs = |n: u8| -> Vec<Arc<[u8]>> { [1, 90, 40].iter().map(|length| vec![n; *length].into()).collect() };
         assert!(shelf.read(&piece("a", 0)).is_none());
         shelf.write(&piece("a", 0), &jpegs(1)).unwrap();
@@ -511,7 +514,7 @@ mod tests {
     }
 
     fn piece(media: &str, first: i64) -> Piece {
-        Piece { media: media.into(), first, last: first + PIECE - 1, file: "not there.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None, soon: false }
+        Piece { media: media.into(), first, last: first + PIECE - 1, file: "not there.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None, stamp: None, soon: false, alone: false }
     }
 
     fn until(done: impl Fn() -> bool) {
@@ -531,6 +534,16 @@ mod tests {
         let near = |frame: i64, shot: (i64, i64)| small.place("a", frame, shot);
         assert_eq!((near(40, (0, 100)), near(150, (150, 300)), near(5, (5, 10))), (Some(11), Some(200), Some(10)));
         assert_eq!((near(40, (12, 100)), near(250, (201, 300)), small.place("b", 10, (0, 100))), (None, None, None));
+    }
+
+    #[test]
+    fn a_picture_by_itself_is_not_the_piece_it_is_in() {
+        let mut small = Small::default();
+        let one = Piece { last: 0, alone: true, ..piece("a", 0) };
+        assert!(one.key() != piece("a", 0).key());
+        small.want([one], HashMap::new());
+        until(|| small.desk.look().begun.len() == 1 && small.desk.look().making.is_empty());
+        assert!(small.coming("a", 0), "the piece is still to come");
     }
 
     #[test]
