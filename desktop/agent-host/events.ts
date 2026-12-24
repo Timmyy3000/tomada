@@ -76,11 +76,13 @@ export function failure(provider: ProviderId, message: string, keyed: boolean, m
 }
 
 /** Tomada tools that commit a revision. */
-const EDIT_TOOLS = new Set(["edit_apply", "edit_undo", "captions_make"]);
+const EDIT_TOOLS = new Set(["edit_apply", "edit_undo", "captions_make", "speech_tighten"]);
 
 /** The revision a Tomada edit returned, when `tool` is one. Null for any other tool. */
 export function landedRevision(server: string | undefined, tool: string, result: string): { revision?: number } | null {
   if (server !== TOMADA_SERVER || !EDIT_TOOLS.has(tool)) return null;
+  // It only lists, or found nothing to take out: the revision is the one that was there, and there is no new state.
+  if (tool === "speech_tighten" && !/"state_hash"\s*:/.test(result)) return null;
   const m = /"revision"\s*:\s*(\d+)/.exec(result);
   return m ? { revision: Number(m[1]) } : {};
 }

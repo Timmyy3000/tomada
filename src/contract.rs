@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.58.0";
+pub const CONTRACT_VERSION: &str = "0.59.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -2295,6 +2295,16 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         groups: Vec<String>,
     },
+    /// Take stretches of time out of the film, and move up what comes after
+    /// them. `clips` are cut there, with all that has to stay in step with
+    /// them; what else lies over a cut goes on through it and ends sooner.
+    /// `speech_tighten` does it at many places at once. Never stored: it comes to cuts and to
+    /// the places everything has then.
+    TakeOut {
+        /// `[start, end]` in timeline seconds, in order.
+        stretches: Vec<[Time; 2]>,
+        clips: Vec<String>,
+    },
     /// Link clips that belong together, or with `linked` false separate them:
     /// each then has a link of its own. No clip moves. A linked clip that is
     /// linked anew leaves those it was with. Clips linked at a distance keep it.
@@ -2898,6 +2908,37 @@ pub enum Request {
         #[serde(default)]
         replace: bool,
     },
+    /// Fillers and long pauses taken out of what was transcribed before, as one edit.
+    SpeechTighten {
+        project: String,
+        expected_revision: i64,
+        /// Default `main`.
+        #[serde(default)]
+        branch: Option<String>,
+        /// Only what this clip says. Default every clip that was transcribed.
+        #[serde(default)]
+        clip: Option<String>,
+        /// Only from here on, and before `end`, in timeline seconds.
+        #[serde(default)]
+        start: Option<Time>,
+        #[serde(default)]
+        end: Option<Time>,
+        /// The longest pause to leave between two words, in seconds. Default 0.5.
+        #[serde(default)]
+        pause: Option<f64>,
+        /// Default true. False: only pauses, and `words`.
+        #[serde(default)]
+        fillers: Option<bool>,
+        /// More to take out, as the person named it: a word or a few in a row.
+        #[serde(default)]
+        words: Vec<String>,
+        /// Timeline seconds: the filler or pause there stays.
+        #[serde(default)]
+        keep: Vec<f64>,
+        /// Only say what would go.
+        #[serde(default)]
+        list: bool,
+    },
     /// Copy a project and its original media into a new folder that can be
     /// moved, handed to someone else and edited there.
     ProjectExport {
@@ -3071,6 +3112,7 @@ pub const TOOLS: &[&str] = &[
     "render_compare",
     "timeline_export",
     "captions_make",
+    "speech_tighten",
     "captions_export",
     "project_export",
     "render_verify",
@@ -4314,6 +4356,48 @@ pub struct CaptionsMade {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_transcribed: Vec<String>,
     /// What to tell the person of all captions made this way.
+    pub note: String,
+    pub credit: String,
+}
+
+/// What to take out of a talk. See [`Request::SpeechTighten`].
+#[derive(Clone, Debug, Default)]
+pub struct TightenOrder {
+    pub clip: Option<String>,
+    pub start: Option<Time>,
+    pub end: Option<Time>,
+    pub pause: Option<f64>,
+    pub fillers: Option<bool>,
+    pub words: Vec<String>,
+    pub keep: Vec<f64>,
+    pub list: bool,
+}
+
+/// What was taken out of a talk, or would be, and what was left in.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Tightened {
+    pub revision: i64,
+    /// Absent when nothing was changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_hash: Option<String>,
+    pub summary: String,
+    /// `[what, start, end, now]`: the words, or `pause`, from when to when on
+    /// the timeline as it was, and where that cut is afterwards, in
+    /// thousandths of a second.
+    pub out: Vec<(String, i64, i64, i64)>,
+    /// `[what, start, end, why, clip]`: what was left in, where it is on the
+    /// timeline at `revision`, and the clip that says it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<(String, i64, i64, String, String)>,
+    /// Rows of both that are not here.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub more: usize,
+    /// Files heard here that were not transcribed yet: nothing is known of what they say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_transcribed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// What to tell the person of all cuts made this way.
     pub note: String,
     pub credit: String,
 }

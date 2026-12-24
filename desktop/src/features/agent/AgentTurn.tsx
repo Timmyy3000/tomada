@@ -51,6 +51,7 @@ const STEP_LABEL: Record<string, string> = {
   transcribe: "Listen to what is said",
   guide: "Read the guide",
   captions_make: "Make captions",
+  speech_tighten: "Take out ums and pauses",
   Read: "Read a file",
   Glob: "Find files",
   Grep: "Search files",
@@ -58,15 +59,20 @@ const STEP_LABEL: Record<string, string> = {
   "file change": "Change files",
   "web search": "Search the web",
 };
+/** Where the tool alone doesn't say what the call is for. */
+const DOES_LABEL: Record<NonNullable<AgentStep["does"]>, string> = { list: "Find ums and pauses", take_out: "Cut out a stretch" };
 /** Tools that only look. Any other may have changed something, also when it failed or was cut off. */
 const LOOKS = new Set(
   "project_status project_watch project_unwatch timeline_inspect timeline_diff layer_inspect history_list media_verify media_peaks media_silences audio_measure audio_prewarm render_png render_sheet render_range render_compare render_verify render_audio render_pcm_window cache_status app_session guide transcribe Read Glob Grep".split(" "),
 );
+/** It only listed, or it is done: an edit it made would be counted. */
+const cutNothing = (s: AgentStep) => s.does === "list" || (s.tool === "speech_tighten" && s.state === "done");
 /** Whether asking the same again can't do something twice. */
-export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => LOOKS.has(s.tool) && (!s.server || s.server === "tomada"));
+export const changedNothing = (a: AgentActivity) => a.edits === 0 && a.steps.every((s) => (LOOKS.has(s.tool) || cutNothing(s)) && (!s.server || s.server === "tomada"));
 
 /** A tool missing from the map: its own name, in sentence case. */
-const stepLabel = (s: AgentStep) => STEP_LABEL[s.tool] ?? s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
+const knownLabel = (s: AgentStep) => (s.does ? DOES_LABEL[s.does] : STEP_LABEL[s.tool]);
+const stepLabel = (s: AgentStep) => knownLabel(s) ?? s.tool.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
 /** The same step while it runs: "Render a frame" becomes "Rendering a frame", "Cut out a person" "Cutting out a person". */
 const running = (label: string) => label.replace(/^(\w+)( .*)$/, (_, verb: string, rest: string) => `${verb.replace(/e$/, "").replace(/^(Cut|Run|Stop)$/, (v) => v + v.at(-1))}ing${rest}`);
@@ -75,7 +81,7 @@ const running = (label: string) => label.replace(/^(\w+)( .*)$/, (_, verb: strin
 function workingLabel(a: AgentActivity, hasText: boolean): string {
   if (a.asks.some((q) => !q.answer)) return "Waiting for your answer";
   const step = a.steps.findLast((s) => s.state === "running");
-  if (step) return step.tool in STEP_LABEL ? running(STEP_LABEL[step.tool]!) : stepLabel(step);
+  if (step) return knownLabel(step) ? running(stepLabel(step)) : stepLabel(step);
   return hasText ? "Writing" : "Thinking";
 }
 

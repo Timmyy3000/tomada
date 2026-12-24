@@ -31,6 +31,7 @@ use crate::effects::look::{self, Step};
 use crate::timeline::{self, Library, Placed, Stack};
 use crate::{cutout, groups, locks, mask, order, audio, export, image, media, limiter, listen, peaks, take::{Take, BLOCK}, resample, shape, stall, store, svg, text, timing, whole};
 
+mod brief;
 mod effects;
 mod landed;
 mod live;
@@ -39,6 +40,7 @@ mod cueing;
 mod sheet;
 mod speech;
 mod start;
+mod tightening;
 pub use sheet::Moments;
 
 pub use live::Film;
@@ -6686,14 +6688,22 @@ impl Workspace {
             Request::CaptionsMake { project, expected_revision, branch, clip, start, end, line, words, replace } => {
                 out(self.captions_make_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &CaptionOrder { clip, start, end, line, words, replace })?)
             }
+            Request::SpeechTighten { project, expected_revision, branch, clip, start, end, pause, fillers, words, keep, list } => {
+                out(self.speech_tighten_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, &TightenOrder { clip, start, end, pause, fillers, words, keep, list })?)
+            }
             Request::MediaSilences { project, media, start_s, end_s, threshold_db, min_duration_s } => out(self.media_silences(&project, &media, start_s, end_s, threshold_db, min_duration_s)?),
             Request::BranchCreate { project, name, revision } => out(self.branch_create(&project, &name, revision)?),
             Request::EditApply { project, expected_revision, ops, batch_id, label, branch } => {
                 let (branch, author) = (branch.as_deref().unwrap_or(store::MAIN), self.author.clone());
                 let made = |conn: &mut Connection| store::commit_seen(conn, branch, expected_revision, &ops, batch_id.as_deref(), label.as_deref(), author.as_deref());
-                let (commit, states) = self.committing(&project, made, |c| c.0.revision)?;
-                let (layers, more_layers) = self.where_landed(&project, &commit, states);
-                out(Applied { commit, layers, more_layers })
+                let (commit, seen) = self.committing(&project, made, |c| c.0.revision)?;
+                let brief = brief::ops(&ops, &commit, seen.as_ref());
+                let (layers, more_layers) = self.where_landed(&project, &commit, seen.map(|s| s.0));
+                let mut reply = out(Applied { commit, layers, more_layers })?;
+                if let Some(ops) = brief {
+                    reply["ops"] = ops;
+                }
+                Ok(reply)
             }
             Request::EditUndo { project, expected_revision, branch, to: Some(to), batch_id } => out(self.edit_restore_on(&project, branch.as_deref().unwrap_or(store::MAIN), expected_revision, to, batch_id.as_deref())?),
             Request::EditUndo { to: None, batch_id: Some(_), .. } => Err(Error::new(Code::InvalidRequest, "batch_id goes with to; an undo of the newest edit takes none")),

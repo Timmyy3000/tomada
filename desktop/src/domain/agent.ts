@@ -1,5 +1,5 @@
 import type { ProviderEvent } from "../../agent-host/events";
-import type { AgentActivity, ChatMessage } from "./types";
+import type { AgentActivity, AgentStep, ChatMessage } from "./types";
 
 /** An agent reply before its first event: working, nothing done yet. */
 export function agentReply(id: string, at: number): ChatMessage {
@@ -7,6 +7,14 @@ export function agentReply(id: string, at: number): ChatMessage {
 }
 
 const ENDED: Record<"completed" | "interrupted" | "failed", AgentActivity["status"]> = { completed: "done", interrupted: "stopped", failed: "failed" };
+
+/** See AgentStep.does. */
+function does(tool: string, input: unknown): AgentStep["does"] {
+  const { list, ops } = (input ?? {}) as { list?: unknown; ops?: unknown };
+  if (tool === "speech_tighten" && list === true) return "list";
+  if (tool === "edit_apply" && Array.isArray(ops) && ops.length > 0 && ops.every((o) => (o as { op?: unknown } | null)?.op === "take_out")) return "take_out";
+  return undefined;
+}
 
 /** One provider event applied to the reply it belongs to. */
 export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
@@ -16,12 +24,14 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
   switch (e.type) {
     case "text.delta":
       return { ...m, text: m.text + e.text };
-    case "tool.started":
+    case "tool.started": {
+      const what = e.server === "tomada" ? does(e.name, e.input) : undefined;
       // Text after a tool starts a new paragraph: progress before it doesn't run into the answer.
       return {
-        ...activity({ steps: [...a.steps, { id: e.toolId, tool: e.name, ...(e.server ? { server: e.server } : {}), state: "running" }] }),
+        ...activity({ steps: [...a.steps, { id: e.toolId, tool: e.name, ...(e.server ? { server: e.server } : {}), ...(what ? { does: what } : {}), state: "running" }] }),
         text: m.text && !m.text.endsWith("\n\n") ? `${m.text.trimEnd()}\n\n` : m.text,
       };
+    }
     case "tool.finished":
       return activity({ steps: a.steps.map((s) => (s.id === e.toolId ? { ...s, state: e.ok ? "done" : "failed", ...(e.error ? { error: e.error } : {}) } : s)) });
     case "approval.needed":

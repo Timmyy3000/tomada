@@ -100,7 +100,7 @@ impl Real {
     /// Have the models in place, downloaded if `download` says the user agreed, and open them.
     pub fn open(download: &crate::contract::Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<Real> {
         let dir = models::have(&SPEECH, download, progress, cancelled)?;
-        memory::room(&MEMORY, memory::free())?;
+        memory::wait_for_room(&MEMORY)?;
         models::load(&dir)?;
         Ok(Real { voice: session(&dir, VOICE)?, parakeet: None, dir })
     }

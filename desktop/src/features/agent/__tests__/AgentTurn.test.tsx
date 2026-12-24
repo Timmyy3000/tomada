@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { demoAgentTurn } from "../../../adapter/fixtures";
 import { createEditorStore, StoreContext } from "../../../state/store";
+import { agentReply, applyAgentEvent } from "../../../domain/agent";
 import type { AgentActivity } from "../../../domain/types";
 import { AgentPanel } from "../AgentPanel";
 import { AgentTurn } from "../AgentTurn";
@@ -113,10 +114,33 @@ describe("an agent turn in the panel", () => {
     }
   });
 
+  it("says whether ums are only looked for or taken out, and names a stretch cut out of the film", () => {
+    const start = (name: string, input: unknown) => applyAgentEvent(agentReply("m", Date.now()), { type: "tool.started", turnId: "t", toolId: "s", name, server: "tomada", input });
+    const out = { op: "take_out", stretches: [["1", "2"]], clips: ["talk"] };
+    for (const [name, input, says] of [
+      ["speech_tighten", { list: true }, "Finding ums and pauses"],
+      ["speech_tighten", { list: false }, "Taking out ums and pauses"],
+      ["edit_apply", { ops: [out, out] }, "Cutting out a stretch"],
+      ["edit_apply", { ops: [out, { op: "remove_clip", id: "b" }] }, "Editing the timeline"],
+      ["edit_apply", { ops: [] }, "Editing the timeline"],
+    ] as const) {
+      const message = start(name, input);
+      const { unmount } = render(
+        <StoreContext.Provider value={createEditorStore(new FixtureClient({}))}>
+          <AgentTurn message={{ ...message, activity: message.activity! }} />
+        </StoreContext.Provider>,
+      );
+      expect(screen.getByRole("status")).toHaveTextContent(says);
+      unmount();
+    }
+  });
+
   it("offers to try again only after a turn that changed nothing, and sends the same request", async () => {
     const failed = { type: "turn.done", turnId: "t", status: "failed", error: "Lost." } as const;
     const step = (name: string) => ({ type: "tool.started", turnId: "t", toolId: name, name, server: "tomada" }) as const;
     const landed = { type: "edit.landed", turnId: "t", toolId: "e", tool: "edit_apply", revision: 2 } as const;
+    const tighten = (input: object) => ({ ...step("speech_tighten"), input }) as const;
+    const finished = (toolId: string) => ({ type: "tool.finished", turnId: "t", toolId, ok: true }) as const;
     for (const [did, again] of [
       [[], true],
       [[step("timeline_inspect")], true],
@@ -125,6 +149,11 @@ describe("an agent turn in the panel", () => {
       [[step("edit_apply")], false], // cut off: it may have landed
       [[step("timeline_inspect"), landed], false],
       [[step("shell")], false],
+      [[tighten({ list: true })], true],
+      [[tighten({})], false], // cut off
+      [[tighten({}), finished("speech_tighten")], true], // found nothing to take out
+      [[tighten({}), finished("speech_tighten"), landed], false],
+      [[{ ...step("edit_apply"), input: { ops: [{ op: "take_out" }] } }], false],
     ] as const) {
       const store = createEditorStore(new FixtureClient({ agentTurn: [...did, failed], transcribeTick: 1 }));
       await store.getState().openProject("p-walkthrough");

@@ -70,6 +70,13 @@ describe("Claude through the Agent SDK", () => {
     expect(landedRevision("tomada", "transcribe", '{"revision":7}')).toBeNull();
   });
 
+  it("counts taking ums out as an edit only when something was cut", () => {
+    expect(landedRevision("tomada", "speech_tighten", '{"out":[["um",1200,1500,1200]],"revision":8,"state_hash":"ab"}')).toEqual({ revision: 8 });
+    // Listed, or nothing to take out: the revision is the one that was there.
+    expect(landedRevision("tomada", "speech_tighten", '{"out":[["um",1200,1500,1200]],"revision":7,"summary":"1 um would go"}')).toBeNull();
+    expect(landedRevision("tomada", "edit_apply", '{"ops":[{"op":"take_out","changed":{"clips":3},"new_clips":["a"]}],"revision":9,"state_hash":"ab"}')).toEqual({ revision: 9 });
+  });
+
   it("maps a turn to the event stream: text, a Tomada edit that landed, the end", async () => {
     const { run } = fakeQuery(async function* () {
       yield text("Cutting ");

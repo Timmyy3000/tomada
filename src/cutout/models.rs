@@ -572,7 +572,7 @@ impl Real {
     pub fn open(dir: &Path, on_card: bool) -> Result<Real> {
         let card = card().filter(|_| on_card);
         if card.is_none() {
-            memory::room(&MEMORY, memory::free())?;
+            memory::wait_for_room(&MEMORY)?;
         }
         load(dir)?;
         let load = |file, sizes, on_card| load_model(dir, card.as_ref().filter(|_| on_card).map(|c| c.0), file, sizes);

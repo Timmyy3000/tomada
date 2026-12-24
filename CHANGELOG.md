@@ -4,6 +4,11 @@
 
 - **The sound goes on while you edit.** An edit during playback no longer stops it for a moment: the old sound plays until the new one is ready and passes into it without a click, and an edit that changes no sound, such as a caption's words, leaves it alone. This is where Tomada mixes the sound itself, as in a film with a clip at another speed.
 
+## Unreleased, with contract 0.59.0
+
+- **Ums and long pauses go in one step.** `speech_tighten` takes the fillers `transcribe` heard out of a clip, a stretch or the film, and shortens pauses longer than you like. It cuts only where it is quiet, never through a word, and says what went and what it left in. It can show the list first. Picture, sound, captions and titles stay together, and one undo brings all of it back. See [speech](docs/speech.md#ums-and-long-pauses).
+- On a Mac, `transcribe` and `matte_make` ask for about two seconds how much memory is free before they refuse for too little: the number is too low for a moment while the system makes room.
+
 ## Unreleased, with contract 0.58.0
 
 - **Real logos.** An SVG may have linear and radial gradients, rectangles with round corners, circles and the other shapes, faded groups, `<use>`, clip paths, masks of solid shapes, and colours set by class, as Figma, Illustrator and Inkscape write them. It is drawn as a browser draws it and stays sharp at any size. Text, soft masks, filters and pictures inside one are still refused by name. See [the SVG subset](docs/editable-type.md#the-svg-subset).
