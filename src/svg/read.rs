@@ -991,7 +991,7 @@ impl<'a, 'd> Reader<'a, 'd> {
                 if !(w > 0.0 && h > 0.0) {
                     return Ok(());
                 }
-                if !matches!(its.get("overflow"), Some("visible" | "auto")) {
+                if its.get("overflow") != Some("visible") {
                     let window = vec![Cmd::Move(0.0, 0.0), Cmd::Line(w, 0.0), Cmd::Line(w, h), Cmd::Line(0.0, h), Cmd::Close];
                     self.cut(node, ClipPath { parts: Arc::new(vec![(window, IDENTITY, false)]), to: pass.transform, of_box: false }, &mut pass.clips)?;
                 }

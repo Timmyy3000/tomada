@@ -333,3 +333,43 @@ fn a_cut_drawing_moves_whole() {
     let f = s.frame(5);
     assert!(at(&f, 30, 30) == [0, 0, 204] && at(&f, 49, 30) == [0, 0, 204] && at(&f, 51, 30) != [0, 0, 204]);
 }
+
+/// Where a review found other pictures than a browser's. Each box is that of the colour in Chromium's picture of the same file.
+#[test]
+fn boxes_are_where_a_browser_has_them() {
+    let mut s = Studio::new("boxes");
+    for (inner, [x0, y0, x1, y1]) in [
+        // A symbol is cut to the room its <use> has, or it has itself, from where both say.
+        (r##"<symbol id="s"><rect x="-20" y="-20" width="80" height="80" fill="#c00"/></symbol><use href="#s" x="20" y="10" width="50" height="30"/>"##, [20, 10, 70, 40]),
+        (r##"<symbol id="s" x="20" y="10" width="30" height="30"><rect x="-10" y="-10" width="80" height="80" fill="#c00"/></symbol><use href="#s" x="10" y="10"/>"##, [30, 20, 60, 50]),
+        (r##"<symbol id="s" style="width:30px;overflow:auto"><rect width="80" height="80" fill="#c00"/></symbol><use href="#s" height="20"/>"##, [0, 0, 80, 20]),
+        (r##"<symbol id="s" overflow="visible"><rect width="30" height="20" fill="#c00"/></symbol><use href="#s" x="40" y="30" width="5" height="5"/>"##, [40, 30, 70, 50]),
+        // The clip path of a <use> goes with it.
+        (r##"<clipPath id="c"><rect width="30" height="20"/></clipPath><defs><rect id="r" width="60" height="60" fill="#c00"/></defs><use href="#r" x="25" y="35" clip-path="url(#c)"/>"##, [25, 35, 55, 55]),
+        // One counted in the box is moved in the units of what it cuts: 10 and 5, then half of 80 by 40.
+        (r##"<clipPath id="c" clipPathUnits="objectBoundingBox" transform="translate(10 5)"><rect width=".5" height=".5"/></clipPath><rect x="10" y="10" width="80" height="40" fill="#c00" clip-path="url(#c)"/>"##, [20, 15, 60, 35]),
+        (r##"<g fill="#c00"><rect x="10" y="10" width="20" height="20" fill="blue" style="fill:inherit"/></g>"##, [10, 10, 30, 30]),
+        (r##"<g color="#c00"><linearGradient id="g"><stop stop-color="currentColor"/><stop offset="1" stop-color="currentColor"/></linearGradient></g><rect color="blue" x="10" y="10" width="20" height="20" fill="url(#g)"/>"##, [10, 10, 30, 30]),
+    ] {
+        let f = s.drawn(inner);
+        for y in 0..H {
+            for x in 0..W {
+                let want = if (x0..x1).contains(&x) && (y0..y1).contains(&y) { [0xcc, 0, 0] } else { [255; 3] };
+                assert!(near(&at(&f, x, y), &want, 1), "{inner} at {x}, {y}: {:?}", at(&f, x, y));
+            }
+        }
+    }
+    // Affinity says the rule of its clip paths once, on the whole file.
+    let ring = r##"<g style="fill-rule:evenodd;clip-rule:evenodd"><clipPath id="c"><path d="M10 10H90V50H10ZM30 20H70V40H30Z"/></clipPath><rect width="100" height="60" fill="#c00" clip-path="url(#c)"/></g>"##;
+    let f = s.drawn(ring);
+    assert_eq!((at(&f, 20, 30), at(&f, 50, 30), at(&f, 5, 30)), ([0xcc, 0, 0], [255; 3], [255; 3]));
+    // A new outline has a new box, and the clip path counts in that.
+    s.add(r##"<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath><path id="p" d="M0 0H40V20H0Z" fill="#c00" clip-path="url(#c)"/>"##);
+    s.edit(json!([{ "op": "update_path", "layer": "logo", "path": "p", "d": "M20 0H100V20H20Z" }]));
+    let f = s.frame(0);
+    assert_eq!((at(&f, 19, 10), at(&f, 20, 10), at(&f, 59, 10), at(&f, 60, 10)), ([255; 3], [0xcc, 0, 0], [0xcc, 0, 0], [255; 3]));
+    // Hundreds of small paths in one round clip path, larger than in the file.
+    let many: String = (0..900).map(|i| format!("<path d=\"M{} {}c2 -3 5 -3 6 0c3 2 3 5 0 6c-2 3 -5 3 -6 0c-3 -2 -3 -5 0 -6z\"/>", i % 45 * 2, i / 45 * 3)).collect();
+    let svg = s.import(&format!(r##"<clipPath id="c"><circle cx="50" cy="30" r="28"/></clipPath><g clip-path="url(#c)">{many}</g>"##));
+    s.edit(json!([{ "op": "add_vector", "id": "many", "svg": svg, "x": 0, "y": 0, "scale": 2.1, "start": 0, "duration": 3 }]));
+}

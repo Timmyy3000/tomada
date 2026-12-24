@@ -85,6 +85,15 @@ fn enters(e: &Edge, r: &Rect) -> bool {
     e.y0 < r.y1 && e.y1 > r.y0 && e.x0.min(e.x1) < r.x1 && e.x0.max(e.x1) > r.x0
 }
 
+/// Whether a level edge of the clip crosses a box that none of these enter:
+/// at some height in it another number of them goes on than came.
+fn level(left: &[Edge], r: &Rect) -> bool {
+    let ends = left.iter().flat_map(|e| [(e.y0, e.of, e.way as i64), (e.y1, e.of, -(e.way as i64))]);
+    let mut ends: Vec<(f64, u32, i64)> = ends.filter(|(y, ..)| r.y0 < *y && *y < r.y1).collect();
+    ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    ends.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)).any(|same| same.iter().map(|e| e.2).sum::<i64>() != 0)
+}
+
 /// What is left of a shape.
 pub enum Left {
     /// All of it: draw it as if there were no clip.
@@ -104,7 +113,7 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
     budget.take(1 + upper / 8)?;
     let mut all: Vec<Edge> = clip.edges[..upper].iter().filter(|e| e.y1 > bounds.y0 && e.x0.min(e.x1) < bounds.x1).copied().collect();
     let mut windings = vec![0i64; clip.rules.len() + 1];
-    if !all.iter().any(|e| enters(e, &bounds)) {
+    if !all.iter().any(|e| enters(e, &bounds)) && !level(&all, &bounds) {
         // The clip has no edge there: it holds all of the shape or none.
         let (x, y) = ((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
         all.iter().filter(|e| e.y0 <= y && y < e.y1 && e.at(y) < x).for_each(|e| windings[e.of as usize] += e.way as i64);
@@ -116,8 +125,8 @@ pub fn cut(shape: &Shape, clip: &Clip, budget: &mut Budget) -> Option<Left> {
     // The bands: only as far down and up as the shape goes.
     let mut heights: Vec<f64> = all.iter().flat_map(|e| [e.y0, e.y1]).collect();
     for (i, a) in all.iter().enumerate() {
-        // Where those left of the shape cross changes nothing in it.
-        if a.x0.max(a.x1) <= bounds.x0 {
+        // Where those left of the shape cross changes nothing in it. Its own left side is not left of it.
+        if a.x0.max(a.x1) < bounds.x0 {
             continue;
         }
         let (left, right) = (a.x0.min(a.x1), a.x0.max(a.x1));
@@ -270,11 +279,16 @@ mod tests {
         // What is held whole is left as it is.
         let circle = "M0 5A5 5 0 1 1 10 5A5 5 0 1 1 0 5Z";
         assert_eq!(cut(of(circle), &[(of("M0 0H10V10H0Z"), false)]).segs, of(circle).segs);
+        // A slope that begins left of the shape and ends in it.
+        is(&[(of("M-5 0L5 10H-5Z"), false)], 12.5, "across its left side");
         // Parity of the shape goes on in the cut one.
         let ring = cut(of("M0 0H10V10H0ZM2 2H8V8H2Z"), &[(of("M0 0H5V10H0Z"), false)]);
         let mut row: Vec<(f64, f64)> = ring.segs.iter().filter(|s| s[1].min(s[3]) < 5.0 && s[1].max(s[3]) > 5.0).map(|s| (s[0], (s[3] - s[1]).signum())).collect();
         row.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(row.iter().map(|r| r.0).collect::<Vec<_>>(), [0.0, 2.0, 5.0, 5.0]);
+        // As wide as the shape, only its level side cuts.
+        assert_eq!(area(&cut(of("M0 0H10V10H0Z"), &[(of("M0 0H20V4H0Z"), false)])).1, [0.0, 0.0, 10.0, 4.0]);
+        assert_eq!(area(&cut(of("M0 0H10V10H0Z"), &[(of("M-5 6H10V20H-5Z"), false)])).1, [0.0, 6.0, 10.0, 10.0]);
     }
 
     /// A star that crosses itself everywhere has more bands than anyone waits for, and says so soon.
@@ -299,13 +313,33 @@ mod tests {
             // On a coarse grid, so that points and sides often fall on each other.
             ((seed >> 40) % 12) as f64
         };
-        for _ in 0..400 {
-            let mut path = || (0..6).map(|i| format!("{}{} {}", if i % 3 == 0 { "M" } else { "L" }, next(), next())).collect::<Vec<_>>().concat();
-            let (shape, clip) = (of(&path()), [(of(&path()), false), (of(&path()), true)]);
+        for n in 0..1000 {
+            // Every other one of level and upright sides only, which lie beside each other as often as not.
+            let mut path = |square: bool| {
+                (0..6).map(|i| {
+                    let (x, y, w, h) = (next(), next(), next(), next());
+                    match (square, i) {
+                        (true, 0 | 1) => format!("M{x} {y}h{w}v{h}h-{w}Z"),
+                        (true, _) => String::new(),
+                        _ => format!("{}{x} {y}", if i % 3 == 0 { "M" } else { "L" }),
+                    }
+                }).collect::<Vec<_>>().concat()
+            };
+            let (shape_path, clips) = (path(n % 2 == 0), [path(n % 2 == 0), path(n % 2 == 0)]);
+            let (shape, clip) = (of(&shape_path), [(of(&clips[0]), false), (of(&clips[1]), true)]);
             let out = cut(shape, &clip);
             for y in (0..240).map(|i| i as f64 / 20.0 + 0.013) {
                 let around: i64 = edges(&out, 0).filter(|e| e.y0 <= y && y < e.y1).map(|e| e.way as i64).sum();
                 assert_eq!(around, 0, "at {y}");
+            }
+            // Everywhere it winds round as often as the shape does, where the clip is.
+            let (before, held) = (of(&shape_path), [(of(&clips[0]), false), (of(&clips[1]), true)]);
+            let winds = |s: &Shape, x: f64, y: f64| edges(s, 0).filter(|e| e.y0 <= y && y < e.y1 && e.at(y) < x).map(|e| e.way as i64).sum::<i64>();
+            for (x, y) in (0..400).map(|i| ((i % 20) as f64 * 0.6 + 0.137, (i / 20) as f64 * 0.6 + 0.071)) {
+                let inside = held.iter().any(|(s, even_odd)| if *even_odd { winds(s, x, y) % 2 != 0 } else { winds(s, x, y) != 0 });
+                // Heights are put on steps of 1/256, so right beside an edge it can be either.
+                let beside = [&before, &held[0].0, &held[1].0].iter().any(|s| edges(s, 0).any(|e| e.y0 - 0.01 <= y && y <= e.y1 + 0.01 && [-0.01, 0.0, 0.01].iter().any(|d| (e.at(y + d) - x).abs() < 0.02)));
+                assert!(beside || winds(&out, x, y) == if inside { winds(&before, x, y) } else { 0 }, "{shape_path} by {clips:?} at {x}, {y}");
             }
             // With its level edges it is closed however it is turned.
             let mut turned = Shape::new();
