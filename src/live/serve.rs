@@ -687,7 +687,7 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             opened.compile(ws, &to.film, || desk.past(id));
         }
         // A decoder that has no picture yet has until the clock is here.
-        while !start && ws.live_starting() && opened.way.at(desk) < k && !desk.past(id) && !ws.live_there(&to.film, i64::from(k)) {
+        while !start && ws.live_starting() && opened.way.at(desk) < k && !desk.past(id) && !ws.live_ready(&to.film, i64::from(k)) {
             stall::stage("the first frame of a decoder");
             std::thread::sleep(Duration::from_millis(2));
         }

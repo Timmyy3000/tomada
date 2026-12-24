@@ -426,6 +426,14 @@ impl Workspace {
         self.warm.there(&wants)
     }
 
+    /// Whether no decoder that `frame` is read from has yet to give its first picture. One that is not
+    /// open counts as ready: nothing comes of waiting for it.
+    pub fn live_ready(&mut self, film: &Film, frame: i64) -> bool {
+        let Ok(shown) = self.live_shown(film, frame, frame + 1, false) else { return true };
+        // As far on as the frame itself looks for one, not only right where it was opened.
+        self.warm.there(&self.live_wants(&shown, frame))
+    }
+
     /// Open the clips that come in within two seconds after `frame`, so that
     /// playing on does not wait for them. Stops when `stop` says so. A clip
     /// that cannot be opened is left for the frame that needs it to report.

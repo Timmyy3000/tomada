@@ -634,11 +634,14 @@ fn a_leap_there_is_no_room_for_starts_nothing() {
         assert!(ws.live_asks() && began.elapsed().as_secs() < 20);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    // Just opened, they have no picture yet: neither for that place nor for one some frames further on.
+    assert!(!ws.live_there(&film, 60) && !ws.live_ready(&film, 66));
     while !ws.live_there(&film, 60) {
         assert!(began.elapsed().as_secs() < 20);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (4, 4));
+    assert!(ws.live_ready(&film, 66));
     ws.live_frame(&film, 60, (W, H)).unwrap();
     assert_eq!(ws.frame_decoders_started(), 4, "those are the ones it goes on with");
 }
