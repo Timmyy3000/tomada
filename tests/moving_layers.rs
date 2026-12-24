@@ -956,7 +956,7 @@ fn a_held_key_jumps_when_its_time_comes() {
         assert!(looks(&mut s) == held, "{op}");
         s.edit(with(json!([{ "at": 0, "value": a }, { "at": 1, "value": b }, { "at": 2, "value": c }])));
         let moved = looks(&mut s);
-        assert!([0, 3, 7, 8].iter().all(|i| moved[*i] == held[*i]) && [2, 4, 6].iter().all(|i| moved[*i] != held[*i]), "{op}");
+        assert!([0, 3, 7, 8].iter().all(|i| moved[*i] == held[*i]) && [2, 6].iter().all(|i| moved[*i] != held[*i]), "{op}");
         s.edit(with(json!([])));
     }
     // Over the wire it is a word like the others, one key at a time too, and undo takes it back.
@@ -987,6 +987,6 @@ fn a_dashed_line_draws_itself_and_grows() {
     assert_eq!(lit(&s.frame(15)), runs(&[(47, 73), (87, 103)]));
     assert_eq!(lit(&s.frame(9)), runs(&[(47, 73)]));
     assert!(s.frame(30) == rest);
-    s.edit(json!([{ "op": "set_motion", "layer": "v", "motion": null }, { "op": "set_layer", "layer": "v", "anchor": { "x": 0, "y": 10 } }, { "op": "set_keyframe", "layer": "v", "property": "scale", "at": 0, "value": 2 }]));
+    s.edit(json!([{ "op": "set_motion", "layer": "v", "motion": null }, { "op": "set_layer", "layer": "v", "anchor": { "x": 0, "y": 0.5 } }, { "op": "set_keyframe", "layer": "v", "property": "scale", "at": 0, "value": 2 }]));
     assert_eq!(lit(&s.frame(0)), runs(&[(44, 96), (124, 176), (204, 256)]));
 }

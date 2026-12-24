@@ -67,7 +67,7 @@ fn left_behind(before: &State, after: &State) -> Option<String> {
     let kept = track.cues.iter().filter(|c| cues.iter().any(|b| (&b.id, b.start, b.end) == (&c.id, c.start, c.end)));
     let left: Vec<&Cue> = kept.filter(|c| lost(c.start) || middle(c)).collect();
     let first = left.first()?;
-    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue", left.len(), first.start))
+    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue: the words stay, only the times change", left.len(), first.start))
 }
 
 fn hardened(clip: &Clip) -> bool {
