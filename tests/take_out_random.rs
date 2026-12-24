@@ -13,7 +13,7 @@ use std::process::Command;
 use serde_json::{json, Value};
 use tomada::speech::{parakeet::Said, Ear};
 use tomada::timeline::value_at;
-use tomada::{audio, CacheConfig, Clip, KeyValue, Keyframes, Layer, SpeechOrder, State, TightenOrder, Time, Workspace};
+use tomada::{audio, CacheConfig, Clip, KeyValue, Keyframes, Layer, SpeechOrder, State, Stream, TightenOrder, Time, Workspace};
 
 const RATE: usize = 16000;
 const RATES: [(i64, i64); 4] = [(25, 1), (30, 1), (30000, 1001), (24000, 1001)];
@@ -310,8 +310,10 @@ fn build(film: &mut Film, d: &mut Dice) -> Vec<String> {
         from += lasts + d.of(&[0, 40, 900]);
     }
     if d.one_in(3) {
-        film.edit(json!({ "op": "group_range", "group": "part", "start": secs(d.int(0, film_ms / 2)), "end": secs(film_ms) }));
+        film.edit(json!({ "op": "group_range", "group": "part", "start": secs(d.int(0, film_ms / 2)), "end": secs(d.of(&[film_ms, film_ms * 3 / 4])), "split": d.one_in(2) }));
     }
+    // Also those that a group cut in two.
+    talks = film.state().timeline.unwrap().clips.iter().filter(|c| c.stream == Stream::Audio && talks.iter().any(|t| c.id.starts_with(t.trim_end_matches("-sound")) && c.track == 0)).map(|c| c.id.clone()).collect();
     talks.retain(|t| film.state().timeline.unwrap().clips.iter().any(|c| c.id == *t));
     talks
 }
@@ -471,7 +473,7 @@ fn film<'a>(desk: &'a mut Desk, seed: u64, d: &mut Dice) -> Film<'a> {
 #[test]
 fn a_film_away_from_the_cuts_is_what_it_was() {
     let mut desk = Desk::new("any");
-    let (mut done, mut refused) = (0, std::collections::BTreeMap::<String, usize>::new());
+    let (mut done, mut again, mut refused) = (0, 0, std::collections::BTreeMap::<String, usize>::new());
     for seed in seeds(25) {
         let d = &mut Dice::new(seed + 1);
         let mut film = film(&mut desk, seed, d);
@@ -479,8 +481,8 @@ fn a_film_away_from_the_cuts_is_what_it_was() {
         if talks.is_empty() {
             continue;
         }
-        let old = film.state();
-        let tl = old.timeline.clone().unwrap();
+        let (mut old, mut talks) = (film.state(), talks);
+        let mut tl = old.timeline.clone().unwrap();
         let until = (tl.clips.iter().map(end).max().unwrap().as_f64() * 1000.0) as i64;
         for _ in 0..6 {
             // Several short ones, and at times one of whole frames that begins on none.
@@ -521,10 +523,23 @@ fn a_film_away_from_the_cuts_is_what_it_was() {
             assert!(checked.is_ok(), "seed {seed}, {gone:?} of {:?}", film.name);
             film.head = film.desk.ws.edit_undo(&film.name, film.head).unwrap().revision;
             assert_eq!(film.state(), old, "seed {seed}: undo");
+            // Every other time the next cut is made on top of this one.
+            if d.one_in(2) {
+                film.head = film.desk.ws.edit_redo(&film.name, film.head).unwrap().revision;
+                assert_eq!(film.state(), new, "seed {seed}: redo");
+                again += 1;
+                tl = new.timeline.clone().unwrap();
+                talks = tl.clips.iter().filter(|c| c.stream == Stream::Audio && c.track == 0).map(|c| c.id.clone()).collect();
+                old = new;
+                if talks.is_empty() {
+                    break;
+                }
+            }
         }
         film.desk.ws.project_replay(&film.name).unwrap();
         let _ = std::fs::remove_file(film.desk.root.0.join(&film.name));
     }
+    println!("{again} of the cuts have the next one on top");
     println!("{done} cuts checked, refused: {refused:?}");
     assert!(done > 0);
 }
