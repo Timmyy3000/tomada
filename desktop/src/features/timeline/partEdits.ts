@@ -3,6 +3,7 @@ import { clipName } from "../../domain/clips";
 import { withLinked } from "../../domain/edits";
 import { freeName, nameProblem, partIn, partNamed, partShift, type Part } from "../../domain/parts";
 import type { Clip, Cue, Frames, Id, MediaAsset, Sequence } from "../../domain/types";
+import { keyLabel } from "../../platform";
 import type { EditorStore } from "../../state/store";
 import { moveLabel } from "./editMath";
 
@@ -33,7 +34,7 @@ export async function groupChosen(api: Api): Promise<void> {
   const clipIds = withLinked(seq, s.selectedClipIds);
   const clips = seq.clips.filter((c) => clipIds.includes(c.id));
   const count = new Set(clips.map((c) => c.linkId ?? c.id)).size;
-  if (count < 2) return s.notify("Select two or more clips to group them. Ctrl+click adds one.");
+  if (count < 2) return s.notify(`Select two or more clips to group them. ${keyLabel("Ctrl+click")} adds one.`);
   const taken = clips.find((c) => partIn(seq, c.group));
   if (taken) return s.notify(`${clipName(media, taken, "A clip")} is in the group “${partIn(seq, taken.group)!.path}”. Take it out of that first.`);
   const path = freeName(seq);

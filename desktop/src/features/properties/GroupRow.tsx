@@ -3,6 +3,7 @@ import { PropertyRow } from "../../components/Section";
 import { Select } from "../../components/Select";
 import { partIn, partsOf } from "../../domain/parts";
 import type { Sequence } from "../../domain/types";
+import { keyLabel } from "../../platform";
 import { useEditorApi } from "../../state/store";
 import { putIn, type Member } from "../timeline/partEdits";
 import styles from "./parts.module.css";
@@ -36,7 +37,7 @@ export function GroupThem({ onGroup }: { onGroup: () => void }) {
   return (
     <div className={styles.unlock}>
       <span>Move these as one</span>
-      <Button title="They stay where they are  Ctrl+G" onClick={onGroup}>
+      <Button title={`They stay where they are  ${keyLabel("Ctrl+G")}`} onClick={onGroup}>
         Group
       </Button>
     </div>
