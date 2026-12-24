@@ -3,6 +3,7 @@
 ## Unreleased, with contract 0.55.0
 
 - **Motion blur.** `set_shutter` with `shutter` 180 blurs a clip, a picture, a text or a drawing along the way its own keys move, scale and turn it, as a film camera would. It is one number for each, or for a whole group, and off until it is set. What stands still is drawn as before. See [motion blur](docs/effects-keyframes-transitions.md#motion-blur).
+- With `push`, `set_speed` and `move_group` move later captions of no group too when captions of any group go along, so that they keep their order.
 - **A group blurs as one picture.** With `set_shutter` on a group, what its own keys move blurs as a whole, its clips and layers together.
 - Contract 0.55.0. An older engine answers `newer_format` for a project with motion blur.
 

@@ -321,7 +321,8 @@ pub(crate) fn moved(state: &State, group: &str, along: Option<&Along>, by: Time,
 /// What moves along when room is made on the timeline: the later clips with all
 /// they are linked with, and every group that any of it is in, whole. Of the
 /// group the edit is about, `own`, only what is named goes, and groups inside
-/// it that any of that is in.
+/// it that any of that is in. When captions go with a group, so does every one
+/// that begins with the first of them or later.
 pub(crate) struct Behind<'a> {
     /// Each clip with the one it goes along with.
     pub with: Vec<(&'a Clip, &'a Clip)>,
@@ -341,17 +342,28 @@ impl<'a> Behind<'a> {
         let Some(tl) = &state.timeline else { return Behind { with: Vec::new(), lines, layers, units: Vec::new() } };
         let mut with = speed::along(tl, later);
         let unit = |path: Option<&str>| crate::stretch::unit(path, own);
-        let paths = with.iter().map(|(c, _)| c.group.as_deref()).chain(lines.iter().map(|c| c.group.as_deref())).chain(layers.iter().map(|l| groups::of(l)));
-        let mut units: Vec<String> = paths.filter_map(unit).collect();
-        units.sort();
-        units.dedup();
-        let in_unit = |path: &Option<String>| units.iter().any(|u| inside(path, u));
-        for c in tl.clips.iter().filter(|c| in_unit(&c.group)) {
-            if !with.iter().any(|(w, _)| w.id == c.id) {
-                with.push((c, c));
+        // Of the group itself only what was named goes.
+        let of_own = |c: &Cue| !own.is_empty() && inside(&c.group, own);
+        let mut units: Vec<String> = Vec::new();
+        // A caption that makes room may be in one more group, which goes whole as well.
+        loop {
+            let known = units.len();
+            let paths = with.iter().map(|(c, _)| c.group.as_deref()).chain(lines.iter().map(|c| c.group.as_deref())).chain(layers.iter().map(|l| groups::of(l)));
+            units = paths.filter_map(unit).collect();
+            units.sort();
+            units.dedup();
+            let in_unit = |path: &Option<String>| units.iter().any(|u| inside(path, u));
+            for c in tl.clips.iter().filter(|c| in_unit(&c.group)) {
+                if !with.iter().any(|(w, _)| w.id == c.id) {
+                    with.push((c, c));
+                }
+            }
+            let first = cues(tl).iter().filter(|c| in_unit(&c.group)).map(|c| c.start).min();
+            lines.extend(cues(tl).iter().filter(|c| in_unit(&c.group) || !of_own(c) && first.is_some_and(|f| c.start >= f)));
+            if units.len() == known {
+                break;
             }
         }
-        lines.extend(cues(tl).iter().filter(|c| in_unit(&c.group)));
         lines.sort_by_key(|c| (c.start, &c.id));
         lines.dedup_by_key(|c| &c.id);
         layers.retain(|l| !groups::of(l).is_some_and(|p| units.iter().any(|u| within(p, u))));
