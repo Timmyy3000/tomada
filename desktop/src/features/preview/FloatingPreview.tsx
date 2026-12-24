@@ -146,87 +146,90 @@ function Film({ small }: { small: SmallWindow }) {
   };
   if (!ready) return null;
   return (
-    <main className={styles.film} aria-label={`${project.name}, floating preview`} data-full={full || undefined} onKeyDown={onKeyDown} onPointerDown={onPointerDown}>
-      <canvas ref={canvas} className={styles.picture} aria-hidden />
-      {says && (
-        <div className={styles.says} role="status">
-          <strong>{says.title}</strong>
-          <span>{says.text}</span>
+    <>
+      <main className={styles.film} aria-label={`${project.name}, floating preview`} data-full={full || undefined} onKeyDown={onKeyDown} onPointerDown={onPointerDown}>
+        <canvas ref={canvas} className={styles.picture} aria-hidden />
+        {says && (
+          <div className={styles.says} role="status">
+            <strong>{says.title}</strong>
+            <span>{says.text}</span>
+          </div>
+        )}
+        <div className={styles.shade} aria-hidden />
+        <div className={styles.note} role="status">
+          {note && (
+            <div className={styles.new}>
+              {note.back === undefined && <i aria-hidden />}
+              <span>{note.back === undefined ? `New edit at ${formatCompact(note.edit.from, fps)}` : "This is the new edit"}</span>
+              <button type="button" onClick={goToEdit}>
+                {note.back === undefined ? "View" : `Back to ${formatCompact(note.back, fps)}`}
+              </button>
+            </div>
+          )}
+          {!note && working && (
+            <div className={styles.new} data-working>
+              <i aria-hidden />
+              <span>The agent is working</span>
+            </div>
+          )}
         </div>
-      )}
-      <div className={styles.shade} aria-hidden />
-      <div className={styles.note} role="status">
-        {note && (
-          <div className={styles.new}>
-            {note.back === undefined && <i aria-hidden />}
-            <span>{note.back === undefined ? `New edit at ${formatCompact(note.edit.from, fps)}` : "This is the new edit"}</span>
-            <button type="button" onClick={goToEdit}>
-              {note.back === undefined ? "View" : `Back to ${formatCompact(note.back, fps)}`}
-            </button>
-          </div>
-        )}
-        {!note && working && (
-          <div className={styles.new} data-working>
-            <i aria-hidden />
-            <span>The agent is working</span>
-          </div>
-        )}
-      </div>
-      <div className={styles.top}>
-        <button type="button" className={styles.pill} onClick={backToEditor}>
-          Open editor
-        </button>
-        <button type="button" className={styles.pill} data-square aria-label="Close the preview" title="Close the preview" onClick={closePreview}>
-          <X size={15} aria-hidden />
-        </button>
-      </div>
-      <div className={styles.track}>
-        <span className={styles.rail} />
-        <span className={styles.played} style={{ width: `${at}%` }} />
-        {marks.map((e) => (
-          <span key={e.n} className={styles.mark} data-new={e.n === mark?.n || e.n === note?.edit.n || undefined} style={{ left: `${(e.from / total) * 100}%`, width: `${((e.to - e.from) / total) * 100}%` }} />
-        ))}
-        <span className={styles.knob} style={{ left: `${at}%` }} />
-        <input
-          type="range"
-          aria-label="Playhead"
-          min={0}
-          max={total}
-          value={Math.min(frame, total)}
-          disabled={total <= 0}
-          aria-valuetext={`${formatCompact(frame, fps)} of ${formatCompact(total, fps)}`}
-          onChange={(e) => api.getState().seek(Number(e.currentTarget.value))}
-          onPointerMove={(e) => {
-            const { left, width } = e.currentTarget.getBoundingClientRect();
-            // Its ends are half a knob outside the line.
-            const px = (width - 12) / total;
-            setMark(editAt(marks, (e.clientX - left - 6) / px, 3 / px) ?? null);
-          }}
-          onPointerLeave={() => setMark(null)}
-        />
-        {mark && marks.some((e) => e.n === mark.n) && (
-          <div className={styles.tip} style={{ left: `clamp(98px, ${(((mark.from + mark.to) / 2 / total) * 100).toFixed(2)}%, 100% - 98px)` }}>
-            <strong>{mark.says}</strong>
-            <span>
-              {formatCompact(mark.from, fps)}, {ago(Date.now() - mark.at)}
-            </span>
-          </div>
-        )}
-      </div>
-      <div className={styles.controls}>
-        <button type="button" className={styles.icon} data-play aria-label={playing ? "Pause" : "Play"} disabled={total <= 0} onClick={() => api.getState().togglePlay()}>
-          {playing ? <Pause size={19} aria-hidden /> : <Play size={19} aria-hidden />}
-        </button>
-        <span className={styles.time}>{formatCompact(frame, fps)}</span>
-        <span className={styles.total}>/ {formatCompact(total, fps)}</span>
-        <span className={styles.space} />
-        <button type="button" className={styles.icon} aria-label="Mute preview" aria-pressed={muted} onClick={() => usePreview.setState({ muted: !muted })}>
-          {muted ? <VolumeX size={17} aria-hidden /> : <Volume2 size={17} aria-hidden />}
-        </button>
-        <button type="button" className={styles.icon} aria-label={full ? "Leave full screen" : "Full screen"} onClick={() => size(!full)}>
-          {full ? <Minimize size={16} aria-hidden /> : <Maximize size={16} aria-hidden />}
-        </button>
-      </div>
+        <div className={styles.top}>
+          <button type="button" className={styles.pill} onClick={backToEditor}>
+            Open editor
+          </button>
+          <button type="button" className={styles.pill} data-square aria-label="Close the preview" title="Close the preview" onClick={closePreview}>
+            <X size={15} aria-hidden />
+          </button>
+        </div>
+        <div className={styles.track}>
+          <span className={styles.rail} />
+          <span className={styles.played} style={{ width: `${at}%` }} />
+          {marks.map((e) => (
+            <span key={e.n} className={styles.mark} data-new={e.n === mark?.n || e.n === note?.edit.n || undefined} style={{ left: `${(e.from / total) * 100}%`, width: `${((e.to - e.from) / total) * 100}%` }} />
+          ))}
+          <span className={styles.knob} style={{ left: `${at}%` }} />
+          <input
+            type="range"
+            aria-label="Playhead"
+            min={0}
+            max={total}
+            value={Math.min(frame, total)}
+            disabled={total <= 0}
+            aria-valuetext={`${formatCompact(frame, fps)} of ${formatCompact(total, fps)}`}
+            onChange={(e) => api.getState().seek(Number(e.currentTarget.value))}
+            onPointerMove={(e) => {
+              const { left, width } = e.currentTarget.getBoundingClientRect();
+              // Its ends are half a knob outside the line.
+              const px = (width - 12) / total;
+              setMark(editAt(marks, (e.clientX - left - 6) / px, 3 / px) ?? null);
+            }}
+            onPointerLeave={() => setMark(null)}
+          />
+          {mark && marks.some((e) => e.n === mark.n) && (
+            <div className={styles.tip} style={{ left: `clamp(98px, ${(((mark.from + mark.to) / 2 / total) * 100).toFixed(2)}%, 100% - 98px)` }}>
+              <strong>{mark.says}</strong>
+              <span>
+                {formatCompact(mark.from, fps)}, {ago(Date.now() - mark.at)}
+              </span>
+            </div>
+          )}
+        </div>
+        <div className={styles.controls}>
+          <button type="button" className={styles.icon} data-play aria-label={playing ? "Pause" : "Play"} disabled={total <= 0} onClick={() => api.getState().togglePlay()}>
+            {playing ? <Pause size={19} aria-hidden /> : <Play size={19} aria-hidden />}
+          </button>
+          <span className={styles.time}>{formatCompact(frame, fps)}</span>
+          <span className={styles.total}>/ {formatCompact(total, fps)}</span>
+          <span className={styles.space} />
+          <button type="button" className={styles.icon} aria-label="Mute preview" aria-pressed={muted} onClick={() => usePreview.setState({ muted: !muted })}>
+            {muted ? <VolumeX size={17} aria-hidden /> : <Volume2 size={17} aria-hidden />}
+          </button>
+          <button type="button" className={styles.icon} aria-label={full ? "Leave full screen" : "Full screen"} onClick={() => size(!full)}>
+            {full ? <Minimize size={16} aria-hidden /> : <Maximize size={16} aria-hidden />}
+          </button>
+        </div>
+      </main>
+      {/* Beside the film, not in it: its round corners would cut theirs off. */}
       {!full &&
         EDGES.map((edge) => (
           <span
@@ -240,6 +243,6 @@ function Film({ small }: { small: SmallWindow }) {
             }}
           />
         ))}
-    </main>
+    </>
   );
 }
