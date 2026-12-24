@@ -70,6 +70,30 @@ describe("the floating preview", () => {
     }
   });
 
+  it("starts a stopped engine again by itself, once, at the same picture", async () => {
+    const { page } = popUp();
+    const heard = new Set<() => void>();
+    const stop = () => heard.forEach((cb) => cb());
+    let up = () => {};
+    const restartEngine = vi.fn(() => new Promise<void>((r) => (up = r)));
+    render(<App client={Object.assign(new FixtureClient(), { onEngineExit: (cb: () => void) => (heard.add(cb), () => heard.delete(cb)), restartEngine })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Floating preview" }));
+    const small = within(page.document.body);
+    const slider = await small.findByRole("slider", { name: "Playhead" });
+    fireEvent.change(slider, { target: { value: "300" } });
+    act(() => stop());
+    expect(small.getByText("Lost the film")).toBeInTheDocument();
+    expect(small.getByText(/^Tomada is starting again\./)).toBeInTheDocument();
+    await act(async () => up());
+    await waitFor(() => expect(small.queryByText("Lost the film")).toBeNull());
+    expect(small.getByRole("slider", { name: "Playhead" })).toHaveValue("300");
+    // Right after it stops again: not for ever.
+    act(() => stop());
+    expect(small.getByText("Tomada has stopped")).toBeInTheDocument();
+    expect(restartEngine).toHaveBeenCalledTimes(1);
+  });
+
   it("stays shut when there can be no window", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const button = await editor();

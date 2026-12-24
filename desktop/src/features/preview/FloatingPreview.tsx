@@ -7,7 +7,7 @@ import type { SmallWindow } from "../../adapter/host/smallWindow";
 import { useEditor, useEditorApi } from "../../state/store";
 import { installInputModality } from "../../app/inputModality";
 import { setMirror } from "../../live/mirror";
-import { backToEditor, closePreview, usePreview } from "./store";
+import { backToEditor, closePreview, usePreview, type Says } from "./store";
 import { ago, editAt, useEdits, useGoToEdit, useNoteEnds, type Edit } from "./edits";
 import { copyCanvas, copyLayers } from "./copy";
 import styles from "./FloatingPreview.module.css";
@@ -75,13 +75,39 @@ function usePicture(canvas: React.RefObject<HTMLCanvasElement | null>, small: Sm
   }, [canvas, small, ready, live, playing]);
 }
 
+/** Again within this long, and it isn't started by itself once more: the person sees why in the editor (ms). */
+const AGAIN_MS = 60_000;
+let startedAgain = -Infinity;
+
+/** The engine stopped: the editor's own button for it may be out of sight, so it is started again here, at the same picture. */
+function useComesBack(): Says | null {
+  const api = useEditorApi();
+  const engine = useEditor((s) => s.engine);
+  const saved = useEditor((s) => s.saveState.kind === "saved");
+  const down = engine.state === "down" && !("error" in engine && engine.error !== undefined);
+  const [gaveUp, giveUp] = useState(false);
+  useEffect(() => {
+    // Asked anew: it may be starting already.
+    if (!down || api.getState().engine.state !== "down") return;
+    if (Date.now() - startedAgain < AGAIN_MS || !api.getState().client.restartEngine) return giveUp(true);
+    startedAgain = Date.now();
+    giveUp(false);
+    const { frame, restartEngine, seek } = api.getState();
+    void restartEngine().then(() => api.getState().engine.state === "up" && seek(frame));
+  }, [api, down]);
+  if (engine.state === "up") return null;
+  if (engine.state === "down" && (!down || gaveUp)) return { title: "Tomada has stopped", text: "Open the editor to start it again." };
+  return { title: "Lost the film", text: `Tomada is starting again.${saved ? " Nothing you made is gone." : ""}` };
+}
+
 function Film({ small }: { small: SmallWindow }) {
   const api = useEditorApi();
   const page = small.window.document;
   const project = useEditor((s) => s.project)!;
   const frame = useEditor((s) => s.frame);
   const playing = useEditor((s) => s.playing);
-  const { muted, says } = usePreview();
+  const { muted, says: ofViewer } = usePreview();
+  const says = useComesBack() ?? ofViewer;
   const { list, note } = useEdits();
   const goToEdit = useGoToEdit();
   useNoteEnds();
