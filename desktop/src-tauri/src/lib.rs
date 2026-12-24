@@ -196,6 +196,18 @@ fn open_folder(dir: &Path) -> Result<(), String> {
     std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// The commands above are the editor's: capabilities limit those of plugins by window, and an app's own answer any window
+/// unless told. A page in any other window is told no.
+fn for_the_editor<R: tauri::Runtime>(answer: impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static) -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    move |invoke| {
+        if invoke.message.webview_ref().label() == "main" {
+            return answer(invoke);
+        }
+        invoke.resolver.reject("only the editor's window may ask");
+        true
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Tauri sets only the small window icon (WM_SETICON ICON_SMALL). Alt+Tab and the taskbar ask for the big one and found
 /// none, so they fell back to a generic or scaled icon. Set Icon B there too, from the exe's own icon resource (the
@@ -327,7 +339,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(for_the_editor(tauri::generate_handler![
             session_projects,
             session_roots,
             files_on_disk,
@@ -371,7 +383,7 @@ pub fn run() {
             update::update_install,
             usage::usage,
             usage::usage_done
-        ])
+        ]))
         .build(context)
         .expect("error while running Tomada")
         .run(|app, event| {
@@ -392,6 +404,31 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::media_file;
+
+    #[tauri::command]
+    fn secret() -> &'static str {
+        "told"
+    }
+
+    #[test]
+    fn the_apps_commands_answer_only_the_editors_window() {
+        let app = tauri::test::mock_builder().invoke_handler(super::for_the_editor(tauri::generate_handler![secret])).build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let ask = |label: &str| {
+            let window = tauri::WebviewWindowBuilder::new(&app, label, Default::default()).build().unwrap();
+            let request = tauri::webview::InvokeRequest {
+                cmd: "secret".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }.parse().unwrap(),
+                body: Default::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.into(),
+            };
+            tauri::test::get_ipc_response(&window, request).map(|b| b.deserialize::<String>().unwrap())
+        };
+        assert_eq!(ask("main").unwrap(), "told");
+        assert_eq!(ask("preview").unwrap_err(), "only the editor's window may ask");
+    }
 
     /// The app's own pictures lie in .tomada-preview. Elsewhere than on Windows a scope leaves such names out unless told.
     #[cfg(target_os = "macos")]
