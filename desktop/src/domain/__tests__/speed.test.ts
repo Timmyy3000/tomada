@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyEdit, clipEnd, sequenceDuration } from "../edits";
 import { setLength, shiftOps } from "../../features/timeline/speedEdits";
-import { backwards, behindHold, holds, lasting, lengths, nextPercent, percent, room, sourceAt, sourceSpan, speedProblem, speedWords, type SpeedOp } from "../speed";
+import { backwards, behindHold, holds, lasting, laterThan, lengths, nextPercent, percent, room, sourceAt, sourceSpan, speedProblem, speedWords, type SpeedOp } from "../speed";
 import type { Clip, Sequence, Track } from "../types";
 
 const clip = (id: string, trackId: string, start: number, duration: number, more: Partial<Clip> = {}): Clip => ({ id, trackId, assetId: "m", start, sourceIn: 10, duration, ...more });
@@ -157,6 +157,29 @@ describe("the speed of a clip", () => {
     const over = { ...held, captions: { ...held.captions!, cues: [...held.captions!.cues, { id: "x", start: 80, end: 90, text: "In the way" }] } } as Sequence;
     const api = { getState: () => ({ project: { sequence: over }, tryEdit: () => Promise.reject(new Error("sent")) }) } as unknown as Parameters<typeof setLength>[0];
     expect(await setLength(api, held.clips.find(holds)!, "it", 20, true)).toMatch(/^The caption “In the way” stays/);
+  });
+
+  it("moves each later caption once and by as much, whatever takes it along", () => {
+    let seed = 7;
+    const r = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    let joined = 0;
+    for (let k = 0; k < 400; k++) {
+      // One clip to change, others behind it and on a further track, in groups that lie in each other's captions.
+      const of = () => ({ ...(r(3) ? { group: ["a", "a/x", "b", "c"][r(4)]! } : {}) });
+      const clips = [clip("v", "V1", 0, 60), ...[60, 100, 140].map((at, i) => clip(`w${i}`, "V1", at, 30, of())), ...[70, 160, 230].map((at, i) => clip(`f${i}`, "A2", at, 40, of()))];
+      const cues = Array.from({ length: 8 }, (_, i) => ({ id: `q${i}`, start: 62 + i * 25 + r(8), end: 80 + i * 25, text: `${i}`, ...of() }));
+      const film = { ...seq(clips), captions: { id: "cc", style: {}, cues } } as unknown as Sequence;
+      const later = laterThan(film, [film.clips[0]!]);
+      expect(new Set(later.cues).size).toBe(later.cues.length);
+      if (later.groups.length > 1) joined++;
+      const goes = new Set(later.cues.map((c) => c.id));
+      const once = cues.map((c) => c.start + (goes.has(c.id) ? 30 : 0));
+      expect(applyEdit(film, to(90), () => 400).captions!.cues.map((c) => c.start)).toEqual(once);
+      // As single edits, which a held frame sends: a caption in a group goes with it and not by itself too.
+      const sent = applyEdit(film, { type: "batch", ops: shiftOps(later, 30, sequenceDuration(film)) }, () => 400);
+      expect(Object.fromEntries(sent.captions!.cues.map((c) => [c.id, c.start]))).toEqual(Object.fromEntries(cues.map((c, i) => [c.id, once[i]])));
+    }
+    expect(joined).toBeGreaterThan(50);
   });
 
   it("says what is in the way", () => {
