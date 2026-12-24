@@ -355,6 +355,55 @@ fn a_picture_and_its_sound_are_cut_together() {
     assert_eq!(ws.project_status(P, None).unwrap().state.timeline.unwrap().clips.len(), 2);
 }
 
+/// In a batch, a cut that is refused takes back the cuts before it too, and what went on the transitions with them.
+#[test]
+fn a_refused_split_in_a_batch_leaves_nothing_behind() {
+    let root = Root::new("batch");
+    let mut ws = Workspace::without_cache(&root.0).unwrap();
+    ws.project_create_timeline(P, 64, 36, Time::int(30), Some(48000)).unwrap();
+    let film = ws.media_import(P, "picture.mkv").unwrap().hash;
+    let op = |v: Value| serde_json::from_value::<Op>(v).unwrap();
+    let v = |id: &str, track: u32, start: Time| add(id, &film, Stream::Video, track, start, t(1, 4), Time::int(1));
+    let made = ws
+        .edit_apply(
+            P,
+            0,
+            &[
+                v("a", 0, Time::ZERO),
+                v("b", 0, Time::int(1)),
+                v("c", 0, Time::int(2)),
+                v("shut", 1, Time::ZERO),
+                op(json!({ "op": "add_transition", "id": "in", "transition": "dissolve", "from": "a", "to": "b", "before": "1/5", "after": "1/5" })),
+                op(json!({ "op": "add_transition", "id": "out", "transition": "dissolve", "from": "b", "to": "c", "before": "1/5", "after": "1/5" })),
+                op(json!({ "op": "set_track", "stream": "video", "track": 1, "locked": true })),
+            ],
+            None,
+            None,
+        )
+        .unwrap();
+    let before = ws.project_status(P, None).unwrap();
+    let good = split("b", t(3, 2), "b2");
+    for (bad, says) in [
+        (split("b", t(7, 4), "x"), "is not inside it"),
+        (split("b2", t(7, 4), "c"), "already exists"),
+        // Refused only once the clip is cut.
+        (split("shut", t(1, 2), "x"), "locked"),
+    ] {
+        for ops in [vec![good.clone(), bad.clone()], vec![good.clone(), split("a", t(1, 2), "a2"), bad.clone(), split("c", t(5, 2), "c2")]] {
+            let e = ws.edit_apply(P, made.revision, &ops, None, None).unwrap_err();
+            assert!(e.code == Code::InvalidOp && e.message.contains(says), "{e}");
+            assert_eq!(ws.project_status(P, None).unwrap(), before);
+        }
+    }
+    // One that is only left out, as it changes nothing, does not undo the cut before it.
+    let done = ws.edit_apply(P, made.revision, &[good, op(json!({ "op": "set_transform", "clip": "c", "x": 0 })), split("b2", t(7, 4), "b3")], None, None).unwrap();
+    let ends = |ws: &mut Workspace| ws.project_status(P, None).unwrap().state.timeline.unwrap().transitions.iter().map(|t| (t.from.clone(), t.to.clone())).collect::<Vec<_>>();
+    assert_eq!(ends(&mut ws), [("a".into(), "b".into()), ("b3".into(), "c".into())]);
+    ws.project_replay(P).unwrap();
+    ws.edit_undo(P, done.revision).unwrap();
+    assert_eq!(ws.project_status(P, None).unwrap().state_hash, before.state_hash);
+}
+
 #[test]
 fn a_linked_split_through_the_mcp_server() {
     let root = Root::new("mcp");

@@ -55,7 +55,8 @@ A picture and its sound placed with `sound: true` are linked: `move_clip`, `trim
 
 - **Take out a middle part:** split at both ends, remove the piece, move the rest up. All in one batch, with `new_id` so you can name the pieces.
 - **Cut by what is said:** `transcribe` first, with `clip`: every word with its start and end on the timeline, in thousandths of a second. Its first use needs the person's yes to a download, see topic captions. Cut in the pause between two words, where one ends before the next starts, never through a word. Where they touch there is no pause: look at `media_peaks` there, and ask the person to listen to that cut.
-- **Cut pauses in speech:** `media_silences` gives quiet stretches from the first sample. Source time = `source_start` + that time. Leave about 0.1 s of air on both sides.
+- **Take out ums and long pauses:** `transcribe`, then `speech_tighten` with `list: true`: show the person what would go. Without `list` it cuts, in one edit, and all that comes after moves up with its captions and titles. `pause` is the longest pause to leave. Like, so and you know are words: name them in `words` only if the person did. What it was unsure of stays and is in `left`: say so.
+- **Cut other pauses:** `media_silences` gives quiet stretches from the first sample. Source time = `source_start` + that time. Leave about 0.1 s of air on both sides.
 - **J or L cut** (sound before or after its picture): put the sound on another audio track, then trim it with `alone: true`. The two stay linked at that distance. Don't tell the person that they are unlinked.
 - **Unlink:** `link_clips` with `linked: false`. Link again: the same without `linked`. Neither moves a clip.
 - **Dissolve:** `add_transition` between two clips that touch. Both need some spare footage past the cut.

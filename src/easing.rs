@@ -48,6 +48,53 @@ pub fn reach(ease: KeyEase) -> (f64, f64) {
     }
 }
 
+/// The way an easing goes from `p` to `q` as an easing of its own, from 0 to 1.
+/// `None`: none does that.
+pub fn part(ease: KeyEase, p: f64, q: f64) -> Option<KeyEase> {
+    if p <= 0.0 && q >= 1.0 || matches!(ease, KeyEase::Linear | KeyEase::Jump) {
+        return Some(ease);
+    }
+    if ease == KeyEase::Hold {
+        // Only its end jumps.
+        return Some(if q >= 1.0 { KeyEase::Hold } else { KeyEase::Linear });
+    }
+    let (from, to) = (ease.weight(p), ease.weight(q));
+    let (rise, run) = (to - from, q - p);
+    if rise.abs() < 1e-6 || run <= 0.0 {
+        return None;
+    }
+    // A curve of the third degree is a Bézier whose x is the time, known by its slope at both ends.
+    let cubic = |slope: &dyn Fn(f64) -> f64| (1.0 / 3.0, run * slope(p) / (3.0 * rise), 2.0 / 3.0, 1.0 - run * slope(q) / (3.0 * rise));
+    let (x1, y1, x2, y2) = match ease {
+        KeyEase::EaseIn => cubic(&|t| 2.0 * t),
+        KeyEase::EaseOut => cubic(&|t| 2.0 * (1.0 - t)),
+        KeyEase::Smooth => cubic(&|t| 6.0 * t * (1.0 - t)),
+        KeyEase::Back => cubic(&|t| (1.0 - t) * (3.0 * (BACK + 1.0) * (1.0 - t) - 2.0 * BACK)),
+        KeyEase::CubicBezier(x1, y1, x2, y2) => {
+            let along = |a: f64, b: f64, t: f64| 3.0 * (1.0 - t) * (1.0 - t) * t * a + 3.0 * (1.0 - t) * t * t * b + t * t * t;
+            let slope = |a: f64, b: f64, t: f64| 3.0 * (1.0 - t) * (1.0 - t) * a + 6.0 * (1.0 - t) * t * (b - a) + 3.0 * t * t * (1.0 - b);
+            let at = |x: f64| {
+                let (mut lo, mut hi) = (0.0, 1.0);
+                for _ in 0..54 {
+                    let mid = 0.5 * (lo + hi);
+                    if along(x1, x2, mid) < x { lo = mid } else { hi = mid }
+                }
+                0.5 * (lo + hi)
+            };
+            let (s, t) = (if p <= 0.0 { 0.0 } else { at(p) }, if q >= 1.0 { 1.0 } else { at(q) });
+            let third = (t - s) / 3.0;
+            (third * slope(x1, x2, s) / run, third * slope(y1, y2, s) / rise, 1.0 - third * slope(x1, x2, t) / run, 1.0 - third * slope(y1, y2, t) / rise)
+        }
+        _ => return None,
+    };
+    // Where time bends too much near an end, no curve that may be given does it.
+    if [x1, x2].iter().any(|x| !(-1e-9..=1.0 + 1e-9).contains(x)) {
+        return None;
+    }
+    let made = KeyEase::CubicBezier(x1.clamp(0.0, 1.0), y1, x2.clamp(0.0, 1.0), y2);
+    valid_ease(made).is_ok().then_some(made)
+}
+
 /// `1 − (1−p)²·((c+1)(1−p) − c)`: past the end by a tenth, and back.
 pub fn back(p: f64) -> f64 {
     if p <= 0.0 || p >= 1.0 {
@@ -97,6 +144,26 @@ pub fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, p: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_of_an_easing_is_that_part() {
+        let eases = [KeyEase::EaseIn, KeyEase::EaseOut, KeyEase::Smooth, KeyEase::Back, KeyEase::Linear, KeyEase::CubicBezier(0.42, 0.0, 0.58, 1.0), KeyEase::CubicBezier(0.0, 1.4, 1.0, -0.4), KeyEase::CubicBezier(0.9, 0.0, 0.1, 1.0)];
+        let mut found = 0;
+        for ease in eases {
+            for (p, q) in [(0.0, 0.3), (0.2, 0.5), (0.45, 0.9), (0.7, 1.0), (0.0, 1.0)] {
+                let Some(made) = part(ease, p, q) else { continue };
+                found += 1;
+                let (from, to) = (ease.weight(p), ease.weight(q));
+                for i in 0..=50 {
+                    let t = i as f64 / 50.0;
+                    let (is, was) = (from + (to - from) * made.weight(t), ease.weight(p + (q - p) * t));
+                    assert!((is - was).abs() < 1e-6, "{ease:?} {p}..{q} at {t}: {is} for {was}");
+                }
+            }
+        }
+        assert!(found >= 30, "{found}");
+        assert_eq!(part(KeyEase::Spring, 0.1, 0.5), None);
+    }
 
     /// No easing passes what [`reach`] says, and it says little more than they reach.
     #[test]

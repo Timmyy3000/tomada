@@ -1049,7 +1049,9 @@ impl AssetCheck for Check<'_> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)
     }
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
-        Ok(media_one(self.0, hash)?.map(|m| m.info))
+        // Without its frame index, which is long and no edit asks for.
+        let info: Option<String> = self.0.query_row("SELECT info FROM media WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
+        info.map(|info| media_info(&info)).transpose()
     }
 }
 
@@ -1085,9 +1087,28 @@ pub fn commit(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], ba
 /// The state before a commit and the one it made.
 pub(crate) type BeforeAfter = (State, State);
 
-/// [`commit`], with the states before and after it, unless it was made earlier.
+/// What is known of a commit that was made just now: both states, and for each
+/// stored op which of the ops that were asked for it came of.
+pub(crate) type Seen = (BeforeAfter, Vec<usize>);
+
+/// [`commit`], with what is known of it, unless it was made earlier.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<(Commit, Option<BeforeAfter>)> {
+pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<(Commit, Option<Seen>)> {
+    committed(conn, branch, expected, ops, batch_id, label, author, true)
+}
+
+/// What [`commit`] would say to these edits, refusals too. Nothing is written.
+pub(crate) fn rehearse(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op]) -> Result<Commit> {
+    Ok(committed(conn, branch, expected, ops, None, None, None, false)?.0)
+}
+
+/// Read-only answers about what a project holds, for edits that are thought through before they are made.
+pub(crate) fn asset_check(conn: &Connection) -> impl AssetCheck + '_ {
+    Check(conn)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>, write: bool) -> Result<(Commit, Option<Seen>)> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty"));
     }
@@ -1133,6 +1154,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     let revision = next_revision(&tx)?;
     let (mut stored, mut inverse) = (Vec::new(), Vec::new());
     let mut notes = Vec::new();
+    let mut came_of = Vec::new();
     let mut nothing = None;
     // Something was said of an op that its stored form does not show.
     let mut told = false;
@@ -1223,12 +1245,13 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             }
             along.extend(step.told());
             stored.push(s);
+            came_of.push(i);
             inverse.push(inv);
         }
     }
     held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
-    let mut first = std::mem::take(&mut links.said);
+    let mut first = links.told();
     // What was left out of a group comes before anything else, whatever the batch did first.
     first.sort_by_key(|said| !said.starts_with("LEFT OUT"));
     told |= !first.is_empty();
@@ -1243,6 +1266,10 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     }
     inverse.reverse();
     let hash = state_hash(&state);
+    if !write {
+        // The transaction ends here, and with it whatever it held.
+        return Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, None));
+    }
     let ops_json = serde_json::to_string(&stored).unwrap();
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, batch_id, request_hash, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1258,7 +1285,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     }
     keep(&tx, &base, revision, &ops_json, &state, &hash);
     tx.commit().map_err(db)?;
-    Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, Some((base.state, state))))
+    Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, Some(((base.state, state), came_of))))
 }
 
 /// A shape given as a path: the same op with an SVG of the project in its
