@@ -251,6 +251,32 @@ fn many_words_come_a_part_at_a_time() {
     assert!(a.last().unwrap().2 <= b[0].1);
 }
 
+/// As agents send where to go on from: with quotes of its own, or as the field's name.
+#[test]
+fn where_to_go_on_from_is_understood_with_its_quotes_and_never_as_a_name() {
+    let (_root, mut ws, _) = project("go-on");
+    ws.transcribe_with(P, &of("talk.wav"), &mut Stand::new(&["la"])).unwrap();
+    let mut call = |start: Value| {
+        let reply = tomada::mcp::handle(&mut ws, &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "transcribe", "arguments": { "project": P, "media": "talk.wav", "start": start } } })).unwrap()["result"].clone();
+        (reply["isError"] == json!(true), reply["structuredContent"].clone(), reply.to_string())
+    };
+    let words = |reply: &Value| reply["said"][0]["words"].as_array().unwrap().len();
+    let whole = call(Value::Null);
+    let part = call(json!("5/2"));
+    assert!(!whole.0 && !part.0 && words(&whole.1) == 4 && words(&part.1) == 2, "{} {}", whole.2, part.2);
+    for wrapped in ["\"5/2\"", "'5/2'", "\\\"5/2\\\"", " 5/2 "] {
+        assert_eq!(call(json!(wrapped)).1, part.1, "{wrapped}");
+    }
+    assert_eq!(call(json!("\"0\"")).1, call(json!(0)).1);
+    for name in ["next_start", "\"next_start\""] {
+        let (failed, _, said) = call(json!(name));
+        assert!(failed && said.contains("pass the number that stands there"), "{said}");
+    }
+    // What is no time is refused as before.
+    let (failed, _, said) = call(json!("\"soon\""));
+    assert!(failed && said.contains("is not a time"), "{said}");
+}
+
 #[test]
 fn an_agent_is_told_the_size_before_anything_is_downloaded() {
     let (root, mut ws, _) = project("agent");

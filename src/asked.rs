@@ -6,6 +6,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::contract::{Code, Error, Op, Result, State};
+use crate::time::Time;
 
 /// What an operation calls the one thing it acts on, where that is not `id`.
 /// Not those whose `id` is another thing: a level change or an effect.
@@ -41,6 +42,21 @@ pub(crate) fn ops<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Vec
     use serde::de::Error as _;
     let op = |v: Value| own_names(v).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())).map_err(D::Error::custom);
     Vec::<Value>::deserialize(from)?.into_iter().map(op).collect()
+}
+
+/// Where to go on from. Agents copy it out of a reply with its quotes, which
+/// is understood, or write the name of the field for what is in it.
+pub(crate) fn go_on<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<Option<Time>, D::Error> {
+    use serde::de::Error as _;
+    let mut given = Value::deserialize(from)?;
+    if let Value::String(text) = &mut given {
+        let bare = text.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'));
+        if bare == "next_start" {
+            return Err(D::Error::custom("next_start is the name of a field in the last reply: pass the number that stands there, such as \"25/2\""));
+        }
+        *text = bare.into();
+    }
+    serde_json::from_value(given).map_err(D::Error::custom)
 }
 
 /// Keys of one thing that was only called by its id: of the clip or of the
