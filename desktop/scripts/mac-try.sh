@@ -86,10 +86,11 @@ film="$(find ~/Documents/Tomada -path '*/exports/*.mp4' | head -1)"; echo "expor
 check "the file has 900 frames of H.264" "'$app/Contents/MacOS/ffprobe' -v error -select_streams v -show_entries stream=codec_name,nb_frames -of csv=p=0 '$film' | grep -q 'h264,900'"
 "$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -af volumedetect -f null - 2>&1; "$app/Contents/MacOS/ffmpeg" -hide_banner -i "$film" -af volumedetect -vn -f null - 2>&1 | grep mean_volume
 "$app/Contents/MacOS/ffmpeg" -v error -y -i "$film" -vf "select=eq(n\,90)" -frames:v 1 "$shots/film-frame-90.png"
-# At twice the speed frame 90 of the film is frame 180 of the clip, not its 90th. Compared above the title.
-like() { "$app/Contents/MacOS/ffmpeg" -hide_banner -i "$film" -i ~/Documents/Tomada/trial/clip.mp4 -filter_complex "[0:v]select=eq(n\,90),crop=1280:240:0:0,setpts=0[a];[1:v]select=eq(n\,$1),crop=1280:240:0:0,setpts=0[b];[a][b]psnr" -frames:v 1 -f null - 2>&1 | sed -n 's/.*average:\([0-9]*\).*/\1/p'; }
-echo "like frame 180 of the clip: $(like 180) dB, like frame 90: $(like 90) dB"
-check "the fast shot runs at twice the speed" "[ $(like 180) -gt $(($(like 90) + 6)) ]"
+# At twice the speed frame 90 of the film is frame 180 of the clip: the best match of these must be that one. Above the
+# title and without colour, which the engine may convert a little differently.
+like() { "$app/Contents/MacOS/ffmpeg" -hide_banner -i "$film" -i ~/Documents/Tomada/trial/clip.mp4 -filter_complex "[0:v]select=eq(n\,90),crop=1280:240:0:0,format=gray,setpts=0[a];[1:v]select=eq(n\,$1),crop=1280:240:0:0,format=gray,setpts=0[b];[a][b]psnr" -frames:v 1 -f null - 2>&1 | sed -n 's/.*average:\([0-9.]*\).*/\1/p'; }
+best="$(for f in 90 178 179 180 181 182; do echo "$(like $f) dB to frame $f"; done | sort -rn)"; echo "$best"
+check "the fast shot runs at twice the speed" "echo '$best' | head -1 | grep -q 'frame 180$'"
 cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
 keys 'key code 53'; sleep 1
 keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Agent; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
