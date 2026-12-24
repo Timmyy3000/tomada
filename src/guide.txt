@@ -81,7 +81,7 @@ render_sheet {"project":"film.toma","moments":"cuts"}
 
 The hold is a clip of its own: `next`, `next-hold`, `next-after`.
 
-**Check:** the length of the film, and the notes: they say how many captions are no longer over their words. Layers and captions stay where they are; move them in the same batch.
+**Check:** the length of the film, and the notes. With push, whole parts move with their captions and titles; other captions keep their times: move them with `update_cue` in the same batch.
 
 **Usual mistakes**
 - Expecting slow motion to be smooth: no frames are made in between, so at half speed each one shows twice. Footage with more frames a second than the film looks better.
@@ -121,7 +121,8 @@ timeline_inspect {"project":"film.toma"}
 === titles | Titles and motion | text, keyframes, words on the beat, counters, shapes, groups
 - `add_text` is one line. `x`, `y` is a point on its baseline, in canvas pixels from the top left; `align` says which part of the line sits there. Fonts go by name: `DM Sans 700`, `Noto Sans 400`, or a font file you imported.
 - **New wording:** `update_text` with `text`. `edit_text` only replaces characters `start` to `end`.
-- **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot.
+- **Movement:** `set_keyframes`. `at` counts from the moment the layer appears. A `position` key is the layer's own `x` and `y`, not a step from there, so the last key usually repeats them. `ease` belongs to the key it leads to; `spring` and `back` overshoot, `hold` jumps there at its time.
+- **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
 - **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`.
@@ -295,9 +296,9 @@ Say what a protection does and let the person decide. Never advise switching one
 
 **Windows: "Windows protected your PC".** SmartScreen doesn't know the installer, because it isn't signed yet. If it's from Tomada's own releases page on GitHub: **More info**, then **Run anyway**.
 **Windows: Smart App Control blocked it.** There's no way past for unsigned apps, so Tomada won't run on that PC until it's signed. Don't suggest turning it off.
-**Mac: "Tomada" was blocked.** There's an early test for Apple silicon with version 0.5.0, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Windows and Linux only for now.
+**Mac: "Tomada" was blocked.** There's an early test for Apple silicon since version 0.5.0, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Windows and Linux only for now.
 **Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us, either way it goes. Exports aren't affected.
-**The screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
+**Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
 **`matte_make` asks for a download.** About 140 MB of models, once. Ask, then repeat with the phrase from the refusal.
 **"cannot run ffmpeg".** With npm: ask, then run `npx tomada ffmpeg --yes`; no restart needed. Otherwise install FFmpeg. The Windows app brings its own.

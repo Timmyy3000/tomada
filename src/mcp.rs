@@ -62,7 +62,7 @@ pub fn tools() -> Value {
         let ops = op_summary(&edit["inputSchema"]["properties"]["ops"]);
         let words = edit["description"].as_str().unwrap_or_default().to_string();
         // Last, so that a client that cuts long descriptions loses only this.
-        edit["description"] = json!(format!("{words} Each op is {{\"op\": name, ...fields}}; id does for its clip or layer too; ? = optional: {ops}"));
+        edit["description"] = json!(format!("{words} Each op is {{\"op\":name, ...fields}}; id does for its clip or layer too; ?=optional: {ops}"));
         listed
     });
     LISTED.clone()

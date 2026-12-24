@@ -100,9 +100,9 @@ A value replaces the SVG's own. `null` returns that field to the SVG's own value
 
 ### The SVG subset
 
-Accepted: `<svg>` with a `viewBox` (or a plain or `px` `width` and `height`), `<g>`, `<path>` with every path command including arcs, `transform`, `fill` (`#rgb`, `#rrggbb`, `rgb(r, g, b)`, `black`, `white`, `none`), `fill-rule`, `fill-opacity`, `stroke`, `stroke-width`, `stroke-opacity`, `stroke-miterlimit`, `opacity` on a path, and the same properties in a `style` attribute. `<title>`, `<desc>`, `<metadata>` and an empty `<defs>` are skipped.
+Accepted: `<svg>` with a `viewBox` (or a plain or `px` `width` and `height`), `<g>`, `<path>` with every path command including arcs, `transform`, `fill` (`#rgb`, `#rrggbb`, `rgb(r, g, b)`, `black`, `white`, `none`), `fill-rule`, `fill-opacity`, `stroke`, `stroke-width`, `stroke-opacity`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`, `stroke-dashoffset`, `opacity` on a path, and the same properties in a `style` attribute. `<title>`, `<desc>`, `<metadata>` and an empty `<defs>` are skipped.
 
-Everything else is refused at import with an `unsupported` error that names the element or attribute and its line and column: stroke caps, joins and dashes other than the defaults (butt, mitre, none), gradients and patterns, `<rect>`, `<circle>` and the other basic shapes, `<text>`, `<use>`, `<image>`, `<style>` elements, clip paths, masks, filters, markers, hidden elements, and `opacity` on a group. Convert shapes to paths before importing. Strokes and drawing them by length are described in [motion.md](motion.md).
+Everything else is refused at import with an `unsupported` error that names the element or attribute and its line and column: dashes in percent, gradients and patterns, `<rect>`, `<circle>` and the other basic shapes, `<text>`, `<use>`, `<image>`, `<style>` elements, clip paths, masks, filters, markers, hidden elements, and `opacity` on a group. Convert shapes to paths before importing. Strokes and drawing them by length are described in [motion.md](motion.md).
 
 ## Limits
 

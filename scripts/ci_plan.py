@@ -18,7 +18,7 @@ WORDS = re.compile(r"docs/.+|[^/]+\.md|\.github/[^/]+\.md|(assets/fonts|desktop|
 WHOLE = ("refs/heads/main", "refs/heads/feat/redesign")
 APP = re.compile(r"desktop/.+")
 # What each job is part of. A job that isn't here must always pass.
-PARTS = {"engine-quick": "engine", "engine-unit": "engine", "engine-tests": "engine", "desktop": "desktop", "desktop-engine": "desktop"}
+PARTS = {"engine-quick": "engine", "engine-unit": "engine", "engine-tests": "engine", "engine-clippy": "engine", "desktop": "desktop", "desktop-engine": "desktop"}
 
 
 def parts(changed, app_alone):

@@ -8,9 +8,10 @@
 //!
 //! Like the motion evaluator, this uses `+ - * /` and its own sine alone.
 
-use crate::contract::{Animated, Code, Error, KeyValue, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
+use crate::contract::{Animated, Code, Error, KeyValue, Keyframe, Keyframes, Layer, PoseInspection, Rect, Result, State, Time, MAX_SCALE};
 use crate::motion::rig::Span;
 use crate::motion::sin_turns;
+use crate::shutter;
 use crate::staging::Anchor;
 use crate::svg::{self, Affine, IDENTITY};
 use crate::timeline::value_at;
@@ -25,6 +26,9 @@ pub struct Poser {
     /// The groups it is in that have keys, the outermost first: their lanes
     /// and the canvas point each turns about.
     groups: Vec<(Vec<Keyframes>, (f64, f64))>,
+    /// The layer's box at rest, and how long the shutter is open.
+    bounds: Rect,
+    shutter: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,6 +86,8 @@ impl Poser {
                 outer_size: 1.0,
             },
             groups: Vec::new(),
+            bounds: line_box,
+            shutter: staging.and_then(|s| s.shutter),
         }
     }
 
@@ -89,6 +95,7 @@ impl Poser {
     pub fn grouped(mut self, state: &State, layer: &Layer) -> Poser {
         let middle = (state.canvas.width as f64 / 2.0, state.canvas.height as f64 / 2.0);
         let keyed = crate::groups::around(state, crate::groups::of(layer)).filter(|g| !g.keyframes.is_empty());
+        self.shutter = crate::groups::shutter(state, layer);
         self.groups = keyed
             .map(|g| (g.keyframes.clone(), g.anchor.map_or(middle, |a| (middle.0 + a.x, middle.1 + a.y))))
             .collect();
@@ -110,13 +117,50 @@ impl Poser {
     }
 
     pub fn at(&self, frame: i64) -> Result<Pose> {
-        let at = self.seconds(frame)?;
+        let own = Time::int(frame).over(self.rate)?;
+        self.when(own, own)
+    }
+
+    /// Where the layer is drawn in output frame `frame` when its keys move it
+    /// while the shutter is open: for each of the moments, the map from the
+    /// canvas back to where the layer lies at the frame's own time. Empty: only there.
+    pub fn smear(&self, frame: i64) -> Result<Vec<Affine>> {
+        let lanes = self.lanes.iter().chain(self.groups.iter().flat_map(|g| &g.0));
+        let Some(shutter) = self.shutter.filter(|_| lanes.into_iter().any(|l| shutter::moves(l.property))) else { return Ok(Vec::new()) };
+        let own = self.at(frame)?;
+        if own.flat() {
+            return Ok(Vec::new());
+        }
+        let time = Time::int(frame).over(self.rate)?;
+        let at = |t: &Time| self.when(*t, time).unwrap_or(own).map();
+        let b = self.bounds;
+        let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)];
+        let times = shutter::moments(frame, self.rate, shutter, |looks| {
+            let places: Vec<[(f64, f64); 4]> = looks.iter().map(|t| { let m = at(t); corners.map(|(x, y)| svg::point(m, x, y)) }).collect();
+            Ok(shutter::longest(&places))
+        })?;
+        // Scaled to nothing it is nowhere: every pixel comes from far outside it.
+        let gone = [0.0, 0.0, 0.0, 0.0, -1.0e7, -1.0e7];
+        Ok(times.iter().map(|t| shutter::inverse(at(t)).map_or(gone, |back| svg::compose(own.map(), back))).collect())
+    }
+
+    /// How the layer lies `t` seconds into the timeline, for the frame at `own`:
+    /// of a jump between the two it stays on the frame's side.
+    fn when(&self, t: Time, own: Time) -> Result<Pose> {
+        let at = t.minus(self.start)?;
+        let on = |lanes: &[Keyframes], at: Time, own: Time, p: &mut Pose| match at == own {
+            true => read(lanes, |_| at, p),
+            false => {
+                let frame = Time::int(1).over(self.rate)?;
+                read(lanes, |keys| shutter::this_side(keys, own, at, frame), p)
+            }
+        };
         let mut p = self.rest;
-        read(&self.lanes, at, &mut p)?;
+        on(&self.lanes, at, own.minus(self.start)?, &mut p)?;
         p.by = (p.x - self.rest.x, p.y - self.rest.y);
         for (lanes, pivot) in &self.groups {
             let mut g = Pose::moved((0.0, 0.0), *pivot, (0.0, 0.0), (1.0, 1.0), 0.0);
-            read(lanes, Time::int(frame).over(self.rate)?, &mut g)?;
+            on(lanes, t, own, &mut g)?;
             g.by = (g.x, g.y);
             // However the groups are nested, and whatever a file asks for, no more than one layer may.
             let most = MAX_SCALE / (p.outer_size * p.scale.0.max(p.scale.1).max(1.0));
@@ -129,10 +173,10 @@ impl Poser {
     }
 }
 
-/// Set what `lanes` have at `at`, in their own seconds.
-fn read(lanes: &[Keyframes], at: Time, p: &mut Pose) -> Result<()> {
+/// Set what `lanes` have, each at the time `at` says for its keys, in their own seconds.
+fn read(lanes: &[Keyframes], at: impl Fn(&[Keyframe]) -> Time, p: &mut Pose) -> Result<()> {
     for lane in lanes {
-        match (lane.property, value_at(&lane.keys, at)?) {
+        match (lane.property, value_at(&lane.keys, at(&lane.keys))?) {
             (Animated::Position, KeyValue::Point { x, y }) => (p.x, p.y) = (x, y),
             (Animated::Scale, KeyValue::Number(v)) => p.scale = (scales(v), scales(v)),
             (Animated::Scale, KeyValue::Point { x, y }) => p.scale = (scales(x), scales(y)),

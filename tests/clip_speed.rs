@@ -973,3 +973,53 @@ fn the_pitch_follows_unasked_and_is_told() {
     let told = notes(&mut s, json!([{ "op": "set_speed", "clip": "a", "speed": -1 }]));
     assert!(!told.contains("the sound of clip"), "{told}");
 }
+
+/// A jump comes at the same picture and the same sample the other way round, and back again it is
+/// the clip it was.
+#[test]
+fn a_held_key_jumps_at_the_same_place_backwards() {
+    let mut s = Studio::new("held");
+    let sound = s.clips().iter().find(|c| c["stream"] == "audio").unwrap()["id"].clone();
+    s.edit(json!([
+        { "op": "set_keyframes", "clip": "a", "property": "opacity", "keys": [{ "at": 0, "value": 1 }, { "at": 1, "value": 0, "ease": "hold" }, { "at": 2, "value": 1, "ease": "hold" }, { "at": 3, "value": 1 }, { "at": "7/2", "value": 0, "ease": "hold" }] },
+        { "op": "set_keyframes", "clip": sound, "property": "gain", "keys": [{ "at": 0, "value": 0 }, { "at": 1, "value": -20, "ease": "hold" }, { "at": 2, "value": 0, "ease": "linear" }, { "at": 3, "value": -6, "ease": "hold" }] }
+    ]));
+    let edges = [1, 29, 30, 31, 59, 60, 61, 89, 104, 105, 118];
+    let shown = edges.map(|k| s.shows(k));
+    assert_eq!(shown, [Some(1), Some(29), None, None, None, Some(60), Some(61), Some(89), Some(104), None, None]);
+    let level = |s: &mut Studio, n: i64| s.samples(n, 1)[0].0;
+    let near = [1_000, 47_999, 48_000, 48_001, 95_999, 96_000, 96_001, 143_999, 144_000, 191_000];
+    let heard = near.map(|n| level(&mut s, n));
+    // To the sample: the last one before a key has the level before it.
+    assert!((heard[1] - 0.125).abs() < 1e-4 && (heard[2] - 0.0125).abs() < 1e-4 && heard[7] / heard[8] > 1.99, "{heard:?}");
+    let was = s.hash();
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": -1 }]));
+    assert_eq!(edges.map(|k| s.shows(119 - k)), shown);
+    let back = near.map(|n| level(&mut s, 191_999 - n));
+    // The keys a curve leads to are where the time is, a sample aside, as they always were.
+    assert!(heard.iter().zip(&back).all(|(a, b)| (a - b).abs() < 2e-5), "{heard:?} {back:?}");
+    s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": 1 }]));
+    assert_eq!(s.hash(), was);
+}
+
+/// Motion blur does not reach across a jump: what stands before a held key and after it is drawn
+/// sharp.
+#[test]
+fn motion_blur_does_not_reach_over_a_held_key() {
+    let shutter = json!({ "op": "set_shutter", "clip": "a", "shutter": 360 });
+    let mut s = Studio::new("held-shutter");
+    let place = |x: i32| json!({ "x": x, "y": 0 });
+    // Far and near, in the middle of a frame and at its start.
+    s.edit(json!([{ "op": "set_transform", "clip": "a", "scale": 0.25 }, { "op": "set_keyframes", "clip": "a", "property": "position", "keys": [
+        { "at": 0, "value": place(-50) }, { "at": 1, "value": place(50), "ease": "hold" }, { "at": "91/60", "value": place(47), "ease": "hold" }, { "at": 2, "value": place(-50), "ease": "hold" }] }]));
+    for speed in [1, -1] {
+        if speed < 0 {
+            s.edit(json!([{ "op": "set_speed", "clip": "a", "speed": speed }]));
+        }
+        let looks = |s: &mut Studio| [29, 30, 45, 46, 59, 60, 61, 73, 74, 75, 89, 90].map(|k| s.ws.render_frame_pixels_clean(P, None, k).unwrap().1);
+        let sharp = looks(&mut s);
+        s.edit(json!([shutter]));
+        assert!(looks(&mut s) == sharp, "at speed {speed}");
+        s.undo();
+    }
+}

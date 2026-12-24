@@ -33,6 +33,7 @@ pub fn of(before: &State, after: &State) -> Vec<String> {
     let overruled = clips(after).into_iter().filter(|c| keyed(c) && old.iter().any(|b| b.id == c.id && (b.gain_db != c.gain_db || !keyed(b) && c.gain_db != 0.0)));
     out.splice(0..0, crate::footage::darkened(before, after));
     out.extend(few(overruled.map(|c| format!("clip {:?} takes its level from its keys of property gain, so its own gain_db ({} dB) is not heard while it has them: change the keys, or clear them with clear_keyframes", c.id, c.gain_db)).collect()));
+    out.extend(few(unmoved(before, after)));
     if black_end(before).is_none() {
         out.extend(black_end(after));
     }
@@ -66,11 +67,28 @@ fn left_behind(before: &State, after: &State) -> Option<String> {
     let kept = track.cues.iter().filter(|c| cues.iter().any(|b| (&b.id, b.start, b.end) == (&c.id, c.start, c.end)));
     let left: Vec<&Cue> = kept.filter(|c| lost(c.start) || middle(c)).collect();
     let first = left.first()?;
-    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue", left.len(), first.start))
+    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue: the words stay, only the times change", left.len(), first.start))
 }
 
 fn hardened(clip: &Clip) -> bool {
     clip.mask.as_ref().is_some_and(|m| m.clean_edge > 0.0 && m.grow != 0.0)
+}
+
+/// Motion blur on what no key moves.
+fn unmoved(before: &State, after: &State) -> Vec<String> {
+    let moved = |lanes: &[Keyframes]| lanes.iter().any(|l| crate::shutter::moves(l.property));
+    let nothing = |what: String| format!("{what} has motion blur, and no keys of position, scale or rotation that move it, so nothing of it blurs: give it some with set_keyframes. What set_motion moves is not blurred by it");
+    let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
+    let old = clips(before);
+    let mut out: Vec<String> = clips(after).iter().filter(|c| c.shutter.is_some() && !moved(&c.keyframes) && old.iter().any(|b| b.id == c.id && b.shutter.is_none())).map(|c| nothing(format!("clip {:?}", c.id))).collect();
+    for l in &after.layers {
+        let Some(s) = l.staging().filter(|s| s.shutter.is_some()) else { continue };
+        let was = before.layers.iter().find(|b| b.id() == l.id()).is_some_and(|b| b.staging().is_some_and(|s| s.shutter.is_none()));
+        if was && !moved(&s.keyframes) && !groups::around(after, groups::of(l)).any(|g| moved(&g.keyframes)) {
+            out.push(nothing(format!("layer {:?}", l.id())));
+        }
+    }
+    out
 }
 
 pub(crate) fn few(mut notes: Vec<String>) -> Vec<String> {

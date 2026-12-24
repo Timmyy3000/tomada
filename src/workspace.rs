@@ -24,6 +24,7 @@ use crate::telling::{Reading, Telling};
 use crate::pictures::{Pictures, Wanted};
 use crate::watch::Watches;
 use crate::render::{GpuFault, Group, Looks, Paint, Plate, Renderer, Side};
+use crate::shutter::Move;
 use crate::small::Small;
 use crate::state::{hex, parse_color, sha256_hex};
 use crate::effects::look::{self, Step};
@@ -1154,8 +1155,9 @@ fn field(h: &mut Sha256, name: &str, bytes: &[u8]) {
     h.update(bytes);
 }
 
-/// A decoded picture, how it lies on the canvas, what effect files do to it, and its mask.
-type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>);
+/// A decoded picture, how it lies on the canvas, what effect files do to it, its mask,
+/// its transition, and where it is while the shutter is open.
+type Picture = (Arc<image::Rgba>, Placed, Vec<Step>, Option<mask::Image>, Option<(Step, Side)>, Vec<Move>);
 
 /// One picture drawn over [`Under`] with a transform: a decoded frame of a
 /// media file and where it goes.
@@ -1173,6 +1175,8 @@ struct Over<'a> {
     steps: Vec<Step>,
     /// The transition it is in, and which picture of it this is.
     join: Option<(Step, Side)>,
+    /// Where it is while the shutter is open, when that is not one place.
+    moves: Vec<Move>,
 }
 
 /// The key of one composited frame: `base` (see [`Workspace::key_base`]),
@@ -1216,6 +1220,9 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
         if o.placed.mixed {
             field(&mut h, "over mixed with the next", &[]);
         }
+        if !o.moves.is_empty() {
+            field(&mut h, "over while the shutter is open", &o.moves.iter().flat_map(|m| m.bits()).collect::<Vec<u8>>());
+        }
         if o.placed.blur > 0.0 {
             field(&mut h, "over blur", &o.placed.blur.to_le_bytes());
         }
@@ -1253,6 +1260,10 @@ fn frame_key(base: &Sha256, under: &Under, over: &[Over], decoder: &str, scene: 
                 field(&mut h, "posed", &pose.bits());
             }
             (None, None) => field(&mut h, "layer", &layer.stored),
+        }
+        let smear = layer.smear(frame)?;
+        if !smear.is_empty() {
+            field(&mut h, "while the shutter is open", &smear.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
         }
         // Beside a motion too: where a count arrives is not in what is stored of the layer.
         if let Some(told) = layer.told(frame)? {
@@ -1368,19 +1379,19 @@ impl CueDrawn {
         let shade = [0.0, 0.0, 0.0, 0.6];
         let mut out = Vec::new();
         if let Some(backing) = &self.laid.backing {
-            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None });
+            out.push(Group { paints: vec![Paint { shapes: vec![backing], color: shade, even_odd: false }], blur: 0.0, over, looks: None, smear: Vec::new() });
         }
         if !self.laid.shadow.is_empty() {
-            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: self.laid.softness(), over, looks: None });
+            out.push(Group { paints: vec![Paint { shapes: self.laid.shadow.iter().collect(), color: [0.0, 0.0, 0.0, 0.5], even_odd: false }], blur: self.laid.softness(), over, looks: None, smear: Vec::new() });
         }
         if !cast.is_empty() {
             // Outlines lie over each other. Laid black and faded as one, their shadow is as dark there as anywhere.
             let looks = Looks { steps: Vec::new(), place: look::Place::whole(0, 0), fade: 0.5 };
-            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false }], blur: self.laid.softness(), over, looks: Some(looks) });
+            out.push(Group { paints: vec![Paint { shapes: cast.iter().collect(), color: [0.0, 0.0, 0.0, 1.0], even_odd: false }], blur: self.laid.softness(), over, looks: Some(looks), smear: Vec::new() });
         }
         let letters = Paint { shapes: glyphs(&self.laid.lines), color: rgba(self.laid.color, 1.0), even_odd: false };
         let outline = (!self.laid.outline.is_empty()).then(|| Paint { shapes: self.laid.outline.iter().collect(), color: rgba(self.laid.outline_color, 1.0), even_odd: false });
-        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None });
+        out.push(Group { paints: outline.into_iter().chain([letters]).collect(), blur: 0.0, over, looks: None, smear: Vec::new() });
         out
     }
 }
@@ -1474,6 +1485,11 @@ impl Drawn {
         self.poser.as_ref().filter(|p| p.keyed()).map(|p| p.at(frame)).transpose()
     }
 
+    /// Where it is while the shutter is open: see [`Poser::smear`].
+    fn smear(&self, frame: i64) -> Result<Vec<svg::Affine>> {
+        self.poser.as_ref().filter(|p| p.keyed() && self.covers(frame)).map_or(Ok(Vec::new()), |p| p.smear(frame))
+    }
+
     /// What the layer's text reads at an output frame, when it changes with time.
     fn told(&self, frame: i64) -> Result<Option<Reading>> {
         let (Some(telling), Some(poser)) = (&self.telling, &self.poser) else { return Ok(None) };
@@ -1531,9 +1547,9 @@ impl Drawn {
     /// out or worked out roughly, where none of it can show.
     fn made_in(&self, frame: Option<i64>, canvas: Option<Canvas>) -> Result<Option<Posed>> {
         // Asked for no picture, all of it is wanted: where it lies, on the canvas or not.
-        let whole = canvas.is_none();
-        // Effects may bring in what is outside.
-        let canvas = canvas.filter(|_| self.stack.is_none());
+        let whole = canvas.is_none() || !frame.map_or(Ok(Vec::new()), |k| self.smear(k))?.is_empty();
+        // Effects may bring in what is outside, and so may the way it goes while the shutter is open.
+        let canvas = canvas.filter(|_| self.stack.is_none() && !whole);
         let view = |blur: Option<f64>| {
             let reach = rig::blur_reach(blur.unwrap_or(0.0)) as f64 + 1.0;
             canvas.map(|c| Rect { x0: -reach, y0: -reach, x1: c.width as f64 + reach, y1: c.height as f64 + reach })
@@ -1662,20 +1678,26 @@ impl Scene {
         self.layers.iter().map(|l| l.looks(frame, &self.files)).collect()
     }
 
+    /// Per layer, where it is while the shutter is open at `frame`.
+    fn smears(&self, frame: Option<i64>) -> Result<Vec<Vec<svg::Affine>>> {
+        self.layers.iter().map(|l| frame.map_or(Ok(Vec::new()), |k| l.smear(k))).collect()
+    }
+
     /// Everything to paint, in drawing order: each layer as made, or at rest,
     /// over as many pictures as its seat says. A layer without one is behind a clip.
-    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
+    fn groups<'a>(&'a self, made: &'a [Option<Posed>], looks: Vec<Option<Looks>>, smears: Vec<Vec<svg::Affine>>, seats: &[Option<usize>]) -> Vec<Group<'a>> {
         let mut groups: Vec<Group> = self
             .layers
             .iter()
             .zip(made)
             .zip(looks)
+            .zip(smears)
             .zip(seats)
-            .filter_map(|(((layer, posed), looks), seat)| {
+            .filter_map(|((((layer, posed), looks), smear), seat)| {
                 let over = (*seat)?;
                 Some(match posed {
-                    None => Group { paints: layer.paints(), blur: 0.0, over, looks },
-                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks },
+                    None => Group { paints: layer.paints(), blur: 0.0, over, looks, smear },
+                    Some(posed) => Group { paints: posed.paints(None), blur: posed.blur, over, looks, smear },
                 })
             })
             .collect();
@@ -3086,9 +3108,10 @@ impl Workspace {
     /// frame rate. The assets it names are named by their content.
     fn laid_key(layer: &Layer, state: &State, rate: Option<Time>) -> Vec<u8> {
         let moved: Vec<_> = groups::around(state, groups::of(layer)).filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, &g.keyframes)).collect();
+        let shutter = groups::shutter(state, layer);
         // Of a count to the end of the timeline, where that is.
         let arrives = Self::arrives(layer, state, rate).ok().flatten();
-        serde_json::to_vec(&(state.canvas, rate, moved, order::pictured(layer), arrives)).expect("a layer serialises")
+        serde_json::to_vec(&(state.canvas, rate, moved, shutter, order::pictured(layer), arrives)).expect("a layer serialises")
     }
 
     /// From when on a counting layer shows its last number: see [`crate::telling::arrives`].
@@ -3220,12 +3243,12 @@ impl Workspace {
         let clock = timing::start();
         let made = scene.made(frame)?;
         let cues: Vec<(&CueDrawn, Vec<text::Shape>)> = scene.captions.iter().filter(|c| frame.is_some_and(|k| c.covers(k))).map(|c| (c, c.laid.outline_shadow())).collect();
-        let mut groups = scene.groups(&made, scene.looks(frame)?, seats);
+        let mut groups = scene.groups(&made, scene.looks(frame)?, scene.smears(frame)?, seats);
         timing::add("cpu: pose the layers", clock);
         groups.extend(cues.iter().flat_map(|(c, cast)| c.groups(cast, over.len())));
         let plates: Vec<Plate> = over
             .iter()
-            .map(|(image, p, steps, mask, join)| Plate { image, steps, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
+            .map(|(image, p, steps, mask, join, moves)| Plate { image, steps, moves, clear: p.clear, mixed: p.mixed, halved: p.still, join: join.as_ref().map(|(step, side)| (step, *side)), mask: mask.as_ref().filter(|m| !m.edge.shows_all()), width: p.width, height: p.height, x: p.transform.x, y: p.transform.y, scale: p.transform.scale, rotation: p.transform.rotation, opacity: p.transform.opacity, blur: p.blur })
             .collect();
         self.launched(scene.canvas.width, scene.canvas.height, picture.or(scene.background.as_ref()), &plates, &groups)
     }
@@ -3269,7 +3292,7 @@ impl Workspace {
 
     /// Rasterise a mask on an empty canvas and box the pixels that got ink.
     fn ink(&mut self, canvas: Canvas, mask: Vec<Paint>, blur: f64) -> Result<(Option<PixelRect>, u64)> {
-        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None }])?;
+        let rgb = self.drawn(canvas.width, canvas.height, None, &[], &[Group { paints: mask, blur, over: 0, looks: None, smear: Vec::new() }])?;
         let (mut pixels, mut b) = (0u64, PixelRect { x0: u32::MAX, y0: u32::MAX, x1: 0, y1: 0 });
         for (i, px) in rgb.chunks_exact(3).enumerate() {
             if px[0] > 0 {
@@ -3445,6 +3468,11 @@ impl Workspace {
             let c = &tl.clips[clip];
             look::steps(c, Time::int(first + offset as i64).over(tl.frame_rate)?.minus(c.start)?, &effect_files)
         };
+        // Where a clip is while the shutter is open at one frame.
+        let smear = |clip: usize, offset: usize| -> Result<Vec<Move>> {
+            let p = place(clip, offset);
+            if p.smeared { crate::shutter::of_clip(tl.frame_rate, &tl.clips[clip], (p.width, p.height), first + offset as i64) } else { Ok(Vec::new()) }
+        };
         // The transition an effect file makes of a clip and the one before it.
         let join = |clip: usize, offset: usize| -> Result<Option<(Step, Side)>> {
             let Some(j) = timeline::joined(tl, clip, first + offset as i64)? else { return Ok(None) };
@@ -3510,7 +3538,7 @@ impl Workspace {
                     (None, Some(asset)) => Under::Still(asset),
                     (None, None) => Under::Black,
                 };
-                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame, offset)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
+                let over = over.iter().map(|(clip, frame, placed)| Ok(Over { mask: tl.clips[*clip].mask.as_ref().map(|m| Ok::<_, Error>((m, matte_of(*clip, *frame, offset)?))).transpose()?, media: &tl.clips[*clip].media, frame: *frame, width: files[clip].width, height: files[clip].height, placed: *placed, still: still_size(*clip, offset), steps: steps(*clip, offset)?, join: join(*clip, offset)?, moves: smear(*clip, offset)? })).collect::<Result<Vec<Over>>>()?;
                 keys[offset] = Some(frame_key(&base, &under, &over, &decoder, &scene, &seats[offset], first + offset as i64)?);
             }
         }
@@ -3919,7 +3947,7 @@ impl Workspace {
                     }
                     _ => None,
                 };
-                pictures.push((image, placed, steps(clip, offset)?, mask, join(clip, offset)?));
+                pictures.push((image, placed, steps(clip, offset)?, mask, join(clip, offset)?, smear(clip, offset)?));
             }
             kept_mattes.iter().for_each(|(media, frame, made)| self.sources.put(media, *frame, made));
             // The card starts on this frame before the one before it is fetched.
@@ -5364,14 +5392,14 @@ impl Workspace {
                         // Its id decides its seed.
                         (t.id.clone(), t.hash.clone(), t.params.clone(), j.leaving, j.progress.to_bits())
                     });
-                    ((c.media.clone(), c.clear), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
+                    ((c.media.clone(), c.clear, c.shutter), *frame, c.transform, c.framing, c.effects.clone(), on_source(c), exact, (dissolve, joined), c.mask.clone())
                 })
                 .collect::<Vec<_>>()
         };
         // Each layer that is not hidden, with the keys of the groups round it, whatever those are called.
         let drawn = |state: &State| {
             let moved = |l: &Layer| groups::around(state, groups::of(l)).filter(|g| !g.keyframes.is_empty()).map(|g| (g.anchor, g.keyframes.clone())).collect::<Vec<_>>();
-            order::shown(state).layers.iter().map(|l| (order::pictured(l), moved(l))).collect::<Vec<_>>()
+            order::shown(state).layers.iter().map(|l| (order::pictured(l), moved(l), groups::shutter(state, l))).collect::<Vec<_>>()
         };
         let scene_differs = drawn(&state_a) != drawn(&state_b) || state_a.background != state_b.background || state_a.canvas != state_b.canvas;
         // The cue a frame shows, by its text and resolved style.
@@ -6205,7 +6233,7 @@ impl Workspace {
                         ink_bounds: ink.and_then(|i| i.0),
                         ink_pixels: ink.map(|i| i.1),
                         stroke: p.stroke.as_ref().map(|s| svg::fill_text(Some(s.color))),
-                        stroke_width: p.stroke.as_ref().map(|s| s.width),
+                        stroke_width: p.stroke.as_ref().map(|s| s.pen.width),
                         stroke_opacity: p.stroke.as_ref().map(|s| s.opacity),
                         length: p.stroke.as_ref().map(|s| s.length),
                     });

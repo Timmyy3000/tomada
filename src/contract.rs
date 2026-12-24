@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.52.0";
+pub const CONTRACT_VERSION: &str = "0.56.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -595,6 +595,11 @@ pub struct Clip {
     /// `source_in` for as long as the clip lasts. See [`Op::SetSpeed`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<Time>,
+    /// Video clips: how long the shutter is open, in degrees of a frame. The
+    /// clip's own keys then blur it as they move it. Absent: no motion blur.
+    /// See [`Op::SetShutter`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<u32>,
     /// The group it is in, a path as a layer's: a part of the film that is
     /// moved as one. See [`Op::GroupRange`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -645,6 +650,11 @@ pub enum KeyEase {
     /// The curve CSS calls `cubic-bezier(x1, y1, x2, y2)`: `x1` and `x2` from
     /// 0 to 1, `y1` and `y2` from -10 to 10.
     CubicBezier(f64, f64, f64, f64),
+    /// Nothing changes until this key; there the value jumps to it.
+    Hold,
+    /// The other way round: from the key before on it is this key's value. What
+    /// `hold` becomes in a clip that is turned to play backwards.
+    Jump,
 }
 
 impl KeyEase {
@@ -657,6 +667,18 @@ impl KeyEase {
             KeyEase::Back => crate::easing::back(p),
             KeyEase::Spring => crate::easing::spring(p),
             KeyEase::CubicBezier(x1, y1, x2, y2) => crate::easing::cubic_bezier(x1, y1, x2, y2, p),
+            KeyEase::Hold => f64::from(p >= 1.0),
+            KeyEase::Jump => 1.0,
+        }
+    }
+
+    /// Of a key's value and the one before it, the one that stands all the way
+    /// between them, when nothing moves there. The key itself has its own.
+    pub fn stands<T>(self, before: T, own: T) -> Option<T> {
+        match self {
+            KeyEase::Hold => Some(before),
+            KeyEase::Jump => Some(own),
+            _ => None,
         }
     }
 }
@@ -1645,6 +1667,22 @@ pub enum Op {
         opacity: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
+    },
+    /// Motion blur of a video clip or picture, a text or vector layer, or
+    /// everything in a group that has none of its own: how long the shutter is open, in
+    /// degrees of the time a frame lasts. 180 is what a film camera has, 360 the most, 0 off.
+    ///
+    /// Only keys of position, scale and rotation blur a thing, a layer's own
+    /// and those of the groups it is in. What a motion moves inside a layer is
+    /// not blurred by it; its `blur` is softness, comes first, and both can be used.
+    SetShutter {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        clip: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        group: Option<String>,
+        shutter: u32,
     },
     /// Adds an effect to a video clip's stack, at `index` (default: the end,
     /// where it applies last). `id` is assigned when omitted and must be

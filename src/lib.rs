@@ -53,6 +53,7 @@ pub mod render;
 pub mod resample;
 pub mod session;
 pub mod shape;
+pub mod shutter;
 pub mod small;
 mod speed;
 mod spelling;

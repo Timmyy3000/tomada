@@ -88,11 +88,12 @@ struct OwnGroup {
     blur: f64,
     over: usize,
     looks: Option<Looks>,
+    smear: Vec<crate::svg::Affine>,
 }
 
 /// A plate's picture, steps and mask, and the rest of it: width, height, x, y,
 /// scale, rotation, opacity and blur, whether it is clear, mixed and halved, and its transition.
-type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>);
+type OwnPlate = (Rgba, Vec<Step>, Option<Image>, [f64; 8], [bool; 3], Option<(Step, Side)>, Vec<crate::shutter::Move>);
 
 /// Which of the two pictures of a transition a plate is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +130,7 @@ impl Frame {
                         [p.width, p.height, p.x, p.y, p.scale, p.rotation, p.opacity, p.blur],
                         [p.clear, p.mixed, p.halved],
                         p.join.map(|(step, side)| (step.clone(), side)),
+                        p.moves.to_vec(),
                     )
                 })
                 .collect(),
@@ -143,6 +145,7 @@ impl Frame {
                     blur: g.blur,
                     over: g.over,
                     looks: g.looks.clone(),
+                    smear: g.smear.clone(),
                 })
                 .collect(),
         }
@@ -152,7 +155,8 @@ impl Frame {
         let plates: Vec<Plate> = self
             .plates
             .iter()
-            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed, halved], join)| Plate {
+            .map(|(image, steps, mask, [width, height, x, y, scale, rotation, opacity, blur], [clear, mixed, halved], join, moves)| Plate {
+                moves,
                 clear: *clear,
                 mixed: *mixed,
                 halved: *halved,
@@ -186,6 +190,7 @@ impl Frame {
                 blur: g.blur,
                 over: g.over,
                 looks: g.looks.clone(),
+                smear: g.smear.clone(),
             })
             .collect();
         renderer.render(self.width, self.height, self.background.as_ref(), &plates, &groups)
