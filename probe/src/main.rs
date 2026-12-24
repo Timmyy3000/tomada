@@ -1,0 +1,139 @@
+//! A trial, not part of Tomada: what a small always-on-top window can do beside the editor's.
+use std::{process::Command, thread::sleep, time::Duration};
+use tauri::{webview::NewWindowResponse, AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+fn s(n: u64) { sleep(Duration::from_secs(n)) }
+
+#[tauri::command]
+fn say(what: String, value: String) { println!("PROBE {what}: {value}") }
+
+#[tauri::command(async)]
+fn memory(when: String) {
+    #[cfg(windows)]
+    let out = Command::new("powershell").args(["-NoProfile", "-Command", "$p=Get-Process msedgewebview2 -EA 0; \"$($p.Count) browser processes, $([int](($p|measure PrivateMemorySize64 -Sum).Sum/1MB)) MB private\""]).output();
+    #[cfg(not(windows))]
+    let out = Command::new("sh").args(["-c", "ps -axo rss,comm | grep -i 'WebKit.WebContent\\|WebKit.GPU' | awk '{n++;m+=$1} END {print n\" browser processes, \"m/1024\" MB\"}'"]).output();
+    println!("PROBE memory, {when}: {}", out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default());
+}
+
+#[tauri::command(async)]
+fn place(app: AppHandle) {
+    let w = app.get_webview_window("float").expect("the small window");
+    let _ = w.set_position(tauri::LogicalPosition::new(200.0, 200.0));
+    println!("PROBE on top: {:?}, decorated: {:?}, size {:?}", w.is_always_on_top(), w.is_decorated(), w.inner_size());
+}
+
+#[tauri::command(async)]
+fn editor(app: AppHandle, show: bool, page: bool) {
+    let w = app.get_webview_window("main").unwrap();
+    if show { let _ = w.show(); if page { let _ = w.as_ref().show(); } }
+    else { if page { let _ = w.as_ref().hide(); } let _ = w.hide(); }
+}
+
+fn picture(name: &str) {
+    #[cfg(windows)]
+    let _ = Command::new("powershell").args(["-NoProfile", "-Command", &format!("Add-Type -A System.Windows.Forms,System.Drawing; $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0,0,0,0,$i.Size); $i.Save(\"$pwd\\{name}.png\")")]).status();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("screencapture").args(["-x", &format!("{name}.png")]).status();
+}
+
+#[cfg(windows)]
+fn state(w: &WebviewWindow, name: &str) {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::*};
+    let (p, z) = (w.outer_position().unwrap(), w.outer_size().unwrap());
+    let mine = w.hwnd().unwrap().0 as isize;
+    unsafe {
+        let at = GetAncestor(WindowFromPoint(POINT { x: p.x + z.width as i32 / 2, y: p.y + z.height as i32 / 2 }), GA_ROOT);
+        let front = GetForegroundWindow();
+        let mut t = [0u16; 64];
+        let n = GetWindowTextW(front, &mut t);
+        println!("PROBE {name}: small window seen {}, in front: {:?}", at.0 as isize == mine, String::from_utf16_lossy(&t[..n as usize]));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn state(w: &WebviewWindow, name: &str) {
+    use objc2::{msg_send, runtime::AnyObject};
+    let (w2, name) = (w.clone(), name.to_string());
+    let _ = w.run_on_main_thread(move || unsafe {
+        let n = w2.ns_window().unwrap() as *mut AnyObject;
+        let here: bool = msg_send![n, isOnActiveSpace];
+        let seen: usize = msg_send![n, occlusionState];
+        let level: isize = msg_send![n, level];
+        println!("PROBE {name}: on the space in view {here}, seen {}, level {level}", seen & 2 != 0);
+    });
+    s(1);
+}
+
+#[cfg(target_os = "macos")]
+fn behave(w: &WebviewWindow, bits: usize, panel: bool) {
+    use objc2::{class, ffi::object_setClass, msg_send, runtime::AnyObject};
+    let w2 = w.clone();
+    let _ = w.run_on_main_thread(move || unsafe {
+        let n = w2.ns_window().unwrap() as *mut AnyObject;
+        if panel {
+            object_setClass(n.cast(), (class!(NSPanel) as *const objc2::runtime::AnyClass).cast());
+            let mask: usize = msg_send![n, styleMask];
+            let _: () = msg_send![n, setStyleMask: mask | (1usize << 7)];
+            let _: () = msg_send![n, setHidesOnDeactivate: false];
+        }
+        let _: () = msg_send![n, setCollectionBehavior: bits];
+        let _: () = msg_send![n, orderFrontRegardless];
+    });
+    s(2);
+}
+
+/// Another program full screen, in a process of its own.
+#[tauri::command(async)]
+fn over(app: AppHandle) {
+    let w = app.get_webview_window("float").unwrap();
+    state(&w, "before");
+    picture("1-before");
+    let mut other = Command::new(std::env::current_exe().unwrap()).arg("full").spawn().unwrap();
+    s(8);
+    state(&w, "over full screen, as Tauri makes it");
+    picture("2-over-full-screen");
+    #[cfg(target_os = "macos")]
+    {
+        behave(&w, 1 | 256, false);
+        state(&w, "and allowed beside full screen");
+        picture("3-auxiliary");
+        behave(&w, 1 | 256, true);
+        state(&w, "and as a panel");
+        picture("4-panel");
+    }
+    std::thread::spawn(move || { s(8); let _ = other.kill(); let _ = other.wait(); });
+}
+
+#[tauri::command]
+fn done() { println!("PROBE done"); std::process::exit(0) }
+
+fn main() {
+    let full = std::env::args().nth(1).as_deref() == Some("full");
+    std::thread::spawn(|| { s(150); println!("PROBE FAILED: too slow"); std::process::exit(1) });
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![say, memory, place, editor, over, done])
+        .setup(move |app| {
+            if full {
+                WebviewWindowBuilder::new(app, "full", WebviewUrl::App("full.html".into())).title("Another program").fullscreen(true).build()?;
+                return Ok(());
+            }
+            let h = app.handle().clone();
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())).title("Editor").inner_size(900.0, 600.0)
+                .on_new_window(move |url, features| {
+                    println!("PROBE asks for a window: {}", url.path());
+                    let small = WebviewWindowBuilder::new(&h, "float", WebviewUrl::External("about:blank".parse().unwrap()))
+                        .window_features(features).title("Small").decorations(false).always_on_top(true).visible_on_all_workspaces(true).skip_taskbar(true).shadow(false);
+                    #[cfg(windows)]
+                    let small = small.transparent(true);
+                    match small.build() {
+                        Ok(window) => NewWindowResponse::Create { window },
+                        Err(e) => { println!("PROBE FAILED to make it: {e}"); NewWindowResponse::Deny }
+                    }
+                })
+                .build()?;
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("the probe");
+}

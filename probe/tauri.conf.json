@@ -1,0 +1,12 @@
+{
+  "productName": "float-probe",
+  "version": "0.0.1",
+  "identifier": "dev.example.floatprobe",
+  "build": { "frontendDist": "page" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": { "csp": { "default-src": "'none'", "script-src": "'self'", "style-src": "'self'", "connect-src": "'self' ipc: http://ipc.localhost" } }
+  },
+  "bundle": { "active": false, "icon": ["../desktop/src-tauri/icons/32x32.png", "../desktop/src-tauri/icons/icon.ico", "../desktop/src-tauri/icons/icon.icns"] }
+}
