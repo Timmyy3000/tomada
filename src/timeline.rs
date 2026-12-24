@@ -16,7 +16,8 @@ use crate::media::Index;
 #[derive(Clone)]
 pub struct Media {
     pub info: MediaInfo,
-    pub index: Index,
+    /// Shared, so that a record can be given another path without a copy of every frame time.
+    pub index: Arc<Index>,
 }
 
 pub type Library = HashMap<String, Arc<Media>>;
@@ -136,22 +137,28 @@ pub struct Placed {
     pub still: bool,
     /// Some of the picture, or of the video, is transparent.
     pub clear: bool,
+    /// Its keys move it while the shutter is open: see [`crate::shutter`].
+    pub smeared: bool,
     /// Inside a dissolve with such a picture: this one is drawn together with
     /// the next, each as strongly as the dissolve has it then.
     pub mixed: bool,
+    /// How strongly the groups it is in are drawn, which is not in its transform.
+    pub faded: f64,
+    /// One of them has effects, which can make any part of it see-through.
+    pub grouped: bool,
 }
 
 impl Placed {
     /// True when the picture is the canvas exactly, opaque: what a clip
     /// with no framing and no transform is.
     pub fn plain(&self, canvas: Canvas) -> bool {
-        !self.still && !self.clear && self.transform == Transform::NONE && self.blur == 0.0 && self.mask.is_none() && !self.looks && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
+        !self.still && !self.clear && !self.smeared && !self.grouped && self.faded >= 1.0 && self.transform == Transform::NONE && self.blur == 0.0 && self.mask.is_none() && !self.looks && (self.width, self.height) == (canvas.width as f64, canvas.height as f64)
     }
 
     /// True when nothing below the picture can show. An effect file can
     /// make any part of it see-through.
     pub fn covers(&self, canvas: Canvas) -> bool {
-        !self.clear && self.transform == Transform::NONE && self.mask.is_none() && !self.looks && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
+        !self.clear && !self.smeared && !self.grouped && self.faded >= 1.0 && self.transform == Transform::NONE && self.mask.is_none() && !self.looks && self.width >= canvas.width as f64 && self.height >= canvas.height as f64
     }
 }
 
@@ -182,7 +189,7 @@ pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<P
     // Gaussians in a row are one Gaussian: their variances add.
     let looks = crate::effects::look::has_looks(c);
     let variance: f64 = c.effects.iter().zip(&radii).filter(|(e, _)| !e.bypass && e.effect == EffectKind::Blur).map(|(_, r)| (r / 3.0).powi(2)).sum();
-    Ok(Placed { width, height, transform, blur: if looks { 0.0 } else { variance.sqrt() }, looks, mask: crate::mask::values(c, at)?, still: video.still.is_some(), clear: c.clear || video.still.is_some_and(|s| s.clear), mixed: false })
+    Ok(Placed { width, height, transform, blur: if looks { 0.0 } else { variance.sqrt() }, looks, mask: crate::mask::values(c, at)?, still: video.still.is_some(), clear: c.clear || video.still.is_some_and(|s| s.clear), smeared: false, mixed: false, faded: 1.0, grouped: false })
 }
 
 /// The value of a lane `at` seconds into its clip: held before the first
@@ -195,6 +202,9 @@ pub fn value_at(keys: &[Keyframe], at: Time) -> Result<KeyValue> {
         None => return Ok(keys.last().ok_or_else(|| Error::new(Code::Corrupt, "a lane of keys is empty"))?.value),
         Some(i) => (&keys[i - 1], &keys[i]),
     };
+    if let Some(value) = b.ease.stands(a.value, b.value) {
+        return Ok(value);
+    }
     // Exact where it fits; keys too far apart for that are placed in floating point.
     let p = match (at.minus(a.at), b.at.minus(a.at)) {
         (Ok(into), Ok(span)) => into.as_f64() / span.as_f64(),
@@ -313,20 +323,24 @@ pub fn joined(tl: &Timeline, clip: usize, k: i64) -> Result<Option<Joined>> {
 /// transition brings it in, or takes it out.
 pub fn varies(tl: &Timeline, clip: usize) -> bool {
     let c = &tl.clips[clip];
-    !c.keyframes.is_empty() || tl.transitions.iter().any(|t| t.to == c.id || t.from == c.id)
+    !c.keyframes.is_empty() || tl.transitions.iter().any(|t| t.to == c.id || t.from == c.id) || tl.around.iter().any(|g| c.group.as_deref().is_some_and(|p| crate::groups::within(p, &g.group)))
 }
 
 /// How clip `clip` lies on the canvas at output frame `k`, with its keys and
-/// a dissolve's opacity.
+/// a dissolve's opacity, moved with the groups it is in.
 pub fn placed_at_frame(tl: &Timeline, clip: usize, library: &Library, canvas: Canvas, k: i64) -> Result<Placed> {
     let c = &tl.clips[clip];
     let mut p = placed(c, library, canvas, Time::int(k).over(tl.frame_rate)?.minus(c.start)?)?;
+    p.smeared = !crate::shutter::of_clip(tl, c, (p.width, p.height), k, &[])?.is_empty() || crate::whole::sweeps(tl, c, canvas, k)?;
     if let Some(w) = dissolve_weight(tl, clip, k)? {
         p.transform.opacity *= w;
     }
     if let Some(w) = fading(tl, clip, k)? {
         p.transform.opacity *= w;
         p.mixed = true;
+    }
+    if !tl.around.is_empty() {
+        (p.faded, p.grouped) = crate::whole::carry(tl, c, Time::int(k).over(tl.frame_rate)?, &mut p.transform)?;
     }
     Ok(p)
 }
@@ -643,7 +657,7 @@ mod tests {
     fn library() -> Library {
         let video = |frames: i64, rate: Time, tb: Time, step: i64| Media {
             info: MediaInfo { hash: String::new(), name: String::new(), path: String::new(), bytes: 0, video: None, audio: None, warnings: vec![] },
-            index: Index { time_base: Some(tb), pts: (0..frames).map(|i| i * step).collect(), matrix: None },
+            index: Arc::new(Index { time_base: Some(tb), pts: (0..frames).map(|i| i * step).collect(), matrix: None }),
         }
         .with_rate(rate);
         let mut l = Library::new();
@@ -662,7 +676,7 @@ mod tests {
     }
 
     fn clip(id: &str, media: &str, stream: Stream, track: u32, start: Time, source_in: Time, duration: Time) -> Clip {
-        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None, speed: None, group: None }
+        Clip { id: id.into(), media: media.into(), stream, track, start, source_in, duration, gain_db: 0.0, gains: vec![], resampler: None, fade_in: Time::ZERO, fade_out: Time::ZERO, transform: None, framing: None, effects: vec![], keyframes: vec![], mask: None, still: false, clear: false, link: None, speed: None, shutter: None, group: None }
     }
 
     fn state(tl: &Timeline) -> State {
@@ -672,7 +686,7 @@ mod tests {
     #[test]
     fn mixed_rates_resolve_on_the_output_grid() {
         let l = library();
-        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+        let mut tl = Timeline { frame_rate: Time::int(30), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() };
         tl.clips.push(clip("talk", "film", Stream::Video, 0, Time::ZERO, Time::ZERO, Time::int(4)));
         tl.clips.push(clip("insert", "screen", Stream::Video, 1, t(3, 2), Time::int(1), Time::int(1)));
         tl.clips.push(clip("voice", "film", Stream::Audio, 0, Time::ZERO, Time::ZERO, Time::int(4)));
@@ -702,7 +716,7 @@ mod tests {
     #[test]
     fn ntsc_ranges_tile_the_sample_line() {
         let l = library();
-        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None };
+        let mut tl = Timeline { frame_rate: t(30000, 1001), audio_rate: 48000, clips: vec![], audio_tracks: vec![], video_tracks: vec![], master_gain_db: 0.0, target_duration: None, transitions: Vec::new(), captions: None, around: Vec::new(), began: Vec::new() };
         // Off the frame grid on purpose: half-open ownership decides each boundary frame.
         tl.clips.push(clip("talk", "film", Stream::Video, 0, t(1, 7), Time::ZERO, Time::int(2)));
         let timing = clip_timing(&tl, &tl.clips[0]).unwrap();

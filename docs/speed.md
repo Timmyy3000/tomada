@@ -21,6 +21,10 @@
 
 With `push`, a clip that moves and is in another group takes that whole group along: its other clips, sound, captions, layers and keys. The changed clip's own group is not moved as a whole. Of it goes what begins at the clip's old end or later: clips on any track, captions, layers, and groups inside it that any of that is in. When captions of its own group go, later captions outside it make room as well.
 
+**When a group that goes along has captions, every caption that begins with the first of them or later moves by the same time, in a group or in none, and one in a group takes that whole group along.** Only captions of the changed clip's own group keep to the rule above.
+
+The keys of its own group stay where they are.
+
 A clip whose group cannot move, for something that stays in its way or a lock, refuses the edit. All this holds for a held frame too, from the frame on for `pause`, and from the clip's end on when the hold goes past it.
 
 ## Backwards
@@ -29,7 +33,7 @@ A clip whose group cannot move, for something that stays in its way or a lock, r
 { "op": "set_speed", "clip": "talk", "speed": -1 }
 ```
 
-Below 0 the clip goes from the end of what it plays to the beginning: at -1 every sample in the opposite order and the frames the other way round, at -2 twice as fast. In a file whose times are rounded, as to thousandths of a second in MKV and WebM, one frame may show a moment longer or shorter than it did forwards. `source_in` in the state is then where it starts, at the end. At -1 the pitch stays. Keys and level changes stay on their moment, so they come in the opposite order too; fades stay at the clip's start and end. Speed 1 makes it the clip it was. The easings `back` and `spring` are not played in reverse: they run past the key they now come to. A `cubic_bezier` that would lie outside what one may be the other way round is refused.
+Below 0 the clip goes from the end of what it plays to the beginning: at -1 every sample in the opposite order and the frames the other way round, at -2 twice as fast. In a file whose times are rounded, as to thousandths of a second in MKV and WebM, one frame may show a moment longer or shorter than it did forwards. `source_in` in the state is then where it starts, at the end. At -1 the pitch stays. Keys and level changes stay on their moment, so they come in the opposite order too; fades stay at the clip's start and end. Speed 1 makes it the clip it was. A `hold` jumps at the same picture. The easings `back` and `spring` are not played in reverse: they run past the key they now come to. A `cubic_bezier` that would lie outside what one may be the other way round is refused.
 
 Files are read forwards, so a stretch of frames is read at once and shown from its end. In a file with few key frames that means going through parts of it several times: an export takes longer. A live preview shows such a clip from small copies while it plays, softer than it is, and sharp when it stops.
 
@@ -56,7 +60,7 @@ The frame that shows at `at`, in seconds of the timeline, stays on screen for `d
 
 For sound that ends at the frame, use `pause` and remove the sound behind it.
 
-**When there is no room,** because a later clip is in the way, nothing changes, and the refusal says how much is missing. With `push: true` the later clips on those tracks move along, together with what they are linked with. Clips on other tracks, layers and captions stay where they are unless they are [in a group](#with-groups) that has to move; a note says how many captions are no longer over the words they were.
+**When there is no room,** because a later clip is in the way, nothing changes, and the refusal says how much is missing. With `push: true` the later clips on those tracks move along, together with what they are linked with. Clips on other tracks, layers and captions stay where they are unless they are [in a group](#with-groups) that has to move, or are captions behind those of such a group; a note says how many captions are no longer over the words they were.
 
 A cut inside a fade of the sound is refused: hold another frame, or shorten the fade with `set_fade` first.
 

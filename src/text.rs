@@ -71,6 +71,23 @@ impl Shape {
     pub fn is_empty(&self) -> bool {
         !(self.bounds.x1 > self.bounds.x0 && self.bounds.y1 > self.bounds.y0)
     }
+    /// How many pixels the card goes through to draw it on a canvas of `w` x `h`: for every
+    /// edge all to its right as far as the shape goes, and then the box round it.
+    pub fn pixels(&self, w: u32, h: u32) -> (u64, u64) {
+        let Rect { x0, y0, x1, y1 } = self.bounds;
+        let (left, right, top, bottom) = (x0.max(0.0), x1.min(w as f64), y0.max(0.0), y1.min(h as f64));
+        if self.is_empty() || right <= left || bottom <= top {
+            return (0, 0);
+        }
+        let one = |s: &[f64; 4]| {
+            let tall = s[1].max(s[3]).min(bottom) - s[1].min(s[3]).max(top);
+            let wide = right - s[0].min(s[2]).max(left);
+            // It goes through whole pixels.
+            if tall > 0.0 && wide > 0.0 { (tall + 1.0) * (wide + 1.0) } else { 0.0 }
+        };
+        (self.segs.iter().map(one).sum::<f64>() as u64, ((right - left + 1.0) * (bottom - top + 1.0)) as u64)
+    }
+
     pub(crate) fn seg(&mut self, a: (f64, f64), b: (f64, f64)) {
         for p in [a, b] {
             self.bounds.x0 = self.bounds.x0.min(p.0);
