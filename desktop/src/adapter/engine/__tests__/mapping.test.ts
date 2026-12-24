@@ -703,6 +703,14 @@ describe("keyframes (contract 0.31.0)", () => {
     expect(toEngineOps({ type: "keyframe", clipId: "p", target, at: 30, set: { value: 40 } }, c)).toEqual([{ op: "set_keyframe", clip: "p", property: "opacity", at: "76/75", value: 0.4 }]);
   });
 
+  it("moves a caption by its exact times, and one that is set by hand to the frame", () => {
+    const cues = [{ id: "a", start: "1012/1000", end: "139/100", text: "one" }, { id: "b", start: "139/100", end: "1701/1000", text: "two" }];
+    const c = { ...ctx([]), cues };
+    const go = (id: string) => toEngineOps({ type: "cueTime", cueId: id, start: 40, end: 50, by: 15 }, c);
+    expect([go("a"), go("b")]).toEqual([[{ op: "update_cue", id: "a", start: "189/125", end: "189/100" }], [{ op: "update_cue", id: "b", start: "189/100", end: "2201/1000" }]]);
+    expect(toEngineOps({ type: "cueTime", cueId: "a", end: 45 }, c)).toEqual([{ op: "update_cue", id: "a", end: "3/2" }]);
+  });
+
   it("round-trips a key's time and value exactly: frame 10 at 30 fps is \"1/3\" and reads back as 10", () => {
     const [out] = toEngineOps({ type: "keyframe", clipId: "p", target: { property: "scale" }, at: 10, set: { value: 33.3 } }, ctx([keyed]));
     expect(out).toEqual({ op: "set_keyframe", clip: "p", property: "scale", at: "1/3", value: 0.333 });

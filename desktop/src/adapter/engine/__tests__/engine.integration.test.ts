@@ -1,3 +1,4 @@
+import { add, formatTime, parseTime } from "../time";
 import { ripplePlan } from "../../../features/timeline/editMath";
 import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
@@ -988,6 +989,11 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     // And a held frame that is made longer, or shorter, as the app sends it.
     await apply({ type: "hold", clipId: v!.id, at: 10, duration: 15 });
     const hold = project.sequence.clips.find((c) => c.speed === 0)!;
+    // Captions from speech touch between two frames: q3, in no group, ends where the group's q4 begins.
+    const now = await mcp.callTool<{ head_revision: number; state: { timeline: { captions: { cues: { id: string; start: string }[] } } } }>("project_status", { project: project.id, detail: "full" });
+    const meet = formatTime(add(parseTime(now.state.timeline.captions.cues.find((q) => q.id === "q4")!.start), parseTime("1/100")));
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: now.head_revision, ops: [{ op: "update_cue", id: "q4", start: meet }, { op: "update_cue", id: "q3", end: meet }] });
+    project = await a.openProject(project.id);
     for (const by of [12, -6]) {
       const trim: EditOp = { type: "trim", clipId: hold.id, edge: "end", delta: by };
       const move = shiftOps(behindHold(project.sequence, hold), by, sequenceDuration(project.sequence));

@@ -43,7 +43,7 @@ export function shiftOps({ clips, cues, layers, groups }: Later, by: Frames, fil
   const move = (delta: Frames): EditOp[] => [...(clipIds.length ? [{ type: "move" as const, clipIds, delta }] : []), ...groups.map((path) => ({ type: "moveGroup" as const, path, delta }))];
   const beside: EditOp[] = [
     // The furthest first, so that none comes over the next on the way.
-    ...spoken.sort((a, b) => (b.start - a.start) * Math.sign(by)).map((c) => ({ type: "cueTime" as const, cueId: c.id, start: c.start + by, end: c.end + by })),
+    ...spoken.sort((a, b) => (b.start - a.start) * Math.sign(by)).map((c) => ({ type: "cueTime" as const, cueId: c.id, start: c.start + by, end: c.end + by, by })),
     ...alone(layers).map((l) => ({ type: "layers" as const, ids: [l.id], act: { do: "shift" as const, by } })),
   ];
   // Captions can go on after the last clip.

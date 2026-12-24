@@ -525,6 +525,12 @@ export function laneOf(t: KeyTarget): EngineLaneRef {
   return { property: t.property };
 }
 
+/** A caption's own times, `by` frames on. */
+const moved = (q: EngineCue, by: number, fps: Rational) => {
+  const go = (t: Time) => formatTime(add(parseTime(t), frameTime(by, fps)));
+  return { start: go(q.start), end: go(q.end) };
+};
+
 /**
  * The time of a key as the engine has it: at another speed keys stand between frames, and are shown on the next one. Any
  * other time is the frame's.
@@ -632,6 +638,8 @@ export interface EditContext {
   clips: Map<string, EngineClip>;
   media: Map<string, EngineMedia>;
   fps: Rational;
+  /** The captions as the engine has them, between frames as they may be. */
+  cues?: readonly EngineCue[];
   /** The rest of the engine's state: its layers. */
   state?: Record<string, unknown>;
   /** Audio tracks the engine itself holds soloed (a legacy solo another client stored). */
@@ -1102,8 +1110,12 @@ function opsFor(op: EditOp, ctx: EditContext, plan: EditPlan): EngineOp[] {
     case "cueText":
       return [{ op: "update_cue", id: op.cueId, text: op.text }];
 
-    case "cueTime":
+    case "cueTime": {
+      const own = op.by === undefined ? undefined : ctx.cues?.find((q) => q.id === op.cueId);
+      // Moved as it is, to the thousandth: those from speech touch, and beside others that move exactly a rounded one would land on them.
+      if (own) return [{ op: "update_cue", id: op.cueId, ...moved(own, op.by!, ctx.fps) }];
       return [{ op: "update_cue", id: op.cueId, ...(op.start !== undefined ? { start: at(op.start) } : {}), ...(op.end !== undefined ? { end: at(op.end) } : {}) }];
+    }
 
     case "removeCue":
       return [{ op: "remove_cue", id: op.cueId }];
