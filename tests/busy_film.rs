@@ -43,8 +43,9 @@ const FILM: [Shot; 28] = [
 
 /// The fullest part of it, in seconds: only its clips are in the short film.
 const FULLEST: (i64, i64) = (9, 15);
-/// The longest the picture may stand still there, in milliseconds. It was 3 to 4.4 s.
-const MOST: f64 = 1000.0;
+/// The longest the picture may stand still there, in milliseconds. It was 3 to 4.4 s without drawing
+/// anything; a card in software takes half a second for a frame of it.
+const MOST: f64 = 2000.0;
 
 struct Root(PathBuf);
 
