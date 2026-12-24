@@ -2612,7 +2612,7 @@ pub enum Request {
         #[serde(default)]
         revision: Option<i64>,
         /// The words from here on, in the seconds the reply has.
-        #[serde(default)]
+        #[serde(default, deserialize_with = "crate::asked::go_on")]
         start: Option<Time>,
         #[serde(default)]
         end: Option<Time>,
