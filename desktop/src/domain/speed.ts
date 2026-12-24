@@ -91,7 +91,8 @@ const pictureOf = (seq: Sequence, group: readonly Clip[]) => group.find((c) => s
  * What comes after `group`, a clip and those it is linked with: on their tracks (at `from` or later), with all that is
  * linked with, wherever it begins, so a sound that begins before its picture still does. A clip in another group takes
  * that whole group along. Of the clip's own group goes what begins then or later, on any track, text and captions too;
- * and with captions of it all later captions.
+ * and with captions of it all later captions. When a group that goes whole has captions, so does every caption that begins
+ * with the first of them or later, in a group or in none; one in a group takes that whole group along, until nothing more joins.
  */
 export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames, tracks = group.map((g) => g.trackId)): Later {
   const own = group[0]!.group;
@@ -106,9 +107,15 @@ export function laterThan(seq: Sequence, group: readonly Clip[], from?: Frames, 
   const layers = (seq.layers ?? []).filter(inside);
   /** The outermost group around something that the changed clip isn't in. */
   const whole = ({ group: path }: { group?: string }) => path?.split("/").map((_, i, names) => names.slice(0, i + 1).join("/")).find((p) => !within(own, p));
-  const groups = [...new Set([...clips, ...cues, ...layers].flatMap((o) => whole(o) ?? []))].sort();
-  const goes = <T extends { id: Id; group?: string }>(all: readonly T[], some: readonly T[]) => all.filter((o) => some.includes(o) || groups.some((g) => within(o.group, g)));
-  return { clips: goes(others, clips), cues: goes(cuesOf(seq), cues), layers: goes(seq.layers ?? [], layers), groups };
+  const goes = <T extends { id: Id; group?: string }>(all: readonly T[], some: readonly T[], groups: readonly string[]) => all.filter((o) => some.includes(o) || groups.some((g) => within(o.group, g)));
+  const join = (spoken: readonly Cue[], known: number): Later => {
+    const groups = [...new Set([...clips, ...spoken, ...layers].flatMap((o) => whole(o) ?? []))].sort();
+    if (groups.length === known) return { clips: goes(others, clips, groups), cues: goes(cuesOf(seq), spoken, groups), layers: goes(seq.layers ?? [], layers, groups), groups };
+    const first = Math.min(...goes(cuesOf(seq), [], groups).map((c) => c.start));
+    // Of the clip's own group only what begins later goes.
+    return join(cuesOf(seq).filter((c) => spoken.includes(c) || (c.start >= first && !(own !== undefined && within(c.group, own)))), groups.length);
+  };
+  return join(cues, 0);
 }
 /** What waits behind a held frame: on its own track, and on those of the sound of the clip it was cut from. */
 export function behindHold(seq: Sequence, hold: Clip): Later {
@@ -121,6 +128,14 @@ function needed(seq: Sequence, group: readonly Clip[], made: readonly Clip[]): F
   let by = end(made.find((c) => c.id === shown.id)!) - end(shown);
   for (const o of seq.clips) if (!group.some((g) => g.id === o.id) && group.some((g) => g.trackId === o.trackId) && o.start >= lastEnd(group, o.trackId)) by = Math.max(by, lastEnd(made, o.trackId) - o.start);
   return by;
+}
+/** What to say when a caption that stays is where one that goes along would come to. Null when none is. */
+export function captionInWay(seq: Sequence, later: Later, by: Frames): string | null {
+  const stays = cuesOf(seq).filter((c) => !later.cues.includes(c));
+  const inWay = by && stays.find((c) => later.cues.some((l) => c.start < l.end + by && l.start + by < c.end));
+  if (!inWay) return null;
+  const words = inWay.text.replace(/\s+/g, " ").trim();
+  return `The caption “${words.length > 40 ? `${words.slice(0, 39).trimEnd()}…` : words}” stays, and a later one would land on it. Move or shorten it first, or let the later clips stay.`;
 }
 /** The film with `later` moved along. */
 const along = (seq: Sequence, later: Later, by: Frames): Sequence => {
@@ -155,13 +170,15 @@ export function speedProblem(seq: Sequence, op: SpeedOp): string | null {
   if (!c) return "That clip isn’t in the project any more.";
   const group = groupOf(seq, c);
   if (op.push) {
-    if (needed(seq, group, atSpeed(seq, c, op)) === 0) return null;
+    const by = needed(seq, group, atSpeed(seq, c, op));
+    if (by === 0) return null;
     const later = laterThan(seq, group);
     const track = later.clips.map((l) => seq.tracks.find((t) => t.id === l.trackId)).find((t) => t?.locked);
     if (track) return `${track.ref} is locked, so its later clips can’t move along. Unlock it, or let them stay.`;
     const shut = later.groups.find((g) => heldBy(seq.layerGroups, g, "locked"));
     if (shut) return `The group “${shut}” is locked, so it can’t move along. Unlock it, or let the later clips stay.`;
-    return later.cues.length && seq.captions?.locked ? "The captions are locked, so later ones can’t move along. Unlock them, or let the later clips stay." : null;
+    if (later.cues.length && seq.captions?.locked) return "The captions are locked, so later ones can’t move along. Unlock them, or let the later clips stay.";
+    return captionInWay(seq, later, by);
   }
   for (const now of atSpeed(seq, c, op)) {
     const next = Math.min(...seq.clips.filter((o) => o.trackId === now.trackId && o.start >= now.start && !group.some((g) => g.id === o.id)).map((o) => o.start));
