@@ -271,6 +271,37 @@ mod tests {
         assert_eq!(sin_pi(3, 2), -1.0);
     }
 
+    /// Ending the series early changes no bit of it.
+    #[test]
+    fn the_bessel_function_is_the_whole_series() {
+        for i in 0..=20_000 {
+            let x = BETA * i as f64 / 20_000.0;
+            let (mut sum, mut term) = (1.0, 1.0);
+            for n in 1..=64 {
+                let f = x / 2.0 / n as f64;
+                term *= f * f;
+                sum += term;
+            }
+            assert_eq!(bessel_i0(x).to_bits(), f64::to_bits(sum), "I0({x})");
+        }
+    }
+
+    /// A player's windows share one table, whoever asks and in whatever order, and it stays no longer than others need room.
+    #[test]
+    fn a_shared_resampler_gives_what_a_new_one_does() {
+        // Every phase kept, phases mixed, and one phase alone.
+        for (from, to) in [(44_100 * 11, 48_000 * 10), (48_000 * 1787, 48_000 * 2400 + 7), (96_000, 48_000)] {
+            let source: Vec<f32> = (0..8_000).flat_map(|n| [(n as f32 * 0.37).sin(), (n as f32 * 0.11).cos()]).collect();
+            let want = Resampler::paced(from, to).run(&source, 0, 500, 1_500);
+            let halves = std::thread::scope(|s| [(500, 1_000), (1_000, 1_500)].map(|(a, b)| { let source = &source; s.spawn(move || shared(from, to).run(source, 0, a, b)) }).map(|t| t.join().unwrap()));
+            assert!(halves.concat().iter().map(|v| v.to_bits()).eq(want.iter().map(|v| v.to_bits())), "{from} to {to}");
+            assert!(Arc::ptr_eq(&shared(from, to), &shared(from, to)));
+        }
+        let first = Arc::downgrade(&shared(1_001, 1_000));
+        (0..KEPT as i64).for_each(|i| drop(shared(2_001 + i, 2_000)));
+        assert!(first.upgrade().is_none());
+    }
+
     #[test]
     fn the_bessel_function_matches_its_table() {
         // Abramowitz and Stegun, table 9.8 and 9.11.

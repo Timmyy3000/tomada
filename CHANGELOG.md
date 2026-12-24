@@ -11,6 +11,7 @@
 
 - **Faster, slower and backwards.** `set_speed` plays a clip with its sound at any speed from 1/100 to 100, backwards below 0, or makes it last exactly as long as you say. The pitch follows, as from a tape. See [speed](docs/speed.md).
 - **Freeze a frame.** `set_speed` with `speed` 0 holds a frame of a clip for as long as you say, from its middle or its end. The sound goes on under it, or waits. See [speed](docs/speed.md).
+- The sound of a clip at an odd speed, or set to an exact length, is ready up to eight times sooner while it plays: how it is resampled is worked out once and not for every half second. Every sample is the one it was.
 - Contract 0.51.0. An older engine answers `newer_format` for a project with a clip that has a speed or holds a frame.
 
 ## Unreleased
