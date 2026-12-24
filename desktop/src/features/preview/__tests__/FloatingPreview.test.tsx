@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
+import type { Project } from "../../../domain/types";
 import { App } from "../../../app/App";
 import { mirror } from "../../../live/mirror";
 import { cancelFrame, filmSeen, nextFrame } from "../../../app/clock";
@@ -127,6 +128,23 @@ describe("the floating preview", () => {
     expect(tick).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("lays the captions over a picture that is without them, and only then", async () => {
+    const client = new FixtureClient();
+    const film = (client as unknown as { projects: Map<string, Project> }).projects.get("p-walkthrough")!;
+    film.sequence.captions = { id: "cc", style: { size: 48, position: "bottom", background: "shadow" }, cues: [{ id: "q", start: 190, end: 230, text: "Said here" }] } as unknown as NonNullable<Project["sequence"]["captions"]>;
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    const { page } = popUp();
+    fireEvent.click(await screen.findByRole("button", { name: "Floating preview" }));
+    const small = within(page.document.body);
+    fireEvent.change(await small.findByRole("slider", { name: "Playhead" }), { target: { value: "200" } });
+    expect(screen.getByTestId("viewer-caption")).toHaveTextContent("Said here");
+    expect(small.getByTestId("viewer-caption")).toHaveTextContent("Said here");
+    // The live picture has them in it.
+    act(() => usePreview.setState({ captions: false }));
+    expect(small.queryByTestId("viewer-caption")).toBeNull();
   });
 
   it("takes the live picture only while that is the one on screen", async () => {

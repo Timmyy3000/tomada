@@ -7,7 +7,7 @@ import { useEditor, useEditorApi, type SourcePreview } from "../../state/store";
 import { formatSeconds } from "../timeline/editMath";
 import { sourceRange } from "./playback";
 import { addFromSource, markAt } from "./sourceMarks";
-import { closePreview, openPreview, usePreview } from "../preview/store";
+import { canFloat, closePreview, openPreview, usePreview } from "../preview/store";
 import styles from "./Viewer.module.css";
 
 /** The position to the frame: "0:45.18". */
@@ -109,7 +109,7 @@ export function ControlBar({
           <IconButton label="Mute preview" aria-pressed={muted} onClick={onMute}>
             {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </IconButton>
-          {!source && (
+          {!source && canFloat && (
             <IconButton label="Floating preview" title={floating ? "Close the floating preview" : "Show the film in a small window over your other apps"} aria-pressed={floating} onClick={() => (floating ? closePreview() : void openPreview(film))}>
               <PictureInPicture2 size={17} />
             </IconButton>

@@ -13,8 +13,7 @@ const pictured = (el: Element): el is HTMLVideoElement | HTMLImageElement => (el
 
 /**
  * What the viewer draws by itself, without a live picture: its videos and images, lowest first, each where its style
- * puts it in the frame. False when there is nothing to copy.
- * ponytail: captions the viewer lays over it are left out; draw them here if people watch without the live preview.
+ * puts it in the frame. False when there is nothing to copy. Captions are no part of it: they are laid over.
  */
 export function copyLayers(frame: HTMLElement, to: HTMLCanvasElement): boolean {
   const [w, h] = [frame.clientWidth, frame.clientHeight].map((v) => Math.round(v * devicePixelRatio)) as [number, number];

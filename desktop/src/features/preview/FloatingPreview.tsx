@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { Maximize, Minimize, Pause, Play, Volume2, VolumeX, X } from "lucide-react";
 import { agentWorking } from "../../domain/agent";
@@ -7,6 +7,7 @@ import { sequenceDuration } from "../../domain/edits";
 import type { SmallWindow } from "../../adapter/host/smallWindow";
 import { useEditor, useEditorApi } from "../../state/store";
 import { installInputModality } from "../../app/inputModality";
+import { CaptionOverlay } from "../captions/CaptionOverlay";
 import { setMirror } from "../../live/mirror";
 import { backToEditor, closePreview, usePreview, type Says } from "./store";
 import { ago, editAt, useEdits, useGoToEdit, useNoteEnds, type Edit } from "./edits";
@@ -108,7 +109,7 @@ function Film({ small }: { small: SmallWindow }) {
   const project = useEditor((s) => s.project)!;
   const frame = useEditor((s) => s.frame);
   const playing = useEditor((s) => s.playing);
-  const { muted, says: ofViewer } = usePreview();
+  const { muted, captions, says: ofViewer } = usePreview();
   const says = useComesBack() ?? ofViewer;
   const { list, note } = useEdits();
   const goToEdit = useGoToEdit();
@@ -149,6 +150,11 @@ function Film({ small }: { small: SmallWindow }) {
     <>
       <main className={styles.film} aria-label={`${project.name}, floating preview`} data-full={full || undefined} onKeyDown={onKeyDown} onPointerDown={onPointerDown}>
         <canvas ref={canvas} className={styles.picture} aria-hidden />
+        {captions && (
+          <div className={styles.over} style={{ "--film": project.sequence.frame.width / project.sequence.frame.height } as CSSProperties}>
+            <CaptionOverlay seq={project.sequence} frame={frame} />
+          </div>
+        )}
         {says && (
           <div className={styles.says} role="status">
             <strong>{says.title}</strong>

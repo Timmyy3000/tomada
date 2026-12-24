@@ -680,9 +680,10 @@ function ViewerBody({ project }: { project: Project }) {
   // What the floating preview shows of this, and says in its place.
   const gone = !drawn ? failedAsset : undefined;
   const says = empty ? "empty" : gone ? `gone:${gone.name}` : !live.covers && engine.missing === "preparing" && !engine.still && !onScreen.length ? "drawing" : "";
+  const captions = !isSource && !engine.whole;
   useEffect(() => {
-    usePreview.setState({ live: live.covers, says: saysOf(says) });
-  }, [live.covers, says]);
+    usePreview.setState({ live: live.covers, says: saysOf(says), captions });
+  }, [live.covers, says, captions]);
 
   return (
     <div
@@ -761,7 +762,7 @@ function ViewerBody({ project }: { project: Project }) {
           )}
           {live.canvas(ownHere)}
           {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
-          {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
+          {captions && <CaptionOverlay seq={seq} frame={frame} />}
           <FrameMessages
             source={sourceAsset}
             trying={!isSource && trying}
