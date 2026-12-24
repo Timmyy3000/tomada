@@ -310,11 +310,13 @@ The following are not part of this version:
 
 A thing its keys move is spread along its way, as a camera would have caught it. `shutter` says how long the shutter is open, in degrees of the time a frame lasts: 180, half of it, is what film cameras have; 360 is the most, 0 is off, which everything is until it is set.
 
-- **Direction and strength come from the keys** of `position`, `scale` and `rotation`: what moves faster blurs more, along its curve. For a layer, those of the groups it is in count too.
+- **Direction and strength come from the keys** of `position`, `scale` and `rotation`: what moves faster blurs more, along its curve. Those of the groups it is in count too.
 - **A jump stays a jump.** Two keys no more than a frame apart, between which a thing goes more than four times as fast as before and after, are a cut: neither side of it blurs into the other. Keys on every frame of one movement blur as that movement.
 - **What stands still** is drawn exactly as without it, and so is what moves less than half a pixel while the shutter is open.
 - **It stays in place.** The shutter is open as long before the frame's time as after it.
-- **A group's shutter** is for the layers in it that have none of their own. Its clips are not moved by a group's keys; give each its own.
+- **A group with a shutter that its own keys move blurs as one picture:** clips, layers and all, as if it were one photo of the group. Its captions stay where they are and sharp. Where a layer or clip outside the group is drawn between two things in it, what is under it and what is over it blur each by itself, along the same way.
+- **Inside such a group,** things that keys of their own move are blurred along that way first, by their own `shutter` or, without one, the group's. Their own `shutter` says nothing about how the group blurs.
+- **In a group without a shutter,** a clip or layer that has one is blurred along all that moves it, the keys of the group among it.
 - **The picture inside a clip** is not blurred by what moves in it, and neither is what `set_motion` moves inside a layer, such as letters that come in one by one. The `blur` of `set_motion` is softness, the same to all sides; a layer can have both, the softness first.
 
 A frame is the mean of what the thing is at up to 64 moments, about one for each pixel it goes. Live preview and export draw it the same.

@@ -39,7 +39,35 @@ pub struct Pipes {
     edge_layout: BindGroupLayout,
     shader: wgpu::ShaderModule,
     /// By what they are drawn onto, each without a soft background and with one.
-    moving: [std::cell::OnceCell<RenderPipeline>; 6],
+    moving: [std::cell::OnceCell<RenderPipeline>; 8],
+}
+
+/// The pictures with a mask onto the clear canvas of a group.
+pub struct Deep {
+    pub plate: RenderPipeline,
+    pub plate_alpha: RenderPipeline,
+    pub before: RenderPipeline,
+}
+
+/// A pipeline that draws `entry` of `shader` over the whole target.
+fn drawing(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &BindGroupLayout, entry: &str, format: TextureFormat, blend: Option<wgpu::BlendState>) -> RenderPipeline {
+    let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("mask"), bind_group_layouts: &[layout], push_constant_ranges: &[] });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: Some(&whole),
+        vertex: wgpu::VertexState { module: shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview: None,
+        cache: None,
+    })
 }
 
 /// Which pipeline a pass uses: one here, or the renderer's blur.
@@ -116,6 +144,8 @@ pub enum Onto {
     Added,
     /// Alone, for a transition.
     Alone,
+    /// Over what the canvas of a group holds.
+    Group,
 }
 
 impl Onto {
@@ -126,6 +156,7 @@ impl Onto {
             Onto::Picture => (TextureFormat::Rgba8Unorm, Some(wgpu::BlendState { color: part(One, OneMinusSrcAlpha), alpha: part(Zero, One) })),
             Onto::Added => (TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: part(One, One), alpha: part(One, One) })),
             Onto::Alone => (TextureFormat::Rgba16Float, None),
+            Onto::Group => (TextureFormat::Rgba16Float, Some(wgpu::BlendState { color: part(One, OneMinusSrcAlpha), alpha: part(One, OneMinusSrcAlpha) })),
         };
         let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(entry), bind_group_layouts: &[layout], push_constant_ranges: &[] });
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -286,6 +317,12 @@ impl Pipes {
             shader,
             moving: Default::default(),
         }
+    }
+
+    /// Those that draw onto a group's canvas: of a colour with its alpha beside it, and multiplied by it.
+    pub fn deep(&self, device: &wgpu::Device, straight: wgpu::BlendState, multiplied: wgpu::BlendState) -> Deep {
+        let pipe = |layout, entry, blend| drawing(device, &self.shader, layout, entry, FOUR, Some(blend));
+        Deep { plate: pipe(&self.layout, "fs_masked", straight), plate_alpha: pipe(&self.layout, "fs_masked_alpha", multiplied), before: pipe(&self.before_layout, "fs_before", multiplied) }
     }
 
     /// For a masked picture its keys move while the shutter is open, before its soft background or not.

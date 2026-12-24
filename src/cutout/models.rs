@@ -24,11 +24,11 @@ use crate::contract::{Agreed, Code, Error, Result};
 
 /// One file to download: where it is kept in the models folder, where it
 /// comes from, pinned, and what it must be.
-struct Source {
-    path: &'static str,
-    url: &'static str,
-    sha256: &'static str,
-    bytes: u64,
+pub(crate) struct Source {
+    pub path: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+    pub bytes: u64,
 }
 
 macro_rules! sam {
@@ -136,8 +136,8 @@ fn io(what: &str, path: &Path, e: std::io::Error) -> Error {
 
 /// The files still to download. One is in place when it is there at its
 /// size: it is only put there after its checksum passed.
-fn missing(dir: &Path, runtime: &'static Runtime) -> Vec<&'static Source> {
-    let mut out: Vec<&Source> = FILES
+fn missing(dir: &Path, files: &'static [Source], runtime: &'static Runtime) -> Vec<&'static Source> {
+    let mut out: Vec<&Source> = files
         .iter()
         .filter(|s| !std::fs::metadata(dir.join(s.path)).is_ok_and(|m| m.is_file() && m.len() == s.bytes))
         .collect();
@@ -147,29 +147,56 @@ fn missing(dir: &Path, runtime: &'static Runtime) -> Vec<&'static Source> {
     out
 }
 
-/// Have the models in place: as they are, or downloaded when `download`
-/// says the user agreed. Gives their folder.
-pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
-    static RUNTIME_HERE: Option<Runtime> = RUNTIME;
+/// The models of one tool, and what is said of them. Every tool shares the
+/// models folder and the runtime in it, which a process loads once.
+pub(crate) struct Need {
+    pub tool: &'static str,
+    pub files: &'static [Source],
+    /// Why there is nothing to run them, and what to do instead.
+    pub nowhere: &'static str,
+    /// What is missing, what it is for, and the size as `{size}`.
+    pub offer: &'static str,
     /// Whether this engine has said what the download is.
-    static SAID: AtomicBool = AtomicBool::new(false);
-    let runtime = RUNTIME_HERE.as_ref().ok_or_else(|| Error::new(Code::Unsupported, "matte_make cannot run its models on this kind of machine. A matte made elsewhere works here: import the video with media_import and give it to set_mask as matte"))?;
+    pub said: AtomicBool,
+}
+
+static CUTOUTS: Need = Need {
+    tool: "matte_make",
+    files: FILES,
+    nowhere: "matte_make cannot run its models on this kind of machine. A matte made elsewhere works here: import the video with media_import and give it to set_mask as matte",
+    offer: "The cutout models are not on this machine. To cut people out of a video Tomada needs a {size} download from huggingface.co and the makers of ONNX Runtime",
+    said: AtomicBool::new(false),
+};
+
+/// Have the cutout models in place: as they are, or downloaded when
+/// `download` says the user agreed. Gives their folder.
+pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    have(&CUTOUTS, download, progress, cancelled)
+}
+
+/// [`ready`] for the models of any tool.
+pub(crate) fn have(need: &'static Need, download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<PathBuf> {
+    static RUNTIME_HERE: Option<Runtime> = RUNTIME;
+    let runtime = RUNTIME_HERE.as_ref().ok_or_else(|| Error::new(Code::Unsupported, need.nowhere))?;
     let dir = folder()?;
-    let todo = missing(&dir, runtime);
+    let todo = missing(&dir, need.files, runtime);
     if todo.is_empty() {
         return Ok(dir);
     }
     let size = format!("{} MB", todo.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000));
     let phrase = phrase(&size, &todo);
-    if !agreed(&SAID, download, &phrase) {
+    let all: Vec<&Source> = need.files.iter().chain([&runtime.archive]).collect();
+    // Who agreed to more, of which a part has arrived since, need not be asked again.
+    let went_on = matches!(download, Agreed::To(what) if agreed_to_more(what, &todo, &all));
+    if !went_on && !agreed(&need.said, download, &phrase) {
         let early = match download {
             Agreed::Said(false) => "",
             Agreed::Said(true) => "download: true counts only once the user has been told the size. ",
             Agreed::To(_) => "download is not what stands for the files missing now. ",
         };
-        return Err(Error::new(Code::NotFound, format!("{early}The cutout models are not on this machine. To cut people out of a video Tomada needs a {size} download from huggingface.co and the makers of ONNX Runtime, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call matte_make again with download: {phrase:?}. That holds in any session", dir.display())));
+        let offer = need.offer.replace("{size}", &size);
+        return Err(Error::new(Code::NotFound, format!("{early}{offer}, kept in {}. After that it works without a connection, and the footage never leaves the machine. Ask the user, and when they agree call {} again with download: {phrase:?}. That holds in any session. A call that is cut off is no loss: the same call again goes on where it stopped", dir.display(), need.tool)));
     }
-    let all: Vec<&Source> = FILES.iter().chain([&runtime.archive]).collect();
     fetch(&dir, &all, Some(runtime), progress, cancelled)?;
     Ok(dir)
 }
@@ -180,6 +207,17 @@ pub fn ready(download: &Agreed, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> 
 fn phrase(size: &str, files: &[&Source]) -> String {
     let sums: String = files.iter().map(|s| s.sha256).collect();
     format!("{size} {}", &crate::state::sha256_hex(sums.as_bytes())[..6])
+}
+
+/// Whether `what` was the phrase when `todo` was missing and more of `all`.
+fn agreed_to_more(what: &str, todo: &[&Source], all: &[&Source]) -> bool {
+    let missing = |s: &Source| todo.iter().any(|t| t.path == s.path);
+    let here: Vec<&Source> = all.iter().filter(|s| !missing(s)).copied().collect();
+    // A handful of files: every choice of those that may have been missing too.
+    (1u32..1 << here.len().min(12)).any(|bits| {
+        let was: Vec<&Source> = all.iter().filter(|s| missing(s) || here.iter().position(|h| h.path == s.path).is_some_and(|i| i < 12 && bits >> i & 1 == 1)).copied().collect();
+        what == phrase(&format!("{} MB", was.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000)), &was)
+    })
 }
 
 /// Whether the user can have agreed: only after what they agree to was said,
@@ -216,14 +254,15 @@ fn hold(dir: &Path, cancelled: &dyn Fn() -> bool) -> Result<std::fs::File> {
     }
 }
 
-/// Download those of `files` that are not in `dir` into a staging folder,
-/// each checked by size and SHA-256. They are put in place only when every
-/// one passed. One download at a time: two engines may ask at once, and
-/// what the first put in place the second finds there and leaves alone.
+/// Download those of `files` that are not in `dir`. Each is put in place as
+/// soon as its size and SHA-256 are right, and what has come of one that is
+/// cut off stays in `.partial`, so that the next call goes on from there.
+/// One download at a time: two engines may ask at once, and what the first
+/// put in place the second finds there and leaves alone.
 fn fetch(dir: &Path, files: &[&Source], runtime: Option<&Runtime>, progress: &dyn Fn(f64), cancelled: &dyn Fn() -> bool) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(|e| io("making", dir, e))?;
     let _held = hold(dir, cancelled)?;
-    // Whatever is half done was left by an engine that stopped: nobody else holds the folder.
+    // What engines before this one left behind cannot be gone on from.
     for left in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if left.file_name().to_string_lossy().starts_with(".partial-") {
             let _ = std::fs::remove_dir_all(left.path());
@@ -237,42 +276,53 @@ fn fetch(dir: &Path, files: &[&Source], runtime: Option<&Runtime>, progress: &dy
     let need: u64 = todo.iter().map(|s| s.bytes).sum();
     // An archive is unpacked beside itself, to about four times its size.
     crate::paths::room_for(dir, need + need / 2)?;
-    let staging = dir.join(format!(".partial-{}", std::process::id()));
-    let result = (|| {
-        let mut done = 0;
-        for s in &todo {
-            let to = staging.join(s.path);
-            let parent = to.parent().expect("a file has a folder");
-            std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
-            download(s, &to, &|got| progress((done + got) as f64 / need as f64), cancelled, STALLED)?;
-            done += s.bytes;
-        }
-        for s in &todo {
-            if let Some(r) = runtime.filter(|r| r.archive.path == s.path) {
-                unpack(&staging.join(s.path), &staging.join(r.library))?;
-                let top = Path::new(r.library).components().next().expect("a library has a folder");
-                let to = dir.join(top);
-                // Only ever a folder without its library in it: see `there`.
-                let _ = std::fs::remove_dir_all(&to);
-                std::fs::rename(staging.join(top), &to).map_err(|e| io("putting in place", &to, e))?;
-            } else {
-                let to = dir.join(s.path);
-                let parent = to.parent().expect("a file has a folder");
-                std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
-                std::fs::rename(staging.join(s.path), &to).map_err(|e| io("putting in place", &to, e))?;
-            }
-        }
-        Ok(())
-    })();
+    let staging = dir.join(".partial");
+    std::fs::create_dir_all(&staging).map_err(|e| io("making", &staging, e))?;
+    let place = |from: &Path, to: &Path| -> Result<()> {
+        let parent = to.parent().expect("a file has a folder");
+        std::fs::create_dir_all(parent).map_err(|e| io("making", parent, e))?;
+        std::fs::rename(from, to).map_err(|e| io("putting in place", to, e))
+    };
+    let mut done = 0;
+    for s in &todo {
+        // By what it is to be: another version of a file never goes on from this one.
+        let part = staging.join(s.sha256);
+        download(s, &part, &|got| progress((done + got) as f64 / need as f64), cancelled, STALLED)?;
+        done += s.bytes;
+        let Some(r) = runtime.filter(|r| r.archive.path == s.path) else {
+            place(&part, &dir.join(s.path))?;
+            continue;
+        };
+        let top = Path::new(r.library).components().next().expect("a library has a folder");
+        let _ = std::fs::remove_dir_all(staging.join(top));
+        place(&part, &staging.join(s.path))?;
+        unpack(&staging.join(s.path), &staging.join(r.library))?;
+        // Only ever a folder without its library in it: see `there`.
+        let _ = std::fs::remove_dir_all(dir.join(top));
+        place(&staging.join(top), &dir.join(top))?;
+    }
     let _ = std::fs::remove_dir_all(&staging);
-    result
+    Ok(())
 }
 
+/// Downloads into `to`, on from what is in it already.
 fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() -> bool, patience: Duration) -> Result<()> {
     let failed = |e: String| Error::new(Code::Io, format!("downloading {}: {e}", s.url));
     // The network is waited for on another thread, so a cancel is heard and a
     // stall noticed whatever the server does. That thread ends by its own
     // timeouts, and keeps nothing.
+    let (mut hash, mut got) = (Sha256::new(), 0u64);
+    if let Ok(mut before) = std::fs::File::open(to) {
+        let mut piece = vec![0u8; 1 << 20];
+        while let Ok(n @ 1..) = before.read(&mut piece) {
+            hash.update(&piece[..n]);
+            got += n as u64;
+        }
+    }
+    if got > s.bytes {
+        (hash, got) = (Sha256::new(), 0);
+    }
+    let from = got;
     let (send, pieces) = sync_channel::<std::result::Result<Vec<u8>, String>>(8);
     let url = s.url;
     std::thread::spawn(move || {
@@ -283,8 +333,20 @@ fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() 
             .timeout_per_read(Some(patience))
             .build()
             .into();
-        let mut body = match agent.get(url).call() {
-            Ok(r) => r.into_body().into_reader(),
+        let asked = match from {
+            0 => agent.get(url).call(),
+            _ => agent.get(url).header("range", format!("bytes={from}-")).call(),
+        };
+        let mut body: Box<dyn Read> = match asked {
+            // The rest, or from a server that knows no ranges all of it again.
+            Ok(r) if from > 0 && r.status() != 206 => {
+                let mut whole = r.into_body().into_reader();
+                if let Err(e) = std::io::copy(&mut (&mut whole).take(from), &mut std::io::sink()) {
+                    return drop(send.send(Err(e.to_string())));
+                }
+                Box::new(whole)
+            }
+            Ok(r) => Box::new(r.into_body().into_reader()),
             Err(e) => return drop(send.send(Err(e.to_string()))),
         };
         loop {
@@ -300,36 +362,41 @@ fn download(s: &Source, to: &Path, progress: &dyn Fn(u64), cancelled: &dyn Fn() 
             }
         }
     });
-    let mut file = std::fs::File::create(to).map_err(|e| io("writing", to, e))?;
-    let (mut hash, mut got, mut heard) = (Sha256::new(), 0u64, Instant::now());
-    loop {
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(to).map_err(|e| io("writing", to, e))?;
+    if from == 0 {
+        file.set_len(0).map_err(|e| io("writing", to, e))?;
+    }
+    let mut heard = Instant::now();
+    while got < s.bytes {
         if cancelled() {
-            return Err(Error::new(Code::Cancelled, "cancelled: the download was stopped and nothing was kept"));
+            return Err(Error::new(Code::Cancelled, "cancelled: the download was stopped. What has come is kept, and the same call again goes on from there"));
         }
         let piece = match pieces.recv_timeout(Duration::from_millis(100)) {
             Ok(piece) => piece.map_err(failed)?,
             Err(RecvTimeoutError::Timeout) if heard.elapsed() < patience => continue,
             Err(_) => {
                 return Err(failed(format!(
-                    "the server stopped sending for {} seconds. Nothing was kept; try again, or check the connection",
+                    "the server stopped sending for {} seconds. What has come is kept: call again to go on from there, or check the connection",
                     patience.as_secs()
                 )))
             }
         };
         heard = Instant::now();
-        got += piece.len() as u64;
-        if piece.is_empty() || got > s.bytes {
-            break;
+        if piece.is_empty() {
+            return Err(failed(format!("it ended after {got} of {} bytes. What has come is kept: call again to go on from there", s.bytes)));
         }
         hash.update(&piece);
         file.write_all(&piece).map_err(|e| io("writing", to, e))?;
+        got += piece.len() as u64;
         progress(got);
     }
     file.sync_all().map_err(|e| io("writing", to, e))?;
     let sum = crate::state::hex(&hash.finalize());
     if got != s.bytes || sum != s.sha256 {
+        drop(file);
+        let _ = std::fs::remove_file(to);
         return Err(failed(format!(
-            "it is not the file expected ({got} bytes, SHA-256 {sum}; expected {} bytes, {}). Nothing was kept",
+            "it is not the file expected ({got} bytes, SHA-256 {sum}; expected {} bytes, {}). It was not kept",
             s.bytes, s.sha256
         )));
     }
@@ -357,7 +424,7 @@ fn unpack(archive: &Path, library: &Path) -> Result<()> {
 }
 
 /// Load ONNX Runtime, once per process.
-fn load(dir: &Path) -> Result<()> {
+pub(crate) fn load(dir: &Path) -> Result<()> {
     static LOADED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
     let library = dir.join(RUNTIME.expect("checked by ready").library);
     LOADED
@@ -365,7 +432,7 @@ fn load(dir: &Path) -> Result<()> {
             ort::init_from(&library)
                 .map_err(|e| {
                     format!(
-                        "the model runtime {} does not load: {e}. Delete the folder {}, restart Tomada, and call matte_make again: it offers the download anew",
+                        "the model runtime {} does not load: {e}. Delete the folder {}, restart Tomada, and try again: it offers the download anew",
                         library.display(),
                         dir.display()
                     )
@@ -565,7 +632,7 @@ fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'s
     let coming = std::thread::spawn(move || {
         let clock = crate::timing::start();
         // A file that was damaged since it was downloaded is not the card's fault.
-        let made = make().map_err(|e| damaged(&dir, FILES, file).unwrap_or_else(|| failed(&format!("loading {file}"), e)));
+        let made = make().map_err(|e| damaged(&dir, FILES, CUTOUTS.tool, file).unwrap_or_else(|| failed(&format!("loading {file}"), e)));
         crate::timing::add(file, clock);
         made
     });
@@ -577,7 +644,7 @@ fn load_model(dir: &Path, card: Option<i32>, file: &'static str, sizes: Vec<(&'s
 
 /// Whether the files of model `file` are no longer what was downloaded. Then
 /// they are deleted, so that the next call offers the download again.
-fn damaged(dir: &Path, files: &[Source], file: &str) -> Option<Error> {
+pub(crate) fn damaged(dir: &Path, files: &[Source], tool: &str, file: &str) -> Option<Error> {
     let own = |s: &&Source| s.path.strip_prefix(file).is_some_and(|rest| rest.is_empty() || rest == "_data");
     let bad: Vec<PathBuf> = files
         .iter()
@@ -590,9 +657,9 @@ fn damaged(dir: &Path, files: &[Source], file: &str) -> Option<Error> {
     }
     let left = bad.iter().filter(|p| std::fs::remove_file(p).is_err() && p.exists()).count();
     let next = if left == 0 {
-        "It was deleted. Call matte_make again: it offers the download anew".to_string()
+        format!("It was deleted. Call {tool} again: it offers the download anew")
     } else {
-        format!("Delete the folder {}, restart Tomada, and call matte_make again: it offers the download anew", dir.display())
+        format!("Delete the folder {}, restart Tomada, and call {tool} again: it offers the download anew", dir.display())
     };
     Some(Error::new(Code::NotFound, format!("the model file {} is damaged. {next}", bad[0].display())))
 }
@@ -833,12 +900,73 @@ mod tests {
             ..source("m/b", &b)
         };
         let e = get(&[&first, &wrong], false).unwrap_err();
-        assert!(e.code == Code::Io && e.message.contains("Nothing was kept"), "{e}");
-        assert_eq!(left(), 1, "only the lock stays");
+        assert!(e.code == Code::Io && e.message.contains("It was not kept"), "{e}");
+        assert!(dir.join("m/a").is_file() && !dir.join("m/b").exists(), "the good one stays");
+        assert_eq!(std::fs::read_dir(dir.join(".partial")).unwrap().count(), 0);
         assert_eq!(get(&[&first, &source("m/none", b"x")], false).unwrap_err().code, Code::Io);
         assert_eq!(get(&[&second], true).unwrap_err().code, Code::Cancelled);
-        assert_eq!(left(), 1, "only the lock stays");
+        assert!(!dir.join("m/b").exists());
+        // What had come is gone on from; what is wrong in it is found at the end, and goes.
+        std::fs::write(dir.join(".partial").join(second.sha256), &b[..400_000]).unwrap();
+        get(&[&second], false).unwrap();
+        assert_eq!(std::fs::read(dir.join("m/b")).unwrap(), b);
+        assert!(!dir.join(".partial").exists());
         fresh();
+        std::fs::create_dir_all(dir.join(".partial")).unwrap();
+        std::fs::write(dir.join(".partial").join(second.sha256), vec![8u8; 400_000]).unwrap();
+        assert!(get(&[&second], false).unwrap_err().message.contains("It was not kept"));
+        get(&[&second], false).unwrap();
+        fresh();
+    }
+
+    /// A server that hangs up after 300,000 bytes, and one that knows ranges:
+    /// call by call the file comes, and nothing is sent twice.
+    #[test]
+    fn a_download_that_is_cut_off_is_gone_on_from() {
+        let body: Vec<u8> = (0..1_000_000u32).map(|n| (n % 251) as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = leak(format!("http://{}/a", listener.local_addr().unwrap()));
+        let (all, sent) = (body.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let counted = sent.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut said = Vec::new();
+                for line in BufReader::new(stream.try_clone().unwrap()).lines().map_while(std::result::Result::ok).take_while(|l| !l.is_empty()) {
+                    said.push(line.to_lowercase());
+                }
+                let from = said.iter().find_map(|l| l.strip_prefix("range: bytes=")?.strip_suffix('-')?.parse::<usize>().ok()).unwrap_or(0);
+                let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", all.len() - from);
+                let piece = &all[from..(from + 300_000).min(all.len())];
+                counted.fetch_add(piece.len(), Ordering::Relaxed);
+                let _ = stream.write_all(piece);
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("tomada-cutout-goes-on-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Source { path: "m/a", url, sha256: leak(crate::state::hex(&Sha256::digest(&body))), bytes: body.len() as u64 };
+        let calls = (1..10).find(|_| match fetch(&dir, &[&s], None, &|_| {}, &|| false) {
+            Ok(()) => true,
+            Err(e) => {
+                assert!(e.message.contains("What has come is kept") || e.code == Code::Io, "{e}");
+                false
+            }
+        });
+        assert_eq!(calls, Some(4));
+        assert_eq!(std::fs::read(dir.join("m/a")).unwrap(), body);
+        assert_eq!(sent.load(Ordering::Relaxed), body.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The phrase the user agreed to holds until all of it is there, and for nothing more.
+    #[test]
+    fn a_yes_holds_while_the_files_arrive() {
+        let all: Vec<&Source> = FILES.iter().collect();
+        let said = |files: &[&Source]| phrase(&format!("{} MB", files.iter().map(|s| s.bytes).sum::<u64>().div_ceil(1_000_000)), files);
+        assert!((1..all.len()).all(|n| agreed_to_more(&said(&all), &all[n..], &all)));
+        assert!(agreed_to_more(&said(&all[1..]), &all[3..], &all));
+        assert!(!agreed_to_more(&said(&all[2..]), &all[1..], &all), "to less");
+        assert!(!agreed_to_more("141 MB", &all[1..], &all) && !agreed_to_more(&said(&all), &all, &all));
     }
 
     /// A server that sends half of what it said and then nothing.
@@ -946,10 +1074,10 @@ mod tests {
         for (path, body) in [("m/a.onnx", "model"), ("m/a.onnx_data", "weights"), ("m/b.onnx", "0ther")] {
             std::fs::write(dir.join(path), body).unwrap();
         }
-        assert!(damaged(&dir, &files, "m/a.onnx").is_none(), "sound files: the card's fault");
+        assert!(damaged(&dir, &files, "matte_make", "m/a.onnx").is_none(), "sound files: the card's fault");
         // The same size, but not the same.
         std::fs::write(dir.join("m/a.onnx_data"), "weighty").unwrap();
-        let e = damaged(&dir, &files, "m/a.onnx").unwrap();
+        let e = damaged(&dir, &files, "matte_make", "m/a.onnx").unwrap();
         assert!(e.code == Code::NotFound && e.message.contains("a.onnx_data") && e.message.contains("download"), "{e}");
         assert!(!dir.join("m/a.onnx_data").exists() && dir.join("m/a.onnx").exists() && dir.join("m/b.onnx").exists());
         let _ = std::fs::remove_dir_all(&dir);

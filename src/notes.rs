@@ -67,7 +67,7 @@ fn left_behind(before: &State, after: &State) -> Option<String> {
     let kept = track.cues.iter().filter(|c| cues.iter().any(|b| (&b.id, b.start, b.end) == (&c.id, c.start, c.end)));
     let left: Vec<&Cue> = kept.filter(|c| lost(c.start) || middle(c)).collect();
     let first = left.first()?;
-    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them with update_cue: the words stay, only the times change", left.len(), first.start))
+    Some(format!("{} captions, the first at {} s, are no longer over what they were: captions keep their times when clips move or change speed. Move them now with update_cue, without asking: the words stay, only start and end change", left.len(), first.start))
 }
 
 fn hardened(clip: &Clip) -> bool {
@@ -80,7 +80,7 @@ fn unmoved(before: &State, after: &State) -> Vec<String> {
     let nothing = |what: String| format!("{what} has motion blur, and no keys of position, scale or rotation that move it, so nothing of it blurs: give it some with set_keyframes. What set_motion moves is not blurred by it");
     let clips = |s: &State| s.timeline.as_ref().map(|t| t.clips.clone()).unwrap_or_default();
     let old = clips(before);
-    let mut out: Vec<String> = clips(after).iter().filter(|c| c.shutter.is_some() && !moved(&c.keyframes) && old.iter().any(|b| b.id == c.id && b.shutter.is_none())).map(|c| nothing(format!("clip {:?}", c.id))).collect();
+    let mut out: Vec<String> = clips(after).iter().filter(|c| c.shutter.is_some() && !moved(&c.keyframes) && !groups::around(after, c.group.as_deref()).any(|g| moved(&g.keyframes)) && old.iter().any(|b| b.id == c.id && b.shutter.is_none())).map(|c| nothing(format!("clip {:?}", c.id))).collect();
     for l in &after.layers {
         let Some(s) = l.staging().filter(|s| s.shutter.is_some()) else { continue };
         let was = before.layers.iter().find(|b| b.id() == l.id()).is_some_and(|b| b.staging().is_some_and(|s| s.shutter.is_none()));

@@ -26,6 +26,7 @@ use crate::timeline::{Library, Media};
 use crate::{image, media, shape, svg, text};
 
 pub mod effects;
+pub mod transcripts;
 
 /// "TOMA" in ASCII, stored as SQLite's application_id.
 const APPLICATION_ID: i64 = 0x544F_4D41;
@@ -1225,7 +1226,7 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
             inverse.push(inv);
         }
     }
-    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
+    held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).and_then(|()| crate::whole::judge(&base.state, &state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
     let mut first = std::mem::take(&mut links.said);
     // What was left out of a group comes before anything else, whatever the batch did first.

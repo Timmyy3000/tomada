@@ -12,9 +12,10 @@
 //! How strongly it shows is that of the frame's own time. What moves less than
 //! half a pixel meanwhile is drawn as ever, to the bit, and costs nothing.
 
-use crate::contract::{Animated, Clip, Code, Error, KeyValue, KeyEase, Keyframe, Op, Result, State, Stream, Time, Transform, MAX_SCALE, MIN_SCALE};
-use crate::svg::Affine;
+use crate::contract::{Animated, Clip, Code, Error, KeyValue, KeyEase, Keyframe, Keyframes, Op, Result, State, Stream, Time, Timeline, Transform, MAX_SCALE, MIN_SCALE};
+use crate::svg::{self, Affine};
 use crate::timeline::value_at;
+use crate::whole;
 
 /// The most moments one thing is drawn at.
 pub const MOST: usize = 64;
@@ -151,6 +152,18 @@ fn speed(keys: &[Keyframe], i: usize) -> f64 {
     (x1 - x0).hypot(y1 - y0) / (b.at.as_f64() - a.at.as_f64())
 }
 
+/// The maps from the canvas back to where a thing lies at the frame's own time, one for each
+/// moment: `at` is how it lies then, `own` at the frame's time, and `corners` say how far it goes.
+pub(crate) fn maps(frame: i64, rate: Time, shutter: u32, corners: [(f64, f64); 4], own: Affine, at: impl Fn(&Time) -> Affine) -> Result<Vec<Affine>> {
+    let times = moments(frame, rate, shutter, |looks| {
+        let places: Vec<[(f64, f64); 4]> = looks.iter().map(|t| { let m = at(t); corners.map(|(x, y)| svg::point(m, x, y)) }).collect();
+        Ok(longest(&places))
+    })?;
+    // Scaled to nothing it is nowhere: every pixel comes from far outside it.
+    let gone = [0.0, 0.0, 0.0, 0.0, -1.0e7, -1.0e7];
+    Ok(times.iter().map(|t| inverse(at(t)).map_or(gone, |back| svg::compose(own, back))).collect())
+}
+
 /// Where a clip is `at` seconds into it, in a frame whose own time there is `own`.
 fn place(c: &Clip, own: Time, at: Time, frame: Time) -> Result<Move> {
     let t = c.transform.unwrap_or(Transform::NONE);
@@ -166,13 +179,31 @@ fn place(c: &Clip, own: Time, at: Time, frame: Time) -> Result<Move> {
     Ok(m)
 }
 
+/// How long the shutter is open for a clip: as it says itself, or the innermost group round it that does.
+pub(crate) fn for_clip(tl: &Timeline, c: &Clip) -> Option<u32> {
+    c.shutter.or_else(|| whole::round(tl, c).find_map(|g| g.shutter))
+}
+
 /// Where a clip, `size` large as it is framed, is drawn in output frame `k`.
-/// Empty: only where it is then, without blur.
-pub fn of_clip(rate: Time, c: &Clip, size: (f64, f64), k: i64) -> Result<Vec<Move>> {
-    let Some(shutter) = c.shutter.filter(|_| c.keyframes.iter().any(|l| moves(l.property))) else { return Ok(Vec::new()) };
+/// Empty: only where it is then, without blur. The groups it is in carry it along, but
+/// for those in `carried`, whose whole picture is blurred.
+pub fn of_clip(tl: &Timeline, c: &Clip, size: (f64, f64), k: i64, carried: &[String]) -> Result<Vec<Move>> {
+    let rate = tl.frame_rate;
+    let goes = |lanes: &[Keyframes]| lanes.iter().any(|l| moves(l.property));
+    let goes = goes(&c.keyframes) || whole::round(tl, c).any(|g| !carried.contains(&g.group) && goes(&g.keyframes));
+    let Some(shutter) = for_clip(tl, c).filter(|_| goes) else { return Ok(Vec::new()) };
+    let time = Time::int(k).over(rate)?;
     let own = Time::int(k).over(rate)?.minus(c.start)?;
     let frame = Time::int(1).over(rate)?;
-    let at = |t: &Time| place(c, own, t.minus(c.start).unwrap_or(own), frame);
+    let at = |t: &Time| -> Result<Move> {
+        let m = place(c, own, t.minus(c.start).unwrap_or(own), frame)?;
+        let mut lies = Transform { x: m.x, y: m.y, scale: m.scale, rotation: m.rotation, ..Transform::NONE };
+        for g in whole::round(tl, c) {
+            let t = if carried.contains(&g.group) { time } else { *t };
+            whole::moved_by(g, |keys| if t == time { t } else { this_side(keys, time, t, frame) }, &mut lies)?;
+        }
+        Ok(Move { x: lies.x, y: lies.y, scale: lies.scale, rotation: lies.rotation })
+    };
     let (hw, hh) = (size.0 / 2.0, size.1 / 2.0);
     let corners = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)];
     let times = moments(k, rate, shutter, |looks| {

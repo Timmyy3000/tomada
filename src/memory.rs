@@ -1,0 +1,216 @@
+//! What happens when the computer has no memory left.
+//!
+//! A program in Rust ends when it is refused memory, and whoever called it
+//! learns nothing. So the server keeps some aside. When it is refused, that is
+//! given back and the call that runs is told, at its next frame, to stop with an
+//! error: the engine lives on. Only when that is not enough does it end, with
+//! an answer to the call that ran and a last line on standard error.
+//!
+//! Where the system promises more memory than it has, as Linux does, nobody is
+//! refused: the system ends a program of its choice, and none of this is asked.
+//! What the graphics driver and SQLite ask for they ask the system themselves.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::contract::{Code, Error};
+
+/// Kept aside: a few frames of 4K and what else a call needs to end well.
+/// It is never written to, so it takes room in the system's books alone.
+const ASIDE: Layout = match Layout::from_size_align(64 << 20, 16) {
+    Ok(layout) => layout,
+    Err(_) => panic!("a size and an alignment that go together"),
+};
+/// The exit code of an engine that ended because it was refused memory.
+pub const REFUSED: i32 = 86;
+/// With less than this free, memory is the likely reason that a program ended.
+const LITTLE: u64 = 512 << 20;
+
+static KEPT: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+/// Whether the program looks after this at all: the server does.
+static MINDED: AtomicBool = AtomicBool::new(false);
+/// How often what is kept aside was needed.
+static SHORT: AtomicU32 = AtomicU32::new(0);
+/// The answer to the call that runs, should the program have to end.
+static ANSWER: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+/// Set while a message is written, which nothing may be written into.
+static SENDING: AtomicBool = AtomicBool::new(false);
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Keep memory aside from now on, in a program whose allocator calls [`again`].
+pub fn mind() {
+    MINDED.store(true, Ordering::SeqCst);
+    keep();
+}
+
+fn keep() {
+    if MINDED.load(Ordering::SeqCst) && KEPT.load(Ordering::SeqCst).is_null() {
+        // SAFETY: the size is not zero. Without room for it there is none aside.
+        let new = unsafe { System.alloc(ASIDE) };
+        if KEPT.compare_exchange(std::ptr::null_mut(), new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            // SAFETY: just made, and nobody has it.
+            unsafe { System.dealloc(new, ASIDE) }
+        }
+    }
+}
+
+/// A call begins, answered with the line `answer` if the program has to end in it.
+pub(crate) fn begin(answer: impl FnOnce() -> Vec<u8>) {
+    if MINDED.load(Ordering::SeqCst) {
+        keep();
+        *ANSWER.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer());
+    }
+}
+
+/// The call is about to be answered.
+pub(crate) fn end() {
+    ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+/// Write a message whole: a last answer waits for it.
+pub(crate) fn sending<T>(write: impl FnOnce() -> T) -> T {
+    SENDING.store(true, Ordering::SeqCst);
+    let done = write();
+    SENDING.store(false, Ordering::SeqCst);
+    done
+}
+
+/// How often memory was refused and what was aside had to help.
+pub(crate) fn shortages() -> u32 {
+    SHORT.load(Ordering::Relaxed)
+}
+
+/// The allocator was refused `bytes`. Asks `ask` again once there may be room,
+/// and ends the program when there is none. Nothing here takes memory.
+#[cold]
+pub fn again(bytes: usize, ask: impl Fn() -> *mut u8) -> *mut u8 {
+    // More than any part of the engine needs at once: whoever asks for it is to hear no.
+    if !MINDED.load(Ordering::SeqCst) || bytes > 2 << 30 {
+        return std::ptr::null_mut();
+    }
+    let kept = KEPT.swap(std::ptr::null_mut(), Ordering::SeqCst);
+    if !kept.is_null() {
+        SHORT.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: made by `keep` with this layout, and taken out by nobody else.
+        unsafe { System.dealloc(kept, ASIDE) };
+    }
+    // Another thread may have given it back just now, and FFmpeg may be about to end.
+    for wait in [0, 10, 30, 60, 100, 200] {
+        std::thread::sleep(Duration::from_millis(wait));
+        let there = ask();
+        if !there.is_null() {
+            return there;
+        }
+    }
+    last_words()
+}
+
+/// End the program, with an answer to the call that runs.
+fn last_words() -> ! {
+    if ENDING.swap(true, Ordering::SeqCst) {
+        // Another thread is at it.
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    for _ in 0..20 {
+        if !SENDING.load(Ordering::SeqCst) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !SENDING.load(Ordering::SeqCst) {
+        if let Some(answer) = ANSWER.try_lock().ok().as_deref().and_then(Option::as_deref) {
+            straight(false, answer);
+        }
+    }
+    straight(true, b"[tomada] the computer ran out of memory, and the engine had to end. Close other programs and start it again\n");
+    leave(REFUSED)
+}
+
+/// Write to standard output or error past Rust's own, which may be locked and may take memory.
+fn straight(error: bool, bytes: &[u8]) {
+    #[cfg(unix)]
+    let mut to = {
+        use std::os::fd::FromRawFd;
+        // SAFETY: both are open for as long as the program runs, and are not closed here.
+        std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(if error { 2 } else { 1 }) })
+    };
+    #[cfg(windows)]
+    let mut to = {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        let handle = if error { std::io::stderr().as_raw_handle() } else { std::io::stdout().as_raw_handle() };
+        if handle.is_null() {
+            return;
+        }
+        // SAFETY: as above.
+        std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(handle) })
+    };
+    let _ = to.write_all(bytes);
+}
+
+fn leave(code: i32) -> ! {
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(code)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: it is this process. No code of a driver runs on the way out, which might need memory.
+        unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+        std::process::abort()
+    }
+}
+
+/// The error a person reads. `more`: what is known besides, as a sentence.
+pub fn error(more: &str) -> Error {
+    let space = if more.is_empty() { "" } else { " " };
+    Error::new(Code::OutOfMemory, format!("The computer ran out of memory, so this was stopped before it was done.{space}{more} Close other programs, or render a shorter part at a time, then try again."))
+}
+
+/// Whether the system refused something for want of memory.
+pub(crate) fn refused(e: &std::io::Error) -> bool {
+    // Windows: not enough memory, not enough storage, no system resources, the paging file is too small.
+    let codes: &[i32] = if cfg!(windows) { &[8, 14, 1450, 1455] } else { &[12] };
+    e.kind() == std::io::ErrorKind::OutOfMemory || e.raw_os_error().is_some_and(|code| codes.contains(&code))
+}
+
+/// A thread, or the error that says why there is none: `std::thread::spawn` panics.
+pub(crate) fn thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> crate::Result<std::thread::JoinHandle<T>> {
+    std::thread::Builder::new().spawn(work).map_err(|e| if refused(&e) { error("") } else { Error::new(Code::Io, format!("starting a thread: {e}")) })
+}
+
+/// What to say of a program that ended by itself when little memory is free.
+pub(crate) fn hint() -> String {
+    match free() {
+        Some(free) if free < LITTLE => format!(". Only {} MB of the computer's memory is free, which is the likely reason: close other programs and try again", free >> 20),
+        _ => String::new(),
+    }
+}
+
+/// How much more memory programs can be given, where that can be asked.
+#[cfg(target_os = "linux")]
+fn free() -> Option<u64> {
+    let said = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let of = |name: &str| said.lines().find_map(|l| l.strip_prefix(name))?.trim().trim_end_matches("kB").trim().parse::<u64>().ok();
+    Some((of("MemAvailable:")? + of("SwapFree:").unwrap_or(0)) << 10)
+}
+
+#[cfg(windows)]
+fn free() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain numbers, for which zero is a value.
+    let mut said: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    said.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: it is as long as it says. What is left of memory and paging file together is what is refused.
+    (unsafe { GlobalMemoryStatusEx(&mut said) } != 0).then_some(said.ullAvailPageFile)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn free() -> Option<u64> {
+    None
+}

@@ -7,10 +7,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{AudioTrack, Clip, Code, Cue, Error, Layer, Op, Result, Role, State, Stream, Time, Timeline, VideoTrack};
+use crate::contract::{Animated, AudioTrack, Clip, Code, Cue, Error, KeyValue, Layer, Op, Result, Role, State, Stream, Time, Timeline, VideoTrack};
 use crate::groups::{self, within};
 use crate::speed;
 use crate::state::place_clip;
+use crate::whole;
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::new(Code::InvalidOp, msg)
@@ -320,7 +321,8 @@ pub(crate) fn moved(state: &State, group: &str, along: Option<&Along>, by: Time,
 /// What moves along when room is made on the timeline: the later clips with all
 /// they are linked with, and every group that any of it is in, whole. Of the
 /// group the edit is about, `own`, only what is named goes, and groups inside
-/// it that any of that is in.
+/// it that any of that is in. When captions go with a group, so does every one
+/// that begins with the first of them or later.
 pub(crate) struct Behind<'a> {
     /// Each clip with the one it goes along with.
     pub with: Vec<(&'a Clip, &'a Clip)>,
@@ -340,17 +342,28 @@ impl<'a> Behind<'a> {
         let Some(tl) = &state.timeline else { return Behind { with: Vec::new(), lines, layers, units: Vec::new() } };
         let mut with = speed::along(tl, later);
         let unit = |path: Option<&str>| crate::stretch::unit(path, own);
-        let paths = with.iter().map(|(c, _)| c.group.as_deref()).chain(lines.iter().map(|c| c.group.as_deref())).chain(layers.iter().map(|l| groups::of(l)));
-        let mut units: Vec<String> = paths.filter_map(unit).collect();
-        units.sort();
-        units.dedup();
-        let in_unit = |path: &Option<String>| units.iter().any(|u| inside(path, u));
-        for c in tl.clips.iter().filter(|c| in_unit(&c.group)) {
-            if !with.iter().any(|(w, _)| w.id == c.id) {
-                with.push((c, c));
+        // Of the group itself only what was named goes.
+        let of_own = |c: &Cue| !own.is_empty() && inside(&c.group, own);
+        let mut units: Vec<String> = Vec::new();
+        // A caption that makes room may be in one more group, which goes whole as well.
+        loop {
+            let known = units.len();
+            let paths = with.iter().map(|(c, _)| c.group.as_deref()).chain(lines.iter().map(|c| c.group.as_deref())).chain(layers.iter().map(|l| groups::of(l)));
+            units = paths.filter_map(unit).collect();
+            units.sort();
+            units.dedup();
+            let in_unit = |path: &Option<String>| units.iter().any(|u| inside(path, u));
+            for c in tl.clips.iter().filter(|c| in_unit(&c.group)) {
+                if !with.iter().any(|(w, _)| w.id == c.id) {
+                    with.push((c, c));
+                }
+            }
+            let first = cues(tl).iter().filter(|c| in_unit(&c.group)).map(|c| c.start).min();
+            lines.extend(cues(tl).iter().filter(|c| in_unit(&c.group) || !of_own(c) && first.is_some_and(|f| c.start >= f)));
+            if units.len() == known {
+                break;
             }
         }
-        lines.extend(cues(tl).iter().filter(|c| in_unit(&c.group)));
         lines.sort_by_key(|c| (c.start, &c.id));
         lines.dedup_by_key(|c| &c.id);
         layers.retain(|l| !groups::of(l).is_some_and(|p| units.iter().any(|u| within(p, u))));
@@ -456,7 +469,7 @@ pub(crate) fn pushed(state: &State, op: &Op) -> Result<(Op, Vec<String>)> {
 }
 
 /// Held of a state once an edit is done: linked clips are in one group or in
-/// none, and what has clips or captions in it has no keys of its own.
+/// none, and groups with clips in them scale evenly.
 pub fn settled(state: &State) -> Result<()> {
     let Some(tl) = &state.timeline else { return Ok(()) };
     if named(state).next().is_none() {
@@ -471,10 +484,9 @@ pub fn settled(state: &State) -> Result<()> {
             return Err(invalid(format!("clip {:?} would be {} and clip {:?}, which it is linked to, {}: linked clips are in one group or in none. Name both, or separate them with link_clips first", first.id, place(first), c.id, place(c))));
         }
     }
-    for g in state.layer_groups.iter().filter(|g| g.anchor.is_some() || !g.keyframes.is_empty()) {
-        if any(state, &g.group) {
-            return Err(invalid(format!("group {:?} has clips or captions in it, and keyframes and an anchor are for groups of layers only: they would leave the footage where it is. Give the keys to the clips, or to a group inside it that has only layers", g.group)));
-        }
+    let uneven = |g: &&groups::LayerGroup| g.keyframes.iter().filter(|l| l.property == Animated::Scale).flat_map(|l| &l.keys).any(|k| matches!(k.value, KeyValue::Point { .. }));
+    if let Some(g) = state.layer_groups.iter().filter(uneven).find(|g| clips_in(state, &g.group).any(|c| c.stream == Stream::Video)) {
+        return Err(invalid(format!("group {:?} has clips in it, and a clip is scaled the same across and down: give its scale keys one number, not x and y", g.group)));
     }
     Ok(())
 }
@@ -500,7 +512,21 @@ fn shows(state: &State) -> bool {
 /// their own, hidden and muted, so that whatever leaves out such a track leaves
 /// them out and the film keeps its length; their cues are not there at all.
 /// Only for drawing, mixing and writing files, never to be stored.
+/// What moves clips with their group or has effects is beside them as well.
 pub fn shown(state: State) -> State {
+    // Asked again of what is shown already, it is as it was the first time.
+    let began = state.timeline.as_ref().filter(|tl| tl.began.is_empty()).map(|_| whole::beginnings(&state));
+    let mut state = without_hidden(state);
+    let moves = |g: &&groups::LayerGroup| whole::changes_clips(g) && clips_in(&state, &g.group).next().is_some();
+    let around: Vec<groups::LayerGroup> = state.layer_groups.iter().filter(moves).cloned().collect();
+    if let Some(tl) = &mut state.timeline {
+        tl.around = around;
+        tl.began = began.unwrap_or(std::mem::take(&mut tl.began));
+    }
+    state
+}
+
+fn without_hidden(state: State) -> State {
     if !shows(&state) {
         return state;
     }

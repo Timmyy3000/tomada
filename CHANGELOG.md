@@ -1,15 +1,36 @@
 # Changelog
 
+## Unreleased, with contract 0.57.0
+
+- **Captions from speech.** `captions_make` turns what `transcribe` heard into captions, broken where a person would break them, for the film, a clip or a stretch, in one edit you can undo. A few words at a time for vertical video. Captions you have stay, and after a cut they can be made again with your corrections. See [captions](docs/captions.md#captions-from-speech).
+
 ## Unreleased, with contract 0.56.0
 
 - **A value can jump.** With `ease` `hold` a key's value waits for its time and is there at once, for everything that takes keys: clips, their sound, effects and masks, text, drawings and groups. It took two keys a frame apart. See [keyframes](docs/effects-keyframes-transitions.md).
 - **Round and dashed lines.** A drawing's strokes keep their round or square ends, their round or cut corners and their dashes, also while they draw themselves. See [strokes](docs/motion.md#strokes).
+- **Running out of memory is said.** An export on a computer with no memory left ended without a word. Now the call says so and what helps, and the engine goes on, or answers before it has to end. An FFmpeg that ends by itself is told apart from that.
+- `project_create` says so when the project lies where the app may not find its media: in a folder below the one its paths count from.
 - Contract 0.56.0. An older engine answers `newer_format` for a project with a held key. A drawing with such strokes it refuses by name.
 
 ## Unreleased, with contract 0.55.0
 
 - **Motion blur.** `set_shutter` with `shutter` 180 blurs a clip, a picture, a text or a drawing along the way its own keys move, scale and turn it, as a film camera would. It is one number for each, or for a whole group, and off until it is set. What stands still is drawn as before. See [motion blur](docs/effects-keyframes-transitions.md#motion-blur).
+- With `push`, `set_speed` and `move_group` move later captions of no group too when captions of any group go along, so that they keep their order.
+- **A group blurs as one picture.** With `set_shutter` on a group, what its own keys move blurs as a whole, its clips and layers together.
 - Contract 0.55.0. An older engine answers `newer_format` for a project with motion blur.
+
+## Unreleased, with contract 0.54.0
+
+- **A part of a film fades as one picture.** A group's opacity keys are of all of it together, clips included: nothing in it shows through anything else any more. In an older film that changes a frame only where layers of a faded group overlap.
+- **An effect on a group.** `add_effect` takes `group`: blur, colour or a look of your own on a part of the film, titles and all.
+- A group's keys move, scale and turn its clips too.
+- Contract 0.54.0. An older engine answers `newer_format` for a project with keys on a group that has clips, or an effect on a group.
+
+## Unreleased, with contract 0.53.0
+
+- **Your agent can find what is said.** `transcribe` writes down a recording word by word, with a time for each word and how sure it is, on your own computer. The words follow a clip through cuts, moves and changes of speed. The first use asks before it downloads the speech model, about 0.7 GB, once for all your projects. See [speech](docs/speech.md).
+- A model download that is cut off, for speech or cutouts, goes on where it stopped.
+- Speech recognition by NVIDIA Parakeet TDT 0.6B v3, CC BY 4.0.
 
 ## Unreleased, with contract 0.52.0
 

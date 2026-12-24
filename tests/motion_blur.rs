@@ -221,14 +221,173 @@ fn a_group_blurs_the_layers_in_it() {
     let blurred = s.frame(15);
     let (was, now) = (spread(&row(&sharp, 130, 0)), spread(&row(&blurred, 130, 0)));
     assert!(was.0 <= 2 && now.0.abs_diff(8) <= 3 && (was.2 - now.2).abs() < 0.1, "{was:?} and {now:?}");
-    // Its own setting comes first.
+    // A setting of its own is for keys of its own: the group blurs as it did.
     s.edit(json!([{ "op": "set_shutter", "layer": "box", "shutter": 1 }]));
-    assert!(s.frame(15) == sharp, "less than half a pixel is none");
+    assert!(near(&s.frame(15), &blurred, 1));
     s.undo();
     s.undo();
     assert!(s.frame(15) == sharp);
     s.edit(json!([{ "op": "set_shutter", "group": "logo", "shutter": 180 }, { "op": "set_group", "group": "logo", "locked": true }]));
     s.refused(json!({ "op": "set_shutter", "group": "logo", "shutter": 90 }), "locked");
+}
+
+fn near(a: &[u8], b: &[u8], by: u8) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= by)
+}
+
+/// A group of clips, one larger than the canvas and one half outside it, and drawings over them, moved by its keys.
+fn part(s: &mut Studio) {
+    let white = s.ws.media_import(P, "white.png").unwrap().hash;
+    s.edit(json!([
+        { "op": "set_keyframes", "clip": "car", "property": "position", "keys": [] },
+        { "op": "set_transform", "clip": "car", "scale": 0.4, "x": -20 },
+        { "op": "add_clip", "id": "wide", "media": white, "stream": "video", "track": 2, "start": 0, "duration": 2 },
+        { "op": "set_transform", "clip": "wide", "scale": 0.3, "x": 150, "y": 60, "rotation": 20, "opacity": 0.7 },
+        { "op": "set_keyframes", "layer": "box", "property": "position", "keys": [] },
+        { "op": "set_layer", "layer": "box", "group": "part" },
+        { "op": "add_vector", "id": "over", "path": "M0 0H60V40H0Z", "fill": "#00ff00", "x": 30, "y": 100, "group": "part/in" },
+        { "op": "add_vector", "id": "out", "path": "M0 0H90V30H0Z", "fill": "#ff00ff", "x": -70, "y": 20, "group": "part" },
+        { "op": "group_range", "group": "part", "clips": ["car", "wide"] }
+    ]));
+}
+
+/// The keys of a group at `at` frames, held there.
+fn held(at: f64) -> Value {
+    json!([
+        { "property": "position", "keys": [{ "at": 0, "value": { "x": at * 6.0 - 90.0, "y": 0 } }] },
+        { "property": "scale", "keys": [{ "at": 0, "value": 1.0 + at / 60.0 }] },
+        { "property": "rotation", "keys": [{ "at": 0, "value": at * 2.0 }] }
+    ])
+}
+
+/// What it must be is the mean of the sharp frames at the moments between.
+#[test]
+fn a_group_blurs_as_one_picture_with_its_clips() {
+    let mut s = Studio::new("one");
+    part(&mut s);
+    let keys = |fade: Option<f64>, moves: Value| {
+        let mut keys = moves.as_array().unwrap().clone();
+        keys.extend(fade.map(|f| json!({ "property": "opacity", "keys": [{ "at": 0, "value": f }] })));
+        json!([{ "op": "set_group", "group": "part", "keyframes": keys }])
+    };
+    let line = |property: &str, from: Value, to: Value| json!({ "property": property, "keys": [{ "at": 0, "value": from }, { "at": 1, "value": to, "ease": "linear" }] });
+    let moving = json!([line("position", json!({ "x": -90, "y": 0 }), json!({ "x": 90, "y": 0 })), line("scale", json!(1), json!(1.5)), line("rotation", json!(0), json!(60))]);
+    for fade in [None, Some(0.5)] {
+        let mut mean = vec![0.0f64; W * H * 3];
+        // Open for all of the frame: from half a frame before it to half a frame after.
+        const N: i32 = 24;
+        for i in 0..N {
+            s.edit(keys(fade, held(15.0 + (f64::from(2 * i + 1 - N)) / f64::from(2 * N))));
+            s.frame(15).iter().zip(&mut mean).for_each(|(v, m)| *m += f64::from(*v) / f64::from(N));
+        }
+        s.edit(keys(fade, moving.clone()));
+        let sharp = s.frame(15);
+        s.edit(json!([{ "op": "set_shutter", "group": "part", "shutter": 360 }]));
+        let blurred = s.frame(15);
+        let off = |f: &[u8]| f.iter().zip(&mean).map(|(a, b)| (f64::from(*a) - b).abs()).fold((0.0f64, 0.0f64), |(most, all), v| (most.max(v), all + v / mean.len() as f64));
+        // The picture of the group is read between its pixels once more, which softens an edge by less than one.
+        assert!(off(&blurred).0 <= 30.0 && off(&blurred).1 < 0.25 && off(&sharp).0 > 60.0 && off(&sharp).1 > 8.0 * off(&blurred).1, "{fade:?}: {:?} and {:?}", off(&blurred), off(&sharp));
+        // It stands from 1 s on, and is drawn there as without.
+        let still = s.frame(45);
+        s.edit(json!([{ "op": "set_shutter", "group": "part", "shutter": 0 }]));
+        assert!(s.frame(45) == still && s.frame(15) == sharp);
+    }
+}
+
+#[test]
+fn what_lies_in_a_group_that_blurs_is_drawn_the_same_everywhere() {
+    let mut s = Studio::new("nested");
+    part(&mut s);
+    let slide = |to: i64| json!([{ "property": "position", "keys": [{ "at": 0, "value": { "x": 0, "y": 0 } }, { "at": 1, "value": { "x": to, "y": 20 } }] }]);
+    // A group in it that moves and has an effect, a clip with a way of its own and a photo that comes in over another, a
+    // caption that fades with it, and a drawing of nobody between its things.
+    s.edit(json!([
+        { "op": "add_effect", "group": "part/in", "effect": "glow" },
+        { "op": "set_group", "group": "part/in", "keyframes": slide(-90) },
+        { "op": "set_keyframes", "clip": "car", "property": "position", "keys": [{ "at": 0, "value": { "x": -120, "y": 0 } }, { "at": 1, "value": { "x": 60, "y": 0 } }] },
+        { "op": "set_shutter", "clip": "car", "shutter": 90 },
+        { "op": "set_mask", "clip": "wide", "mask": { "path": "M60 20H280V160H60Z", "feather": 4 } },
+        { "op": "add_vector", "id": "nobody", "path": "M0 0H30V180H0Z", "fill": "#ffff00", "x": 200, "y": 0, "below_track": 2 },
+        { "op": "add_cue", "id": "c", "start": 0, "end": 1, "text": "Hello" },
+        { "op": "group_range", "group": "part", "cues": ["c"] },
+        { "op": "set_group", "group": "part", "keyframes": slide(150) }
+    ]));
+    let sharp = s.frame(15);
+    s.edit(json!([{ "op": "set_shutter", "group": "part", "shutter": 180 }]));
+    assert!(s.frame(15) != sharp);
+    let one = s.head;
+    let white = s.ws.media_import(P, "white.png").unwrap().hash;
+    // Without what lies in between it can fade and have effects as well.
+    s.edit(json!([{ "op": "remove_layer", "id": "nobody" }, { "op": "add_effect", "group": "part", "effect": "blur", "radius": 3 },
+        { "op": "set_group", "group": "part", "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 0.2 }, { "at": 1, "value": 1 }] }] },
+        { "op": "add_clip", "id": "late", "media": white, "stream": "video", "track": 1, "start": 2, "duration": 1 },
+        { "op": "add_transition", "id": "mix", "transition": "dissolve", "from": "car", "to": "late", "before": "1/2", "after": "1/2" }, { "op": "group_range", "group": "part", "clips": ["late"] }]));
+    for (n, revision) in [one, s.head].into_iter().enumerate() {
+        let out = format!("{n}.mkv");
+        s.ws.render_range_clean(P, &out, Some(revision), None, None, false, true).unwrap();
+        let film = ffmpeg(&s.root.0, &["-i", &out, "-map", "0:v:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+        let mut ws = Workspace::without_cache(&s.root.0).unwrap();
+        ws.watch_live();
+        let live = ws.live_film(P, Some(revision)).unwrap();
+        for k in [0, 7, 15, 29, 31, 52] {
+            let exported = &film[k as usize * W * H * 3..][..W * H * 3];
+            assert!(s.ws.render_frame_pixels(P, Some(revision), k).unwrap().1 == exported, "{n}: frame {k}");
+            let shown = ws.live_frame(&live, k, (W as u32, H as u32)).unwrap();
+            assert!(shown.chunks_exact(4).zip(exported.chunks_exact(3)).all(|(a, b)| a[..3] == *b), "{n}: frame {k} live");
+        }
+        ws.live_rest();
+    }
+    assert!(s.ws.render_verify(P, None, None, None).unwrap().identical);
+}
+
+#[test]
+fn a_clip_with_a_shutter_blurs_along_the_way_of_its_group() {
+    let mut s = Studio::new("carried");
+    s.edit(json!([{ "op": "set_shutter", "clip": "car", "shutter": 180 }]));
+    let own = s.frame(15);
+    s.edit(json!([{ "op": "set_keyframes", "clip": "car", "property": "position", "keys": [] }, { "op": "set_transform", "clip": "car", "scale": 0.125, "x": 0, "y": -40 }, { "op": "group_range", "group": "part", "clips": ["car"] },
+        { "op": "set_group", "group": "part", "keyframes": [{ "property": "position", "keys": [{ "at": 0, "value": { "x": -120, "y": 0 } }, { "at": 1, "value": { "x": 120, "y": 0 }, "ease": "linear" }] }] }]));
+    assert!(near(&s.frame(15), &own, 1));
+    // And a jump of the group stays one, whoever has the shutter.
+    let jump = json!([{ "property": "position", "keys": [{ "at": 0, "value": { "x": -100, "y": 0 } }, { "at": "10/30", "value": { "x": -100, "y": 0 } }, { "at": "11/30", "value": { "x": 90, "y": 0 } }] }]);
+    s.edit(json!([{ "op": "set_group", "group": "part", "keyframes": jump }, { "op": "set_shutter", "clip": "car", "shutter": 0 }, { "op": "set_layer", "layer": "box", "group": "part" }]));
+    let sharp = [s.frame(10), s.frame(11)];
+    s.edit(json!([{ "op": "set_shutter", "group": "part", "shutter": 360 }, { "op": "set_keyframes", "layer": "box", "property": "position", "keys": [] }]));
+    s.edit(json!([{ "op": "set_shutter", "group": "part", "shutter": 0 }]));
+    let without = [s.frame(10), s.frame(11)];
+    s.undo();
+    assert!([s.frame(10), s.frame(11)] == without && sharp[0] != sharp[1]);
+}
+
+/// A key of a group that is held, or jumped to, moves nothing on the way: whoever has the shutter, no frame beside it blurs.
+#[test]
+fn a_held_key_of_a_group_is_a_cut() {
+    let mut s = Studio::new("held");
+    part(&mut s);
+    let line = |property: &str, from: Value, to: Value, ease: &str| json!({ "property": property, "keys": [{ "at": 0, "value": from }, { "at": "1/3", "value": from }, { "at": "2/3", "value": to, "ease": ease }] });
+    // It gives way at frame 20 when it is held, and at frame 10 when it is jumped to.
+    for (ease, cut) in [("hold", 20), ("jump", 10)] {
+        let keys = [line("position", json!({ "x": -90, "y": 0 }), json!({ "x": 90, "y": 10 }), ease), line("scale", json!(1), json!(1.5), ease), line("rotation", json!(0), json!(60), ease)];
+        s.edit(json!([{ "op": "set_group", "group": "part", "keyframes": keys }]));
+        let beside = [cut - 1, cut, cut + 1];
+        let sharp = beside.map(|k| s.frame(k));
+        assert!(sharp[0] != sharp[1] && sharp[1] == sharp[2], "{ease}: the group is somewhere else from frame {cut} on");
+        for of in [json!({ "group": "part" }), json!({ "clip": "car" }), json!({ "layer": "out" })] {
+            let mut op = of.clone();
+            (op["op"], op["shutter"]) = (json!("set_shutter"), json!(360));
+            s.edit(json!([op]));
+            for (k, sharp) in beside.into_iter().zip(&sharp) {
+                assert!(s.frame(k) == *sharp, "{ease}, {of}: frame {k}");
+            }
+            s.undo();
+        }
+        // The same keys without it do blur.
+        s.edit(json!([{ "op": "set_group", "group": "part", "keyframes": [line("position", json!({ "x": -90, "y": 0 }), json!({ "x": 90, "y": 10 }), "linear")] }]));
+        let sharp = s.frame(15);
+        s.edit(json!([{ "op": "set_shutter", "group": "part", "shutter": 360 }]));
+        assert!(s.frame(15) != sharp);
+        s.edit(json!([{ "op": "set_shutter", "group": "part", "shutter": 0 }]));
+    }
 }
 
 #[test]
