@@ -146,6 +146,18 @@ describe("what only the engine can draw", () => {
 describe("what an edit changed", () => {
   const changed = (a: Parameters<typeof state>[0], b: Parameters<typeof state>[0]) => [0, 60, 120, 180, 240].filter((f) => plan(a).key(f, f + 60) !== plan(b).key(f, f + 60));
 
+  it("leaves the clips of a group that moves, fades or has an effect to the engine (0.54.0)", () => {
+    const clips = [clip("a", "0", "5"), clip("b", "5", "5", { group: "part/shot" })];
+    const of = (...groups: object[]) => plan({ clips, groups });
+    const keys = (value: number) => ({ group: "part", keyframes: [{ property: "opacity", keys: [{ at: "0", value }] }] });
+    for (const set of [keys(0.5), { group: "part/shot", effects: [{ id: "fx", effect: "blur", radius: 4 }] }, { group: "part", shutter: 180 }]) {
+      expect([of(set).engineOnly(0, 150), of(set).engineOnly(150, 300)]).toEqual([false, true]);
+    }
+    expect(of(keys(0.5)).key(160, 170)).not.toBe(of(keys(0.6)).key(160, 170));
+    // Another group, or one that only has a name and a lock, changes nothing.
+    expect(of({ ...keys(0.5), group: "other" }, { group: "part", locked: true }).engineOnly(0, 300)).toBe(false);
+  });
+
   it("counts what is set on a group for the layers in it, and only for those", () => {
     const layers = [title({ group: "page/card" })];
     const keys = (value: number) => [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "4", value }] }] }];

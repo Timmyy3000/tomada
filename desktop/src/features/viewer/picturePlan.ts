@@ -112,15 +112,21 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
   const away = (c: Json) => hiddenTracks.has(c.track) || (typeof c.group === "string" && hiddenGroups.some((g) => within(c.group as string, g)));
   const clips = video.filter((c) => !away(c));
   const hiddenClips = new Set(video.filter(away).map((c) => c.id));
-  // Which clips belong together, and to what part of the film, changes no picture.
-  for (const { link: _link, group: _group, ...c } of clips) put(c, drawsClip(c) && plays(String(c.media)));
-  // What is set on a layer's groups changes its picture and no other's. What the groups are called, and a lock, change none.
+  // What is set on the groups around a thing changes its picture. What the groups are called, and a lock, change none.
   const groups = list(state.layer_groups);
-  for (const { group, ...l } of list(state.layers)) {
+  const setOn = (group: unknown) => {
     const its = typeof group === "string" ? groups.filter((g) => within(group, String(g.group))) : [];
+    return { its, set: its.map(({ group: _path, hidden: _hidden, locked: _locked, ...g }) => g).filter((g) => Object.keys(g).length) };
+  };
+  // Which clips belong together changes no picture by itself. The keys, effects and blur of a group do since 0.54.0: they are the engine's to draw.
+  for (const { link: _link, group, ...c } of clips) {
+    const { set } = setOn(group);
+    put(set.length ? { ...c, groups: set } : c, !set.length && drawsClip(c) && plays(String(c.media)));
+  }
+  for (const { group, ...l } of list(state.layers)) {
+    const { its, set } = setOn(group);
     const hidden = !!l.hidden || its.some((g) => g.hidden);
-    const moved = its.map(({ group: _path, hidden: _hidden, locked: _locked, ...g }) => g).filter((g) => Object.keys(g).length);
-    put({ ...l, ...(hidden ? { hidden } : {}), ...(moved.length ? { groups: moved } : {}) }, hidden, hidden ? NEVER : undefined);
+    put({ ...l, ...(hidden ? { hidden } : {}), ...(set.length ? { groups: set } : {}) }, hidden, hidden ? NEVER : undefined);
   }
   const captions = isObj(timeline.captions) ? timeline.captions : null;
   for (const { group, ...c } of list(captions?.cues)) if (!away({ group })) put(c, true);
