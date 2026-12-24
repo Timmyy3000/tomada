@@ -162,6 +162,17 @@ impl Workspace {
         self.small_plan = None;
     }
 
+    /// Keep the small copies in the folder `dir` as well, for the next time a film is opened.
+    pub fn keep_copies(&mut self, dir: &Path) {
+        self.small.keep_in(dir);
+    }
+
+    /// Pieces of footage whose small copies were found on disk. For tests.
+    #[doc(hidden)]
+    pub fn live_copies_found(&self) -> usize {
+        self.small.shelf().map_or(0, |(_, found)| found)
+    }
+
     /// Work in the folder `root` from now on, with nothing kept of the one before but the graphics
     /// card: starting that is most of the wait for a first picture. False when it is this folder already.
     pub fn live_move(&mut self, root: &Path) -> Result<bool> {
@@ -173,6 +184,9 @@ impl Workspace {
         next.renderer = self.renderer.take();
         next.gpu_starting = self.gpu_starting.take();
         next.gpu_fault = self.gpu_fault.take();
+        if let Some((dir, _)) = self.small.shelf() {
+            next.keep_copies(dir);
+        }
         next.watch_live();
         *self = next;
         Ok(true)

@@ -72,6 +72,7 @@ impl Root {
 impl Drop for Root {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.0.with_extension("home"));
     }
 }
 
@@ -97,6 +98,7 @@ impl Live {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
             .args(["--live", "--no-app", "--root"])
             .arg(&root.0)
+            .env("TOMADA_HOME", root.0.with_extension("home"))
             .env("TOMADA_FFMPEG", root.0.join("slow-ffmpeg"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

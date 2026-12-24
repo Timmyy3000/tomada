@@ -118,6 +118,7 @@ impl Live {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
             .args(["--live", "--no-app", "--root"])
             .arg(root)
+            .env("TOMADA_HOME", root.join("home"))
             .env("TOMADA_TIMING", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

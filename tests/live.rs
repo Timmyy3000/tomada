@@ -35,6 +35,7 @@ impl Root {
 impl Drop for Root {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(self.0.with_extension("home"));
     }
 }
 
@@ -71,6 +72,7 @@ impl Live {
         let mut child = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"))
             .args(["--live", "--no-app", "--root"])
             .arg(&root.0)
+            .env("TOMADA_HOME", root.0.with_extension("home"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -501,6 +503,34 @@ fn very_many_pictures_play_from_small_copies() {
     ws.live_playing(false);
     let still = stills.render_frame_pixels_clean(P, Some(head), 30).unwrap().1;
     assert!(rgb(&ws.live_frame(&film, 30, (640, 360)).unwrap()) == still[..]);
+}
+
+/// Copies made once are there when the film is opened again, also in another folder. A damaged file is made anew.
+#[test]
+fn copies_are_kept_for_the_next_time() {
+    let root = Root::new("shelf");
+    let (_, head) = build(&root);
+    let shelf = root.0.join("app").join("copies");
+    let copied = |found: usize| {
+        let mut ws = Workspace::without_cache(&root.0).unwrap();
+        ws.keep_copies(&shelf);
+        ws.watch_live();
+        let film = ws.live_film(P, Some(head)).unwrap();
+        ws.live_copies(&film, 0).unwrap();
+        let began = std::time::Instant::now();
+        // The last of them is written after it is there to be shown.
+        while ws.live_copied().0 < 180 || std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 2 {
+            assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(ws.live_copies_found(), found);
+        rgb(&ws.live_soft(&film, 7, (W, H)).unwrap().expect("copied"))
+    };
+    let first = copied(0);
+    assert!(copied(2) == first);
+    let one = std::fs::read_dir(&shelf).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(&one, &std::fs::read(&one).unwrap()[..1000]).unwrap();
+    assert!(copied(1) == first);
 }
 
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.

@@ -4,13 +4,18 @@
 //! frame is there at once, and the sharp one follows.
 //!
 //! They are made beside everything else, below normal priority, the ones
-//! nearest the playhead first. Nothing of them reaches the disk, and nothing
-//! but the first look at a new place of a live preview is drawn from them.
+//! nearest the playhead first. A live preview draws its first look at a new
+//! place from them, and clips that play where there is no decoder for them.
+//!
+//! The app has them kept on disk as well, in its own folder and never beside a
+//! project, by the hash of the footage: a film opened again has them at once.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+use sha2::{Digest, Sha256};
 
 use crate::image::Rgba;
 use crate::media::{Jpegs, Seek};
@@ -35,6 +40,100 @@ pub struct Piece {
     pub matrix: Option<String>,
 }
 
+/// The most bytes of copies kept on disk, those used longest ago going first.
+const SHELF_BYTES: u64 = 512 << 20;
+const MAGIC: &[u8; 8] = b"TOMACPY1";
+/// A file half written this long ago was left by a program that ended.
+const STALE: Duration = Duration::from_secs(600);
+
+/// A folder of copies, a file for each piece: the mark, the hash of what follows, how
+/// many there are, how long each is, and the JPEGs. What does not check is made again.
+#[derive(Clone)]
+struct Shelf {
+    dir: PathBuf,
+    most: u64,
+}
+
+impl Shelf {
+    /// The name says all that decides what is in it.
+    fn file(&self, piece: &Piece) -> PathBuf {
+        let of = format!("{} {} {} {:?} {:?}", piece.media, piece.first, piece.last, size(piece.width, piece.height), piece.matrix);
+        self.dir.join(crate::state::sha256_hex(of.as_bytes())).with_extension("copies")
+    }
+
+    fn read(&self, piece: &Piece) -> Option<Vec<Vec<u8>>> {
+        let file = self.file(piece);
+        let bytes = std::fs::read(&file).ok()?;
+        let made = Self::parts(&bytes, (piece.last - piece.first + 1) as usize);
+        match &made {
+            // Used now.
+            Some(_) => drop(std::fs::File::options().append(true).open(&file).and_then(|f| f.set_modified(SystemTime::now()))),
+            None => drop(std::fs::remove_file(&file)),
+        }
+        made
+    }
+
+    fn parts(bytes: &[u8], count: usize) -> Option<Vec<Vec<u8>>> {
+        let (hash, body) = bytes.strip_prefix(MAGIC)?.split_at_checked(32)?;
+        if Sha256::digest(body)[..] != *hash {
+            return None;
+        }
+        let (n, body) = body.split_at_checked(4)?;
+        let (lengths, mut rest) = body.split_at_checked(count.checked_mul(4)?)?;
+        if n != (count as u32).to_le_bytes() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(count);
+        for length in lengths.chunks_exact(4) {
+            let (one, after) = rest.split_at_checked(u32::from_le_bytes(length.try_into().ok()?) as usize)?;
+            out.push(one.to_vec());
+            rest = after;
+        }
+        rest.is_empty().then_some(out)
+    }
+
+    /// What cannot be kept is made again another time.
+    fn write(&self, piece: &Piece, jpegs: &[Arc<[u8]>]) -> std::io::Result<()> {
+        std::fs::create_dir_all(crate::cache::unlinked(&self.dir)?)?;
+        let mut body = (jpegs.len() as u32).to_le_bytes().to_vec();
+        jpegs.iter().for_each(|jpeg| body.extend((jpeg.len() as u32).to_le_bytes()));
+        jpegs.iter().for_each(|jpeg| body.extend_from_slice(jpeg));
+        let file = self.file(piece);
+        // Two programs may write the same one.
+        let half = file.with_extension(format!("{}.tmp", std::process::id()));
+        let done = std::fs::write(&half, [&MAGIC[..], &Sha256::digest(&body), &body].concat()).and_then(|()| std::fs::rename(&half, &file));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&half);
+        }
+        self.tidy();
+        done
+    }
+
+    fn tidy(&self) {
+        let Ok(all) = std::fs::read_dir(&self.dir) else { return };
+        let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
+        for entry in all.flatten() {
+            let (path, Ok(about)) = (entry.path(), entry.metadata()) else { continue };
+            let Ok(used) = about.modified() else { continue };
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("copies") if about.is_file() => files.push((used, about.len(), path)),
+                Some("tmp") if about.is_file() && used.elapsed().is_ok_and(|age| age > STALE) => drop(std::fs::remove_file(path)),
+                _ => {}
+            }
+        }
+        files.sort();
+        let mut bytes: u64 = files.iter().map(|(_, n, _)| n).sum();
+        for (_, n, path) in files {
+            if bytes <= self.most {
+                break;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                bytes -= n;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Kept {
     /// By media and source frame.
@@ -49,6 +148,8 @@ struct Kept {
     near: HashMap<(String, i64), i64>,
     /// Counts the times that what is wanted ended, with a piece half done.
     halts: u64,
+    /// Pieces that were on disk.
+    read: usize,
     /// The most bytes they may take, where that is not [`MOST_BYTES`].
     most: Option<usize>,
     closed: bool,
@@ -95,6 +196,7 @@ impl Desk {
 pub struct Small {
     desk: Arc<Desk>,
     started: bool,
+    shelf: Option<Shelf>,
 }
 
 /// The size of the copies of a picture: its shape, even sides, never larger than it is.
@@ -119,10 +221,20 @@ impl Small {
         }
         self.desk.rung.notify_all();
         if !self.started {
-            let desk = self.desk.clone();
+            let (desk, shelf) = (self.desk.clone(), self.shelf.clone());
             // Without a thread there are no copies, and every place is waited for as before.
-            self.started = std::thread::Builder::new().name("tomada-small-copies".into()).spawn(move || work(&desk)).is_ok();
+            self.started = std::thread::Builder::new().name("tomada-small-copies".into()).spawn(move || work(&desk, shelf.as_ref())).is_ok();
         }
+    }
+
+    /// Keep them in the folder `dir` too, from before the first is wanted.
+    pub fn keep_in(&mut self, dir: &Path) {
+        self.shelf = Some(Shelf { dir: dir.to_path_buf(), most: SHELF_BYTES });
+    }
+
+    /// Where they are kept, and how many pieces were found there.
+    pub fn shelf(&self) -> Option<(&Path, usize)> {
+        self.shelf.as_ref().map(|shelf| (&*shelf.dir, self.desk.look().read))
     }
 
     /// Whether a piece was begun, now or before.
@@ -228,7 +340,7 @@ fn picture(jpeg: &[u8]) -> Option<Rgba> {
     (data.len() == width as usize * height as usize * 4).then_some(Rgba { width, height, data: std::sync::Arc::new(data) })
 }
 
-fn work(desk: &Desk) {
+fn work(desk: &Desk, shelf: Option<&Shelf>) {
     loop {
         let (piece, key, halts) = {
             let mut kept = desk.look();
@@ -253,7 +365,17 @@ fn work(desk: &Desk) {
                 }
             }
         };
-        let Ok(jpegs) = Jpegs::open(&piece.file, size(piece.width, piece.height), piece.height, piece.first, piece.last, piece.seek.as_ref(), piece.matrix.as_deref()) else { continue };
+        let there = shelf.and_then(|shelf| shelf.read(&piece));
+        let found = there.is_some();
+        desk.look().read += usize::from(found);
+        let jpegs: Box<dyn Iterator<Item = Vec<u8>>> = match there {
+            Some(jpegs) => Box::new(jpegs.into_iter()),
+            None => match Jpegs::open(&piece.file, size(piece.width, piece.height), piece.height, piece.first, piece.last, piece.seek.as_ref(), piece.matrix.as_deref()) {
+                Ok(jpegs) => Box::new(jpegs),
+                Err(_) => continue,
+            },
+        };
+        let mut made: Vec<Arc<[u8]>> = Vec::new();
         for (frame, jpeg) in (piece.first..=piece.last).zip(jpegs) {
             let mut kept = desk.look();
             if kept.closed {
@@ -265,9 +387,14 @@ fn work(desk: &Desk) {
                 break;
             }
             kept.bytes += jpeg.len();
-            if let Some(old) = kept.frames.insert((piece.media.clone(), frame), jpeg.into()) {
+            let jpeg: Arc<[u8]> = jpeg.into();
+            made.push(jpeg.clone());
+            if let Some(old) = kept.frames.insert((piece.media.clone(), frame), jpeg) {
                 kept.bytes -= old.len();
             }
+        }
+        if let Some(shelf) = shelf.filter(|_| !found && made.len() as i64 == piece.last - piece.first + 1) {
+            let _ = shelf.write(&piece, &made);
         }
     }
 }
@@ -303,6 +430,41 @@ mod tests {
         assert!(!kept.frames.keys().any(|(_, frame)| *frame == 4 * PIECE) && kept.frames.len() == 3);
         kept.bytes = MOST_BYTES;
         assert!(kept.room_for(&piece("a", 3)) && !kept.begun.contains(&piece("a", 0)) && kept.begun.contains(&piece("a", 2)));
+    }
+
+    #[test]
+    fn copies_on_disk_are_whole_or_made_again_and_stay_within_their_limit() {
+        let dir = std::env::temp_dir().join(format!("tomada-shelf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let shelf = Shelf { dir: dir.join("copies"), most: 800 };
+        let piece = |media: &str, first: i64| Piece { media: media.into(), first, last: first + 2, file: "x.mp4".into(), width: 1920, height: 1080, seek: None, matrix: None };
+        let jpegs = |n: u8| -> Vec<Arc<[u8]>> { [1, 90, 40].iter().map(|length| vec![n; *length].into()).collect() };
+        assert!(shelf.read(&piece("a", 0)).is_none());
+        shelf.write(&piece("a", 0), &jpegs(1)).unwrap();
+        assert!(shelf.read(&piece("a", 0)).unwrap().iter().zip(jpegs(1)).all(|(a, b)| a[..] == b[..]));
+        assert!(shelf.read(&piece("a", 240)).is_none() && shelf.read(&piece("b", 0)).is_none());
+        // Cut short or changed anywhere, it is gone.
+        let file = shelf.file(&piece("a", 0));
+        let whole = std::fs::read(&file).unwrap();
+        for i in (0..whole.len()).step_by(7) {
+            let mut wrong = whole.clone();
+            wrong[i] ^= 1;
+            assert!(Shelf::parts(&wrong, 3).is_none() && Shelf::parts(&whole[..i], 3).is_none(), "byte {i}");
+        }
+        std::fs::write(&file, &whole[..50]).unwrap();
+        assert!(shelf.read(&piece("a", 0)).is_none() && !file.exists());
+        // Four fit; the one used longest ago goes, and nothing that is not theirs.
+        std::fs::write(shelf.dir.join("other.txt"), "stays").unwrap();
+        let old = |file: &Path, seconds: u64| std::fs::File::options().append(true).open(file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(seconds)).unwrap();
+        for n in 0..4 {
+            shelf.write(&piece("c", n * 240), &jpegs(2)).unwrap();
+            old(&shelf.file(&piece("c", n * 240)), 100 - n as u64);
+        }
+        assert!(shelf.read(&piece("c", 0)).is_some(), "used again");
+        shelf.write(&piece("d", 0), &jpegs(3)).unwrap();
+        assert_eq!([0, 1, 2, 3].map(|n| shelf.file(&piece("c", n * 240)).exists()), [true, false, true, true]);
+        assert!(shelf.file(&piece("d", 0)).exists() && shelf.dir.join("other.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

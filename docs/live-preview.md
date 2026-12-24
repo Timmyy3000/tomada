@@ -2,7 +2,7 @@
 
 The engine draws the film while it plays and hands each frame to the app's page, with no file between. This page describes the channel they use.
 
-The app starts an engine of its own for it, `tomada-mcp --live --root <folder> --no-app`, and keeps it running from project to project: the graphics card, which takes about a second to start, is then ready before the first frame is asked for. Between two projects one engine at the most waits. It speaks no MCP and writes no files.
+The app starts an engine of its own for it, `tomada-mcp --live --root <folder> --no-app`, and keeps it running from project to project: the graphics card, which takes about a second to start, is then ready before the first frame is asked for. Between two projects one engine at the most waits. It speaks no MCP, and writes nothing but small copies of footage in the app's own folder.
 
 - Engine: [src/live.rs](../src/live.rs) is the channel, [src/live/serve.rs](../src/live/serve.rs) the process
 - Page: [desktop/src/live/frames.ts](../desktop/src/live/frames.ts) takes frames, [view.ts](../desktop/src/live/view.ts) draws them into a canvas
@@ -80,7 +80,7 @@ All that a live preview holds stays within **1 GB**, or a tenth of the computer'
 
 When the clock goes back by more than 8 frames during a `play`, the engine starts again from there. `StreamFrames` and `SharedFrames` show nothing earlier than the picture on screen until `ask`, so for a repeated passage it is better to ask again: `ask` with a new id, then a new `play`.
 
-While the film rests, the engine also makes small copies of its footage in memory, 64 MB at the most, or less on a computer with little memory, the nearest first; when they are full, the furthest make room for nearer ones. While the film plays only those are made that it plays from, and opening another project lets go of them. A jump to a place that is copied shows that frame at once with softer footage; words and graphics are sharp. The copies stay when it is told to `rest`.
+While the film rests, the engine also makes small copies of its footage in memory, 64 MB at the most, or less on a computer with little memory, the nearest first; when they are full, the furthest make room for nearer ones. While the film plays only those are made that it plays from, and opening another project lets go of them. The app has them kept on disk too, up to 512 MB, in `copies` in its own folder (`TOMADA_HOME`), by the hash of the footage: a film opened again has them at once. Those used longest ago go first, a damaged one is made again, and deleting the folder loses nothing. A jump to a place that is copied shows that frame at once with softer footage; words and graphics are sharp. The copies stay when it is told to `rest`.
 
 A line it does not understand is answered with `failed` and the line's id, or 0.
 
