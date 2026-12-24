@@ -23,5 +23,12 @@
 @media (prefers-reduced-motion: reduce) {
   .outline[data-turn] { animation: none; }
 }
-/* Stands at the start of the dialog's foot, the buttons at its end. */
-.saved { min-width: 0; margin-inline-end: auto; overflow: hidden; color: var(--color-text-dim); text-overflow: ellipsis; white-space: nowrap; }
+/* Where a new project goes: the folder's name in a field's place, its full path under it. */
+.folder { display: flex; flex: 1; align-items: center; gap: var(--space-8); min-width: 0; height: 34px; padding: 0 11px; border-radius: var(--radius-control); background: var(--color-field); }
+.folder svg { flex: none; color: var(--color-text-muted); }
+.folder span { overflow: hidden; font-weight: var(--weight-medium); text-overflow: ellipsis; white-space: nowrap; }
+.folder[data-bad] { box-shadow: inset 0 0 0 1.5px var(--color-error); }
+.choose { height: 34px; }
+.path { overflow-wrap: anywhere; }
+.always { display: flex; align-items: center; gap: var(--space-8); margin-top: var(--space-8); color: var(--color-text-muted); }
+.always input { width: 15px; height: 15px; margin: 0; accent-color: var(--color-accent); }

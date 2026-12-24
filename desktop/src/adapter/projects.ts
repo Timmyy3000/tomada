@@ -1,5 +1,5 @@
 import type { Frames, Id, Project, RecentProject } from "../domain/types";
-import type { NewProject, TomadaClient } from "./client";
+import type { FolderProblem, NewProject, TomadaClient } from "./client";
 import type { DesktopEngineClient } from "./desktop";
 import type { Host } from "./host/host";
 import { joinNative } from "./host/paths";
@@ -13,7 +13,7 @@ import { KeptPictures, laterFrame } from "./keptPictures";
  * (src-tauri/src/projects.rs): here is only the routing.
  */
 
-export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "projectRooted" | "rootProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder">;
+export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "projectRooted" | "rootProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder" | "pickProjectFolder" | "useForNewProjects" | "folderProblem">;
 
 /** Folder clients kept once nothing shows them, for their chats, unfinished work and a quick way back. */
 const KEPT = 3;
@@ -280,6 +280,17 @@ class Projects {
   async resetNewProjectsFolder(): Promise<void> {
     await this.host.resetNewProjectsFolder();
     this.newFolder = null;
+  }
+  pickProjectFolder(): Promise<string | null> {
+    return this.host.pickProjectFolder();
+  }
+  folderProblem(folder: string, name: string): Promise<FolderProblem | null> {
+    return this.host.folderProblem(folder, name);
+  }
+  async useForNewProjects(folder: string): Promise<void> {
+    if (keyOf(folder) === keyOf(this.workspace)) return this.resetNewProjectsFolder();
+    await this.host.useForNewProjects(folder);
+    this.newFolder = folder;
   }
   get newProjectsElsewhere(): boolean {
     return this.newFolder !== null;

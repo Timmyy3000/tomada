@@ -4,7 +4,6 @@ import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { Select, type Option } from "../../components/Select";
 import { TextField } from "../../components/TextField";
-import { useEditor } from "../../state/store";
 import {
   aspectText,
   AUDIO_RATES,
@@ -18,6 +17,7 @@ import {
   type Field,
   type SettingsDraft,
 } from "./projectSettings";
+import { useSaveIn } from "./SaveIn";
 import styles from "./ProjectSettingsDialog.module.css";
 
 const CUSTOM = "custom";
@@ -25,8 +25,8 @@ const CUSTOM = "custom";
 type Props = {
   mode: "new" | "edit";
   initial: SettingsDraft;
-  /** Throws with a plain-language reason when the engine refuses. */
-  onSubmit: (draft: SettingsDraft) => Promise<void>;
+  /** Throws with a plain-language reason when the engine refuses. `folder`: where a new project goes. */
+  onSubmit: (draft: SettingsDraft, folder: string) => Promise<void>;
   onClose: () => void;
 };
 
@@ -46,11 +46,12 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
   const preset = CANVAS_PRESETS.some(([w, h]) => String(w) === d.width && String(h) === d.height);
   const [custom, setCustom] = useState(!preset);
   const [turn, setTurn] = useState(0);
+  const place = useSaveIn(d.name, mode === "new");
   const id = useId();
   const input = (f: Field) => document.getElementById(`${id}-${f}`);
   const errors = validate(d);
   // What Save would send, not the text: a trailing space or 1:30 for 01:30 changes nothing.
-  const dirty = Object.keys(patchOf(start, d)).length > 0;
+  const dirty = Object.keys(patchOf(start, d)).length > 0 || place.chosen;
   const w = Number(d.width);
   const h = Number(d.height);
   const validSize = !errors.width && !errors.height;
@@ -81,7 +82,9 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
     setPending(true);
     setFailure(null);
     try {
-      await onSubmit({ ...d, name: d.name.trim() });
+      if (!(await place.ready())) return setPending(false);
+      await onSubmit({ ...d, name: d.name.trim() }, place.folder);
+      await place.keep();
     } catch (err) {
       const reason = (err as Error).message;
       setFailure(`${mode === "new" ? "Couldn’t create the project." : "Couldn’t save changes."}${reason ? ` ${reason}` : ""}`);
@@ -139,6 +142,7 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
           <TextField id={`${id}-name`} label="Name" value={d.name} why={shown.name} autoComplete="off" spellCheck={false} data-first onChange={(e) => set({ name: e.currentTarget.value })} />
         </div>,
       )}
+      {mode === "new" && row("Save in", place.field)}
       {row(
         "Canvas size",
         <>
@@ -279,7 +283,6 @@ export function useProjectForm({ mode, initial, onSubmit, onClose }: Props) {
 
 /** New project. An open one's settings are a page of Settings. */
 export function ProjectSettingsDialog(props: Omit<Props, "mode">) {
-  const folder = useEditor((s) => s.client.defaultFolder);
   const form = useProjectForm({ ...props, mode: "new" });
   useEffect(() => {
     const el = document.activeElement;
@@ -290,14 +293,9 @@ export function ProjectSettingsDialog(props: Omit<Props, "mode">) {
       <DialogFrame
         title="New project"
         width={480}
-        height={456}
+        height={560}
         onClose={form.dismiss}
-        actions={
-          <>
-            <span className={styles.saved}>Saved in {folder}</span>
-            {form.footer}
-          </>
-        }
+        actions={form.footer}
       >
         <div className={styles.inDialog}>{form.fields}</div>
       </DialogFrame>

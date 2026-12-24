@@ -509,7 +509,7 @@ export function Home() {
       {dialogOpen && (
         <ProjectSettingsDialog
           initial={draftOf("Untitled project")}
-          onSubmit={(d) => api.getState().createProject(d.name, defaultFolder, newSettings(d))}
+          onSubmit={(d, folder) => api.getState().createProject(d.name, folder, newSettings(d))}
           onClose={() => {
             setDialogOpen(false);
             document.getElementById("home-new-project")?.focus();

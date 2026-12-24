@@ -55,7 +55,10 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
     rootProject: vi.fn(async (p: string, own: boolean, made = false) => void ((made || !roots.has(p)) && roots.set(p, own))),
     newProjectsFolder: vi.fn(async () => null),
     pickNewProjectsFolder: async () => "E:\\films",
-    resetNewProjectsFolder: async () => {},
+    resetNewProjectsFolder: vi.fn(async () => {}),
+    pickProjectFolder: async () => "F:\\client",
+    useForNewProjects: vi.fn(async () => {}),
+    folderProblem: async () => null,
     ...over,
   };
   return { base, opened, open, host, client: withProjectsAnywhere(base.client, WORK, open, host, newFolder) as TomadaClient & { close(): void } };
@@ -118,6 +121,23 @@ describe("projects anywhere", () => {
     expect(opened.get("E:\\films")!.calls[0]).toEqual(["createProject", { name: "two", folder: "" }]);
     await client.resetNewProjectsFolder!();
     expect(client.defaultFolder).toBe(WORK);
+  });
+
+  it("makes one project in a folder picked for it alone, and changes where new ones go only when told to", async () => {
+    const { client, opened, host } = setup();
+    const folder = (await client.pickProjectFolder!())!;
+    expect((await client.createProject({ name: "ad", folder })).id).toBe("F:\\client\\ad.toma");
+    expect(opened.get("F:\\client")!.calls[0]).toEqual(["createProject", { name: "ad", folder: "" }]);
+    // Which remembers it, so it is in Recent and opens after a restart.
+    expect(host.openChosenProject).toHaveBeenCalledWith("F:\\client\\ad.toma");
+    expect(client.defaultFolder).toBe(WORK);
+    await client.useForNewProjects!(folder);
+    expect(host.useForNewProjects).toHaveBeenCalledWith(folder);
+    expect([client.defaultFolder, client.newProjectsElsewhere]).toEqual([folder, true]);
+    // The Tomada folder is where they go when none is chosen.
+    await client.useForNewProjects!(WORK);
+    expect(host.resetNewProjectsFolder).toHaveBeenCalled();
+    expect([client.defaultFolder, client.newProjectsElsewhere]).toEqual([WORK, false]);
   });
 
   it("closes folders long left, never the one shown nor one still working", async () => {
