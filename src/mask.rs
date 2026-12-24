@@ -601,6 +601,63 @@ impl Laid {
     }
 }
 
+/// All that decides what the shape of a mask comes to.
+#[derive(Clone, PartialEq)]
+struct Of {
+    mask: Mask,
+    values: Values,
+    fit: Fit,
+    size: (f64, f64),
+    canvas: Canvas,
+}
+
+/// Shapes a live preview painted, the one used last at the end: it asks for one
+/// frame at a time, and most masks hold still from one to the next.
+#[derive(Default)]
+pub struct Painted {
+    kept: Vec<(Of, Arc<Vec<u8>>)>,
+    most: usize,
+}
+
+impl Painted {
+    /// The most bytes they take together. None is kept until this is said.
+    pub fn limit(&mut self, most: usize) {
+        self.most = most;
+        self.room_for(0);
+    }
+
+    pub fn clear(&mut self) {
+        self.kept.clear();
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.kept.iter().map(|(_, alpha)| alpha.len()).sum()
+    }
+
+    fn room_for(&mut self, bytes: usize) {
+        while !self.kept.is_empty() && self.bytes() + bytes > self.most {
+            self.kept.remove(0);
+        }
+    }
+
+    /// [`Laid::image`] of `m`, which `laid` was made from.
+    pub fn image(&mut self, laid: &Laid, m: &Mask, values: &Values, fit: Fit, (width, height): (f64, f64), canvas: Canvas) -> Image {
+        let of = Of { mask: m.clone(), values: *values, fit, size: (width, height), canvas };
+        if let Some(i) = self.kept.iter().position(|(o, _)| *o == of) {
+            let one = self.kept.remove(i);
+            let alpha = one.1.clone();
+            self.kept.push(one);
+            return Image { alpha, width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: Edge::default() };
+        }
+        let image = laid.image(values, fit, width, height, canvas, m.invert);
+        if image.alpha.len() <= self.most {
+            self.room_for(image.alpha.len());
+            self.kept.push((of, image.alpha.clone()));
+        }
+        image
+    }
+}
+
 /// The brightness of a picture of `channels` bytes a pixel, red, green and
 /// blue first, as a matte reads it: Rec. 709 weights on the encoded values.
 pub fn brightness(picture: &[u8], channels: usize) -> Vec<u8> {
@@ -711,5 +768,35 @@ mod tests {
         // Rings: a hole by parity, none by winding.
         let ring = "M0 0H4V4H0ZM1 1H3V3H1Z";
         assert_eq!((covered(ring, 4, 4, true)[5], covered(ring, 4, 4, false)[5]), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_shape_that_holds_still_is_painted_once() {
+        let canvas = Canvas { width: 40, height: 20 };
+        let mask = |d: &str| serde_json::from_value::<Mask>(serde_json::json!({ "path": d })).unwrap();
+        let (one, two) = (mask("M4 4H30V15H4Z"), mask("M0 0H9L20 20H0Z"));
+        let still = Values { x: 0.0, y: 0.0, scale: (1.0, 1.0), rotation: 0.0, feather: 0.0, grow: 0.0, clean_edge: 0.0, background_blur: None };
+        let turned = Values { rotation: 20.0, ..still };
+        let mut kept = Painted::default();
+        let mut paint = |kept: &mut Painted, m: &Mask, v: &Values, size: (f64, f64)| {
+            let (laid, fit) = (Laid::new(m, |_| unreachable!()).unwrap().unwrap(), Fit::new(size.0, size.1, v, true));
+            let made = kept.image(&laid, m, v, fit, size, canvas);
+            let right = laid.image(v, fit, size.0, size.1, canvas, false);
+            assert!((made.width, made.height, &made.alpha) == (right.width, right.height, &right.alpha));
+            made.alpha
+        };
+        let full = (40.0, 20.0);
+        // Nothing is kept without room for it.
+        paint(&mut kept, &one, &still, full);
+        assert_eq!(kept.bytes(), 0);
+        kept.limit(2 * 800);
+        let first = paint(&mut kept, &one, &still, full);
+        for (m, v, size) in [(&two, &still, full), (&one, &turned, full), (&one, &still, (30.0, 20.0))] {
+            paint(&mut kept, m, v, size);
+            assert!(Arc::ptr_eq(&first, &paint(&mut kept, &one, &still, full)), "it is used all the time, so it stays");
+            assert!(kept.bytes() <= 1600);
+        }
+        kept.limit(0);
+        assert_eq!(kept.bytes(), 0);
     }
 }

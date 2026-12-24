@@ -1033,7 +1033,9 @@ pub struct Workspace {
     /// Those of clips that hold still.
     pictures: Pictures,
     /// What a live preview's decoders may take in a film without pictures, and what pictures get of it.
-    live_shares: (u64, usize),
+    live_shares: (u64, usize, usize),
+    /// Shapes of masks as the live preview showed them last.
+    painted: mask::Painted,
     /// What files say of their colours, for media whose index does not hold it.
     matrices: HashMap<String, String>,
     /// Set while a frame of a live preview is drawn: how large it is to come back.
@@ -1925,7 +1927,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), live_shares: (0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -3916,7 +3918,10 @@ impl Workspace {
                         let image = match (scene.masks.get(&clip), shapes.get(&clip)) {
                             (Some(_), Some((v, f, alpha))) if (*v, *f) == (values, fit) => mask::Image { alpha: alpha.clone(), width: fit.width + 2 * fit.margin, height: fit.height + 2 * fit.margin, fit, invert: m.invert, edge: mask::Edge::default() },
                             (Some(laid), _) => {
-                                let image = laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert);
+                                let image = match live {
+                                    true => self.painted.image(laid, m, &values, fit, (placed.width, placed.height), scene.canvas),
+                                    false => laid.image(&values, fit, placed.width, placed.height, scene.canvas, m.invert),
+                                };
                                 shapes.insert(clip, (values, fit, image.alpha.clone()));
                                 image
                             }

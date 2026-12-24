@@ -40,10 +40,11 @@ impl Workspace {
     pub fn live_limit(&mut self, limit: u64) {
         let shares = budget::shares(limit);
         (self.warm.most, self.warm.threads) = (shares.decoders, budget::THREADS[0]);
-        self.live_shares = (shares.decoders, shares.pictures);
+        self.live_shares = (shares.decoders, shares.pictures, shares.copies);
         self.pictures.limit(shares.pictures);
         self.sources.limit(shares.frames);
-        self.small.limit(shares.copies);
+        self.painted.limit(shares.copies / 2);
+        self.small.limit(shares.copies - self.painted.bytes());
     }
 
     /// The most threads with which the decoders of the film's fullest moment fit in the memory there
@@ -118,7 +119,7 @@ impl Workspace {
         let frames = timeline::frames(&state)?;
         let library = self.library(&conn)?;
         // A film with pictures in it keeps room for them, taken from the decoders.
-        let (decoders, pictures) = self.live_shares;
+        let (decoders, pictures, _) = self.live_shares;
         if self.warm.live {
             let some = timeline::of(&state)?.clips.iter().any(|c| c.still);
             self.warm.most = decoders - if some { pictures as u64 } else { 0 };
@@ -140,6 +141,10 @@ impl Workspace {
             Ok(())
         });
         self.view = None;
+        // Painted masks take their room from the small copies.
+        if self.warm.live {
+            self.small.limit(self.live_shares.2 - self.painted.bytes());
+        }
         done?;
         // From the first sharp frame on.
         self.warm.arriving &= soft;
@@ -381,6 +386,7 @@ impl Workspace {
         self.warm.clear();
         self.sources.clear();
         self.pictures.clear();
+        self.painted.clear();
         self.cues.clear();
         if let Some(renderer) = self.renderer.as_mut() {
             renderer.release();
@@ -388,11 +394,11 @@ impl Workspace {
     }
 
     /// What the open decoders are reckoned to take, the threads of the next one, and the bytes of
-    /// source frames and of small copies held. For tests.
+    /// source frames and of small copies and painted masks held. For tests.
     #[doc(hidden)]
     pub fn live_memory(&self) -> (u64, u32, usize, usize) {
         let kept = self.warm.kept.lock().unwrap_or_else(|e| e.into_inner());
-        (kept.iter().filter_map(|(k, _)| k.takes()).sum(), self.warm.threads, self.sources.held().0, self.small.held().1)
+        (kept.iter().filter_map(|(k, _)| k.takes()).sum(), self.warm.threads, self.sources.held().0, self.small.held().1 + self.painted.bytes())
     }
 
     /// Bytes and pictures held of clips that hold still, and files read for them. For tests.
