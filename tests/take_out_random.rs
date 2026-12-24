@@ -515,12 +515,14 @@ fn a_film_away_from_the_cuts_is_what_it_was() {
             let new = film.state();
             let through = |id: &str| cut_with(&tl.clips, &talks).contains(&id.to_string());
             // A clip that was cut and lay only there is told of; the tool leaves such a cut out.
-            let told: Vec<String> = made.notes.iter().filter(|n| n.starts_with("gone with it")).flat_map(|n| n.split('"').skip(1).step_by(2).map(String::from).collect::<Vec<_>>()).collect();
+            let told: Vec<String> = tl.clips.iter().filter(|c| through(&c.id) && gone.iter().any(|[a, b]| *a <= c.start && end(c) <= *b)).map(|c| c.id.clone()).collect();
+            let note = made.notes.iter().find(|n| n.starts_with("gone with it"));
+            assert!(note.is_some() != told.is_empty() && told.iter().take(1).all(|id| told.len() > 12 || note.unwrap().contains(&format!("{id:?}"))), "seed {seed}: {told:?} and {note:?}");
             let mut before = old.clone();
             before.timeline.as_mut().unwrap().clips.retain(|c| !told.contains(&c.id));
             let whole = |text: &str| cues_in(&old, &gone).contains(&text.to_string());
             let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&before, &new, &gone, &through, &whole)));
-            assert!(checked.is_ok(), "seed {seed}, {gone:?} of {:?}", film.name);
+            assert!(checked.is_ok(), "seed {seed}, {gone:?} of {:?}: {:?}", film.name, made.notes);
             film.head = film.desk.ws.edit_undo(&film.name, film.head).unwrap().revision;
             assert_eq!(film.state(), old, "seed {seed}: undo");
             // Every other time the next cut is made on top of this one.
