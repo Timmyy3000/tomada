@@ -6,6 +6,10 @@ Windows 11, 64-bit: about 157 MB to download and 390 MB installed. Windows 10 sh
 `SHA256SUMS.txt` beside it holds the installer's SHA-256, in its first line. Compare it with
 `Get-FileHash .\Tomada_<version>_x64-setup.exe` in PowerShell to check the download.
 
+With Node 20 or newer, `npx tomada app` does all of this: it downloads the installer from the same page, compares its
+hash, asks, installs Tomada and opens it. To use Tomada from your agent without the app, on Windows, Linux or a Mac with
+Apple silicon, see [the npm package](https://www.npmjs.com/package/tomada).
+
 ## What the installer does
 
 - Installs Tomada for the current user only. It needs no administrator rights and touches no other account.
