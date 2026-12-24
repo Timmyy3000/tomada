@@ -74,8 +74,9 @@ export function useScheduledRoute(api: StoreApi<EditorStore>, project: Project, 
 }
 
 /**
- * Drives scheduled sound while `active` (playing forward on the timeline, on the scheduled route). Any change to
- * the project (an edit, a live refresh, a solo) starts a new play from the playhead: stale windows are dropped.
+ * Drives scheduled sound while `active` (playing forward on the timeline, on the scheduled route). A change to the
+ * project (an edit, a live refresh, a solo) doesn't stop it: the scheduler goes over to the new mix when it is there,
+ * and leaves the sound alone when it is the same (Scheduler.change). Only a seek starts it again.
  * `primed` resolves when the picture at the playhead has presented.
  */
 export function useScheduledAudio(
@@ -92,11 +93,15 @@ export function useScheduledAudio(
   const scheduler = useRef<Scheduler | null>(null);
   const tracks = heardTracks(project);
   const tracksKey = tracks === undefined ? "all" : tracks.join(",");
+  /** Those of the project as it is now, for a start later in the play. */
+  const latest = useRef(tracks);
+  latest.current = tracks;
 
   useEffect(() => {
     if (!active) return;
-    const client = api.getState().client;
-    const r = client.previewAudio?.(project.id, tracks);
+    // As the project is now, whenever it is asked.
+    const sound = () => api.getState().client.previewAudio?.(project.id, latest.current);
+    const r = sound();
     const route = r && scheduledRoute(r.pin.rate);
     if (!r || !route) return;
     if (route.ctx.state === "suspended") void route.ctx.resume().catch(() => {});
@@ -115,13 +120,14 @@ export function useScheduledAudio(
     let plays = 0;
     const play = (frame: number) => {
       plays++;
-      if (!CAPTURE) return s.start(r.pin, frame, primed());
+      const pin = sound()?.pin ?? r.pin;
+      if (!CAPTURE) return s.start(pin, frame, primed());
       // The tap goes in before T0 is chosen; a seek after the first start discards the capture.
       const first = plays === 1;
       void import("./capture/capture").then(async (cap) => {
         if (!first) cap.discard("the playhead moved.");
         else if (cap.armed()) await cap.attach(route);
-        s.start(r.pin, frame, primed());
+        s.start(pin, frame, primed());
       });
     };
     driver.current = { frameAt: (ms) => s.frameAt(ms), seek: play, ended: (ms) => s.ended(ms), heard: (ms) => s.heard(ms), stalled: (ms) => s.stalled(ms), fresh: true };
@@ -142,7 +148,13 @@ export function useScheduledAudio(
       if (resume !== null && !api.getState().playing) api.setState({ frame: resume });
       setTrackMetersUnavailable(false);
     };
-    // A new project object (edit, refresh) or another track mask is a new play.
+  }, [api, active, project.id]);
+
+  // Edited, refreshed, or other tracks heard, while it plays. Right after Play there is nothing to change yet.
+  useEffect(() => {
+    if (!active) return;
+    const r = api.getState().client.previewAudio?.(project.id, latest.current);
+    if (r && scheduler.current?.change(r.pin) && CAPTURE) void import("./capture/capture").then((cap) => cap.discard("the project changed."));
   }, [api, active, project, tracksKey]);
 
   useEffect(() => {

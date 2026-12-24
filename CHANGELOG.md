@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The sound goes on while you edit.** An edit during playback no longer stops it for a moment: the old sound plays until the new one is ready, and an edit that changes no sound, such as a caption's words, leaves it alone. This is where Tomada mixes the sound itself, as in a film with a clip at another speed.
+
 ## Unreleased, with contract 0.52.0
 
 - **A part of a film moves as one.** `group_range` puts everything between two times in a group: clips, their sound, captions, titles. `move_group` then moves all of it, to the exact time. What lies there only in part is left out, and the reply says so first; `split` cuts the clips there. A group can also be made of a selection, by ids. See [groups](docs/groups.md).
