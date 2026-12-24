@@ -7,7 +7,8 @@
  *
  * The version is the app's (desktop/src-tauri/tauri.conf.json), or --version for a repair of the packages alone. An app
  * is only named with its hash, size and address in the release of that version: --app reads the file the release has.
- * --app-from <address> names another place for them, for a trial.
+ * --app-from <address> names another place for them, for a trial. --by-hand <system>=<file> is for an app that the release
+ * has but that `tomada app` doesn't install: it says where to download it.
  */
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -18,7 +19,7 @@ import { parseArgs } from "node:util";
 const NPM = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(NPM);
 const text = { type: "string" };
-const { values } = parseArgs({ options: { out: text, version: text, "app-from": text, engine: { ...text, multiple: true, default: [] }, app: { ...text, multiple: true, default: [] } } });
+const { values } = parseArgs({ options: { out: text, version: text, "app-from": text, engine: { ...text, multiple: true, default: [] }, app: { ...text, multiple: true, default: [] }, "by-hand": { ...text, multiple: true, default: [] } } });
 const appVersion = JSON.parse(readFileSync(join(REPO, "desktop/src-tauri/tauri.conf.json"), "utf8")).version;
 const version = values.version ?? appVersion;
 const out = resolve(values.out ?? join(NPM, "dist"));
@@ -69,11 +70,16 @@ cpSync(join(NPM, "tomada"), dir, { recursive: true });
 cpSync(join(REPO, "LICENSE"), join(dir, "LICENSE"));
 write(join(dir, "package.json"), { ...main, version, optionalDependencies: Object.fromEntries(engines.map(([system]) => [`@tomada/${system}`, version])) });
 const from = values["app-from"] ?? `https://github.com/Timmyy3000/tomada/releases/download/v${appVersion}`;
-const files = pairs(values.app).map(([system, file]) => {
+const named = (file) => {
   const name = basename(file);
   if (!name.startsWith(`Tomada_${appVersion}_`)) throw new Error(`${name} isn't the app of version ${appVersion}`);
+  return name;
+};
+const byHand = pairs(values["by-hand"]).map(([system, file]) => (named(file), system));
+const files = pairs(values.app).map(([system, file]) => {
+  const name = named(file);
   const bytes = readFileSync(file);
   return [system, { name, url: `${from}/${name}`, sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length }];
 });
-write(join(dir, "release.json"), { version: appVersion, files: Object.fromEntries(files) });
-console.log(`tomada ${version} for ${engines.map(([s]) => s).join(", ")}; the app ${appVersion} for ${files.map(([s]) => s).join(", ") || "no system"}: ${out}`);
+write(join(dir, "release.json"), { version: appVersion, files: Object.fromEntries(files), byHand });
+console.log(`tomada ${version} for ${engines.map(([s]) => s).join(", ")}; the app ${appVersion} for ${files.map(([s]) => s).join(", ") || "no system"}${byHand.length ? `, by hand for ${byHand.join(", ")}` : ""}: ${out}`);
