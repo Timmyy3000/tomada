@@ -150,8 +150,8 @@ timeline_inspect {"project":"film.toma"}
 - **Motion blur:** `set_shutter` with `shutter` 180, for a clip, a layer or a whole `group`. What its keys of position, scale and rotation move fast then looks filmed: a car driving past, a title flying in. Not `blur` in `set_motion`, which is softness, and not for letters that `set_motion` moves.
 - **Words one by one:** `word_times`, one time for each word, in one layer. Not a layer for each word.
 - **A counter:** `number`, `{number}` in the text and keys of property `number`. `separator` `","` writes 12,500.
-- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`.
-- **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`.
+- **Letters one by one, strokes that draw themselves, a zoom on a letter:** `set_motion`. `ease` there is `"linear"`, `{"in":3}`, `{"out":3}`, `{"in_out":3}` or `{"wobble":{"cycles":2}}`; `stagger` is the delay from letter to letter.
+- **Shapes:** `add_vector` with `path` and `fill`. **A logo or photo** is a clip: `media_import`, then `add_clip` on a higher track and `set_transform`. An SVG goes through `asset_import`: paths with fill and stroke, no gradients, basic shapes or text.
 - **Several layers as one:** give them the same `group`, then `set_group`. Its keys count in timeline seconds, not from a layer's start.
 
 Here `film.toma` is at revision 1 and lasts at least 6 s.
@@ -204,8 +204,8 @@ captions_export {"project":"film.toma","output":"film.srt"}
 
 1. `matte_make` with `clip`, and `person` (a point on the face) if only one of several is wanted. At most 3,600 frames; without a good graphics card it's slow, so cut the clip to what you need first.
 2. **The first time it's refused** with the size of a download, about 140 MB. Ask the person. If they agree, repeat the call with the phrase from the refusal as `download`. Never agree for them.
-3. **Look at `sheet`** in the reply: the cutout over green, the frames most likely wrong first.
-4. To correct, call again with the same `person` and add `points`: `belongs: true` where something is missing, `false` where there is too much.
+3. **Look at `sheet`** in the reply: the cutout over green, the frames most likely wrong first, each with its source time.
+4. To correct, call again with the same `person` and add `points`: `belongs: true` where something is missing, `false` where there is too much. Wall left along hair: a `false` point on plain wall. Points are source pixels, and `shows` says what a cell shows: x = `shows.x0` + px × (`shows.x1` − `shows.x0`) ÷ `cell_width`.
 5. `set_mask` with the `mask` from the reply, as it is, plus what you want to see behind it.
 
 **A soft background** needs one clip: add `background_blur` to that mask.
@@ -327,7 +327,7 @@ Say what a protection does and let the person decide. Never advise switching one
 
 **Windows: "Windows protected your PC".** SmartScreen doesn't know the installer, because it isn't signed yet. If it's from Tomada's own releases page on GitHub: **More info**, then **Run anyway**.
 **Windows: Smart App Control blocked it.** There's no way past for unsigned apps, so Tomada won't run on that PC until it's signed. Don't suggest turning it off.
-**Mac: "Tomada" was blocked.** There's an early test for Apple silicon since version 0.5.0, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Windows and Linux only for now.
+**Mac: "Tomada" was blocked.** There's an early test for Apple silicon, not checked by Apple yet, so macOS stops it. If it's from the releases page: open it once, then **System Settings > Privacy & Security > Open Anyway**. `npx tomada` runs on Macs with Apple silicon too, not on Intel Macs.
 **Mac: the picture stays black.** **Settings > General**: turn off **Live preview**, and tell us, either way it goes. Exports aren't affected.
 **Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.

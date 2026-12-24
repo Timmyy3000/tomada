@@ -49,7 +49,7 @@ fn op_summary(ops: &Value) -> String {
         let fields: Vec<String> = v["properties"].as_object().map(|p| p.keys().filter(|k| *k != "op").map(|k| if required.contains(&k.as_str()) { k.clone() } else { format!("{k}?") }).collect()).unwrap_or_default();
         format!("{name}({})", fields.join(","))
     };
-    variants.iter().map(line).collect::<Vec<_>>().join("; ")
+    variants.iter().map(line).collect::<Vec<_>>().join(";")
 }
 
 /// What an agent is told of each tool, in as few words as fresh agents were found to need: it is
@@ -421,7 +421,7 @@ mod tests {
         }
     }
 
-    /// The schema says so of each operation, and some clients drop that: the engine says it as well.
+    /// Nor does the schema say so of most, which would cost 2,500 bytes in every agent's context: the engine does.
     #[test]
     fn no_operation_takes_a_field_it_does_not_have() {
         let listed = tools();
