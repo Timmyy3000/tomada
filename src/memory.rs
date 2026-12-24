@@ -203,6 +203,26 @@ pub(crate) fn room(need: &Need, free: Option<Free>) -> Result<(), Error> {
     ))
 }
 
+/// [`room`], asked again for about two seconds before it refuses on a Mac:
+/// what is free there jumps while the system makes room, and says too little
+/// for a moment. Elsewhere the first answer holds.
+pub(crate) fn wait_for_room(need: &Need) -> Result<(), Error> {
+    let waits: &[u64] = if cfg!(target_os = "macos") { &[200, 300, 500, 500, 500] } else { &[] };
+    asked_again(need, waits, free, |ms| std::thread::sleep(Duration::from_millis(ms)))
+}
+
+fn asked_again(need: &Need, waits: &[u64], mut free: impl FnMut() -> Option<Free>, mut wait: impl FnMut(u64)) -> Result<(), Error> {
+    let mut said = room(need, free());
+    for ms in waits {
+        if said.is_ok() {
+            break;
+        }
+        wait(*ms);
+        said = room(need, free());
+    }
+    said
+}
+
 /// Whether ONNX Runtime or the C++ library says that there was no memory left.
 pub(crate) fn told(said: &str) -> bool {
     ["Failed to allocate memory", "bad allocation", "bad_alloc"].iter().any(|s| said.contains(s))
@@ -309,5 +329,25 @@ mod tests {
             let e = of(quick, at_all).unwrap_err();
             assert!(e.code == Code::OutOfMemory && e.message.contains(says) && e.message.contains("8.0 GB in this computer") && e.message.contains("call transcribe again"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_number_that_jumps_is_asked_for_again() {
+        let need = Need { takes: 1_700, at_once: 1_100, to: "listen to speech", tool: "transcribe" };
+        let ask = |said: &[u64], waits: &[u64]| {
+            let (mut n, mut waited) = (0, 0);
+            let free = || {
+                let quick = said[n.min(said.len() - 1)];
+                n += 1;
+                Some(Free { quick, at_all: 8_000, total: 8_000 })
+            };
+            let out = asked_again(&need, waits, free, |ms| waited += ms);
+            (out.is_ok(), n, waited)
+        };
+        assert_eq!(ask(&[4_000, 100], &[200, 300]), (true, 1, 0));
+        assert_eq!(ask(&[900, 1_000, 1_200], &[200, 300, 500]), (true, 3, 500));
+        assert_eq!(ask(&[900], &[200, 300, 500]), (false, 4, 1_000));
+        // Where the number does not jump, the first answer holds.
+        assert_eq!(ask(&[900, 4_000], &[]), (false, 1, 0));
     }
 }
