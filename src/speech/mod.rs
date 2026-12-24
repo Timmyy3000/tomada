@@ -155,7 +155,12 @@ fn damaged(dir: &Path, file: &str) -> Option<Error> {
 }
 
 fn failed(what: &str, e: impl std::fmt::Display) -> Error {
-    Error::new(Code::Render, format!("{what}: {e}"))
+    let said = e.to_string();
+    // As ONNX Runtime and the C++ library say it.
+    if ["Failed to allocate memory", "bad allocation", "bad_alloc"].iter().any(|s| said.contains(s)) {
+        return Error::new(Code::Unsupported, "the memory ran out while listening to speech. What was heard so far is kept: close other programs, a browser first, and call transcribe again, and it goes on from there");
+    }
+    Error::new(Code::Render, format!("{what}: {said}"))
 }
 
 /// Sound listened to at once, in samples: what a cancel can lose.
@@ -561,6 +566,12 @@ mod tests {
         let mut ear = Slips(Vec::new());
         assert!(hear(&mut ear, &audio, &voice, &spoken, (spoken[0].0, spoken[1].1), AGAIN, &|| false).unwrap().iter().all(|w| w.text == "of"));
         assert!(ear.0.len() <= 3, "{:?}", ear.0);
+    }
+
+    #[test]
+    fn memory_that_runs_out_is_said_in_words() {
+        assert!(failed("running", "BFCArena::AllocateRawInternal Failed to allocate memory for requested buffer of size 65536000").message.contains("What was heard so far is kept"));
+        assert_eq!(failed("running", "no such node").message, "running: no such node");
     }
 
     #[test]
