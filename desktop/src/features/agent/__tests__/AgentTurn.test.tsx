@@ -105,6 +105,7 @@ describe("an agent turn in the panel", () => {
     for (const [did, again] of [
       [[], true],
       [[step("timeline_inspect")], true],
+      [[step("guide")], true],
       [[step("edit_apply")], false], // cut off: it may have landed
       [[step("timeline_inspect"), landed], false],
       [[step("shell")], false],
