@@ -483,9 +483,14 @@ fn very_many_pictures_play_from_small_copies() {
     ws.watch_live();
     let film = ws.live_film(P, Some(head)).unwrap();
     ws.live_playing(true);
+    // Before any of them is made: the first picture is waited for and has every clip, from its original.
+    let still = stills.render_frame_pixels_clean(P, Some(head), 0).unwrap().1;
     ws.live_copies(&film, 0).unwrap();
-    // Before any of them is made nothing is waited for.
-    ws.live_frame(&film, 0, (640, 360)).unwrap();
+    let seen = rgb(&ws.live_frame(&film, 0, (640, 360)).unwrap());
+    let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
+    assert!(off < 5.0, "the first picture is off by {off}");
+    ws.live_ahead(&film, 0, || false).unwrap();
+    let started = ws.frame_decoders_started();
     let began = std::time::Instant::now();
     while ws.live_copied().0 < 90 {
         assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
@@ -498,7 +503,7 @@ fn very_many_pictures_play_from_small_copies() {
         let off = seen.iter().zip(still.iter()).map(|(a, b)| f64::from(a.abs_diff(*b))).sum::<f64>() / seen.len() as f64;
         assert!(off < 5.0, "frame {frame} is off by {off}");
     }
-    assert_eq!((ws.frame_decoders_started(), ws.live_held().0), (0, 0));
+    assert_eq!((ws.frame_decoders_started(), ws.live_held().0), (started, 0));
     // Paused it is the original, to the bit.
     ws.live_playing(false);
     let still = stills.render_frame_pixels_clean(P, Some(head), 30).unwrap().1;
@@ -519,7 +524,7 @@ fn copies_are_kept_for_the_next_time() {
         ws.live_copies(&film, 0).unwrap();
         let began = std::time::Instant::now();
         // The last of them is written after it is there to be shown.
-        while ws.live_copied().0 < 180 || std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 2 {
+        while ws.live_copied().0 < 180 || std::fs::read_dir(&shelf).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|e| e == "copies")).count()) < 4 {
             assert!(began.elapsed().as_secs() < 60, "{:?}", ws.live_copied());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -527,10 +532,10 @@ fn copies_are_kept_for_the_next_time() {
         rgb(&ws.live_soft(&film, 7, (W, H)).unwrap().expect("copied"))
     };
     let first = copied(0);
-    assert!(copied(2) == first);
+    assert!(copied(4) == first);
     let one = std::fs::read_dir(&shelf).unwrap().next().unwrap().unwrap().path();
     std::fs::write(&one, &std::fs::read(&one).unwrap()[..1000]).unwrap();
-    assert!(copied(1) == first);
+    assert!(copied(3) == first);
 }
 
 /// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
@@ -618,8 +623,12 @@ fn a_leap_there_is_no_room_for_starts_nothing() {
     }
     assert_eq!((ws.live_held().0, ws.frame_decoders_started()), (2, 2));
     let (_root, mut ws, film) = two_playing("leaps", 4.3);
-    assert!(ws.live_leap(&film, 60).unwrap());
     let began = std::time::Instant::now();
+    // It asks for the key frame before that place first.
+    while !ws.live_leap(&film, 60).unwrap() {
+        assert!(ws.live_asks() && began.elapsed().as_secs() < 20);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     while !ws.live_there(&film, 60) {
         assert!(began.elapsed().as_secs() < 20);
         std::thread::sleep(std::time::Duration::from_millis(5));

@@ -135,12 +135,17 @@ fn spawn_at(mut c: Command, aside: bool) -> Result<Child> {
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
         c.creation_flags(CREATE_NO_WINDOW | if aside { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     }
-    #[cfg(not(windows))]
-    let _ = aside;
     let name = c.get_program().to_string_lossy().into_owned();
     // Who started the engine can know a better way (npm/tomada/lib/serve.js).
     let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "Install FFmpeg or set TOMADA_FFMPEG and TOMADA_FFPROBE".into());
-    c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. {}", help())))
+    let child = c.spawn().map_err(|e| err(format!("cannot run {name:?}: {e}. {}", help())))?;
+    // Elsewhere right after it began: the threads it starts from then on have it too.
+    #[cfg(unix)]
+    if aside {
+        // SAFETY: about a child that is not waited for yet, so the number is still its own.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS as _, child.id() as _, 10) };
+    }
+    Ok(child)
 }
 
 /// Run to completion and return stdout, or the program's own error text.
@@ -301,14 +306,20 @@ pub fn frame_times(file: &Path) -> Result<Vec<i64>> {
     Ok(pts)
 }
 
-/// The key frame a decoder of `file` starts from to get to `frame`, without decoding or reading
-/// the whole file: a twentieth of a second. None when that cannot be told.
-pub fn key_before(file: &Path, index: &Index, frame: i64) -> Option<i64> {
-    let at = index.seek(frame, frame)?.at;
+/// Ask on a thread of its own which key frame a decoder of `file` starts from to get to `frame`, without
+/// decoding or reading the whole file. None when that cannot be told, or `frame` is the first.
+pub fn key_before(file: &Path, index: &Index, frame: i64) -> Option<Receiver<Option<i64>>> {
+    let (at, file) = (index.seek(frame, frame)?.at, file.to_path_buf());
+    let (give, answer) = channel();
+    std::thread::Builder::new().name("tomada-key-frame".into()).spawn(move || give.send(key_time(&file, &at))).ok()?;
+    Some(answer)
+}
+
+/// The time of the packet a seek to `at` arrives at.
+fn key_time(file: &Path, at: &str) -> Option<i64> {
     let c = ffprobe(&["-select_streams", "v:0", "-read_intervals", &format!("{at}%+#1"), "-show_entries", "packet=pts", "-of", "csv=p=0"], file);
     let said = output_of(c, "reading", Some(file)).ok()?;
-    let pts: i64 = String::from_utf8_lossy(&said).lines().next()?.trim().trim_end_matches(',').parse().ok()?;
-    Some((index.pts.partition_point(|p| *p <= pts) as i64 - 1).clamp(0, frame))
+    String::from_utf8_lossy(&said).lines().next()?.trim().trim_end_matches(',').parse().ok()
 }
 
 /// Every video frame's timestamp in display order, read from the packets
@@ -840,6 +851,11 @@ pub struct Seek {
 }
 
 impl Seek {
+    /// From where this one starts to where `last` ends.
+    pub fn until(&self, last: Option<&Seek>) -> Seek {
+        Seek { last_pts: last.map_or(self.last_pts, |last| last.last_pts), ..self.clone() }
+    }
+
     /// The same frames, looked for from so many seconds earlier in the file.
     fn earlier(&self, seconds: f64) -> Seek {
         Seek { at: format!("{:.6}", self.at.parse::<f64>().unwrap_or(0.0) - seconds), ..self.clone() }

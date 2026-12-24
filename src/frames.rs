@@ -60,9 +60,9 @@ impl Frames {
         self.kept.is_empty()
     }
 
-    /// The last one kept of `media` that is not after `frame`, or the first after it.
-    pub fn nearest(&self, media: &str, frame: i64) -> Option<Arc<Rgba>> {
-        let of = self.kept.iter().filter(|((m, _), _)| m == media);
+    /// The last one kept of `media` that is not after `frame`, or the first after it: of its frames `first ..= last`.
+    pub fn nearest(&self, media: &str, frame: i64, (first, last): (i64, i64)) -> Option<Arc<Rgba>> {
+        let of = self.kept.iter().filter(|((m, f), _)| m == media && (first..=last).contains(f));
         of.min_by_key(|((_, f), _)| (*f > frame, f.abs_diff(frame))).map(|(_, (picture, _))| picture.clone())
     }
 

@@ -642,14 +642,14 @@ fn run(ws: &mut Workspace, desk: &Desk, opened: &mut Opened, id: i32, frame: i32
             let late = at - k;
             behind = if late > second / 2 { behind.or_else(|| Some(Instant::now())) } else { None };
             if leap.is_none() && behind.is_some_and(|since| since.elapsed() > BEHIND) && refused.is_none_or(|at| at.elapsed() > REFUSED) {
-                // Reading on does not catch up. From small copies it does, where they are there. Otherwise decoders
+                // Reading on does not catch up. Where the decoders are to blame, small copies do. Otherwise decoders
                 // for a place the clock is still to come to have the time to start.
                 let place = at + second;
-                if ws.live_fall(&to.film, i64::from(k)).unwrap_or(false) {
+                if reads >= KEEPS_UP && ws.live_fall(&to.film, i64::from(k)).unwrap_or(false) {
                     (behind, looked) = (None, None);
                 } else if i64::from(place) < to.film.frames && ws.live_leap(&to.film, i64::from(place)).unwrap_or(false) {
                     leap = Some(place);
-                } else {
+                } else if !ws.live_asks() {
                     refused = Some(Instant::now());
                 }
             }

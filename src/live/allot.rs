@@ -26,13 +26,26 @@ pub struct Need {
 /// Threads with which many clips play well. With one each they fall behind.
 const WELL: u32 = 2;
 
+/// Where there is too much at once.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    /// The decoders of what shows and of what comes in soon, with [`WELL`] threads each.
+    Well,
+    /// What there is to decode of what shows.
+    Load,
+    /// The decoders of what shows, with one thread each.
+    Least,
+}
+
 /// Which of `needs` play from a small copy: nobody, as long as at any time all of them fit in
 /// `most` bytes with [`WELL`] threads, and `cores` keep up with those that show. Where they do not,
-/// all that lose nothing by it, and then the smallest until the rest does. The largest never, unless it loses nothing either.
+/// all that lose nothing by it. One that would be seen to be softer keeps its original as long as those that
+/// show at the same time fit with a single thread each: at a cut the next shot is no reason. Where they do
+/// not, the smallest give up theirs until the rest does, and the largest never.
 pub fn copied(needs: &[Need], most: u64, cores: f64) -> Vec<bool> {
     let mut out = vec![false; needs.len()];
-    for memory in [true, false] {
-        let begins = |n: &Need| if memory { n.from } else { n.shows };
+    for over in [Over::Well, Over::Load, Over::Least] {
+        let begins = |n: &Need| if over == Over::Well { n.from } else { n.shows };
         let mut order: Vec<usize> = (0..needs.len()).collect();
         order.sort_by_key(|i| begins(&needs[*i]));
         let mut now: Vec<usize> = Vec::new();
@@ -41,16 +54,18 @@ pub fn copied(needs: &[Need], most: u64, cores: f64) -> Vec<bool> {
             now.push(i);
             let rest = |out: &[bool]| now.iter().copied().filter(|n| !out[*n]).collect::<Vec<_>>();
             let too_many = |rest: &[usize]| {
-                match memory {
-                    true => rest.len() > budget::DECODERS || rest.iter().map(|n| budget::decoder(needs[*n].pixels, WELL)).sum::<u64>() > most,
-                    false => rest.iter().map(|n| needs[*n].load).sum::<f64>() > cores,
+                let takes = |threads: u32| rest.iter().map(|n| budget::decoder(needs[*n].pixels, threads)).sum::<u64>();
+                match over {
+                    Over::Well => rest.len() > budget::DECODERS || takes(WELL) > most,
+                    Over::Load => rest.iter().map(|n| needs[*n].load).sum::<f64>() > cores,
+                    Over::Least => rest.len() > budget::DECODERS || takes(1) > most,
                 }
             };
             // Whoever came before is one of them, also when it plays from a copy already.
-            if now.len() > 1 && too_many(&now) {
+            if over != Over::Least && now.len() > 1 && too_many(&now) {
                 now.iter().filter(|n| needs[**n].fits_copy == Some(true)).for_each(|n| out[*n] = true);
             }
-            loop {
+            while over == Over::Least {
                 let rest = rest(&out);
                 if !too_many(&rest) {
                     break;
@@ -141,6 +156,33 @@ mod tests {
         // More decoders than are kept.
         assert_eq!(copied(&vec![clip(0, 4, 0.1); 16], u64::MAX, enough), [false; 16]);
         assert_eq!(copied(&vec![clip(0, 4, 0.1); 17], u64::MAX, enough), [true; 17]);
+    }
+
+    /// Shots that fill the screen, one after another: whatever memory there is, each is its original.
+    #[test]
+    fn shots_in_a_row_stay_sharp() {
+        let uhd = 3840 * 2160;
+        let time = |tenths: i64| Time::new(tenths, 10).unwrap();
+        let (mut at, mut film) = (0, Vec::new());
+        for n in 0..10 {
+            let long = 10 + n % 6;
+            film.push(Need { from: time(at - 20), shows: time(at), until: time(at + long), pixels: uhd, load: 3.0, shown: 9e5 - n as f64, fits_copy: Some(false) });
+            at += long;
+        }
+        for gb in [4, 8, 16] {
+            let shares = budget::shares(budget::limit(Some(gb << 30)));
+            for most in [shares.decoders, shares.decoders - shares.pictures as u64] {
+                assert_eq!(copied(&film, most, 1.0), [false; 10], "{gb} GB");
+            }
+        }
+        // A small one over two of them loses nothing, and they still do not.
+        film.push(Need { shown: 1e5, fits_copy: Some(true), ..film[3].clone() });
+        let got = copied(&film, 2 * budget::decoder(uhd, 1), 1.0);
+        assert_eq!((&got[..10], got[10]), (&[false; 10][..], true));
+        // Two at once that fit with one thread each and not with two.
+        let two = [film[0].clone(), film[0].clone()];
+        assert_eq!(copied(&two, 2 * budget::decoder(uhd, 1), 1.0), [false; 2]);
+        assert_eq!(copied(&two, 2 * budget::decoder(uhd, 1) - 1, 1.0).iter().filter(|c| **c).count(), 1);
     }
 
     /// The rule was: the most threads with which the fullest moment fits, for the whole film.
