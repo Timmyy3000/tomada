@@ -1,7 +1,7 @@
 /* tomada effect
 {
   "name": "colour_adjust",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Exposure, white balance, contrast and saturation of a picture. Everything at its default changes nothing.",
   "use_when": "Making a shot lighter or darker, warmer or cooler, taking a colour cast off skin or white, matching two shots, or calming colour behind type. For skin that is too red: tint a little below 0, temperature a little below 0 if it is also orange, then saturation a little below 1.",
   "fails_when": "Bringing back what the camera lost: highlights already white and shadows already black have no detail to show. Strong values band smooth skies in 8-bit footage. It works on the whole picture, not on one colour or one place.",
@@ -10,7 +10,7 @@
   "reach": 0,
   "params": [
     { "name": "exposure", "type": "number", "label": "Exposure", "unit": "stops: 1 is twice the light", "min": -4, "max": 4, "default": 0 },
-    { "name": "temperature", "type": "number", "label": "Temperature", "unit": "blue below 0, orange above; 1 is mild, 3 strong", "min": -3, "max": 3, "default": 0 },
+    { "name": "temperature", "type": "number", "label": "Temperature", "unit": "blue below 0, orange above; 0.3 mild, 1 strong", "min": -3, "max": 3, "default": 0 },
     { "name": "tint", "type": "number", "label": "Tint", "unit": "green below 0, magenta above", "min": -1, "max": 1, "default": 0 },
     { "name": "contrast", "type": "number", "label": "Contrast", "unit": "times: 1 is unchanged, 0 is flat grey", "min": 0, "max": 2, "default": 1 },
     { "name": "saturation", "type": "number", "label": "Saturation", "unit": "times: 1 is unchanged, 0 is black and white", "min": 0, "max": 2, "default": 1 }
@@ -25,8 +25,10 @@ fn effect(uv: vec2f) -> vec4f {
     let picture = sample(uv);
     var c = picture.rgb;
     if (params.exposure != 0.0 || params.temperature != 0.0 || params.tint != 0.0) {
-        // A third of a stop each way for red against blue, a quarter for green.
-        let gain = exp2(vec3f(0.35 * params.temperature, -0.25 * params.tint, -0.35 * params.temperature));
+        // Up to one and a quarter stops each way for red against blue, a quarter for green.
+        // Warmth is steep at first and eases off: half already carries a bluish room past grey.
+        let warm = 1.26 * tanh(0.7 * params.temperature);
+        let gain = exp2(vec3f(warm, -0.25 * params.tint, -warm));
         // White changes its colour and not how light it is.
         let balanced = gain / dot(gain, vec3f(0.2126, 0.7152, 0.0722));
         c = to_srgb(to_linear(c) * balanced * exp2(params.exposure));

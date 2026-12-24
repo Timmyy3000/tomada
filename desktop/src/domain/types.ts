@@ -118,8 +118,10 @@ export interface Clip {
   sound?: Partial<ClipSound>;
   /** Engine only: level changes, fades and clip gain in seconds, as the engine mixes them. Overrides `sound` in the mix. */
   levels?: ClipLevels;
-  /** Engine only: what is under it can show through its picture (a mask, an effect file). */
+  /** Engine only: what is under it can show through its picture (a mask, an effect file, a video's transparency). */
   seeThrough?: true;
+  /** Engine only: a video drawn with its file's transparency. Another clip of the same file may not be. */
+  clear?: true;
   /** Present on text clips, which have no media asset (assetId is ""). */
   text?: TextStyle;
   /** Animated properties, one track each, shaped as docs/effects-keyframes-transitions.md has them. */
@@ -251,6 +253,11 @@ export interface CaptionStyle {
   position: "bottom" | "middle" | "top";
   /** None draws the text with a shadow; Box puts it on a contrast backing. */
   background: "none" | "box";
+  /** #rrggbb, as is the outline's. */
+  color: string;
+  outlineColor: string;
+  /** How far the outline reaches out from the letters; 0 is none. */
+  outline: number;
 }
 
 /** One caption: start inclusive, end exclusive, in project frames. */

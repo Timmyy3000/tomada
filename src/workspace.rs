@@ -630,7 +630,7 @@ impl SoundJob {
     /// The source samples the decode reads, filter halos included.
     fn source_range(&self) -> (i64, i64) {
         match self.resampled {
-            Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(self.first, self.end),
+            Some((source_rate, rate)) => resample::shared(source_rate, rate).needs(self.first, self.end),
             None => (self.first, self.end),
         }
     }
@@ -642,7 +642,7 @@ impl SoundJob {
             // The window of a play run is a second at most, and is read whole.
             if let Ok(raw) = self.read_run(a, b) {
                 return Ok(match self.resampled {
-                    Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).run(&raw, a, self.first, self.end),
+                    Some((source_rate, rate)) => resample::shared(source_rate, rate).run(&raw, a, self.first, self.end),
                     None => raw,
                 });
             }
@@ -656,7 +656,7 @@ impl SoundJob {
             return read_source(&mut self.reader, &mut self.started, &self.file, self.channels, a, b);
         };
         // Some of the source at a time: a fast clip has up to a hundred times as much of it as of sound.
-        let mut resampler = resample::Resampler::paced(source_rate, rate);
+        let resampler = resample::shared(source_rate, rate);
         let step = resampler.made_from(SOURCE_AT_ONCE);
         let mut out = Vec::with_capacity((self.end - self.first).max(0) as usize * 2);
         let (mut raw, mut from, mut at) = (Vec::new(), a, self.first);
@@ -4299,7 +4299,7 @@ impl Workspace {
         let source_rate = info.audio.as_ref().map_or(rate, |a| a.sample_rate) as i64;
         if back || seeking && job.reader.is_none() && start > self.seek_depth * source_rate && seek_of(info).is_some() {
             let (a, b) = match resampled {
-                Some((source_rate, rate)) => resample::Resampler::paced(source_rate, rate).needs(from, from + length),
+                Some((source_rate, rate)) => resample::shared(source_rate, rate).needs(from, from + length),
                 None => (from, from + length),
             };
             let a = if back { a.min((b - RUN_SECONDS * source_rate).max(0)) } else { a };
@@ -6262,6 +6262,7 @@ impl Workspace {
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
             Request::CacheStatus {} => out(self.cache_status()),
+            Request::Guide { topic } => out(crate::guide::read(topic.as_deref())?),
             Request::AppSession {} => out(self.app_session()),
             Request::ProjectWatch { project, branch } => out(self.project_watch(&project, branch.as_deref())?),
             Request::ProjectUnwatch { project } => out(self.project_unwatch(&project)?),

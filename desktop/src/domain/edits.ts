@@ -93,6 +93,8 @@ export type EditOp =
    * Refs stay positional (V1 is the bottom picture row, A1 the top sound row), as the engine numbers them.
    */
   | { type: "moveTrack"; trackId: Id; to: Id }
+  /** A picture and its sound belong together from here on, or each goes by itself. Neither moves. */
+  | { type: "link"; clipIds: Id[]; linked: boolean }
   /** Several ops committed as one undoable step (e.g. new rows + picture + its linked sound). */
   | { type: "batch"; ops: EditOp[] };
 
@@ -280,6 +282,17 @@ function applyOp(seq: Sequence, op: EditOp, assetDuration: (assetId: Id) => Fram
     }
     case "insert":
       return { ...seq, clips: [...seq.clips, { ...op.clip, id: op.id }] };
+    case "link": {
+      const linkId = `l-${op.clipIds.join("+")}`;
+      return {
+        ...seq,
+        clips: seq.clips.map((c) => {
+          if (!op.clipIds.includes(c.id)) return c;
+          const { linkId: _was, ...rest } = c;
+          return op.linked ? { ...rest, linkId } : rest;
+        }),
+      };
+    }
     case "addTrack": {
       if (seq.tracks.some((t) => t.id === op.track.id)) return seq;
       const tracks = [...seq.tracks];

@@ -18,6 +18,7 @@ const SOURCES: &[&str] = &[
 const EARLIER: &[&str] = &[
     "4f33a3e99f9bcd976dba3e5e9f81991c4d0d11485157abe2fff8a467e8d246d5",
     "6e44a9b8695bedcdc7337c598f82c059f98f8710455c5e8889559c8732119619",
+    "9daa29ce38f6a4ffa14c55e5fc76ab06e9b3bb5b483dc1762c8a86b402933842",
 ];
 
 pub fn all() -> &'static [Arc<File>] {

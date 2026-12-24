@@ -1078,7 +1078,8 @@ fn colour_adjust_does_what_its_names_say() {
     check(json!({ "saturation": 0 }), &|c| [luma(c); 3]);
     check(json!({ "saturation": 1.6 }), &|c| c.map(|v| luma(c) + (v - luma(c)) * 1.6));
     let balance = |t: f64, m: f64| {
-        let gain = [(0.35 * t).exp2(), (-0.25 * m).exp2(), (-0.35 * t).exp2()];
+        let warm = 1.26 * (0.7 * t).tanh();
+        let gain = [warm.exp2(), (-0.25 * m).exp2(), (-warm).exp2()];
         gain.map(|g| g / luma(gain))
     };
     check(json!({ "temperature": -0.6, "tint": -0.5 }), &|c| {

@@ -1228,7 +1228,9 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     }
     held.finish(&state).and_then(|()| crate::captions::apart(&state)).and_then(|()| crate::footage::settled(&state)).map_err(|e| Error::new(e.code, format!("{}. Nothing was committed; branch {branch:?} is still at revision {head}", e.message)))?;
     let left_out = nothing.is_some();
-    let first = std::mem::take(&mut links.said);
+    let mut first = std::mem::take(&mut links.said);
+    // What was left out of a group comes before anything else, whatever the batch did first.
+    first.sort_by_key(|said| !said.starts_with("LEFT OUT"));
     told |= !first.is_empty();
     notes.splice(0..0, first);
     let mut said = crate::notes::few(along);

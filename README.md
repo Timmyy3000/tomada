@@ -26,7 +26,7 @@ The desktop app is in alpha for Windows 11, 64-bit. Windows 10 should work but h
 
 You can edit by hand, or ask an agent to do it. The agent uses your own Claude Code or Codex: install it, sign in, then connect it in Tomada under **Settings > Agent**. The installer isn’t signed yet, so Windows asks before running it. The [install guide](docs/install.md) shows that step, what gets installed and how to remove it.
 
-There’s no macOS or Linux app yet.
+There’s an early test version for Macs with Apple silicon. The [Mac guide](docs/mac.md) shows how to install and open it. There’s no Linux app yet.
 
 ## Use it from your agent, without the app
 
@@ -80,7 +80,7 @@ Create a workspace folder for your projects and media. Add the following server 
 }
 ```
 
-The server communicates over standard input and output. On Windows, use `tomada-mcp.exe`. For clients with a different configuration format, see [connecting to the engine](docs/engine-process.md).
+The server communicates over standard input and output. On Windows, use `tomada-mcp.exe`. For clients with a different configuration format, see [connecting to the engine](docs/engine-process.md). How to work with it is in [Tomada for agents](docs/agent-guide.md), which a connected agent also gets from the tool `guide`.
 
 ## What you can edit
 
@@ -107,4 +107,4 @@ See the [contribution guide](CONTRIBUTING.md) to report a bug, suggest an edit o
 
 ## License
 
-Tomada is available under the [MIT License](LICENSE). The Windows installer also carries FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.4.2.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.
+Tomada is available under the [MIT License](LICENSE). The Windows installer also carries FFmpeg as separate programs, under the GNU GPL version 3; the [release notes](docs/releases/v0.5.0.md#licenses) link its source. The bundled [test fonts](docs/development.md#fixtures-and-licences) retain their SIL Open Font Licenses.

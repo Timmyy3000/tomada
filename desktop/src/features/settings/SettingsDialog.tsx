@@ -1,10 +1,11 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
+import { Activity, Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
 import { Switch } from "../../components/Switch";
 import { Tabs } from "../../components/Tabs";
+import { isNativeWindows } from "../../components/WindowControls";
 import { TextField } from "../../components/TextField";
 import { draftOf, patchOf } from "../home/projectSettings";
 import { useProjectForm } from "../home/ProjectSettingsDialog";
@@ -18,6 +19,7 @@ import { setLivePreview, useLivePreviewOn } from "../../live/setting";
 import { useResolvedDark, useSwitchTheme } from "../../app/themeTransition";
 import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Shortcut } from "../shortcuts/shortcuts";
 import { relativeDay } from "../home/homeLogic";
+import { Monitoring } from "./Monitoring";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
 import { ClaudeMark, CodexMark } from "./providerMarks";
 import { look, setAuto, useDailyLook, useNewer, useUpdates } from "./updates";
@@ -53,6 +55,7 @@ const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
   { id: "general", label: "General", icon: PaletteIcon },
   { id: "providers", label: "Agent", icon: Sparkles },
   { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
+  { id: "monitoring", label: "Monitoring", icon: Activity },
   { id: "about", label: "About", icon: Info },
 ];
 
@@ -72,7 +75,9 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
     onClose,
   });
   const newer = useNewer();
-  const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...PAGES] : PAGES;
+  // Only the installed app can ask Windows, and only Windows is asked so far.
+  const known = PAGES.filter((p) => p.id !== "monitoring" || isNativeWindows());
+  const pages = project ? [{ id: "project" as const, label: "Project", icon: Clapperboard }, ...known] : known;
   const at = pages.some((p) => p.id === page) ? page : "general";
   const close = project ? form.dismiss : onClose;
   return (
@@ -105,7 +110,7 @@ export function SettingsDialog({ page, onPage, onClose }: { page: SettingsPage; 
               </IconButton>
             </div>
             <OverlayScroll wrapperClassName={styles.scroll} className={styles.body}>
-              {at === "project" ? form.fields : at === "general" ? <General /> : at === "providers" ? <Providers /> : at === "about" ? <About /> : <Shortcuts />}
+              {at === "project" ? form.fields : at === "general" ? <General /> : at === "providers" ? <Providers /> : at === "monitoring" ? <Monitoring /> : at === "about" ? <About /> : <Shortcuts />}
             </OverlayScroll>
             {at === "project" && <div className={styles.foot}>{form.footer}</div>}
           </main>

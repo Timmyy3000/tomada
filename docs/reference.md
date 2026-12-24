@@ -28,6 +28,7 @@ Each MCP tool is one variant of `tomada::Request` and one method on `Workspace`.
 | `render_range` | Render a time range with sound to `.mkv` (lossless) or `.mp4` (for viewing). Reports which frames were reused and which drawn. `clean` draws every frame. `branch` renders a branch's tip. `loudness_target`, `peak_ceiling` and `limiter` finish the sound as in `render_audio` (contract 0.50.0). With an MCP progress token it reports progress, and an MCP cancel stops it and removes the file ([docs/engine-process.md](engine-process.md)). |
 | `render_compare` | Render two revisions and report differing frames, affected frames and whether the sound is identical. |
 | `render_verify` | Render a range incrementally and clean, and report whether every frame is identical. |
+| `guide` | For an agent: how to do the common things, a `topic` at a time, and `trouble` for what people run into. Without a topic it lists them. The same text is in [Tomada for agents](agent-guide.md). |
 | `cache_status` | The frame cache: directory, limit, size and counts since the server started. |
 | `cache_clear` | Delete every cached frame, all cached decoded sound and all cached peaks. |
 | `render_audio` | Mix a range of the sound, or only some tracks, to a 32-bit float `.wav` cut at exact samples, at a fixed level or at one level that brings the whole programme to a loudness target under a true-peak ceiling. With `limiter`, only the peaks over the ceiling are taken down, and the reply says where ([docs/audio.md](audio.md#the-limiter-a-few-loud-moments-in-the-way)). |
