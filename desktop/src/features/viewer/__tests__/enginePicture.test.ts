@@ -158,6 +158,17 @@ describe("what an edit changed", () => {
     expect(of({ ...keys(0.5), group: "other" }, { group: "part", locked: true }).engineOnly(0, 300)).toBe(false);
   });
 
+  it("leaves a caption that fades with its group to the engine, also over a clip of no group", () => {
+    const timeline = { captions: { cues: [{ id: "q", start: "1", end: "2", text: "Hi", group: "said" }] } };
+    const of = (property: string, value: number) => plan({ clips: [clip("a", "0", "5")], timeline, groups: [{ group: "said", keyframes: [{ property, keys: [{ at: "1", value }] }] }] });
+    expect([of("opacity", 0.5).engineOnly(0, 30), of("opacity", 0.5).engineOnly(30, 60), of("opacity", 0.5).engineOnly(60, 150)]).toEqual([false, true, false]);
+    // Another fade is another picture, there and nowhere else.
+    expect(of("opacity", 0.5).key(30, 60)).not.toBe(of("opacity", 0.6).key(30, 60));
+    expect(of("opacity", 0.5).key(60, 90)).toBe(of("opacity", 0.6).key(60, 90));
+    // A caption isn't moved by its group.
+    expect(of("scale", 2).engineOnly(0, 150)).toBe(false);
+  });
+
   it("counts what is set on a group for the layers in it, and only for those", () => {
     const layers = [title({ group: "page/card" })];
     const keys = (value: number) => [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "4", value }] }] }];

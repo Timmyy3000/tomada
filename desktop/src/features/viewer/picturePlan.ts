@@ -129,7 +129,12 @@ export function planOf(state: Json, fps: Rational, plays: (media: string) => boo
     put({ ...l, ...(hidden ? { hidden } : {}), ...(set.length ? { groups: set } : {}) }, hidden, hidden ? NEVER : undefined);
   }
   const captions = isObj(timeline.captions) ? timeline.captions : null;
-  for (const { group, ...c } of list(captions?.cues)) if (!away({ group })) put(c, true);
+  // Captions fade with their group and take nothing else from it. One that does is the engine's to draw.
+  for (const { group, ...c } of list(captions?.cues)) {
+    if (away({ group })) continue;
+    const fades = setOn(group).set.flatMap((g) => list(g.keyframes).filter((l) => l.property === "opacity"));
+    put(fades.length ? { ...c, fades } : c, !fades.length);
+  }
   const transitions = list(timeline.transitions).filter((t) => !hiddenClips.has(t.from) && !hiddenClips.has(t.to));
   const dissolves = transitions.filter(drawsTransition);
   for (const t of transitions) if (!dissolves.includes(t)) put(t, false);
