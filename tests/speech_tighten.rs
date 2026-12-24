@@ -74,6 +74,10 @@ struct Talk {
 
 /// A film of the talk, picture and sound linked, from 0 s on at 25 frames a second.
 fn talk(name: &str, line: &Line, unsure: &[&str]) -> Talk {
+    talk_at(name, line, unsure, Time::int(25))
+}
+
+fn talk_at(name: &str, line: &Line, unsure: &[&str], rate: Time) -> Talk {
     let dir = std::env::temp_dir().join(format!("tomada-tighten-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -83,8 +87,10 @@ fn talk(name: &str, line: &Line, unsure: &[&str]) -> Talk {
     let ffmpeg = |args: &[&str]| assert!(Command::new("ffmpeg").current_dir(&root.0).args(["-hide_banner", "-nostdin", "-v", "error", "-y"]).args(args).status().expect("run ffmpeg").success());
     ffmpeg(&["-f", "lavfi", "-i", "testsrc2=size=64x36:rate=25:duration=30", "-i", "talk.wav", "-c:v", "ffv1", "-c:a", "pcm_s16le", "-shortest", "talk.mkv"]);
     ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=330:sample_rate=16000:duration=30", "-c:a", "pcm_s16le", "music.wav"]);
+    ffmpeg(&["-f", "lavfi", "-i", "testsrc=size=64x36:rate=25:duration=20", "-f", "lavfi", "-i", "sine=frequency=500:sample_rate=16000:duration=20", "-c:v", "ffv1", "-c:a", "pcm_s16le", "away.mkv"]);
+    ffmpeg(&["-f", "lavfi", "-i", "color=red:s=64x36:d=1", "-frames:v", "1", "photo.png"]);
     let mut ws = Workspace::without_cache(&root.0).unwrap();
-    ws.project_create_timeline(P, 64, 36, Time::int(25), Some(RATE as u32)).unwrap();
+    ws.project_create_timeline(P, 64, 36, rate, Some(RATE as u32)).unwrap();
     let media = ws.media_import(P, "talk.mkv").unwrap().hash;
     let mut ear = Reads(said.iter().map(|w| (*w, if unsure.contains(w) { 0.4 } else { 0.95 })).collect());
     let heard = ws.transcribe_with(P, &SpeechOrder { media: Some(media.clone()), ..Default::default() }, &mut ear).unwrap();
@@ -98,6 +104,14 @@ fn talk(name: &str, line: &Line, unsure: &[&str]) -> Talk {
 impl Talk {
     fn edit(&mut self, ops: Value) {
         self.head = self.ws.edit_apply(P, self.head, &serde_json::from_value::<Vec<_>>(ops).unwrap(), None, None).unwrap().revision;
+    }
+
+    fn import(&mut self, file: &str) -> String {
+        self.ws.media_import(P, file).unwrap().hash
+    }
+
+    fn clip(&mut self, id: &str) -> Clip {
+        self.state().timeline.unwrap().clips.into_iter().find(|c| c.id == id).unwrap_or_else(|| panic!("no clip {id:?}"))
     }
 
     fn state(&mut self) -> State {
@@ -260,9 +274,12 @@ fn everything_over_the_talk_keeps_its_place() {
     let title = serde_json::to_value(&state.layers[0]).unwrap();
     let time = |v: &Value| serde_json::from_value::<Time>(v.clone()).unwrap();
     near(time(&title["start"]), 1.0);
-    let keys = title["keyframes"][0]["keys"].as_array().unwrap();
-    for (key, at) in keys.iter().zip([1.0, 2.0, 5.5, 6.0]) {
-        near(time(&title["start"]).plus(time(&key["at"])).unwrap(), at);
+    // It fades in through a cut, and is as far as it was on both sides of it.
+    for ms in (1000..6000).step_by(40).filter(|ms| !gone.iter().any(|(a, b)| (*a - 0.002..*b + 0.001).contains(&(*ms as f64 / 1000.0)))) {
+        let old = Time::new(ms, 1000).unwrap();
+        let new = Time::new((then(ms as f64 / 1000.0) * 1000.0).round() as i64, 1000).unwrap();
+        let (was, is) = (value(&before, 0, old), value(&state, 0, new));
+        assert!((was - is).abs() < 0.003, "{is} at {new} s, and was {was} at {old} s");
     }
     for (word, at) in title["word_times"].as_array().unwrap().iter().zip([1.0, 2.0, 5.5]) {
         near(time(&title["start"]).plus(time(word)).unwrap(), at);
@@ -320,4 +337,231 @@ fn it_asks_for_the_words_first() {
     assert!(e.message.contains("call transcribe with this clip"), "{e}");
     let old = t.head - 1;
     assert_eq!(t.ws.speech_tighten(P, old, &TightenOrder::default()).unwrap_err().code, Code::StaleRevision);
+}
+
+/// Only the one long pause of [`LINE`].
+fn pauses() -> TightenOrder {
+    TightenOrder { fillers: Some(false), pause: Some(0.55), ..Default::default() }
+}
+
+fn at(c: &Clip) -> (f64, f64) {
+    (c.start.as_f64(), c.start.plus(c.duration).unwrap().as_f64())
+}
+
+/// Shown for a while in a pause, with its sound: it is not thrown away with the pause, nor a part of it.
+#[test]
+fn a_cutaway_with_its_sound_goes_on_or_keeps_the_pause() {
+    for sound in [json!(false), json!(true)] {
+        let mut t = talk(&format!("away-{sound}"), LINE, &[]);
+        let away = t.import("away.mkv");
+        let first = t.head;
+        let pause = t.tighten(&TightenOrder { list: true, ..pauses() }).out[0].clone();
+        let place = |from: i64, until: i64| json!([{ "op": "add_clip", "id": "away", "media": away, "stream": "video", "track": 1, "start": format!("{from}/1000"), "source_in": 2, "duration": format!("{}/1000", until - from), "sound": sound }]);
+        // Wholly in the pause.
+        t.edit(place(pause.1 + 180, pause.1 + 780));
+        let before = t.state();
+        let made = t.tighten(&TightenOrder::default());
+        assert_eq!(whats(&made), ["uh,", "uhm"]);
+        let kept = made.left.iter().find(|l| l.0 == "pause").expect("the pause is in left");
+        assert!(kept.3.contains("\"away") && kept.3.contains("only there"), "{kept:?}");
+        let (was, is) = (before.timeline.unwrap().clips.into_iter().find(|c| c.id == "away").unwrap(), t.clip("away"));
+        assert_eq!((was.source_in, was.duration), (is.source_in, is.duration));
+
+        // From the pause into what is said after it.
+        t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
+        t.edit(json!([{ "op": "remove_clip", "id": "away" }]));
+        t.edit(place(pause.1 + 580, pause.2 + 500));
+        let made = t.tighten(&pauses());
+        assert_eq!(whats(&made), ["pause"]);
+        let is = t.clip("away");
+        assert_eq!(is.source_in, Time::int(2), "it begins with what it began with");
+        assert!((at(&is).0 - pause.1 as f64 / 1000.0).abs() < 0.002 && (is.duration.as_f64() - 0.5).abs() < 0.002, "{is:?}");
+        assert!(made.notes.iter().any(|n| n.contains("ends sooner") && n.contains("\"away\"")), "{:?}", made.notes);
+        if sound == json!(true) {
+            let s = t.clip("away-sound");
+            assert_eq!((is.start, is.source_in, is.duration, &is.link), (s.start, s.source_in, s.duration, &s.link));
+        }
+        assert!(t.head > first);
+    }
+}
+
+/// Its sound begins sooner than its picture: gone on, they would be apart.
+#[test]
+fn a_pair_that_would_come_apart_keeps_the_pause() {
+    let mut t = talk("apart", LINE, &[]);
+    let away = t.import("away.mkv");
+    let pause = t.tighten(&TightenOrder { list: true, ..pauses() }).out[0].clone();
+    t.edit(json!([{ "op": "add_clip", "id": "away", "media": away, "stream": "video", "track": 1, "start": format!("{}/1000", pause.1 - 400), "source_in": 2, "duration": 4, "sound": true }]));
+    t.edit(json!([{ "op": "trim_clip", "id": "away", "edge": "start", "to": format!("{}/1000", pause.1 + 300), "alone": true }]));
+    let made = t.tighten(&TightenOrder::default());
+    assert_eq!(whats(&made), ["uh,", "uhm"]);
+    assert!(made.left.iter().any(|l| l.0 == "pause" && l.3.contains("out of step")), "{:?}", made.left);
+}
+
+fn value(state: &State, layer: usize, at: Time) -> f64 {
+    let s = state.layers[layer].staging().unwrap();
+    match tomada::timeline::value_at(&s.keyframes[0].keys, at.minus(s.start).unwrap()).unwrap() {
+        tomada::KeyValue::Number(v) => v,
+        v => panic!("{v:?}"),
+    }
+}
+
+/// A title that goes out in the pause is seen up to there, and is gone after it.
+#[test]
+fn keys_in_a_cut_leave_what_is_beside_it_as_it_was() {
+    let mut t = talk("keys", LINE, &[]);
+    let pause = t.tighten(&TightenOrder { list: true, ..pauses() }).out[0].clone();
+    let ms = |n: i64| format!("{n}/1000");
+    let title = |id: &str, keys: Value| json!([
+        { "op": "add_text", "id": id, "text": "Kat", "font": "DM Sans 700", "size_px": 10, "x": 5, "y": 20, "start": 0, "duration": 6 },
+        { "op": "set_keyframes", "layer": id, "property": "opacity", "keys": keys }
+    ]);
+    let (out, gone) = (ms(pause.1 + 200), ms(pause.1 + 500));
+    t.edit(title("alone", json!([{ "at": out, "value": 1 }, { "at": gone, "value": 0 }])));
+    t.edit(title("faded", json!([{ "at": 0, "value": 0 }, { "at": "1/2", "value": 1 }, { "at": out, "value": 1 }, { "at": gone, "value": 0 }])));
+    // Half way at the cut, and again after it.
+    t.edit(title("under", json!([{ "at": ms(pause.1 - 500), "value": 0 }, { "at": ms(pause.2 + 500), "value": 1, "ease": "smooth" }])));
+    let old = t.state();
+    t.tighten(&pauses());
+    let new = t.state();
+    let cut = Time::new(pause.1, 1000).unwrap();
+    let went = Time::new(pause.2 - pause.1, 1000).unwrap();
+    for n in 0..120 {
+        let at = Time::new(n, 25).unwrap();
+        for layer in 0..3 {
+            let then = if at < cut { at } else { at.plus(went).unwrap() };
+            let (is, was) = (value(&new, layer, at), value(&old, layer, then));
+            assert!((is - was).abs() < 1e-6, "layer {layer} at {at} s: {is}, and was {was}");
+        }
+    }
+    assert_eq!((value(&new, 0, Time::new(pause.1 - 40, 1000).unwrap()), value(&new, 0, cut)), (1.0, 0.0));
+}
+
+/// Another file of the same moments, on its own: the list names it as the cut does.
+#[test]
+fn a_second_camera_nobody_linked_is_named_before_the_cut() {
+    let mut t = talk("camera", LINE, &[]);
+    let away = t.import("away.mkv");
+    t.edit(json!([{ "op": "add_clip", "id": "camera-2", "media": away, "stream": "video", "track": 1, "start": 0, "duration": 6 }]));
+    let list = t.tighten(&TightenOrder { list: true, ..Default::default() });
+    let made = t.tighten(&TightenOrder::default());
+    assert_eq!(list.notes, made.notes);
+    assert!(list.notes.iter().any(|n| n.contains("\"camera-2\"") && n.contains("link it with the talk")), "{:?}", list.notes);
+    assert_eq!(t.clips(Stream::Video).iter().filter(|c| c.track == 1).count(), 1);
+}
+
+/// What is asked for begins or ends in a word: that is no end of the sound.
+#[test]
+fn the_edge_of_a_stretch_cuts_nothing() {
+    let mut t = talk("edge", &[("So", 0), ("uh", 400), ("we", 0), ("went", 1600), ("home.", 500)], &[]);
+    let said = t.says().0;
+    for (start, end) in [(1282, 9000), (1200, 1660), (1320, 2000), (0, 1500)] {
+        let order = TightenOrder { start: Time::new(start, 1000), end: Time::new(end, 1000), ..Default::default() };
+        let made = t.tighten(&order);
+        assert!(!whats(&made).contains(&"uh"), "{start}: {made:?}");
+        assert_eq!(t.says().0, said);
+        if !made.out.is_empty() {
+            t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
+        }
+    }
+}
+
+/// A phrase goes whole or not at all.
+#[test]
+fn half_a_phrase_is_not_taken_out() {
+    let named = || TightenOrder { words: vec!["you know".into()], ..Default::default() };
+    // The second word runs into the next one.
+    let mut t = talk("half", &[("Was", 200), ("you", 200), ("know", 0), ("fine", 500), ("you", 80), ("know", 200), ("there", 500)], &[]);
+    let made = t.tighten(&named());
+    assert_eq!(t.says().0, ["Was", "you", "know", "fine", "there"]);
+    assert!(made.left.iter().any(|l| l.0 == "you know" && l.3.contains("runs into")), "{:?}", made.left);
+    let mut t = talk("sure", &[("Was", 200), ("you", 200), ("know", 200), ("fine", 500)], &["know"]);
+    let made = t.tighten(&named());
+    assert_eq!(t.says().0, ["Was", "you", "know", "fine"]);
+    assert!(made.out.is_empty() && made.left[0].3.contains("not sure"), "{made:?}");
+}
+
+/// Its time is in its motion alone, and it stays where it was.
+#[test]
+fn a_layer_timed_by_its_motion_stays() {
+    let mut t = talk("motion", LINE, &[]);
+    let pause = t.tighten(&TightenOrder { list: true, ..pauses() }).out[0].clone();
+    let late = pause.2 + 1000 - 1000;
+    t.edit(json!([{ "op": "add_text", "id": "m", "text": "Kat", "font": "DM Sans 700", "size_px": 10, "x": 5, "y": 20,
+        "motion": { "start": 1, "opacity": { "base": 1, "tracks": [{ "amount": -1, "start": format!("{late}/1000"), "duration": "1/5", "ease": "linear" }] } } }]));
+    t.tighten(&pauses());
+    let state = t.state();
+    let m = state.layers[0].motion().unwrap();
+    assert_eq!((m.start, m.duration, state.layers[0].time()), (Time::int(1), None, Some((Time::int(1), None))));
+    let went = pause.2 - pause.1;
+    assert_eq!(m.opacity.as_ref().unwrap().tracks[0].start, Time::new(late - went, 1000).unwrap());
+
+    // One that runs in the pause cannot jump: then the pause stays.
+    let mut t = talk("running", LINE, &[]);
+    t.edit(json!([{ "op": "add_text", "id": "m", "text": "Kat", "font": "DM Sans 700", "size_px": 10, "x": 5, "y": 20,
+        "motion": { "opacity": { "base": 0, "tracks": [{ "amount": 1, "start": format!("{}/1000", pause.1 - 100), "duration": "1/5", "ease": "linear" }] } } }]));
+    let made = t.tighten(&pauses());
+    assert!(made.out.is_empty() && made.left.iter().any(|l| l.3.contains("the motion of layer \"m\"")), "{made:?}");
+}
+
+#[test]
+fn the_list_names_a_lock() {
+    let mut t = talk("listlock", LINE, &[]);
+    t.edit(json!([{ "op": "set_track", "stream": "audio", "track": 0, "locked": true }]));
+    let list = t.tighten(&TightenOrder { list: true, ..Default::default() });
+    assert!(list.summary.contains("would be refused") && list.summary.contains("audio track 0 is locked"), "{}", list.summary);
+    assert_eq!(whats(&list), ["uh,", "pause", "uhm"]);
+    assert!(list.notes[0].contains("audio track 0 is locked"));
+}
+
+/// What else can lie over a talk: a clip that goes backwards, a held frame, a photo, a matte and a hidden
+/// group, at a rate no second is whole in.
+#[test]
+fn everything_that_can_lie_over_a_talk() {
+    let mut t = talk_at("kinds", LINE, &[], Time::new(30000, 1001).unwrap());
+    let (away, photo) = (t.import("away.mkv"), t.import("photo.png"));
+    t.edit(json!([
+        { "op": "add_clip", "id": "back", "media": away, "stream": "video", "track": 1, "start": 0, "source_in": 3, "duration": 6, "sound": true },
+        { "op": "set_speed", "clip": "back", "speed": -1 },
+        { "op": "add_clip", "id": "held", "media": away, "stream": "video", "track": 2, "start": 0, "duration": 1 },
+        { "op": "set_speed", "clip": "held", "speed": 0, "at": 1, "duration": 5 },
+        { "op": "add_clip", "id": "photo", "media": photo, "stream": "video", "track": 3, "start": 1, "duration": 6 },
+        { "op": "set_mask", "clip": "photo", "mask": { "matte": away } },
+        { "op": "group_range", "group": "over", "clips": ["photo"] },
+        { "op": "set_group", "group": "over", "hidden": true, "keyframes": [{ "property": "opacity", "keys": [{ "at": 0, "value": 0 }, { "at": 6, "value": 1 }] }] }
+    ]));
+    let before = t.state();
+    let made = t.tighten(&TightenOrder::default());
+    assert_eq!(whats(&made).len(), 3, "{made:?}");
+    let went: f64 = made.out.iter().map(|r| (r.2 - r.1) as f64 / 1000.0).sum();
+    let old = before.timeline.as_ref().unwrap();
+    let state = t.state();
+    for id in ["back", "back-sound", "photo"] {
+        let (was, is) = (old.clips.iter().find(|c| c.id == id).unwrap(), t.clip(id));
+        assert_eq!((was.source_in, was.speed, was.start, was.mask.is_some(), &was.link), (is.source_in, is.speed, is.start, is.mask.is_some(), &is.link));
+        assert!((was.duration.as_f64() - is.duration.as_f64() - went).abs() < 0.004, "{id}: {} and {}", was.duration, is.duration);
+    }
+    let holds = |s: &State| s.timeline.as_ref().unwrap().clips.iter().filter(|c| c.track == 2 && c.holds()).map(|c| (c.source_in, c.duration.as_f64())).collect::<Vec<_>>();
+    assert!(holds(&before).len() == 1 && holds(&state).len() == 1 && holds(&state)[0].0 == holds(&before)[0].0, "{:?}", holds(&state));
+    assert!(state.layer_groups.iter().any(|g| g.group == "over" && g.hidden));
+    t.head = t.ws.edit_undo(P, t.head).unwrap().revision;
+    assert_eq!(t.state(), before);
+    t.ws.project_replay(P).unwrap();
+
+    // The talk itself backwards has no words to go by.
+    t.edit(json!([{ "op": "set_speed", "clip": "talk", "speed": -1 }]));
+    let e = t.ws.speech_tighten(P, t.head, &TightenOrder { clip: Some("talk".into()), ..Default::default() }).unwrap_err();
+    assert!(e.message.contains("backwards"), "{e}");
+}
+
+/// The talk fades out where it could be cut, or in: that place stays, and is named.
+#[test]
+fn a_fade_is_not_cut_into() {
+    let mut t = talk("fade", LINE, &[]);
+    let sound = t.clips(Stream::Audio)[0].clone();
+    t.edit(json!([{ "op": "set_fade", "clip": sound.id, "fade_in": 2 }]));
+    let made = t.tighten(&TightenOrder::default());
+    assert_eq!(whats(&made), ["pause", "uhm"]);
+    assert!(made.left.iter().any(|l| l.0 == "uh," && l.3.contains("fades there")), "{:?}", made.left);
+    assert_eq!(t.clip(&sound.id).fade_in, Time::int(2));
 }

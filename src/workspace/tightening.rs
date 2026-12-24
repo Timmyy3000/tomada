@@ -63,6 +63,7 @@ impl Workspace {
         let only = order.clip.as_deref().map(|id| sound_of(tl, id)).transpose()?;
         // All that is said, also by others: nobody is cut off by another's pause.
         let spoken = self.spoken(&conn, &state, &library, None)?;
+        let moving = shorten::moving(&state, &store::asset_check(&conn))?;
         drop(conn);
         let music = |c: &Clip| tl.audio_tracks.iter().any(|t| t.track == c.track && t.role == Role::Music);
         let about: Vec<bool> = spoken.clips.iter().map(|c| only.is_none_or(|o| o.id == c.id) && !music(c) && !c.backwards()).collect();
@@ -81,13 +82,15 @@ impl Workspace {
             return Err(invalid("end must be after start".into()));
         }
         let said: Vec<&Placed> = spoken.words.iter().filter(|w| !music(spoken.clips[w.of])).collect();
-        let mut words = Vec::new();
+        let (mut words, mut fillers_go) = (Vec::new(), Vec::new());
         for w in &said {
             let (start, end) = (ms(w.start)?, ms(w.end)?);
             let kept = order.keep.iter().any(|t| (start - 50..=end + 50).contains(&((t * 1000.0) as i64)));
             let goes = order.fillers.unwrap_or(true) && w.mark == Some(Mark::Filler) && about[w.of] && !kept && start >= from && end <= until;
             words.push(Word { start, end, sure: w.sure, goes });
+            fillers_go.push(goes);
         }
+        let mut phrases: Vec<Vec<usize>> = Vec::new();
         for phrase in &named {
             // One after the other in one clip, whatever is said over them in another.
             for of in (0..spoken.clips.len()).filter(|i| about[*i]) {
@@ -96,7 +99,7 @@ impl Workspace {
                     let (start, end) = (words[run[0]].start, words[run[run.len() - 1]].end);
                     let kept = order.keep.iter().any(|t| (start - 50..=end + 50).contains(&((t * 1000.0) as i64)));
                     if !kept && start >= from && end <= until {
-                        run.iter().for_each(|i| words[*i].goes = true);
+                        phrases.push(run.to_vec());
                     }
                 }
             }
@@ -111,7 +114,7 @@ impl Workspace {
                 None => parts.push(((a, b), &clip.media)),
             }
         }
-        let parts: Vec<Part> = parts.iter().map(|(p, _)| (p.0.max(from), p.1.min(until))).filter(|p| p.0 < p.1).collect();
+        let parts: Vec<Part> = parts.iter().map(|(p, _)| *p).filter(|p| p.0 < until && p.1 > from).collect();
 
         let mut files: HashMap<&str, Arc<Vec<Loud>>> = HashMap::new();
         let mut sounds = Vec::new();
@@ -131,44 +134,69 @@ impl Workspace {
             });
         }
         let loud = |t: i64| sounds.iter().map(|s| s.loud(t)).max().unwrap_or(Loud::Quiet);
-        let (mut cuts, left) = tighten::find(&words, &parts, &loud, (pause * 1000.0).round() as i64, Time::int(1).over(tl.frame_rate)?)?;
-        cuts.sort_by_key(|c| c.start);
         let text = |ids: &[usize]| ids.iter().map(|i| said[*i].text.as_str()).collect::<Vec<_>>().join(" ");
         let row = |c: &tighten::Cut, why: String| -> Result<_> { Ok((if c.words.is_empty() { "pause".into() } else { text(&c.words) }, ms(c.start)?, ms(c.end)?, why)) };
-        let mut kept: Vec<(String, i64, i64, String)> = left
-            .iter()
-            .map(|l| {
-                let why = match l.why {
-                    Why::Unsure => "the model was not sure of it",
-                    Why::Joined => "it runs into the word beside it, or it is not certain where that begins",
-                    Why::Sound => "a sound in a pause that is no word: a breath, a laugh or something not understood",
-                };
-                (l.word.map_or("sound".into(), |i| text(&[i])), l.start, l.end, why.into())
-            })
-            .collect();
-
-        // What something else on the timeline stands in the way of.
+        let why = |why: Why| match why {
+            Why::Unsure => "the model was not sure of it",
+            Why::Joined => "it runs into the word beside it, or it is not certain where that begins",
+            Why::Sound => "a sound in a pause that is no word: a breath, a laugh or something not understood",
+        };
+        // Those that are cut, and what else on the timeline may stand in the way.
         let clips: Vec<String> = spoken.clips.iter().filter(|c| !music(c)).map(|c| c.id.clone()).collect();
-        let stretches = |cuts: &[tighten::Cut]| cuts.iter().map(|c| [c.start, c.end]).collect::<Vec<_>>();
-        let through = shorten::through(tl, &clips, &stretches(&cuts))?;
-        let mut going = Vec::new();
-        for c in cuts {
-            if order.keep.iter().any(|t| (c.start.as_f64()..=c.end.as_f64()).contains(t)) {
-                continue;
+        let through = shorten::through(tl, &clips)?;
+        let mut short: Vec<(Time, Time, &str)> = Vec::new();
+        for c in tl.clips.iter().filter(|c| through.contains(&c.id)) {
+            short.push((c.start, c.start.plus(c.duration)?, &c.id));
+        }
+        let (mut going, mut kept): (Vec<tighten::Cut>, Vec<(String, i64, i64, String)>);
+        // Phrases of which some of the words would stay, and why.
+        let mut halves: Vec<(String, i64, i64, String)> = Vec::new();
+        loop {
+            for (i, w) in words.iter_mut().enumerate() {
+                w.goes = fillers_go[i] || phrases.iter().any(|p| p.contains(&i));
             }
-            let caption = tl.captions.iter().flat_map(|t| &t.cues).find(|q| q.start >= c.start && q.end <= c.end && q.text.split_whitespace().map(bare).any(|w| !w.is_empty() && !c.words.iter().any(|i| bare(&said[*i].text) == w)));
-            match shorten::in_the_way(&state, &through, &[c.start, c.end])?.or(caption.map(|q| format!("caption {:?} is on screen only there", q.id))) {
-                Some(why) => kept.push(row(&c, why)?),
-                None => going.push(c),
+            let (mut cuts, left) = tighten::find(&words, &parts, (from, until), &loud, (pause * 1000.0).round() as i64, Time::int(1).over(tl.frame_rate)?)?;
+            cuts.sort_by_key(|c| c.start);
+            (going, kept) = (Vec::new(), left.iter().map(|l| (l.word.map_or("sound".into(), |i| text(&[i])), l.start, l.end, why(l.why).to_string())).collect());
+            // Why a word stays, where that is known; none is given for what the person wants to keep.
+            let mut stays: HashMap<usize, Option<String>> = left.iter().filter_map(|l| Some((l.word?, Some(why(l.why).to_string())))).collect();
+            for c in cuts {
+                if order.keep.iter().any(|t| (c.start.as_f64()..=c.end.as_f64()).contains(t)) {
+                    stays.extend(c.words.iter().map(|i| (*i, None)));
+                    continue;
+                }
+                let caption = tl.captions.iter().flat_map(|t| &t.cues).find(|q| q.start >= c.start && q.end <= c.end && q.text.split_whitespace().map(bare).any(|w| !w.is_empty() && !c.words.iter().any(|i| bare(&said[*i].text) == w)));
+                let only = short.iter().find(|s| s.0 >= c.start && s.1 <= c.end).map(|s| format!("clip {:?} is shown or heard only there", s.2));
+                match only.or(shorten::in_the_way(&state, &through, &moving, &[c.start, c.end])?).or(caption.map(|q| format!("caption {:?} is on screen only there", q.id))) {
+                    Some(why) => {
+                        stays.extend(c.words.iter().map(|i| (*i, Some(why.clone()))));
+                        kept.push(row(&c, why)?);
+                    }
+                    None => going.push(c),
+                }
+            }
+            // What the person named goes whole, or none of it.
+            let goes: HashSet<usize> = going.iter().flat_map(|c| c.words.iter().copied()).collect();
+            let (whole, half): (Vec<_>, Vec<_>) = phrases.into_iter().partition(|p| p.iter().all(|i| goes.contains(i)));
+            phrases = whole;
+            if half.is_empty() {
+                break;
+            }
+            for p in half {
+                if let Some(why) = p.iter().find_map(|i| stays.get(i)).cloned().unwrap_or(Some(why(Why::Joined).into())) {
+                    halves.push((text(&p), words[p[0]].start, words[p[p.len() - 1]].end, why));
+                }
             }
         }
+        kept.extend(halves);
         kept.sort_by_key(|r| (r.1, r.2));
 
-        let gone = stretches(&going);
+        let gone: Vec<[Time; 2]> = going.iter().map(|c| [c.start, c.end]).collect();
+        let place = shorten::Gone::new(&gone)?;
         let (mut out, mut saved, mut fillers) = (Vec::new(), Time::ZERO, 0);
         for c in &going {
             let (what, start, end, _) = row(c, String::new())?;
-            out.push((what, start, end, ms(shorten::now(c.start, &gone)?)?));
+            out.push((what, start, end, ms(place.now(c.start)?)?));
             saved = saved.plus(c.end.minus(c.start)?)?;
             fillers += usize::from(!c.words.is_empty());
         }
@@ -204,10 +232,24 @@ impl Workspace {
         };
         made.out.truncate(MOST_ROWS);
         kept.truncate(MOST_ROWS);
-        if !order.list && !gone.is_empty() {
-            let label = if fillers == 0 { "Shorten pauses" } else { "Take out fillers and long pauses" };
-            let commit = self.edit_apply_on(project, branch, expected_revision, &[Op::TakeOut { stretches: gone.clone(), clips }], None, Some(label))?;
-            (made.revision, made.state_hash, made.notes) = (commit.revision, Some(commit.state_hash), commit.notes);
+        if !gone.is_empty() {
+            let op = [Op::TakeOut { stretches: gone.clone(), clips }];
+            if order.list {
+                // Everything short of making it, so that the list says what the cut would.
+                match store::rehearse(&mut self.open(project)?, branch, expected_revision, &op) {
+                    Ok(commit) => made.notes = commit.notes,
+                    Err(e) if e.code == Code::StaleRevision => return Err(e),
+                    Err(e) => {
+                        let why = e.message.trim_start_matches("ops[0]: ").split(". Nothing was committed").next().unwrap_or_default().to_string();
+                        made.summary = format!("As things are, the cut would be refused: {why}. {}", made.summary);
+                        made.notes.push(format!("the cut would be refused: {why}"));
+                    }
+                }
+            } else {
+                let label = if fillers == 0 { "Shorten pauses" } else { "Take out fillers and long pauses" };
+                let commit = self.edit_apply_on(project, branch, expected_revision, &op, None, Some(label))?;
+                (made.revision, made.state_hash, made.notes) = (commit.revision, Some(commit.state_hash), commit.notes);
+            }
         }
         // Where that is now, in which clip: what the next edit needs.
         let changed = made.state_hash.is_some();
@@ -215,7 +257,7 @@ impl Workspace {
         let tl = timeline::of(after.as_ref().unwrap_or(&state))?;
         let at = |t: i64| -> Result<i64> {
             let t = Time::int(t).over(Time::int(1000))?;
-            ms(if changed { shorten::now(t, &gone)? } else { t })
+            ms(if changed { place.now(t)? } else { t })
         };
         for (what, start, end, why) in kept {
             let (start, end) = (at(start)?, at(end)?);

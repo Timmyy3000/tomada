@@ -1893,10 +1893,11 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let goes_on = if check.is_some() { was.still.then_some(second.source_in) } else { *source_in };
             // Both halves keep every key, each on its own picture.
             shift_keys(&mut second, Time::ZERO.minus(by)?)?;
-            let before = tl.clips.clone();
+            // Every other clip stays where it is, so that a film cut a thousand times is not copied as often.
             tl.clips.remove(i);
             if let Err(e) = place_clip(tl, first).and_then(|_| place_clip(tl, second)) {
-                tl.clips = before;
+                tl.clips.retain(|c| c.id != *id && c.id != new_id);
+                tl.clips.insert(i, was);
                 return Err(e);
             }
             // The transition out of the clip now leaves from its second half.

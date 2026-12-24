@@ -124,10 +124,11 @@ fn sounds(loud: &dyn Fn(i64) -> Loud, over: Loud, from: i64, to: i64) -> Vec<(i6
 /// A stretch of the timeline that is one recording: `start .. end`.
 pub type Part = (i64, i64);
 
-/// What can go of `words`, which are in order of time, in `parts`. `pause` is
+/// What can go of `words`, which are in order of time, in `parts`, with every
+/// cut in `range`: what lies past it is looked at all the same. `pause` is
 /// the longest pause to leave; a cut takes out whole frames of `frame`
 /// seconds where there is room, so that what comes after stays on them.
-pub fn find(words: &[Word], parts: &[Part], loud: &dyn Fn(i64) -> Loud, pause: i64, frame: Time) -> Result<(Vec<Cut>, Vec<Left>)> {
+pub fn find(words: &[Word], parts: &[Part], range: Part, loud: &dyn Fn(i64) -> Loud, pause: i64, frame: Time) -> Result<(Vec<Cut>, Vec<Left>)> {
     let (mut cuts, mut left) = (Vec::new(), Vec::new());
     for &(from, to) in parts {
         let inside: Vec<usize> = (0..words.len()).filter(|i| words[*i].start < to && words[*i].end > from).collect();
@@ -140,7 +141,7 @@ pub fn find(words: &[Word], parts: &[Part], loud: &dyn Fn(i64) -> Loud, pause: i
         for (nth, next) in stays.iter().map(|i| Some(&words[*i])).chain([None]).enumerate() {
             let until = next.map_or(to, |w| w.start.clamp(from, to));
             if until > before {
-                let gap = Gap { from: before, to: until, opens: first, closes: next.is_none() };
+                let gap = Gap { from: before, to: until, opens: first, closes: next.is_none(), range };
                 let here: Vec<usize> = going.iter().copied().filter(|i| words[*i].start < until && words[*i].end > before).collect();
                 let round: Vec<usize> = stays[nth.saturating_sub(BESIDE.0)..(nth + BESIDE.1).min(stays.len())].to_vec();
                 gap.find(words, (&here, &round), loud, pause, frame, &mut cuts, &mut left)?;
@@ -155,6 +156,7 @@ pub fn find(words: &[Word], parts: &[Part], loud: &dyn Fn(i64) -> Loud, pause: i
             }
         }
     }
+    left.retain(|l| l.start < range.1 && l.end > range.0);
     left.sort_by_key(|l| (l.start, l.end));
     left.dedup();
     Ok((cuts, left))
@@ -167,6 +169,8 @@ struct Gap {
     /// Nothing is said before it in this part, or after it.
     opens: bool,
     closes: bool,
+    /// Where a cut may be.
+    range: Part,
 }
 
 impl Gap {
@@ -213,9 +217,13 @@ impl Gap {
                 continue;
             }
             let n = frames(to - from - pause, frame);
-            let spare = (to - from) as f64 - n as f64 * 1000.0 * frame.as_f64();
+            let ms = |n: i64| n as f64 * 1000.0 * frame.as_f64();
+            let start = from + (((to - from) as f64 - ms(n)) / 2.0) as i64;
+            // Of that what is in the range that was asked for.
+            let (a, b) = (start.max(self.range.0), (start as f64 + ms(n)).min(self.range.1 as f64));
+            let n = if a == start && b < self.range.1 as f64 { n } else { frames(b.floor() as i64 - a, frame) };
             if n > 0 {
-                let start = thousandths(from + (spare / 2.0) as i64)?;
+                let start = thousandths(a)?;
                 cuts.push(Cut { start, end: start.plus(frame.times(Time::int(n))?)?, words: Vec::new() });
             }
         }
@@ -234,7 +242,8 @@ impl Gap {
         // One that was only breathed has no voice.
         let sound = of(Loud::Low).or_else(|| of(Loud::Quiet))?;
         let free = (self.opens || sound.0 - self.from >= BY_WORD) && (self.closes || self.to - sound.1 >= BY_WORD);
-        if !free || sound.0 < w.start - EARLY || sound.1 > w.end + LATE {
+        let asked = sound.0 >= self.range.0 && sound.1 <= self.range.1;
+        if !free || !asked || sound.0 < w.start - EARLY || sound.1 > w.end + LATE {
             return None;
         }
         // It may fade out, and then there may be quiet. A soft sound that goes on for longer is the next word's, or the
@@ -258,7 +267,11 @@ impl Gap {
         }
         let (start, before) = if before < start { (start, before) } else { (sound.0, sound.0) };
         let (end, after) = if after > end { (end, after) } else { (sound.1, sound.1) };
-        Some(Filler { sound: (start, end), room: (before, after), edge: (self.opens && before == self.from, self.closes && after == self.to), words: vec![i] })
+        // Nothing past the range goes, not even quiet.
+        let (start, end) = (start.max(self.range.0), end.min(self.range.1));
+        let room = (before.max(self.range.0), after.min(self.range.1));
+        let edge = (self.opens && before == self.from && room.0 == before, self.closes && after == self.to && room.1 == after);
+        Some(Filler { sound: (start, end), room, edge, words: vec![i] })
     }
 }
 
@@ -339,7 +352,7 @@ mod tests {
     fn of(words: &[(i64, i64, bool)], more: &[(i64, i64)], len: i64, pause: i64) -> (Vec<(i64, i64, Vec<usize>)>, Vec<Left>) {
         let loud = |t: i64| words.iter().map(|w| (w.0, w.1)).chain(more.iter().copied()).any(|(a, b)| t + STEP > a && t < b);
         let words: Vec<Word> = words.iter().map(|w| Word { start: w.0, end: w.1, sure: 1.0, goes: w.2 }).collect();
-        let (cuts, left) = find(&words, &[(0, len)], &|t| if loud(t) { Loud::Voice } else { Loud::Quiet }, pause, Time::new(1, 25).unwrap()).unwrap();
+        let (cuts, left) = find(&words, &[(0, len)], (0, len), &|t| if loud(t) { Loud::Voice } else { Loud::Quiet }, pause, Time::new(1, 25).unwrap()).unwrap();
         let ms = |t: Time| (t.as_f64() * 1000.0).round() as i64;
         for c in &cuts {
             for (i, w) in words.iter().enumerate() {
@@ -403,7 +416,7 @@ mod tests {
     #[test]
     fn one_the_model_was_not_sure_of_stays() {
         let words = [Word { start: 500, end: 800, sure: 0.4, goes: true }];
-        let (cuts, left) = find(&words, &[(0, 2000)], &|t| if (500..800).contains(&t) { Loud::Voice } else { Loud::Quiet }, 500, Time::new(1, 25).unwrap()).unwrap();
+        let (cuts, left) = find(&words, &[(0, 2000)], (0, 2000), &|t| if (500..800).contains(&t) { Loud::Voice } else { Loud::Quiet }, 500, Time::new(1, 25).unwrap()).unwrap();
         assert_eq!((cuts.len(), left[0].why), (0, Why::Unsure));
     }
 
@@ -422,11 +435,29 @@ mod tests {
         let of = |but: (i64, i64)| {
             let words = [(500, 800, false), (but.0, but.1, false), (1300, 1600, true), (2000, 2300, false)].map(|w| Word { start: w.0, end: w.1, sure: 1.0, goes: w.2 });
             let loud = |t: i64| if [(500, 800), (1000, 1100), (1220, 1600), (2000, 2300)].iter().any(|(a, b)| (*a..*b).contains(&t)) { Loud::Voice } else { Loud::Quiet };
-            find(&words, &[(0, 3000)], &loud, 500, Time::new(1, 25).unwrap()).unwrap()
+            find(&words, &[(0, 3000)], (0, 3000), &loud, 500, Time::new(1, 25).unwrap()).unwrap()
         };
         assert_eq!(of((1000, 1100)).0.len(), 1);
         let (cuts, left) = of((1120, 1200));
         assert_eq!((cuts, left[0].why), (vec![], Why::Joined));
+    }
+
+    /// "Souh", asked for from the middle on: what is before is still looked at.
+    #[test]
+    fn the_edge_of_what_is_asked_for_is_no_edge_of_the_sound() {
+        let words = [(1000, 1300, false), (1300, 1600, true), (3000, 3300, false), (3300, 3600, false)].map(|w| Word { start: w.0, end: w.1, sure: 1.0, goes: w.2 });
+        let loud = |t: i64| if (1000..1600).contains(&t) || (3000..3600).contains(&t) { Loud::Voice } else { Loud::Quiet };
+        let find = |range| find(&words, &[(0, 5000)], range, &loud, 500, Time::new(1, 25).unwrap()).unwrap();
+        for from in [1200, 1282, 1300, 1310] {
+            let (cuts, left) = find((from, 5000));
+            assert!(cuts.iter().all(|c| c.start >= Time::new(1600, 1000).unwrap() && c.words.is_empty()), "{from}: {cuts:?}");
+            assert_eq!((left[0].word, left[0].why), (Some(1), Why::Joined));
+        }
+        // Of a pause only the part that was asked for goes.
+        let (cuts, _) = find((2200, 5000));
+        assert!(cuts.len() == 1 && cuts[0].start >= Time::new(2200, 1000).unwrap(), "{cuts:?}");
+        let (cuts, _) = find((0, 2200));
+        assert!(cuts.len() == 1 && cuts[0].end <= Time::new(2200, 1000).unwrap(), "{cuts:?}");
     }
 
     /// "Uh space": the s is soft, and the model says that the word begins after it.
@@ -438,7 +469,7 @@ mod tests {
             (500..800).contains(&t) || (1000..1300).contains(&t) || (1700..2000).contains(&t)
         }
         for low in [(1520, 1640), (1300, 1640)] {
-            let (cuts, _) = find(&words, &[(0, 3000)], &loud(low), 500, Time::new(1, 25).unwrap()).unwrap();
+            let (cuts, _) = find(&words, &[(0, 3000)], (0, 3000), &loud(low), 500, Time::new(1, 25).unwrap()).unwrap();
             assert!(cuts.len() == 1 && cuts[0].end <= Time::new(low.0, 1000).unwrap(), "{low:?}: {cuts:?}");
         }
     }
@@ -448,7 +479,7 @@ mod tests {
     fn a_filler_between_two_low_places_goes_and_takes_nothing_with_it() {
         let words = [(500, 800, false), (830, 1100, true), (1150, 1500, false)].map(|w| Word { start: w.0, end: w.1, sure: 1.0, goes: w.2 });
         let loud = |low: [(i64, i64); 2]| move |t: i64| if low.iter().any(|(a, b)| (*a..*b).contains(&t)) { Loud::Low } else { Loud::Voice };
-        let find = |low| find(&words, &[(0, 2000)], &loud(low), 500, Time::new(1, 25).unwrap()).unwrap();
+        let find = |low| find(&words, &[(0, 2000)], (0, 2000), &loud(low), 500, Time::new(1, 25).unwrap()).unwrap();
         let (cuts, left) = find([(790, 830), (1100, 1160)]);
         assert_eq!((cuts, left), (vec![Cut { start: Time::new(830, 1000).unwrap(), end: Time::new(1100, 1000).unwrap(), words: vec![1] }], vec![]));
         // With one on one side alone it stays.

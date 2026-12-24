@@ -1049,7 +1049,9 @@ impl AssetCheck for Check<'_> {
         text::missing_glyphs(&asset_bytes(self.0, font)?, text)
     }
     fn media(&self, hash: &str) -> Result<Option<MediaInfo>> {
-        Ok(media_one(self.0, hash)?.map(|m| m.info))
+        // Without its frame index, which is long and no edit asks for.
+        let info: Option<String> = self.0.query_row("SELECT info FROM media WHERE hash = ?1", [hash], |r| r.get(0)).optional().map_err(db)?;
+        info.map(|info| media_info(&info)).transpose()
     }
 }
 
@@ -1088,6 +1090,21 @@ pub(crate) type BeforeAfter = (State, State);
 /// [`commit`], with the states before and after it, unless it was made earlier.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>) -> Result<(Commit, Option<BeforeAfter>)> {
+    committed(conn, branch, expected, ops, batch_id, label, author, true)
+}
+
+/// What [`commit`] would say to these edits, refusals too. Nothing is written.
+pub(crate) fn rehearse(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op]) -> Result<Commit> {
+    Ok(committed(conn, branch, expected, ops, None, None, None, false)?.0)
+}
+
+/// Read-only answers about what a project holds, for edits that are thought through before they are made.
+pub(crate) fn asset_check(conn: &Connection) -> impl AssetCheck + '_ {
+    Check(conn)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], batch_id: Option<&str>, label: Option<&str>, author: Option<&str>, write: bool) -> Result<(Commit, Option<BeforeAfter>)> {
     if ops.is_empty() {
         return Err(Error::new(Code::InvalidOp, "ops is empty"));
     }
@@ -1243,6 +1260,10 @@ pub(crate) fn commit_seen(conn: &mut Connection, branch: &str, expected: i64, op
     }
     inverse.reverse();
     let hash = state_hash(&state);
+    if !write {
+        // The transaction ends here, and with it whatever it held.
+        return Ok((Commit { revision, parent: head, state_hash: hash, ops: stored, retried: false, notes }, None));
+    }
     let ops_json = serde_json::to_string(&stored).unwrap();
     tx.execute(
         "INSERT INTO revisions (id, parent, kind, batch_id, request_hash, label, ops, inverse, state_hash) VALUES (?1, ?2, 'edit', ?3, ?4, ?5, ?6, ?7, ?8)",
