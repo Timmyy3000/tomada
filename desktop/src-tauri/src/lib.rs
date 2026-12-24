@@ -291,6 +291,8 @@ pub fn run() {
             // Last, so that one the person has just opened from Finder is the one that opens.
             #[cfg(target_os = "macos")]
             mac::opened_early(app.handle());
+            #[cfg(target_os = "macos")]
+            mac::keep_on_screen(app.handle());
             // The sidecar gate reads the runtime fs scope, which holds only dialog-granted folders; the
             // capability's static default (Documents/Tomada, keep in sync) goes in it too.
             {

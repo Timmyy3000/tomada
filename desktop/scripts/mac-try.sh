@@ -112,6 +112,19 @@ check "the red button ends it and all it started" "! running && [ \$(grep -c 'To
 echo "== 3. again, with Homebrew's"
 rm -rf ~/.local/bin/claude ~/.npm-global; rm -f ~/.zshrc; brew install --quiet --cask claude-code codex 2>&1 | tail -3; ls -l /opt/homebrew/bin/claude /opt/homebrew/bin/codex
 begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using command down'; sleep 2; ax press Agent; sleep 8; shot settings-agent-homebrew; quit
+echo "== a small screen"
+# The window lies wholly on the screen, under the menu bar.
+placed() {
+  local at; at="$(osascript -e 'tell application "System Events" to tell process "tomada-desktop" to get {position, size} of window 1')"; echo "window: $at on $1 x $2"
+  echo "$at" | tr -d ' ' | awk -F, -v w="$1" -v h="$2" '{exit !(NF==4 && $1>=0 && $2>=20 && $3>600 && $1+$3<=w && $2+$4<=h)}'
+}
+displayplacer "id:$id res:1024x768"; sleep 3; begin "$app"; shot small-screen
+check "it opens wholly on a small screen" "placed 1024 768"
+displayplacer "id:$id res:1920x1080"; sleep 4
+osascript -e 'tell application "System Events" to tell process "tomada-desktop" to set position of window 1 to {850, 250}'; sleep 1; shot moved-right
+displayplacer "id:$id res:1024x768"; sleep 5; shot screen-shrank
+check "and stays on it when the screen shrinks" "placed 1024 768"
+quit; displayplacer "id:$id res:1920x1080"; sleep 2
 echo "== 5. the log"; cat "$log"; cp "$log" "$shots/"
 check "no picture failed" "! grep 'picture error' '$log'"
 check "there is a log" "[ -s '$log' ]"
