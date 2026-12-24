@@ -55,6 +55,25 @@ describe("engine errors in plain words", () => {
     ]);
   });
 
+  it("says what a group shown as one picture doesn't take, and that the memory ran out (0.54.0, 0.56.0)", () => {
+    const why = (w: string) => plainEngineError("invalid_op", `group "Intro" has opacity keys, so it is drawn as one picture, and nothing else can lie inside a picture: ${w}${FOOTER}`).text;
+    const out = [
+      why('clip "x" is drawn between its clip "a" and its clip "b", from 1 s on. Put it in the group too, or take it under or over all of the group: a clip to another track with move_clip, a layer with below_track in set_layer, or added again with another index'),
+      why('transition "t" makes one picture of clip "a" and clip "x", and only one of them is in the group. Remove the transition, or put both clips in the group'),
+      plainEngineError("invalid_op", `ops[0]: group "Intro" has clips in it, and a clip is scaled the same across and down: give its scale keys one number, not x and y${FOOTER}`).text,
+      plainEngineError("invalid_op", `ops[0]: clips "a" and "b" cannot be joined: their motion blur differs; give both the same with set_shutter first${FOOTER}`).text,
+      plainEngineError("out_of_memory", "The computer ran out of memory, so this was stopped before it was done. FFmpeg had too little for reading \"x.mp4\". Close other programs, or render a shorter part at a time, then try again.").text,
+    ];
+    expect(out).toEqual([
+      "“Intro” is shown as one picture, so nothing else can lie between its parts. Put it in the group too, or above or below all of it.",
+      "“Intro” is shown as one picture, and a transition joins a clip in it to one outside. Remove the transition, or put both clips in the group.",
+      "“Intro” is stretched in one direction, and clips can’t be. Ask the agent to scale it the same both ways first.",
+      "Couldn’t join: the clips have different motion blur.",
+      "The computer ran out of memory, so this was stopped and nothing was kept. Close other programs, then try again.",
+    ]);
+    out.forEach(noInternals);
+  });
+
   it("strips the op index and the not-committed footer", () => {
     expect(cleanEngineMessage(`ops[12]: something odd happened${FOOTER}`)).toBe("Something odd happened.");
     expect(cleanEngineMessage(`ops[0]: no footer here`)).toBe("No footer here.");
@@ -127,6 +146,7 @@ describe("engine errors in plain words", () => {
       "protocol",
       "timeout",
       "engine_exited",
+      "out_of_memory",
     ];
     for (const code of codes) {
       const words = code.replace(/_/g, " ");

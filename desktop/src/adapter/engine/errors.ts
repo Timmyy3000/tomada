@@ -109,6 +109,10 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   { re: /^(?:Clip|Caption) "[^"]*"(?: would come into what)? is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^(?:A transition of a clip|Transition "[^"]*" is on clip "[^"]*", which) is locked with its group "([^"]*)"/i, say: ([group]) => `The group “${group}” is locked. Unlock it first.` },
   { re: /^Group "([^"]*)" has captions in it(?: or behind it)?, and the caption track is locked/i, say: ([group]) => `“${group}” has captions in it, and the captions are locked. Unlock them first.` },
+  // Groups drawn as one picture (0.54.0).
+  { re: /^Group "([^"]*)" has .*drawn as one picture, .*: transition /i, say: ([group]) => `“${group}” is shown as one picture, and a transition joins a clip in it to one outside. Remove the transition, or put both clips in the group.` },
+  { re: /^Group "([^"]*)" has .*drawn as one picture, /i, say: ([group]) => `“${group}” is shown as one picture, so nothing else can lie between its parts. Put it in the group too, or above or below all of it.` },
+  { re: /^Group "([^"]*)" has clips in it, and a clip is scaled the same/i, say: ([group]) => `“${group}” is stretched in one direction, and clips can’t be. Ask the agent to scale it the same both ways first.` },
   { re: /^Cues cannot overlap/i, say: () => "A caption would land on another one. Move or shorten one of them first." },
   { re: /^The caption track is locked/i, say: () => "The captions are locked. Unlock them first." },
   { re: /^Clip "[^"]*" would be .* linked clips are in one group or in none/i, say: () => "A clip and its sound are in one group or in none. Separate them first." },
@@ -167,6 +171,7 @@ function joinReason(why: string): string {
   if (/pictures are not drawn alike/i.test(why)) return "the clips are placed or framed differently.";
   if (/fade at the cut/i.test(why)) return "there’s a fade where they meet.";
   if (/levels differ/i.test(why)) return "the clips have different volumes.";
+  if (/motion blur differs/i.test(why)) return "the clips have different motion blur.";
   if (/level change with id/i.test(why)) return "both clips have a volume change that can’t be merged.";
   return "these clips can’t be joined.";
 }
@@ -194,6 +199,7 @@ const FIXED: Partial<Record<EngineErrorCode, string>> = {
   media: "Tomada couldn’t read or write a media file.",
   effect_not_allowed: "This project uses effects made on another computer. Show a clip that uses one in the viewer and choose Allow effects, then try again.",
   no_space: "There isn’t enough free space on the disk.",
+  out_of_memory: "The computer ran out of memory, so this was stopped and nothing was kept. Close other programs, then try again.",
 };
 
 /**
