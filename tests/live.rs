@@ -503,11 +503,11 @@ fn very_many_pictures_play_from_small_copies() {
     assert!(rgb(&ws.live_frame(&film, 30, (640, 360)).unwrap()) == still[..]);
 }
 
-/// More pictures than decoders are kept for: the others share some, which are counted too.
+/// More pictures than decoders are kept for, and no copies: the others are read once, and stand still from there.
 #[test]
 fn a_frame_of_very_many_pictures_is_still_drawn() {
-    let started = decoders_while_playing("many", |media| (0..20).flat_map(|i| placed(i, media, i as u32, i as i64 % 10, 3, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect(), 12, &[0, 5, 11]);
-    assert!(started > 16, "{started}");
+    let started = decoders_while_playing("many", |media| (0..20).flat_map(|i| placed(i, media, i as u32, i as i64 % 10, 3, 0.2 + i as f64 * 0.01).into_iter().map(move |op| shifted(op, i))).collect(), 12, &[0]);
+    assert!(started < 20, "{started}");
 }
 
 /// A clip that starts a little later in its file than the others from the same second.

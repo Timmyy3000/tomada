@@ -142,6 +142,7 @@ impl Workspace {
     /// for clips that play from them.
     pub fn live_playing(&mut self, playing: bool) {
         (self.warm.playing, self.warm.arriving) = (playing, playing);
+        self.standing.clear();
         if playing {
             let plan = self.small_plan.as_ref().map(|(_, _, plan)| plan);
             self.small.halt_but(|piece| plan.and_then(|plan| plan.get(piece)).is_some_and(|(.., played)| *played));

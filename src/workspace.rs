@@ -319,6 +319,13 @@ impl Warm {
         self.playing && !self.arriving
     }
 
+    /// Whether a decoder is kept for this frame that need not be waited for.
+    fn shows(&self, want: Want) -> bool {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(i) = assign(&kept, &[want])[0] else { return false };
+        matches!(&mut kept[i].0, Waiting::Frames(_, r) if r.there())
+    }
+
     /// Whether the decoders kept for these frames can be read without waiting for them to start.
     fn there(&self, wanted: &[Want]) -> bool {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
@@ -1043,6 +1050,8 @@ pub struct Workspace {
     live_shares: (u64, usize, usize),
     /// The clips of the film a live preview shows that play from small copies, or their mattes do: by their ids, and whether it is the matte.
     from_small: HashSet<(String, bool)>,
+    /// Pictures that stand still in a playing live preview: there is no room for a decoder of their clips.
+    standing: Frames,
     /// Shapes of masks as the live preview showed them last.
     painted: mask::Painted,
     /// What files say of their colours, for media whose index does not hold it.
@@ -1936,7 +1945,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -4075,6 +4084,25 @@ impl Workspace {
                 None => missing.push((of, *frame)),
             }
         }
+        if self.warm.live && self.warm.playing {
+            let before = held.len();
+            // What stands still does so until a decoder of its own has a picture.
+            missing.retain(|(of, frame)| {
+                let Some(picture) = self.standing.nearest(&of.name(), *frame) else { return true };
+                if self.warm.shows(Want { of, frame: *frame, within: self.warm.reach(of) }) {
+                    return true;
+                }
+                held.insert((of.name(), *frame), picture);
+                false
+            });
+            // Nothing does any more: the room is for decoders again.
+            if held.len() == before {
+                self.standing.clear();
+            }
+            if missing.is_empty() {
+                return Ok(held);
+            }
+        }
         if self.warm.live {
             // Decoders that are open have the next frame there already.
             let wants: Vec<Want> = missing.iter().map(|(of, frame)| Want { of, frame: *frame, within: self.warm.reach(of) }).collect();
@@ -4083,7 +4111,7 @@ impl Workspace {
             // of them, some must be left for those that the others share.
             let all: u64 = missing.iter().map(|(of, frame)| self.warm.price(of, *frame)).sum();
             self.warm.crowded = false;
-            self.warm.crowded = self.warm.playing && self.warm.too_many(missing.len(), all);
+            self.warm.crowded = self.warm.playing && (self.warm.too_many(missing.len(), all) || !self.standing.is_empty());
             let (mut count, mut bytes) = (0, 0);
             for ((of, frame), _) in missing.iter().zip(&have).filter(|(_, have)| **have) {
                 (count, bytes) = (count + 1, bytes + self.warm.price(of, *frame));
@@ -4121,6 +4149,10 @@ impl Workspace {
             let picture = Arc::new(image::Rgba { width: of.width, height: of.height, data: Arc::new(data) });
             if remember {
                 self.sources.put(&of.name(), frame, &picture);
+            }
+            // Read once. Anew for every frame, all the others would stand still as well.
+            if self.warm.live && self.warm.playing {
+                self.standing.put(&of.name(), frame, &picture);
             }
             held.insert((of.name(), frame), picture);
         }
