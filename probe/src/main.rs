@@ -83,6 +83,51 @@ fn behave(w: &WebviewWindow, bits: usize, panel: bool) {
     s(2);
 }
 
+/// Processor seconds the browser's processes have used so far.
+#[tauri::command(async)]
+fn cpu() -> f64 {
+    #[cfg(windows)]
+    let out = Command::new("powershell").args(["-NoProfile", "-Command", "((Get-Process msedgewebview2,float-probe -EA 0)|measure CPU -Sum).Sum.ToString([cultureinfo]::InvariantCulture)"]).output();
+    #[cfg(not(windows))]
+    let out = Command::new("sh").args(["-c", "ps -axo time,comm | grep -i 'WebKit\\|float-probe' | awk '{n=split($1,t,\":\"); s+=t[n]+60*t[n-1]} END {print s}'"]).output();
+    out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).unwrap_or(-1.0)
+}
+
+/// Memory the app shares with the editor's page, as the live preview does: here it draws the frames itself, 60 a second.
+#[tauri::command(async)]
+fn share(app: AppHandle) -> bool {
+    #[cfg(windows)]
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use windows::core::{Interface, HSTRING};
+        let (tell, hear) = std::sync::mpsc::channel();
+        let w = app.get_webview_window("main").unwrap();
+        let _ = w.with_webview(move |page| unsafe {
+            let make = || -> windows::core::Result<usize> {
+                let b = page.environment().cast::<ICoreWebView2Environment12>()?.CreateSharedBuffer(64 + 960 * 540 * 4)?;
+                let mut at = std::ptr::null_mut();
+                b.Buffer(&mut at)?;
+                page.controller().CoreWebView2()?.cast::<ICoreWebView2_17>()?.PostSharedBufferToScript(&b, COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, &HSTRING::from("{}"))?;
+                std::mem::forget(b);
+                Ok(at as usize)
+            };
+            let _ = tell.send(make());
+        });
+        let Ok(Ok(at)) = hear.recv() else { return false };
+        std::thread::spawn(move || {
+            let all = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, 64 + 960 * 540 * 4) };
+            for n in 1u32.. {
+                for p in all[64..].chunks_exact_mut(4) { p.copy_from_slice(&[(n % 200) as u8, 90, 40, 255]) }
+                all[..4].copy_from_slice(&n.to_le_bytes());
+                sleep(Duration::from_millis(16));
+            }
+        });
+        true
+    }
+    #[cfg(not(windows))]
+    { let _ = app; false }
+}
+
 /// Another program full screen, in a process of its own.
 #[tauri::command(async)]
 fn over(app: AppHandle) {
@@ -106,24 +151,32 @@ fn over(app: AppHandle) {
 }
 
 #[tauri::command]
+fn awake() -> bool { std::env::args().any(|a| a == "awake") }
+
+#[tauri::command]
 fn done() { println!("PROBE done"); std::process::exit(0) }
 
 fn main() {
     let full = std::env::args().nth(1).as_deref() == Some("full");
     std::thread::spawn(|| { s(150); println!("PROBE FAILED: too slow"); std::process::exit(1) });
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![say, memory, place, editor, over, done])
+        .invoke_handler(tauri::generate_handler![say, memory, place, editor, over, done, cpu, share, awake])
         .setup(move |app| {
             if full {
                 WebviewWindowBuilder::new(app, "full", WebviewUrl::App("full.html".into())).title("Another program").fullscreen(true).build()?;
                 return Ok(());
             }
             let h = app.handle().clone();
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())).title("Editor").inner_size(900.0, 600.0)
+            let editor = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into())).title("Editor").inner_size(900.0, 600.0);
+            let usual = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+            let more = if awake() { " --disable-background-timer-throttling --disable-renderer-backgrounding" } else { "" };
+            let editor = editor.additional_browser_args(&format!("{usual}{more}"));
+            let editor = if awake() { editor.background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled) } else { editor };
+            editor
                 .on_new_window(move |url, features| {
                     println!("PROBE asks for a window: {}", url.path());
                     let small = WebviewWindowBuilder::new(&h, "float", WebviewUrl::External("about:blank".parse().unwrap()))
-                        .window_features(features).title("Small").decorations(false).always_on_top(true).visible_on_all_workspaces(true).skip_taskbar(true).shadow(false);
+                        .additional_browser_args(&format!("{usual}{more}")).window_features(features).title("Small").decorations(false).always_on_top(true).visible_on_all_workspaces(true).skip_taskbar(true).shadow(false);
                     #[cfg(windows)]
                     let small = small.transparent(true);
                     match small.build() {
