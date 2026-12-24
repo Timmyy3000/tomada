@@ -27,6 +27,7 @@ async function rates(name, small) {
   await say("webgl there", !!canvas.getContext("webgl2"));
   await say("small window has native calls", typeof small.__TAURI_INTERNALS__);
   await invoke("place");
+  await invoke("panel");
   const name = (await invoke("awake")) ? "asked to stay awake" : "as usual";
   // Frames from shared memory, in a canvas of each window: this page draws both.
   const got = new Promise((r) => { window.chrome?.webview?.addEventListener?.("sharedbufferreceived", (e) => r(e.getBuffer()), { once: true }); setTimeout(() => r(null), 5000); });
@@ -83,6 +84,8 @@ async function rates(name, small) {
   await new Promise((r) => small.setTimeout(r, 15000));
   await say(`${name}, processor seconds in 15 s, editor hidden and nothing going on`, +((await invoke("cpu")) - before).toFixed(2));
   await invoke("memory", { when: "small alone" });
+  await invoke("over");
+  await rates(`${name}, another program full screen`, small);
   await invoke("editor", { show: true, page: true });
   await sleep(1000);
   await rates("editor back", small);

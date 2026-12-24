@@ -65,24 +65,6 @@ fn state(w: &WebviewWindow, name: &str) {
     s(1);
 }
 
-#[cfg(target_os = "macos")]
-fn behave(w: &WebviewWindow, bits: usize, panel: bool) {
-    use objc2::{class, ffi::object_setClass, msg_send, runtime::AnyObject};
-    let w2 = w.clone();
-    let _ = w.run_on_main_thread(move || unsafe {
-        let n = w2.ns_window().unwrap() as *mut AnyObject;
-        if panel {
-            object_setClass(n.cast(), (class!(NSPanel) as *const objc2::runtime::AnyClass).cast());
-            let mask: usize = msg_send![n, styleMask];
-            let _: () = msg_send![n, setStyleMask: mask | (1usize << 7)];
-            let _: () = msg_send![n, setHidesOnDeactivate: false];
-        }
-        let _: () = msg_send![n, setCollectionBehavior: bits];
-        let _: () = msg_send![n, orderFrontRegardless];
-    });
-    s(2);
-}
-
 static DRAWING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 #[tauri::command]
@@ -134,6 +116,39 @@ fn share(app: AppHandle) -> bool {
     { let _ = app; false }
 }
 
+/// The small window as the app would make it on a Mac: a panel that is beside any program, with round corners of its own.
+#[cfg(target_os = "macos")]
+fn as_panel(w: &WebviewWindow) {
+    use objc2::{class, ffi::object_setClass, msg_send, runtime::AnyObject};
+    let w2 = w.clone();
+    let _ = w.run_on_main_thread(move || unsafe {
+        let n = w2.ns_window().unwrap() as *mut AnyObject;
+        object_setClass(n.cast(), (class!(NSPanel) as *const objc2::runtime::AnyClass).cast());
+        let mask: usize = msg_send![n, styleMask];
+        let _: () = msg_send![n, setStyleMask: mask | (1usize << 7)];
+        let _: () = msg_send![n, setHidesOnDeactivate: false];
+        // On every space, and beside a program that is full screen.
+        let _: () = msg_send![n, setCollectionBehavior: 1usize | 256];
+        let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+        let _: () = msg_send![n, setOpaque: false];
+        let _: () = msg_send![n, setBackgroundColor: clear];
+        let view: *mut AnyObject = msg_send![n, contentView];
+        let _: () = msg_send![view, setWantsLayer: true];
+        let layer: *mut AnyObject = msg_send![view, layer];
+        let _: () = msg_send![layer, setCornerRadius: 14.0f64];
+        let _: () = msg_send![layer, setMasksToBounds: true];
+        let _: () = msg_send![n, orderFrontRegardless];
+    });
+    s(1);
+}
+
+#[tauri::command(async)]
+fn panel(app: AppHandle) {
+    #[cfg(target_os = "macos")]
+    as_panel(&app.get_webview_window("float").unwrap());
+    let _ = app;
+}
+
 /// Another program full screen, in a process of its own.
 #[tauri::command(async)]
 fn over(app: AppHandle) {
@@ -146,12 +161,12 @@ fn over(app: AppHandle) {
     picture("2-over-full-screen");
     #[cfg(target_os = "macos")]
     {
-        behave(&w, 1 | 256, false);
-        state(&w, "and allowed beside full screen");
-        picture("3-auxiliary");
-        behave(&w, 1 | 256, true);
-        state(&w, "and as a panel");
-        picture("4-panel");
+        let _ = w.set_position(tauri::LogicalPosition::new(260.0, 240.0));
+        let _ = w.set_size(tauri::LogicalSize::new(640.0, 360.0));
+        s(2);
+        state(&w, "moved and sized there");
+        picture("3-moved");
+        println!("PROBE where: {:?} {:?}", w.outer_position(), w.outer_size());
     }
     std::thread::spawn(move || { s(8); let _ = other.kill(); let _ = other.wait(); });
 }
@@ -166,7 +181,7 @@ fn main() {
     let full = std::env::args().nth(1).as_deref() == Some("full");
     std::thread::spawn(|| { s(150); println!("PROBE FAILED: too slow"); std::process::exit(1) });
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![say, memory, place, editor, over, done, cpu, share, awake, stop_drawing])
+        .invoke_handler(tauri::generate_handler![say, memory, place, editor, over, done, cpu, share, awake, stop_drawing, panel])
         .setup(move |app| {
             if full {
                 WebviewWindowBuilder::new(app, "full", WebviewUrl::App("full.html".into())).title("Another program").fullscreen(true).build()?;
