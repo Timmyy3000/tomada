@@ -97,6 +97,7 @@ pub(crate) fn longest(places: &[[(f64, f64); 4]]) -> f64 {
 /// frame's time: at a jump. That is two keys no more than a frame apart between
 /// which it goes far faster than on either side of them, as from one shot to the
 /// next. Keys on every frame of one movement are none. `frame`: how long one lasts.
+/// A key it is held up to is a jump too, at that key, however long it stood.
 pub(crate) fn this_side(keys: &[Keyframe], own: Time, t: Time, frame: Time) -> Time {
     let (from, to) = (own.min(t), own.max(t));
     let first = keys.partition_point(|k| k.at <= from).max(1);
@@ -106,7 +107,9 @@ pub(crate) fn this_side(keys: &[Keyframe], own: Time, t: Time, frame: Time) -> T
         if a >= to {
             break;
         }
-        if b.minus(a).is_ok_and(|long| long <= frame) && speed(keys, i) > JUMP * speed(keys, i - 1).max(speed(keys, i + 1)) {
+        if held(keys, i) {
+            t = if own >= b { t.max(b) } else { t.min(own.max(a)) };
+        } else if b.minus(a).is_ok_and(|long| long <= frame) && speed(keys, i) > JUMP * speed(keys, i - 1).max(speed(keys, i + 1)) {
             if own >= b {
                 t = t.max(b);
             } else if own <= a {
@@ -119,8 +122,19 @@ pub(crate) fn this_side(keys: &[Keyframe], own: Time, t: Time, frame: Time) -> T
     t
 }
 
-/// How fast it goes to key `i` from the one before it. Outside the keys it stands.
+/// Whether the key before `i` holds until `i` and then gives way at once. Asked of
+/// the values themselves, whatever the ease is called.
+fn held(keys: &[Keyframe], i: usize) -> bool {
+    let (Some(two), Ok(long)) = (keys.get(i - 1..=i), keys[i].at.minus(keys[i - 1].at)) else { return false };
+    let stands = |part: i64| long.times(Time::new(part, 1000).expect("a time")).and_then(|t| two[0].at.plus(t)).and_then(|t| value_at(two, t)).is_ok_and(|v| v == two[0].value);
+    two[0].value != two[1].value && stands(500) && stands(999)
+}
+
+/// How fast it goes to key `i` from the one before it. Outside the keys it stands, and where one is held.
 fn speed(keys: &[Keyframe], i: usize) -> f64 {
+    if i > 0 && i < keys.len() && held(keys, i) {
+        return 0.0;
+    }
     let (Some(a), Some(b)) = (i.checked_sub(1).and_then(|i| keys.get(i)), keys.get(i)) else { return 0.0 };
     let both = |v: KeyValue| match v {
         KeyValue::Number(v) => (v, v),
@@ -231,6 +245,38 @@ mod tests {
         // Nothing before it and nothing behind it is a stand too.
         let bare = lane(&[(10, 0.0), (11, 500.0)]);
         assert_eq!((side(&bare, (11, 30), (0, 1)), side(&bare, (10, 30), (1, 1))), (t(11, 30), t(10, 30)));
+    }
+
+    /// Every ease a key can have. One that holds the value up to its key makes that key a
+    /// cut, which the shutter must not cross: a new ease has to be added here, and
+    /// passes when [`this_side`] sees it for what it is.
+    #[test]
+    fn a_held_key_is_a_cut() {
+        use crate::contract::KeyEase::{self, *};
+        let after = |ease: KeyEase| match ease {
+            Linear => Some(EaseIn),
+            EaseIn => Some(EaseOut),
+            EaseOut => Some(Smooth),
+            Smooth => Some(Back),
+            Back => Some(Spring),
+            Spring => Some(CubicBezier(0.9, 0.0, 1.0, 0.0)),
+            CubicBezier(..) => None,
+        };
+        let t = |n: i64| Time::new(n, 60).unwrap();
+        for ease in std::iter::successors(Some(Linear), |e| after(*e)) {
+            // A second long, so that nothing but the ease can make a jump of it.
+            let keys = [(0, 0.0, Linear), (60, 100.0, ease), (120, 100.0, Linear)].map(|(k, v, ease)| Keyframe { at: t(k), value: KeyValue::Number(v), ease });
+            let holds = value_at(&keys, t(59)).unwrap() == keys[0].value;
+            // From the frame before the key past it, and from the key's own frame back.
+            for (own, at) in [(58, 61), (60, 59), (62, 59)] {
+                let seen = value_at(&keys, this_side(&keys, t(own), t(at), t(2))).unwrap();
+                if holds {
+                    assert_eq!(seen, value_at(&keys, t(own)).unwrap(), "{ease:?} from {own} to {at}");
+                } else {
+                    assert_eq!(seen, value_at(&keys, t(at)).unwrap(), "{ease:?} from {own} to {at}");
+                }
+            }
+        }
     }
 
     #[test]

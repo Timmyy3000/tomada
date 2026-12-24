@@ -97,7 +97,8 @@ describe("add at the playhead, engine mode", () => {
     // One batch: one engine revision, so one undo step.
     expect(applied).toHaveLength(1);
     const ops = applied[0]!;
-    expect(ops.map((o) => o.op)).toEqual(["add_clip", "add_clip"]);
+    // An engine that keeps links is told that the two belong together.
+    expect(ops.map((o) => o.op).filter((o) => o !== "link_clips")).toEqual(["add_clip", "add_clip"]);
     const [pic, snd] = ops as Extract<EngineOp, { op: "add_clip" }>[];
     // V1 and A1 are busy at 0:00, so both go to the next track (V2, A2), which the engine can add.
     expect([pic!.stream, pic!.track, pic!.start]).toEqual(["video", 1, "0"]);

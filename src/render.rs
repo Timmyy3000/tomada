@@ -555,6 +555,8 @@ pub struct Renderer {
     bg_pipe: wgpu::RenderPipeline,
     plate_pipe: wgpu::RenderPipeline,
     acc_pipe: wgpu::RenderPipeline,
+    /// What the pixels of the coverage pass hold.
+    coverage: wgpu::TextureFormat,
     comp_pipe: wgpu::RenderPipeline,
     /// The composite, into a float layer with premultiplied alpha.
     layer_pipe: wgpu::RenderPipeline,
@@ -647,6 +649,19 @@ struct Batch {
     tiles: std::ops::Range<u32>,
 }
 
+/// What coverage is added up in, and what the device needs for it. Apple's chips round each sum of half floats another way
+/// than the others do: what the many edges of a row add and take away doesn't quite come back to nothing, and leaves a
+/// trace beside the shapes. Whole floats do, and Metal can blend them.
+fn coverage_format(adapter: &wgpu::Adapter) -> (wgpu::TextureFormat, wgpu::Features) {
+    use wgpu::TextureFormat::{R16Float, R32Float};
+    let needs = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    let blends = || adapter.get_texture_format_features(R32Float).flags.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
+    if adapter.get_info().backend == wgpu::Backend::Metal && adapter.features().contains(needs) && blends() {
+        return (R32Float, needs);
+    }
+    (R16Float, wgpu::Features::empty())
+}
+
 impl Renderer {
     /// Picks the best adapter: discrete, integrated, virtual, other, then CPU.
     /// `TOMADA_ADAPTER=<name substring>` forces one.
@@ -671,10 +686,12 @@ impl Renderer {
         });
         let adapter = adapters.into_iter().next().ok_or_else(|| err("no usable graphics adapter (Vulkan, DX12 or Metal)"))?;
         let info = adapter.get_info();
+        let marks = if crate::timing::on() { adapter.features() & Marks::NEEDS } else { wgpu::Features::empty() };
+        let (coverage, blends) = coverage_format(&adapter);
         let (device, queue) = pollster::block_on(adapter.request_device(
             &wgpu::DeviceDescriptor {
                 label: Some("tomada"),
-                required_features: if crate::timing::on() { adapter.features() & Marks::NEEDS } else { wgpu::Features::empty() },
+                required_features: marks | blends,
                 required_limits: wgpu::Limits::default(),
                 memory_hints: wgpu::MemoryHints::Performance,
             },
@@ -753,7 +770,7 @@ impl Renderer {
         let instanced = |stride: usize, attributes| wgpu::VertexBufferLayout { array_stride: stride as u64 * 4, step_mode: wgpu::VertexStepMode::Instance, attributes };
         let bg_pipe = pipeline("background", &tex_layout, "vs_full", "fs_bg", &[], list, F::Rgba8Unorm, None);
         let plate_pipe = pipeline("plate", &tex_layout, "vs_full", "fs_plate", &[], list, F::Rgba8Unorm, Some(over));
-        let acc_pipe = pipeline("coverage", &uniform_layout, "vs_acc", "fs_acc", &[instanced(SEG_FLOATS, &seg_attrs)], strip, F::R16Float, Some(wgpu::BlendState { color: add, alpha: add }));
+        let acc_pipe = pipeline("coverage", &uniform_layout, "vs_acc", "fs_acc", &[instanced(SEG_FLOATS, &seg_attrs)], strip, coverage, Some(wgpu::BlendState { color: add, alpha: add }));
         let comp_pipe = pipeline("composite", &tex_layout, "vs_comp", "fs_comp", &[instanced(TILE_FLOATS, &tile_attrs)], strip, F::Rgba8Unorm, Some(over));
         // Straight-alpha paint over a premultiplied layer leaves it premultiplied.
         let inverse = wgpu::BlendFactor::OneMinusSrcAlpha;
@@ -795,7 +812,7 @@ impl Renderer {
             software: info.device_type == wgpu::DeviceType::Cpu,
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
-        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, moving_pipes: Default::default(), smear_pipe: Default::default(), compiled: Default::default(), masks })
+        Ok(Renderer { asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, moving_pipes: Default::default(), smear_pipe: Default::default(), compiled: Default::default(), masks })
     }
 
     pub fn adapter(&self) -> &Adapter {
@@ -1048,7 +1065,7 @@ impl Renderer {
         }
 
         let out_tex = tex("out", w, h, F::Rgba8Unorm, U::RENDER_ATTACHMENT | U::COPY_SRC | U::TEXTURE_BINDING);
-        let acc_tex = tex("coverage", lw, lh, F::R16Float, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
+        let acc_tex = tex("coverage", lw, lh, self.coverage, U::RENDER_ATTACHMENT | U::TEXTURE_BINDING);
         let out_view = out_tex.create_view(&Default::default());
         let acc_view = acc_tex.create_view(&Default::default());
         let atlas_uniform = buffer("atlas", bytemuck::cast_slice(&[lw as f32, lh as f32, w as f32, h as f32, 0.0, 0.0, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);

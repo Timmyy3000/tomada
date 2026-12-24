@@ -128,3 +128,19 @@ describe("10D clip volume line", () => {
     expect(setup().container.querySelector("svg")!.hasAttribute("data-editable")).toBe(true);
   });
 });
+
+it("shows the course keyframes give a clip's volume, says so on a press, and changes nothing", () => {
+  const onCommit = vi.fn();
+  const onSelect = vi.fn();
+  const keyed: ClipLevels = { ...levels, keys: [{ at: 0, db: -20, ease: "linear" }, { at: 6, db: 0, ease: "linear" }] };
+  const { container } = render(<GainLine clipId="s1" levels={keyed} duration={6} pps={100} width={600} top={16} bottom={82} editable onCommit={onCommit} onSelect={onSelect} />);
+  expect([...container.querySelectorAll("[data-gain]")].map((e) => e.getAttribute("data-gain"))).toEqual(["keyed"]);
+  const line = container.querySelector("[data-gain]")!;
+  fireEvent.pointerDown(line, { button: 0, clientX: 100, clientY: 100, pointerId: 1 });
+  expect(screen.getByRole("status")).toHaveTextContent("Keyframes set this volume");
+  fireEvent.pointerMove(line, { clientX: 100, clientY: 60, pointerId: 1 });
+  fireEvent.pointerUp(line, { clientX: 100, clientY: 60, pointerId: 1 });
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(onCommit).not.toHaveBeenCalled();
+  expect(onSelect).toHaveBeenCalledOnce();
+});

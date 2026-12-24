@@ -5,7 +5,8 @@ import { EditorShell } from "../../../app/EditorShell";
 import { sequenceDuration, withLinked, type EditOp } from "../../../domain/edits";
 import { radiusTarget } from "../../../domain/properties";
 import type { LayerAct } from "../../../domain/layerEdits";
-import type { Project } from "../../../domain/types";
+import type { Clip, Project } from "../../../domain/types";
+import { captionTrack } from "../../../domain/captions";
 import { insertOps } from "../../../features/timeline/editMath";
 import { EngineClient, ENGINE_CONTRACT } from "../engineClient";
 import { EngineError, McpClient } from "../mcp";
@@ -733,7 +734,7 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     await fresh();
     const run = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
     const read = async () => (await a.openProject(project.id)).sequence.captions;
-    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none" } as const;
+    const style = { font: "DM Sans", weight: 600, size: 72, position: "bottom", background: "none", color: "#ffffff", outlineColor: "#000000", outline: 0 } as const;
     await run({
       type: "setCaptions",
       captions: {
@@ -781,6 +782,149 @@ describe.skipIf(!BIN)("engine client against the real engine (TOMADA_MCP)", { ti
     expect((await read())!.cues.map((c) => c.id)).toEqual(["q1", "q2"]);
     await run({ type: "setCaptions", captions: null });
     expect(await read()).toBeUndefined();
+  });
+
+  it("keeps which clips belong together, separates them and links them again (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return; // the pinned engine is older
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const of = (stream: "V" | "A") => project.sequence.clips.filter((c) => c.trackId.startsWith(stream)).sort((x, y) => x.start - y.start);
+    const starts = () => [of("V").map((c) => c.start), of("A").map((c) => c.start)];
+    const [v, s] = [of("V")[0]!, of("A")[0]!];
+    const together = () => of("V").every((c, i) => c.linkId !== undefined && c.linkId === of("A")[i]?.linkId);
+    expect(v.linkId).toMatch(/^linked-/);
+    expect(together()).toBe(true);
+    // Both named: each does what is said, once.
+    await apply({ type: "move", clipIds: [v.id, s.id], delta: 30 });
+    expect(starts()).toEqual([[30], [30]]);
+    // One named: it alone, and they stay a pair at their distance.
+    await apply({ type: "move", clipIds: [s.id], delta: 4 });
+    expect(starts()).toEqual([[30], [34]]);
+    expect(together()).toBe(true);
+    await apply({ type: "move", clipIds: [v.id, s.id], delta: -10 });
+    expect(starts()).toEqual([[20], [24]]);
+    await apply({ type: "trim", clipId: v.id, edge: "end", delta: -2 });
+    expect(of("V")[0]!.duration).toBe(v.duration - 2);
+    expect(of("A")[0]!.duration).toBe(s.duration);
+    // Separated, and nothing moves; also by their names they are no pair any more.
+    await apply({ type: "link", clipIds: [v.id, s.id], linked: false });
+    expect([of("V")[0]!.linkId, of("A")[0]!.linkId]).toEqual([undefined, undefined]);
+    expect(starts()).toEqual([[20], [24]]);
+    const { client: b } = await start();
+    expect((await b.openProject(project.id)).sequence.clips.every((c) => c.linkId === undefined)).toBe(true);
+    b.close();
+    await apply({ type: "link", clipIds: [v.id, s.id], linked: true });
+    expect(together()).toBe(true);
+    expect(starts()).toEqual([[20], [24]]);
+    // Split together: two pairs.
+    await apply({ type: "split", clipIds: [v.id], at: 34 });
+    expect(starts()).toEqual([[20, 34], [24, 34]]);
+    expect(together()).toBe(true);
+    expect(new Set(of("V").map((c) => c.linkId)).size).toBe(2);
+    await a.undo(project.id);
+    await a.undo(project.id);
+    project = await a.openProject(project.id);
+    expect(project.sequence.clips.every((c) => c.linkId === undefined)).toBe(true);
+  });
+
+  it("changes one of a pair on purpose, and believes the state over the names (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const [v, s] = ["V", "A"].map((stream) => project.sequence.clips.find((c) => c.trackId.startsWith(stream))!) as [Clip, Clip];
+    const now = (id: string) => project.sequence.clips.find((c) => c.id === id);
+    // An edge dragged with Alt.
+    await apply({ type: "batch", ops: [{ type: "trim", clipId: s.id, edge: "end", delta: -5 }] });
+    expect([now(v.id)!.duration, now(s.id)!.duration]).toEqual([v.duration, s.duration - 5]);
+    expect(now(v.id)!.linkId).toBe(now(s.id)!.linkId);
+    // To another track by itself, which then goes: the sound stays.
+    const row = { ...project.sequence.tracks.find((t) => t.id === "V1")!, id: "t-new", ref: "V2" };
+    await apply({ type: "batch", ops: [{ type: "insert", id: "low", clip: { trackId: "V1", assetId: clip().id, start: 200, sourceIn: 0, duration: 10 } }, { type: "addTrack", track: row, index: 0 }, { type: "move", clipIds: [v.id, s.id], delta: 0, tracks: { [v.id]: "t-new" } }] });
+    expect([now(v.id)!.trackId, now(s.id)!.trackId, now(s.id)!.start]).toEqual(["V2", "A1", 0]);
+    await apply({ type: "removeTrack", trackId: "V2" });
+    expect([now(v.id), now(s.id)?.linkId, !!now(s.id)]).toEqual([undefined, undefined, true]);
+    await a.undo(project.id);
+    project = await a.openProject(project.id);
+    expect(now(v.id)!.linkId).toBe(now(s.id)!.linkId);
+    // Alt+click and Delete.
+    await apply({ type: "delete", clipIds: [s.id] });
+    expect([!!now(v.id), !!now(s.id)]).toEqual([true, false]);
+    await a.undo(project.id);
+    // Separated by an agent: X and X-sound by their names, and no pair.
+    expect(s.id).toBe(`${v.id}-sound`);
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: project.id });
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: head_revision, ops: [{ op: "link_clips", clips: [v.id, s.id], linked: false }] });
+    project = await a.openProject(project.id);
+    expect([now(v.id)!.linkId, now(s.id)!.linkId]).toEqual([undefined, undefined]);
+    await apply({ type: "move", clipIds: [v.id], delta: 7 });
+    expect([now(v.id)!.start, now(s.id)!.start]).toEqual([7, 0]);
+  });
+
+  it("keeps the halves of a separated pair apart, and splits past a partner on a locked track (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return;
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const on = (stream: "V" | "A") => project.sequence.clips.filter((c) => c.trackId.startsWith(stream)).sort((x, y) => x.start - y.start);
+    const [v, s] = [on("V")[0]!, on("A")[0]!];
+    await apply({ type: "track", trackId: "A1", patch: { locked: true } });
+    await apply({ type: "split", clipIds: [v.id], at: 12 });
+    expect([on("V").length, on("A").length]).toEqual([2, 1]);
+    await a.undo(project.id);
+    await apply({ type: "track", trackId: "A1", patch: { locked: false } });
+    await apply({ type: "link", clipIds: [v.id, s.id], linked: false });
+    // Both at once, so that their second halves are X-12 and X-12-sound, at one place.
+    await apply({ type: "split", clipIds: [v.id, s.id], at: 12 });
+    expect([...on("V"), ...on("A")].map((c) => c.linkId)).toEqual([undefined, undefined, undefined, undefined]);
+    await apply({ type: "delete", clipIds: [on("A")[1]!.id] });
+    expect([on("V").length, on("A").length]).toEqual([2, 1]);
+  });
+
+  it("puts a pair an older agent made down as one with its first edit, and deletes one of two (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("link")) return;
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const mcp = new McpClient(t);
+    await mcp.initialize();
+    const status = () => mcp.callTool<{ head_revision: number; state: { timeline: { clips: { id: string; link?: string }[] } } }>("project_status", { project: project.id, detail: "full" });
+    const add = { op: "add_clip", media: clip().id, start: "20", source_in: "0", duration: "1/2" };
+    await mcp.callTool("edit_apply", { project: project.id, expected_revision: (await status()).head_revision, ops: [{ ...add, id: "vA", stream: "video", track: 0 }, { ...add, id: "aA", stream: "audio", track: 0 }] });
+    project = await a.openProject(project.id);
+    expect(project.sequence.clips.find((c) => c.id === "aA")!.linkId).toBe("link-vA");
+    // Moved apart they would no longer be found by their place: so they are put down as a pair.
+    project = { ...project, sequence: (await a.applyEdit(project.id, { type: "move", clipIds: ["aA"], delta: 6 })).sequence };
+    const pair = project.sequence.clips.filter((c) => c.id === "vA" || c.id === "aA");
+    expect(pair.map((c) => c.linkId)).toEqual([pair[0]!.linkId, pair[0]!.linkId]);
+    expect(pair[0]!.linkId).toMatch(/^linked-/);
+    const { sequence } = await a.applyEdit(project.id, { type: "delete", clipIds: ["aA"] });
+    expect(sequence.clips.map((c) => c.id)).toContain("vA");
+    expect(sequence.clips.find((c) => c.id === "vA")!.linkId).toBeUndefined();
+  });
+
+  it("gives captions a colour and an outline, all or one, and takes them away again (0.50.0)", async () => {
+    await fresh();
+    if (a.unsupported("captionLook")) return; // the pinned engine is older
+    const apply = async (op: EditOp) => (project = { ...project, sequence: (await a.applyEdit(project.id, op)).sequence });
+    const track = () => project.sequence.captions!;
+    const cues = [{ id: "q1", start: 0, end: 15, text: "One" }, { id: "q2", start: 15, end: 30, text: "Two" }];
+    await apply({ type: "setCaptions", captions: captionTrack(cues) });
+    await apply({ type: "captionStyle", patch: { color: "#ffd400" } });
+    await apply({ type: "captionStyle", patch: { outlineColor: "#cc0000", outline: 6 } });
+    await apply({ type: "captionStyle", cueId: "q2", patch: { outline: 0 } });
+    expect(track().style).toMatchObject({ color: "#ffd400", outlineColor: "#cc0000", outline: 6 });
+    expect(track().cues.map((c) => c.style)).toEqual([undefined, { outline: 0 }]);
+    await apply({ type: "captionStyle", cueId: "q2", patch: null });
+    expect(track().cues[1]!.style).toBeUndefined();
+    await apply({ type: "captionStyle", patch: { outline: 0 } });
+    await apply({ type: "captionStyle", patch: { color: "#ffffff" } });
+    expect(track().style).toMatchObject({ color: "#ffffff", outline: 0 });
+    await a.undo(project.id);
+    project = await a.openProject(project.id);
+    expect(track().style.color).toBe("#ffd400");
   });
 
   it("keeps a text's number and its words' times through every edit by hand (0.49.0)", async () => {

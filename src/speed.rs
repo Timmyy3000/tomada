@@ -10,6 +10,7 @@
 //! and those are: replay and undo know nothing of it.
 
 use crate::contract::{Clip, Code, Edge, Error, HoldSound, KeyEase, Op, Pitch, Result, State, Stream, Time, Timeline};
+use crate::footage::Behind;
 use crate::media::Index;
 use crate::links::{end, free_id, partners, source_ends, Step};
 use crate::state::AssetCheck;
@@ -89,8 +90,8 @@ pub(crate) fn check(c: &Clip) -> Result<()> {
     Ok(())
 }
 
-/// The edits `set_speed` comes to.
-pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<Vec<Step>> {
+/// The edits `set_speed` comes to, and what to say of them first.
+pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn AssetCheck) -> Result<(Vec<Step>, Vec<String>)> {
     let Op::SetSpeed { clip, speed, at, duration, sound, push, pitch } = op else { return Err(invalid("not a set_speed")) };
     let tl = state.timeline.as_ref().ok_or_else(|| invalid("this project has no timeline; create a project with frame_rate to place clips"))?;
     let c = tl.clips.iter().find(|c| c.id == *clip).ok_or_else(|| invalid(format!("no clip with id {clip:?}")))?;
@@ -98,7 +99,7 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
         if at.is_some() || sound.is_some() {
             return Err(invalid(format!("at and sound are for a frame that is held, with speed 0: {FREEZE}")));
         }
-        return change(tl, c, *speed, *duration, *pitch, *push);
+        return change(state, tl, c, *speed, *duration, *pitch, *push);
     }
     if pitch.is_some() {
         return Err(invalid("pitch is for sound that goes faster or slower; a held frame takes sound, on or pause"));
@@ -117,17 +118,27 @@ pub(crate) fn spread(state: &State, op: &Op, rev: i64, nth: usize, check: &dyn A
     if *at < c.start || *at > until {
         return Err(invalid(format!("clip {clip:?} covers {} .. {until} s; at {at} s it shows no frame to hold", c.start)));
     }
-    let mut made = Making { tl, clip: c, rev, nth, taken: Vec::new(), steps: Vec::new() };
+    let mut made = Making { state, tl, clip: c, rev, nth, taken: Vec::new(), steps: Vec::new(), said: Vec::new() };
     let hold = made.hold(*at, *lasts, check)?;
     match sound.unwrap_or(HoldSound::On) {
         HoldSound::On => made.over(hold, *push, check)?,
         HoldSound::Pause => made.between(hold, *push)?,
     }
-    Ok(made.steps)
+    Ok((made.steps, made.said))
+}
+
+/// What to say of sound whose pitch nobody asked about: it follows the speed.
+pub(crate) fn unasked_pitch(state: &State, op: &Op, steps: &[Step]) -> Option<String> {
+    let Op::SetSpeed { pitch: None, .. } = op else { return None };
+    let before = |id: &str| state.timeline.as_ref()?.clips.iter().find(|c| c.id == id)?.speed;
+    let made = steps.iter().filter_map(|s| if let Op::ReplaceClips { clips } = &s.op { Some(clips) } else { None }).flatten();
+    let sound = made.into_iter().find(|c| c.stream == Stream::Audio && c.paced() && c.speed != before(&c.id))?;
+    let pace = sound.pace().as_f64().abs();
+    Some(format!("the sound of clip {:?} is {} with its speed (pitch \"follow\"): keeping the pitch is not possible yet", sound.id, if pace > 1.0 { "higher" } else { "lower" }))
 }
 
 /// Another speed for a clip and those it is linked with, which stay in step.
-fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pitch: Option<Pitch>, push: bool) -> Result<Vec<Step>> {
+fn change(state: &State, tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pitch: Option<Pitch>, push: bool) -> Result<(Vec<Step>, Vec<String>)> {
     if c.still || c.holds() {
         return Err(invalid(format!("clip {:?} holds still, and has no speed: make it longer or shorter with trim_clip", c.id)));
     }
@@ -154,14 +165,13 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
             return Err(invalid(format!("clip {:?}, which is linked to {:?}, would start at {} s, before the timeline; move them later first", p.id, c.id, now.start)));
         }
         check(&now)?;
-        if now.stream == Stream::Audio && now.paced() && pitch != Some(Pitch::Follow) {
+        if now.stream == Stream::Audio && now.paced() && pitch.is_some_and(|p| p != Pitch::Follow) {
             return Err(invalid(format!("clip {:?} is sound, and at another speed only pitch \"follow\" is built yet: higher when faster, lower when slower. Give that, or for the picture alone unlink it with link_clips first", p.id)));
         }
         made.push(now);
     }
     let place = |p: &Clip| (p.stream, p.track);
-    let mut with: Vec<(&Clip, &Clip)> = Vec::new();
-    let mut later_by = None;
+    let mut goes: Option<(Behind, Time)> = None;
     if push {
         // What comes after them on their tracks goes along, all by the same: as the end of the picture does, so that
         // a cut stays one, or further where a sound that is longer needs it.
@@ -179,9 +189,10 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
                 }
             }
         }
-        with = along(tl, later);
-        later_by = Some(by);
+        let mine = |id: &str| group.iter().any(|p| p.id == id);
+        goes = Some((Behind::of_clip(state, c.group.as_deref(), later, end(shown)?, mine), by));
     }
+    let with: &[(&Clip, &Clip)] = goes.as_ref().map_or(&[], |(b, _)| &b.with);
     let stay: Vec<&Clip> = tl.clips.iter().filter(|o| !group.iter().any(|p| p.id == o.id) && !with.iter().any(|(p, _)| p.id == o.id)).collect();
     for now in &made {
         let until = end(now)?;
@@ -192,12 +203,16 @@ fn change(tl: &Timeline, c: &Clip, speed: Option<Time>, lasts: Option<Time>, pit
         let short = until.minus(o.start)?;
         return Err(invalid(format!("clip {:?} would last {} s and needs {short} s more room before clip {:?} at {} s. Give push true to move the later clips along, or a duration that fits", now.id, now.duration, o.id, o.start)));
     }
-    if let Some(by) = later_by.filter(|by| !by.is_zero()) {
+    let (mut steps, mut said) = (Vec::new(), Vec::new());
+    if let Some((behind, by)) = goes.as_ref().filter(|(_, by)| !by.is_zero()) {
         let stay: Vec<&Clip> = stay.into_iter().chain(&made).collect();
-        let moved = moved(&with, by, &stay)?;
+        let moved = moved(with, *by, &stay)?;
         made.extend(moved);
+        steps.extend(behind.beside(state, *by).map(|op| Step { op, partner: None }));
+        said.extend(behind.told_of_clip(&c.id, *by));
     }
-    Ok(vec![Step { op: Op::ReplaceClips { clips: made }, partner: None }])
+    steps.insert(0, Step { op: Op::ReplaceClips { clips: made }, partner: None });
+    Ok((steps, said))
 }
 
 /// `later` and all they are linked with, wherever that is: each with the one it goes along with.
@@ -297,6 +312,7 @@ fn scaled(p: &Clip, about: Time, by: Time) -> Result<Clip> {
 }
 
 struct Making<'a> {
+    state: &'a State,
     tl: &'a Timeline,
     clip: &'a Clip,
     rev: i64,
@@ -304,6 +320,7 @@ struct Making<'a> {
     /// Ids that are given away already.
     taken: Vec<String>,
     steps: Vec<Step>,
+    said: Vec<String>,
 }
 
 impl Making<'_> {
@@ -448,11 +465,15 @@ impl Making<'_> {
         let moves = |p: &Clip| end(p).is_ok_and(|e| e > from);
         let tracks: Vec<(Stream, u32)> = std::iter::once(self.clip).chain(partners(self.tl, self.clip).filter(|p| !behind.is_empty() && moves(p))).map(|p| (p.stream, p.track)).collect();
         let later: Vec<&Clip> = self.tl.clips.iter().filter(|o| !mine(&o.id) && o.start >= from && tracks.contains(&(o.stream, o.track))).collect();
+        let mut beside = None;
         if push {
-            let with = along(self.tl, later);
+            let goes = Behind::of_clip(self.state, self.clip.group.as_deref(), later, from, mine);
+            let with = &goes.with;
             let stay: Vec<&Clip> = self.tl.clips.iter().filter(|o| !behind.contains(&o.id) && !with.iter().any(|(p, _)| p.id == o.id)).chain([hold]).collect();
-            moved(&with, by, &stay)?;
+            moved(with, by, &stay)?;
             behind.extend(with.iter().map(|(p, _)| p.id.clone()));
+            beside = goes.beside(self.state, by);
+            self.said.extend(goes.told_of_clip(&self.clip.id, by));
         } else {
             for o in later {
                 // Up to where the clip and its partners reach on that track, without the hold.
@@ -466,6 +487,9 @@ impl Making<'_> {
         }
         if !behind.is_empty() {
             self.step(Op::ShiftClips { clips: behind, by });
+        }
+        if let Some(op) = beside {
+            self.step(op);
         }
         Ok(())
     }

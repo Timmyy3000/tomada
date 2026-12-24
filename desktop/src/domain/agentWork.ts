@@ -132,6 +132,7 @@ function newKeys(was: readonly KeyTrack[] = [], is: readonly KeyTrack[] = []): F
 /** What of a clip is louder or quieter, and by how much when that is one number. */
 function newLevel(a: Clip, b: Clip, fps: number): { mark: Mark; by?: number } {
   const whole = (b.levels?.gainDb ?? 0) - (a.levels?.gainDb ?? 0) || (b.sound?.volumeDb ?? 0) - (a.sound?.volumeDb ?? 0);
+  if (!same(a.levels?.keys ?? [], b.levels?.keys ?? [])) return { mark: { level: true } };
   if (whole) return { mark: { level: true }, by: whole };
   const [was, is] = [a.levels?.gains ?? [], b.levels?.gains ?? []];
   const fresh = is.filter((g) => !was.some((h) => same(g, h)));

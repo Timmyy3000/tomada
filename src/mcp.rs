@@ -13,18 +13,18 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// What a client is told once, when it connects. Claude Code cuts this at
 /// 4,096 characters, so what matters most comes first, and what a tool or an
 /// operation says of itself is not said here.
-const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. \
+const INSTRUCTIONS: &str = "To cut, trim, join, mix or put anything over video or audio files here, use these tools, not ffmpeg: the edit stays in a .toma project that can be undone and changed by hand, and render_range writes the finished file. guide has how-tos, and what to tell people when something fails. \
 Converting or inspecting a file needs no project: ffmpeg is fine.\n\
-Paths are relative to the workspace root. When the person names a file or folder, start with that: app_session is only for the project they have open in the Tomada app, when they name none.\n\
+Paths are relative to the workspace root. Start with the file or folder the person names; app_session is only for the project they have open in the Tomada app, when they name none.\n\
 START: project_create, with frame_rate for anything that plays; for a project that exists, project_status with detail=start says what is in it and which fonts and effects there are. \
 media_import video, sound and pictures, asset_import fonts and SVGs. Then edit_apply, all ops of a step in one batch: it commits whole or not at all. An op that changes something changes only the fields given. \
 Each call names the revision it expects; on stale_revision read project_status and retry. Times are exact seconds, an integer or a fraction string such as \"1/5\", never a decimal; a frame is 1/frame_rate.\n\
-LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film. After an edit only changed frames are redrawn.\n\
+LOOK: render_png shows one frame in its reply, render_sheet many at once, and the layers in edit_apply's reply say where things landed. render_range to .mp4 is the finished film.\n\
 CUTS: add_clip with sound true places a file's picture and its sound, linked: an edit of one is one of both. To take out a middle part, add the parts to keep one after the other, each with its source_in, or split_clip, remove_clip and move_clip. \
 add_transition dissolves over a cut, or opens it in blocks (block_wipe). media_silences and media_peaks find pauses and speech; timeline_inspect lists exact frames, samples and warnings.\n\
-PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). A photo or logo (PNG, JPEG, WebP) is a clip as long as you like: the logo on a higher track, small with set_transform. \
+PICTURE: the video clip on the highest track is on top; set_transform scales, moves, turns or fades it, so the tracks below show (picture in picture). A photo or logo is a clip as long as you like: the logo on a higher track, small with set_transform. \
 set_mask shows part of a clip by a shape or a matte; matte_make cuts people out and gives the matte.\n\
-TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled one by name. It is one line; change its words with edit_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
+TEXT: add_text needs a font: with none given, \"DM Sans 700\" or another bundled one by name. It is one line; change its words with update_text, and name parts with set_range. Words that come one by one stay one layer, with word_times; a number that counts is number with keys of property number.\n\
 SHAPES: add_vector takes path data with a fill for a bar, panel or circle of your own, or places an imported SVG; update_path changes one path.\n\
 MOTION: give a layer start and duration, then set_keyframes for position, scale, rotation or opacity, as for a clip; ease spring or back overshoots and settles. \
 set_motion moves letters one by one (stagger), draws strokes (trim) and zooms on a letter (camera).\n\
@@ -114,6 +114,10 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
                 Ok(request) => ws.execute(request),
                 Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {}", misfit(name, &params["arguments"], &e)))),
             };
+            // Text to read, not data: as it is, and once.
+            if let ("guide", Ok(guide)) = (name, &outcome) {
+                return Some(reply(&id, json!({ "content": [{ "type": "text", "text": guide["text"] }], "isError": false })));
+            }
             call_reply(&id, outcome)
         }
         other => failure(&id, -32601, format!("method {other:?} is not supported")),
@@ -584,7 +588,7 @@ mod tests {
             }
             let request = serde_json::from_value::<Request>(json!({ "tool": t["name"], "args": args }));
             assert!(request.is_ok(), "{}: every schema property is a request field: {:?}", t["name"], request.err());
-            for required in t["inputSchema"]["required"].as_array().unwrap() {
+            for required in t["inputSchema"]["required"].as_array().into_iter().flatten() {
                 let mut fewer = args.clone();
                 fewer.remove(required.as_str().unwrap());
                 assert!(serde_json::from_value::<Request>(json!({ "tool": t["name"], "args": fewer })).is_err(), "{}: {required} is required", t["name"]);

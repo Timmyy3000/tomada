@@ -160,7 +160,7 @@ fn effect(uv: vec2f) -> vec4f {
 | | |
 | --- | --- |
 | `blur` | A Gaussian, drawn by the engine itself. |
-| `colour_adjust` | `exposure` in stops, `temperature` (-3 to 3) and `tint` (-1 to 1) for white balance, `contrast` and `saturation` as multiples. At its defaults it changes nothing. For skin that is too red, take `tint` a little below 0, `temperature` too if it is also orange, then `saturation` a little below 1. |
+| `colour_adjust` | `exposure` in stops, `temperature` (-3 to 3; 0.3 is mild, 1 strong) and `tint` (-1 to 1) for white balance, `contrast` and `saturation` as multiples. At its defaults it changes nothing. For skin that is too red, take `tint` a little below 0, `temperature` too if it is also orange, then `saturation` a little below 1. |
 | `glow` | Light round words and graphics, or from the bright parts of footage. `radius`, `strength`, `tint`, and `threshold`: 0 lets all of it glow, about 0.6 only highlights. |
 | `soft_shadow` | A shadow behind words and graphics, and behind a clip that is smaller than the frame. `radius`, `offset` with `x` and `y`, `opacity` and `color`; in white, with no offset, a light edge round dark words. |
 | `block_wipe` | A transition: the next picture opens through a grid of blocks. `blocks` across the frame, `direction` (`right`, `left`, `down`, `up`, `outward`), `scatter` for how far from in order, and `overlap` for how long each takes. |

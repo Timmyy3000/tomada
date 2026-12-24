@@ -1,4 +1,4 @@
-import type { ClipLevels, LevelChange } from "../../domain/mix";
+import { clipDbAt, type ClipLevels, type LevelChange } from "../../domain/mix";
 
 /*
  * 10D clip volume line (UX, Alpha-UX/10D/index.md): gain in dB down the waveform band. t is the distance down the band
@@ -46,6 +46,8 @@ const amp = (db: number) => 10 ** (db / 20);
 const dbOf = (a: number) => 20 * Math.log10(a);
 /** Points each ramp is drawn with: the engine's ramp is a straight line of amplitude, a curve in dB. */
 const RAMP_STEPS = 8;
+/** Points between two level keys, for the shape of their ease. */
+const KEY_STEPS = 24;
 
 /**
  * The line in clip seconds and dB: the clip's gain, and each level change on top of it (its plateau at clip + change),
@@ -53,6 +55,7 @@ const RAMP_STEPS = 8;
  * and master are not on it.
  */
 export function gainPoints(lv: ClipLevels, duration: number): [sec: number, db: number][] {
+  if (lv.keys) return keyedPoints(lv, lv.keys, duration);
   const base = lv.gainDb;
   const pts: [number, number][] = [[0, base]];
   for (const g of lv.gains) {
@@ -67,6 +70,22 @@ export function gainPoints(lv: ClipLevels, duration: number): [sec: number, db: 
   }
   pts.push([duration, base]);
   return pts;
+}
+
+/** The same where keys set the clip's level: their course, with the level changes on top. */
+function keyedPoints(lv: ClipLevels, keys: NonNullable<ClipLevels["keys"]>, duration: number): [number, number][] {
+  const flat = gainPoints({ gains: lv.gains, fadeIn: 0, fadeOut: 0, gainDb: 0 }, duration);
+  const between = keys.slice(1).flatMap((k, i) => Array.from({ length: KEY_STEPS }, (_, n) => keys[i]!.at + ((k.at - keys[i]!.at) * n) / KEY_STEPS));
+  const own = [...between, keys.at(-1)!.at].filter((s) => s > 0 && s < duration);
+  /** What the level changes come to at `s`, on the straight pieces of their own line. */
+  const change = (s: number) => {
+    const j = flat.findIndex(([x]) => x > s);
+    const [[x0, y0], [x1, y1]] = [flat[j - 1]!, flat[j]!];
+    return y0 + ((s - x0) / (x1 - x0)) * (y1 - y0);
+  };
+  return [...flat, ...own.filter((s) => !flat.some(([x]) => x === s)).map((s): [number, number] => [s, change(s)])]
+    .sort((p, q) => p[0] - q[0])
+    .map(([s, db]) => [s, db + clipDbAt(lv, s)]);
 }
 
 /**
