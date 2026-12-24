@@ -477,6 +477,20 @@ describe("an edit while the sound plays", () => {
     expect(ctx.started.every((n) => n.rev === 2)).toBe(true);
   });
 
+  it("and another within its last 40 ms: what the first one ended stays ended, and never two mixes at once", async () => {
+    const { ctx, src, s, go, t0 } = await playing();
+    s.change(like(2, "b"));
+    while (src.pending.length) await src.answer();
+    // The first change is 20 ms from the speaker still.
+    ctx.currentTime += 0.02;
+    s.change(like(3, "c"));
+    while (src.pending.length) await src.answer();
+    await go(t0 + 4);
+    const all = heard(ctx).sort((a, b) => a.at - b.at);
+    for (let i = 1; i < all.length; i++) expect(all[i]!.at).toBeGreaterThanOrEqual(all[i - 1]!.end - 1e-9);
+    expect(all.at(-1)!.rev).toBe(3);
+  });
+
   it("that leaves the film shorter than the playhead ends it there", async () => {
     const { ctx, src, s, go, t0 } = await playing();
     s.change(like(2, "b", 1));

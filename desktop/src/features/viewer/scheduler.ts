@@ -195,8 +195,9 @@ export class Scheduler {
     if (end < pin.total && end - at < w / 2) return this.cross(turn, pin, 2 * (now - asked));
     const run = this.runs.at(-1)!;
     const when = Math.max(now, run.t0 + (at - run.s0) / this.ctx.sampleRate);
-    // One that would start later never does. Each drops itself when it ends.
-    for (const p of this.placed) p.node.stop(when);
+    // One that would start later never does. Each drops itself when it ends. One that ends before that, by itself or by
+    // the change before this, is left alone: told again, it would go on until then, beside what has come in its place.
+    for (const p of this.placed) if (p.end > at) p.node.stop(when);
     const before = this.placed;
     this.placed = before.map((p) => ({ ...p, end: Math.min(p.end, at) }));
     const g2 = ++this.generation;
