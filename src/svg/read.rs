@@ -39,7 +39,6 @@ const XLINK: &str = "http://www.w3.org/1999/xlink";
 /// Properties that would change the picture and are not drawn.
 /// `(name, the one value that is harmless)`.
 const REFUSED: &[(&str, &str)] = &[
-    ("mask", "none"),
     ("filter", "none"),
     ("marker", "none"),
     ("marker-start", "none"),
@@ -121,7 +120,12 @@ enum Corner {
 struct Own {
     pass: Inherited,
     opacity: f64,
+    /// Its mask shows in this part of the box round all it draws, which is not known yet: x, y, width and height.
+    within: Option<[f64; 4]>,
 }
+
+/// A mask that is no clip path in other words.
+const NO_MASK: &str = "is not supported: a mask is drawn when all in it is solid white, or solid in any colour with mask-type alpha, without strokes, gradients or opacity";
 
 /// A number, or one of px.
 fn user_units(value: &str) -> Option<f64> {
@@ -199,6 +203,14 @@ fn parse_transform(value: &str) -> Result<Affine> {
 
 fn is_selector(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+}
+
+/// A rectangle to cut with: x, y, width and height. Without a size nothing is in it.
+fn window([x, y, w, h]: [f64; 4]) -> Arc<ClipParts> {
+    if !(w > 0.0 && h > 0.0) {
+        return Arc::default();
+    }
+    Arc::new(vec![(vec![Cmd::Move(x, y), Cmd::Line(x + w, y), Cmd::Line(x + w, y + h), Cmd::Line(x, y + h), Cmd::Close], IDENTITY, false)])
 }
 
 struct Reader<'a, 'd> {
@@ -820,53 +832,178 @@ impl<'a, 'd> Reader<'a, 'd> {
             if WORDS.contains(&child.tag_name().name()) {
                 continue;
             }
-            // Of the element, and for a <use> of what it refers to.
-            let mut own = |node: Node<'a, 'd>| -> Result<(Rc<Known<'a, 'd>>, Affine)> {
-                let known = self.know(node)?;
-                if let Some((key, _)) = ["clip-path", "mask", "filter"].iter().find_map(|k| known.get(k).filter(|v| *v != "none").map(|v| (k, v))) {
-                    return Err(unsupported(format!("{key} on <{}> at {} is not supported inside a <clipPath>", node.tag_name().name(), self.place(node))));
-                }
-                let transform = known.get("transform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| self.at(node, e))?;
-                Ok((known, transform))
-            };
-            let (mut known, mut transform) = own(child)?;
-            let (mut shape, mut rule) = (child, None);
-            let shown = |k: &Known| k.get("display") != Some("none") && k.get("visibility").is_none_or(|v| v == "visible" || v == "inherit");
-            let mut visible = shown(&known);
-            if child.tag_name().name() == "use" {
-                let by = [1.0, 0.0, 0.0, 1.0, known.get("x").map_or(Ok(0.0), |v| self.length(child, "x", v, Along::X))?, known.get("y").map_or(Ok(0.0), |v| self.length(child, "y", v, Along::Y))?];
-                shape = self.target(child, "href", known.href.unwrap_or("#"))?;
-                let (inner, its) = {
-                    let known = self.know(shape)?;
-                    if let Some(key) = ["clip-path", "mask", "filter"].into_iter().find(|k| known.get(k).is_some_and(|v| v != "none")) {
-                        return Err(unsupported(format!("{key} on <{}> at {} is not supported inside a <clipPath>", shape.tag_name().name(), self.place(shape))));
-                    }
-                    let its = known.get("transform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| self.at(shape, e))?;
-                    (known, its)
-                };
-                // What it draws is in the <use>, not in where it stands.
-                rule = inner.get("clip-rule").filter(|v| *v != "inherit").map(Arc::from);
-                visible &= shown(&inner);
-                (known, transform) = (inner, compose(transform, compose(by, its)));
-            }
-            let name = shape.tag_name().name();
-            if !["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"].contains(&name) {
-                return Err(unsupported(format!("<{name}> at {} is not supported inside a <clipPath>; paths and simple shapes are", self.place(child))));
-            }
-            self.data += known.d.or(known.points).map_or(0, str::len);
-            if parts.len() == MAX_CLIPS || self.data > MAX_DATA {
-                return Err(unsupported(format!("<clipPath> at {} has more than {MAX_CLIPS} shapes, or longer ones than are drawn", self.place(node))));
-            }
-            let Some(d) = self.shape(shape, &known)?.filter(|_| visible) else { continue };
-            let rule = match rule {
-                Some(rule) => Some(rule),
+            let Some((shape, known, transform)) = self.solid(child, "clipPath")? else { continue };
+            // What a <use> draws is in it, not in where that stands.
+            let rule = match known.get("clip-rule").filter(|v| shape != child && *v != "inherit") {
+                Some(rule) => Some(Arc::from(rule)),
                 None => self.passed(child, "clip-rule")?,
             };
-            parts.push((parse_path(&d).map_err(|e| self.at(shape, e))?, transform, rule.as_deref() == Some("evenodd")));
+            self.solid_part(node, shape, &known, transform, rule.as_deref() == Some("evenodd"), &mut parts)?;
         }
         let parts = Arc::new(parts);
         self.clips.insert(node.id(), parts.clone());
         Ok(parts)
+    }
+
+    /// The shape that a child of a `<clipPath>` or a `<mask>` is, or that its
+    /// `<use>` refers to, and where it goes. `None`: it is not shown.
+    #[allow(clippy::type_complexity)]
+    fn solid(&mut self, child: Node<'a, 'd>, of: &str) -> Result<Option<(Node<'a, 'd>, Rc<Known<'a, 'd>>, Affine)>> {
+        let own = |reader: &mut Self, node: Node<'a, 'd>| -> Result<(Rc<Known<'a, 'd>>, Affine)> {
+            let known = reader.know(node)?;
+            if let Some(key) = ["clip-path", "mask", "filter"].into_iter().find(|k| known.get(k).is_some_and(|v| v != "none")) {
+                return Err(unsupported(format!("{key} on <{}> at {} is not supported inside a <{of}>", node.tag_name().name(), reader.place(node))));
+            }
+            let transform = known.get("transform").map_or(Ok(IDENTITY), parse_transform).map_err(|e| reader.at(node, e))?;
+            Ok((known, transform))
+        };
+        let shown = |k: &Known| k.get("display") != Some("none") && k.get("visibility").is_none_or(|v| v == "visible" || v == "inherit");
+        let (mut known, mut transform) = own(self, child)?;
+        let (mut shape, mut visible) = (child, shown(&known));
+        if child.tag_name().name() == "use" {
+            let by = [1.0, 0.0, 0.0, 1.0, known.get("x").map_or(Ok(0.0), |v| self.length(child, "x", v, Along::X))?, known.get("y").map_or(Ok(0.0), |v| self.length(child, "y", v, Along::Y))?];
+            shape = self.target(child, "href", known.href.unwrap_or("#"))?;
+            let (inner, its) = own(self, shape)?;
+            visible &= shown(&inner);
+            (known, transform) = (inner, compose(transform, compose(by, its)));
+        }
+        let name = shape.tag_name().name();
+        if !["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"].contains(&name) {
+            return Err(unsupported(format!("<{name}> at {} is not supported inside a <{of}>; paths and simple shapes are", self.place(child))));
+        }
+        Ok(visible.then_some((shape, known, transform)))
+    }
+
+    /// Add such a shape to those of `node`.
+    fn solid_part(&mut self, node: Node, shape: Node<'a, 'd>, known: &Known<'a, 'd>, transform: Affine, even_odd: bool, parts: &mut ClipParts) -> Result<()> {
+        self.data += known.d.or(known.points).map_or(0, str::len);
+        if parts.len() == MAX_CLIPS || self.data > MAX_DATA {
+            return Err(unsupported(format!("<{}> at {} has more than {MAX_CLIPS} shapes, or longer ones than are drawn", node.tag_name().name(), self.place(node))));
+        }
+        if let Some(d) = self.shape(shape, known)? {
+            parts.push((parse_path(&d).map_err(|e| self.at(shape, e))?, transform, even_odd));
+        }
+        Ok(())
+    }
+
+    /// The shapes of a `<mask>` that shows all of what is in them and nothing
+    /// else, which is how drawing programs write a clip path.
+    fn mask_parts(&mut self, node: Node<'a, 'd>) -> Result<Arc<ClipParts>> {
+        if let Some(known) = self.clips.get(&node.id()) {
+            return Ok(known.clone());
+        }
+        let alpha = match self.know(node)?.get("mask-type") {
+            None | Some("luminance") => false,
+            Some("alpha") => true,
+            Some(other) => return Err(unsupported(format!("mask-type={other:?} at {} is not luminance or alpha", self.place(node)))),
+        };
+        let mut parts = ClipParts::new();
+        for child in self.know(node)?.children.iter().copied() {
+            self.work.take(16)?;
+            if WORDS.contains(&child.tag_name().name()) || DEFINITIONS.contains(&child.tag_name().name()) {
+                continue;
+            }
+            let Some((shape, known, transform)) = self.solid(child, "mask")? else { continue };
+            // As it is painted: by itself, or as what it is in has it.
+            let mut painted = |name: &'static str| -> Result<Option<Arc<str>>> {
+                match known.get(name).filter(|v| shape != child && *v != "inherit") {
+                    Some(own) => Ok(Some(Arc::from(own))),
+                    None => self.passed(child, name),
+                }
+            };
+            let (fill, stroke, seen, rule, current) = (painted("fill")?, painted("stroke")?, painted("fill-opacity")?, painted("fill-rule")?, painted("color")?);
+            let whole = |v: Option<&str>| v.is_none_or(|v| v == "inherit" || part(v).is_some_and(|v| v >= 1.0));
+            let opaque = whole(seen.as_deref()) && whole(known.get("opacity")) && whole(self.know(child)?.get("opacity"));
+            let current = current.map_or(Current::Color([0, 0, 0]), Current::Unread);
+            // Of a gradient no colour can be read.
+            let color = Self::color(fill.as_deref().unwrap_or("black"), &current).ok();
+            let solid = match color {
+                Some(Some(rgb)) => opaque && (alpha || rgb == [255; 3]),
+                Some(None) => true,
+                None => false,
+            };
+            if !solid || stroke.is_some_and(|s| &*s != "none") {
+                return Err(unsupported(format!("<mask> at {} {NO_MASK}", self.place(node))));
+            }
+            if color.flatten().is_some() {
+                self.solid_part(node, shape, &known, transform, rule.as_deref() == Some("evenodd"), &mut parts)?;
+            }
+        }
+        let parts = Arc::new(parts);
+        self.clips.insert(node.id(), parts.clone());
+        Ok(parts)
+    }
+
+    /// Add what `mask` says to `clips`, as [`Reader::clip`] does. Gives the part
+    /// of its box that a group shows in, which is known once all in it is drawn.
+    fn mask(&mut self, node: Node<'a, 'd>, value: &str, to: Affine, single: bool, clips: &mut Arc<Vec<ClipPath>>) -> Result<Option<[f64; 4]>> {
+        if value == "none" || value == "inherit" {
+            return Ok(None);
+        }
+        let there = match Self::url(value) {
+            Some((reference, "")) => self.target(node, "mask", reference)?,
+            _ => return Err(unsupported(format!("mask={value:?} on <{}> at {} is not supported; url(#id) of a <mask> in the file is", node.tag_name().name(), self.place(node)))),
+        };
+        if there.tag_name().name() != "mask" {
+            return Err(unsupported(format!("mask on <{}> at {} refers to a <{}>, not a <mask>", node.tag_name().name(), self.place(node), there.tag_name().name())));
+        }
+        let known = self.know(there)?;
+        self.work.take(16 + clips.len() as u64)?;
+        if let Some(key) = ["clip-path", "mask"].into_iter().find(|k| known.get(k).is_some_and(|v| v != "none")) {
+            return Err(unsupported(format!("{key} on <mask> at {} is not supported", self.place(there))));
+        }
+        let of_box = |name: &str, or: bool| match known.get(name) {
+            None => Ok(or),
+            Some("userSpaceOnUse") => Ok(false),
+            Some("objectBoundingBox") => Ok(true),
+            Some(other) => Err(unsupported(format!("{name}={other:?} at {} is not objectBoundingBox or userSpaceOnUse", self.place(there)))),
+        };
+        let (held, counted) = (of_box("maskUnits", true)?, of_box("maskContentUnits", false)?);
+        if counted && !single {
+            return Err(unsupported(format!("maskContentUnits=\"objectBoundingBox\" at {} is not supported for a <{}>", self.place(there), node.tag_name().name())));
+        }
+        let parts = self.mask_parts(there)?;
+        self.cut(node, ClipPath { parts, to, of_box: counted }, clips)?;
+        // It shows in a part of the canvas only: without a word a tenth more than the box to every side.
+        let mut area = [0.0; 4];
+        for (i, (name, or, along)) in [("x", "-10%", Along::X), ("y", "-10%", Along::Y), ("width", "120%", Along::X), ("height", "120%", Along::Y)].into_iter().enumerate() {
+            let value = known.frame[i].unwrap_or(or);
+            self.work.take(value.len() as u64)?;
+            area[i] = if held { part(value).filter(|v| v.abs() <= 1.0e6).ok_or_else(|| unsupported(format!("{name}={value:?} on <mask> at {} is not a number or a percentage", self.place(there))))? } else { self.length(there, name, value, along)? };
+        }
+        if held && !single {
+            return Ok(Some(area));
+        }
+        self.cut(node, ClipPath { parts: window(area), to, of_box: held }, clips)?;
+        Ok(None)
+    }
+
+    /// Cut all from `from` on to a part of the box round it, in the units of a group that `to` puts on the viewBox.
+    fn hold(&mut self, node: Node, from: usize, [x, y, w, h]: [f64; 4], to: Affine) -> Result<()> {
+        let covers = x <= 0.0 && y <= 0.0 && x + w >= 1.0 && y + h >= 1.0;
+        // The box is round the fills: only a stroke gets out of it.
+        if covers && self.paths[from..].iter().all(|p| p.stroke.is_none()) {
+            return Ok(());
+        }
+        let Some(back) = crate::shutter::inverse(to) else { return Ok(()) };
+        let mut all: Option<Rect> = None;
+        for p in &self.paths[from..] {
+            self.work.take(4 * p.d.len() as u64)?;
+            let b = bounds(&moved(&parse_path(&p.d)?, compose(back, p.transform)));
+            if b.x1 >= b.x0 {
+                all = Some(all.map_or(b, |a| Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }));
+            }
+        }
+        let Some(b) = all else { return Ok(()) };
+        let (across, down) = (b.x1 - b.x0, b.y1 - b.y0);
+        let parts = window([b.x0 + x * across, b.y0 + y * down, w * across, h * down]);
+        for i in from..self.paths.len() {
+            let mut clips = std::mem::take(&mut self.paths[i].clips);
+            self.work.take(16 + clips.len() as u64)?;
+            self.cut(node, ClipPath { parts: parts.clone(), to, of_box: false }, &mut clips)?;
+            self.paths[i].clips = clips;
+        }
+        Ok(())
     }
 
     /// Add what `clip-path` says to `clips`. `to`: from the element's units to
@@ -943,7 +1080,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             }
             if let Some((_, harmless)) = REFUSED.iter().find(|(name, _)| name == key) {
                 if value != *harmless {
-                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {} is not supported; nothing is masked, filtered or blended", here())));
+                    return Err(unsupported(format!("{key}={value:?} on <{name}> at {} is not supported; nothing is filtered or blended", here())));
                 }
                 continue;
             }
@@ -1010,7 +1147,11 @@ impl<'a, 'd> Reader<'a, 'd> {
         if let Some(value) = known.get("clip-path") {
             self.clip(node, value, pass.transform, single, &mut pass.clips)?;
         }
-        Ok(Some(Own { pass, opacity }))
+        let within = match known.get("mask") {
+            Some(value) => self.mask(node, value, pass.transform, single, &mut pass.clips)?,
+            None => None,
+        };
+        Ok(Some(Own { pass, opacity, within }))
     }
 
     /// Everything an element draws, in paint order. `on`: the elements it is in as
@@ -1046,7 +1187,7 @@ impl<'a, 'd> Reader<'a, 'd> {
             if on.contains(&there.id()) {
                 return Err(invalid(format!("<use> at {} draws itself", self.place(node))));
             }
-            let mut pass = own.pass;
+            let mut pass = own.pass.clone();
             if there.tag_name().name() == "symbol" {
                 // Shown where it says, in as much room as the <use> has for it, or it for itself, or all there is.
                 let its = self.know(there)?;
@@ -1057,8 +1198,7 @@ impl<'a, 'd> Reader<'a, 'd> {
                     return Ok(());
                 }
                 if its.get("overflow") != Some("visible") {
-                    let window = vec![Cmd::Move(0.0, 0.0), Cmd::Line(w, 0.0), Cmd::Line(w, h), Cmd::Line(0.0, h), Cmd::Close];
-                    self.cut(node, ClipPath { parts: Arc::new(vec![(window, IDENTITY, false)]), to: pass.transform, of_box: false }, &mut pass.clips)?;
+                    self.cut(node, ClipPath { parts: window([0.0, 0.0, w, h]), to: pass.transform, of_box: false }, &mut pass.clips)?;
                 }
             }
             on.push(node.id());
@@ -1081,6 +1221,9 @@ impl<'a, 'd> Reader<'a, 'd> {
                 self.draw(*child, &own.pass, false, on)?;
             }
             on.pop();
+        }
+        if let Some(area) = own.within {
+            self.hold(node, from, area, own.pass.transform)?;
         }
         if own.opacity != 1.0 {
             self.fade(node, from, own.opacity)?;
@@ -1125,7 +1268,7 @@ impl<'a, 'd> Reader<'a, 'd> {
         if let Some(d) = &d {
             parse_path(d).map_err(|e| invalid(format!("<{name}> at {}: {}", self.place(node), e.message)))?;
         }
-        let Some(Own { pass: own, opacity }) = self.own(node, known, parent, true, IDENTITY)? else { return Ok(()) };
+        let Some(Own { pass: own, opacity, .. }) = self.own(node, known, parent, true, IDENTITY)? else { return Ok(()) };
         let Some(d) = d.filter(|_| own.visible) else { return Ok(()) };
         if self.paths.len() == MAX_PATHS {
             return Err(invalid(format!("the SVG has more than {MAX_PATHS} paths")));
@@ -1309,6 +1452,8 @@ mod tests {
             (format!("<image href='a.png'/>{rect}"), Code::Unsupported, "media_import"),
             (r##"<pattern id="p"/><rect width="1" height="1" fill="url(#p)"/>"##.into(), Code::Unsupported, "<pattern>"),
             (r##"<rect width="1" height="1" mask="url(#m)"/>"##.into(), Code::Unsupported, "mask"),
+            (r##"<mask id="m"><g><rect width="1" height="1" fill="white"/></g></mask><rect width="1" height="1" mask="url(#m)"/>"##.into(), Code::Unsupported, "<g> at line 1"),
+            (r##"<mask id="m" mask="url(#m)"><rect width="1" height="1" fill="white"/></mask><rect width="1" height="1" mask="url(#m)"/>"##.into(), Code::Unsupported, "mask on <mask>"),
             (r##"<g style="mix-blend-mode:multiply"><rect width="1" height="1"/></g>"##.into(), Code::Unsupported, "blended"),
             (r##"<rect width="2e6" height="1"/>"##.into(), Code::Unsupported, "up to a million"),
             (r##"<rect width="nan" height="1"/>"##.into(), Code::Unsupported, "width"),
@@ -1333,6 +1478,39 @@ mod tests {
         assert!(with(&format!(r##"{ns}<!ENTITY a "&s;&s;">"##), rect).unwrap_err().message.contains("stands for another"));
         assert!(with(&format!(r##"{ns}<!ENTITY a SYSTEM "file:///etc/passwd">"##), rect).unwrap_err().message.contains("loaded"));
         assert!(with(&format!(r##"{ns}<!ENTITY a "{}">"##, "x".repeat(10_000)), &format!("<desc>{}</desc>{rect}", "&a;".repeat(200))).unwrap_err().message.contains("come to more than"));
+    }
+
+    /// Drawing programs write a clip path as a mask of one white shape, or of one in any colour that masks by alpha.
+    #[test]
+    fn a_mask_of_solid_shapes_is_a_clip_path() {
+        let of = |mask: &str| read(&format!(r##"<defs><path id="p" d="M0 0H9V9H0ZM3 3H6V6H3Z"/></defs><linearGradient id="g"><stop/></linearGradient>{mask}<rect width="20" height="10" mask="url(#m)"/>"##));
+        for mask in [
+            r##"<mask id="m" fill="white"><use href="#p"/></mask>"##,
+            r##"<mask id="m"><path fill="#FFF" d="M0 0H9V9H0ZM3 3H6V6H3Z"/></mask>"##,
+            r##"<g color="white"><mask id="m" fill="currentColor"><title>x</title><path fill="none" d="M0 0H1"/><use href="#p" opacity="1" stroke="none"/></mask></g>"##,
+            r##"<mask id="m" style="mask-type:alpha" maskUnits="objectBoundingBox"><path fill="#D9D9D9" d="M0 0H9V9H0ZM3 3H6V6H3Z"/></mask>"##,
+            r##"<mask id="m" mask-type="alpha"><use href="#p"/></mask>"##,
+        ] {
+            let clips = of(mask).unwrap().remove(0).clips;
+            assert_eq!((clips.len(), clips[0].parts.len(), clips[0].parts[0].0.len(), clips[0].parts[0].2, clips[1].of_box), (2, 1, 10, false, true), "{mask}");
+        }
+        // The rule is that of the fill.
+        assert!(of(r##"<g fill-rule="evenodd" clip-rule="nonzero"><mask id="m" fill="white"><use href="#p"/></mask></g>"##).unwrap()[0].clips[0].parts[0].2);
+        for mask in [
+            r##"<mask id="m"><use href="#p"/></mask>"##,
+            r##"<mask id="m" fill="#eee"><use href="#p"/></mask>"##,
+            r##"<mask id="m" fill="white"><use href="#p" opacity=".5"/></mask>"##,
+            r##"<mask id="m" fill="white" fill-opacity=".5"><use href="#p"/></mask>"##,
+            r##"<mask id="m" fill="white" stroke="white"><use href="#p"/></mask>"##,
+            r##"<mask id="m" fill="url(#g)"><use href="#p"/></mask>"##,
+            r##"<mask id="m" style="mask-type:alpha" fill="url(#g)"><use href="#p"/></mask>"##,
+        ] {
+            let e = of(mask).unwrap_err();
+            assert!(e.code == Code::Unsupported && e.message.contains("solid white") && e.message.contains("line 1"), "{mask}: {e}");
+        }
+        assert!(of("<clipPath id=\"m\"/>").unwrap_err().message.contains("not a <mask>"));
+        // What nothing refers to is not looked at.
+        assert_eq!(read(r##"<mask id="m"><image/></mask><rect width="1" height="1"/>"##).unwrap().len(), 1);
     }
 
     /// What the engine took before it read any of this, it still takes, and as it was.

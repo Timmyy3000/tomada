@@ -23,7 +23,7 @@ pub(super) type Set = Vec<(&'static str, Arc<str>, bool)>;
 /// Every property and attribute that is read of a drawing, but path data and references.
 const READ: &[&str] = &[
     "clip-path", "clip-rule", "clipPathUnits", "color", "cx", "cy", "display", "fill", "fill-opacity", "fill-rule", "filter", "fr", "fx", "fy", "gradientTransform", "gradientUnits",
-    "height", "marker", "marker-end", "marker-mid", "marker-start", "mask", "mix-blend-mode", "offset", "opacity", "overflow", "paint-order", "r", "rx", "ry", "spreadMethod", "stop-color",
+    "height", "marker", "marker-end", "marker-mid", "marker-start", "mask", "mask-type", "maskContentUnits", "maskUnits", "mix-blend-mode", "offset", "opacity", "overflow", "paint-order", "r", "rx", "ry", "spreadMethod", "stop-color",
     "stop-opacity", "stroke", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "transform", "vector-effect",
     "visibility", "width", "x", "x1", "x2", "y", "y1", "y2",
 ];

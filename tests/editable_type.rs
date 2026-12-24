@@ -761,7 +761,7 @@ fn svg_paths_are_placed_selected_and_edited_one_at_a_time() {
     for (name, body, code, needle) in [
         ("stroke.svg", wrap(r##"<path d="M0 0h5v5z" stroke="#000" stroke-linecap="triangle" fill="none"/>"##), Code::Unsupported, "stroke-linecap"),
         ("pattern.svg", wrap(r##"<defs><pattern id="g"/></defs><path d="M0 0h5v5z" fill="url(#g)"/>"##), Code::Unsupported, "<pattern>"),
-        ("mask.svg", wrap(r##"<rect width="5" height="5" mask="url(#m)"/>"##), Code::Unsupported, "nothing is masked"),
+        ("mask.svg", wrap(r##"<rect width="5" height="5" mask="url(#m)"/>"##), Code::Unsupported, "which is not in the file"),
         ("text.svg", wrap(r##"<text x="0" y="5">hi</text>"##), Code::Unsupported, "use a text layer"),
         ("elsewhere.svg", wrap(r##"<use href="other.svg#a"/>"##), Code::Unsupported, "nothing is loaded from elsewhere"),
         ("broken.svg", wrap(r##"<path d="M0 0h5v5q"/>"##), Code::InvalidRequest, "path data is not valid"),
