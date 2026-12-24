@@ -163,7 +163,7 @@ const PARTS = {
     const flags = execFileSync("powershell", ["-NoProfile", "-c", `(Get-CimInstance Win32_Process | ? { $_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -match '--remote-debugging-port=${PORT}' } | select -first 1).CommandLine -match 'disable-background-timer-throttling'`], { encoding: "utf8" }).trim();
     check("the app's own browser arguments are in force beside the trial's", flags === "True", flags);
     const small = async () => { for (let i = 0; i < 60; i++) { const s = b.contexts().flatMap((x) => x.pages()).find((x) => /preview\.html/.test(x.url())); if (s && (await s.locator("main").count().catch(() => 0))) return s; if (i === 20) { const again = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`); say("   reached anew:", again.contexts().flatMap((x) => x.pages()).map((x) => x.url()).join(" "), JSON.stringify((await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).map((x) => [x.type, x.url]))); if (again.contexts().flatMap((x) => x.pages()).some((x) => /preview\.html/.test(x.url()))) b = again; } await wait(250); } for (const x of b.contexts().flatMap((y) => y.pages())) say("   page:", x.url(), (await x.evaluate(() => document.documentElement.outerHTML.slice(0, 200)).catch((e) => e.message)).replace(/\s+/g, " ")); say("   windows:", JSON.stringify(win("windows").windows.map((x) => [x.title, x.visible, x.w, x.high]))); for (const l of newLog().slice(-12)) say("   log:", l.slice(11, 200)); throw new Error("the small window didn't come"); };
-    const there = () => win("windows").windows, its = () => there().find((w) => /– Tomada$/.test(w.title) || w.title === "Tomada preview"), editor = () => there().find((w) => /^Tomada/.test(w.title) && w.title !== "Tomada preview");
+    const there = () => win("windows").windows, its = () => there().find((w) => /\S \S+ Tomada$/.test(w.title) || w.title === "Tomada preview"), editor = () => there().find((w) => /^Tomada/.test(w.title) && w.title !== "Tomada preview");
     const open = async () => { await p.getByRole("button", { name: "Floating preview" }).click(); const s = await small(); await wait(1200); return s; };
     /** Its buttons are there only while it is pointed at. */
     const press = async (s, name) => { await s.locator("main").hover({ position: { x: 60, y: 60 } }); await wait(250); await s.getByRole("button", { name, exact: typeof name === "string" }).click(); };
@@ -210,7 +210,7 @@ const PARTS = {
   /** Why the small window can't be moved or sized: what its page hears, what Tauri answers, what Windows has there. */
   probe: async () => {
     await start(film("Tone.toma")); await wait(2000); await p.getByRole("button", { name: "Floating preview" }).click(); await wait(6000);
-    b = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`); const all = b.contexts().flatMap((x) => x.pages()), s = all.find((x) => /preview\.html/.test(x.url())), q = all.find((x) => !/preview\.html/.test(x.url())), its = () => win("windows").windows.find((w) => w.title === "Tomada preview");
+    b = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`); const all = b.contexts().flatMap((x) => x.pages()), s = all.find((x) => /preview\.html/.test(x.url())), q = all.find((x) => !/preview\.html/.test(x.url())), its = () => win("windows").windows.find((w) => /\S \S+ Tomada$/.test(w.title));
     let w = its(); say("window", JSON.stringify(w), JSON.stringify(win("inside", w.h)));
     await s.evaluate(() => { window.__e = []; for (const n of ["pointerdown", "pointerup", "pointercancel", "mousedown", "lostpointercapture"]) addEventListener(n, (e) => window.__e.push(`${n} ${e.button} ${e.target.tagName}.${String(e.target.className).slice(0, 20)}`), true); });
     const own = await q.evaluate(async () => { const T = window.__TAURI_INTERNALS__, ask = (c) => T.invoke(`plugin:window|${c}`, { label: "preview" }).then((v) => v, (e) => `REFUSED ${e}`); return { locked: Object.isFrozen(T) || !Object.getOwnPropertyDescriptor(T, "invoke")?.writable, resizable: await ask("is_resizable"), decorated: await ask("is_decorated"), start: await ask("start_dragging") }; }); say("Tauri says:", JSON.stringify(own)); await wait(800);
@@ -232,7 +232,7 @@ const PARTS = {
     await start(film(args[0] ?? "Tone.toma")); await wait(4000); await go(1); await wait(8000);
     say("the editor alone:", JSON.stringify(busy(10)), JSON.stringify(await count(p)));
     await p.getByRole("button", { name: "Floating preview" }).click(); await wait(6000); say("both:", JSON.stringify(busy(10)), JSON.stringify(await count(p)));
-    await close(false); await wait(8000); say("the small one alone:", JSON.stringify(busy(10)), JSON.stringify(await count(p))); await wait(20000); say("later:", JSON.stringify(busy(10)));
+    await close(false); await wait(8000); say("the small one alone:", JSON.stringify(busy(10))); await b.close(); await wait(8000); say("the same, and nobody looks into its pages:", JSON.stringify(busy(20))); b = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
   },
   /** (f) What is said, with the real model and its download, through the chat with Claude Code and a stand-in for its model. */
   speech: async () => {
