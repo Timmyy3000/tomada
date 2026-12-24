@@ -96,6 +96,12 @@ describe("the floating preview", () => {
     expect(cancelAnimationFrame).toHaveBeenCalledWith(7);
     cancelFrame(nextFrame(tick));
     expect(small.cancelAnimationFrame).toHaveBeenCalledWith(2);
+    // Neither window draws: the film goes on all the same, once.
+    vi.useFakeTimers();
+    nextFrame(tick);
+    vi.advanceTimersByTime(1000);
+    expect(tick).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 

@@ -6,6 +6,7 @@ import { PERSON, whoOf } from "../../domain/history";
 import type { BroughtStep } from "../../adapter/client";
 import type { Frames, Project } from "../../domain/types";
 import { useEditorApi, type EditorState } from "../../state/store";
+import { addEdit, forgetEdits } from "../preview/edits";
 import { soundName } from "../mixer/levels";
 import { isAudioTrack } from "./trackStyle";
 
@@ -226,12 +227,14 @@ export function showAgain(ids: readonly string[], span?: Step["span"]): void {
  * `late`: the film plays, and shows the change already. Then nothing moves, and nothing is drawn that needs the
  * timeline as it was. `over`: the person has edited since, so it is only kept for its turn in the chat.
  */
-function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: Project, still: boolean, { late = false, over = false } = {}): void {
+function land({ from, to, steps }: NonNullable<EditorState["landed"]>, project: Project, playhead: Frames, still: boolean, { late = false, over = false } = {}): void {
   const by = makerOf(steps);
   // Tomada open twice: the person went on editing in the other one.
   if (by && whoOf(by) === "you") return forgetAgentWork();
   const work = workOf(from, to, project.media, (t, all) => soundName(t, all.filter(isAudioTrack)));
   if (!work) return;
+  // The floating preview marks it in the film, whatever the person does next.
+  if (work.span) addEdit({ from: work.span[0], to: work.span[1], says: `${by ? shortName(by) : "An agent"} ${work.says}` }, playhead);
   if (steps?.length) landings = [...landings, { steps: steps.map((x) => x.revision), marks: work.marks }].slice(-KEPT);
   if (over) return;
   if (get().steps.length && get().by !== by) forgetAgentWork();
@@ -289,6 +292,7 @@ export function useWatchAgentWork(): void {
     const stop = api.subscribe((s, was) => {
       if (s.project?.id !== was.project?.id) {
         landings = [];
+        forgetEdits();
         ended++;
         return closeAgentWork();
       }
@@ -298,7 +302,7 @@ export function useWatchAgentWork(): void {
         // The film doesn't show the change yet: whatever goes wrong here must not keep it from that.
         const show = (still: boolean, how?: { late: boolean; over: boolean }) => {
           try {
-            land(landed, project!, still, how);
+            land(landed, project!, api.getState().frame, still, how);
           } catch (e) {
             console.warn("Tomada: what an agent changed could not be shown", e);
             forgetAgentWork();

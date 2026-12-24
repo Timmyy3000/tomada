@@ -8,18 +8,34 @@
 .says { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 0 24px; background: var(--color-float-veil); color: var(--color-text-muted); text-align: center; backdrop-filter: blur(14px); }
 .says strong { color: var(--color-text); font-size: 14px; font-weight: 600; }
 
-.shade, .top, .track, .controls { opacity: 0; transition: opacity 120ms ease-out; }
+/* Unseen, they catch no click either: what is said of a new edit is under them. */
+.shade, .top, .track, .controls { opacity: 0; pointer-events: none; transition: opacity 120ms ease-out; }
 .film:hover :is(.shade, .top, .track, .controls), :global(:root[data-input="keyboard"]) .film:focus-within :is(.shade, .top, .track, .controls) { opacity: 1; }
+.film:hover :is(.track, .controls, .pill), :global(:root[data-input="keyboard"]) .film:focus-within :is(.track, .controls, .pill) { pointer-events: auto; }
 .shade { position: absolute; inset: 0; background: var(--look-float-shade); pointer-events: none; }
 .top { position: absolute; inset: 10px 10px auto; display: flex; align-items: center; justify-content: space-between; }
 .pill { display: inline-flex; align-items: center; justify-content: center; height: 30px; padding: 0 11px; border: 0; border-radius: 9px; background: var(--color-float-pill); color: var(--color-text); font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .pill[data-square] { width: 30px; padding: 0; }
 .pill:hover { background: var(--color-hover); }
 
+/* What an agent just changed. Also said while nothing points here; then it makes room for the buttons. */
+.note { position: absolute; left: 10px; top: 10px; }
+.film:hover .note, :global(:root[data-input="keyboard"]) .film:focus-within .note { top: 48px; }
+.new { display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 4px 0 12px; border-radius: 10px; background: var(--color-float-pill); font-size: 12.5px; white-space: nowrap; }
+.new i { width: 6px; height: 6px; margin-right: -2px; border-radius: 3px; background: var(--color-playhead); }
+.new button { height: 24px; padding: 0 10px; border: 0; border-radius: 7px; background: var(--color-float-button); color: inherit; font: inherit; font-weight: 600; }
+.new button:hover { background: var(--color-float-rail); }
+
 .track { position: absolute; inset: auto 14px 44px; height: 12px; }
 .rail, .played { position: absolute; left: 0; top: 5px; height: 3px; border-radius: 2px; }
 .rail { right: 0; background: var(--color-float-rail); }
 .played { background: var(--color-text); }
+.mark { position: absolute; top: -5px; min-width: 4px; height: 3px; border-radius: 2px; background: var(--color-float-mark); }
+.mark[data-new] { background: var(--color-playhead); }
+.tip { position: absolute; bottom: 22px; width: 196px; padding: 8px 11px; box-sizing: border-box; border: 1px solid var(--color-control-border); border-radius: 10px; background: var(--color-raised); box-shadow: var(--shadow-lift); font-size: 12px; line-height: 17px; transform: translateX(-50%); pointer-events: none; }
+.tip strong, .tip span { display: block; }
+.tip strong { font-weight: 600; overflow-wrap: anywhere; }
+.tip span { color: var(--color-text-dim); }
 .knob { position: absolute; top: 0.5px; width: 12px; height: 12px; margin-left: -6px; border-radius: 6px; background: var(--color-knob); }
 /* The slider itself: its place is drawn above, half a knob out at either end so the pointer and the knob agree. */
 .track input { position: absolute; inset: -6px; width: calc(100% + 12px); height: 24px; margin: 0; border-radius: 6px; appearance: none; background: transparent; cursor: pointer; }

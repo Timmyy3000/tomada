@@ -8,6 +8,7 @@ import { useEditor, useEditorApi } from "../../state/store";
 import { installInputModality } from "../../app/inputModality";
 import { setMirror } from "../../live/mirror";
 import { backToEditor, closePreview, usePreview } from "./store";
+import { ago, editAt, useEdits, useGoToEdit, useNoteEnds, type Edit } from "./edits";
 import { copyCanvas, copyLayers } from "./copy";
 import styles from "./FloatingPreview.module.css";
 
@@ -81,6 +82,11 @@ function Film({ small }: { small: SmallWindow }) {
   const frame = useEditor((s) => s.frame);
   const playing = useEditor((s) => s.playing);
   const { muted, says } = usePreview();
+  const { list, note } = useEdits();
+  const goToEdit = useGoToEdit();
+  useNoteEnds();
+  /** The mark pointed at. */
+  const [mark, setMark] = useState<Edit | null>(null);
   const [full, setFull] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const ready = useStyles(page);
@@ -91,6 +97,8 @@ function Film({ small }: { small: SmallWindow }) {
   const { fps } = project.sequence;
   const total = sequenceDuration(project.sequence);
   const at = total > 0 ? (Math.min(frame, total) / total) * 100 : 0;
+  // What was cut from the end since has no place any more.
+  const marks = list.filter((e) => e.from < total).map((e) => (e.to <= total ? e : { ...e, to: total }));
   const size = (on: boolean) => {
     setFull(on);
     small.fullScreen(on);
@@ -116,6 +124,17 @@ function Film({ small }: { small: SmallWindow }) {
         </div>
       )}
       <div className={styles.shade} aria-hidden />
+      <div className={styles.note} role="status">
+        {note && (
+          <div className={styles.new}>
+            {note.back === undefined && <i aria-hidden />}
+            <span>{note.back === undefined ? `New edit at ${formatCompact(note.edit.from, fps)}` : "This is the new edit"}</span>
+            <button type="button" onClick={goToEdit}>
+              {note.back === undefined ? "View" : `Back to ${formatCompact(note.back, fps)}`}
+            </button>
+          </div>
+        )}
+      </div>
       <div className={styles.top}>
         <button type="button" className={styles.pill} onClick={backToEditor}>
           Open editor
@@ -127,6 +146,9 @@ function Film({ small }: { small: SmallWindow }) {
       <div className={styles.track}>
         <span className={styles.rail} />
         <span className={styles.played} style={{ width: `${at}%` }} />
+        {marks.map((e) => (
+          <span key={e.n} className={styles.mark} data-new={e.n === mark?.n || e.n === note?.edit.n || undefined} style={{ left: `${(e.from / total) * 100}%`, width: `${((e.to - e.from) / total) * 100}%` }} />
+        ))}
         <span className={styles.knob} style={{ left: `${at}%` }} />
         <input
           type="range"
@@ -137,7 +159,22 @@ function Film({ small }: { small: SmallWindow }) {
           disabled={total <= 0}
           aria-valuetext={`${formatCompact(frame, fps)} of ${formatCompact(total, fps)}`}
           onChange={(e) => api.getState().seek(Number(e.currentTarget.value))}
+          onPointerMove={(e) => {
+            const { left, width } = e.currentTarget.getBoundingClientRect();
+            // Its ends are half a knob outside the line.
+            const px = (width - 12) / total;
+            setMark(editAt(marks, (e.clientX - left - 6) / px, 3 / px) ?? null);
+          }}
+          onPointerLeave={() => setMark(null)}
         />
+        {mark && marks.some((e) => e.n === mark.n) && (
+          <div className={styles.tip} style={{ left: `clamp(98px, ${(((mark.from + mark.to) / 2 / total) * 100).toFixed(2)}%, 100% - 98px)` }}>
+            <strong>{mark.says}</strong>
+            <span>
+              {formatCompact(mark.from, fps)}, {ago(Date.now() - mark.at)}
+            </span>
+          </div>
+        )}
       </div>
       <div className={styles.controls}>
         <button type="button" className={styles.icon} data-play aria-label={playing ? "Pause" : "Play"} disabled={total <= 0} onClick={() => api.getState().togglePlay()}>

@@ -83,6 +83,8 @@ fn open(app: &AppHandle, editor: &WebviewWindow, features: NewWindowFeatures) ->
         .always_on_top(true)
         // The editor stands for both there, until this is all that is left.
         .skip_taskbar(true)
+        // A click on its place there would hide the one window there is.
+        .minimizable(false)
         .shadow(false);
     // Its corners are round: what is beside them is seen through.
     #[cfg(windows)]
