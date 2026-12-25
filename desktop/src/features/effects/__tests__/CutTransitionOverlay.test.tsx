@@ -64,7 +64,7 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
       fireEvent.pointerMove(window, { clientX: 300 + by, clientY: 10 });
       fireEvent.pointerMove(window, { clientX: 300 + by, clientY: 10 });
       fireEvent.pointerUp(window, { clientX: 300 + by, clientY: 10 });
-      fireEvent.click(plus);
+      fireEvent.click(plus, { detail: 1 });
     };
     pull(-60);
     await waitFor(() => expect(clip(CUT.from).duration).toBeLessThan(was[0]!));
@@ -76,6 +76,18 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     await waitFor(() => expect(clip(CUT.to).start).toBeGreaterThan(was[1]!));
     expect(clip(CUT.from).duration).toBe(was[0]);
     await act(() => store.getState().undo());
+    // Not with the razor, which has no ends to pull, and a key works at once after a pull let go elsewhere.
+    act(() => store.setState({ tool: "razor" }));
+    const plus = screen.getByRole("button", { name: "Add a transition at 0:06" });
+    fireEvent.pointerDown(plus, { button: 0, clientX: 300, clientY: 10 });
+    for (const x of [240, 230]) fireEvent.pointerMove(window, { clientX: x, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 230, clientY: 10 });
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(clip(CUT.from).duration).toBe(was[0]);
+    expect(store.getState().selectedCut).toBeNull();
+    fireEvent.click(plus, { detail: 0 });
+    expect(store.getState().selectedCut).toEqual(CUT);
+    act(() => store.setState({ tool: "select", selectedCut: null }));
     // A hand that shakes a little still clicks.
     pull(2);
     expect(store.getState().selectedCut).toEqual(CUT);

@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { Plus } from "lucide-react";
 import { PointerReadout } from "../../components/PointerReadout";
 import { formatCompact, framesText } from "../../domain/time";
@@ -6,6 +6,7 @@ import { cutsOn, transitionProblem, transitionsOf, type Cut } from "../../domain
 import type { Id, Sequence, Transition } from "../../domain/types";
 import { useLayout } from "../../app/layout/store";
 import type { ClipHandlers } from "../timeline/ClipView";
+import { closedPart } from "../timeline/partEdits";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./CutTransitionOverlay.module.css";
 
@@ -47,7 +48,9 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
                 }}
                 onPull={(down, left) => {
                   const clip = seq.clips.find((c) => c.id === (left ? cut.from : cut.to));
-                  if (clip) on?.current.trim(down, clip, left ? "end" : "start");
+                  const s = api.getState();
+                  // Only where a clip's own ends can be taken hold of: not in a group that is closed, nor with the razor.
+                  if (clip && s.tool === "select" && closedPart(seq, s.openedPart, clip.group) === null) on?.current.trim(down, clip, left ? "end" : "start");
                 }}
               />
             )}
@@ -85,8 +88,14 @@ function AddAt({ label, onAdd, onPull }: { label: string; onAdd: () => void; onP
     );
     for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, () => stop.abort(), { signal });
   };
+  const onClick = (e: MouseEvent) => {
+    // The click that ends a pull. One by a key has no press count, and is meant.
+    const ends = pulled.current && e.detail !== 0;
+    pulled.current = false;
+    if (!ends) onAdd();
+  };
   return (
-    <button type="button" className={styles.plus} aria-label={label} title={label} onPointerDown={onPointerDown} onClick={() => (pulled.current ? (pulled.current = false) : onAdd())}>
+    <button type="button" className={styles.plus} aria-label={label} title={label} onPointerDown={onPointerDown} onClick={onClick}>
       <Plus size={15} />
     </button>
   );
