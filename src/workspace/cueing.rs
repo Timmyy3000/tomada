@@ -2,7 +2,7 @@
 
 use super::speech::{ms, sound_of};
 use super::*;
-use crate::contract::{Captions, CaptionOrder, CaptionsMade, Cue, Mark};
+use crate::contract::{Captions, CaptionOrder, CaptionsMade, Cue};
 use crate::cueing::{self, Rules, Word};
 use crate::speech;
 
@@ -90,7 +90,7 @@ impl Workspace {
                 backwards = true;
                 continue;
             }
-            if matches!(w.mark, Some(Mark::Filler | Mark::BrokenOff)) {
+            if w.left_out() {
                 dropped += 1;
                 // The dot it had goes to the word before.
                 if let Some(last) = words.last_mut().filter(|l| cueing::ends(&w.text) && l.text.ends_with(char::is_alphanumeric)) {
@@ -102,9 +102,12 @@ impl Workspace {
                 continue;
             }
             let mut text = w.text.clone();
-            if begins && words.last().is_none_or(|l| cueing::ends(&l.text)) {
+            if (begins || w.opens) && words.last().is_none_or(|l| cueing::ends(&l.text)) {
                 let mut chars = text.chars();
                 text = chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect());
+            }
+            if w.closes && text.ends_with(char::is_alphanumeric) {
+                text.push('.');
             }
             begins = false;
             words.push(Word { text, start, end: end.max(start + 1), place: w.of });

@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde_json::{json, Value};
 use tomada::speech::{parakeet::Said, Ear};
-use tomada::{audio, Clip, Code, SpeechOrder, State, Stream, TightenOrder, Tightened, Time, Workspace};
+use tomada::{audio, CaptionOrder, Clip, Code, SpeechOrder, State, Stream, TightenOrder, Tightened, Time, Workspace};
 
 const P: &str = "talk.toma";
 const RATE: usize = 16000;
@@ -128,6 +128,13 @@ impl Talk {
         made
     }
 
+    /// Captions made anew, as one text.
+    fn captions(&mut self) -> String {
+        let made = self.ws.captions_make(P, self.head, &CaptionOrder { replace: true, ..Default::default() }).unwrap();
+        self.head = made.revision;
+        made.cues.iter().map(|c| c.3.replace('\n', " ")).collect::<Vec<_>>().join(" ")
+    }
+
     /// The words the timeline plays now, and the longest quiet between two.
     fn says(&mut self) -> (Vec<String>, i64) {
         let heard = serde_json::to_value(self.ws.transcribe(P, &SpeechOrder::default()).unwrap()).unwrap();
@@ -181,6 +188,17 @@ fn fillers_and_long_pauses_go_in_one_edit_and_no_word_does() {
     t.ws.edit_undo(P, t.head).unwrap();
     assert_eq!(t.state(), before);
     t.ws.project_replay(P).unwrap();
+}
+
+/// Taking a filler out changes no caption but in its time.
+#[test]
+fn captions_read_the_same_before_and_after() {
+    for (i, filler) in ["Uhm,", "uhm,"].into_iter().enumerate() {
+        let mut t = talk(&format!("captions-{i}"), &[("That's", 160), ("the", 160), ("lighthouse.", 160), (filler, 160), ("it", 160), ("shows", 160), ("us", 160), ("home.", 800)], &[]);
+        assert_eq!(t.captions(), "That's the lighthouse. It shows us home.");
+        assert_eq!(whats(&t.tighten(&TightenOrder::default())), [filler]);
+        assert_eq!(t.captions(), "That's the lighthouse. It shows us home.");
+    }
 }
 
 #[test]
