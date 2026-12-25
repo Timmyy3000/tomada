@@ -72,7 +72,7 @@ check "nothing is there, so it says how to install it" "grep -q 'Install Claude 
 curl -fsSL https://claude.ai/install.sh | bash > /dev/null 2>&1; sleep 10; shot setup-sign-in
 check "it is noticed though Tomada was running" "ax dump | grep -q 'Sign in to Claude'"
 # A stand-in that says it is signed in: nobody signs in here.
-mv ~/.local/bin/claude ~/claude.kept; printf '#!/bin/sh\nexit 0\n' > ~/.local/bin/claude; chmod +x ~/.local/bin/claude; sleep 6; shot setup-ready
+mv ~/.local/bin/claude ~/claude.kept; printf '#!/bin/sh\n[ "$1" = --version ] && echo "2.1.358 (Claude Code)"\nexit 0\n' > ~/.local/bin/claude; chmod +x ~/.local/bin/claude; sleep 6; shot setup-ready
 check "and so is the sign-in" "ax dump | grep -q 'The chat is ready'"
 ax press Done; mv ~/claude.kept ~/.local/bin/claude; sleep 1; quit; rm -f "$log"
 npm install --global --silent --prefix "$HOME/.npm-global" @openai/codex@0.179.0; echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
