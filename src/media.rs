@@ -139,8 +139,8 @@ fn err(msg: impl Into<String>) -> Error {
     Error::new(Code::Media, msg)
 }
 
-fn program(var: &str, default: &str) -> String {
-    std::env::var(var).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+fn program(var: &str, default: &str) -> std::ffi::OsString {
+    std::env::var_os(var).filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
 }
 
 fn ffmpeg() -> Command {
@@ -206,11 +206,13 @@ pub fn identity() -> Result<String> {
 /// tell that the program has not been replaced since its identity was read.
 pub fn stamp() -> Option<String> {
     let name = program("TOMADA_FFMPEG", "ffmpeg");
-    let file = if name.contains(std::path::MAIN_SEPARATOR) {
+    let file = if Path::new(&name).components().count() > 1 {
         std::path::PathBuf::from(&name)
     } else {
         // On Windows the program is found under its name with `.exe`.
-        let names = [name.clone(), format!("{name}{}", std::env::consts::EXE_SUFFIX)];
+        let mut ending = name.clone();
+        ending.push(std::env::consts::EXE_SUFFIX);
+        let names = [name, ending];
         std::env::split_paths(&std::env::var_os("PATH")?).flat_map(|dir| names.iter().map(move |n| dir.join(n)).collect::<Vec<_>>()).find(|file| file.is_file())?
     };
     let file = std::fs::canonicalize(file).ok()?;

@@ -2,13 +2,19 @@ import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { find, folder } from "./ffmpeg.js";
 import { engine, exe } from "./system.js";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
 /** The engine as an MCP server: stdin and stdout are its own from here on, so nothing else may be written there. */
 export async function serve(args) {
   const program = engine();
   const { use, why } = await find();
   const env = { ...process.env };
+  // An empty or relative entry is the project's folder, where Linux would look for the engine's own libraries.
+  if (env.LD_LIBRARY_PATH !== undefined) {
+    const kept = env.LD_LIBRARY_PATH.split(/[:;]/).filter(isAbsolute).join(":");
+    if (kept) env.LD_LIBRARY_PATH = kept;
+    else delete env.LD_LIBRARY_PATH;
+  }
   if (use) {
     env.TOMADA_FFMPEG = use.ffmpeg;
     env.TOMADA_FFPROBE = use.ffprobe;

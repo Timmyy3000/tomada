@@ -99,14 +99,19 @@ const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--file
 
 fn main() {
     // Before anything else: see there.
-    let began = tomada::folder::leave();
-    let whole = |given: String| tomada::folder::from(began.as_deref(), given.as_ref());
+    let start = tomada::folder::leave();
+    let whole = |given: String| {
+        start.whole(given.as_ref()).unwrap_or_else(|e| {
+            eprintln!("[tomada] {e}");
+            std::process::exit(1);
+        })
+    };
     if std::env::args().nth(1).as_deref() == Some(apart::FLAG) {
         MOST.store(apart::MEMORY, Ordering::Relaxed);
         return apart::serve_checks();
     }
-    if let Ok(program) = std::env::current_exe() {
-        apart::check_with(program);
+    if let Some(program) = &start.program {
+        apart::check_with(program.clone());
     }
     let mut args = std::env::args().skip(1);
     let mut roots: Vec<std::path::PathBuf> = Vec::new();

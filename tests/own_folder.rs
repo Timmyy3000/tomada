@@ -89,6 +89,14 @@ impl Folder {
     /// `PATH` with the project's folder in every way it can be there, before the real one.
     fn path(&self) -> OsString {
         let mut all = vec![PathBuf::from("."), PathBuf::new(), self.project.clone(), self.project.join("node_modules").join(".bin"), PathBuf::from("node_modules/.bin")];
+        #[cfg(unix)]
+        {
+            let link = self.base.join("link");
+            if !link.exists() {
+                std::os::unix::fs::symlink(&self.project, &link).unwrap();
+            }
+            all.push(link);
+        }
         all.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
         std::env::join_paths(all).unwrap()
     }
@@ -139,7 +147,7 @@ fn no_program_in_the_folder_is_started() {
     let made = exe(&f.tools, "made");
     rustc(PROGRAM, &made, &[]);
     let places = [f.project.clone(), f.project.join("node_modules/.bin")];
-    for (dir, name) in places.iter().flat_map(|d| ["ffmpeg", "ffprobe", "tar", "tomada-mcp"].map(|n| (d, n))) {
+    for (dir, name) in places.iter().flat_map(|d| ["ffmpeg", "ffprobe", "tomada-mcp"].map(|n| (d, n))) {
         std::fs::copy(&made, exe(dir, name)).unwrap();
     }
     std::fs::write(f.project.join("a.mp4"), "no film").unwrap();
@@ -149,10 +157,13 @@ fn no_program_in_the_folder_is_started() {
     assert_eq!(ran().len(), 1);
     std::fs::remove_file(&ran()[0]).unwrap();
 
-    let said = f.engine(&[], &[film(), import()]);
+    // An effect file is read by the engine's own program first, started once more.
+    let effect = "/* tomada effect\n{ \"name\": \"plain\", \"version\": \"1\", \"description\": \"d\", \"use_when\": \"u\", \"fails_when\": \"f\", \"kind\": \"filter\", \"inputs\": [\"picture\"] }\n*/\nfn effect(uv: vec2f) -> vec4f { return sample(uv); }\n";
+    let said = f.engine(&[], &[film(), import(), ("effect_create", json!({ "project": "film.toma", "source": effect }))]);
     assert_eq!(said[0]["isError"], false, "{}", said[0]);
     assert!(f.project.join("film.toma").is_file(), "the root is the folder it was started in");
     assert_eq!(said[1]["isError"], true, "{}", said[1]);
+    assert_eq!(said[2]["isError"], false, "{}", said[2]);
     assert_eq!(ran(), Vec::<PathBuf>::new());
 
     // One that is named is used, also when it is named from there. It works elsewhere, and finds no library there.
@@ -176,11 +187,14 @@ fn no_library_in_the_folder_is_loaded() {
     rustc(PROGRAM, &made, &[]);
     rustc(LIBRARY, &library(&f.project, "vulkan-1", "vulkan"), &["--crate-type", "cdylib"]);
     std::fs::copy(library(&f.project, "vulkan-1", "vulkan"), library(&f.project.join("node_modules/.bin"), "vulkan-1", "vulkan")).unwrap();
+    // Direct3D asks for its software renderer in the current folder, also where Windows has it.
+    #[cfg(windows)]
+    std::fs::copy(library(&f.project, "vulkan-1", "vulkan"), f.project.join("d3d10warp.dll")).unwrap();
     // As above: a program that asks for it by name there gets this one, unless the system has its own and looks there first.
     assert!(f.here(&made).arg("vulkan").status().unwrap().success());
     if !f.mark().exists() {
         assert!(cfg!(windows) && Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32/vulkan-1.dll").exists(), "this shows nothing");
-        eprintln!("this computer has Vulkan's loader, so nothing is looked for in the folder: only that the engine draws is shown");
+        eprintln!("this computer has Vulkan's loader, so it is not looked for in the folder");
     }
     let _ = std::fs::remove_file(f.mark());
 

@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createWriteStream, existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
@@ -16,6 +16,16 @@ export const exe = (name) => name + EXE;
 /** On Windows "\\tools" is a folder of the drive one is on, which can be the project's. */
 const whole = (dir) => isAbsolute(dir) && (process.platform !== "win32" || /^([a-z]:|[\\/])[\\/]/i.test(dir));
 
+/** A folder without the links on the way to it: the project's can be spelled through one. */
+const real = (dir) => {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return dir;
+  }
+};
+const ofProject = (dir) => relative(dir, real(process.cwd())) === "" || relative(dir, process.cwd()) === "" || /[\\/]node_modules[\\/]\.bin[\\/]*$/i.test(dir);
+
 /**
  * A program on PATH, by its whole path, or null. Windows itself would look in the current folder first, which is the
  * person's project here: a program lying there must never be run in place of the real one. npx also puts the project's
@@ -23,7 +33,7 @@ const whole = (dir) => isAbsolute(dir) && (process.platform !== "win32" || /^([a
  */
 export function onPath(name, ends = process.platform === "win32" ? [".exe"] : [""], path = process.env.PATH ?? "") {
   for (const dir of path.split(delimiter)) {
-    if (!whole(dir) || relative(dir, process.cwd()) === "" || /[\\/]node_modules[\\/]\.bin[\\/]*$/i.test(dir)) continue;
+    if (!whole(dir) || ofProject(dir) || ofProject(real(dir))) continue;
     for (const end of ends) {
       const file = join(dir, name + end);
       try {
@@ -54,7 +64,7 @@ export function engine() {
 /** Where this package keeps what it downloads and what it needs to undo a setup. The app doesn't use it. */
 export function home() {
   const env = process.env;
-  if (env.TOMADA_NPM_HOME) return env.TOMADA_NPM_HOME;
+  if (env.TOMADA_NPM_HOME) return resolve(env.TOMADA_NPM_HOME);
   if (process.platform === "win32") return join(env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Tomada", "npm");
   if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "Tomada", "npm");
   return join(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "tomada", "npm");
