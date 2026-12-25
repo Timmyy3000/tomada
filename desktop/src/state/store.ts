@@ -102,6 +102,13 @@ function savedModel(): ModelChoice | null {
     return null;
   }
 }
+/** `media` with what was just linked: one that was there already can have been missing, and be found by this. */
+const withMedia = (media: MediaAsset[], linked: MediaAsset[]): MediaAsset[] => {
+  const now = new Map(linked.map((m) => [m.id, m]));
+  const was = media.map((m) => now.get(m.id) ?? m);
+  for (const m of media) now.delete(m.id);
+  return [...was, ...now.values()];
+};
 /** Each provider's own list, once it has come. */
 /** How often an answer being written is shown anew. */
 const AGENT_TEXT_MS = 50;
@@ -628,11 +635,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
       set((s) => {
         if (s.project?.id !== projectId) return {};
-        // One that was there already can have been missing, and be found by this.
-        const now = new Map(result.imported.map((m) => [m.id, m]));
-        const media = s.project.media.map((m) => now.get(m.id) ?? m);
-        for (const m of s.project.media) now.delete(m.id);
-        return { project: { ...s.project, media: [...media, ...now.values()] }, lastImport: result };
+        return { project: { ...s.project, media: withMedia(s.project.media, result.imported) }, lastImport: result };
       });
       return result;
     };
@@ -1425,7 +1428,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (fixed.id !== assetId) {
             // Other contents: the engine added it as new media (or had it already) and the original is unchanged.
             const known = p.media.some((m) => m.id === fixed.id);
-            set((s) => (s.project?.id === p.id && !s.project.media.some((m) => m.id === fixed.id) ? { project: { ...s.project, media: [...s.project.media, fixed] } } : {}));
+            set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: withMedia(s.project.media, [fixed]) } } : {}));
             const still = asset.status === "missing" ? "is still missing" : "still can’t play here";
             say(`${fixed.name} isn’t the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
             return false;

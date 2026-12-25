@@ -206,6 +206,25 @@ describe("live refresh (project_watch)", () => {
     expect(await client.changedElsewhere("p.toma")).toBe(true);
   });
 
+  it("knows two places of one file as its own, and none once the project was read with another", async () => {
+    const { client, t } = await watched();
+    const notice = (m: ReturnType<typeof media>) => t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [m], removed: [] } });
+    const answer = t.responder!;
+    t.responder = (msg) => {
+      if (msg.params?.name !== "media_import") return answer(msg);
+      const path = (msg.params.arguments as { path: string }).path;
+      return toolResult(msg.id!, { ...media(N, "b.mp4"), path });
+    };
+    await client.importPaths("p.toma", ["/ws/media/b.mp4", "/ws/media/copy.mp4"]);
+    notice(media(N, "b.mp4"));
+    notice({ ...media(N, "b.mp4"), path: "media/copy.mp4" });
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    // Read whole, and the file isn't in it any more: the same one from elsewhere is news.
+    await (client as unknown as { refresh(id: string, p: unknown): Promise<void>; open: Map<string, unknown> }).refresh("p.toma", (client as unknown as { open: Map<string, unknown> }).open.get("p.toma"));
+    notice({ ...media(N, "b.mp4"), path: "media/copy.mp4" });
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+  });
+
   it("hears of an agent's file though an edit of this app's read it meanwhile, and keeps the last place of one that both linked", async () => {
     const O = "c".repeat(64);
     const { client, t } = await watched();
