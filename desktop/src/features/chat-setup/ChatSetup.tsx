@@ -129,7 +129,9 @@ function ChatSetup({ from }: { from: SetupFrom }) {
         doubted.current = false;
       }
       if (step === "install" ? p?.installed : p?.signedIn) {
-        timer = setTimeout(() => latest.current(next(p ?? undefined)), step === "install" ? SEEN_MS : 0);
+        const on = () => latest.current(next(p ?? undefined));
+        if (step === "sign") return on();
+        timer = setTimeout(on, SEEN_MS);
         return;
       }
       if (Date.now() - began > SLOW_MS) setSlow(true);

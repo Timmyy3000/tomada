@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { EditorShell } from "../../EditorShell";
+import { PANEL_LABEL } from "../panels";
 import { useLayout } from "../store";
 import { useDockDrag } from "../drag";
 import { isVisible, locate, type DockDest } from "../model";
@@ -68,7 +69,8 @@ const shape = () => ({
   right: layout().right.stacks.map((s) => s.tabs.join("+")),
 });
 
-const panelId = (label: string) => label.toLowerCase() as PanelId;
+/** By its tab's name. */
+const panelId = (name: string) => (Object.keys(PANEL_LABEL) as PanelId[]).find((id) => PANEL_LABEL[id] === name)!;
 
 /** A move named the way the old panel menu named it ("Split below Properties"), done on the layout store: panels now move by dragging. */
 async function menuMove(_user: unknown, panel: string, item: string) {
@@ -150,7 +152,7 @@ describe("keeping panels mounted", () => {
     expect(screen.getByRole("textbox", { name: "Request" })).toBe(draft);
     expect(draft).toHaveValue("trim the intro");
     await user.click(screen.getByRole("tab", { name: "Properties" }));
-    await menuMove(user, "Properties", "Group with Agent");
+    await menuMove(user, "Properties", "Group with Chat");
     await user.click(screen.getByRole("tab", { name: "Chat" }));
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     act(() => useLayout.getState().setCollapsed("left", true));
@@ -303,7 +305,7 @@ describe("collapse controls follow the docked panels", () => {
     expect(layout().left.collapsed).toBe(true);
     act(() => useLayout.getState().reset());
 
-    await menuMove(user, "Media", "Group with Agent and Properties");
+    await menuMove(user, "Media", "Group with Chat and Properties");
     expect(shape()).toEqual({ left: [], right: ["agent+properties+media"] });
     const rail = screen.getByRole("button", { name: "Media" });
     expect(rail).toHaveAttribute("aria-expanded", "true");
@@ -368,7 +370,7 @@ describe("Media header actions", () => {
     const click = vi.spyOn(input, "click");
     await user.click(screen.getByRole("button", { name: "Import" }));
     expect(click).toHaveBeenCalledTimes(1);
-    await menuMove(user, "Media", "Split below Agent and Properties");
+    await menuMove(user, "Media", "Split below Chat and Properties");
     const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
     expect(within(header).getByRole("button", { name: "Import" })).toBeInTheDocument();
     // Behind another tab it is hidden along with Media.
@@ -413,7 +415,7 @@ describe("names and references that follow the layout", () => {
     expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     await menuMove(user, "Properties", "Move to left");
-    await menuMove(user, "Media", "Split below Agent");
+    await menuMove(user, "Media", "Split below Chat");
     expect(rail).toHaveAttribute("aria-controls", "stack-right-1");
     expect(controlled()).toContainElement(screen.getByRole("tab", { name: "Media" }));
     // Not on screen: the column it is docked in.
@@ -432,7 +434,7 @@ describe("stack dividers", () => {
     const { user } = await setup();
     split();
     // Agent keeps 240 px and Properties 160 px of the 800 px left after the divider.
-    const divider = screen.getByRole("separator", { name: "Resize Agent and Properties" });
+    const divider = screen.getByRole("separator", { name: "Resize Chat and Properties" });
     expect(divider).toHaveAttribute("aria-valuenow", "400");
     expect(divider).toHaveAttribute("aria-valuemin", "240");
     expect(divider).toHaveAttribute("aria-valuemax", "640");
@@ -450,7 +452,7 @@ describe("stack dividers", () => {
   it("previews a pointer drag, writes on release, and Escape cancels", async () => {
     const { user } = await setup();
     split();
-    const divider = screen.getByRole("separator", { name: "Resize Agent and Properties" });
+    const divider = screen.getByRole("separator", { name: "Resize Chat and Properties" });
     fireEvent.pointerDown(divider, { pointerId: 1, button: 0, clientY: 464 });
     fireEvent.pointerMove(divider, { pointerId: 1, clientY: 564 });
     expect(height(0)).toBe("500px");
@@ -481,7 +483,7 @@ describe("stack dividers", () => {
       l.movePanel("media", { kind: "split", side: "right", stackIndex: 1, edge: "bottom" });
     });
     // Agent 400 + 8 + Properties 160 + 8 + Media 232 (Media got 60% of Properties' 400, clamped).
-    const first = screen.getByRole("separator", { name: "Resize Agent and Properties" });
+    const first = screen.getByRole("separator", { name: "Resize Chat and Properties" });
     expect(first).toHaveAttribute("aria-valuemax", String(808 - 160 - 8 - 160 - 8));
     first.focus();
     await user.keyboard("{End}");

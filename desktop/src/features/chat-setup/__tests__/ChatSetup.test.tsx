@@ -1,0 +1,188 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatProgram } from "../../../adapter/client";
+import { FixtureClient } from "../../../adapter/fixtureClient";
+import { createEditorStore, StoreContext } from "../../../state/store";
+import { AgentPanel } from "../../agent/AgentPanel";
+import { ChatSetupHost, SLOW_MS } from "../ChatSetup";
+import { closeChatSetup, openChatSetup, useChatSetup, type SetupFrom } from "../store";
+
+const NONE: ChatProgram = { installed: false, signedIn: null };
+const HERE: ChatProgram = { installed: true, signedIn: false };
+const READY: ChatProgram = { installed: true, signedIn: true };
+
+/** What is on this computer, as it says it is. */
+let programs: Record<"claude" | "codex", ChatProgram>;
+let looks: number;
+
+function setup(from?: SetupFrom) {
+  const client = Object.assign(new FixtureClient(), { chatProgram: async (p: "claude" | "codex") => (looks++, programs[p]) });
+  const store = createEditorStore(client);
+  render(
+    <StrictMode>
+      <StoreContext.Provider value={store}>
+        <ChatSetupHost />
+      </StoreContext.Provider>
+    </StrictMode>,
+  );
+  act(() => openChatSetup(from));
+  return store;
+}
+const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+const press = (name: string) => act(async () => fireEvent.click(screen.getByRole("button", { name })));
+const step = () => screen.getByRole("list", { name: "Steps" }).querySelector('[aria-current="step"]')?.textContent;
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.useFakeTimers();
+  programs = { claude: NONE, codex: NONE };
+  looks = 0;
+});
+afterEach(() => {
+  act(closeChatSetup);
+  vi.useRealTimers();
+});
+
+describe("Setting up the chat", () => {
+  it("goes from the choice to ready, noticing each step by itself", async () => {
+    const store = setup();
+    await wait();
+    fireEvent.click(screen.getByRole("radio", { name: /^Codex/ }));
+    await press("Continue");
+    expect(screen.getByRole("heading", { name: "Install Codex" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Looking for Codex");
+
+    programs.codex = HERE;
+    await wait(2000);
+    expect(screen.getByRole("status")).toHaveTextContent("Codex is installed.");
+    await wait(1200);
+    expect(screen.getByRole("heading", { name: "Sign in to ChatGPT" })).toHaveFocus();
+    expect(screen.getByText("codex login")).toBeInTheDocument();
+    expect(store.getState().agentProviders.codex.connected).toBe(false);
+
+    programs.codex = READY;
+    await wait(2000);
+    expect(screen.getByRole("heading", { name: "The chat is ready" })).toHaveFocus();
+    expect(store.getState().agentProviders.codex).toEqual({ connected: true, signedOut: false });
+    const before = looks;
+    await wait(10_000);
+    expect(looks).toBe(before);
+    await press("Done");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("passes over what is there already", async () => {
+    programs.claude = READY;
+    const store = setup();
+    await wait();
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+    await press("Continue");
+    expect(screen.getByRole("heading", { name: "The chat is ready" })).toBeInTheDocument();
+    expect(store.getState().agentProviders.claude.connected).toBe(true);
+  });
+
+  it("says what to do when it takes long, and still notices it", async () => {
+    setup();
+    await wait();
+    await press("Continue");
+    await wait(SLOW_MS + 4000);
+    expect(screen.getByRole("status")).toHaveTextContent("Not there yet.");
+    programs.claude = HERE;
+    await wait(2000 + 1200);
+    expect(screen.getByRole("heading", { name: "Sign in to Claude" })).toBeInTheDocument();
+  });
+
+  it("stops looking when it's closed", async () => {
+    setup();
+    await wait();
+    await press("Continue");
+    await press("Cancel");
+    const before = looks;
+    await wait(10_000);
+    expect(looks).toBe(before);
+  });
+
+  it("copies the line", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+    setup();
+    await wait();
+    await press("Continue");
+    await press("Copy");
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("https://claude.ai/install."));
+    expect(screen.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it("starts at the sign-in for one that refused, and isn't fooled by one that says it's signed in", async () => {
+    programs.claude = READY;
+    const store = setup({ provider: "claude" });
+    await wait(5000);
+    expect(step()).toMatch(/Sign in$/);
+    expect(screen.getByRole("status")).toHaveTextContent("Anthropic refused it");
+    await press("Done");
+    expect(useChatSetup.getState().from).toBeNull();
+    expect(store.getState().agentProviders.claude.connected).toBe(true);
+  });
+
+  it("goes back to installing for one that isn't there", async () => {
+    setup({ provider: "codex" });
+    await wait();
+    expect(screen.getByRole("heading", { name: "Install Codex" })).toBeInTheDocument();
+  });
+
+  it("says that the plan doesn't include it, and lets another account be used", async () => {
+    programs.claude = READY;
+    setup({ provider: "claude", plan: true });
+    await wait(5000);
+    expect(screen.getByRole("status")).toHaveTextContent("this account can’t use Claude Code");
+    await press("Done");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("A chat that isn't set up", () => {
+  it("says what it's for and leads to the setup, empty or not", async () => {
+    vi.useRealTimers();
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    store.setState({ connection: { status: "disconnected", models: [], installed: { claude: false, codex: false } } });
+    store.getState().newChat();
+    render(
+      <StoreContext.Provider value={store}>
+        <AgentPanel />
+      </StoreContext.Provider>,
+    );
+    expect(screen.getByRole("heading", { name: "Say it, and it’s cut" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "For example" })).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("textbox", { name: "Request" })).toHaveAttribute("placeholder", "Set up the chat to write here");
+    fireEvent.click(screen.getByRole("button", { name: "Set up the chat" }));
+    expect(useChatSetup.getState().from).toEqual({});
+  });
+
+  it("offers to sign in under the answer that was refused", async () => {
+    vi.useRealTimers();
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    store.setState({
+      connection: { status: "connected", models: [], installed: { claude: true, codex: false } },
+      modelId: "claude:default",
+      chats: store.getState().chats.map((c) => ({
+        ...c,
+        messages: [
+          { id: "q", role: "user" as const, text: "Cut", at: 1, references: [] },
+          { id: "a", role: "agent" as const, text: "", at: 2, references: [], activity: { status: "failed" as const, steps: [], asks: [], edits: 0, error: "This account can't use Claude Code.", refused: "plan" as const } },
+        ],
+      })),
+    });
+    render(
+      <StoreContext.Provider value={store}>
+        <AgentPanel />
+      </StoreContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(useChatSetup.getState().from).toEqual({ provider: "claude", plan: true });
+  });
+});

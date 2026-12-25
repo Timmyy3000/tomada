@@ -1,3 +1,4 @@
+import { closeChatSetup, useChatSetup } from "../../chat-setup/store";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
@@ -357,8 +358,7 @@ describe("Settings > Providers (24B, C, M)", () => {
     expect(within(dialog()).getByRole("heading", { name: "Chat" })).toBeInTheDocument();
     expect(screen.getByText("The chat works with the ones connected here. Choose the model in the chat.")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
-    expect(within(row("Codex")).getByText("Install Codex from OpenAI")).toBeInTheDocument();
-    expect(within(row("Codex")).queryByRole("button")).toBeNull();
+    expect(within(row("Codex")).getByRole("button")).toHaveAccessibleName("Set up Codex");
     expect(within(row("Claude Code")).getByText("Not connected")).toBeInTheDocument();
     expect(within(row("Claude Code")).getByRole("button", { name: "Connect Claude Code" })).toHaveTextContent("Connect");
     expect(dialog().textContent).not.toMatch(/API key/i);
@@ -377,15 +377,17 @@ describe("Settings > Providers (24B, C, M)", () => {
     expect(JSON.parse(localStorage.getItem(PROVIDERS_KEY)!)).toEqual({ claude: false, codex: false });
   });
 
-  it("says to sign in with the provider's CLI when it isn't signed in, with nothing to press (24C)", async () => {
+  it("leads to the setup's sign-in for one that isn't signed in", async () => {
     const user = openProviders({ claude: true, codex: true });
     act(() => store.setState({ agentProviders: { claude: { connected: true, signedOut: true }, codex: { connected: true, signedOut: true } } }));
     await user.click(within(dialog()).getByRole("button", { name: "Chat" }));
     for (const name of ["Codex", "Claude Code"]) {
       expect(within(row(name)).getByText("Not signed in")).toBeInTheDocument();
-      expect(within(row(name)).getByText(`Sign in with the ${name} CLI`)).toBeInTheDocument();
-      expect(within(row(name)).queryByRole("button")).toBeNull();
+      expect(within(row(name)).getByRole("button")).toHaveAccessibleName(`Sign in to ${name}`);
     }
+    await user.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+    expect(useChatSetup.getState().from).toEqual({ provider: "codex" });
+    closeChatSetup();
     act(() => store.setState({ agentProviders: { claude: { connected: true, signedOut: false }, codex: { connected: true, signedOut: true } } }));
     expect(within(row("Claude Code")).getByRole("button", { name: "Disconnect Claude Code" })).toBeInTheDocument();
   });

@@ -153,10 +153,10 @@ describe("Panel dividers", () => {
     expect(effects).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("one button shows Agent and Properties one above the other, and puts them back as tabs", async () => {
+  it("one button shows Chat and Properties one above the other, and puts them back as tabs", async () => {
     const { user } = await setup();
     const shape = () => layout().right.stacks.map((s) => s.tabs.join("+"));
-    await user.click(screen.getByRole("button", { name: "Show Agent and Properties" }));
+    await user.click(screen.getByRole("button", { name: "Show Chat and Properties" }));
     expect(shape()).toEqual(["agent", "properties"]);
     expect(screen.getByRole("tabpanel", { name: "Chat" })).toBeVisible();
     expect(screen.getByRole("tabpanel", { name: "Properties" })).toBeVisible();

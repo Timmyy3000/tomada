@@ -88,7 +88,7 @@ describe("Agent panel", () => {
 
   it("shows an honest demo notice", async () => {
     await setup();
-    expect(screen.getByRole("note")).toHaveTextContent("Demo mode. No agent is connected, so requests aren’t sent.");
+    expect(screen.getByRole("note")).toHaveTextContent("Demo mode. The chat isn’t set up, so requests aren’t sent.");
   });
 
   it("selects a model from its popover and hides effort when unsupported", async () => {
@@ -102,7 +102,7 @@ describe("Agent panel", () => {
     await user.click(screen.getByRole("menuitemradio", { name: /Claude Sonnet/ }));
     expect(store.getState().modelId).toBe("claude-sonnet");
     expect(screen.queryByRole("menu", { name: "Model" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Model: Claude Sonnet" })).toHaveTextContent(/^Sonnet$/);
+    expect(screen.getByRole("button", { name: "Model: Claude Sonnet" })).toHaveTextContent(/^Claude Sonnet$/);
 
     await user.click(screen.getByRole("button", { name: /^Model:/ }));
     await user.click(screen.getByRole("menuitemradio", { name: /Fast local model/ }));
@@ -129,13 +129,13 @@ describe("Agent panel", () => {
       }),
     );
     const button = () => screen.getByRole("button", { name: /^Model:/ });
-    expect(button()).toHaveTextContent(/^Opus 5\.6$/); // what the default is now
+    expect(button()).toHaveTextContent(/^Claude Opus 5\.6$/); // what the default is now
     expect(screen.queryByRole("button", { name: /^Effort:/ })).toBeNull();
     await user.click(button());
     const claude = screen.getByRole("group", { name: "Claude Code" });
     expect(within(claude).getAllByRole("menuitemradio").map((r) => r.textContent)).toEqual(["DefaultOpus 5.6", "Opus 5.6"]);
-    // The maker is its mark, there on every row; a screen reader hears the whole name.
-    for (const row of screen.getAllByRole("menuitemradio")) expect(row.querySelector("svg")).toBeInTheDocument();
+    // The maker is said once, by its group's name: no logo stands beside a model.
+    for (const row of screen.getAllByRole("menuitemradio")) expect(row.querySelector("svg:not(.lucide)")).toBeNull();
     expect(within(claude).getByRole("menuitemradio", { name: "Claude Opus 5.6" })).toHaveAttribute("title", "claude-opus-5-6");
     expect(within(claude).getByRole("status")).toHaveTextContent("Couldn’t get the model list.");
     expect(within(screen.getByRole("group", { name: "Codex" })).getAllByRole("menuitemradio")).toHaveLength(12);
@@ -144,7 +144,7 @@ describe("Agent panel", () => {
     expect(screen.getByRole("menuitemradio", { name: "GPT 11" })).toHaveFocus();
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
     expect(store.getState().modelId).toBe("claude:claude-opus-5-6");
-    expect(button()).toHaveTextContent(/^Opus 5\.6$/);
+    expect(button()).toHaveTextContent(/^Claude Opus 5\.6$/);
     expect(button()).toHaveAccessibleName("Model: Claude Opus 5.6");
     expect(button()).toHaveAttribute("title", "claude-opus-5-6"); // the exact one, to read
     // Claude doesn't say what it runs at, so its own default can be chosen again.

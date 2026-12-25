@@ -170,7 +170,7 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
   it("marks a provider signed out until a turn completes, and gives the request back to send again (no pause)", async () => {
     const { store, client } = await setup();
     store.getState().setProviderConnected("claude", true);
-    const error = "Claude Code isn't signed in. Sign in with the Claude Code CLI, then send again.";
+    const error = "Claude Code isn't signed in. Sign in, then send again.";
     client.end = { type: "turn.done", turnId: "t1", status: "failed", error, rejected: "signIn" };
     await send(store, "Cut the pause");
     expect(store.getState().agentProviders.claude).toEqual({ connected: true, signedOut: true });
@@ -187,6 +187,36 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     await send(store, "Cut the pause");
     expect(client.sent).toHaveLength(3); // each send went out
     expect(store.getState().agentProviders.claude).toEqual({ connected: true, signedOut: false });
+  });
+
+  it("uses the one the chat was just set up with, though another was used before, and hears that it's installed now", async () => {
+    const client = new HostClient();
+    let codex = false;
+    const both = client.agentConnection.bind(client);
+    client.agentConnection = async () => {
+      const all = await both();
+      return codex ? all : { ...all, models: all.models.slice(0, 1), installed: { claude: true, codex: false } };
+    };
+    const { store } = await setup(client);
+    store.getState().setProviderConnected("claude", true);
+    await settled();
+    expect(store.getState().modelId).toBe("claude:default");
+    codex = true;
+    store.getState().chatIsReady("codex");
+    await settled();
+    expect(store.getState()).toMatchObject({ connection: { status: "connected", installed: { codex: true } }, modelId: "codex:gpt-b" });
+    await send(store, "Cut the pause");
+    expect(client.sent).toEqual(["codex:gpt-b"]);
+  });
+
+  it("keeps the choice made on Home for the next film", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ claude: true }));
+    localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "claude:claude-opus-5-6", label: "Opus", effort: null }));
+    const store = createEditorStore(new HostClient());
+    store.getState().chatIsReady("codex");
+    await store.getState().openProject("p-walkthrough");
+    await settled();
+    expect(store.getState().modelId).toBe("codex:gpt-b");
   });
 
   it("doesn't call a gateway or key failure signed out, and gives the request back", async () => {

@@ -159,7 +159,7 @@ describe("Codex through codex app-server", () => {
     };
     const proxy = { model_provider: "proxy", model_providers: { proxy: { env_key: "SOME_KEY" }, other: {} } };
     const bare = "unexpected status 401 Unauthorized";
-    expect(await ended({}, bare)).toMatchObject({ error: "Codex isn't signed in. Sign in with the Codex CLI, then send again.", rejected: "signIn" });
+    expect(await ended({}, bare)).toMatchObject({ error: "Codex isn't signed in. Sign in, then send again.", rejected: "signIn" });
     expect((await ended({ ...proxy, model_provider: "other" }, bare)).rejected).toBe("signIn"); // another provider's key
     expect((await ended(proxy, bare)).rejected).toBe("key");
     expect((await ended({}, "Not logged in")).rejected).toBe("signIn");
