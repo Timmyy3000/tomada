@@ -251,6 +251,13 @@ describe("Codex's models", () => {
     expect(codex.killed()).toBe(true);
   });
 
+  it("says of each model that it runs on something of the user's own, also a local one without a key", async () => {
+    const own = async (config: object) => (await new CodexProvider(() => fakeCodex(undefined, undefined, config, { "": { data: [row("gpt-a")], nextCursor: null } }).proc).models("C:/work", new AbortController().signal)).map((m) => !!m.ownKey);
+    expect(await own({ model_provider: "local", model_providers: { local: {} } })).toEqual([true]);
+    expect(await own({ model_provider: "openai" })).toEqual([false]);
+    expect(await own({})).toEqual([false]);
+  });
+
   it("stops at a page that comes round again, and refuses a version it wasn't checked with", async () => {
     const loop = fakeCodex(undefined, undefined, {}, { "": { data: [row("gpt-a", { isDefault: true })], nextCursor: "p2" }, p2: { data: [], nextCursor: "p2" } });
     expect(await new CodexProvider(() => loop.proc).models("C:/work", new AbortController().signal)).toHaveLength(1);

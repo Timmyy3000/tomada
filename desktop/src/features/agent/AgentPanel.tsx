@@ -455,12 +455,7 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
       : undefined;
   const waiting = last?.activity?.asks.some((q) => !q.answer);
   const refused = last?.activity?.refused;
-  const signIn = refused
-    ? () => {
-        const provider = providerOf(api.getState().modelId);
-        openChatSetup({ ...(provider ? { provider } : {}), plan: refused === "plan" });
-      }
-    : undefined;
+  const signIn = refused ? () => openChatSetup({ provider: refused.by, refused: refused.why }) : undefined;
 
   return (
     <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={viewport} onScroll={onScroll} data-scroll-end data-testid="agent-thread">

@@ -74,8 +74,15 @@ function ChatSetup({ from }: { from: SetupFrom }) {
    * Signed in by its own word, and yet refused: the plan doesn't include it, or the sign-in has run out. Nothing can be
    * noticed then, so the person says when it's done.
    */
-  const [refused, setRefused] = useState<"plan" | "stale" | null>(from.plan ? "plan" : null);
-  const doubted = useRef(!!from.provider);
+  const [refusal, setRefusal] = useState<{ who: AgentProviderId; why: "plan" | "stale" } | null>(from.provider && from.refused === "plan" ? { who: from.provider, why: "plan" } : null);
+  const refused = refusal?.who === who ? refusal.why : null;
+  // Refused, or marked so while its own word was yes: then a "yes" now is no news.
+  const [doubt] = useState(() => {
+    const { agentProviders, programs } = api.getState();
+    const p = from.provider;
+    return p && (from.refused === "signIn" || (agentProviders[p].signedOut && programs[p]?.signedIn === true)) ? p : null;
+  });
+  const doubted = useRef(doubt);
   const [slow, setSlow] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const maker = MAKERS[who];
@@ -94,21 +101,22 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   useEffect(() => IDS.forEach((id) => void look(id)), [look]);
 
   /** The step this one leaves to do. */
-  const next = (p: ChatProgram | undefined): Step => (!p?.installed ? "install" : p.signedIn ? "done" : "sign");
+  const next = (p: ChatProgram | undefined): Step => (!p?.installed ? "install" : p.signedIn && !refused ? "done" : "sign");
   const go = (to: Step) => {
     setSlow(false);
     if (to === "done") api.getState().chatIsReady(who);
     setStep(to);
   };
-  const back = () => {
-    doubted.current = false;
-    setRefused(null);
-    go("choose");
+  const back = () => go("choose");
+  /** Into the chat, where there is one: what was pressed to come here can be gone with the setup. */
+  const finish = () => {
+    closeChatSetup();
+    setTimeout(() => document.activeElement === document.body && document.querySelector<HTMLElement>('textarea[aria-label="Request"]')?.focus());
   };
   /** The person says it's done: what they wrote is in the chat again, to send. */
   const trust = () => {
     api.getState().chatIsReady(who);
-    closeChatSetup();
+    finish();
   };
   const latest = useRef(go);
   latest.current = go;
@@ -125,8 +133,8 @@ function ChatSetup({ from }: { from: SetupFrom }) {
       if (over) return;
       if (step === "sign" && p) {
         if (!p.installed) return latest.current("install");
-        if (p.signedIn && doubted.current) return setRefused("stale");
-        doubted.current = false;
+        if (p.signedIn && doubted.current === who) return setRefusal({ who, why: "stale" });
+        doubted.current = null;
       }
       if (step === "install" ? p?.installed : p?.signedIn) {
         const on = () => latest.current(next(p ?? undefined));
@@ -265,6 +273,14 @@ function ChatSetup({ from }: { from: SetupFrom }) {
           ) : (
             <Now kind="wait">Waiting for you to sign in…</Now>
           )}
+          {who === "codex" && !refused && (
+            <p className={styles.own}>
+              Does your Codex work with a key or gateway of your own? Then there’s nothing to sign in to.{" "}
+              <button type="button" className={styles.link} onClick={trust}>
+                Use it as it is
+              </button>
+            </p>
+          )}
         </>
       ),
       foot: (
@@ -296,7 +312,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
         </>
       ),
       foot: (
-        <Button variant="primary" onClick={closeChatSetup}>
+        <Button variant="primary" onClick={finish}>
           Done
         </Button>
       ),

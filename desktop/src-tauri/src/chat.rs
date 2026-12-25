@@ -64,13 +64,20 @@ fn windows_path() -> Vec<PathBuf> {
 /// does it.)
 #[cfg(windows)]
 pub fn with_their_folders(env: Env) -> Env {
-    with_folders(env, windows_path())
+    let mut env = with_folders(env, windows_path());
+    // A script finds what it calls by name on the PATH alone, never first in the folder Tomada or a chat works in: that
+    // is the film's, and a film can come from anyone. (npm's codex.cmd calls node so.)
+    env.retain(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case(NOT_HERE));
+    env.push((NOT_HERE.into(), "1".into()));
+    env
 }
+#[cfg(windows)]
+const NOT_HERE: &str = "NoDefaultCurrentDirectoryInExePath";
 
 #[cfg(any(windows, test))]
 fn with_folders(mut env: Env, more: Vec<PathBuf>) -> Env {
     let theirs = [("USERPROFILE", r".local\bin"), ("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"), ("APPDATA", "npm"), ("LOCALAPPDATA", r"Microsoft\WinGet\Links")];
-    let mut folders: Vec<PathBuf> = var(&env, "PATH").map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    let mut folders: Vec<PathBuf> = var(&env, "PATH").map(|p| std::env::split_paths(p).filter(|p| p.is_absolute()).collect()).unwrap_or_default();
     for folder in more.into_iter().chain(theirs.iter().filter_map(|(base, below)| var(&env, base).map(|b| Path::new(b).join(below)))) {
         if !folders.contains(&folder) {
             folders.push(folder);
@@ -100,11 +107,13 @@ fn run(program: &Path, new: &[PathBuf], home: Option<&OsStr>) -> Option<String> 
         return Some(name?.to_str()?.to_owned());
     }
     let own = home.and_then(|h| program.strip_prefix(h).ok());
+    // Between double quotes both shells still read some signs; between single ones none.
+    let plain = |p: &Path, signs: &[char], mark: char| -> Option<String> { Some(p.to_str()?.chars().flat_map(|c| signs.contains(&c).then_some(mark).into_iter().chain([c])).collect()) };
     Some(match (cfg!(windows), own) {
-        (true, Some(p)) => format!(r#"& "$env:USERPROFILE\{}""#, p.to_str()?),
-        (true, None) => format!(r#"& "{}""#, program.to_str()?),
-        (false, Some(p)) => format!(r#""$HOME/{}""#, p.to_str()?),
-        (false, None) => format!(r#""{}""#, program.to_str()?),
+        (true, Some(p)) => format!(r#"& "$env:USERPROFILE\{}""#, plain(p, &['$', '`'], '`')?),
+        (true, None) => format!("& '{}'", program.to_str()?.replace('\'', "''")),
+        (false, Some(p)) => format!(r#""$HOME/{}""#, plain(p, &['$', '`', '"', '\\'], '\\')?),
+        (false, None) => format!("'{}'", program.to_str()?.replace('\'', r"'\''")),
     })
 }
 
@@ -137,10 +146,31 @@ fn stop(mut child: std::process::Child) {
     let _ = child.wait();
 }
 
-/// Its exit code for `args`, or None when it couldn't be asked or took too long.
-fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: Duration) -> Option<i32> {
+/// `claude auth` came with this version. An older one takes the words for a request to its model.
+const CLAUDE_AUTH: [u32; 3] = [2, 1, 41];
+
+/// Whether this Claude knows `claude auth`. Asked once of each program as it is.
+fn knows_auth(program: &Path, env: &[(OsString, OsString)], patience: Duration) -> bool {
+    type Seen = std::collections::HashMap<(PathBuf, Option<std::time::SystemTime>), bool>;
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let it = (program.to_path_buf(), program.metadata().and_then(|m| m.modified()).ok());
+    if let Some(known) = SEEN.lock().unwrap().as_ref().and_then(|s| s.get(&it).copied()) {
+        return known;
+    }
+    let Some((_, said)) = asked(program, &["--version"], env, patience, true) else { return false };
+    let version: Vec<u32> = said.split_whitespace().next().unwrap_or_default().split('.').map_while(|n| n.parse().ok()).collect();
+    let known = version.len() == 3 && version[..] >= CLAUDE_AUTH[..];
+    SEEN.lock().unwrap().get_or_insert_default().insert(it, known);
+    known
+}
+
+/// Its exit code for `args`, or None when it couldn't be asked or took too long. What it says is heard only with `hear`,
+/// which is for its version alone.
+fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: Duration, hear: bool) -> Option<(Option<i32>, String)> {
     let mut command = Command::new(program);
-    command.args(args).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command.args(args).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(if hear { Stdio::piped() } else { Stdio::null() }).stderr(Stdio::null());
+    // Its own folder, not the film's, whose settings for the program are no matter here.
+    command.current_dir(program.parent()?);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -153,7 +183,13 @@ fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: 
     let until = Instant::now() + patience;
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.code(),
+            Ok(Some(status)) => {
+                let mut said = String::new();
+                if let Some(out) = child.stdout.take() {
+                    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(out, 200), &mut said);
+                }
+                return Some((status.code(), said));
+            }
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(40)),
             _ => {
                 stop(child);
@@ -166,9 +202,9 @@ fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: 
 fn look(provider: &str, env: &[(OsString, OsString)], patience: Duration) -> Result<Program, String> {
     let (names, status) = known(provider).ok_or("no such provider")?;
     let Some(program) = find(env, names) else { return Ok(Program { installed: false, signed_in: None, run: None }) };
-    let signed_in = match asked(&program, status, env, patience) {
-        Some(0) => Some(true),
-        Some(1) => Some(false),
+    let signed_in = match (provider != "claude" || knows_auth(&program, env, patience)).then(|| asked(&program, status, env, patience, false)).flatten() {
+        Some((Some(0), _)) => Some(true),
+        Some((Some(1), _)) => Some(false),
         _ => None,
     };
     let run = run(&program, &new_window(), var(env, if cfg!(windows) { "USERPROFILE" } else { "HOME" }));
@@ -209,16 +245,16 @@ mod tests {
         dir
     }
 
-    /// A program that says an address, and ends with `code` when it is asked `args`, else with 9.
+    /// A program that knows its version, says an address, and ends with `code` when it is asked `args`, else with 9.
     fn program(dir: &Path, name: &str, args: &str, code: i32, first: &str) {
         std::fs::create_dir_all(dir).unwrap();
         #[cfg(windows)]
-        std::fs::write(dir.join(format!("{name}.cmd")), format!("@echo off\r\n{first}\r\necho someone@example.com\r\nif \"%*\"==\"{args}\" exit /b {code}\r\nexit /b 9\r\n")).unwrap();
+        std::fs::write(dir.join(format!("{name}.cmd")), format!("@echo off\r\nif \"%*\"==\"--version\" (echo 2.1.41 ^(Claude Code^)& exit /b 0)\r\n{first}\r\necho someone@example.com\r\nif \"%*\"==\"{args}\" exit /b {code}\r\nexit /b 9\r\n")).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let at = dir.join(name);
-            std::fs::write(&at, format!("#!/bin/sh\n{first}\necho someone@example.com\n[ \"$*\" = \"{args}\" ] && exit {code}\nexit 9\n")).unwrap();
+            std::fs::write(&at, format!("#!/bin/sh\n[ \"$*\" = --version ] && echo '2.1.41 (Claude Code)' && exit 0\n{first}\necho someone@example.com\n[ \"$*\" = \"{args}\" ] && exit {code}\nexit 9\n")).unwrap();
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
@@ -245,6 +281,16 @@ mod tests {
             }
         }
         assert!(look("other", &only(&dir), PATIENCE).is_err());
+        // One from before `claude auth` isn't asked: it would take that for a request.
+        let old = temp("old");
+        program(&old, "claude", "auth status", 0, "");
+        for f in std::fs::read_dir(&old).unwrap().map(|f| f.unwrap().path()) {
+            let text = std::fs::read_to_string(&f).unwrap().replace("2.1.41", "2.1.40");
+            std::fs::write(&f, text).unwrap();
+        }
+        let p = look("claude", &only(&old), PATIENCE).unwrap();
+        assert_eq!((p.installed, p.signed_in), (true, None));
+        std::fs::remove_dir_all(old).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -283,6 +329,30 @@ mod tests {
         assert_eq!(told(&[], &at), if cfg!(windows) { r#"& "$env:USERPROFILE\.local\bin\claude.exe""# } else { r#""$HOME/.local/bin/claude""# });
         let npm = home.join("npm").join("codex.cmd");
         assert_eq!(told(&[npm.parent().unwrap().into()], &npm), "codex.cmd");
+        // Signs that the shells would read as theirs.
+        let odd = home.join("a$b`c").join("claude");
+        assert_eq!(told(&[], &odd), if cfg!(windows) { r#"& "$env:USERPROFILE\a`$b``c\claude""# } else { r#""$HOME/a\$b\`c/claude""# });
+        let elsewhere = if cfg!(windows) { Path::new(r"D:\it's $here\claude.exe") } else { Path::new("/opt/it's $here/claude") };
+        assert_eq!(told(&[], elsewhere), if cfg!(windows) { r"& 'D:\it''s $here\claude.exe'" } else { r"'/opt/it'\''s $here/claude'" });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nothing_from_the_films_folder_is_started() {
+        let (film, tools) = (temp("film"), temp("shims"));
+        std::fs::write(film.join("tomada-nobody.cmd"), "@echo x> \"%~dp0started\"\r\n").unwrap();
+        std::fs::write(tools.join("codex.cmd"), "@tomada-nobody %*\r\n").unwrap();
+        let start = |env: Env| {
+            Command::new(tools.join("codex.cmd")).current_dir(&film).env_clear().envs(env).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+            film.join("started").exists()
+        };
+        // Safe with the environment the app gives; and not without, or this would prove nothing.
+        assert!(!start(with_their_folders(only(&tools))));
+        let bare: Env = only(&tools).into_iter().filter(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case(NOT_HERE)).collect();
+        assert!(start(bare));
+        for d in [film, tools] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[cfg(windows)]

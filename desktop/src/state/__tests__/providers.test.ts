@@ -220,6 +220,69 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     expect(client.sent).toEqual([]);
   });
 
+  it("calls Codex signed out only once its list says that it needs a sign-in, and forgets no answer over a missing one", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ codex: true }));
+    let signedIn: boolean | null = false;
+    const client = Object.assign(new HostClient(), { chatProgram: async () => ({ installed: true, signedIn }) });
+    client.lists.codex = null;
+    const { store } = await setup(client);
+    await settled();
+    await settled();
+    expect(store.getState().agentProviders.codex.signedOut).toBe(false);
+    client.lists.codex = CODEX;
+    store.getState().loadModels();
+    await settled();
+    await settled();
+    expect(store.getState().agentProviders.codex.signedOut).toBe(true);
+    signedIn = null;
+    await store.getState().lookAt("codex");
+    signedIn = true;
+    await store.getState().lookAt("codex");
+    expect(store.getState().agentProviders.codex.signedOut).toBe(false);
+  });
+
+  it("keeps this film's model when the chat is set up again, though another was chosen last", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ claude: true }));
+    const { store } = await setup();
+    await settled();
+    store.getState().setModel("claude:claude-opus-5-6");
+    localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "claude:other", label: "Other", effort: null }));
+    store.getState().chatIsReady("claude");
+    expect(store.getState().modelId).toBe("claude:claude-opus-5-6");
+    await settled();
+    expect(store.getState()).toMatchObject({ modelId: "claude:claude-opus-5-6", toast: null });
+  });
+
+  it("hears of one that was set up while a request ran, once that is done", async () => {
+    let there = false;
+    let done!: () => void;
+    const client = Object.assign(new HostClient(), { chatProgram: async () => ({ installed: true, signedIn: true }) });
+    const both = client.agentConnection.bind(client);
+    client.agentConnection = async () => {
+      const all = await both();
+      return there ? all : { ...all, models: all.models.slice(0, 1), installed: { claude: true, codex: false } };
+    };
+    const { store } = await setup(client);
+    store.getState().setProviderConnected("claude", true);
+    await settled();
+    const answer = client.sendAgentMessage.bind(client);
+    client.sendAgentMessage = async (...a) => {
+      await new Promise<void>((r) => (done = r));
+      return answer(...a);
+    };
+    const sent = send(store, "Cut the pause");
+    await settled();
+    await store.getState().lookAt("codex"); // as the setup does
+    store.getState().chatIsReady("codex");
+    await settled();
+    expect(store.getState().modelId).toBe("claude:default"); // its host works and isn't started anew
+    there = true;
+    done();
+    await sent;
+    await settled();
+    expect(store.getState().modelId).toBe("codex:gpt-b");
+  });
+
   it("keeps the choice made on Home for the next film", async () => {
     localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ claude: true }));
     localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "claude:claude-opus-5-6", label: "Opus", effort: null }));

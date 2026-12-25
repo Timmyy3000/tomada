@@ -119,13 +119,35 @@ describe("Setting up the chat", () => {
 
   it("starts at the sign-in for one that refused, and isn't fooled by one that says it's signed in", async () => {
     programs.claude = READY;
-    const store = setup({ provider: "claude" });
+    const store = setup({ provider: "claude", refused: "signIn" });
     await wait(5000);
     expect(step()).toMatch(/Sign in$/);
     expect(screen.getByRole("status")).toHaveTextContent("Anthropic refused it");
     await press("Done");
     expect(useChatSetup.getState().from).toBeNull();
     expect(store.getState().agentProviders.claude.connected).toBe(true);
+  });
+
+  it("doesn't say it was refused of one that was signed in to meanwhile", async () => {
+    programs.claude = HERE;
+    const store = setup();
+    await act(() => store.getState().lookAt("claude"));
+    act(closeChatSetup);
+    programs.claude = READY;
+    act(() => openChatSetup({ provider: "claude" }));
+    await wait();
+    expect(screen.getByRole("heading", { name: "The chat is ready" })).toBeInTheDocument();
+  });
+
+  it("lets someone go on whose Codex runs on a key of their own, which has nothing to sign in to", async () => {
+    programs.codex = HERE;
+    const store = setup();
+    await wait();
+    fireEvent.click(screen.getByRole("radio", { name: /^Codex/ }));
+    await press("Continue");
+    await press("Use it as it is");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(store.getState().agentProviders.codex).toEqual({ connected: true, signedOut: false });
   });
 
   it("goes back to installing for one that isn't there", async () => {
@@ -136,8 +158,12 @@ describe("Setting up the chat", () => {
 
   it("says that the plan doesn't include it, and lets another account be used", async () => {
     programs.claude = READY;
-    setup({ provider: "claude", plan: true });
+    setup({ provider: "claude", refused: "plan" });
     await wait(5000);
+    expect(screen.getByRole("status")).toHaveTextContent("this account can’t use Claude Code");
+    // Going back and on again doesn't make it ready.
+    await press("Back");
+    await press("Continue");
     expect(screen.getByRole("status")).toHaveTextContent("this account can’t use Claude Code");
     await press("Done");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -169,12 +195,13 @@ describe("A chat that isn't set up", () => {
     await store.getState().openProject("p-walkthrough");
     store.setState({
       connection: { status: "connected", models: [], installed: { claude: true, codex: false } },
-      modelId: "claude:default",
+      // Another was chosen since: the answer is still Claude's.
+      modelId: "codex:default",
       chats: store.getState().chats.map((c) => ({
         ...c,
         messages: [
           { id: "q", role: "user" as const, text: "Cut", at: 1, references: [] },
-          { id: "a", role: "agent" as const, text: "", at: 2, references: [], activity: { status: "failed" as const, steps: [], asks: [], edits: 0, error: "This account can't use Claude Code.", refused: "plan" as const } },
+          { id: "a", role: "agent" as const, text: "", at: 2, references: [], activity: { status: "failed" as const, steps: [], asks: [], edits: 0, error: "This account can't use Claude Code.", refused: { by: "claude" as const, why: "plan" as const } } },
         ],
       })),
     });
@@ -184,6 +211,6 @@ describe("A chat that isn't set up", () => {
       </StoreContext.Provider>,
     );
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(useChatSetup.getState().from).toEqual({ provider: "claude", plan: true });
+    expect(useChatSetup.getState().from).toEqual({ provider: "claude", refused: "plan" });
   });
 });

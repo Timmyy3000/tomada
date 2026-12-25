@@ -59,6 +59,9 @@ interface UserConfig {
 /** Whether Codex's provider reads a key from the environment (`env_key`) rather than its login. Never which one. */
 export const codexKeyed = (c: UserConfig): boolean => !!(c.model_provider && c.model_providers?.[c.model_provider]?.env_key);
 
+/** Whether it runs on something of the person's own (a gateway, a local model), where its login says nothing. */
+export const codexOwn = (c: UserConfig): boolean => !!c.model_provider && c.model_provider !== "openai";
+
 /** A row of Codex's `model/list` (0.179), as far as Tomada reads it. */
 interface CodexModel {
   model: string;
@@ -328,10 +331,11 @@ export class CodexProvider implements AgentProvider {
       cursor = page.nextCursor;
     }
     const models = codexModels(all, config);
-    return codexKeyed(config) ? models.map((m) => ({ ...m, ownKey: true })) : models;
+    return codexOwn(config) ? models.map((m) => ({ ...m, ownKey: true })) : models;
   }
 
   async open(options: SessionOptions): Promise<AgentSession> {
+    if (!this.installed) throw new Error("Codex isn't installed (not found on PATH).");
     const proc = this.start();
     let session: CodexSession | null = null;
     const peer = new RpcPeer(proc, {

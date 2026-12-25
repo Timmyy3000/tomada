@@ -465,6 +465,7 @@ function Providers() {
   const providers = useEditor((s) => s.agentProviders);
   const setConnected = useEditor((s) => s.setProviderConnected);
   const programs = useEditor((s) => s.programs);
+  const ownKey = useEditor((s) => !!s.connection?.models.some((m) => m.ownKey));
   const api = useEditorApi();
   const [looked, setLooked] = useState(false);
   // Also without a project, and again when the person comes back from installing one or signing in.
@@ -479,11 +480,14 @@ function Providers() {
       <ul className={styles.providers}>
         {PROVIDERS.map((id) => {
           const label = PROVIDER_LABEL[id];
-          const { connected, signedOut } = providers[id];
+          const { connected } = providers[id];
+          // Codex says no to people with a key or gateway of their own. In a film its list tells; else both are said.
+          const unsure = id === "codex" && programs.codex?.signedIn === false && !providers.codex.signedOut && !ownKey;
+          const signedOut = providers[id].signedOut || (connected && unsure);
           const there = programs[id]?.installed ?? installed?.[id];
           const looking = there === undefined && !looked;
           const missing = there === false;
-          const status = looking ? "Looking for it…" : missing ? "Not installed" : !connected ? "Not connected" : signedOut ? (id === "codex" && programs.codex?.signedIn === false ? "Not signed in, unless it uses a key of your own" : "Not signed in") : "Connected";
+          const status = looking ? "Looking for it…" : missing ? "Not installed" : !connected ? "Not connected" : signedOut ? (unsure ? "Not signed in, unless it uses a key of your own" : "Not signed in") : "Connected";
           const tone = status === "Connected" ? "ok" : looking || status === "Not connected" ? undefined : "warn";
           return (
             <li key={id} className={styles.provider}>

@@ -317,7 +317,7 @@ fn with_usual_folders(mut env: Env) -> Env {
     let home = env.iter().find(|(name, _)| name == "HOME").map(|(_, home)| Path::new(home).join(".local/bin"));
     let usual = home.into_iter().chain(["/opt/homebrew/bin".into(), "/usr/local/bin".into()]);
     let path = env.iter().find(|(name, _)| name == "PATH").map(|(_, p)| p.clone()).unwrap_or_default();
-    let mut folders: Vec<_> = std::env::split_paths(&path).filter(|p| !p.as_os_str().is_empty()).collect();
+    let mut folders: Vec<_> = std::env::split_paths(&path).filter(|p| p.is_absolute()).collect();
     for folder in usual {
         if !folders.contains(&folder) {
             folders.push(folder);

@@ -35,6 +35,7 @@
 .now[data-kind="help"] { align-items: flex-start; }
 .now > svg { flex: none; }
 .now[data-kind="help"] > svg { margin-top: 1px; color: var(--color-warning); }
+.own { margin: var(--space-12) 0 0; color: var(--color-text-muted); line-height: 19px; }
 .link { padding: 0; border: 0; background: none; color: var(--color-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .spin { flex: none; width: 15px; height: 15px; box-sizing: border-box; border: 2px solid var(--color-switch-off); border-top-color: var(--color-text); border-radius: 50%; animation: turn 0.9s linear infinite; }
 @keyframes turn { to { transform: rotate(1turn); } }

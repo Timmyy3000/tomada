@@ -107,16 +107,17 @@ const AGENT_TEXT_MS = 50;
 type ModelCatalog = Partial<Record<AgentProviderId, AgentModel[]>>;
 /**
  * The models the composer offers: those of connected providers, by provider. Without its list a provider offers its
- * own default, and the model the user had chosen, which only a list can say is gone. A catalog not from the agent
+ * own default, and the models the user had chosen (saved, and in this film), which only a list can say is gone. A catalog not from the agent
  * host (demo) is shown as it is.
  */
-export function agentView(all: AgentConnection, providers: AgentProviders, catalog: ModelCatalog = {}, choice: ModelChoice | null = null): AgentConnection {
+export function agentView(all: AgentConnection, providers: AgentProviders, catalog: ModelCatalog = {}, ...choices: (Pick<ModelChoice, "id" | "label"> | null | undefined)[]): AgentConnection {
   if (!all.installed) return all;
   const models = all.models.flatMap((own) => {
     const p = providerOf(own.id);
     if (!p) return [own];
     if (!providers[p].connected) return [];
-    const kept = choice && choice.id !== own.id && providerOf(choice.id) === p ? [{ id: choice.id, label: choice.label, provider: own.provider, efforts: [], ...(exactModel(choice.id) ? { detail: exactModel(choice.id)! } : {}) }] : [];
+    const theirs = choices.filter((c, i) => !!c && c.id !== own.id && providerOf(c.id) === p && choices.findIndex((o) => o?.id === c.id) === i) as Pick<ModelChoice, "id" | "label">[];
+    const kept = theirs.map((c) => ({ id: c.id, label: c.label, provider: own.provider, efforts: [], ...(exactModel(c.id) ? { detail: exactModel(c.id)! } : {}) }));
     return catalog[p] ?? [own, ...kept];
   });
   return { ...all, status: models.length ? "connected" : "disconnected", models };
@@ -919,9 +920,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       save(PROVIDERS_KEY, JSON.stringify({ claude: providers.claude.connected, codex: providers.codex.connected }));
       if (!allAgents) return set({ agentProviders: providers });
       const choice = savedModel();
-      const connection = agentView(allAgents, providers, catalog, choice);
-      const { models } = connection;
       const chosen = get().modelId;
+      const connection = agentView(allAgents, providers, catalog, choice, get().connection?.models.find((m) => m.id === chosen));
+      const { models } = connection;
       const owner = providerOf(chosen);
       // A row from its provider's list says which efforts there are, none included; a placeholder doesn't know.
       const listed = (m: AgentModel) => !allAgents?.installed || !!catalog[providerOf(m.id)!];
@@ -977,6 +978,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         showAgents(get().agentProviders, provider);
         loadModels();
       })().finally(() => (asking = null)));
+    /** The one the chat was just set up with: taken over whichever was used before, once the film's chat has it. */
+    let wanted: AgentProviderId | null = null;
+    const takeWanted = () => {
+      const own = get().connection?.models.find((m) => m.isDefault && providerOf(m.id) === wanted);
+      if (!own) return;
+      if (providerOf(get().modelId) !== wanted) get().setModel(own.id);
+      wanted = null;
+    };
     const connect = (provider: AgentProviderId, connected: boolean) => {
       // Connected again: its list may have changed since.
       if (connected) delete catalog[provider];
@@ -1175,12 +1184,16 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       lookAt: async (provider) => {
         const p = (await client.chatProgram?.(provider).catch(() => null)) ?? null;
         if (!p) return null;
-        const before = get().programs[provider];
-        set((s) => ({ programs: { ...s.programs, [provider]: p } }));
+        // One that doesn't say this time takes back nothing it said before.
+        const before = get().programs[provider]?.signedIn ?? null;
+        const says = p.installed ? (p.signedIn ?? before) : null;
+        set((s) => ({ programs: { ...s.programs, [provider]: { ...p, signedIn: says } } }));
         // Its own word on the sign-in, where that is what it runs on. "Yes" takes back only its own "no": one that says
         // yes and was refused stays signed out.
+        // Codex says no to people with a key or gateway of their own, which only its list tells.
         const mine = get().agentProviders[provider];
-        const signedOut = p.signedIn === false ? !catalog[provider]?.some((m) => m.ownKey) : before?.signedIn === false && p.signedIn ? false : mine.signedOut;
+        const own = provider === "codex" ? (catalog.codex ? catalog.codex.some((m) => m.ownKey) : null) : false;
+        const signedOut = says === false ? (own === null ? mine.signedOut : !own) : before === false && says ? false : mine.signedOut;
         if (mine.connected && signedOut !== mine.signedOut) set((s) => ({ agentProviders: { ...s.agentProviders, [provider]: { ...mine, signedOut } } }));
         // Installed since the film was opened.
         if (p.installed && mine.connected && allAgents?.installed?.[provider] === false) await askAgents(provider);
@@ -1188,17 +1201,12 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       chatIsReady: (provider) => {
         connect(provider, true);
-        // It was just chosen, over whichever was used before.
-        const take = () => {
-          if (providerOf(get().modelId) === provider) return;
-          const own = get().connection?.models.find((m) => m.isDefault && providerOf(m.id) === provider);
-          if (own) get().setModel(own.id);
-        };
         const saved = savedModel();
         if (!saved || providerOf(saved.id) !== provider) saveModel(ownDefault(provider), null);
         // The film's chat heard who is installed before this one was.
-        if (allAgents?.installed?.[provider] === false) void askAgents(provider).then(take);
-        else take();
+        wanted = provider;
+        if (allAgents?.installed?.[provider] === false) void askAgents(provider).then(takeWanted);
+        else takeWanted();
       },
       loadModels,
       closeSettings: () => set({ settings: null }),
@@ -1859,7 +1867,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }));
         const projectId = s.project.id;
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)));
-        const apply = (e: ProviderEvent) => inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
+        const apply = (e: ProviderEvent) => inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e, provider) : m)));
         // Text comes in many small pieces: the first shows at once, those that follow together. Whatever else happens
         // shows what is held first, so that nothing is lost or out of order.
         let held: Extract<ProviderEvent, { type: "text.delta" }> | null = null;
@@ -1893,6 +1901,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)));
           }
         }).finally(release);
+        // Set up while this ran: the film's chat couldn't hear of it then, for that starts its host anew.
+        for (const p of ["claude", "codex"] as const) if (get().agentProviders[p].connected && get().programs[p]?.installed && allAgents?.installed?.[p] === false) void askAgents(p).then(takeWanted);
         if (result.delivered) return;
         // Not sent: the reply goes, and the reason takes its place.
         inChat((ms) => [
