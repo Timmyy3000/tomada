@@ -191,8 +191,8 @@ said = run(`${start} setup --undo`);
 check("and doesn't without an answer", !said.ok && said.text.includes(was.command) && existsSync(was.command), said.text);
 // An agent that is gone since doesn't stand in the way.
 writeFileSync(saved, JSON.stringify({ ...noted(), codex: { file: codex, put: newest, before: null } }));
+const bare = join(home, "bare");
 if (!WINDOWS) {
-  const bare = join(home, "bare");
   mkdirSync(bare);
   for (const name of ["node", "npx", "sh"]) symlinkSync(realpathSync(run(`command -v ${name}`).text.trim()), join(bare, name));
   said = run(`${start} setup --undo`, { PATH: bare });
@@ -201,6 +201,12 @@ if (!WINDOWS) {
 writeFileSync(saved, JSON.stringify({ printed: noted().printed }));
 said = run(`${start} setup --undo --yes`);
 check("with one it does", said.ok && said.text.includes(was.command) && !copies().length, said.text);
+if (!WINDOWS) {
+  // With a note of up to 0.7.1, which doesn't say for which settings file it is.
+  writeFileSync(saved, JSON.stringify({ codex: { put: npx, before: mine } }));
+  said = run(`${start} setup --undo --yes`, { PATH: bare });
+  check("and undo doesn't call it done, nor forget what was there", !said.ok && /Codex\n  Left alone/.test(said.text) && isDeepStrictEqual(noted().codex.before, mine), said.text);
+}
 
 // The entry of 0.6.0, which goes through npx.
 fresh({ other });

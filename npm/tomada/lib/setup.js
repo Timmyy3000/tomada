@@ -345,7 +345,7 @@ async function connect(said, put) {
 
 async function undo(said) {
   const all = state();
-  const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => all[noteOf(name, () => agentProgram(name) && AGENTS[name].read(agentProgram(name)))]);
+  const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => (agentProgram(name) ? all[noteOf(name, () => AGENTS[name].read(agentProgram(name)))] : all[name]));
   // Without a name it is all taken back, also what was printed.
   const printed = !said.names.length && all.printed?.some((command) => existsSync(command));
   if (!names.length && !printed) {
