@@ -12,11 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [fresh]
+        part: [update, fresh, uninstall]
     env:
       GH_TOKEN: ${{ github.token }}
-      NEW_RUN: "51637158736"
-      NEW_SHA: 454b6babd95eae7858de9c10709bc31af490e767bb59c1b75c72fe8a5096bf4c
+      NEW_RUN: "51795119235"
+      NEW_SHA: 0e8ad6d0317e5a9889861d5da30ac9f3d89b3b2bd43fdc4e23d0c008512cc8cb
       OLD_SHA: 694284bc638a97719f67aad294ddcc28b700f633d087139b53ba2e2321c92442
       R: ${{ github.repository }}
     defaults:
@@ -75,6 +75,9 @@ jobs:
           "COPIES before uninstalling: $(& $size)"
           & $run f-new uninstall
           "COPIES after uninstalling: $(& $size)"; Get-ChildItem $A -Recurse -ea 0 | Select-Object -First 12 | % { "LEFT " + $_.FullName.Substring($A.Length) }
+      - name: What uninstalling takes and leaves
+        if: matrix.part == 'uninstall'
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/uninstall.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
