@@ -60,6 +60,13 @@ fn without(pieces: Vec<Polygon>, picture: &[(f64, f64); 4]) -> Vec<Polygon> {
     out
 }
 
+/// Whether a picture lies over the whole canvas: its four corners are in it. Most often they are, and nothing has to be cut.
+fn covers((w, h): (f64, f64), size: (f64, f64), t: &Transform) -> bool {
+    let (x, y) = (size.0 * t.scale / 2.0, size.1 * t.scale / 2.0);
+    let inside = |p: (f64, f64)| p.0.abs() <= x && p.1.abs() <= y;
+    [(-w, -h), (w, -h), (w, h), (-w, h)].into_iter().all(|(cx, cy)| inside(turned((cx / 2.0 - t.x, cy / 2.0 - t.y), -t.rotation)))
+}
+
 fn corners((w, h): (f64, f64), t: &Transform) -> [(f64, f64); 4] {
     let (x, y) = (w * t.scale / 2.0, h * t.scale / 2.0);
     [(-x, -y), (x, -y), (x, y), (-x, y)].map(|p| turned(p, t.rotation)).map(|(x, y)| (x + t.x, y + t.y))
@@ -180,7 +187,7 @@ impl<'a> Film<'a> {
         // What it leaves of the frame by itself. `None`: it is see-through then.
         let alone = |k: i64| -> Result<Option<Vec<Polygon>>> {
             let (t, faded) = lies(self.tl, c, Time::int(k).over(rate)?)?;
-            Ok((t.opacity * faded >= 1.0).then(|| without(canvas(), &corners(size, &t))))
+            Ok((t.opacity * faded >= 1.0).then(|| if covers((w, h), size, &t) { Vec::new() } else { without(canvas(), &corners(size, &t)) }))
         };
         let (a, b) = (grid(from, rate)?.clamp(first, end - 1), grid(until, rate)?.clamp(first, end - 1));
         let step = (b - a) / FRAMES + 1;
@@ -327,5 +334,13 @@ mod tests {
         let square = corners((50.0, 50.0), &Transform { x: 50.0, y: 25.0, rotation: 45.0, ..Transform::NONE });
         let cut = 2.0 * (50f64.hypot(50.0) / 2.0 - 25.0).powi(2);
         assert!((left(&[square]) - (5000.0 - (2500.0 - cut))).abs() < 1e-6);
+        // The short way says the same as the cutting.
+        for i in 0..4000 {
+            let f = |by: i32, n: i32| f64::from(i * by % n) / f64::from(n);
+            let t = Transform { x: 40.0 * f(7, 101) - 20.0, y: 40.0 * f(13, 97) - 20.0, scale: 0.8 + 1.5 * f(29, 89), rotation: 360.0 * f(31, 83) * f64::from(i % 3), ..Transform::NONE };
+            let canvas = vec![vec![(-50.0, -25.0), (50.0, -25.0), (50.0, 25.0), (-50.0, 25.0)]];
+            let bare: f64 = without(canvas, &corners((100.0, 50.0), &t)).iter().map(|p| area(p)).sum();
+            assert_eq!(covers((100.0, 50.0), (100.0, 50.0), &t), bare < 1e-9, "{t:?} leaves {bare}");
+        }
     }
 }
