@@ -8,6 +8,7 @@ import { CodexProvider, type CodexProcess } from "./codex";
 import { McpBridge } from "./bridge";
 import { AgentHost, type HostCommand, type HostOutput } from "./host";
 import { rootProblem } from "./root";
+import { programOf } from "./shim";
 
 /*
  * The agent host process: commands in on stdin, the event stream out on stdout, one JSON object per line. The app
@@ -45,7 +46,8 @@ if (!root || problem) {
 }
 
 /** The installed Claude: claude on PATH (TOMADA_CLAUDE in development). Never the SDK's own copy. */
-const claudeExe = devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
+const claudeFound = devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
+const claudeExe = claudeFound && programOf(claudeFound);
 
 /** The installed Codex: TOMADA_CODEX, or codex on PATH. */
 const codexExe = devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);

@@ -1,6 +1,6 @@
 import { landedRevision } from "../events";
 import type { ModelInfo, Options, PermissionResult, Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +63,14 @@ describe("Claude through the Agent SDK", () => {
     expect(seen.options!.tools).not.toContain("Bash");
     expect(seen.options!.tools).not.toContain("Write");
     expect(seen.options!.tools).not.toContain("Edit");
+  });
+
+  it("says what to do about a Claude it can't start, and starts nothing", async () => {
+    const run = vi.fn();
+    const claude = new ClaudeProvider(run, "C:\\npm\\claude.cmd");
+    await expect(claude.open({ cwd: "/work", mcp: null })).rejects.toThrow(/Update it, or install it with Anthropic's own installer/);
+    await expect(claude.models("/work", new AbortController().signal)).rejects.toThrow(/can't start this Claude Code/);
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("counts captions made from speech as an edit that landed", () => {
