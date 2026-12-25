@@ -18,6 +18,10 @@ use crate::{footage, groups, shutter, svg, whole};
 
 /// Most frames of one clip that are looked at while it moves. A longer move is looked at in steps.
 const FRAMES: i64 = 2000;
+/// The same where drawings lie beside it, which take longer to take off.
+const FEWER: i64 = 200;
+/// Most corners a shape of a drawing is taken off with: a curve has many, and these are within a hundredth of its area.
+const CORNERS: usize = 32;
 /// What is less opaque than this hides nothing: it is nearly as dark there as with nothing.
 const HIDES: f64 = 0.5;
 /// Of a drawing, as many of its shapes are looked at, the largest.
@@ -49,10 +53,35 @@ fn side(p: &[(f64, f64)], a: (f64, f64), b: (f64, f64), inner: bool) -> Polygon 
     out
 }
 
+/// The box round it: from x and y, to x and y.
+fn around(p: &[(f64, f64)]) -> (f64, f64, f64, f64) {
+    p.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, q| (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1)))
+}
+
+/// Whether two shapes that bulge everywhere have an area in common.
+fn meet(p: &[(f64, f64)], shape: &[(f64, f64)]) -> bool {
+    let mut rest = p.to_vec();
+    for i in 0..shape.len() {
+        rest = side(&rest, shape[i], shape[(i + 1) % shape.len()], true);
+        if rest.len() < 3 {
+            return false;
+        }
+    }
+    area(&rest) > 1e-9
+}
+
 /// What is left of `pieces` outside of a shape that bulges everywhere, whose corners go clockwise.
 fn without(pieces: Vec<Polygon>, shape: &[(f64, f64)]) -> Vec<Polygon> {
     let mut out = Vec::new();
+    let (x0, y0, x1, y1) = around(shape);
     for mut rest in pieces {
+        // One that the shape does not reach stays whole, or a curve would leave a piece for each of its corners.
+        let (a0, b0, a1, b1) = around(&rest);
+        let apart = a0 >= x1 || a1 <= x0 || b0 >= y1 || b1 <= y0;
+        if apart || !meet(&rest, shape) {
+            out.push(rest);
+            continue;
+        }
         for i in 0..shape.len() {
             let (a, b) = (shape[i], shape[(i + 1) % shape.len()]);
             let outside = side(&rest, a, b, false);
@@ -94,6 +123,17 @@ fn bulging(segs: &[[f64; 4]]) -> Option<Polygon> {
     (all > 0.0 && (filled / all - 1.0).abs() < 1e-3).then_some(round)
 }
 
+/// The same shape with no more than [`CORNERS`], the ones left out that change it least. It never gets larger.
+fn plain(mut p: Polygon) -> Polygon {
+    while p.len() > CORNERS {
+        let n = p.len();
+        let ear = |i: usize| area(&[p[(i + n - 1) % n], p[i], p[(i + 1) % n]]);
+        let least = (0..n).min_by(|a, b| ear(*a).total_cmp(&ear(*b))).unwrap_or(0);
+        p.remove(least);
+    }
+    p
+}
+
 /// Whether a picture lies over the whole canvas: its four corners are in it. Most often they are, and nothing has to be cut.
 fn covers((w, h): (f64, f64), size: (f64, f64), t: &Transform) -> bool {
     let (x, y) = (size.0 * t.scale / 2.0, size.1 * t.scale / 2.0);
@@ -130,7 +170,6 @@ struct Drawing<'a> {
 }
 
 /// What one clip leaves bare.
-#[derive(PartialEq)]
 struct Bare {
     /// Frames from the clip's first.
     first: i64,
@@ -215,8 +254,9 @@ impl<'a> Film<'a> {
             };
             shapes.push((shape, p.folds.iter().fold(ink * p.opacity, |o, f| o * f64::from(f.1))));
         }
-        shapes.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
+        shapes.sort_by(|a: &(Polygon, f64), b| area(&b.0).total_cmp(&area(&a.0)));
         shapes.truncate(SHAPES);
+        let shapes = shapes.into_iter().map(|(shape, o)| (plain(shape), o)).collect();
         let poser = Poser::new(d.layer, svg::view_rect(&doc, v.x, v.y, v.scale), self.tl.frame_rate).grouped(self.state, d.layer);
         Ok(d.made.get_or_init(|| (poser, shapes)))
     }
@@ -238,7 +278,7 @@ impl<'a> Film<'a> {
         let Some(size) = self.size(s)? else { return Ok(None) };
         let canvas = (self.state.canvas.width as f64, self.state.canvas.height as f64);
         // Less than half a pixel along an edge is what rounding leaves.
-        let mut look = Look { film: self, clip: c, size, canvas, speck: canvas.0.min(canvas.1) / 2.0, first, end, clips: Vec::new(), drawings: Vec::new(), found: None };
+        let mut look = Look { film: self, clip: c, size, canvas, speck: canvas.0.min(canvas.1) / 2.0, first, end, clips: Vec::new(), drawings: Vec::new(), found: None, holes: Vec::new() };
         look.search()?;
         Ok(Some(look))
     }
@@ -266,6 +306,8 @@ struct Look<'f, 'a> {
     clips: Vec<(&'f Shown<'a>, (f64, f64))>,
     drawings: Vec<&'f Drawing<'a>>,
     found: Option<Bare>,
+    /// The frames that were looked at on which something is bare, and how much, of a hundred parts.
+    holes: Vec<(i64, f64)>,
 }
 
 impl<'f, 'a> Look<'f, 'a> {
@@ -311,21 +353,21 @@ impl<'f, 'a> Look<'f, 'a> {
     }
 
     /// The frames to look at for keys at some times: each key's own and the one before it, and those between the first and the last.
-    fn frames(&self, keys: impl Iterator<Item = Time>) -> Result<Vec<i64>> {
+    fn frames(&self, keys: impl Iterator<Item = Time>, most: i64) -> Result<Vec<i64>> {
         let mut out = Vec::new();
         for at in keys {
             let k = grid(at, self.film.tl.frame_rate)?;
             out.extend([k - 1, k].map(|k| k.clamp(self.first, self.end - 1)));
         }
         if let (Some(a), Some(b)) = (out.iter().min().copied(), out.iter().max().copied()) {
-            out.extend((a..=b).step_by(((b - a) / FRAMES + 1) as usize));
+            out.extend((a..=b).step_by(((b - a) / most + 1) as usize));
         }
         Ok(out)
     }
 
     fn search(&mut self) -> Result<()> {
         let film = self.film;
-        let mut frames = self.frames(film.keys(self.clip, true))?;
+        let mut frames = self.frames(film.keys(self.clip, true), FRAMES)?;
         frames.extend([self.first, self.end - 1]);
         // Nothing to look for where it always fills the frame, which is most often so.
         let (mut full, mut open) = (false, false);
@@ -345,10 +387,15 @@ impl<'f, 'a> Look<'f, 'a> {
             }
         }
         self.drawings = film.drawings.iter().filter(|d| d.first < self.end && d.end > self.first).collect();
+        let most = if self.drawings.is_empty() { FRAMES } else { FEWER };
+        if most != FRAMES {
+            frames = self.frames(film.keys(self.clip, true), most)?;
+            frames.extend([self.first, self.end - 1]);
+        }
         let edges = self.clips.iter().map(|(o, _)| (o.first, o.end)).chain(self.drawings.iter().map(|d| (d.first, d.end)));
         frames.extend(edges.flat_map(|(a, b)| [a, b]).filter(|k| (self.first..self.end).contains(k)));
         let others = self.clips.iter().flat_map(|(o, _)| film.keys(o.clip, true)).chain(self.drawings.iter().flat_map(|d| film.keys_of(d.layer)));
-        frames.extend(self.frames(others)?);
+        frames.extend(self.frames(others, most)?);
         frames.sort_unstable();
         frames.dedup();
         // One that comes in from outside, or grows, has not filled the frame yet.
@@ -359,6 +406,7 @@ impl<'f, 'a> Look<'f, 'a> {
             let much = if filled { self.bare(k)? } else { 0.0 };
             if much > self.speck {
                 let most = much / (self.canvas.0 * self.canvas.1) * 100.0;
+                self.holes.push((k, most));
                 match &mut self.found {
                     None => {
                         // It may have begun between two frames that were looked at.
@@ -380,20 +428,42 @@ impl<'f, 'a> Look<'f, 'a> {
         Ok(())
     }
 
-    /// Whether what `now` leaves bare was so here already: at the same frames of the film, or as far from the clip's start or end.
-    fn had(&self, now: &Look, bare: &Bare) -> Result<bool> {
-        let Some(was) = &self.found else { return Ok(false) };
-        if was == bare {
-            return Ok(true);
+    /// Of a hundred parts of the frame, what was bare and counted.
+    fn told(&self, k: i64) -> Result<f64> {
+        let from = self.found.as_ref().map_or(i64::MAX, |b| self.first + b.first);
+        if k < from || k >= self.end {
+            return Ok(0.0);
         }
+        let much = self.bare(k)?;
+        Ok(if much > self.speck { much / (self.canvas.0 * self.canvas.1) * 100.0 } else { 0.0 })
+    }
+
+    /// What of the holes in `now` is news after this: all of it, or where nothing or less was bare, when the worst was so already.
+    /// They are compared at the same frames of the film, or as far from the clip's start or end.
+    fn news(&self, now: &Look, bare: Bare) -> Result<Option<Bare>> {
+        const SAME: f64 = 1e-6;
+        let mut news = Some(bare);
         for by in [0, self.first - now.first, self.end - now.end] {
-            let (a, b) = (now.first + bare.first + by, now.first + bare.worst + by);
-            let there = |k: &i64| (self.first + was.first..self.end).contains(k);
-            if there(&a) && there(&b) && self.bare(a)? > self.speck && (self.bare(b)? / (self.canvas.0 * self.canvas.1) * 100.0 - bare.most).abs() < 1e-6 {
-                return Ok(true);
+            let Some(b) = &now.found else { break };
+            if (self.told(now.first + b.worst + by)? - b.most).abs() > SAME {
+                continue;
+            }
+            let mut fresh: Option<Bare> = None;
+            for (k, most) in &now.holes {
+                if *most > self.told(k + by)? + SAME {
+                    let k = k - now.first;
+                    let f = fresh.get_or_insert(Bare { first: k, worst: k, most: *most });
+                    if *most > f.most + 1e-9 {
+                        (f.worst, f.most) = (k, *most);
+                    }
+                }
+            }
+            match fresh {
+                None => return Ok(None),
+                Some(_) => news = fresh,
             }
         }
-        Ok(false)
+        Ok(news)
     }
 }
 
@@ -432,23 +502,27 @@ fn touched(before: &Film, after: &Film) -> Vec<(i64, i64)> {
 
 fn all(before: &State, after: &State, check: &dyn AssetCheck) -> Result<Vec<String>> {
     let Some(film) = Film::of(after, check)? else { return Ok(Vec::new()) };
-    let earlier = Film::of(before, check)?.filter(|_| before.canvas == after.canvas);
-    let touched = earlier.as_ref().map(|was| touched(was, &film));
+    let earlier = Film::of(before, check)?;
+    let touched = earlier.as_ref().filter(|_| before.canvas == after.canvas).map(|was| touched(was, &film));
     // The first stretch that is not over yet has to have begun.
     let meets = |s: &Shown| touched.as_ref().is_none_or(|all| all.get(all.partition_point(|t| t.1 <= s.first)).is_some_and(|t| t.0 < s.end));
     let known: HashMap<&str, &Shown> = earlier.iter().flat_map(|f| &f.clips).map(|s| (s.clip.id.as_str(), s)).collect();
     let mut out = Vec::new();
     for s in film.clips.iter().filter(|s| meets(s)) {
         let Some(look) = film.look(s)? else { continue };
-        let Some(now) = &look.found else { continue };
+        let Some(Bare { first, worst, most }) = look.found else { continue };
+        let mut now = Bare { first, worst, most };
         // Said before, wherever the clip has gone since and whatever was cut off it.
         if let Some(film) = &earlier {
             let c = s.clip;
             let worst = look.first + now.worst;
             // One that is new may have been cut from another.
             let from = known.get(c.id.as_str()).copied().or_else(|| film.clips.iter().find(|o| o.clip.track == c.track && o.clip.media == c.media && o.first <= worst && worst < o.end));
-            if from.map(|o| film.look(o)).transpose()?.flatten().map_or(Ok(false), |was| was.had(&look, now))? {
-                continue;
+            if let Some(was) = from.map(|o| film.look(o)).transpose()?.flatten() {
+                match was.news(&look, now)? {
+                    Some(news) => now = news,
+                    None => continue,
+                }
             }
         }
         let at = |k: i64| -> Result<String> { Ok(format!("{:.2} s (frame {})", look.at(look.first + k)?.as_f64(), look.first + k)) };
@@ -502,6 +576,8 @@ mod tests {
         }
         let round = shape("M20 25A20 20 0 0 1 60 25A20 20 0 0 1 20 25Z").unwrap();
         assert!((area(&round) - 400.0 * std::f64::consts::PI).abs() < 5.0);
+        let few = plain(round.clone());
+        assert!(round.len() > CORNERS && few.len() == CORNERS && (0.99..1.0).contains(&(area(&few) / area(&round))));
         // A frame round the picture, a corner, two apart, and a line.
         for d in ["M0 0H100V50H0ZM10 10V40H90V10Z", "M0 0H100V10H10V50H0Z", "M0 0H10V10H0ZM50 0H60V10H50Z", "M0 0H100"] {
             assert!(shape(d).is_none(), "{d}");

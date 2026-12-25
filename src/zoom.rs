@@ -117,15 +117,24 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
     let (sin, cos) = (turned((1.0, 0.0), then.rotation).1.abs(), turned((1.0, 0.0), then.rotation).0.abs());
     let half = ((w * cos + h * sin) / 2.0, (w * sin + h * cos) / 2.0);
     let last = edges(end)?;
-    let near = |on: f64, lo: f64, hi: f64, half: f64| {
+    let near = |on: f64, lo: f64, hi: f64, half: f64, scale: f64| {
         // Covered where the picture is large enough, and else no more of it cut off than needed.
         let (a, b) = (lo * scale + half, hi * scale - half);
         (on * scale).clamp(a.min(b), a.max(b))
     };
-    let middle = (near(on.0, last.x0, last.x1, half.0), near(on.1, last.y0, last.y1, half.1));
-    let off = turned((on.0 * scale - middle.0, on.1 * scale - middle.1), then.rotation);
-    if off.0.abs() > w / 2.0 + 0.5 || off.1.abs() > h / 2.0 + 0.5 {
-        return Err(invalid(format!("the zoom would take the point out of the frame, to x {}, y {}: nearer the middle, the edge of the picture of clip {clip:?} would show. Zoom by more, or to a point farther from that edge", px(off.0 + w / 2.0), px(off.1 + h / 2.0))));
+    // What of the picture comes to the middle at a scale, and how far from there the point is on the canvas.
+    let lands = |scale: f64| {
+        let middle = (near(on.0, last.x0, last.x1, half.0, scale), near(on.1, last.y0, last.y1, half.1, scale));
+        (middle, turned((on.0 * scale - middle.0, on.1 * scale - middle.1), then.rotation))
+    };
+    let (middle, off) = lands(scale);
+    let out = |off: (f64, f64)| off.0.abs() > w / 2.0 + 0.5 || off.1.abs() > h / 2.0 + 0.5;
+    if out(off) {
+        // The larger the picture, the nearer to its edge the frame can go.
+        let most = MAX_SCALE * round.scale / from.scale;
+        let enough = (1..).map(|i| (by * 1.1f64.powi(i) * 10.0).ceil() / 10.0).take_while(|by| *by <= most).find(|by| !out(lands(from.scale * by).1));
+        let how = enough.map_or(String::new(), |by| format!("by {by} or more, or "));
+        return Err(invalid(format!("the zoom would take the point out of the frame, to x {}, y {}: nearer the middle, the edge of the picture of clip {clip:?} would show. Zoom {how}to a point farther from that edge", px(off.0 + w / 2.0), px(off.1 + h / 2.0))));
     }
     let (x, y) = turned(middle, then.rotation);
     let (x, y) = turned((-x - round.x, -y - round.y), -round.rotation);

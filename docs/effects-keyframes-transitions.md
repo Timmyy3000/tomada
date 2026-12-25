@@ -240,7 +240,7 @@ A picture you look at in a reply is often smaller than the canvas. Count in canv
 
 When keys move a clip that filled the frame so that black shows beside it, `edit_apply` says so in `notes`: which clip, from when, and how much of the frame is bare at worst. It is worked out without drawing. Nothing is said when the clip never filled the frame before that, as one that comes in from outside or grows to full size, or when it is see-through or cropped by a mask.
 
-What other clips and vector layers hide is taken off, each where it lies and while it is at least half opaque. Of a layer the eight largest filled shapes count, and only those without a hole or a dent: with others the note can say more than is bare. What an effect or a transition does to the picture's edge isn't seen. A cut, a trim or a move of the clip doesn't tell it again.
+What other clips and vector layers hide is taken off, each where it lies and while it is at least half opaque. Of a layer the eight largest filled shapes count, and only those without a hole or a dent: with others the note can say more than is bare. What an effect or a transition does to the picture's edge isn't seen. A cut, a trim or a move of the clip doesn't tell it again. When an edit adds a second place where black shows, only that one is told.
 
 ### Motion presets
 

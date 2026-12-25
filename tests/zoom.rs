@@ -297,6 +297,7 @@ fn what_cannot_be_zoomed_is_refused_with_the_reason() {
         (with(&[("by", json!(0.001))]), "smaller than it can: its scale is from 0.01 to 100. Zoom by more"),
         (json!([{ "op": "set_transform", "clip": "a", "scale": 1.75, "rotation": 45 }, { "op": "set_transform", "clip": "a", "zoom": { "x": 5, "y": 175, "by": 2, "start": 2, "end": 3 } }]), "it lies turned by 45 degrees, with its corners at (73, -219), "),
         (json!([{ "op": "set_transform", "clip": "a", "scale": 1.95, "rotation": 45 }, { "op": "set_transform", "clip": "a", "zoom": { "x": 5, "y": 175, "by": 1.1, "start": 2, "end": 3 } }]), "out of the frame, to x 40, y 210"),
+        (json!([{ "op": "set_transform", "clip": "a", "scale": 1.95, "rotation": 45 }, { "op": "set_transform", "clip": "a", "zoom": { "x": 5, "y": 175, "by": 8, "start": 2, "end": 3 } }]), "Zoom by 8.8 or more, or to a point farther"),
         (json!([keys("a", "scale", json!([{ "at": 1, "value": 0.01 }, { "at": 4, "value": 1 }])), { "op": "set_transform", "clip": "a", "zoom": good }]), "clip \"a\" is at its smallest at 2 s"),
         (with(&[("y", Value::Null)]), "a point, x and y, or to a box"),
         (with(&[("box", json!({ "x0": 0, "y0": 0, "x1": 9, "y1": 9 }))]), "a point, x and y, or to a box"),
@@ -450,6 +451,52 @@ fn a_cut_does_not_tell_it_again() {
         assert!(bare(&done).is_empty(), "{what}: {done}");
         s.undo();
     }
+}
+
+/// A hole that was not there is news, however large the one is that was told.
+#[test]
+fn a_second_hole_is_told_by_itself() {
+    let mut s = Studio::new("second");
+    let film = s.film.clone();
+    let dip = |at: i64, to: f64| vec![json!({ "at": at, "value": 1 }), json!({ "at": at + 1, "value": to }), json!({ "at": at + 2, "value": 1 })];
+    let scale = |all: Vec<Value>| json!([keys("a", "scale", json!(all))]);
+    s.edit(json!([clip("a", &film, 1, json!(0), json!(8))]));
+    assert_eq!(told(&bare(&s.edit(scale(dip(0, 0.4))))[0]), (84.0, 1, 10));
+    let both = [dip(0, 0.4), dip(4, 0.5)].concat();
+    let done = s.edit(scale(both));
+    assert_eq!(told(&bare(&done)[0]), (75.0, 41, 50), "{done}");
+    assert!((s.seen(50).black - 0.75).abs() < 0.01);
+    // The same when what hid it goes, which by itself is no hole that was told.
+    let mut cover = clip("cover", &film, 0, json!(4), json!(3));
+    cover["source_in"] = json!(0);
+    assert!(bare(&s.edit(json!([cover]))).is_empty());
+    let done = s.edit(json!([{ "op": "remove_clip", "id": "cover" }]));
+    assert_eq!(told(&bare(&done)[0]), (75.0, 41, 50), "{done}");
+    // Another size of the canvas leaves the same bare.
+    assert!(bare(&s.edit(json!([{ "op": "set_canvas", "width": 640, "height": 360 }]))).is_empty());
+}
+
+/// Round shapes have many corners: an edit may not take long for them.
+#[test]
+fn round_drawings_are_taken_off_quickly() {
+    let mut s = Studio::new("round");
+    let photo = s.photo.clone();
+    s.edit(json!([{ "op": "set_canvas", "width": 1920, "height": 1080 }]));
+    let circle = |i: usize| {
+        let (x, y, r) = (300 + 190 * i, 400 + 60 * (i % 4), 250);
+        json!({ "op": "add_vector", "id": format!("c{i}"), "path": format!("M{} {y}A{r} {r} 0 0 1 {} {y}A{r} {r} 0 0 1 {} {y}Z", x - r, x + r, x - r), "fill": "#0000ff", "x": x - r, "y": y - r, "below_track": 1 })
+    };
+    s.edit(json!((0..8).map(circle).collect::<Vec<_>>()));
+    let began = std::time::Instant::now();
+    let done = s.edit(json!([clip("a", &photo, 1, json!(0), json!(20)), keys("a", "scale", json!([{ "at": 0, "value": 1 }, { "at": 20, "value": 0.5 }]))]));
+    let took = began.elapsed().as_secs_f64();
+    let (most, first, worst) = told(&bare(&done)[0]);
+    assert!(first == 1 && worst == 199, "{done}");
+    let rgb = s.ws.render_frame_pixels(P, None, worst).unwrap().1;
+    let drawn = rgb.chunks(3).map(|p| 1.0 - p[2] as f64 / 255.0).sum::<f64>() / (1920.0 * 1080.0) * 100.0;
+    assert!((drawn - most).abs() < 1.5, "{most}%, and {drawn} is drawn");
+    // It took minutes when a piece was cut by shapes that do not reach it.
+    assert!(took < 10.0, "{took} s");
 }
 
 /// A mask crops to what it paints, whatever else is in its file.
