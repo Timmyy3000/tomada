@@ -1088,7 +1088,7 @@ function SoundSlot({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const early = localStorage.getItem("trial.early") ?? "20";
+    const early = localStorage.getItem("trial.early") ?? END_EARLY_S * 1000;
     const left = playing && end !== undefined && !el.seeking ? end - el.currentTime : Infinity;
     setLevel(el, gain, track, early !== "off" && left < END_AHEAD_S && !goesOn() ? left - Number(early) / 1000 : undefined);
     // `goesOn` is made anew each time; it is asked at every playhead frame through `time`.
