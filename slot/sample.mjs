@@ -52,6 +52,9 @@ try {
   check("a click cuts the pauses and the ums", Number(await length()) < Number(before) - 150, `${before} -> ${await length()} frames`); await shot("pauses-cut");
   await p.getByRole("button", { name: "“Add captions”" }).click(); await p.getByText("The captions are there.").waitFor({ timeout: 90000 }); await sleep(2500);
   check("three are done", (await list().getByLabel("Done").count()) === 3); await shot("captions-made");
+  await p.getByRole("button", { name: "“Make the title bigger and red”" }).click(); await p.getByText(/The title is bigger|went wrong/).first().waitFor({ timeout: 90000 }); await sleep(2500);
+  check("all four are done", (await list().getByLabel("Done").count()) === 4 && (await list().innerText()).includes("All done"), (await p.getByTestId("agent-thread").innerText()).slice(-160).replace(/\s+/g, " "));
+  await p.locator('[role=slider][aria-label="Playhead"]').focus(); for (let i = 0; i < 4; i++) { await p.keyboard.press("Shift+ArrowRight"); await sleep(200); } await sleep(2500); await shot("title-bigger-and-red");
 } catch (e) { bad++; say("BROKE OFF", e.message.slice(0, 700)); await shot("broke-off").catch(() => {}); }
 say(`${bad} wrong`); spawnSync("taskkill", ["/im", "tomada-desktop.exe", "/f"], { stdio: "ignore" });
 process.exit(bad ? 1 : 0);

@@ -9,8 +9,8 @@ createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)); q.on("end", 
   const head = Number(/head_revision\\*":\s*(\d+)/.exec(said)?.[1]);
   let step = null, text = "Fine.";
   if (tools && !made.length) step = ["project_status", { project }];
-  else if (tools && made.length === 1) step = /captions/i.test(ask) ? ["captions_make", { project, expected_revision: head }] : ["speech_tighten", { project, expected_revision: head }];
-  else if (tools) text = /"error/.test(said) ? "That went wrong: " + said.slice(0, 200) : /captions/i.test(ask) ? "The captions are there." : "Both ums and the long pauses are out. The film is 7.6 seconds shorter.";
+  else if (tools && made.length === 1) step = /title/i.test(ask) ? ["edit_apply", { project, expected_revision: head, label: "Make the title bigger and red", ops: [{ op: "update_text", id: "title", size_px: 220, color: "#d63a2f" }] }] : /captions/i.test(ask) ? ["captions_make", { project, expected_revision: head }] : ["speech_tighten", { project, expected_revision: head }];
+  else if (tools) text = /"error/.test(said) ? "That went wrong: " + said.slice(0, 200) : /title/i.test(ask) ? "The title is bigger, and red." : /captions/i.test(ask) ? "The captions are there." : "Both ums and the long pauses are out. The film is 7.6 seconds shorter.";
   r.writeHead(200, { "content-type": "text/event-stream" }); const ev = (type, o = {}) => r.write(`event: ${type}\ndata: ${S({ type, ...o })}\n\n`);
   ev("message_start", { message: { id: "m" + k, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
   ev("content_block_start", { index: 0, content_block: step ? { type: "tool_use", id: "toolu_" + k, name: "mcp__tomada__" + step[0], input: {} } : { type: "text", text: "" } });
