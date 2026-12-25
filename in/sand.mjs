@@ -257,10 +257,10 @@ const S = {
   },
   /** Connects Codex in Settings, then one turn in the chat. */
   chat: async (words) => {
-    await p.keyboard.press("Control+,"); await wait(700); await p.getByRole("dialog").getByText("Agent", { exact: true }).first().click(); await wait(500);
+    await p.keyboard.press("Control+,"); await wait(700); await p.getByRole("dialog").getByText(/^(Agent|Chat)$/).first().click(); await wait(500);
     const on = p.getByRole("button", { name: "Connect Codex", exact: true }); if (await on.count()) await on.click();
     await wait(800); await shot("providers"); const state = await text(p.getByRole("dialog").first()); await p.keyboard.press("Escape"); await wait(500);
-    const panel = p.locator("aside[aria-label='Right panels']"); await p.getByRole("tab", { name: "Agent" }).first().click(); await wait(2500); await shot("before-chat");
+    const panel = p.locator("aside[aria-label='Right panels']"); await p.getByRole("tab", { name: /^(Agent|Chat)$/ }).first().click(); await wait(2500); await shot("before-chat");
     await panel.getByRole("textbox").last().click(); await p.keyboard.type("Change the words on screen"); await p.keyboard.press("Enter"); const t = Date.now();
     let lit = false; for (let i = 0; i < 400 && !/words on screen are new/.test(await text(panel)); i++) { lit ||= (await p.locator("[data-agent-lit]").count()) > 0; await wait(100); }
     const ms = Date.now() - t; await wait(1500); await shot("chat");
@@ -569,9 +569,9 @@ const pick = (to) => execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Fi
   },
   /** Connects Claude Code, one turn that exports for more than a minute, and disconnects it again, so that Codex is the one after. */
   chatlong: async (folder) => {
-    const set = async (name) => { await p.keyboard.press("Control+,"); await wait(700); await p.getByRole("dialog").getByText("Agent", { exact: true }).first().click(); await wait(800); const b = p.getByRole("button", { name, exact: true }); if (await b.count()) await b.click(); await wait(800); const t = await text(p.getByRole("dialog").first()); await p.keyboard.press("Escape"); await wait(500); return t.slice(-200); };
+    const set = async (name) => { await p.keyboard.press("Control+,"); await wait(700); await p.getByRole("dialog").getByText(/^(Agent|Chat)$/).first().click(); await wait(800); const b = p.getByRole("button", { name, exact: true }); if (await b.count()) await b.click(); await wait(800); const t = await text(p.getByRole("dialog").first()); await p.keyboard.press("Escape"); await wait(500); return t.slice(-200); };
     await set("Disconnect Codex"); const state = await set("Connect Claude Code"), panel = p.locator("aside[aria-label='Right panels']"), f = folder + "/exports/chat-long.mp4"; fs.mkdirSync(folder + "/exports", { recursive: true }); fs.rmSync(f, { force: true });
-    await p.getByRole("tab", { name: "Agent" }).first().click(); await wait(2500); await panel.getByRole("textbox").last().click(); await p.keyboard.type("Export the film"); await p.keyboard.press("Enter"); const t = Date.now();
+    await p.getByRole("tab", { name: /^(Agent|Chat)$/ }).first().click(); await wait(2500); await panel.getByRole("textbox").last().click(); await p.keyboard.type("Export the film"); await p.keyboard.press("Enter"); const t = Date.now();
     while (Date.now() - t < 150000 && !/film is exported|broke off|went wrong|try again/i.test(await text(panel))) await wait(1000);
     const s = Math.round((Date.now() - t) / 1000); await wait(1500); await shot("chatlong"); const said = (await text(panel)).slice(0, 420); await set("Disconnect Claude Code");
     return `${s} s${s < 61 ? " (TOO SHORT to prove anything)" : ""}; file: ${fs.existsSync(f) ? fs.statSync(f).size + " bytes" : "none"}; settings: ${state}; panel: ${said}`;
