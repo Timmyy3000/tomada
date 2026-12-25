@@ -36,6 +36,10 @@ Revision numbers, branch names, clip ids, where a clip sits on the timeline and 
 
 A layer without a motion or a time of its own is on screen for the whole timeline, so editing it redraws every composited frame. A layer with a motion is on screen for its span only, and an edit to it redraws that span. Layers are not attached to clips: a "shot" is reused because none of its frames show the edited layer, not because the engine knows about shots.
 
+**With a graphics card a range keeps only some of its frames.** Packing a frame for the cache takes longer than drawing it there, and an export must not wait for that. So a frame is stored when a packing thread has nothing to do, and else it is passed by and drawn again next time. The threads, one for every four of the processor's and at most four, work behind everything else on the computer, and each holds one frame at a time. Drawn by software every frame is kept, because drawing it again takes far longer. A single frame, as `render_png` gives it, is always kept. The film is the same, byte for byte, whatever was kept.
+
+The table above is of a range drawn by software; with a graphics card read it as "what was kept of it".
+
 Two more things are never cached, because they are cheaper to make again than to store:
 
 - **Direct frames.** A source frame the size of the canvas with nothing over it, or black, is passed through without the compositor. It is counted as `direct`.

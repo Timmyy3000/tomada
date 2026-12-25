@@ -1039,6 +1039,8 @@ pub struct Workspace {
     gpu_starting: Option<std::thread::JoinHandle<Result<Renderer>>>,
     /// A fault for a test to meet after so many more drawn frames.
     gpu_fault: Option<(u32, GpuFault)>,
+    /// Whether frames are taken to be drawn by software, whatever draws them. For tests.
+    software: Option<bool>,
     /// The last frame written as a PNG. See [`PngMemo`].
     png_memo: Option<PngMemo>,
     png_memo_hits: u64,
@@ -2027,6 +2029,13 @@ fn fault_from_environment() -> Option<(u32, GpuFault)> {
     Some((frames.parse().ok()?, fault))
 }
 
+/// `TOMADA_TEST_CARD=software` lets the tests of a debug build count on every
+/// frame of a range being kept, also where a graphics card draws them.
+fn software_from_environment() -> Option<bool> {
+    let asked = std::env::var("TOMADA_TEST_CARD").ok().filter(|_| cfg!(debug_assertions))?;
+    Some(asked == "software")
+}
+
 /// A name for a media file in an exported folder: its own made portable, and
 /// numbered when another file has it in any case.
 fn package_name(name: &str, taken: &mut HashSet<String>) -> String {
@@ -2168,7 +2177,7 @@ impl Workspace {
     /// A workspace without a frame cache: every render draws every frame
     /// from the project alone.
     pub fn without_cache(root: impl AsRef<Path>) -> Result<Workspace> {
-        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
+        Ok(Workspace { root: Root::new(root.as_ref())?, renderer: None, hashed: HashMap::new(), stamps: (None, HashMap::new()), full_hashes: 0, fingerprints: 0, png_memo: None, png_memo_hits: 0, decoder_asks: 0, gpu_starting: None, gpu_fault: fault_from_environment(), software: software_from_environment(), warm: Warm::default(), sound_starts: 0, mixing: None, frame_starts: 0, seeking: false, runs: Vec::new(), seek_depth: EXACT_DEPTH_SECONDS, cache: None, cache_note: Some("this workspace was opened without a frame cache".into()), decoder: None, author: None, watches: Watches::default(), job: Job::new(), peaks_memo: None, effects: Default::default(), matrices: HashMap::new(), view: None, small: Small::default(), small_plan: None, soft: None, sources: Frames::default(), pictures: Pictures::default(), from_small: HashSet::new(), asked_keys: HashMap::new(), keys: HashMap::new(), begun_with: Frames::new(32 << 20), live_view: None, hurried: false, standing: Frames::new(SHARED_BYTES as usize), painted: Default::default(), live_shares: (0, 0, 0), laid: HashMap::new(), cues: HashMap::new(), fonts: Fonts::new(), cutout_models: Arc::default() })
     }
 
     /// A workspace with its frame cache where and as large as `config` says.
@@ -2644,6 +2653,12 @@ impl Workspace {
     #[doc(hidden)]
     pub fn spoil_source_frames(&mut self) {
         self.sources.spoil();
+    }
+
+    /// Go on as if frames were drawn by software, or by a graphics card. For tests.
+    #[doc(hidden)]
+    pub fn count_as_software(&mut self, software: bool) {
+        self.software = Some(software);
     }
 
     /// How many decoders are waiting for a request that follows on. For tests.
@@ -4363,12 +4378,17 @@ impl Workspace {
     }
 
     /// Store a drawn frame in the cache: for a preview now, as its file is the
-    /// same PNG; in a range while the next frames are drawn.
+    /// same PNG; in a range while the next frames are drawn. Drawn by software
+    /// a frame is worth waiting for: it takes far longer to draw again than to
+    /// store. A graphics card draws faster than frames are packed, so there one
+    /// is kept only when that holds nothing up.
     fn keep_frame(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>, preview: bool) {
+        let software = self.software.unwrap_or_else(|| self.renderer.as_ref().is_none_or(|r| r.adapter().software));
         let cache = self.cache.as_mut().expect("keys are made only with a cache");
-        match preview {
-            true => cache.put(key, width, height, rgb),
-            false => cache.put_later(key, width, height, rgb),
+        match (preview, software) {
+            (true, _) => cache.put(key, width, height, rgb),
+            (false, true) => cache.put_later(key, width, height, rgb),
+            (false, false) => cache.put_if_free(key, width, height, rgb),
         }
     }
 

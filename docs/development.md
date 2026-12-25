@@ -10,7 +10,7 @@ Needs Rust 1.91.1 (picked up from `rust-toolchain.toml`), a C compiler for the b
 cargo test
 ```
 
-The tests start the real `tomada-mcp` binary and talk MCP to it. On llvmpipe, run them with `cargo test -- --test-threads=1`: tests that open a renderer at the same time in one process crash its Vulkan loader. [cargo-nextest](https://nexte.st) gives each test a process of its own, so `cargo nextest run` can run several at once; `.config/nextest.toml` names the tests that measure time and must run alone. It doesn't run doc tests: `cargo test --doc` does.
+The tests start the real `tomada-mcp` binary and talk MCP to it. On llvmpipe, run them with `cargo test -- --test-threads=1`: tests that open a renderer at the same time in one process crash its Vulkan loader. [cargo-nextest](https://nexte.st) gives each test a process of its own, so `cargo nextest run` can run several at once; `.config/nextest.toml` names the tests that measure time and must run alone. It doesn't run doc tests: `cargo test --doc` does. With a graphics card, set `TOMADA_TEST_CARD=software`: many tests count on every frame of a range being kept in the cache, which is so only where frames are drawn by software.
 
 `tests/e2e.rs` covers stills: initialize, tool listing and calls; placing, editing and undoing a title; ink bounds checked against the PNG on disk; a failed batch leaving nothing behind; stale revisions; output path safety; a server restart; and replay through the SDK with identical state and pixels on the same adapter.
 

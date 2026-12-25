@@ -116,6 +116,32 @@ struct Later {
     /// The pixels of each frame on its way, so that it is there meanwhile.
     pending: HashMap<Key, Arc<Vec<u8>>>,
     threads: Vec<JoinHandle<()>>,
+    /// Behind everything else on this computer: see [`FrameCache::put_if_free`].
+    aside: bool,
+}
+
+/// What a thread makes of a job: the entry in a temporary file, and its size.
+type Make = dyn Fn(&Job) -> Option<(PathBuf, u64)> + Send + Sync;
+
+fn made_of(job: &Job) -> Option<(PathBuf, u64)> {
+    let (head, _, png) = entry(&job.key, job.width, job.height, &job.rgb)?;
+    written(&job.path, &head, &png).map(|tmp| (tmp, (head.len() + png.len()) as u64))
+}
+
+/// The calling thread works only where nothing else wants to. For threads of
+/// the cache's own, which end with it: not every system lets one back up.
+fn stand_aside() {
+    #[cfg(windows)]
+    // SAFETY: a call about this thread alone.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: as above. On Linux a thread has a number, and a priority, of its own.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS as _, libc::gettid() as _, 19);
+    }
 }
 
 /// A frame to make an entry of: its key, its pixels and size, and where the
@@ -129,28 +155,35 @@ struct Job {
 }
 
 impl Later {
-    fn start() -> Later {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4);
+    fn start(aside: bool) -> Later {
+        Later::of(std::thread::available_parallelism().map_or(1, |n| n.get() / 4).clamp(1, 4), aside, Arc::new(made_of))
+    }
+
+    fn of(threads: usize, aside: bool, make: Arc<Make>) -> Later {
         // As many wait as are being made; a render that gets further ahead waits here.
         let (jobs, take) = sync_channel::<Job>(threads);
         let (give, made) = channel();
         let take = Arc::new(Mutex::new(take));
         let threads = (0..threads)
             .map(|_| {
-                let (take, give) = (take.clone(), give.clone());
-                std::thread::spawn(move || loop {
-                    let job = take.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                    let Ok(job) = job else { break };
-                    // Whatever happens to one frame, its key is answered for: `settle` waits for each.
-                    let make = || entry(&job.key, job.width, job.height, &job.rgb).and_then(|(head, _, png)| written(&job.path, &head, &png).map(|tmp| (tmp, (head.len() + png.len()) as u64)));
-                    let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or(None);
-                    if give.send((job.key, entry)).is_err() {
-                        break;
+                let (take, give, make) = (take.clone(), give.clone(), make.clone());
+                std::thread::spawn(move || {
+                    if aside {
+                        stand_aside();
+                    }
+                    loop {
+                        let job = take.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok(job) = job else { break };
+                        // Whatever happens to one frame, its key is answered for: `settle` waits for each.
+                        let entry = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| make(&job))).unwrap_or(None);
+                        if give.send((job.key, entry)).is_err() {
+                            break;
+                        }
                     }
                 })
             })
             .collect();
-        Later { jobs: Some(jobs), made, pending: HashMap::new(), threads }
+        Later { jobs: Some(jobs), made, pending: HashMap::new(), threads, aside }
     }
 }
 
@@ -422,13 +455,38 @@ impl FrameCache {
     }
 
     /// Store a frame while the caller goes on: it is there from now on, and
-    /// on disk by the time [`FrameCache::settle`] returns.
+    /// on disk by the time [`FrameCache::settle`] returns. When as many wait as
+    /// may, the caller waits too.
     pub fn put_later(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>) {
+        self.hand_over(key, width, height, rgb, false);
+    }
+
+    /// Store a frame if a thread has nothing to do, and else let it be: the
+    /// caller never waits. No more frames are held for this than there are
+    /// threads, and those work behind everything else on this computer.
+    pub fn put_if_free(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>) {
+        self.take_made();
+        if self.later.as_ref().is_none_or(|l| !l.aside || l.pending.len() < l.threads.len()) {
+            self.hand_over(key, width, height, rgb, true);
+        }
+    }
+
+    fn take_made(&mut self) {
+        while let Some(made) = self.later.as_ref().and_then(|l| l.made.try_recv().ok()) {
+            self.place(made);
+        }
+    }
+
+    fn hand_over(&mut self, key: &Key, width: u32, height: u32, rgb: &Arc<Vec<u8>>, aside: bool) {
         if rgb.len() != width as usize * height as usize * 3 {
             return;
         }
+        if self.later.as_ref().is_some_and(|l| l.aside != aside) {
+            self.settle();
+            self.later = None;
+        }
         let job = Job { key: *key, width, height, rgb: rgb.clone(), path: self.path(key) };
-        let later = self.later.get_or_insert_with(Later::start);
+        let later = self.later.get_or_insert_with(|| Later::start(aside));
         if later.pending.insert(*key, rgb.clone()).is_some() {
             return;
         }
@@ -437,9 +495,7 @@ impl FrameCache {
             later.pending.remove(key);
         }
         crate::timing::add("cache: hand a frame over", clock);
-        while let Some(made) = self.later.as_ref().and_then(|l| l.made.try_recv().ok()) {
-            self.place(made);
-        }
+        self.take_made();
     }
 
     /// Wait until every frame handed over is stored.
@@ -816,6 +872,51 @@ mod tests {
         assert_eq!((tiny.status().entries, tiny.status().bytes), (0, 0));
         let cleared = FrameCache::open(&dir, limit).unwrap().clear();
         assert_eq!((cleared.entries, cleared.bytes), (0, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// While the threads are busy frames are let go of, however many come, and
+    /// nobody waits. The first ones are stored all the same.
+    #[test]
+    fn a_frame_is_stored_only_when_that_holds_nothing_up() {
+        let dir = std::env::temp_dir().join(format!("tomada-cache-free-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let key = |n: u8| [n; 32];
+        let (go, gate) = channel::<()>();
+        let gate = Mutex::new(gate);
+        let mut cache = FrameCache::open(&dir, DEFAULT_MAX_BYTES).unwrap();
+        cache.later = Some(Later::of(2, true, Arc::new(move |job: &Job| {
+            gate.lock().unwrap().recv().ok()?;
+            made_of(job)
+        })));
+        let (done, told) = channel();
+        std::thread::spawn(move || {
+            let shared: Vec<Arc<Vec<u8>>> = (0..60).map(|n| Arc::new(frame(n))).collect();
+            for (n, rgb) in shared.iter().enumerate() {
+                cache.put_if_free(&key(n as u8), 32, 16, rgb);
+            }
+            // What is held in memory is as many frames as there are threads.
+            let held = shared.iter().filter(|rgb| Arc::strong_count(rgb) > 1).count();
+            done.send((cache, held)).unwrap();
+        });
+        let (mut cache, held) = told.recv_timeout(Duration::from_secs(20)).expect("nobody waits for a thread that is busy");
+        assert_eq!(held, 2);
+        assert_eq!((0..60).filter(|n| cache.has(&key(*n))).collect::<Vec<_>>(), [0, 1]);
+        // Once they are done the next one is taken again.
+        (0..2).for_each(|_| go.send(()).unwrap());
+        cache.settle();
+        cache.put_if_free(&key(60), 32, 16, &Arc::new(frame(60)));
+        go.send(()).unwrap();
+        cache.settle();
+        assert_eq!(cache.status().entries, 3);
+        for n in [0, 1, 60] {
+            assert!(cache.get(&key(n), 32, 16).unwrap() == frame(n), "{n}");
+        }
+        // Whoever waits for room does so with threads that don't stand aside.
+        cache.put_later(&key(61), 32, 16, &Arc::new(frame(61)));
+        assert!(cache.later.as_ref().is_some_and(|l| !l.aside));
+        cache.settle();
+        assert_eq!(cache.status().entries, 4);
         let _ = fs::remove_dir_all(&dir);
     }
 
