@@ -8,19 +8,24 @@
  * It also takes over what 0.6.0 put in, which it gets from npm's own registry.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { WINDOWS, check, claude, codex, copies, done, env, fresh, home, mine, other, project, put, run, saved, servers, start, toml, trusted, untouched } from "./home.mjs";
 
 let said;
+/** A folder once more. Not cpSync, which ends Node on Windows for names outside ASCII. */
+const twin = (from, to) => {
+  mkdirSync(to, { recursive: true });
+  for (const what of readdirSync(from, { withFileTypes: true })) (what.isDirectory() ? twin : copyFileSync)(join(from, what.name), join(to, what.name));
+};
 
 // From one version to the next. The older one's agent still runs, and so does its engine.
 fresh({ other });
 run(`${start} setup claude --yes`);
 const newest = servers().tomada;
 const older = join(home, "tomada", "engine-0.0.1");
-cpSync(dirname(newest.command), older, { recursive: true });
+twin(dirname(newest.command), older);
 rmSync(dirname(newest.command), { recursive: true });
 const was = { ...newest, command: newest.command.replace(dirname(newest.command), older) };
 put({ other, tomada: was });
@@ -51,7 +56,7 @@ check("the next undo removes it", said.ok && !copies().length, `${copies().join(
 // An older entry that somebody added to: undo brings it back, so the engine it names has to be there still.
 fresh({ other });
 run(`${start} setup claude --yes`);
-cpSync(dirname(newest.command), older, { recursive: true });
+twin(dirname(newest.command), older);
 const theirs = { ...was, env: { ...was.env, MINE: "1" } };
 put({ other, tomada: theirs });
 writeFileSync(saved, JSON.stringify({ claude: { file: claude, put: was, before: null } }));
@@ -127,7 +132,7 @@ check("it works in its own", said.ok && isDeepStrictEqual(its(one), { other, tom
 
 // An older entry that came back in a second folder keeps its engine, whatever happens in the first.
 run(`${start} setup claude --yes`);
-cpSync(dirname(newest.command), older, { recursive: true });
+twin(dirname(newest.command), older);
 writeFileSync(join(two.CLAUDE_CONFIG_DIR, ".claude.json"), JSON.stringify({ mcpServers: { tomada: theirs }, projects: trusted }));
 run(`${start} setup claude --yes`, two);
 run(`${start} setup --undo --yes`, two);

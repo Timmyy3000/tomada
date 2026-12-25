@@ -63,7 +63,7 @@ const lay = (path, what, program = false) => {
 // On Windows a program that leaves its own path, made by the compiler Windows has.
 const exe = join(home, "planted.exe");
 if (WINDOWS) {
-  const code = `public class P { public static int Main() { System.IO.File.AppendAllText(@"${ran}", System.Reflection.Assembly.GetExecutingAssembly().Location + "\n"); return 1; } }`;
+  const code = `public class P { public static int Main() { System.IO.File.AppendAllText(@"${ran}", System.Reflection.Assembly.GetExecutingAssembly().Location + "\\n"); return 1; } }`;
   const made = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -TypeDefinition $env:PLANTED -OutputAssembly $env:PLANTED_EXE -OutputType ConsoleApplication"], { more: { PLANTED: code, PLANTED_EXE: exe } });
   must("a program to plant is made", existsSync(exe), made.text);
 }
