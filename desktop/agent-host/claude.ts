@@ -284,13 +284,21 @@ export class ClaudeProvider implements AgentProvider {
     private readonly env: () => Record<string, string | undefined> = claudeEnv,
   ) {}
 
+  /** The program to start, or why there is none. */
+  private startable(): string | undefined {
+    if (this.executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
+    // A script that leads to no program (shim.ts): a Claude from before it was one, or one put there in a way unknown here.
+    if (/\.cmd$/i.test(this.executable ?? "")) throw new Error("Tomada can't start this Claude Code. Update it, or install it with Anthropic's own installer, then try again.");
+    return this.executable;
+  }
+
   /** Asked of a query that is never sent a message: it starts Claude, which answers from its own settings, and stops. */
   async models(cwd: string, signal: AbortSignal): Promise<ProviderModel[]> {
-    if (this.executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
+    const executable = this.startable();
     const idle = new Inbox();
     const query = this.run({
       prompt: idle,
-      options: { cwd, ...(this.executable ? { pathToClaudeCodeExecutable: this.executable } : {}), env: this.env(), tools: [], settingSources: [], strictMcpConfig: true, mcpServers: {} },
+      options: { cwd, ...(executable ? { pathToClaudeCodeExecutable: executable } : {}), env: this.env(), tools: [], settingSources: [], strictMcpConfig: true, mcpServers: {} },
     });
     try {
       return claudeModels(await unlessAborted(query.supportedModels(), signal));
@@ -302,7 +310,6 @@ export class ClaudeProvider implements AgentProvider {
 
   async open(options: SessionOptions): Promise<AgentSession> {
     // Never the SDK's bundled Claude: Tomada uses the user's own install and sign-in, or none.
-    if (this.executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
-    return new ClaudeSession(this.run, options, this.executable, this.env());
+    return new ClaudeSession(this.run, options, this.startable(), this.env());
   }
 }
