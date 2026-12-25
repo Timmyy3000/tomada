@@ -229,16 +229,18 @@ naming a clip or an effect id that does not exist.
 
 - **A box** in place of the point: `"box": { "x0": 1200, "y0": 250, "x1": 1660, "y1": 510 }`. Its middle is the point. Without `by` the picture gets as large as the box still fits the frame.
 - **Where the point ends:** in the middle, or as near as it comes before the picture's edge would show. The reply says where when it isn't the middle. A picture too small to fill the frame isn't cut off more than needed.
-- **What it takes into account:** the clip's framing, transform, keys and speed, a mask that crops it (by the box round its shape), and the keys of the groups it is in.
-- **What is stored** is a `set_keyframes` for `position` and one for `scale`. Keys between `start` and `end` make way, the others stay. A later key still counts: the picture goes there after the zoom, and the reply says so.
+- **What it takes into account:** the clip's framing, transform, keys and speed, a mask that crops it (by the box round what it paints), and the keys of the groups it is in.
+- **What is stored** is a `set_keyframes` for `position` and one for `scale`. Keys between `start` and `end` make way, the others stay. A later key still counts: the picture goes there after the zoom, or jumps there at a `hold` key, and the reply says so.
 - **Out again:** a second zoom with `by` 0.5 after one of 2. A picture that just filled the frame before ends as it was.
-- **Refused:** a point that isn't on the clip's picture in that frame, times outside the clip, and a start inside a curved move, whose curve would change.
+- **Refused:** a point that isn't on the clip's picture in that frame, times outside the clip, a start inside a curved move, whose curve would change, and a zoom on a turned picture that would take the point out of the frame.
 
 A picture you look at in a reply is often smaller than the canvas. Count in canvas pixels.
 
 ### A picture that no longer fills the frame
 
-When keys move a clip that filled the frame so that black shows beside it, `edit_apply` says so in `notes`: which clip, from when, and how much of the frame is bare at worst. It is worked out without drawing. Nothing is said when something else covers that part, when the clip never filled the frame, is see-through or is cropped by a mask, or when it comes in from outside or grows from nothing. What an effect does to the picture's edge isn't seen.
+When keys move a clip that filled the frame so that black shows beside it, `edit_apply` says so in `notes`: which clip, from when, and how much of the frame is bare at worst. It is worked out without drawing. Nothing is said when the clip never filled the frame before that, as one that comes in from outside or grows to full size, or when it is see-through or cropped by a mask.
+
+What other clips and vector layers hide is taken off, each where it lies and while it is at least half opaque. Of a layer the eight largest filled shapes count, and only those without a hole or a dent: with others the note can say more than is bare. What an effect or a transition does to the picture's edge isn't seen. A cut, a trim or a move of the clip doesn't tell it again.
 
 ### Motion presets
 

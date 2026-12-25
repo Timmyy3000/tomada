@@ -429,7 +429,12 @@ pub(crate) fn outline(c: &Clip, at: Time, asset: impl Fn(&str) -> Result<Vec<u8>
     }
     let Some(laid) = Laid::new(m, asset)? else { return Ok(None) };
     let map = Pose::moved(laid.rest, laid.pivot, (v.x, v.y), v.scale, v.rotation).map();
-    let shapes = laid.paths.iter().map(|p| crate::pose::map_rect(map, p.shape.bounds));
+    // What paints nothing shows nothing.
+    let painted = laid.paths.iter().filter(|p| p.folds.iter().all(|f| f.1 > 0.0)).flat_map(|p| {
+        let fill = p.fill.as_ref().filter(|_| p.opacity > 0.0).map(|_| &p.shape);
+        fill.into_iter().chain(p.stroke.as_ref().filter(|s| s.ink.is_some() && s.opacity > 0.0).map(|s| &s.shape))
+    });
+    let shapes = painted.filter(|s| !s.is_empty()).map(|s| crate::pose::map_rect(map, s.bounds));
     let round = shapes.reduce(|a, b| Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) });
     // A soft edge is see-through as far as it reaches inwards.
     let by = v.grow - v.feather;

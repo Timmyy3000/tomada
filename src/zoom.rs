@@ -88,6 +88,11 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
             let (x, y) = turned((x * from.scale, y * from.scale), from.rotation);
             (x + from.x + w / 2.0, y + from.y + h / 2.0)
         });
+        // Its box says nothing of one that lies askew.
+        if from.rotation % 90.0 != 0.0 {
+            let [a, b, c, d] = corners.map(|(x, y)| format!("({}, {})", px(x), px(y)));
+            return Err(invalid(format!("the picture of clip {clip:?} is not at x {}, y {} in the frame at {start} s: it lies turned by {} degrees, with its corners at {a}, {b}, {c} and {d}", px(point.0), px(point.1), (from.rotation * 10.0).round() / 10.0)));
+        }
         let least = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::INFINITY, f64::min);
         let most = |of: fn(&(f64, f64)) -> f64| corners.iter().map(of).fold(f64::NEG_INFINITY, f64::max);
         return Err(invalid(format!("the picture of clip {clip:?} is not at x {}, y {} in the frame at {start} s: it lies from x {} to {} and y {} to {}", px(point.0), px(point.1), px(least(|c| c.0)), px(most(|c| c.0)), px(least(|c| c.1)), px(most(|c| c.1)))));
@@ -96,13 +101,17 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
     // What the groups do to a clip in the middle at the end, to be taken back from where it has to be.
     let mut round = Transform::NONE;
     whole::carry(tl, c, end, &mut round)?;
-    if from.scale <= MIN_SCALE || round.scale <= MIN_SCALE || round.scale >= MAX_SCALE {
-        return Err(invalid(format!("a group that clip {clip:?} is in has it at its smallest or largest then, where a zoom cannot be worked out")));
+    if from.scale <= MIN_SCALE {
+        return Err(invalid(format!("clip {clip:?} is at its smallest at {start} s, where a zoom cannot be worked out. Start the zoom where it is larger")));
+    }
+    if round.scale <= MIN_SCALE || round.scale >= MAX_SCALE {
+        return Err(invalid(format!("a group that clip {clip:?} is in has it at its smallest or largest at {end} s, where a zoom cannot be worked out")));
     }
     let scale = from.scale * by;
     let own = (scale / round.scale * 1e6).round() / 1e6;
     if !(MIN_SCALE..=MAX_SCALE).contains(&own) {
-        return Err(invalid(format!("clip {clip:?} would come to scale {own}; it can be from {MIN_SCALE} to {MAX_SCALE}. Zoom by less")));
+        let (than, by) = if own > MAX_SCALE { ("larger", "less") } else { ("smaller", "more") };
+        return Err(invalid(format!("clip {clip:?} would get {than} than it can: its scale is from {MIN_SCALE} to {MAX_SCALE}. Zoom by {by}")));
     }
     // How much of the picture the canvas takes, turned as the picture will be.
     let (sin, cos) = (turned((1.0, 0.0), then.rotation).1.abs(), turned((1.0, 0.0), then.rotation).0.abs());
@@ -114,6 +123,10 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
         (on * scale).clamp(a.min(b), a.max(b))
     };
     let middle = (near(on.0, last.x0, last.x1, half.0), near(on.1, last.y0, last.y1, half.1));
+    let off = turned((on.0 * scale - middle.0, on.1 * scale - middle.1), then.rotation);
+    if off.0.abs() > w / 2.0 + 0.5 || off.1.abs() > h / 2.0 + 0.5 {
+        return Err(invalid(format!("the zoom would take the point out of the frame, to x {}, y {}: nearer the middle, the edge of the picture of clip {clip:?} would show. Zoom by more, or to a point farther from that edge", px(off.0 + w / 2.0), px(off.1 + h / 2.0))));
+    }
     let (x, y) = turned(middle, then.rotation);
     let (x, y) = turned((-x - round.x, -y - round.y), -round.rotation);
     let place = |v: f64| (v / round.scale * 1e3).round() / 1e3 + 0.0;
@@ -131,14 +144,18 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
         }
         let keys = keyed(c, old, before, after, (start.minus(c.start)?, end.minus(c.start)?), ease)?;
         if let Some(next) = keys.iter().find(|k| k.at > end.minus(c.start).unwrap_or(k.at)).filter(|k| k.value != after) {
-            said.push(format!("clip {clip:?} has a later key of {}, at {} s: from the end of the zoom on it goes there. To keep the zoom until then, set the same value a moment before", name(property), c.start.plus(next.at)?));
+            let goes = if next.ease == KeyEase::Hold { "the zoom stands until then" } else { "from the end of the zoom on it goes there. To keep the zoom until then, set the same value a moment before" };
+            said.push(format!("clip {clip:?} has a later key of {}, at {} s: {goes}", name(property), c.start.plus(next.at)?));
+        }
+        // One of the two can be there already.
+        if keys == old {
+            continue;
         }
         steps.push(Step { op: Op::SetKeyframes { clip: Some(clip.clone()), layer: None, property, effect: None, param: None, keys }, partner: None });
     }
     if steps.is_empty() {
         return Err(invalid("the zoom changes nothing: the point is in the middle already, as near as the picture's edge allows"));
     }
-    let off = turned((on.0 * scale - middle.0, on.1 * scale - middle.1), then.rotation);
     if off.0.hypot(off.1) >= 1.0 {
         said.push(format!("the zoom of clip {clip:?} ends with the point at x {}, y {}: nearer the middle, the picture's edge would show", px(off.0 + w / 2.0), px(off.1 + h / 2.0)));
     }

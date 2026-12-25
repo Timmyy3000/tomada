@@ -2,18 +2,26 @@
 //! that black shows beside it: told by the edit that brings it about.
 //!
 //! Worked out from where the pictures lie, without drawing anything. What the
-//! other clips cover is taken off, so two that share the frame leave nothing bare.
+//! other clips and the drawings cover is taken off, so two that share the frame
+//! leave nothing bare.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
-use crate::contract::{Clip, Keyframes, Layer, Result, State, Stream, Time, Timeline, Transform};
+use crate::contract::{Animated, Clip, Keyframes, Layer, Result, State, Stream, Time, Timeline, Transform};
+use crate::groups::LayerGroup;
+use crate::pose::{self, Poser};
 use crate::state::AssetCheck;
 use crate::timeline::grid;
 use crate::zoom::{framed, lies, moved, turned};
-use crate::{footage, groups, shutter, whole};
+use crate::{footage, groups, shutter, svg, whole};
 
 /// Most frames of one clip that are looked at while it moves. A longer move is looked at in steps.
 const FRAMES: i64 = 2000;
+/// What is less opaque than this hides nothing: it is nearly as dark there as with nothing.
+const HIDES: f64 = 0.5;
+/// Of a drawing, as many of its shapes are looked at, the largest.
+const SHAPES: usize = 8;
 
 type Polygon = Vec<(f64, f64)>;
 
@@ -41,12 +49,12 @@ fn side(p: &[(f64, f64)], a: (f64, f64), b: (f64, f64), inner: bool) -> Polygon 
     out
 }
 
-/// What is left of `pieces` outside of a picture, whose corners go clockwise.
-fn without(pieces: Vec<Polygon>, picture: &[(f64, f64); 4]) -> Vec<Polygon> {
+/// What is left of `pieces` outside of a shape that bulges everywhere, whose corners go clockwise.
+fn without(pieces: Vec<Polygon>, shape: &[(f64, f64)]) -> Vec<Polygon> {
     let mut out = Vec::new();
     for mut rest in pieces {
-        for i in 0..4 {
-            let (a, b) = (picture[i], picture[(i + 1) % 4]);
+        for i in 0..shape.len() {
+            let (a, b) = (shape[i], shape[(i + 1) % shape.len()]);
             let outside = side(&rest, a, b, false);
             if outside.len() > 2 {
                 out.push(outside);
@@ -58,6 +66,32 @@ fn without(pieces: Vec<Polygon>, picture: &[(f64, f64); 4]) -> Vec<Polygon> {
         }
     }
     out
+}
+
+/// The corners of a filled shape, clockwise, when it bulges everywhere and has no hole. `None`: it does not, or is empty.
+fn bulging(segs: &[[f64; 4]]) -> Option<Polygon> {
+    let mut points: Polygon = segs.iter().flat_map(|s| [(s[0], s[1]), (s[2], s[3])]).collect();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    points.dedup();
+    let mut round: Polygon = Vec::new();
+    // Along one side from left to right, and along the other back.
+    for back in [false, true] {
+        let from = round.len();
+        for i in 0..points.len() {
+            let p = points[if back { points.len() - 1 - i } else { i }];
+            while round.len() >= from + 2 {
+                let (a, b) = (round[round.len() - 2], round[round.len() - 1]);
+                if (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0) > 0.0 {
+                    break;
+                }
+                round.pop();
+            }
+            round.push(p);
+        }
+        round.pop();
+    }
+    let (all, filled) = (area(&round), segs.iter().map(|s| (s[0] + s[2]) / 2.0 * (s[3] - s[1])).sum::<f64>().abs());
+    (all > 0.0 && (filled / all - 1.0).abs() < 1e-3).then_some(round)
 }
 
 /// Whether a picture lies over the whole canvas: its four corners are in it. Most often they are, and nothing has to be cut.
@@ -72,12 +106,27 @@ fn corners((w, h): (f64, f64), t: &Transform) -> [(f64, f64); 4] {
     [(-x, -y), (x, -y), (x, y), (-x, y)].map(|p| turned(p, t.rotation)).map(|(x, y)| (x + t.x, y + t.y))
 }
 
-/// Something that may hide what is behind a clip, on these frames: `first .. end`.
-struct Beside<'a> {
+/// Whether keys of a property decide where something lies or how strongly it shows.
+fn tells(l: &Keyframes) -> bool {
+    shutter::moves(l.property) || l.property == Animated::Opacity
+}
+
+/// A clip and the frames it is drawn in, `first .. end`, with those of a transition past its own edges.
+struct Shown<'a> {
+    clip: &'a Clip,
+    drawn: bool,
     first: i64,
     end: i64,
-    /// `None`: a drawing under it, of which only its times are known.
-    clip: Option<(&'a Clip, (f64, f64))>,
+    /// Its size as it is framed. `None`: it is see-through, as a picture's file can say. Asked for when needed.
+    size: OnceCell<Option<(f64, f64)>>,
+}
+
+/// A drawing, and where its shapes are that hide what is behind them.
+struct Drawing<'a> {
+    layer: &'a Layer,
+    first: i64,
+    end: i64,
+    made: OnceCell<(Poser, Vec<(Polygon, f64)>)>,
 }
 
 /// What one clip leaves bare.
@@ -94,6 +143,8 @@ struct Film<'a> {
     state: &'a State,
     tl: &'a Timeline,
     check: &'a dyn AssetCheck,
+    clips: Vec<Shown<'a>>,
+    drawings: Vec<Drawing<'a>>,
 }
 
 /// Whether a clip hides all that is behind it where it lies.
@@ -102,198 +153,307 @@ fn solid(c: &Clip) -> bool {
 }
 
 impl<'a> Film<'a> {
-    fn of(state: &'a State, check: &'a dyn AssetCheck) -> Option<Film<'a>> {
+    fn of(state: &'a State, check: &'a dyn AssetCheck) -> Result<Option<Film<'a>>> {
         // The background still is behind everything, and fills the canvas.
-        let tl = state.timeline.as_ref().filter(|_| state.background.is_none())?;
-        Some(Film { state, tl, check })
+        let Some(tl) = state.timeline.as_ref().filter(|_| state.background.is_none()) else { return Ok(None) };
+        let (mut before, mut after) = (HashMap::new(), HashMap::new());
+        for t in &tl.transitions {
+            before.insert(t.to.as_str(), t.before);
+            after.insert(t.from.as_str(), t.after);
+        }
+        let off: HashSet<u32> = tl.video_tracks.iter().filter(|t| t.hidden).map(|t| t.track).collect();
+        let mut clips = Vec::new();
+        for clip in tl.clips.iter().filter(|c| solid(c)) {
+            let from = before.get(clip.id.as_str()).map_or(Ok(clip.start), |by| clip.start.minus(*by))?;
+            let end = clip.start.plus(clip.duration)?;
+            let until = after.get(clip.id.as_str()).map_or(Ok(end), |by| end.plus(*by))?;
+            let drawn = !off.contains(&clip.track) && !footage::hidden(state, &clip.group);
+            clips.push(Shown { clip, drawn, first: grid(from, tl.frame_rate)?, end: grid(until, tl.frame_rate)?, size: OnceCell::new() });
+        }
+        let mut drawings = Vec::new();
+        for layer in state.layers.iter().filter(|l| matches!(l, Layer::Vector(_)) && !groups::hidden(state, l)) {
+            let span = pose::span(layer, tl.frame_rate)?;
+            drawings.push(Drawing { layer, first: span.map_or(0, |s| s.first), end: span.and_then(|s| s.end).unwrap_or(i64::MAX), made: OnceCell::new() });
+        }
+        Ok(Some(Film { state, tl, check, clips, drawings }))
     }
 
-    fn drawn(&self, c: &Clip) -> bool {
-        !footage::hidden(self.state, &c.group) && !self.tl.video_tracks.iter().any(|t| t.track == c.track && t.hidden)
+    /// The timeline seconds of the keys that move a clip or, with `all`, fade it.
+    fn keys(&self, c: &'a Clip, all: bool) -> impl Iterator<Item = Time> + use<'a, '_> {
+        let wanted = move |l: &&Keyframes| if all { tells(l) } else { shutter::moves(l.property) };
+        let own = c.keyframes.iter().filter(wanted).flat_map(|l| &l.keys).filter_map(|k| c.start.plus(k.at).ok());
+        own.chain(whole::round(self.tl, c).flat_map(|g| &g.keyframes).filter(wanted).flat_map(|l| &l.keys).map(|k| k.at))
     }
 
-    /// The timeline seconds of the first and last key that moves a clip.
-    fn moves(&self, c: &Clip) -> Option<(Time, Time)> {
-        let own = c.keyframes.iter().filter(|l| shutter::moves(l.property)).flat_map(|l| &l.keys).filter_map(|k| c.start.plus(k.at).ok());
-        let round = whole::round(self.tl, c).flat_map(|g| &g.keyframes).filter(|l| shutter::moves(l.property)).flat_map(|l| &l.keys).map(|k| k.at);
-        let mut all = own.chain(round);
-        let one = all.next()?;
-        Some(all.fold((one, one), |(a, b), t| (a.min(t), b.max(t))))
+    fn moves(&self, c: &'a Clip) -> bool {
+        self.keys(c, false).next().is_some()
     }
 
-    /// The frames a clip is drawn in, with those of a transition past its own edges.
-    fn frames(&self, c: &Clip) -> Result<(i64, i64)> {
-        let end = c.start.plus(c.duration)?;
-        let (mut from, mut until) = (c.start, end);
-        for t in &self.tl.transitions {
-            if t.to == c.id {
-                from = from.min(c.start.minus(t.before)?);
-            } else if t.from == c.id {
-                until = until.max(end.plus(t.after)?);
+    fn size(&self, s: &Shown<'a>) -> Result<Option<(f64, f64)>> {
+        if let Some(size) = s.size.get() {
+            return Ok(*size);
+        }
+        let c = s.clip;
+        let clear = c.still && self.check.media(&c.media)?.and_then(|m| m.video).and_then(|v| v.still).is_some_and(|s| s.clear);
+        let size = if clear { None } else { Some(framed(c, self.state.canvas, self.check)?) };
+        Ok(*s.size.get_or_init(|| size))
+    }
+
+    /// The shapes of a drawing that hide what is behind them, on the canvas as it rests, and how opaque each is.
+    fn shapes<'d>(&self, d: &'d Drawing<'a>) -> Result<&'d (Poser, Vec<(Polygon, f64)>)> {
+        if let Some(made) = d.made.get() {
+            return Ok(made);
+        }
+        let Layer::Vector(v) = d.layer else { unreachable!("only drawings are kept") };
+        let doc = svg::parse(&self.check.svg(&v.svg)?)?;
+        let mut shapes = Vec::new();
+        for p in svg::place(&doc, v)? {
+            let (Some(ink), Some(shape)) = (&p.fill, bulging(&p.shape.segs)) else { continue };
+            let ink = match ink {
+                svg::Painted::Color(_) => 1.0,
+                svg::Painted::Gradient(g) => shape.iter().chain([&middle(&shape)]).map(|(x, y)| g.opacity(*x, *y)).fold(1.0, f64::min),
+            };
+            shapes.push((shape, p.folds.iter().fold(ink * p.opacity, |o, f| o * f64::from(f.1))));
+        }
+        shapes.sort_by(|a, b| area(&b.0).total_cmp(&area(&a.0)));
+        shapes.truncate(SHAPES);
+        let poser = Poser::new(d.layer, svg::view_rect(&doc, v.x, v.y, v.scale), self.tl.frame_rate).grouped(self.state, d.layer);
+        Ok(d.made.get_or_init(|| (poser, shapes)))
+    }
+
+    /// The timeline seconds of the keys that move or fade a drawing.
+    fn keys_of(&self, l: &'a Layer) -> impl Iterator<Item = Time> + use<'a, '_> {
+        let start = l.time().map_or(Time::ZERO, |t| t.0);
+        let own = l.staging().into_iter().flat_map(|s| &s.keyframes).filter(|l| tells(l)).flat_map(|l| &l.keys).filter_map(move |k| start.plus(k.at).ok());
+        own.chain(groups::around(self.state, groups::of(l)).flat_map(|g| &g.keyframes).filter(|l| tells(l)).flat_map(|l| &l.keys).map(|k| k.at))
+    }
+
+    fn look(&self, s: &Shown<'a>) -> Result<Option<Look<'_, 'a>>> {
+        let rate = self.tl.frame_rate;
+        let c = s.clip;
+        let (first, end) = (grid(c.start, rate)?, grid(c.start.plus(c.duration)?, rate)?);
+        if first >= end || !s.drawn || !self.moves(c) {
+            return Ok(None);
+        }
+        let Some(size) = self.size(s)? else { return Ok(None) };
+        let canvas = (self.state.canvas.width as f64, self.state.canvas.height as f64);
+        // Less than half a pixel along an edge is what rounding leaves.
+        let mut look = Look { film: self, clip: c, size, canvas, speck: canvas.0.min(canvas.1) / 2.0, first, end, clips: Vec::new(), drawings: Vec::new(), found: None };
+        look.search()?;
+        Ok(Some(look))
+    }
+}
+
+fn middle(p: &[(f64, f64)]) -> (f64, f64) {
+    let sum = p.iter().fold((0.0, 0.0), |s, q| (s.0 + q.0, s.1 + q.1));
+    (sum.0 / p.len() as f64, sum.1 / p.len() as f64)
+}
+
+fn left(pieces: &[Polygon]) -> f64 {
+    pieces.iter().map(|p| area(p)).sum()
+}
+
+/// A clip that moves, looked at on the frames `first .. end`.
+struct Look<'f, 'a> {
+    film: &'f Film<'a>,
+    clip: &'a Clip,
+    size: (f64, f64),
+    canvas: (f64, f64),
+    speck: f64,
+    first: i64,
+    end: i64,
+    /// What may hide what is behind it. Looked for when it does leave something bare by itself.
+    clips: Vec<(&'f Shown<'a>, (f64, f64))>,
+    drawings: Vec<&'f Drawing<'a>>,
+    found: Option<Bare>,
+}
+
+impl<'f, 'a> Look<'f, 'a> {
+    fn at(&self, k: i64) -> Result<Time> {
+        Time::int(k).over(self.film.tl.frame_rate)
+    }
+
+    /// What it leaves of the frame by itself. `None`: it is see-through then.
+    fn alone(&self, k: i64) -> Result<Option<Vec<Polygon>>> {
+        let (t, faded) = lies(self.film.tl, self.clip, self.at(k)?)?;
+        let (x, y) = (self.canvas.0 / 2.0, self.canvas.1 / 2.0);
+        Ok((t.opacity * faded >= 1.0).then(|| match covers(self.canvas, self.size, &t) {
+            true => Vec::new(),
+            false => without(vec![vec![(-x, -y), (x, -y), (x, y), (-x, y)]], &corners(self.size, &t)),
+        }))
+    }
+
+    /// How much of the frame nothing covers.
+    fn bare(&self, k: i64) -> Result<f64> {
+        let Some(mut rest) = self.alone(k)?.filter(|rest| left(rest) > self.speck) else { return Ok(0.0) };
+        for (o, size) in self.clips.iter().filter(|(o, _)| o.first <= k && k < o.end) {
+            let (t, faded) = lies(self.film.tl, o.clip, self.at(k)?)?;
+            if t.opacity * faded >= HIDES {
+                rest = without(rest, &corners(*size, &t));
             }
         }
-        Ok((grid(from, self.tl.frame_rate)?, grid(until, self.tl.frame_rate)?))
-    }
-
-    fn size(&self, c: &Clip) -> Result<(f64, f64)> {
-        framed(c, self.state.canvas, self.check)
-    }
-
-    /// Everything else that is there while `c` is.
-    fn beside(&self, c: &Clip, (first, end): (i64, i64)) -> Result<Vec<Beside<'a>>> {
-        let mut out = Vec::new();
-        for o in self.tl.clips.iter().filter(|o| o.id != c.id && solid(o) && self.drawn(o)) {
-            let (a, b) = self.frames(o)?;
-            if a < end && b > first && !self.see_through(o)? {
-                out.push(Beside { first: a, end: b, clip: Some((o, self.size(o)?)) });
+        for d in self.drawings.iter().filter(|d| d.first <= k && k < d.end) {
+            if left(&rest) <= self.speck {
+                break;
             }
-        }
-        for l in self.state.layers.iter().filter(|l| matches!(l, Layer::Vector(_)) && !groups::hidden(self.state, l)) {
-            if l.staging().and_then(|s| s.below_track).is_none_or(|t| t > c.track) {
+            let (poser, shapes) = self.film.shapes(d)?;
+            let pose = poser.at(k)?;
+            if pose.flat() {
                 continue;
             }
-            let (a, b) = match l.time() {
-                None => (first, end),
-                Some((start, lasts)) => (grid(start, self.tl.frame_rate)?, lasts.map_or(Ok(end), |d| grid(start.plus(d)?, self.tl.frame_rate))?),
-            };
-            if a < end && b > first {
-                out.push(Beside { first: a, end: b, clip: None });
+            let map = pose.map();
+            for (shape, _) in shapes.iter().filter(|(_, o)| o * pose.opacity >= HIDES) {
+                let there: Polygon = shape.iter().map(|(x, y)| svg::point(map, *x, *y)).map(|(x, y)| (x - self.canvas.0 / 2.0, y - self.canvas.1 / 2.0)).collect();
+                rest = without(rest, &there);
             }
+        }
+        Ok(left(&rest))
+    }
+
+    /// The frames to look at for keys at some times: each key's own and the one before it, and those between the first and the last.
+    fn frames(&self, keys: impl Iterator<Item = Time>) -> Result<Vec<i64>> {
+        let mut out = Vec::new();
+        for at in keys {
+            let k = grid(at, self.film.tl.frame_rate)?;
+            out.extend([k - 1, k].map(|k| k.clamp(self.first, self.end - 1)));
+        }
+        if let (Some(a), Some(b)) = (out.iter().min().copied(), out.iter().max().copied()) {
+            out.extend((a..=b).step_by(((b - a) / FRAMES + 1) as usize));
         }
         Ok(out)
     }
 
-    /// A picture that holds still can have transparency, which its file says.
-    fn see_through(&self, c: &Clip) -> Result<bool> {
-        Ok(c.still && self.check.media(&c.media)?.and_then(|m| m.video).and_then(|v| v.still).is_some_and(|s| s.clear))
-    }
-
-    fn of_clip(&self, c: &Clip) -> Result<Option<Bare>> {
-        let Some((from, until)) = self.moves(c).filter(|_| solid(c) && self.drawn(c)) else { return Ok(None) };
-        if self.see_through(c)? {
-            return Ok(None);
-        }
-        let rate = self.tl.frame_rate;
-        let (first, end) = (grid(c.start, rate)?, grid(c.start.plus(c.duration)?, rate)?);
-        if first >= end {
-            return Ok(None);
-        }
-        let (w, h) = (self.state.canvas.width as f64, self.state.canvas.height as f64);
-        // Less than half a pixel along an edge is what rounding leaves.
-        let speck = w.min(h) / 2.0;
-        let canvas = || vec![vec![(-w / 2.0, -h / 2.0), (w / 2.0, -h / 2.0), (w / 2.0, h / 2.0), (-w / 2.0, h / 2.0)]];
-        let size = self.size(c)?;
-        let left = |pieces: &[Polygon]| pieces.iter().map(|p| area(p)).sum::<f64>();
-        // What it leaves of the frame by itself. `None`: it is see-through then.
-        let alone = |k: i64| -> Result<Option<Vec<Polygon>>> {
-            let (t, faded) = lies(self.tl, c, Time::int(k).over(rate)?)?;
-            Ok((t.opacity * faded >= 1.0).then(|| if covers((w, h), size, &t) { Vec::new() } else { without(canvas(), &corners(size, &t)) }))
-        };
-        let (a, b) = (grid(from, rate)?.clamp(first, end - 1), grid(until, rate)?.clamp(first, end - 1));
-        let step = (b - a) / FRAMES + 1;
-        let mut frames: Vec<i64> = (a..=b).step_by(step as usize).chain([first, b, end - 1]).collect();
+    fn search(&mut self) -> Result<()> {
+        let film = self.film;
+        let mut frames = self.frames(film.keys(self.clip, true))?;
+        frames.extend([self.first, self.end - 1]);
         // Nothing to look for where it always fills the frame, which is most often so.
-        let mut full = false;
-        let mut open = false;
+        let (mut full, mut open) = (false, false);
         for k in &frames {
-            match alone(*k)? {
-                Some(rest) if left(&rest) <= speck => full = true,
+            match self.alone(*k)? {
+                Some(rest) if left(&rest) <= self.speck => full = true,
                 Some(_) => open = true,
                 None => {}
             }
         }
         if !(full && open) {
-            return Ok(None);
+            return Ok(());
         }
-        let beside = self.beside(c, (first, end))?;
-        frames.extend(beside.iter().flat_map(|o| [o.first, o.end]).filter(|k| (first..end).contains(k)));
+        for o in film.clips.iter().filter(|o| o.drawn && o.first < self.end && o.end > self.first && o.clip.id != self.clip.id) {
+            if let Some(size) = film.size(o)? {
+                self.clips.push((o, size));
+            }
+        }
+        self.drawings = film.drawings.iter().filter(|d| d.first < self.end && d.end > self.first).collect();
+        let edges = self.clips.iter().map(|(o, _)| (o.first, o.end)).chain(self.drawings.iter().map(|d| (d.first, d.end)));
+        frames.extend(edges.flat_map(|(a, b)| [a, b]).filter(|k| (self.first..self.end).contains(k)));
+        let others = self.clips.iter().flat_map(|(o, _)| film.keys(o.clip, true)).chain(self.drawings.iter().flat_map(|d| film.keys_of(d.layer)));
+        frames.extend(self.frames(others)?);
         frames.sort_unstable();
         frames.dedup();
-        let bare = |k: i64| -> Result<f64> {
-            let Some(mut rest) = alone(k)?.filter(|rest| left(rest) > speck) else { return Ok(0.0) };
-            for o in beside.iter().filter(|o| o.first <= k && k < o.end) {
-                let Some((o, size)) = o.clip else { return Ok(0.0) };
-                let (t, faded) = lies(self.tl, o, Time::int(k).over(rate)?)?;
-                if t.opacity * faded > 0.0 {
-                    rest = without(rest, &corners(size, &t));
-                }
-            }
-            Ok(left(&rest))
-        };
-        let mut found: Option<Bare> = None;
-        // One that comes in from outside, or grows from nothing, is meant to.
-        let mut counts = alone(first)?.is_some_and(|rest| left(&rest) <= w * h / 2.0);
-        let mut before = first;
+        // One that comes in from outside, or grows, has not filled the frame yet.
+        let mut filled = false;
+        let mut before = self.first;
         for k in frames {
-            counts = counts || alone(k)?.is_some_and(|rest| left(&rest) <= speck);
-            let much = if counts { bare(k)? } else { 0.0 };
-            if much > speck {
-                let most = much / (w * h) * 100.0;
-                match &mut found {
+            filled = filled || self.alone(k)?.is_some_and(|rest| left(&rest) <= self.speck);
+            let much = if filled { self.bare(k)? } else { 0.0 };
+            if much > self.speck {
+                let most = much / (self.canvas.0 * self.canvas.1) * 100.0;
+                match &mut self.found {
                     None => {
                         // It may have begun between two frames that were looked at.
                         let mut begins = k;
                         for j in before + 1..k {
-                            if bare(j)? > speck {
+                            if self.bare(j)? > self.speck {
                                 begins = j;
                                 break;
                             }
                         }
-                        found = Some(Bare { first: begins - first, worst: k - first, most });
+                        self.found = Some(Bare { first: begins - self.first, worst: k - self.first, most });
                     }
-                    Some(b) if most > b.most + 1e-9 => (b.worst, b.most) = (k - first, most),
+                    Some(b) if most > b.most + 1e-9 => (b.worst, b.most) = (k - self.first, most),
                     Some(_) => {}
                 }
             }
             before = k;
         }
-        Ok(found)
+        Ok(())
+    }
+
+    /// Whether what `now` leaves bare was so here already: at the same frames of the film, or as far from the clip's start or end.
+    fn had(&self, now: &Look, bare: &Bare) -> Result<bool> {
+        let Some(was) = &self.found else { return Ok(false) };
+        if was == bare {
+            return Ok(true);
+        }
+        for by in [0, self.first - now.first, self.end - now.end] {
+            let (a, b) = (now.first + bare.first + by, now.first + bare.worst + by);
+            let there = |k: &i64| (self.first + was.first..self.end).contains(k);
+            if there(&a) && there(&b) && self.bare(a)? > self.speck && (self.bare(b)? / (self.canvas.0 * self.canvas.1) * 100.0 - bare.most).abs() < 1e-6 {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
-/// The clips `after` has, or `before` had, that are not the same in both.
-fn changed<'a>(before: &'a Timeline, after: &'a Timeline) -> Vec<&'a Clip> {
-    let by_id = |tl: &'a Timeline| tl.clips.iter().map(|c| (c.id.as_str(), c)).collect::<HashMap<_, _>>();
-    let (was, now) = (by_id(before), by_id(after));
-    let differ = |all: &'a Timeline, other: &HashMap<&str, &Clip>| all.clips.iter().filter(|c| c.stream == Stream::Video && other.get(c.id.as_str()) != Some(c)).collect::<Vec<_>>();
-    let mut out = differ(after, &was);
-    out.extend(differ(before, &now));
+/// All that decides where something lies and when: itself, whether it is drawn, on which frames, and the groups round it.
+type Lying<'a, T> = (&'a T, bool, i64, i64, Vec<&'a LayerGroup>);
+
+/// The frames of what is in one of the two and not the same in the other.
+fn differ<'a, T: PartialEq>(before: Vec<(&'a str, Lying<'a, T>)>, after: Vec<(&'a str, Lying<'a, T>)>) -> Vec<(i64, i64)> {
+    let (was, now): (HashMap<_, _>, HashMap<_, _>) = (before.into_iter().collect(), after.into_iter().collect());
+    let only = |a: &HashMap<&str, Lying<'a, T>>, b: &HashMap<&str, Lying<'a, T>>| a.iter().filter(|(id, t)| b.get(*id) != Some(t)).map(|(_, t)| (t.2, t.3)).collect::<Vec<_>>();
+    let mut out = only(&was, &now);
+    out.extend(only(&now, &was));
     out
 }
 
-/// Whether something but the clips decides differently what is behind one.
-fn same_around(before: &State, after: &State, was: &Timeline, now: &Timeline) -> bool {
-    let under = |s: &State| s.layers.iter().filter(|l| l.staging().is_some_and(|s| s.below_track.is_some())).cloned().collect::<Vec<_>>();
-    before.background == after.background && before.canvas == after.canvas && before.layer_groups == after.layer_groups && was.around == now.around && was.video_tracks == now.video_tracks && was.transitions == now.transitions && under(before) == under(after)
+/// Where in the film an edit changed what may cover the frame, as stretches of frames one after the other.
+fn touched(before: &Film, after: &Film) -> Vec<(i64, i64)> {
+    fn clips<'a>(f: &'a Film) -> Vec<(&'a str, Lying<'a, Clip>)> {
+        f.clips.iter().map(|s| (s.clip.id.as_str(), (s.clip, s.drawn, s.first, s.end, whole::round(f.tl, s.clip).collect()))).collect()
+    }
+    fn drawings<'a>(f: &'a Film) -> Vec<(&'a str, Lying<'a, Layer>)> {
+        f.drawings.iter().map(|d| (d.layer.id(), (d.layer, true, d.first, d.end, groups::around(f.state, groups::of(d.layer)).collect()))).collect()
+    }
+    let mut all = differ(clips(before), clips(after));
+    all.extend(differ(drawings(before), drawings(after)));
+    all.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::new();
+    for (a, b) in all {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
 }
 
 fn all(before: &State, after: &State, check: &dyn AssetCheck) -> Result<Vec<String>> {
-    let Some(film) = Film::of(after, check) else { return Ok(Vec::new()) };
-    let moving: Vec<&Clip> = film.tl.clips.iter().filter(|c| solid(c) && film.moves(c).is_some()).collect();
-    if moving.is_empty() {
-        return Ok(Vec::new());
-    }
-    let old = before.timeline.as_ref();
-    let other = old.map(|tl| changed(tl, film.tl)).unwrap_or_default();
-    let ids: HashSet<&str> = other.iter().map(|c| c.id.as_str()).collect();
-    let all = old.is_none_or(|was| !same_around(before, after, was, film.tl));
-    let meet = |a: &Clip, b: &Clip| b.start.plus(b.duration).is_ok_and(|end| a.start < end) && a.start.plus(a.duration).is_ok_and(|end| b.start < end);
-    let earlier = Film::of(before, check);
+    let Some(film) = Film::of(after, check)? else { return Ok(Vec::new()) };
+    let earlier = Film::of(before, check)?.filter(|_| before.canvas == after.canvas);
+    let touched = earlier.as_ref().map(|was| touched(was, &film));
+    // The first stretch that is not over yet has to have begun.
+    let meets = |s: &Shown| touched.as_ref().is_none_or(|all| all.get(all.partition_point(|t| t.1 <= s.first)).is_some_and(|t| t.0 < s.end));
+    let known: HashMap<&str, &Shown> = earlier.iter().flat_map(|f| &f.clips).map(|s| (s.clip.id.as_str(), s)).collect();
     let mut out = Vec::new();
-    for c in moving.into_iter().filter(|c| all || ids.contains(c.id.as_str()) || other.iter().any(|o| meet(c, o))) {
-        let Some(now) = film.of_clip(c)? else { continue };
-        let was = match &earlier {
-            Some(film) => film.tl.clips.iter().find(|b| b.id == c.id).map(|b| film.of_clip(b)).transpose()?.flatten(),
-            None => None,
-        };
-        // Said before, wherever the clip has gone since.
-        if was.is_some_and(|was| was == now) {
-            continue;
+    for s in film.clips.iter().filter(|s| meets(s)) {
+        let Some(look) = film.look(s)? else { continue };
+        let Some(now) = &look.found else { continue };
+        // Said before, wherever the clip has gone since and whatever was cut off it.
+        if let Some(film) = &earlier {
+            let c = s.clip;
+            let worst = look.first + now.worst;
+            // One that is new may have been cut from another.
+            let from = known.get(c.id.as_str()).copied().or_else(|| film.clips.iter().find(|o| o.clip.track == c.track && o.clip.media == c.media && o.first <= worst && worst < o.end));
+            if from.map(|o| film.look(o)).transpose()?.flatten().map_or(Ok(false), |was| was.had(&look, now))? {
+                continue;
+            }
         }
-        let starts = grid(c.start, film.tl.frame_rate)?;
-        let at = |k: i64| -> Result<String> { Ok(format!("{:.2} s (frame {})", Time::int(starts + k).over(film.tl.frame_rate)?.as_f64(), starts + k)) };
+        let at = |k: i64| -> Result<String> { Ok(format!("{:.2} s (frame {})", look.at(look.first + k)?.as_f64(), look.first + k)) };
         let most = if now.most < 1.0 { "less than 1%".to_string() } else { format!("{:.0}%", now.most) };
-        out.push(format!("clip {:?} does not fill the frame all the while it moves: from {} on some of it is bare, at most {most}, at {}. Make it larger there or move it less, unless that is meant", c.id, at(now.first)?, at(now.worst)?));
+        out.push(format!("clip {:?} does not fill the frame all the while it moves: from {} on some of it is bare, at most {most}, at {}. Make it larger there or move it less, unless that is meant", s.clip.id, at(now.first)?, at(now.worst)?));
     }
     Ok(out)
 }
@@ -315,7 +475,7 @@ mod tests {
     const FRAME: [(f64, f64); 4] = [(0.0, 0.0), (100.0, 0.0), (100.0, 50.0), (0.0, 50.0)];
 
     fn left(pictures: &[[(f64, f64); 4]]) -> f64 {
-        pictures.iter().fold(vec![FRAME.to_vec()], without).iter().map(|p| area(p)).sum()
+        pictures.iter().fold(vec![FRAME.to_vec()], |rest, p| without(rest, p)).iter().map(|p| area(p)).sum()
     }
 
     #[test]
@@ -334,6 +494,18 @@ mod tests {
         let square = corners((50.0, 50.0), &Transform { x: 50.0, y: 25.0, rotation: 45.0, ..Transform::NONE });
         let cut = 2.0 * (50f64.hypot(50.0) / 2.0 - 25.0).powi(2);
         assert!((left(&[square]) - (5000.0 - (2500.0 - cut))).abs() < 1e-6);
+        // Any shape that bulges, and nothing else, can be taken off.
+        let shape = |d: &str| bulging(&svg::shape(&svg::parse_path(d).unwrap(), svg::IDENTITY).unwrap().segs);
+        for d in ["M10 0H60V50H10Z", "M10 0V50H60V0Z", "M10 0H60V50H10"] {
+            let p = shape(d).unwrap();
+            assert_eq!(without(vec![FRAME.to_vec()], &p).iter().map(|p| area(p)).sum::<f64>(), 2500.0, "{d}");
+        }
+        let round = shape("M20 25A20 20 0 0 1 60 25A20 20 0 0 1 20 25Z").unwrap();
+        assert!((area(&round) - 400.0 * std::f64::consts::PI).abs() < 5.0);
+        // A frame round the picture, a corner, two apart, and a line.
+        for d in ["M0 0H100V50H0ZM10 10V40H90V10Z", "M0 0H100V10H10V50H0Z", "M0 0H10V10H0ZM50 0H60V10H50Z", "M0 0H100"] {
+            assert!(shape(d).is_none(), "{d}");
+        }
         // The short way says the same as the cutting.
         for i in 0..4000 {
             let f = |by: i32, n: i32| f64::from(i * by % n) / f64::from(n);

@@ -257,12 +257,19 @@ fn keys_that_are_there_keep_their_shape() {
     let scale = done["ops"].as_array().unwrap().iter().find(|o| o["property"] == "scale").unwrap();
     assert_eq!(scale["keys"].as_array().unwrap().iter().map(|k| k["value"].as_f64().unwrap()).collect::<Vec<_>>(), [1.0, 1.5, 3.0, 2.0, 2.0]);
     assert!(notes(&done).iter().any(|n| n.contains("has a later key of scale, at 4 s")), "{done}");
+    // One of the two lanes can be as it has to be already: that is no part of the edit, and nothing to tell of.
+    let still = keys("a", "position", json!([{ "at": 2, "value": { "x": 0, "y": 0 } }, { "at": 3, "value": { "x": 0, "y": 0 }, "ease": "smooth" }]));
+    s.edit(json!([keys("a", "scale", json!([{ "at": 2, "value": 1 }, { "at": 3, "value": 2 }])), still]));
+    let done = s.edit(zoom(json!({ "x": 160, "y": 90, "by": 3, "start": 2, "end": 3 })));
+    assert_eq!(done["ops"].as_array().unwrap().len(), 1, "{done}");
+    assert!(notes(&done).is_empty(), "{done}");
     // Before a jump the value stands, and the jump comes at its time.
     s.edit(json!([lane(json!("hold"))]));
-    let done = s.edit(zoom(it));
+    let done = s.edit(zoom(json!({ "x": 160, "y": 90, "by": 3, "start": 2, "end": 3 })));
     let scale = done["ops"].as_array().unwrap().iter().find(|o| o["property"] == "scale").unwrap();
     assert_eq!(scale["keys"][1], json!({ "at": "2", "value": 1.0, "ease": "hold" }));
     assert_eq!(scale["keys"][3], json!({ "at": "4", "value": 2.0, "ease": "hold" }));
+    assert!(notes(&done).iter().any(|n| n.ends_with("a later key of scale, at 4 s: the zoom stands until then")), "{done}");
 }
 
 #[test]
@@ -286,6 +293,11 @@ fn what_cannot_be_zoomed_is_refused_with_the_reason() {
         (with(&[("by", Value::Null)]), "needs by"),
         (with(&[("by", json!(0))]), "above 0"),
         (with(&[("by", json!(1000))]), "Zoom by less"),
+        (with(&[("by", json!(1e300))]), "larger than it can: its scale is from 0.01 to 100. Zoom by less"),
+        (with(&[("by", json!(0.001))]), "smaller than it can: its scale is from 0.01 to 100. Zoom by more"),
+        (json!([{ "op": "set_transform", "clip": "a", "scale": 1.75, "rotation": 45 }, { "op": "set_transform", "clip": "a", "zoom": { "x": 5, "y": 175, "by": 2, "start": 2, "end": 3 } }]), "it lies turned by 45 degrees, with its corners at (73, -219), "),
+        (json!([{ "op": "set_transform", "clip": "a", "scale": 1.95, "rotation": 45 }, { "op": "set_transform", "clip": "a", "zoom": { "x": 5, "y": 175, "by": 1.1, "start": 2, "end": 3 } }]), "out of the frame, to x 40, y 210"),
+        (json!([keys("a", "scale", json!([{ "at": 1, "value": 0.01 }, { "at": 4, "value": 1 }])), { "op": "set_transform", "clip": "a", "zoom": good }]), "clip \"a\" is at its smallest at 2 s"),
         (with(&[("y", Value::Null)]), "a point, x and y, or to a box"),
         (with(&[("box", json!({ "x0": 0, "y0": 0, "x1": 9, "y1": 9 }))]), "a point, x and y, or to a box"),
         (with(&[("x", json!(900))]), "is not on the canvas, which is 320 x 180"),
@@ -317,7 +329,7 @@ fn a_picture_that_no_longer_fills_the_frame_is_told() {
         ("pushed aside", json!([keys("a", "position", json!([{ "at": 1, "value": { "x": 0, "y": 0 } }, { "at": 2, "value": { "x": 80, "y": -45 } }, { "at": 3, "value": { "x": 0, "y": 0 } }]))])),
         ("too small in the end", json!([keys("a", "scale", json!([{ "at": 1, "value": 1.2 }, { "at": 3, "value": 0.8, "ease": "smooth" }]))])),
         ("turned", json!([keys("a", "rotation", json!([{ "at": 1, "value": 0 }, { "at": 3, "value": 20 }]))])),
-        ("a little small at first", json!([keys("a", "scale", json!([{ "at": 0, "value": 0.9 }, { "at": 3, "value": 1.1 }]))])),
+        ("small, then full, then small", json!([keys("a", "scale", json!([{ "at": 0, "value": 0.9 }, { "at": 2, "value": 1.1 }, { "at": 4, "value": 0.7 }]))])),
         ("in a group", json!([{ "op": "group_range", "group": "g", "clips": ["a"] }, { "op": "set_group", "group": "g", "keyframes": [{ "property": "position", "keys": [{ "at": 2, "value": { "x": 0, "y": 0 } }, { "at": 3, "value": { "x": 40, "y": 0 } }] }] }])),
     ] {
         let done = s.edit(moves);
@@ -327,7 +339,9 @@ fn a_picture_that_no_longer_fills_the_frame_is_told() {
         let (most, first, worst) = told(&said[0]);
         // What is said is what is drawn: whole until then, bare from there, and never more than that.
         let drawn: Vec<f64> = (10..70).map(|k| s.seen(k).black).collect();
-        assert!(drawn[..first as usize - 10].iter().all(|b| *b < 0.004), "{what}: {drawn:?}");
+        let full = drawn.iter().position(|b| *b < 0.004).unwrap();
+        assert!(full == 0 || what.starts_with("small"), "{what}: {drawn:?}");
+        assert!(drawn[full..first as usize - 10].iter().all(|b| *b < 0.004), "{what}: {drawn:?}");
         assert!(drawn[first as usize - 10] > 0.002, "{what}: {drawn:?}");
         let peak = drawn.iter().copied().fold(0.0, f64::max);
         assert!((peak * 100.0 - most).abs() <= 1.0, "{what}: {most}%, and {peak} is drawn");
@@ -353,6 +367,8 @@ fn a_picture_that_is_meant_so_is_not_told_of() {
         ("picture in picture", json!([a(), { "op": "set_transform", "clip": "a", "scale": 0.4, "x": 80 }, keys("a", "position", json!([{ "at": 1, "value": { "x": 80, "y": 0 } }, { "at": 3, "value": { "x": -80, "y": 0 } }]))])),
         ("never full", json!([a(), keys("a", "scale", json!([{ "at": 1, "value": 0.95 }, { "at": 3, "value": 0.9 }]))])),
         ("a full clip under it", json!([clip("under", &film, 0, json!(0), json!(6)), a(), shrinks()])),
+        ("it grows to full", json!([a(), keys("a", "scale", json!([{ "at": 1, "value": 0.75 }, { "at": 3, "value": 1 }]))])),
+        ("a drawing over it", json!([a(), shrinks(), { "op": "add_vector", "id": "wall", "path": "M0 0H320V180H0Z", "fill": "#0000ff", "x": 0, "y": 0 }])),
         ("a photo under it", json!([clip("under", &photo, 0, json!(0), json!(6)), a(), shrinks()])),
         ("a drawing under it", json!([a(), shrinks(), { "op": "add_vector", "id": "wall", "path": "M0 0H320V180H0Z", "fill": "#0000ff", "x": 0, "y": 0, "below_track": 1 }])),
         ("transparent", json!([clip("a", &logo, 1, json!(0), json!(6)), shrinks()])),
@@ -376,6 +392,85 @@ fn a_picture_that_is_meant_so_is_not_told_of() {
     let done = s.edit(json!([keys("a", "scale", json!([{ "at": 1, "value": 1 }, { "at": 3, "value": 0.9 }]))]));
     assert_eq!(told(&bare(&done)[0]).0, 19.0, "{done}");
     assert!(bare(&s.edit(json!([keys("a", "scale", json!([{ "at": 1, "value": 1 }, { "at": 3, "value": 1.1 }]))]))).is_empty());
+}
+
+/// What lies beside a clip counts for as much of the frame as it hides, and as long as it does.
+#[test]
+fn what_does_not_hide_the_black_is_told() {
+    let mut s = Studio::new("cover");
+    let film = s.film.clone();
+    let a = |long: i64| clip("a", &film, 1, json!(0), json!(long));
+    let shrinks = || keys("a", "scale", json!([{ "at": 1, "value": 1 }, { "at": 3, "value": 0.5 }]));
+    let drawing = |d: &str| json!({ "op": "add_vector", "id": "wall", "path": d, "fill": "#0000ff", "x": 0, "y": 0, "below_track": 1 });
+    let under = || clip("under", &film, 0, json!(0), json!(6));
+    for (what, ops, most) in [
+        ("a small drawing", json!([a(6), shrinks(), drawing("M0 0H4V4H0Z")]), 75.0),
+        ("a drawing of half the frame", json!([a(6), shrinks(), drawing("M0 0H160V180H0Z")]), 37.0),
+        ("a drawing with a hole", json!([a(6), shrinks(), drawing("M0 0H320V180H0ZM1 1V179H319V1Z")]), 75.0),
+        ("a clip that is hardly there", json!([under(), { "op": "set_transform", "clip": "under", "opacity": 0.01 }, a(6), shrinks()]), 75.0),
+        ("a clip that goes for a while", json!([under(), keys("under", "opacity", json!([{ "at": 3, "value": 1 }, { "at": 4, "value": 0 }, { "at": 5, "value": 1 }])), a(6), shrinks()]), 75.0),
+    ] {
+        let done = s.edit(ops);
+        let said = bare(&done);
+        assert_eq!(said.len(), 1, "{what}: {done}");
+        let (told, _, worst) = told(&said[0]);
+        assert!((told - most).abs() <= 1.0, "{what}: {}", said[0]);
+        // One that fades hides nothing from half on, and is gone a little later.
+        let drawn = (worst..worst + 6).map(|k| s.seen(k).black).fold(0.0, f64::max);
+        assert!(drawn * 100.0 > most - 3.0, "{what}: {drawn} is black from frame {worst} on");
+        s.undo();
+    }
+    // A drawing that moves over the hole hides it from then on only.
+    let done = s.edit(json!([a(6), shrinks(), drawing("M0 0H320V180H0Z"), { "op": "set_keyframes", "layer": "wall", "property": "position", "keys": [{ "at": 3, "value": { "x": 0, "y": 0 } }, { "at": 5, "value": { "x": 320, "y": 0 } }] }]));
+    let (_, first, worst) = told(&bare(&done)[0]);
+    assert!((31..=32).contains(&first) && worst == 50, "{done}");
+    s.undo();
+    // A short dip in a move that takes an hour is at its own keys.
+    let photo = s.photo.clone();
+    let dip = json!([{ "at": 0, "value": 1 }, { "at": "18012/10", "value": 1 }, { "at": "18014/10", "value": 0.5 }, { "at": "18018/10", "value": 1 }, { "at": 3600, "value": 1 }]);
+    let done = s.edit(json!([clip("a", &photo, 1, json!(0), json!(3600)), keys("a", "scale", dip)]));
+    assert_eq!(told(&bare(&done)[0]), (75.0, 18013, 18014), "{done}");
+}
+
+/// What was told stays told: cutting the clip makes no news of it.
+#[test]
+fn a_cut_does_not_tell_it_again() {
+    let mut s = Studio::new("again");
+    let film = s.film.clone();
+    let shrinks = keys("a", "scale", json!([{ "at": 1, "value": 1 }, { "at": 3, "value": 0.5 }, { "at": 5, "value": 1 }, { "at": 7, "value": 0.8 }]));
+    assert_eq!(bare(&s.edit(json!([clip("a", &film, 1, json!(0), json!(8)), shrinks]))).len(), 1);
+    for (what, op) in [
+        ("cut in the hole", json!({ "op": "split_clip", "id": "a", "at": 3, "new_id": "b" })),
+        ("trimmed at the start", json!({ "op": "trim_clip", "id": "a", "edge": "start", "to": "1/2" })),
+        ("trimmed at the end", json!({ "op": "trim_clip", "id": "a", "edge": "end", "to": 4 })),
+        ("moved", json!({ "op": "move_clip", "id": "a", "start": 1 })),
+        ("a clip far from it", clip("far", &film, 0, json!(12), json!(2))),
+    ] {
+        let done = s.edit(json!([op]));
+        assert!(bare(&done).is_empty(), "{what}: {done}");
+        s.undo();
+    }
+}
+
+/// A mask crops to what it paints, whatever else is in its file.
+#[test]
+fn a_mask_is_as_large_as_what_it_paints() {
+    let mut s = Studio::new("paints");
+    let film = s.film.clone();
+    let mut mask = |name: &str, shapes: &str| {
+        std::fs::write(s.root.join(name), format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 320 180\">{shapes}</svg>")).unwrap();
+        s.call("asset_import", json!({ "path": name, "kind": "svg" })).unwrap()["hash"].as_str().unwrap().to_string()
+    };
+    let unpainted = mask("unpainted.svg", "<rect width=\"320\" height=\"180\" fill=\"none\"/><rect x=\"40\" width=\"240\" height=\"180\"/>");
+    let stroked = mask("stroked.svg", "<path d=\"M40 90H280\" fill=\"none\" stroke=\"#000\" stroke-width=\"180\"/>");
+    for (what, svg) in [("unpainted", unpainted), ("stroked", stroked)] {
+        // The same crop as a path has 40 px gone at each side.
+        let (end, _) = s.zoomed(what, json!([clip("a", &film, 0, json!(0), json!(8)), { "op": "set_mask", "clip": "a", "mask": { "svg": svg } }]), 1.5);
+        assert!((end.at.0 - 260.0).abs() < 0.3, "{what}: {:?}", end.at);
+        assert!(end.black < 0.002, "{what}: {} is bare", end.black);
+        s.undo();
+        s.undo();
+    }
 }
 
 /// How an `.mp4` is encoded: left out it is `standard`, to the byte.
