@@ -32,6 +32,8 @@ const typeInDialog = (keys) => {
 };
 const home = async () => {
   await p.keyboard.press("Escape");
+  // What to do first, on a computer that has never had Tomada.
+  const skip = p.getByRole("button", { name: "Skip", exact: true }); if (await skip.count()) { await shot("first"); await skip.click(); await wait(500); }
   const h = p.getByLabel("Back to projects");
   if (await h.count()) {
     await h.first().click();

@@ -56,8 +56,8 @@ jobs:
           $D = "$env:USERPROFILE\Documents\Tomada"; $P = "$D\From-060.toma".Replace("\", "/"); $A = "$env:LOCALAPPDATA\Tomada"; $films = $D, "C:\Films", "C:\Films\real"
           $sand = { param($l) C:\in\node.exe C:\in\sand.mjs $l @args; Get-Content "C:\out\$l.txt" }
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/old-setup.exe old; Get-Content C:\out\install-old.txt
-          python in/agent.py save $A C:\out\before.json @films
           & $sand a-old start "file=$P" trace muted export outside close
+          python in/agent.py save C:\old C:\out\before.json @films
           $i = Start-Process C:\in\new-setup.exe -ArgumentList "/P /UPDATE" -Wait -PassThru; "UPDATE exit $($i.ExitCode)"
           foreach ($f in "tomada-desktop.exe", "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe") { $is = (Get-FileHash "$A\$f").Hash; "HASH $f is the new one: $($is -eq (Get-FileHash C:\new\$f).Hash), was the same before: $((Get-FileHash C:\old\$f).Hash -eq $is)" }
           & $sand a-held outsidesays; Set-Content C:\out\end ""; Start-Sleep 3; Remove-Item C:\out\end
