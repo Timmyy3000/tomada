@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [setup]
-        build: [51810259545]
+        part: [first]
+        build: [51824357054]
     defaults:
       run:
         shell: pwsh
@@ -50,7 +50,7 @@ jobs:
         run: |
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9451 --mute-audio --autoplay-policy=no-user-gesture-required" /f
       - name: The part
-        run: node slot/setup.mjs
+        run: node slot/${{ matrix.part }}.mjs
       - name: Against the export
         if: matrix.part == 'group' && !cancelled()
         run: python slot/compare.py $env:SLOT_APP $env:SLOT_FILMS $env:SLOT_OUT
