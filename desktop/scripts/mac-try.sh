@@ -64,7 +64,13 @@ echo "== the first start"
 begin "$app"; shot first-start; check "it asks what to do first" "ax dump | grep -q 'What would you like to do first'"
 ax press "Set Up the Chat…"; sleep 2; shot help-set-up-the-chat; check "the Help menu leads to the chat's setup" "ax dump | grep -q 'The chat works with one of these two'"
 keys 'key code 53'; sleep 1; ax press "Keyboard Shortcuts"; sleep 2; shot help-shortcuts; keys 'key code 53'; sleep 1; ax press Skip; sleep 1; shot home-after-skip
-check "Skip leads Home" "ax dump | grep -q 'Drop videos to start'"; quit
+check "Skip leads Home" "ax dump | grep -q 'Drop videos to start'"
+echo "== the sample film"
+ax press "Try the sample film"; sleep 14; shot sample-film; ax dump > "$shots/ax-sample.txt"
+check "it opens with its four things to try" "grep -q 'Four things to try' '$shots/ax-sample.txt' && grep -q 'harbour.mp4' '$shots/ax-sample.txt'"
+check "it lies in the Tomada folder with its media" "[ -s ~/Documents/Tomada/'Paper boat'/'Paper boat.toma' ] && [ -s ~/Documents/Tomada/'Paper boat'/media/evening.mp4 ]"
+keys 'keystroke space'; sleep 2; shot sample-plays; keys 'keystroke space'
+check "nothing of it is missing" "! grep -qiE 'missing|can.t find' '$shots/ax-sample.txt'"; quit
 
 echo "== 3. the chat, set up as people do it"
 begin ~/Documents/Tomada/trial/"First film.toma"; shot chat-empty; ax press "Set up the chat"; sleep 3; shot setup-choose; ax press Continue; sleep 4; shot setup-install; ax dump > "$shots/ax-setup.txt"
