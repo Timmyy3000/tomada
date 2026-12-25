@@ -1088,8 +1088,9 @@ function SoundSlot({
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    const early = localStorage.getItem("trial.early") ?? "20";
     const left = playing && end !== undefined && !el.seeking ? end - el.currentTime : Infinity;
-    setLevel(el, gain, track, left < END_AHEAD_S && !goesOn() ? left - END_EARLY_S : undefined);
+    setLevel(el, gain, track, early !== "off" && left < END_AHEAD_S && !goesOn() ? left - Number(early) / 1000 : undefined);
     // `goesOn` is made anew each time; it is asked at every playhead frame through `time`.
   }, [gain, track, voice?.key, voice?.time, playing, end]);
   return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} data-voice={voice?.key} aria-hidden />;
