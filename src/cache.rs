@@ -36,7 +36,9 @@ pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 pub const DEFAULT_DIR: &str = ".tomada-cache";
 
 /// The first kind, `TOMAFRM1`, had the hash of the pixels, several times as
-/// many bytes. One of those is not this kind: it is taken away and not read.
+/// many bytes. Another build's keys are never asked for, so those files stay
+/// until room is needed; one that is met under a key all the same is taken
+/// away and not read.
 const MAGIC: &[u8; 8] = b"TOMAFRM2";
 const HEADER: usize = 8 + 32 + 4 + 4 + 32;
 const EXTENSION: &str = "frame";
