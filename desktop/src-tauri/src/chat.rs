@@ -104,19 +104,20 @@ fn startable(program: &Path) -> bool {
     if !program.file_name().is_some_and(|n| n.eq_ignore_ascii_case("claude.cmd")) {
         return true;
     }
-    let (Ok(text), Some(folder)) = (std::fs::read_to_string(program), program.parent()) else { return false };
-    text.split('"').filter_map(|part| part.strip_prefix("%dp0%").or(part.strip_prefix("%~dp0"))).map(|p| p.trim_start_matches('\\')).any(|p| {
-        let p = p.to_ascii_lowercase();
-        p.ends_with(".exe") && p != "node.exe" && !p.ends_with("\\node.exe") && folder.join(p).is_file()
-    })
+    let (Ok(text), Some(folder)) = (std::fs::read(program), program.parent()) else { return false };
+    // Read as loosely as Windows does: any letters, either slash, large or small.
+    let text = String::from_utf8_lossy(&text).replace('/', "\\").to_ascii_lowercase();
+    text.split('"').filter_map(|part| part.strip_prefix("%dp0%").or(part.strip_prefix("%~dp0"))).map(|p| p.trim_start_matches('\\')).any(|p| p.ends_with(".exe") && p != "node.exe" && !p.ends_with("\\node.exe") && folder.join(p).is_file())
 }
 
-/// How a new window for typing starts `program`. By its name where that window's PATH (`new`) has it; else by its place,
+/// How a new window for typing starts `program`. By its name where that window's PATH (`new`) has it, and has no other of
+/// that name before it, such as an old Claude that was passed over; else by its place,
 /// written with the names PowerShell and a Mac's shell have for the person's folder.
 fn run(program: &Path, new: &[PathBuf], home: Option<&OsStr>) -> Option<String> {
     let folder = program.parent()?;
     let tidy = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
-    if new.iter().any(|d| tidy(d) == tidy(folder)) {
+    let another = |d: &PathBuf| program.file_stem().is_some_and(|name| if cfg!(windows) { ["exe", "cmd", "ps1"].iter().any(|e| d.join(name).with_extension(e).is_file()) } else { d.join(name).is_file() });
+    if new.iter().position(|d| tidy(d) == tidy(folder)).is_some_and(|at| !new[..at].iter().any(another)) {
         // PowerShell takes npm's codex.ps1 before its codex.cmd, and most computers let no script run.
         let name = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) { program.file_name() } else { program.file_stem() };
         return Some(name?.to_str()?.to_owned());
@@ -300,12 +301,13 @@ mod tests {
         std::fs::remove_dir_all(old).unwrap();
         // One that isn't ready yet says nothing, and is asked again.
         let late = temp("late");
-        let empty = if cfg!(windows) { ("claude.cmd", "@exit /b 1\r\n") } else { ("claude", "#!/bin/sh\nexit 1\n") };
+        let empty = if cfg!(windows) { ("claude.cmd", "@rem \"%dp0%\\its-program.exe\"\r\n@exit /b 1\r\n") } else { ("claude", "#!/bin/sh\nexit 1\n") };
         program(&late, "claude", "auth status", 0, "");
         let ready = std::fs::read(late.join(empty.0)).unwrap();
         std::fs::write(late.join(empty.0), empty.1).unwrap();
         let time = late.join(empty.0).metadata().unwrap().modified().unwrap();
-        assert_eq!(look("claude", &only(&late), PATIENCE).unwrap().signed_in, None);
+        let p = look("claude", &only(&late), PATIENCE).unwrap();
+        assert_eq!((p.installed, p.signed_in, p.old), (true, None, false));
         std::fs::write(late.join(empty.0), ready).unwrap();
         std::fs::File::options().write(true).open(late.join(empty.0)).unwrap().set_modified(time).unwrap();
         assert_eq!(look("claude", &only(&late), PATIENCE).unwrap().signed_in, Some(true));
@@ -372,6 +374,17 @@ mod tests {
         std::fs::write(new.join("node_modules").join("claude.exe"), "").unwrap();
         let path = std::env::join_paths([&old, &new]).unwrap();
         assert_eq!(find(&[("PATH".into(), path)], &["claude.exe", "claude.cmd"]), Some(new.join("claude.cmd")));
+        // Its name alone would start the old one in a new window.
+        let told = |folders: &[&PathBuf]| run(&new.join("claude.cmd"), &folders.iter().map(|f| f.to_path_buf()).collect::<Vec<_>>(), None).unwrap();
+        assert_eq!(told(&[&new, &old]), "claude.cmd");
+        assert_eq!(told(&[&old, &new]), format!("& '{}'", new.join("claude.cmd").display()));
+        // As the host reads them (agent-host/shim.ts): other letters, either slash, large or small. Node's own is no program.
+        for (script, starts) in [(&b"@set X=Jos\xe9\r\n\"%~DP0/node_modules/Claude.exe\" %*"[..], true), (&b"\"%~dp0/bin/node.exe\" %*"[..], false)] {
+            std::fs::create_dir_all(new.join("bin")).unwrap();
+            std::fs::write(new.join("bin").join("node.exe"), "").unwrap();
+            std::fs::write(new.join("claude.cmd"), script).unwrap();
+            assert_eq!(startable(&new.join("claude.cmd")), starts);
+        }
         for d in [old, new] {
             std::fs::remove_dir_all(d).unwrap();
         }

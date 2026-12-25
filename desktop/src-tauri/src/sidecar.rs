@@ -416,6 +416,9 @@ mod tests {
         let path = std::env::join_paths([Path::new("."), Path::new("tools"), &std::env::temp_dir()]).unwrap();
         started.agent_env.retain(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case("PATH"));
         started.agent_env.push(("PATH".into(), path));
+        // One of the folders that are added is made of this, and so isn't a whole path.
+        started.agent_env.retain(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case("APPDATA"));
+        started.agent_env.push(("APPDATA".into(), "tools".into()));
         let env = started.agent_env();
         let get = |name: &str| env.iter().filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).collect::<Vec<_>>();
         assert_eq!(get(NOT_HERE), [OsString::from("1")]);
