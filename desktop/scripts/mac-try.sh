@@ -57,14 +57,21 @@ osascript -e 'tell application "System Settings" to quit' 2>/dev/null; pkill -f 
 # What Open Anyway leaves behind; a machine can't type the password it asks for.
 xattr -dr com.apple.quarantine "$app"
 
-echo "== 3. agents, as people install them"
-npm install --global --silent --prefix "$HOME/.npm-global" @openai/codex@0.179.0; echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
-curl -fsSL https://claude.ai/install.sh | bash > /dev/null 2>&1; ls -l ~/.local/bin/claude ~/.npm-global/bin/codex
-echo "PATH an app gets: $(launchctl getenv PATH || true)"
-
 echo "== 2. a film"
 mkdir -p ~/Documents/Tomada
 limited 120 python3 "$repo/desktop/scripts/mac-film.py" "$app" ~/Documents/Tomada/trial; ls ~/Documents/Tomada/trial
+echo "== 3. the chat, set up as people do it"
+begin ~/Documents/Tomada/trial/"First film.toma"; shot chat-empty; ax press "Set up the chat"; sleep 3; shot setup-choose; ax press Continue; sleep 4; shot setup-install; ax dump > "$shots/ax-setup.txt"
+check "nothing is there, so it says how to install it" "grep -q 'Install Claude Code' '$shots/ax-setup.txt'"
+curl -fsSL https://claude.ai/install.sh | bash > /dev/null 2>&1; sleep 10; shot setup-sign-in
+check "it is noticed though Tomada was running" "ax dump | grep -q 'Sign in to Claude'"
+# A stand-in that says it is signed in: nobody signs in here.
+mv ~/.local/bin/claude ~/claude.kept; printf '#!/bin/sh\nexit 0\n' > ~/.local/bin/claude; chmod +x ~/.local/bin/claude; sleep 6; shot setup-ready
+check "and so is the sign-in" "ax dump | grep -q 'The chat is ready'"
+ax press Done; mv ~/claude.kept ~/.local/bin/claude; sleep 1; quit; rm -f "$log"
+npm install --global --silent --prefix "$HOME/.npm-global" @openai/codex@0.179.0; echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
+ls -l ~/.local/bin/claude ~/.npm-global/bin/codex; echo "PATH an app gets: $(launchctl getenv PATH || true)"
+
 begin "$app"; shot home; ax dump | head -60
 osascript -e 'tell application "System Events" to get {name of windows, description of windows} of (every process whose background only is false)' 2>&1 | head -5
 begin ~/Documents/Tomada/trial/"First film.toma"; shot film-open; ax dump | head -150 > "$shots/ax-editor.txt"
