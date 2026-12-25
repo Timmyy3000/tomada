@@ -24,6 +24,8 @@ pub struct Program {
     signed_in: Option<bool>,
     /// What starts it in a new window for typing: its name, or where it is when no name finds it there.
     run: Option<String>,
+    /// Too old to be asked, or to sign in with one line: it needs an update first.
+    old: bool,
 }
 
 /// Its names, and how it is asked whether it is signed in: exit code 0 for yes, 1 for no.
@@ -110,8 +112,9 @@ fn run(program: &Path, new: &[PathBuf], home: Option<&OsStr>) -> Option<String> 
     // Between double quotes both shells still read some signs; between single ones none.
     let plain = |p: &Path, signs: &[char], mark: char| -> Option<String> { Some(p.to_str()?.chars().flat_map(|c| signs.contains(&c).then_some(mark).into_iter().chain([c])).collect()) };
     Some(match (cfg!(windows), own) {
-        (true, Some(p)) => format!(r#"& "$env:USERPROFILE\{}""#, plain(p, &['$', '`'], '`')?),
-        (true, None) => format!("& '{}'", program.to_str()?.replace('\'', "''")),
+        // PowerShell takes the curly quotes for straight ones.
+        (true, Some(p)) => format!(r#"& "$env:USERPROFILE\{}""#, plain(p, &['$', '`', '\u{201c}', '\u{201d}', '\u{201e}'], '`')?),
+        (true, None) => format!("& '{}'", program.to_str()?.chars().flat_map(|c| std::iter::repeat_n(c, if "'\u{2018}\u{2019}\u{201a}\u{201b}".contains(c) { 2 } else { 1 })).collect::<String>()),
         (false, Some(p)) => format!(r#""$HOME/{}""#, plain(p, &['$', '`', '"', '\\'], '\\')?),
         (false, None) => format!("'{}'", program.to_str()?.replace('\'', r"'\''")),
     })
@@ -149,19 +152,23 @@ fn stop(mut child: std::process::Child) {
 /// `claude auth` came with this version. An older one takes the words for a request to its model.
 const CLAUDE_AUTH: [u32; 3] = [2, 1, 41];
 
-/// Whether this Claude knows `claude auth`. Asked once of each program as it is.
-fn knows_auth(program: &Path, env: &[(OsString, OsString)], patience: Duration) -> bool {
+/// Whether this Claude knows `claude auth`. Asked once of each program as it is. None when it didn't say: npm puts its
+/// script there before the program itself.
+fn knows_auth(program: &Path, env: &[(OsString, OsString)], patience: Duration) -> Option<bool> {
     type Seen = std::collections::HashMap<(PathBuf, Option<std::time::SystemTime>), bool>;
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let it = (program.to_path_buf(), program.metadata().and_then(|m| m.modified()).ok());
     if let Some(known) = SEEN.lock().unwrap().as_ref().and_then(|s| s.get(&it).copied()) {
-        return known;
+        return Some(known);
     }
-    let Some((_, said)) = asked(program, &["--version"], env, patience, true) else { return false };
+    let (_, said) = asked(program, &["--version"], env, patience, true)?;
     let version: Vec<u32> = said.split_whitespace().next().unwrap_or_default().split('.').map_while(|n| n.parse().ok()).collect();
-    let known = version.len() == 3 && version[..] >= CLAUDE_AUTH[..];
+    if version.len() != 3 {
+        return None;
+    }
+    let known = version[..] >= CLAUDE_AUTH[..];
     SEEN.lock().unwrap().get_or_insert_default().insert(it, known);
-    known
+    Some(known)
 }
 
 /// Its exit code for `args`, or None when it couldn't be asked or took too long. What it says is heard only with `hear`,
@@ -186,7 +193,8 @@ fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: 
             Ok(Some(status)) => {
                 let mut said = String::new();
                 if let Some(out) = child.stdout.take() {
-                    let _ = std::io::Read::read_to_string(&mut std::io::Read::take(out, 200), &mut said);
+                    // A line, not all of it: something it started could hold its end open.
+                    let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(std::io::Read::take(out, 200)), &mut said);
                 }
                 return Some((status.code(), said));
             }
@@ -201,14 +209,15 @@ fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: 
 
 fn look(provider: &str, env: &[(OsString, OsString)], patience: Duration) -> Result<Program, String> {
     let (names, status) = known(provider).ok_or("no such provider")?;
-    let Some(program) = find(env, names) else { return Ok(Program { installed: false, signed_in: None, run: None }) };
-    let signed_in = match (provider != "claude" || knows_auth(&program, env, patience)).then(|| asked(&program, status, env, patience, false)).flatten() {
+    let Some(program) = find(env, names) else { return Ok(Program { installed: false, signed_in: None, run: None, old: false }) };
+    let knows = if provider == "claude" { knows_auth(&program, env, patience) } else { Some(true) };
+    let signed_in = match (knows == Some(true)).then(|| asked(&program, status, env, patience, false)).flatten() {
         Some((Some(0), _)) => Some(true),
         Some((Some(1), _)) => Some(false),
         _ => None,
     };
     let run = run(&program, &new_window(), var(env, if cfg!(windows) { "USERPROFILE" } else { "HOME" }));
-    Ok(Program { installed: true, signed_in, run })
+    Ok(Program { installed: true, signed_in, run, old: knows == Some(false) })
 }
 
 /// Whether `provider` ("claude" or "codex") is on this computer, and signed in.
@@ -270,7 +279,7 @@ mod tests {
     fn says_whether_it_is_there_and_signed_in_by_the_programs_own_exit_code() {
         let dir = temp("status");
         let ask = |provider: &str| look(provider, &only(&dir), PATIENCE).unwrap();
-        assert_eq!(ask("claude"), Program { installed: false, signed_in: None, run: None });
+        assert_eq!(ask("claude"), Program { installed: false, signed_in: None, run: None, old: false });
         for (code, signed_in) in [(0, Some(true)), (1, Some(false)), (3, None)] {
             program(&dir, "claude", "auth status", code, "");
             program(&dir, "codex", "login status", code, "");
@@ -289,8 +298,20 @@ mod tests {
             std::fs::write(&f, text).unwrap();
         }
         let p = look("claude", &only(&old), PATIENCE).unwrap();
-        assert_eq!((p.installed, p.signed_in), (true, None));
+        assert_eq!((p.installed, p.signed_in, p.old), (true, None, true));
         std::fs::remove_dir_all(old).unwrap();
+        // One that isn't ready yet says nothing, and is asked again.
+        let late = temp("late");
+        let empty = if cfg!(windows) { ("claude.cmd", "@exit /b 1\r\n") } else { ("claude", "#!/bin/sh\nexit 1\n") };
+        program(&late, "claude", "auth status", 0, "");
+        let ready = std::fs::read(late.join(empty.0)).unwrap();
+        std::fs::write(late.join(empty.0), empty.1).unwrap();
+        let time = late.join(empty.0).metadata().unwrap().modified().unwrap();
+        assert_eq!(look("claude", &only(&late), PATIENCE).unwrap().signed_in, None);
+        std::fs::write(late.join(empty.0), ready).unwrap();
+        std::fs::File::options().write(true).open(late.join(empty.0)).unwrap().set_modified(time).unwrap();
+        assert_eq!(look("claude", &only(&late), PATIENCE).unwrap().signed_in, Some(true));
+        std::fs::remove_dir_all(late).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -332,6 +353,9 @@ mod tests {
         // Signs that the shells would read as theirs.
         let odd = home.join("a$b`c").join("claude");
         assert_eq!(told(&[], &odd), if cfg!(windows) { r#"& "$env:USERPROFILE\a`$b``c\claude""# } else { r#""$HOME/a\$b\`c/claude""# });
+        if cfg!(windows) {
+            assert_eq!(told(&[], Path::new("D:\\it\u{2019}s\\claude.exe")), "& 'D:\\it\u{2019}\u{2019}s\\claude.exe'");
+        }
         let elsewhere = if cfg!(windows) { Path::new(r"D:\it's $here\claude.exe") } else { Path::new("/opt/it's $here/claude") };
         assert_eq!(told(&[], elsewhere), if cfg!(windows) { r"& 'D:\it''s $here\claude.exe'" } else { r"'/opt/it'\''s $here/claude'" });
     }

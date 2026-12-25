@@ -80,7 +80,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   const [doubt] = useState(() => {
     const { agentProviders, programs } = api.getState();
     const p = from.provider;
-    return p && (from.refused === "signIn" || (agentProviders[p].signedOut && programs[p]?.signedIn === true)) ? p : null;
+    return p && ((from.refused === "signIn" && programs[p]?.signedIn !== false) || (agentProviders[p].signedOut && programs[p]?.signedIn === true)) ? p : null;
   });
   const doubted = useRef(doubt);
   const [slow, setSlow] = useState(false);
@@ -111,7 +111,11 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   /** Into the chat, where there is one: what was pressed to come here can be gone with the setup. */
   const finish = () => {
     closeChatSetup();
-    setTimeout(() => document.activeElement === document.body && document.querySelector<HTMLElement>('textarea[aria-label="Request"]')?.focus());
+    setTimeout(() => {
+      if (document.activeElement !== document.body) return;
+      const over = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].at(-1);
+      (over ?? document.querySelector<HTMLElement>('textarea[aria-label="Request"]'))?.focus();
+    });
   };
   /** The person says it's done: what they wrote is in the chat again, to send. */
   const trust = () => {
@@ -179,7 +183,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
                   <strong>{MAKERS[id].name}</strong> <span className={styles.by}>{MAKERS[id].known}</span>
                   <span className={styles.needs}>{MAKERS[id].needs}</span>
                 </span>
-                {found[id]?.installed && <span className={styles.there}>{found[id].signedIn ? "Ready" : `On this ${COMPUTER}`}</span>}
+                {found[id]?.installed && refusal?.who !== id && <span className={styles.there}>{found[id].signedIn ? "Ready" : `On this ${COMPUTER}`}</span>}
               </label>
             ))}
           </div>
@@ -249,14 +253,14 @@ function ChatSetup({ from }: { from: SetupFrom }) {
     sign: {
       body: (
         <>
-          <h3 tabIndex={-1}>Sign in to {maker.account}</h3>
-          <p className={styles.fine}>You sign in with {maker.by}, in your browser. Tomada never sees your password.</p>
+          <h3 tabIndex={-1}>{here?.old ? `Update ${maker.program}` : `Sign in to ${maker.account}`}</h3>
+          <p className={styles.fine}>{here?.old ? "Yours is too old for this. One line brings it up to date, and then you sign in." : `You sign in with ${maker.by}, in your browser. Tomada never sees your password.`}</p>
           <ol className={styles.todo}>
             <li>
               Copy this line, open <strong>{TERMINAL}</strong> anew, and paste it there. Press <kbd>{ENTER}</kbd>.
-              <Line text={`${here?.run ?? who} ${maker.signIn}`} />
+              <Line text={`${here?.run ?? who} ${here?.old ? "update" : maker.signIn}`} />
             </li>
-            <li>Your browser opens. Sign in there, then come back here.</li>
+            <li>{here?.old ? "Wait until it’s done, then come back here." : "Your browser opens. Sign in there, then come back here."}</li>
           </ol>
           {refused === "plan" ? (
             <Now kind="help">
@@ -271,11 +275,11 @@ function ChatSetup({ from }: { from: SetupFrom }) {
               <strong>Not signed in yet.</strong> If no browser opened, close {TERMINAL}, open it anew and paste the line again. {link(`${who}-help`, "Help with errors")}
             </Now>
           ) : (
-            <Now kind="wait">Waiting for you to sign in…</Now>
+            <Now kind="wait">{here?.old ? "Waiting for the new version…" : "Waiting for you to sign in…"}</Now>
           )}
-          {who === "codex" && !refused && (
+          {(who === "codex" || here?.old) && !refused && (
             <p className={styles.own}>
-              Does your Codex work with a key or gateway of your own? Then there’s nothing to sign in to.{" "}
+              {here?.old ? "Does it work for you already? Then you can leave it." : "Does your Codex work with a key or gateway of your own? Then there’s nothing to sign in to."}{" "}
               <button type="button" className={styles.link} onClick={trust}>
                 Use it as it is
               </button>
@@ -320,7 +324,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   };
 
   return (
-    <DialogFrame title="Set up the chat" width={560} outsideCloses={false} onClose={closeChatSetup} actions={parts[step].foot}>
+    <DialogFrame title="Set up the chat" width={560} outsideCloses={false} onClose={finish} actions={parts[step].foot}>
       <div ref={body} className={styles.setup}>
         {step !== "done" && <Steps at={step} installed={!!here?.installed} />}
         {parts[step].body}
