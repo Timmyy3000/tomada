@@ -65,6 +65,23 @@ export function promptOf(message: ChatMessage, project: string): string {
   return `${message.text}${pointed}\n\n(Open project: ${JSON.stringify(project)}, the \`project\` argument of the tomada tools.)`;
 }
 
+/** The newer Codex the person said yes to (major.minor): asked once for each. */
+export const TRIED_KEY = "tomada.codexTried";
+function tried(): string | null {
+  try {
+    return localStorage.getItem(TRIED_KEY);
+  } catch {
+    return null;
+  }
+}
+function keepTried(release: string): void {
+  try {
+    localStorage.setItem(TRIED_KEY, release);
+  } catch {
+    // Asked again next time.
+  }
+}
+
 const STOPPED = "The chat stopped unexpectedly. Send the request again to restart it.";
 
 /** A running host and what waits on it. */
@@ -91,6 +108,8 @@ export class AgentLink {
   /** The session each chat has open, where, and as provider|model|effort; and the provider session to resume. */
   private readonly opened = new Map<string, { host: HostRun; key: string }>();
   private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
+  /** Chats whose turn asks to try a newer Codex: which question that is, and the release. */
+  private readonly tries = new Map<string, { approvalId: string; release: string }>();
   /** Who each chat asks: the engine keeps it with the steps made for it. */
   private readonly providers = new Map<string, ProviderId>();
   /** Each chat's own project, as the engine names it: the only one its Tomada calls may name. */
@@ -174,7 +193,7 @@ export class AgentLink {
     const session = this.opened.get(chatId);
     if (session?.host !== h || session.key !== key) {
       const earlier = this.sessions.get(chatId);
-      const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}) };
+      const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}), ...(parsed.provider === "codex" && tried() ? { tried: tried()! } : {}) };
       const opened = await this.next(h, chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
       if (opened.type === "error") return { delivered: false, reason: `Not sent. ${opened.message}` };
       this.opened.set(chatId, { host: h, key });
@@ -185,6 +204,8 @@ export class AgentLink {
       return { delivered: true };
     }
     let started = false;
+    // Ids start again with each session: an earlier turn's question is nobody's now.
+    this.tries.delete(chatId);
     const before = this.sessions.get(chatId);
     const end = await this.next(
       h,
@@ -195,6 +216,7 @@ export class AgentLink {
         const { chatId: _, ...event } = o;
         if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
         if (event.type === "turn.started") started = true;
+        if (event.type === "approval.needed" && event.tries) this.tries.set(chatId, { approvalId: event.approvalId, release: event.tries });
         if (event.type === "turn.done" && event.rejected) {
           // A session keeps the sign-in, gateway and key it opened with: every chat on this provider opens again for its next request.
           for (const [id, o] of this.opened) if (o.key.startsWith(`${parsed.provider}|`)) this.opened.delete(id);
@@ -212,6 +234,8 @@ export class AgentLink {
   }
 
   approve(chatId: string, approvalId: string, allow: boolean): void {
+    const asked = this.tries.get(chatId);
+    if (allow && asked?.approvalId === approvalId) keepTried(asked.release);
     this.tell(chatId, { cmd: "approve", chatId, approvalId, allow });
   }
 

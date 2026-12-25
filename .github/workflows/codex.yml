@@ -1,0 +1,47 @@
+name: New Codex
+# Each day the newest Codex, held to what Tomada allows it, on every system: fails when Tomada would refuse it, when it
+# gives a model a tool nobody looked at, and when a made-up model gets out. No account. What to do then is in
+# docs/development.md.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: Versions of @openai/codex, with spaces between
+        default: latest
+  push:
+    branches: [main, "feat/**", "ci/**"]
+    paths: [desktop/agent-host/codex.ts, desktop/scripts/check-codex.mjs, .github/workflows/codex.yml]
+permissions:
+  contents: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      # The rules themselves changed: the versions they were made on as well.
+      - env:
+          VERSIONS: ${{ inputs.versions || (github.event_name == 'push' && '0.178.0 0.179.0 latest') || 'latest' }}
+        run: |
+          bad=0
+          for v in $VERSIONS; do
+            npm install --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/codex-$v" "@openai/codex@$v"
+            program=$(find "$RUNNER_TEMP/codex-$v" -type f \( -name codex -o -name codex.exe \) -path "*vendor*" | head -1)
+            bun desktop/scripts/check-codex.mjs "$program" 2>&1 | tee -a "$RUNNER_TEMP/said.txt" || bad=1
+          done
+          { echo '```'; cat "$RUNNER_TEMP/said.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $bad

@@ -22,8 +22,34 @@ export type CodexProcess = LineIO & { kill(): void };
  */
 export const LOCKED_FEATURES = ["shell_tool", "code_mode_host", "apps", "plugins", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "view_image", "image_generation", "hooks", "goals", "tool_suggest", "web_search_cached"];
 
-/** Codex releases (major.minor) the lock was checked on, against every model the picker listed. Any other is refused. */
+/**
+ * Codex releases (major.minor) the lock was checked on, against every model the picker listed. An older one is refused.
+ * A newer one runs only once the person said yes to it, with all turned off that isn't known (KNOWN_ON), and it is
+ * stopped at any step that isn't (KNOWN_STEPS). scripts/check-codex.mjs tries each new one, on GitHub.
+ */
 export const VERIFIED_CODEX = ["0.178", "0.179", "0.180"];
+
+/** What is on by default in the releases above, beside the lock. In a newer one, whatever else is on is turned off. */
+export const KNOWN_ON = new Set(
+  (
+  "analytics_plan_history api_key_cyber_access_programs api_key_model_discovery auth_elicitation bedrock_setup_wizard browser_annotation_api " +
+  "browser_use_full_cdp_access cli_daybreak code_mode_host_output_truncation code_mode_interrupt collaboration_modes command_sessions_world_state " +
+  "compaction_image_budget concurrent_reasoning_summaries content_item_kinds daemon_auto_start daemon_updates defer_async_user_messaging defer_goal_tools " +
+  "deferred_tool_world_state enable_request_compression external_agent_memory_import fast_mode gateway_setup_wizard gcp_setup_wizard guardian_approval " +
+  "guardian_include_additional_context guardian_reuse_parent_compaction hide_model_catalog_in_context in_app_chat in_app_dictation " +
+  "in_app_local_automation in_app_updates in_app_voice incremental_exec_tools incremental_tools incremental_tools_legacy incremental_tools_legacy_gcp " +
+  "instant_interrupt item_ids mcp_connection_sharing mcp_lazy_stdio_startup mcp_oauth_refresh_coordination mcp_shared_repl_cwd mentions_v2 " +
+  "model_catalog_in_context model_catalog_lookup multi_agent omit_skill_descriptions pets pets_creation plugin_sharing prediction_preserve_parent_tools " +
+  "realtime_conversation reasoning_effort_override remote_plugin resize_all_images retain_client_tool_outputs secret_auth_storage shell_snapshot " +
+  "skill_mcp_dependency_install sleep_tool sqlite statsig_gates steer system_proxy_fallback terminal_resize_reflow tool_call_mcp_elicitation " +
+  "tool_search_always_defer_mcp_tools tui_app_server tui_extensions_statusline tui_multi_backend tui_workspace ultrafast_mode " +
+  "unbounded_connection_retries unified_exec unified_exec_tty unified_image_budget untrusted_as_tool_output workspace_dependencies worktrees " +
+  "write_stdin_approval"
+  ).split(" "),
+);
+
+/** The steps a turn takes in the releases above with the lock on. One of another kind stops a newer Codex. */
+const KNOWN_STEPS = new Set(["userMessage", "agentMessage", "plan", "reasoning", "fileChange", "mcpToolCall", "collabAgentToolCall", "subAgentActivity", "sleep", "contextCompaction"]);
 
 const UNSUPPORTED = "This Codex version isn't supported yet.";
 
@@ -32,14 +58,22 @@ export function codexVersion(userAgent: string): string | null {
   return /\/(\d+\.\d+\.\d+)/.exec(userAgent)?.[1] ?? null;
 }
 
+/** major.minor of a version, and whether it came after every release the lock was checked on. */
+function releaseOf(version: string): { release: string; newer: boolean } {
+  const release = version.split(".").slice(0, 2).join(".");
+  const [major, minor] = release.split(".").map(Number) as [number, number];
+  return { release, newer: VERIFIED_CODEX.map((v) => v.split(".").map(Number) as [number, number]).every(([a, b]) => major > a || (major === a && minor > b)) };
+}
+
 /**
  * A thread's config: the features above off, no web search, every MCP server the user has configured off, and Tomada's
  * MCP on. Codex's web search runs at OpenAI without asking anyone, so a film's words could leave in one. Its feature
- * `web_search_cached` no longer decides that (0.178 and later): `web_search` does.
+ * `web_search_cached` no longer decides that (0.178 and later): `web_search` does. `unknown`: a newer Codex's own
+ * features that are on and that nobody checked, off too.
  */
-export function sessionConfig(mcp: McpEndpoint | null, userServers: string[]): Record<string, unknown> {
+export function sessionConfig(mcp: McpEndpoint | null, userServers: string[], unknown: string[] = []): Record<string, unknown> {
   const config: Record<string, unknown> = { web_search: "disabled" };
-  for (const f of LOCKED_FEATURES) config[`features.${f}`] = false;
+  for (const f of [...LOCKED_FEATURES, ...unknown]) config[`features.${f}`] = false;
   for (const name of userServers) if (name !== TOMADA_SERVER) config[`mcp_servers.${name}.enabled`] = false;
   // Tomada's own tools run without asking, as Claude's allowedTools lets them (Codex would otherwise ask for each call).
   const own = { default_tools_approval_mode: "approve", tool_timeout_sec: PROVIDER_WAITS_MS / 1000 };
@@ -118,6 +152,8 @@ class CodexSession implements AgentSession {
   private sessionSent = false;
   /** Set when Codex did what a Tomada session doesn't allow: the turn is stopped and fails with this. */
   private forbidden: string | null = null;
+  /** A newer release nobody said yes to yet: asked before anything is sent. */
+  private untried: string | null;
 
   constructor(
     readonly peer: RpcPeer,
@@ -125,26 +161,74 @@ class CodexSession implements AgentSession {
     readonly threadId: string,
     private readonly options: SessionOptions,
     private readonly keyed: boolean,
-  ) {}
+    /** Its release (major.minor) when it is newer than those Tomada was checked with. */
+    private readonly newer: string | null,
+  ) {
+    this.untried = newer !== options.tried ? newer : null;
+  }
 
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
-    if (!this.sessionSent) {
-      this.sessionSent = true;
-      emit({ type: "session", sessionId: this.threadId });
-    }
     return new Promise<void>((resolve) => {
       const turn: Turn = { id: null, emit, done: resolve, stop: false };
       this.turn = turn;
-      const params = {
-        threadId: this.threadId,
-        input: [{ type: "text", text, text_elements: [] }],
-        ...(this.options.effort ? { effort: this.options.effort } : {}),
-      };
-      this.peer.request<{ turn: { id: string } }>("turn/start", params).then(
-        (r) => this.started(turn, r.turn.id),
-        (e: Error) => this.finish(turn, "failed", e.message),
-      );
+      const newer = this.untried;
+      if (!newer) return this.begin(turn, text);
+      const detail = "It’s newer than what Tomada was checked with. Tomada turned off everything in it that it doesn’t know, but it could still read files outside this film.";
+      void this.ask("", `Try Codex ${newer}?`, detail, newer).then((yes) => {
+        if (this.turn !== turn) return;
+        if (!yes) return this.finish(turn, turn.stop ? "interrupted" : "failed", turn.stop ? undefined : `Nothing was sent to Codex ${newer}.`);
+        this.untried = null;
+        this.begin(turn, text);
+      });
     });
+  }
+
+  private begin(turn: Turn, text: string): void {
+    if (!this.sessionSent) {
+      this.sessionSent = true;
+      turn.emit({ type: "session", sessionId: this.threadId });
+    }
+    const params = {
+      threadId: this.threadId,
+      input: [{ type: "text", text, text_elements: [] }],
+      ...(this.options.effort ? { effort: this.options.effort } : {}),
+    };
+    this.peer.request<{ turn: { id: string } }>("turn/start", params).then(
+      (r) => this.started(turn, r.turn.id),
+      (e: Error) => this.finish(turn, "failed", e.message),
+    );
+  }
+
+  /** Asks the person, in the turn that runs. Nothing is asked once it is stopped or broke the rules: no, at once. */
+  private ask(turnId: string, title: string, detail?: string, tries?: string): Promise<boolean> {
+    const turn = this.turn;
+    if (!turn || turn.stop || this.forbidden) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const approvalId = `a${this.nextApproval++}`;
+      this.approvals.set(approvalId, resolve);
+      turn.emit({ type: "approval.needed", turnId, approvalId, title, ...(detail ? { detail } : {}), ...(tries ? { tries } : {}) });
+    });
+  }
+
+  /** What a step does that a Tomada session doesn't allow, or null. */
+  private breaks(item: Item): string | null {
+    // The shell and the web are off for Tomada sessions.
+    if (item.type === "commandExecution") return "run a command";
+    if (item.type === "webSearch") return "search the web";
+    if (!this.newer) return null;
+    if (!KNOWN_STEPS.has(item.type)) return `do something new (${item.type})`;
+    // Codex says "codex" for its own look at what its servers offer.
+    return item.type === "mcpToolCall" && item.server !== TOMADA_SERVER && item.server !== "codex" ? `use the tools of ${item.server ?? "another program"}` : null;
+  }
+
+  /** Stops what does that anyway, in the chat's own thread or in a sub-agent's: this Codex has no others. */
+  private guard(item: Item, threadId: string, turnId: string | undefined): void {
+    const does = this.breaks(item);
+    if (!does) return;
+    if (threadId !== this.threadId && turnId) void this.sendInterrupt(turnId, threadId);
+    if (!this.turn || this.forbidden) return;
+    this.forbidden = `Codex tried to ${does}, which Tomada doesn't allow, so the request was stopped.`;
+    void this.interrupt();
   }
 
   approve(approvalId: string, allow: boolean): void {
@@ -163,8 +247,8 @@ class CodexSession implements AgentSession {
     if (turn.id) await this.sendInterrupt(turn.id);
   }
 
-  private sendInterrupt(turnId: string): Promise<void> {
-    return this.peer.request("turn/interrupt", { threadId: this.threadId, turnId }).then(
+  private sendInterrupt(turnId: string, threadId = this.threadId): Promise<void> {
+    return this.peer.request("turn/interrupt", { threadId, turnId }).then(
       () => {},
       () => {},
     );
@@ -198,7 +282,9 @@ class CodexSession implements AgentSession {
 
   notification(method: string, params: Record<string, unknown>): void {
     const turn = this.turn;
-    if (!turn || params.threadId !== this.threadId) return;
+    const step = method === "item/started" || method === "item/completed" ? (params.item as Item) : null;
+    if (params.threadId !== this.threadId) return step ? this.guard(step, String(params.threadId), params.turnId as string | undefined) : undefined;
+    if (!turn) return;
     const turnId = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id ?? turn.id ?? "";
     if (turnId) this.started(turn, turnId);
     switch (method) {
@@ -209,16 +295,12 @@ class CodexSession implements AgentSession {
         const item = params.item as Item;
         const tool = toolOf(item);
         if (tool) turn.emit({ type: "tool.started", turnId, toolId: item.id, ...tool });
-        // The shell and the web are off for Tomada sessions; what starts anyway ends the turn.
-        const does = item.type === "commandExecution" ? "run a command" : item.type === "webSearch" ? "search the web" : null;
-        if (does && !this.forbidden) {
-          this.forbidden = `Codex tried to ${does}, which Tomada doesn't allow, so the request was stopped.`;
-          void this.interrupt();
-        }
+        this.guard(item, this.threadId, turnId);
         return;
       }
       case "item/completed": {
         const item = params.item as Item;
+        this.guard(item, this.threadId, turnId);
         const tool = toolOf(item);
         if (!tool) return;
         const ok = item.status === "completed" && !item.error && (item.exitCode ?? 0) === 0;
@@ -242,16 +324,8 @@ class CodexSession implements AgentSession {
 
   /** Codex asks before something: the panel shows it, and the reply goes back in Codex's shape. */
   request(method: string, params: Record<string, unknown>): Promise<unknown> {
-    const turn = this.turn;
-    const turnId = (params.turnId as string | undefined) ?? turn?.id ?? "";
-    const ask = (title: string, detail: string | undefined, reply: (allow: boolean) => unknown) =>
-      new Promise<unknown>((resolve) => {
-        // Nothing is asked once the turn is stopped or broke the rules: declined at once, as Claude's are.
-        if (!turn || turn.stop || this.forbidden) return resolve(reply(false));
-        const approvalId = `a${this.nextApproval++}`;
-        this.approvals.set(approvalId, (allow) => resolve(reply(allow)));
-        turn.emit({ type: "approval.needed", turnId, approvalId, title, ...(detail ? { detail } : {}) });
-      });
+    const turnId = (params.turnId as string | undefined) ?? this.turn?.id ?? "";
+    const ask = (title: string, detail: string | undefined, reply: (allow: boolean) => unknown) => this.ask(turnId, title, detail).then(reply);
     switch (method) {
       // Commands are never allowed in a Tomada session, so the user isn't asked.
       case "item/commandExecution/requestApproval":
@@ -270,19 +344,29 @@ class CodexSession implements AgentSession {
   }
 }
 
-/**
- * Fail closed: the thread's own feature list must name every locked feature, and show it off. Codex ignores a feature
- * name it doesn't know, so a renamed or misspelled one would otherwise leave its tool on without a word.
- */
-async function checkLocked(peer: RpcPeer, threadId: string): Promise<void> {
+/** Codex's features and whether each is on: a thread's own, or without one as the person's config leaves them. */
+async function featuresOf(peer: RpcPeer, threadId?: string): Promise<Map<string, boolean>> {
   const features = new Map<string, boolean>();
   let cursor: string | null = null;
   do {
-    const page: { data: { name: string; enabled: boolean }[]; nextCursor: string | null } = await peer.request("experimentalFeature/list", { threadId, cursor, limit: 200 });
+    const page: { data: { name: string; enabled: boolean }[]; nextCursor: string | null } = await peer.request("experimentalFeature/list", { ...(threadId ? { threadId } : {}), cursor, limit: 200 });
     for (const f of page.data) features.set(f.name, f.enabled);
     cursor = page.nextCursor;
   } while (cursor);
-  const open = LOCKED_FEATURES.filter((f) => features.get(f) !== false);
+  return features;
+}
+
+/** Those that are on and that nobody checked. The lock's own are turned off by name. */
+const unknownOn = (features: Map<string, boolean>): string[] => [...features].filter(([f, on]) => on && !KNOWN_ON.has(f) && !LOCKED_FEATURES.includes(f)).map(([f]) => f);
+
+/**
+ * Fail closed: the thread's own feature list must name every locked feature, and show it off. Codex ignores a feature
+ * name it doesn't know, so a renamed or misspelled one would otherwise leave its tool on without a word. In a newer
+ * Codex nothing may be on that nobody checked: some features can't be turned off.
+ */
+async function checkLocked(peer: RpcPeer, threadId: string, newer: boolean): Promise<void> {
+  const features = await featuresOf(peer, threadId);
+  const open = [...LOCKED_FEATURES.filter((f) => features.get(f) !== false), ...(newer ? unknownOn(features) : [])];
   if (open.length) throw new Error(`${UNSUPPORTED} Tomada couldn't turn off: ${open.join(", ")}.`);
 }
 
@@ -297,14 +381,16 @@ export class CodexProvider implements AgentProvider {
     return this.found();
   }
 
-  /** Says hello to a started app-server, and refuses a version Tomada wasn't checked with. */
-  private async greet(peer: RpcPeer): Promise<void> {
+  /** Says hello to a started app-server, and refuses one from before those Tomada was checked with. A newer one's release, or null. */
+  private async greet(peer: RpcPeer): Promise<string | null> {
     const init = await peer.request<{ userAgent: string }>("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
     const version = codexVersion(init.userAgent);
-    if (!version || !VERIFIED_CODEX.includes(version.split(".").slice(0, 2).join("."))) {
+    const { release, newer } = version ? releaseOf(version) : { release: "", newer: false };
+    if (!newer && !VERIFIED_CODEX.includes(release)) {
       throw new Error(`${UNSUPPORTED} Tomada was checked with Codex ${VERIFIED_CODEX.join(", ")}; this is ${version ?? "an unknown version"}.`);
     }
     peer.notify("initialized");
+    return newer ? release : null;
   }
 
   async models(cwd: string, signal: AbortSignal): Promise<ProviderModel[]> {
@@ -344,7 +430,7 @@ export class CodexProvider implements AgentProvider {
     });
     proc.onClose((reason) => session?.lost(reason));
     try {
-      await this.greet(peer);
+      const newer = await this.greet(peer);
       // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
       const read = await peer.request<{ config: UserConfig }>("config/read", { cwd: options.cwd });
       const thread = {
@@ -352,13 +438,13 @@ export class CodexProvider implements AgentProvider {
         approvalPolicy: "on-request",
         sandbox: "read-only",
         ...(options.model ? { model: options.model } : {}),
-        config: sessionConfig(options.mcp, Object.keys(read.config.mcp_servers ?? {})),
+        config: sessionConfig(options.mcp, Object.keys(read.config.mcp_servers ?? {}), newer ? unknownOn(await featuresOf(peer)) : []),
       };
       const r = options.resume
         ? await peer.request<{ thread: { id: string } }>("thread/resume", { threadId: options.resume, ...thread })
         : await peer.request<{ thread: { id: string } }>("thread/start", thread);
-      await checkLocked(peer, r.thread.id);
-      session = new CodexSession(peer, proc, r.thread.id, options, codexKeyed(read.config));
+      await checkLocked(peer, r.thread.id, newer !== null);
+      session = new CodexSession(peer, proc, r.thread.id, options, codexKeyed(read.config), newer);
       return session;
     } catch (e) {
       proc.kill();
