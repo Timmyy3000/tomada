@@ -17,6 +17,8 @@ pub(super) struct Placed {
     pub text: String,
     pub sure: f32,
     pub mark: Option<Mark>,
+    /// Said, and not written in captions: a filler or a broken word, also one that a clip plays a part of.
+    pub left_out: bool,
     /// In its file it begins a sentence with a filler or a broken word before it, so it may have no capital.
     pub opens: bool,
     /// In its file it ends a sentence whose dot a filler or a broken word after it has.
@@ -216,7 +218,7 @@ fn in_seconds(words: &[Word], info: &MediaInfo) -> Result<Vec<Placed>> {
     let at = |n: usize| from.plus(Time::int(n as i64).over(Time::int(speech::RATE as i64))?);
     let mut out = Vec::new();
     for (w, mark) in words.iter().zip(speech::marks(words)) {
-        out.push(Placed { start: at(w.start)?, end: at(w.end)?, text: w.text.clone(), sure: w.sure, mark, opens: false, closes: false, of: 0 });
+        out.push(Placed { start: at(w.start)?, end: at(w.end)?, text: w.text.clone(), sure: w.sure, mark, left_out: matches!(mark, Some(Mark::Filler | Mark::BrokenOff)), opens: false, closes: false, of: 0 });
     }
     sentences(&mut out);
     Ok(out)
@@ -227,14 +229,14 @@ fn sentences(words: &mut [Placed]) {
     // Thinking, not the end: "the uh... lighthouse".
     let trails = |w: &Placed| w.text.ends_with('…') || w.text.ends_with("...");
     let stops = |w: &Placed| ends(&w.text) && !trails(w);
-    // A dot can be a part of the word, as in p.m. or 3. in German: then a small filler after it begins nothing.
+    // A dot can be a part of the word, as in p.m., etc. or 3. in German: then a small filler after it begins nothing.
     let surely = |w: &Placed| {
         let bare = w.text.trim_end_matches('.');
-        stops(w) && !(w.text.ends_with('.') && (bare.contains('.') || bare.ends_with(|c: char| c.is_ascii_digit())))
+        stops(w) && !(w.text.ends_with('.') && (bare.contains('.') || bare.ends_with(|c: char| c.is_ascii_digit()) || ["etc", "ca", "bzw"].contains(&bare.to_lowercase().as_str())))
     };
     let mut before: Option<usize> = None;
     for i in 0..words.len() {
-        if words[i].left_out() {
+        if words[i].left_out {
             continue;
         }
         let between = &words[before.map_or(0, |b| b + 1)..i];
@@ -252,13 +254,6 @@ fn sentences(words: &mut [Placed]) {
     }
 }
 
-impl Placed {
-    /// Said, and not written in captions.
-    pub fn left_out(&self) -> bool {
-        matches!(self.mark, Some(Mark::Filler | Mark::BrokenOff))
-    }
-}
-
 /// The words a clip plays, where the timeline plays them: at its speed, and
 /// from the end when it goes backwards. A word an edge of the clip goes
 /// through belongs to it when it plays half of it or more.
@@ -273,7 +268,7 @@ fn played(tl: &Timeline, clip: &Clip, file: &[Placed], of: usize) -> Result<Vec<
         }
         let (a, b) = (clip.shows_at(start)?, clip.shows_at(end)?);
         let mark = if heard < all { Some(Mark::Cut) } else { w.mark };
-        out.push(Placed { start: a.min(b), end: a.max(b), text: w.text.clone(), sure: w.sure, mark, opens: w.opens, closes: w.closes, of });
+        out.push(Placed { start: a.min(b), end: a.max(b), text: w.text.clone(), sure: w.sure, mark, left_out: w.left_out, opens: w.opens, closes: w.closes, of });
     }
     Ok(out)
 }

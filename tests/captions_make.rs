@@ -170,6 +170,7 @@ fn a_sentence_begins_the_same_with_its_filler_or_without() {
         (["At", "the", "uh...", "lighthouse", "of", "ours."], "At the lighthouse of ours."),
         // A dot that ends no sentence, and one that does.
         (["At", "p.m.", "uh,", "on", "the", "beach."], "At p.m. on the beach."),
+        (["Shops,", "etc.", "uh,", "and", "so", "on."], "Shops, etc. and so on."),
         (["Am", "3.", "äh,", "oder", "am", "4."], "Am 3. oder am 4."),
         (["Oh", "no.", "Uhm,", "it's", "the", "way."], "Oh no. It's the way."),
         // It has its capital further in.
@@ -189,6 +190,9 @@ fn a_sentence_cut_in_the_middle_gets_no_capital() {
         let said = pieces(name, &words, &[("0", "19/10"), (from, "24/5")]).join(" ");
         assert!(said == "We left. we went home." || name == "later" && said == "We left. went home.", "{name}: {said}");
     }
+    // A clip that ends in the filler.
+    let words = ["The", "lighthouse", "uh.", "it", "shows", "us."].map(Some);
+    assert_eq!(pieces("half", &words, &[("0", "219/100"), ("12/5", "39/10")]).join(" "), "The lighthouse. It shows us.");
     let words = ["We", "left.", "Uhm,", "so", "we", "went", "home."].map(Some);
     assert_eq!(pieces("word-gone", &words, &[("0", "47/20"), ("29/10", "43/10")]).join(" "), "We left. we went home.");
 }

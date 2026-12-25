@@ -89,7 +89,7 @@ impl Workspace {
                 backwards = true;
                 continue;
             }
-            if w.left_out() {
+            if w.left_out {
                 dropped += 1;
                 continue;
             }
