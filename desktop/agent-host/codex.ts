@@ -327,7 +327,8 @@ export class CodexProvider implements AgentProvider {
       if (!page.nextCursor) break;
       cursor = page.nextCursor;
     }
-    return codexModels(all, config);
+    const models = codexModels(all, config);
+    return codexKeyed(config) ? models.map((m) => ({ ...m, ownKey: true })) : models;
   }
 
   async open(options: SessionOptions): Promise<AgentSession> {

@@ -54,12 +54,13 @@ describe("Setting up the chat", () => {
     expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled();
     expect(screen.getByRole("status")).toHaveTextContent("Looking for Codex");
 
-    programs.codex = HERE;
+    // No name finds it in a new window, so the line says where it is.
+    programs.codex = { ...HERE, run: '& "$env:LOCALAPPDATA\\codex.exe"' };
     await wait(2000);
     expect(screen.getByRole("status")).toHaveTextContent("Codex is installed.");
     await wait(1200);
     expect(screen.getByRole("heading", { name: "Sign in to ChatGPT" })).toHaveFocus();
-    expect(screen.getByText("codex login")).toBeInTheDocument();
+    expect(screen.getByText('& "$env:LOCALAPPDATA\\codex.exe" login')).toBeInTheDocument();
     expect(store.getState().agentProviders.codex.connected).toBe(false);
 
     programs.codex = READY;

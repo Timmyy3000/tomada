@@ -73,8 +73,14 @@ export class DesktopEngineClient extends EngineClient {
   }
 
   /** Not before a project is open: the agent works in the open project's folder, one host per folder. */
-  override agentConnection(projectId?: string): Promise<AgentConnection> {
-    return projectId ? this.agent.connection(this.projectFile(projectId)) : Promise.resolve({ status: "disconnected", models: [] });
+  override async agentConnection(projectId?: string): Promise<AgentConnection> {
+    if (!projectId) return { status: "disconnected", models: [] };
+    const file = this.projectFile(projectId);
+    const all = await this.agent.connection(file);
+    // The host looks on the PATH it was started with. One installed since can be on the PATH of now alone.
+    const missing = (["claude", "codex"] as const).filter((p) => all.installed?.[p] === false);
+    const there = await Promise.all(missing.map((p) => this.chatProgram(p).then((x) => x.installed, () => false)));
+    return there.includes(true) && this.agent.renew(file) ? this.agent.connection(file) : all;
   }
 
   agentModels(projectId: string, provider: "claude" | "codex"): Promise<AgentModel[] | null> {

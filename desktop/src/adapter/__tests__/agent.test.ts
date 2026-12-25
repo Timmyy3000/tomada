@@ -63,6 +63,18 @@ describe("the app's link to the agent host", () => {
     expect(await waiting).toBeNull();
   });
 
+  it("starts the host anew for a program installed since, but never under a turn", async () => {
+    const { link, spawned } = setup([[{ text: "a" }]]);
+    await link.connection("C:/work/cut.toma");
+    expect(link.renew("C:/work/cut.toma")).toBe(true);
+    await link.connection("C:/work/cut.toma");
+    expect(spawned()).toBe(2);
+    const turn = link.send("chat-1", "C:/work/cut.toma", "cut.toma", message("Cut"), { id: "claude:default" }, () => {});
+    expect(link.renew("C:/work/cut.toma")).toBe(false);
+    await turn;
+    expect(spawned()).toBe(2);
+  });
+
   it("opens the chat's session once, streams each turn, and reopens with the conversation on a new effort", async () => {
     const { link, claude, sent, spawned } = setup([[{ text: "one" }], [{ text: "two" }], [{ text: "three" }]]);
     const events: ProviderEvent[] = [];

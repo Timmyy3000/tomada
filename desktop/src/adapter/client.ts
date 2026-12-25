@@ -23,6 +23,8 @@ export interface NewProject {
 export interface ChatProgram {
   installed: boolean;
   signedIn: boolean | null;
+  /** What starts it in a new window for typing, to put its arguments after. */
+  run?: string | null;
 }
 
 /** Why a project can't be made in a folder: it isn't there, takes no files, or has one of that name. */

@@ -16,12 +16,14 @@ type Env = Vec<(OsString, OsString)>;
 /// A program that says nothing for this long is stopped, and nothing is known of it.
 const PATIENCE: Duration = Duration::from_secs(15);
 
-#[derive(Serialize, Debug, PartialEq, Clone, Copy)]
+#[derive(Serialize, Debug, PartialEq, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Program {
     installed: bool,
     /// Null when it didn't say.
     signed_in: Option<bool>,
+    /// What starts it in a new window for typing: its name, or where it is when no name finds it there.
+    run: Option<String>,
 }
 
 /// Its names, and how it is asked whether it is signed in: exit code 0 for yes, 1 for no.
@@ -39,17 +41,39 @@ fn var<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
     env.iter().find(|(k, _)| same(k)).map(|(_, v)| v.as_os_str()).filter(|v| !v.is_empty())
 }
 
-/// `env` with the folders the providers' installers use at the end of its PATH. They change the PATH of programs started
-/// after them, and Tomada runs already. (On a Mac `with_shell` in mac.rs does it.)
+/// The PATH a program started now gets from Windows: this computer's, then the person's. Installers change it there, and
+/// Tomada, which runs already, keeps the one it was started with.
+#[cfg(windows)]
+fn windows_path() -> Vec<PathBuf> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let read = |root: HKEY, key: PCWSTR| {
+        // As long as Windows lets one be. Names in it (%USERPROFILE%) come back filled in.
+        let mut text = vec![0u16; 32_768];
+        let mut size = (text.len() * 2) as u32;
+        let done = unsafe { RegGetValueW(root, key, w!("Path"), RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)) };
+        let end = text.iter().position(|c| *c == 0).unwrap_or(0);
+        if done.is_ok() { String::from_utf16_lossy(&text[..end]) } else { String::new() }
+    };
+    let whole = [read(HKEY_LOCAL_MACHINE, w!(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")), read(HKEY_CURRENT_USER, w!("Environment"))];
+    whole.iter().flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>()).filter(|p| p.is_absolute()).collect()
+}
+
+/// `env` with what a new window's PATH has, and the folders the providers' installers use, at the end of its own: some of
+/// them change the PATH only for programs started later, and Claude's doesn't at all. (On a Mac `with_shell` in mac.rs
+/// does it.)
+#[cfg(windows)]
+pub fn with_their_folders(env: Env) -> Env {
+    with_folders(env, windows_path())
+}
+
 #[cfg(any(windows, test))]
-pub fn with_their_folders(mut env: Env) -> Env {
+fn with_folders(mut env: Env, more: Vec<PathBuf>) -> Env {
     let theirs = [("USERPROFILE", r".local\bin"), ("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"), ("APPDATA", "npm"), ("LOCALAPPDATA", r"Microsoft\WinGet\Links")];
     let mut folders: Vec<PathBuf> = var(&env, "PATH").map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
-    for (base, below) in theirs {
-        if let Some(folder) = var(&env, base).map(|b| Path::new(b).join(below)) {
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
+    for folder in more.into_iter().chain(theirs.iter().filter_map(|(base, below)| var(&env, base).map(|b| Path::new(b).join(below)))) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
         }
     }
     // A folder no PATH can hold: as it was.
@@ -63,6 +87,33 @@ pub fn with_their_folders(mut env: Env) -> Env {
 fn find(env: &[(OsString, OsString)], names: &[&str]) -> Option<PathBuf> {
     let path = var(env, "PATH")?;
     std::env::split_paths(path).filter(|d| d.is_absolute()).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+}
+
+/// How a new window for typing starts `program`. By its name where that window's PATH (`new`) has it; else by its place,
+/// written with the names PowerShell and a Mac's shell have for the person's folder.
+fn run(program: &Path, new: &[PathBuf], home: Option<&OsStr>) -> Option<String> {
+    let folder = program.parent()?;
+    let tidy = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
+    if new.iter().any(|d| tidy(d) == tidy(folder)) {
+        // PowerShell takes npm's codex.ps1 before its codex.cmd, and most computers let no script run.
+        let name = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) { program.file_name() } else { program.file_stem() };
+        return Some(name?.to_str()?.to_owned());
+    }
+    let own = home.and_then(|h| program.strip_prefix(h).ok());
+    Some(match (cfg!(windows), own) {
+        (true, Some(p)) => format!(r#"& "$env:USERPROFILE\{}""#, p.to_str()?),
+        (true, None) => format!(r#"& "{}""#, program.to_str()?),
+        (false, Some(p)) => format!(r#""$HOME/{}""#, p.to_str()?),
+        (false, None) => format!(r#""{}""#, program.to_str()?),
+    })
+}
+
+/// The PATH of a window opened now. A Mac's shell reads its own files: only Homebrew's and the system's are sure.
+fn new_window() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return windows_path();
+    #[cfg(not(windows))]
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from).to_vec()
 }
 
 /// Its exit code for `args`, or None when it couldn't be asked or took too long.
@@ -92,13 +143,14 @@ fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: 
 
 fn look(provider: &str, env: &[(OsString, OsString)], patience: Duration) -> Result<Program, String> {
     let (names, status) = known(provider).ok_or("no such provider")?;
-    let Some(program) = find(env, names) else { return Ok(Program { installed: false, signed_in: None }) };
+    let Some(program) = find(env, names) else { return Ok(Program { installed: false, signed_in: None, run: None }) };
     let signed_in = match asked(&program, status, env, patience) {
         Some(0) => Some(true),
         Some(1) => Some(false),
         _ => None,
     };
-    Ok(Program { installed: true, signed_in })
+    let run = run(&program, &new_window(), var(env, if cfg!(windows) { "USERPROFILE" } else { "HOME" }));
+    Ok(Program { installed: true, signed_in, run })
 }
 
 /// Whether `provider` ("claude" or "codex") is on this computer, and signed in.
@@ -160,11 +212,15 @@ mod tests {
     fn says_whether_it_is_there_and_signed_in_by_the_programs_own_exit_code() {
         let dir = temp("status");
         let ask = |provider: &str| look(provider, &only(&dir), PATIENCE).unwrap();
-        assert_eq!(ask("claude"), Program { installed: false, signed_in: None });
+        assert_eq!(ask("claude"), Program { installed: false, signed_in: None, run: None });
         for (code, signed_in) in [(0, Some(true)), (1, Some(false)), (3, None)] {
             program(&dir, "claude", "auth status", code, "");
             program(&dir, "codex", "login status", code, "");
-            assert_eq!((ask("claude"), ask("codex")), (Program { installed: true, signed_in }, Program { installed: true, signed_in }), "{code}");
+            for provider in ["claude", "codex"] {
+                let p = ask(provider);
+                assert_eq!((p.installed, p.signed_in), (true, signed_in), "{provider} {code}");
+                assert!(p.run.is_some_and(|r| r.contains(provider)));
+            }
         }
         assert!(look("other", &only(&dir), PATIENCE).is_err());
         std::fs::remove_dir_all(dir).unwrap();
@@ -175,7 +231,8 @@ mod tests {
         let dir = temp("silent");
         program(&dir, "claude", "auth status", 0, if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "exec sleep 30" });
         let began = Instant::now();
-        assert_eq!(look("claude", &only(&dir), Duration::from_millis(600)).unwrap(), Program { installed: true, signed_in: None });
+        let p = look("claude", &only(&dir), Duration::from_millis(600)).unwrap();
+        assert_eq!((p.installed, p.signed_in), (true, None));
         assert!(began.elapsed() < Duration::from_secs(10));
     }
 
@@ -183,13 +240,29 @@ mod tests {
     fn the_installers_folders_count_though_the_path_is_an_old_one() {
         let home = temp("folders");
         let env: Env = vec![("USERPROFILE".into(), home.clone().into()), ("LOCALAPPDATA".into(), home.join("Local").into()), ("APPDATA".into(), home.join("Roaming").into()), ("PATH".into(), home.join("tools").into())];
-        let folders: Vec<PathBuf> = std::env::split_paths(var(&with_their_folders(env), "PATH").unwrap()).collect();
-        assert_eq!(folders[0], home.join("tools"));
-        assert_eq!(folders[1], home.join(r".local\bin"));
-        assert_eq!(folders.len(), 5);
+        let folders: Vec<PathBuf> = std::env::split_paths(var(&with_folders(env, vec![home.join("new"), home.join("tools")]), "PATH").unwrap()).collect();
+        assert_eq!(folders[..3], [home.join("tools"), home.join("new"), home.join(r".local\bin")]);
+        assert_eq!(folders.len(), 6);
         // Without a home there is nothing to add.
-        assert_eq!(with_their_folders(vec![("PATH".into(), home.join("tools").into())]).len(), 1);
+        assert_eq!(with_folders(vec![("PATH".into(), home.join("tools").into())], vec![]).len(), 1);
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_new_window_starts_it_by_name_or_by_its_place() {
+        let home = if cfg!(windows) { Path::new(r"C:\Users\someone") } else { Path::new("/Users/someone") };
+        let at = home.join(".local").join("bin").join(if cfg!(windows) { "claude.exe" } else { "claude" });
+        let told = |new: &[PathBuf], p: &Path| run(p, new, Some(home.as_os_str())).unwrap();
+        assert_eq!(told(&[at.parent().unwrap().into()], &at), "claude");
+        assert_eq!(told(&[], &at), if cfg!(windows) { r#"& "$env:USERPROFILE\.local\bin\claude.exe""# } else { r#""$HOME/.local/bin/claude""# });
+        let npm = home.join("npm").join("codex.cmd");
+        assert_eq!(told(&[npm.parent().unwrap().into()], &npm), "codex.cmd");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_path_that_windows_gives_new_programs() {
+        assert!(windows_path().iter().any(|p| p.join("cmd.exe").is_file()));
     }
 
     #[test]

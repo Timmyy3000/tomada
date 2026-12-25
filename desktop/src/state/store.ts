@@ -9,7 +9,7 @@ import { createStore, useStore, type StoreApi } from "zustand";
 import type { ProviderEvent } from "../../agent-host/events";
 import { modelName } from "../../agent-host/modelName";
 import { ownDefault } from "../adapter/agent";
-import type { BroughtStep, TomadaClient } from "../adapter/client";
+import type { BroughtStep, ChatProgram, TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
@@ -320,6 +320,10 @@ export interface EditorActions {
   openSettings(page?: SettingsPage): void;
   /** Settings > Providers: use a provider in Tomada, or stop (Tomada only; the CLI stays signed in). */
   setProviderConnected(provider: AgentProviderId, connected: boolean): void;
+  /** What was heard last of the chat's two programs on this computer, project or not. */
+  programs: Partial<Record<AgentProviderId, ChatProgram>>;
+  /** Asks this computer for one of them, and hears that it was installed or signed in since. Null when it can't be asked. */
+  lookAt(provider: AgentProviderId): Promise<ChatProgram | null>;
   /** The chat was set up with this provider: it is used from here on, by the open film's chat too. */
   chatIsReady(provider: AgentProviderId): void;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
@@ -953,10 +957,31 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (list?.length) catalog[p] = list;
           set((s) => ({ modelLists: { ...s.modelLists, [p]: list?.length ? "ready" : "failed" } }));
           showAgents(get().agentProviders);
+          // Said before the first request, not after it. The list is there: it tells whether a sign-in is needed at all.
+          void get().lookAt(p);
           // The project closed on the way, and its agent host with it: ask the new one's.
           if (!list?.length && get().project?.id !== project.id) loadModels();
         });
       }
+    };
+    /** Hears again who is installed, once `provider` has been since the film was opened. One at a time: it can start the host anew. */
+    let asking: Promise<void> | null = null;
+    const askAgents = (provider: AgentProviderId): Promise<void> =>
+      (asking ??= (async () => {
+        const { project } = get();
+        const mine = session;
+        if (!project) return;
+        const all = await client.agentConnection(project.id);
+        if (mine !== session) return;
+        allAgents = all;
+        showAgents(get().agentProviders, provider);
+        loadModels();
+      })().finally(() => (asking = null)));
+    const connect = (provider: AgentProviderId, connected: boolean) => {
+      // Connected again: its list may have changed since.
+      if (connected) delete catalog[provider];
+      showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }, connected ? provider : undefined);
+      loadModels();
     };
     /** The tail of the edit queue. Each step handles its own failures, so the chain never rejects. */
     let queue: Promise<unknown> = Promise.resolve();
@@ -1143,13 +1168,26 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       openSettings: (page = "general") => set({ settings: page }),
       setProviderConnected: (provider, connected) => {
-        // Connected again: its list may have changed since.
-        if (connected) delete catalog[provider];
-        showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }, connected ? provider : undefined);
-        loadModels();
+        connect(provider, connected);
+        if (connected) void get().lookAt(provider);
+      },
+      programs: {},
+      lookAt: async (provider) => {
+        const p = (await client.chatProgram?.(provider).catch(() => null)) ?? null;
+        if (!p) return null;
+        const before = get().programs[provider];
+        set((s) => ({ programs: { ...s.programs, [provider]: p } }));
+        // Its own word on the sign-in, where that is what it runs on. "Yes" takes back only its own "no": one that says
+        // yes and was refused stays signed out.
+        const mine = get().agentProviders[provider];
+        const signedOut = p.signedIn === false ? !catalog[provider]?.some((m) => m.ownKey) : before?.signedIn === false && p.signedIn ? false : mine.signedOut;
+        if (mine.connected && signedOut !== mine.signedOut) set((s) => ({ agentProviders: { ...s.agentProviders, [provider]: { ...mine, signedOut } } }));
+        // Installed since the film was opened.
+        if (p.installed && mine.connected && allAgents?.installed?.[provider] === false) await askAgents(provider);
+        return p;
       },
       chatIsReady: (provider) => {
-        get().setProviderConnected(provider, true);
+        connect(provider, true);
         // It was just chosen, over whichever was used before.
         const take = () => {
           if (providerOf(get().modelId) === provider) return;
@@ -1158,18 +1196,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         };
         const saved = savedModel();
         if (!saved || providerOf(saved.id) !== provider) saveModel(ownDefault(provider), null);
-        const { project } = get();
-        const mine = session;
         // The film's chat heard who is installed before this one was.
-        if (project) {
-          void client.agentConnection(project.id).then((all) => {
-            if (mine !== session) return;
-            allAgents = all;
-            showAgents(get().agentProviders, provider);
-            take();
-            loadModels();
-          });
-        }
+        if (allAgents?.installed?.[provider] === false) void askAgents(provider).then(take);
+        else take();
       },
       loadModels,
       closeSettings: () => set({ settings: null }),

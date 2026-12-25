@@ -141,6 +141,8 @@ export interface ProviderModel {
   defaultEffort?: string;
   /** The one the provider runs when the user hasn't chosen. */
   isDefault?: true;
+  /** It runs on a key of the user's own, not on the provider's login: what its login says doesn't matter then. */
+  ownKey?: true;
 }
 
 export interface AgentProvider {

@@ -209,6 +209,17 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     expect(client.sent).toEqual(["codex:gpt-b"]);
   });
 
+  it("says that one isn't signed in before anything is sent, but not of one that runs on a key of the person's own", async () => {
+    localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ claude: true, codex: true }));
+    const client = Object.assign(new HostClient(), { chatProgram: async () => ({ installed: true, signedIn: false }) });
+    client.lists.codex = CODEX.map((m) => ({ ...m, ownKey: true }));
+    const { store } = await setup(client);
+    await settled();
+    await settled();
+    expect(store.getState().agentProviders).toEqual({ claude: { connected: true, signedOut: true }, codex: { connected: true, signedOut: false } });
+    expect(client.sent).toEqual([]);
+  });
+
   it("keeps the choice made on Home for the next film", async () => {
     localStorage.setItem(PROVIDERS_KEY, JSON.stringify({ claude: true }));
     localStorage.setItem(MODEL_KEY, JSON.stringify({ id: "claude:claude-opus-5-6", label: "Opus", effort: null }));

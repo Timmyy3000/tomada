@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, Info, MessageSquare, MessagesSquare, Pencil, Plus, Scissors, Search } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
+import { PROVIDER_LABEL } from "../../adapter/agent";
 import type { AgentConnection, Chat, ChatMessage } from "../../domain/types";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { openChatSetup } from "../chat-setup/store";
@@ -292,6 +293,30 @@ const Disconnected = () => (
   </div>
 );
 
+/** Said before a request is sent for nothing. */
+function SignedOut() {
+  const api = useEditorApi();
+  const who = useEditor((s) => (s.connection?.status === "connected" ? providerOf(s.modelId) : null));
+  const out = useEditor((s) => !!who && s.agentProviders[who].signedOut);
+  // Signed in, in another window: heard on coming back.
+  useEffect(() => {
+    if (!out || !who) return;
+    const look = () => void api.getState().lookAt(who);
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [api, out, who]);
+  if (!out || !who) return null;
+  return (
+    <div className={styles.banner} role="note">
+      <CircleAlert size={15} aria-hidden />
+      <span>{PROVIDER_LABEL[who]} isn’t signed in.</span>
+      <Button aria-label={`Sign in to ${PROVIDER_LABEL[who]}`} onClick={() => openChatSetup({ provider: who })}>
+        Sign in
+      </Button>
+    </div>
+  );
+}
+
 const SUGGESTIONS = [
   { text: "Tighten the first ten seconds", icon: Scissors },
   { text: "Find every pause longer than half a second", icon: AudioLines },
@@ -410,6 +435,7 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
       <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={viewport} data-testid="agent-thread">
         {connection?.status === "demo" && <DemoNote />}
         {connection?.status === "disconnected" ? <SetUp /> : <NewChat draftRef={draftRef} />}
+        <SignedOut />
       </OverlayScroll>
     );
   }
@@ -441,6 +467,7 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
       <div className={styles.reading}>
         {connection?.status === "demo" && <DemoNote />}
         {connection?.status === "disconnected" && <Disconnected />}
+        {!last?.activity?.refused && <SignedOut />}
         <div className={`${styles.log} selectable`} role="log" aria-label="Conversation">
           {messages.map((m) => {
             if (m.role === "user") {

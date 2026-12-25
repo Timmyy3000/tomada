@@ -43,6 +43,7 @@ function offered(provider: ProviderId, m: ProviderModel): AgentModel {
     ...(exact ? { detail: exact } : {}),
     ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
     ...(m.isDefault ? { isDefault: true as const } : {}),
+    ...(m.ownKey ? { ownKey: true as const } : {}),
   };
 }
 
@@ -117,6 +118,14 @@ export class AgentLink {
     }
     const models = (["claude", "codex"] as const).filter((p) => installed[p]).map(ownDefault);
     return { status: models.length ? "connected" : "disconnected", models, installed };
+  }
+
+  /** Lets go of the project's host, for a new one with the PATH of now. Not while it works: false then. */
+  renew(project: string): boolean {
+    const h = this.hosts.get(project.replace(/[\\/][^\\/]*$/, ""));
+    if (h?.busy.size) return false;
+    if (h) this.shut(h);
+    return true;
   }
 
   /** The models a provider offers this user, or null when it couldn't say. */

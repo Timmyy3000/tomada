@@ -28,6 +28,7 @@ interface Maker {
   needs: string;
   account: string;
   install: string;
+  /** What it takes after its name to sign in. */
   signIn: string;
 }
 export const MAKERS: Record<AgentProviderId, Maker> = {
@@ -39,7 +40,7 @@ export const MAKERS: Record<AgentProviderId, Maker> = {
     needs: "Needs a paid Claude plan, Pro or higher. Free isn’t enough.",
     account: "Claude",
     install: isMac ? "curl -fsSL https://claude.ai/install.sh | bash" : "irm https://claude.ai/install.ps1 | iex",
-    signIn: "claude auth login",
+    signIn: "auth login",
   },
   codex: {
     name: "Codex",
@@ -49,7 +50,7 @@ export const MAKERS: Record<AgentProviderId, Maker> = {
     needs: "Needs ChatGPT Plus or higher. A free account may work a little, or not.",
     account: "ChatGPT",
     install: isMac ? "curl -fsSL https://chatgpt.com/codex/install.sh | sh" : 'powershell -ExecutionPolicy ByPass -c "irm https://chatgpt.com/codex/install.ps1 | iex"',
-    signIn: "codex login",
+    signIn: "login",
   },
 };
 const IDS = ["claude", "codex"] as const;
@@ -66,7 +67,6 @@ const ENTER = isMac ? "Return" : "Enter";
 
 function ChatSetup({ from }: { from: SetupFrom }) {
   const api = useEditorApi();
-  const { client } = api.getState();
   const [who, setWho] = useState<AgentProviderId>(from.provider ?? "claude");
   const [step, setStep] = useState<Step>(from.provider ? "sign" : "choose");
   const [found, setFound] = useState<Partial<Record<AgentProviderId, ChatProgram>>>({});
@@ -84,11 +84,11 @@ function ChatSetup({ from }: { from: SetupFrom }) {
 
   const look = useCallback(
     async (id: AgentProviderId) => {
-      const now = (await client.chatProgram?.(id).catch(() => null)) ?? null;
+      const now = await api.getState().lookAt(id);
       if (now) setFound((f) => ({ ...f, [id]: now }));
       return now;
     },
-    [client],
+    [api],
   );
   // What is there already needs no doing: said at the choice, and passed over after it.
   useEffect(() => IDS.forEach((id) => void look(id)), [look]);
@@ -246,7 +246,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
           <ol className={styles.todo}>
             <li>
               Copy this line, open <strong>{TERMINAL}</strong> anew, and paste it there. Press <kbd>{ENTER}</kbd>.
-              <Line text={maker.signIn} />
+              <Line text={`${here?.run ?? who} ${maker.signIn}`} />
             </li>
             <li>Your browser opens. Sign in there, then come back here.</li>
           </ol>

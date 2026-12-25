@@ -464,16 +464,27 @@ function Providers() {
   const installed = useEditor((s) => s.connection?.installed);
   const providers = useEditor((s) => s.agentProviders);
   const setConnected = useEditor((s) => s.setProviderConnected);
+  const programs = useEditor((s) => s.programs);
+  const api = useEditorApi();
+  const [looked, setLooked] = useState(false);
+  // Also without a project, and again when the person comes back from installing one or signing in.
+  useEffect(() => {
+    const look = () => void Promise.all(PROVIDERS.map((id) => api.getState().lookAt(id))).then(() => setLooked(true));
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [api]);
   return (
     <>
       <ul className={styles.providers}>
         {PROVIDERS.map((id) => {
           const label = PROVIDER_LABEL[id];
           const { connected, signedOut } = providers[id];
-          // Unknown until a project has started the agent host: then only what Tomada itself holds is shown.
-          const missing = installed?.[id] === false;
-          const status = missing ? "Not installed" : !connected ? "Not connected" : signedOut ? "Not signed in" : "Connected";
-          const tone = status === "Connected" ? "ok" : status === "Not connected" ? undefined : "warn";
+          const there = programs[id]?.installed ?? installed?.[id];
+          const looking = there === undefined && !looked;
+          const missing = there === false;
+          const status = looking ? "Looking for it…" : missing ? "Not installed" : !connected ? "Not connected" : signedOut ? (id === "codex" && programs.codex?.signedIn === false ? "Not signed in, unless it uses a key of your own" : "Not signed in") : "Connected";
+          const tone = status === "Connected" ? "ok" : looking || status === "Not connected" ? undefined : "warn";
           return (
             <li key={id} className={styles.provider}>
               <span className={styles.providerText}>
@@ -482,7 +493,7 @@ function Providers() {
                   {status}
                 </span>
               </span>
-              {missing ? (
+              {looking ? null : missing ? (
                 <Button aria-label={`Set up ${label}`} onClick={() => openChatSetup({ provider: id })}>
                   Set up
                 </Button>
@@ -490,16 +501,18 @@ function Providers() {
                 <Button aria-label={`Connect ${label}`} onClick={() => setConnected(id, true)}>
                   Connect
                 </Button>
-              ) : signedOut ? (
-                <Button aria-label={`Sign in to ${label}`} onClick={() => openChatSetup({ provider: id })}>
-                  Sign in
-                </Button>
               ) : (
                 <>
-                  <span id={`${id}-only`} className={styles.note}>
-                    Tomada only
-                  </span>
-                  <Button aria-label={`Disconnect ${label}`} aria-describedby={`${id}-only`} onClick={() => setConnected(id, false)}>
+                  {signedOut ? (
+                    <Button aria-label={`Sign in to ${label}`} onClick={() => openChatSetup({ provider: id })}>
+                      Sign in
+                    </Button>
+                  ) : (
+                    <span id={`${id}-only`} className={styles.note}>
+                      Tomada only
+                    </span>
+                  )}
+                  <Button aria-label={`Disconnect ${label}`} aria-describedby={signedOut ? undefined : `${id}-only`} onClick={() => setConnected(id, false)}>
                     Disconnect
                   </Button>
                 </>

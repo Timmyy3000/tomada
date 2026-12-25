@@ -418,6 +418,8 @@ export interface AgentModel {
   defaultEffort?: string;
   /** The provider's own default. */
   isDefault?: true;
+  /** It runs on a key or gateway of the person's own, not on a sign-in. */
+  ownKey?: true;
 }
 
 export interface AgentConnection {
