@@ -12,8 +12,15 @@ SAID = {
     "evening": [0.4, "And then the sun goes down.", 2.0, "Good night, little boat.", 1.4],
 }
 k = Kokoro("kokoro-v1.0.onnx", "voices-v1.0.bin")
+# This release of the program gives the speed as a whole number, and the model wants what it says it wants.
+wants = {i.name: {"tensor(float)": np.float32, "tensor(int64)": np.int64, "tensor(int32)": np.int32}[i.type] for i in k.sess.get_inputs()}; run = k.sess.run; speed_now = [1.0]
+class Session:
+    def __getattr__(self, name): return getattr(inner, name)
+    def run(self, names, feed, *more): return run(names, {n: np.asarray([speed_now[0]] if n == "speed" else v, dtype=wants[n]) for n, v in feed.items()}, *more)
+inner = k.sess; k.sess = Session()
 def say(text):
-    s, r = k.create(text, voice="af_heart", speed=0.95 if len(text) > 4 else 0.8, lang="en-us")
+    speed_now[0] = 0.95 if len(text) > 4 else 0.8
+    s, r = k.create(text, voice="af_heart", speed=1.0, lang="en-us")
     s = np.asarray(s, dtype=np.float64); loud = np.flatnonzero(np.abs(s) > 0.01); s = s[max(0, loud[0] - 300): loud[-1] + 700]
     s = np.interp(np.arange(0, len(s), r / R), np.arange(len(s)), s); f = min(200, len(s) // 4); s[:f] *= np.linspace(0, 1, f); s[-f:] *= np.linspace(1, 0, f)
     return s
