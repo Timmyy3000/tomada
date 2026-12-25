@@ -5,6 +5,9 @@ import { useEditorApi } from "../../state/store";
 import { openChatSetup } from "../chat-setup/store";
 import styles from "./FirstStart.module.css";
 
+/** Home's first button while there is no film. */
+export const HOME_FIRST = "home-choose-files";
+
 /** Home before anything was done in Tomada: what to do first. Dropping videos works here as on Home. */
 export function FirstStart({ onChooseFiles, waiting }: { onChooseFiles: () => void; waiting: { inert: boolean; "data-busy": string | undefined } }) {
   const api = useEditorApi();
@@ -20,7 +23,14 @@ export function FirstStart({ onChooseFiles, waiting }: { onChooseFiles: () => vo
           Say what to change, in your own words. You need a Claude or ChatGPT account.
         </Card>
       </ul>
-      <Button variant="quiet" onClick={() => api.getState().skipFirstStart()}>
+      <Button
+        variant="quiet"
+        onClick={() => {
+          api.getState().skipFirstStart();
+          // This is gone then: the keyboard goes on with Home's first button.
+          setTimeout(() => document.getElementById(HOME_FIRST)?.focus());
+        }}
+      >
         Skip
       </Button>
     </section>

@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FixtureClient } from "../../../adapter/fixtureClient";
@@ -34,6 +34,7 @@ describe("The first start", () => {
     await user.click(screen.getByRole("button", { name: "Skip" }));
     expect(first()).toBeNull();
     expect(screen.getByRole("heading", { name: "Drop videos to start" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Choose files" })).toHaveFocus());
     expect(screen.getByRole("button", { name: "Set up the chat" })).toBeInTheDocument();
     close();
     start();
@@ -52,6 +53,12 @@ describe("The first start", () => {
     act(() => store.getState().goHome());
     expect(first()).toBeNull();
   });
+});
+
+it("is over once the chat was set up", () => {
+  const { store } = start();
+  act(() => store.getState().chatIsReady("claude"));
+  expect(first()).toBeNull();
 });
 
 describe("Help on Home", () => {

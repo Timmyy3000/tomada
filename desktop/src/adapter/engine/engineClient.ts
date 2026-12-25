@@ -824,11 +824,16 @@ export class EngineClient implements TomadaClient {
 
   /** Imports of this app's own under way: until one has answered, its notice looks like someone else's. */
   private linking = 0;
+  /** Where this app linked each file last, by project and file, as its caller was told. */
+  private readonly linked = new Map<string, string>();
   private async link(p: Open, rel: string): Promise<EngineMedia> {
     this.linking++;
     try {
       const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
+      // Read again meanwhile, the project is another object.
+      (this.open.get(p.rel) ?? p).media.set(m.hash, m);
       p.media.set(m.hash, m);
+      this.linked.set(`${p.rel}\n${m.hash}`, m.path);
       return m;
     } finally {
       this.linking--;
@@ -1204,9 +1209,14 @@ export class EngineClient implements TomadaClient {
     if (!p) return false;
     const w = this.watches.get(projectId);
     if (w?.live) {
-      // An import makes no step, so its notice can't say whose it was. This app's own names only what is held already.
-      const news = (n: MediaNotice) => n.removed.some((hash) => p.media.has(hash)) || n.added.some((m) => p.media.get(m.hash)?.path !== m.path);
-      if (!this.linking) w.media = w.media.filter(news);
+      // An import makes no step, so its notice can't say whose it was: this app knows its own by what it linked. All go
+      // or all stay, for the last one about a file counts.
+      const theirs = w.media.filter((n) => n.removed.length > 0 || n.added.some((m) => this.linked.get(`${p.rel}\n${m.hash}`) !== m.path));
+      if (!this.linking) {
+        if (!theirs.length) w.media = [];
+        // Linked elsewhere since: back where this app had it would be news too.
+        for (const n of theirs) for (const m of n.added) this.linked.delete(`${p.rel}\n${m.hash}`);
+      }
       return w.reload || (!this.linking && w.media.length > 0) || (w.notice !== undefined && w.notice.revision > p.head);
     }
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });

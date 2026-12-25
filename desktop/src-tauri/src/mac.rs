@@ -59,7 +59,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 /// in the page: Undo and Redo the writing in a text field, else the edit.
 pub fn chosen(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
-        "report" => return open(&[crate::help::report(&app.package_info().version.to_string()).as_str()]),
+        "report" => return open(&[crate::help::report(app).as_str()]),
         "log" => {
             let Ok(dir) = app.path().app_log_dir() else { return };
             return open(&["-R".as_ref(), dir.join("tomada.log").as_os_str()]);

@@ -114,7 +114,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
     setTimeout(() => {
       if (document.activeElement !== document.body) return;
       const over = [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].at(-1);
-      (over ?? document.querySelector<HTMLElement>('textarea[aria-label="Request"]'))?.focus();
+      (over ?? document.querySelector<HTMLElement>('textarea[aria-label="Request"], #home-choose-files'))?.focus();
     });
   };
   /** The person says it's done: what they wrote is in the chat again, to send. */

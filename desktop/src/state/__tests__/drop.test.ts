@@ -62,6 +62,17 @@ describe("files dropped from the OS on the timeline", () => {
     expect(store.getState().selectedClipIds).toEqual(ids);
   });
 
+  it("finds a missing file again that is imported from its new place", async () => {
+    const { store, client } = await setup();
+    const lost = store.getState().project!.media[0]!;
+    store.setState((s) => ({ project: { ...s.project!, media: s.project!.media.map((m) => (m.id === lost.id ? { ...m, status: "missing" as const } : m)) } }));
+    const before = store.getState().project!.media.length;
+    client.imports = async () => ({ imported: [{ ...lost, status: "ready" as const }], rejected: [] });
+    await store.getState().importDroppedPaths(["C:\\new\\place.mp4"]);
+    expect(store.getState().project!.media).toHaveLength(before);
+    expect(store.getState().project!.media.find((m) => m.id === lost.id)!.status).toBe("ready");
+  });
+
   it("places nothing and says why when no file was imported", async () => {
     const client = new DropClient();
     client.imports = async () => ({ imported: [], rejected: [{ name: "notes.txt", reason: "Tomada can’t open .txt files." }] });

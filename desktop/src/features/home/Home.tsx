@@ -17,7 +17,7 @@ import { ProgressText, useWork, WorkBar } from "../../app/ActionStatus";
 import { openChatSetup } from "../chat-setup/store";
 import { HelpMenu } from "../help/HelpMenu";
 import { ShortcutsHost } from "../shortcuts/ShortcutsSheet";
-import { FirstStart } from "./FirstStart";
+import { FirstStart, HOME_FIRST } from "./FirstStart";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { draftOf, newSettings } from "./projectSettings";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
@@ -377,7 +377,7 @@ export function Home() {
               </h1>
               <p>Several files become one project, ready to cut.</p>
               <div className={styles.emptyButtons}>
-                <Button variant="primary" onClick={chooseMedia}>
+                <Button id={HOME_FIRST} variant="primary" onClick={chooseMedia}>
                   Choose files
                 </Button>
                 <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts={ariaKeys("Ctrl+N")}>

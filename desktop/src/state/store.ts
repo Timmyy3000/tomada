@@ -628,8 +628,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
       set((s) => {
         if (s.project?.id !== projectId) return {};
-        const have = new Set(s.project.media.map((m) => m.id));
-        return { project: { ...s.project, media: [...s.project.media, ...result.imported.filter((m) => !have.has(m.id))] }, lastImport: result };
+        // One that was there already can have been missing, and be found by this.
+        const now = new Map(result.imported.map((m) => [m.id, m]));
+        const media = s.project.media.map((m) => now.get(m.id) ?? m);
+        for (const m of s.project.media) now.delete(m.id);
+        return { project: { ...s.project, media: [...media, ...now.values()] }, lastImport: result };
       });
       return result;
     };
@@ -995,6 +998,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // Connected again: its list may have changed since.
       if (connected) delete catalog[provider];
       showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }, connected ? provider : undefined);
+      if (connected) set({ firstStart: false });
       loadModels();
     };
     /** The tail of the edit queue. Each step handles its own failures, so the chain never rejects. */
