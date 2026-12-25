@@ -1,7 +1,7 @@
 name: Installer check
 on:
   push:
-    branches: [ci/install-check]
+    branches: [ci/start-folder]
 permissions:
   actions: read
   contents: read
@@ -12,12 +12,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [again, again-old]
+        part: [update, fresh, uninstall]
     env:
       GH_TOKEN: ${{ github.token }}
-      NEW_RUN: "51809405870"
-      NEW_SHA: 99946a724d6d880902993b51f58b9cde60ddcb37acb5b90a6f489ca355302322
-      OLD_SHA: 694284bc638a97719f67aad294ddcc28b700f633d087139b53ba2e2321c92442
+      NEW_RUN: "51829693744"
+      NEW_SHA: "c24efa059c3bf5b22a5e2d7b3d141329aced2084e334134c416073b9eae50c88"
+      OLD_SHA: 99946a724d6d880902993b51f58b9cde60ddcb37acb5b90a6f489ca355302322
       R: ${{ github.repository }}
     defaults:
       run:
@@ -31,10 +31,10 @@ jobs:
           New-Item -ItemType Directory -Force C:\in, C:\out, C:\Films | Out-Null
           Copy-Item in\* C:\in
           gh run download $env:NEW_RUN -R $env:R -n tomada-windows-installer -D new
-          gh release download v0.6.0 -R $env:R -p "*setup.exe" -D old
+          gh release download v0.7.0 -R $env:R -p "*setup.exe" -D old
           Copy-Item (Get-Item new\*setup.exe) C:\in\new-setup.exe; Copy-Item (Get-Item old\*setup.exe) C:\in\old-setup.exe
           $n = (Get-FileHash C:\in\new-setup.exe).Hash.ToLower(); $o = (Get-FileHash C:\in\old-setup.exe).Hash.ToLower()
-          "new $n $($n -eq $env:NEW_SHA)"; "0.6.0 $o $($o -eq $env:OLD_SHA)"
+          "new $n $($n -eq $env:NEW_SHA)"; "0.7.0 $o $($o -eq $env:OLD_SHA)"
           if ($n -ne $env:NEW_SHA -or $o -ne $env:OLD_SHA) { throw "not the files that were meant" }
           7z x -y -bso0 -bsp0 -oC:\new C:\in\new-setup.exe; 7z x -y -bso0 -bsp0 -oC:\old C:\in\old-setup.exe
       - name: Tools
@@ -57,7 +57,7 @@ jobs:
           $P = "$env:USERPROFILE\Documents\Tomada\From-060.toma".Replace("\", "/")
           $A = "$env:LOCALAPPDATA\Tomada"
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/old-setup.exe old; Get-Content C:\out\install-old.txt
-          C:\in\node.exe C:\in\sand.mjs a-old start "file=$P" trace muted newer=0.7.0 export updates close; Get-Content C:\out\a-old.txt
+          C:\in\node.exe C:\in\sand.mjs a-old start "file=$P" trace muted newer=0.7.1 export updates close; Get-Content C:\out\a-old.txt
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/new-setup.exe new; Get-Content C:\out\install-new.txt
           "VERSION Windows says of the app: $((Get-Item "$A\tomada-desktop.exe").VersionInfo.ProductVersion), of the engine: $(& "$A\tomada-mcp.exe" --version)"
           foreach ($f in "tomada-desktop.exe", "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe") { $is = (Get-FileHash "$A\$f").Hash; "HASH $f is the new one: $($is -eq (Get-FileHash C:\new\$f).Hash), was the same before: $((Get-FileHash C:\old\$f).Hash -eq $is)" }

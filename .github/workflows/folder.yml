@@ -15,7 +15,8 @@ jobs:
       fail-fast: false
       matrix:
         version: ["0.7.0", "0.7.1"]
-        claude: ["2.1.358", "2.1.112"]
+        # From npm in this version, or both programs from their makers' own installers.
+        claude: ["2.1.358", "2.1.112", own]
     env:
       GH_TOKEN: ${{ github.token }}
       RUN: "51829693744"
@@ -37,14 +38,27 @@ jobs:
           7z x -y -bso0 -bsp0 -oC:\new C:\in\new-setup.exe
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/new-setup.exe new
           Get-Content C:\out\install-new.txt | Select-Object -First 2
-      - name: Codex and Claude from npm, as anybody installs them
+      - name: Codex and Claude, as anybody installs them
         run: |
           Copy-Item (Get-Command node).Source C:\in\node.exe
-          npm install -g --no-audit --no-fund "@openai/codex@0.180.0" "@anthropic-ai/claude-code@${{ matrix.claude }}"
-          foreach ($n in "codex", "claude") {
-            $at = (Get-Command "$n.cmd").Source
-            "NPM $at $(& $at --version); calls node by its name: $([bool](Select-String -Path $at -Pattern '_prog=node' -Quiet))"
+          if ('${{ matrix.claude }}' -eq 'own') {
+            powershell -NoProfile -ExecutionPolicy Bypass -c "irm https://claude.ai/install.ps1 | iex"
+            $env:CODEX_RELEASE = "0.180.0"
+            powershell -NoProfile -ExecutionPolicy Bypass -c "irm https://chatgpt.com/codex/install.ps1 | iex"
+            # Claude's says that its folder isn't on the PATH, and how to put it there.
+            $own = "$env:USERPROFILE\.local\bin"; $user = [Environment]::GetEnvironmentVariable("Path", "User")
+            if ($user -notlike "*$own*") { [Environment]::SetEnvironmentVariable("Path", "$user;$own", "User") }
+          } else {
+            npm install -g --no-audit --no-fund "@openai/codex@0.180.0" "@anthropic-ai/claude-code@${{ matrix.claude }}"
           }
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+          "PATH=$env:Path" >> $env:GITHUB_ENV
+          foreach ($n in "codex", "claude") {
+            $at = (Get-Command "$n.cmd", "$n.exe" -ea 0 | Select-Object -First 1).Source
+            "PROGRAM $at $(& $at --version); a script that calls node by its name: $($at -like '*.cmd' -and [bool](Select-String -Path $at -Pattern '_prog=node' -Quiet))"
+          }
+          # Explorer hands on the PATH it knows: as after signing in again.
+          Stop-Process -Name explorer -Force -ea 0; Start-Sleep 3; if (-not (Get-Process explorer -ea 0)) { Start-Process explorer.exe; Start-Sleep 3 }
           cd C:\in
           npm init -y | Out-Null
           npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
@@ -69,7 +83,8 @@ jobs:
           $models = { Get-Process node -ea 0 | ? { $_.Path -eq 'C:\in\node.exe' } | Stop-Process -Force }
           foreach ($d in "Plain", "Marked") {
             "=== $d"
-            & $run "$d-open" "openby=C:/$d/Texts.toma" marks close
+            & $run "$d-open" "openby=C:/$d/Texts.toma" marks "importin=C:\Films\media\n0.mp4,C:/$d" export "bring=C:/$d,$d" marks close
+            & $run "$d-relative" "openrel=C:/$d,Texts.toma" marks close
             & $run "$d-claude" "claude=Texts.toma,4" "openby=C:/$d/Texts.toma" "chatlong=C:/$d" marks close
             & $models
             & $run "$d-codex" "codex=Texts.toma,line,Words-$d" "openby=C:/$d/Texts.toma" "chat=Words-$d" marks close

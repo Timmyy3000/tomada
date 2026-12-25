@@ -245,7 +245,7 @@ const S = {
     fs.writeFileSync(h + "\\config.toml", 'openai_base_url = "http://127.0.0.1:8765/v1"\nchatgpt_base_url = "http://127.0.0.1:8765/backend-api"\n');
     spawn("C:\\in\\node.exe", ["C:\\in\\model.mjs", project, id, words], { detached: true, stdio: "ignore" }).unref();
     await sleep(1500);
-    return execSync("codex --version", { encoding: "utf8" }).trim();
+    return execSync("codex --version", { encoding: "utf8", env: { ...process.env, PATH: "C:\\in\\codex\\bin;" + process.env.PATH } }).trim();
   },
   /** Connects Codex in Settings, then one turn in the chat. */
   chat: async (words) => {
@@ -275,6 +275,13 @@ const S = {
   },
   /** A film as a double-click in Explorer opens it: Explorer starts Tomada, in the film's folder. */
   openby: async (path) => { spawn("C:\\Windows\\explorer.exe", [path.replaceAll("/", "\\")], { detached: true, stdio: "ignore", cwd: "C:\\Windows" }).unref(); await attach(); await editor(); await wait(6000); await shot("openby"); return (await text()).slice(0, 120); },
+  /** A film named without its folder, as from a command line that stands in it. */
+  openrel: async (folder, name) => { spawn(A + "\\tomada-desktop.exe", [name], { detached: true, stdio: "ignore", cwd: folder.replaceAll("/", "\\") }).unref(); await attach(); await editor(); await wait(4000); await shot("openrel"); return (await text()).slice(0, 120); },
+  /** Import into the film that is open: whether it is in Media, and what its folder holds then. */
+  importin: async (file, folder) => {
+    await p.getByRole("tab", { name: "Media" }).first().click().catch(() => {}); typeInDialog(file); await p.getByRole("button", { name: "Import", exact: true }).first().click(); await wait(9000); await shot("importin");
+    return `in Media: ${(await text()).includes(file.split("\\").pop())}; its media folder: ${fs.readdirSync(folder + "/media").join(" ")}`;
+  },
   /** What the marks lying in the film's folder have left. */
   marks: async () => { const f = "C:/out/marks.txt", t = fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split(/\s+/) : []; fs.rmSync(f, { force: true }); return t.length ? "STARTED from the film's folder: " + [...new Set(t)].map((k) => `${k} ${t.filter((x) => x === k).length} times`).join(", ") : "nothing from the film's folder was started"; },
   /** What the page's policy blocked since the start. */
