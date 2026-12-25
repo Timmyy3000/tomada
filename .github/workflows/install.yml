@@ -15,8 +15,8 @@ jobs:
         part: [update, fresh, uninstall]
     env:
       GH_TOKEN: ${{ github.token }}
-      NEW_RUN: "51806162878"
-      NEW_SHA: fb345b9302c79cdf9bcf52b710385cc27cc1626eae63f924b0c56f5c4ac96373
+      NEW_RUN: "51809405870"
+      NEW_SHA: 99946a724d6d880902993b51f58b9cde60ddcb37acb5b90a6f489ca355302322
       OLD_SHA: 694284bc638a97719f67aad294ddcc28b700f633d087139b53ba2e2321c92442
       R: ${{ github.repository }}
     defaults:
