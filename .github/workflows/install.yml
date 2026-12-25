@@ -15,8 +15,8 @@ jobs:
         part: [update, fresh, uninstall]
     env:
       GH_TOKEN: ${{ github.token }}
-      NEW_RUN: "51795119235"
-      NEW_SHA: 0e8ad6d0317e5a9889861d5da30ac9f3d89b3b2bd43fdc4e23d0c008512cc8cb
+      NEW_RUN: "51806162878"
+      NEW_SHA: fb345b9302c79cdf9bcf52b710385cc27cc1626eae63f924b0c56f5c4ac96373
       OLD_SHA: 694284bc638a97719f67aad294ddcc28b700f633d087139b53ba2e2321c92442
       R: ${{ github.repository }}
     defaults:
@@ -57,8 +57,9 @@ jobs:
           $P = "$env:USERPROFILE\Documents\Tomada\From-060.toma".Replace("\", "/")
           $A = "$env:LOCALAPPDATA\Tomada"
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/old-setup.exe old; Get-Content C:\out\install-old.txt
-          C:\in\node.exe C:\in\sand.mjs a-old start "file=$P" trace muted export about close; Get-Content C:\out\a-old.txt
+          C:\in\node.exe C:\in\sand.mjs a-old start "file=$P" trace muted newer=0.7.0 export updates close; Get-Content C:\out\a-old.txt
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/new-setup.exe new; Get-Content C:\out\install-new.txt
+          "VERSION Windows says of the app: $((Get-Item "$A\tomada-desktop.exe").VersionInfo.ProductVersion), of the engine: $(& "$A\tomada-mcp.exe" --version)"
           foreach ($f in "tomada-desktop.exe", "tomada-mcp.exe", "tomada-agent.exe", "ffmpeg.exe") { $is = (Get-FileHash "$A\$f").Hash; "HASH $f is the new one: $($is -eq (Get-FileHash C:\new\$f).Hash), was the same before: $((Get-FileHash C:\old\$f).Hash -eq $is)" }
           C:\in\node.exe C:\in\sand.mjs a-new "codex=Texts.toma,line,New-words" start stored updates "file=$P" muted through export "file=C:/Films/real/Long.toma" mixplay=0,20 mixplay=70,20 "file=C:/Films/real/Before.toma" beforegroup "file=C:/Films/All.toma" pair splitkeep caps "stills=all-live,30,75" export "bring=C:/Films,all" "file=C:/Films/Texts.toma" chat=New-words policy history keeplog close; Get-Content C:\out\a-new.txt
       - name: Fresh

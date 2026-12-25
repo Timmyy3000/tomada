@@ -265,6 +265,14 @@ const S = {
     for (let i = 0; i < 60 && !/Up to date|is out|could|again/i.test(await text(d)); i++) await wait(250);
     await wait(800); await shot("updates"); const t = await text(d); await p.keyboard.press("Escape"); return t.slice(-600);
   },
+  /** Settings > About as it will be once `version` is out: GitHub's real answer, with that release put before it. */
+  newer: async (version) => {
+    await p.route("https://api.github.com/**/releases*", async (r) => { const real = await (await fetch(r.request().url(), { headers: { accept: "application/vnd.github+json" } })).json(); await r.fulfill({ status: 200, headers: { "access-control-allow-origin": "*", "content-type": "application/json" }, body: JSON.stringify([{ ...real[0], tag_name: "v" + version, draft: false, body: `# Tomada ${version}\n\nWhat is new, in a line. And a second one.\n\n## More` }, ...real]) }); });
+    await p.keyboard.press("Control+,"); await wait(700); const d = p.getByRole("dialog").first(); await d.getByText("About", { exact: true }).first().click(); await wait(500);
+    await p.getByRole("button", { name: "Check for updates" }).click(); for (let i = 0; i < 60 && !/is out|Up to date|could|again/i.test(await text(d)); i++) await wait(250); await wait(800); await shot("newer");
+    const box = d.getByRole("region", { name: new RegExp("^Tomada " + version.replaceAll(".", "\\.")) }), t = await text(d), said = (await box.count()) ? `${await text(box)} [buttons: ${(await box.getByRole("button").allInnerTexts()).join(", ")}; links: ${(await box.getByRole("link").allInnerTexts()).join(", ")}]` : "NO BOX";
+    await p.keyboard.press("Escape"); await wait(500); await p.unroute("https://api.github.com/**/releases*"); return `${t.match(/Tomada Nightly[^|]*\|[^|]*/)?.[0]}; the box: ${said}; the gear: ${await p.getByRole("button", { name: /^Settings/ }).first().getAttribute("aria-label")}`;
+  },
   /** What the page's policy blocked since the start. */
   policy: async () => p.evaluate(() => JSON.stringify([...new Set(window.__pol)])),
   /** That the policy is in force: what it must stop, and an engine address on this machine, which it must let through (it answers 404 without CORS). */
