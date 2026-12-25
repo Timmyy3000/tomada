@@ -512,7 +512,7 @@ impl Root {
         let mut pending = Pending { tmp: target.with_file_name(format!("{stem}.tmp")), side: target.with_file_name(format!("{stem}.side.tmp")), target, path: path.to_string(), extension: extension.to_string(), overwrite, kept: Vec::new(), main: self.main.clone(), allowed: self.look(), cleared: self.cleared.clone(), _noted: None };
         pending.kept = kept.to_vec();
         pending.check()?;
-        pending._noted = Some(leftovers::note(&[&pending.tmp, &pending.side]));
+        pending._noted = leftovers::note(&[&pending.tmp, &pending.side]);
         Ok(pending)
     }
 }

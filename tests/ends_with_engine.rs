@@ -77,9 +77,10 @@ impl Engine {
         assert_eq!(said["isError"], false, "{said}");
     }
 
-    /// By force: it does nothing more itself.
+    /// By force: it does nothing more itself. Then wait as docs/engine-process.md says.
     fn stop(&mut self) {
         let _ = self.child.kill();
+        let _ = std::io::copy(self.child.stderr.as_mut().unwrap(), &mut std::io::stderr());
         let _ = self.child.wait();
     }
 }
@@ -98,7 +99,7 @@ impl Folder {
 
     fn engine(&self, ffmpeg: Option<&Path>) -> Engine {
         let mut c = Command::new(env!("CARGO_BIN_EXE_tomada-mcp"));
-        c.args(["--no-app", "--no-cache", "--root"]).arg(self.films()).env("TOMADA_HOME", self.0.join("home")).stdin(Stdio::piped()).stdout(Stdio::piped());
+        c.args(["--no-app", "--no-cache", "--root"]).arg(self.films()).env("TOMADA_HOME", self.0.join("home")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(ffmpeg) = ffmpeg {
             c.env("TOMADA_FFMPEG", ffmpeg);
         }

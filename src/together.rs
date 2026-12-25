@@ -44,6 +44,13 @@ pub(crate) fn with_engine(command: &mut Command) {
     let _ = command;
 }
 
+/// To be called last, when the engine ends by itself. The guard goes first
+/// then, so that in a container nobody has to clear up after it.
+pub fn end() {
+    #[cfg(unix)]
+    guard::end();
+}
+
 /// The guard's whole work.
 pub fn serve() {
     #[cfg(unix)]
@@ -56,22 +63,42 @@ mod guard {
     use std::os::unix::process::CommandExt;
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
 
     pub static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
 
+    static GUARD: Mutex<Option<Child>> = Mutex::new(None);
+
     /// The group of the guard, which is started when first needed, and again
     /// should it have ended. Without one, what is started is in the engine's group.
     pub fn group() -> Option<i32> {
-        static GUARD: Mutex<Option<Child>> = Mutex::new(None);
+        static TOLD: AtomicBool = AtomicBool::new(false);
         let program = PROGRAM.get()?;
         let mut guard = GUARD.lock().unwrap_or_else(|e| e.into_inner());
         if !guard.as_mut().is_some_and(|g| matches!(g.try_wait(), Ok(None))) {
             // It has the engine's stderr: whoever waits for that to close, after the engine ended, waits for the group too.
             // Its stdin, which is never written to, stays open in here.
-            *guard = Command::new(program).arg(super::FLAG).stdin(Stdio::piped()).stdout(Stdio::null()).process_group(0).spawn().ok();
+            let started = Command::new(program).arg(super::FLAG).stdin(Stdio::piped()).stdout(Stdio::null()).process_group(0).spawn();
+            *guard = started
+                .inspect_err(|e| {
+                    if !TOLD.swap(true, Ordering::Relaxed) {
+                        eprintln!("[tomada] FFmpeg may go on for a moment when this engine is stopped by force: {e}");
+                    }
+                })
+                .ok();
         }
         guard.as_ref().map(|g| g.id() as i32)
+    }
+
+    pub fn end() {
+        let mut guard = GUARD.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut g) = guard.take() {
+            // Closes its stdin first.
+            let _ = g.wait();
+        }
+        // Nothing is started any more: a thread that still wants to waits here until the process is gone.
+        std::mem::forget(guard);
     }
 
     pub fn serve() {

@@ -17,13 +17,15 @@ use crate::paths::number;
 const YOUNG: Duration = Duration::from_secs(60);
 /// A record whose files cannot be reached, as on a drive that is away, is kept this long.
 const OLD: Duration = Duration::from_secs(30 * 24 * 3600);
-/// More than any record holds.
-const MOST: u64 = 1 << 20;
+/// The records of this process. Without [`keep_in`] there are none.
+static OWN: OnceLock<Records> = OnceLock::new();
 
-static FOLDER: OnceLock<PathBuf> = OnceLock::new();
-static RECORD: Mutex<Option<Record>> = Mutex::new(None);
+/// Where records are kept, and this engine's own. There is none while it writes nothing.
+struct Records {
+    folder: PathBuf,
+    own: Mutex<Option<Record>>,
+}
 
-/// This engine's own record. There is none while it writes nothing.
 struct Record {
     path: PathBuf,
     file: File,
@@ -35,46 +37,53 @@ struct Record {
 /// that ended name. Without this call nothing is noted and nothing removed.
 pub fn keep_in(folder: PathBuf) {
     let old = folder.clone();
-    if FOLDER.set(folder).is_ok() {
+    if OWN.set(Records { folder, own: Mutex::new(None) }).is_ok() {
         // Nobody waits for it: a drive can be slow, or away.
         let _ = std::thread::Builder::new().name("tomada-leftovers".into()).spawn(move || clear(&old, YOUNG));
     }
 }
 
-/// Temporary files that are noted. Dropped once they are gone.
-pub(crate) struct Noted(Vec<PathBuf>);
+/// Note these files, before the first of them is there.
+pub(crate) fn note(files: &[&Path]) -> Option<Noted> {
+    OWN.get()?.note(files)
+}
 
-/// Note these files, before the first of them is there. A record that cannot
-/// be written is no reason not to write the output.
-pub(crate) fn note(files: &[&Path]) -> Noted {
-    let Some(folder) = FOLDER.get() else { return Noted(Vec::new()) };
-    let mut record = RECORD.lock().unwrap_or_else(|e| e.into_inner());
-    if record.is_none() {
-        *record = begin(folder);
+/// Temporary files that are noted. Dropped once they are gone.
+pub(crate) struct Noted {
+    files: Vec<PathBuf>,
+    of: &'static Records,
+}
+
+impl Records {
+    /// `None`: a record that cannot be written is no reason not to write the output.
+    fn note(&'static self, files: &[&Path]) -> Option<Noted> {
+        let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        if own.is_none() {
+            *own = begin(&self.folder);
+        }
+        let record = own.as_mut()?;
+        // On a line of its own, also after one that a full disk cut short.
+        let lines: String = files.iter().filter_map(|f| f.to_str()).map(|f| format!("\n{}\n", serde_json::Value::from(f))).collect();
+        record.file.write_all(lines.as_bytes()).ok()?;
+        record.open += 1;
+        Some(Noted { files: files.iter().map(|f| f.to_path_buf()).collect(), of: self })
     }
-    let Some(r) = record.as_mut() else { return Noted(Vec::new()) };
-    let lines: String = files.iter().filter_map(|f| f.to_str()).map(|f| format!("{}\n", serde_json::Value::from(f))).collect();
-    if r.file.write_all(lines.as_bytes()).is_err() {
-        return Noted(Vec::new());
-    }
-    r.open += 1;
-    Noted(files.iter().map(|f| f.to_path_buf()).collect())
 }
 
 impl Drop for Noted {
     fn drop(&mut self) {
-        // One that could not be removed stays noted, for an engine after this one.
-        if self.0.is_empty() || self.0.iter().any(|f| fs::symlink_metadata(f).is_ok()) {
+        // One that could not be removed, or is on a drive that went away, stays noted for an engine after this one.
+        if !self.files.iter().all(|f| gone(f)) {
             return;
         }
-        let mut record = RECORD.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(r) = record.as_mut() else { return };
-        r.open -= 1;
-        if r.open == 0 {
-            let _ = fs::remove_file(&r.path);
+        let mut own = self.of.own.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(record) = own.as_mut() else { return };
+        record.open -= 1;
+        if record.open == 0 {
+            let _ = fs::remove_file(&record.path);
             // An empty folder would keep that of an app that is removed.
-            let _ = r.path.parent().map(fs::remove_dir);
-            *record = None;
+            let _ = fs::remove_dir(&self.of.folder);
+            *own = None;
         }
     }
 }
@@ -102,12 +111,12 @@ fn clear(folder: &Path, young: Duration) {
         }
         let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
         let mut said = Vec::new();
-        let _ = Read::by_ref(&mut file).take(MOST).read_to_end(&mut said);
+        let _ = file.read_to_end(&mut said);
         // The last line may be half a one: the engine ended as it wrote it, and before it wrote that file.
         let named = said.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice::<PathBuf>(line).ok());
         // Not `all`: each is to be seen to.
-        let gone = named.filter(|f| ours(f)).fold(true, |gone, f| remove(&f) && gone);
-        if age > OLD || gone && age > young {
+        let all = named.filter(|f| ours(f)).fold(true, |all, f| remove(&f) && all);
+        if age > OLD || all && age > young {
             drop(file);
             let _ = fs::remove_file(entry.path());
         }
@@ -124,13 +133,18 @@ fn ours(file: &Path) -> bool {
     file.is_absolute() && numbers.is_some_and(|(process, number)| digits(process) && digits(number))
 }
 
+/// Whether a file is not there, in a folder that is.
+fn gone(file: &Path) -> bool {
+    fs::symlink_metadata(file).is_err_and(|e| e.kind() == ErrorKind::NotFound) && file.parent().is_some_and(Path::is_dir)
+}
+
 /// Remove a plain file. False while it is there, or its folder is not.
 fn remove(file: &Path) -> bool {
     match fs::symlink_metadata(file) {
         Ok(m) if m.is_file() => fs::remove_file(file).is_ok(),
         // Not what an engine wrote.
         Ok(_) => true,
-        Err(e) => e.kind() == ErrorKind::NotFound && file.parent().is_some_and(Path::is_dir),
+        Err(_) => gone(file),
     }
 }
 
@@ -180,6 +194,35 @@ mod tests {
         drop(lock);
         clear(&records, Duration::ZERO);
         assert!(!held.exists() && !running.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_stays_noted_until_it_is_seen_to_be_gone() {
+        let dir = std::env::temp_dir().join(format!("tomada-leftovers-noted-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (folder, drive, away) = (dir.join("records"), dir.join("drive"), dir.join("away"));
+        fs::create_dir_all(&drive).unwrap();
+        let records: &'static Records = Box::leak(Box::new(Records { folder: folder.clone(), own: Mutex::new(None) }));
+        let (film, next) = (drive.join(".a.mp4.7-1.tmp"), drive.join(".b.mp4.7-2.tmp"));
+        // One that went as it should leaves nothing, not even the folder.
+        drop(records.note(&[&film]).unwrap());
+        assert!(!folder.exists());
+        let noted = records.note(&[&film]).unwrap();
+        fs::write(&film, "x").unwrap();
+        // Half a line, as a full disk leaves, and the next one after it.
+        records.own.lock().unwrap().as_mut().unwrap().file.write_all(b"\"/ha").unwrap();
+        let other = records.note(&[&next]).unwrap();
+        fs::write(&next, "x").unwrap();
+        // The drive goes away as the first is given up.
+        fs::rename(&drive, &away).unwrap();
+        drop(noted);
+        fs::rename(&away, &drive).unwrap();
+        drop(other);
+        // The engine ends, and the next one starts.
+        *records.own.lock().unwrap() = None;
+        clear(&folder, Duration::ZERO);
+        assert!(!film.exists() && !next.exists() && !folder.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

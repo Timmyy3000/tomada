@@ -6,7 +6,7 @@
 - `npx tomada setup --print` prints the entry for an MCP client that `setup` doesn't know: the engine and FFmpeg by their whole paths, without `npx`.
 - Messages and the guide no longer tell an agent to run `npx` in a project. They ask for the person to run it elsewhere.
 - The engine uses programs and libraries of the system and those you name, never ones that lie in the folder it is started in. FFmpeg is found in the whole folders on `PATH`, or where `TOMADA_FFMPEG` says. What comes before the engine, such as `npx`, still reads the project it is started in. See [the engine process](docs/engine-process.md).
-- **A stopped export leaves no hidden file behind.** FFmpeg ends with the engine that started it, also when that is stopped by force. Before, it could still write a `.film.mp4.….tmp` beside your exports. What a stopped engine leaves is removed when the next one starts. Files that older versions left stay; you can delete them.
+- **Stopping the export of a film leaves no hidden file behind.** FFmpeg ends with the engine that started it, also when that is stopped by force. Before, it could still write a `.film.mp4.….tmp` beside your exports. What a stopped engine leaves is removed when the next one starts. Files that older versions left stay; you can delete them.
 
 ## Unreleased, with contract 0.60.0
 

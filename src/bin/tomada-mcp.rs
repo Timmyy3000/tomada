@@ -201,10 +201,12 @@ fn main() {
         // The card is still busy with an effect that took too long, and the
         // driver would wait for it on the way out. Every file is closed or
         // was renamed into place, so nothing is lost by not waiting.
+        together::end();
         leave(0);
     }
     // Dropped first: it waits for a GPU still starting, which must not be torn down mid-start.
     drop(workspace);
+    together::end();
     if let Err(e) = served {
         eprintln!("[tomada] {e}");
         std::process::exit(1);
