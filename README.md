@@ -30,13 +30,13 @@ There’s an early test version for Macs with Apple silicon. The [Mac guide](doc
 
 ## Use it from your agent, without the app
 
-On Windows, Linux (both 64-bit) and Macs with Apple silicon, one command connects Tomada to Claude Code or Codex. It shows the change first, and `--undo` takes it back:
+On Windows, Linux (both 64-bit) and Macs with Apple silicon, one command connects Tomada to Claude Code or Codex. Run it in your own folder, not in a project from somebody else, because `npx` takes settings and programs from the folder it's started in. It shows the change first, and `--undo` takes it back:
 
 ```sh
 npx tomada setup
 ```
 
-It needs Node 20 or newer. The [package's page](https://www.npmjs.com/package/tomada) says what it downloads and changes.
+If you ran it with 0.7.1 or older, run it once more: your agent then starts Tomada without `npx`. It needs Node 20 or newer. The [package's page](https://www.npmjs.com/package/tomada) says what it downloads and changes.
 
 ## Try the engine locally
 

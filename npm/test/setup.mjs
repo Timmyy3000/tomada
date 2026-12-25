@@ -6,44 +6,12 @@
  *   node npm/test/setup.mjs npx -y tomada@0.4.2
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { WINDOWS, check, claude, codex, copies, done, env, fresh, home, mine, other, project, put, run, saved, servers, start, toml, untouched } from "./home.mjs";
 
-const WINDOWS = process.platform === "win32";
-const start = process.argv.slice(2).join(" ");
-const home = mkdtempSync(join(realpathSync(tmpdir()), "tomada setup "));
-const project = join(home, "project");
-mkdirSync(project);
-const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), TOMADA_NPM_HOME: join(home, "tomada") };
-for (const k of Object.keys(env)) if (/^CLAUDE/.test(k)) delete env[k];
-const check = (what, ok, detail = "") => {
-  console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `:\n${detail}`}`);
-  if (!ok) process.exit(1);
-};
-const run = (line, more = {}) => {
-  const said = spawnSync(line, { shell: true, env: { ...env, ...more }, cwd: project, encoding: "utf8", timeout: 300000 });
-  return { ok: said.status === 0, text: `${said.stdout}${said.stderr}` };
-};
-
-const claude = join(home, ".claude.json");
-const codex = join(home, ".codex", "config.toml");
-const saved = join(home, "tomada", "setup.json");
-const servers = () => JSON.parse(readFileSync(claude, "utf8")).mcpServers;
-const other = { type: "stdio", command: "other", args: ["--flag"], env: { KEY: "kept" } };
-const mine = { type: "stdio", command: "/old/tomada-mcp", args: ["--root", "/films"], env: { TOMADA_SECRET: "hush" } };
-const toml = '# a comment of the user\'s own\nmodel = "some-model" # and another\n\n[mcp_servers.other]\ncommand = "other"\n\n[mcp_servers.tomada]\ncommand = "/old/tomada-mcp"\nargs = ["--root", "/films"]\n\n[mcp_servers.tomada.env]\nTOMADA_SECRET = "hush"\n';
-mkdirSync(join(home, ".codex"));
-// Claude Code starts no server in a folder the person hasn't said they trust: in this home, the test's own.
-const trusted = { [project]: { hasTrustDialogAccepted: true }, [project.replaceAll("\\", "/")]: { hasTrustDialogAccepted: true } };
-const put = (entries) => writeFileSync(claude, JSON.stringify({ mcpServers: entries, projects: trusted }));
-const fresh = (entries, config = toml) => {
-  put(entries);
-  writeFileSync(codex, config);
-  rmSync(join(home, "tomada", "setup.json"), { force: true });
-};
-const untouched = (entries, config = toml) => isDeepStrictEqual(servers(), entries) && readFileSync(codex, "utf8") === config;
 let said;
 
 fresh({ other, tomada: mine });
@@ -69,8 +37,22 @@ check("the entry goes through no shell", !["cmd", "cmd.exe"].includes(servers().
 said = run("claude mcp get tomada");
 console.log(said.text);
 check("Claude Code reaches the server", /Connected/.test(said.text), said.text);
+check("the entry is the engine's copy, and nothing before it", dirname(dirname(servers().tomada.command)) === join(home, "tomada") && !servers().tomada.args.length, JSON.stringify(servers().tomada));
+check("Codex starts the same", now.includes(JSON.stringify(servers().tomada.command)) || now.includes(`'${servers().tomada.command}'`), now);
+check("the copy has its licenses", existsSync(join(dirname(servers().tomada.command), "licenses", "THIRD-PARTY.txt")));
+const edited = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "first-edit.mjs"), "--work", join(home, "edit"), "--entry", claude], { env, encoding: "utf8", timeout: 300000 });
+console.log(edited.stdout);
+check("an edit and a render by the written entry, with no FFmpeg on PATH", edited.status === 0, edited.stderr);
 said = run(`${start} setup --yes`);
 check("a second setup has nothing to do", said.ok && /has this already/.test(said.text), said.text);
+if (!WINDOWS) {
+  chmodSync(servers().tomada.command, 0o644);
+  said = run(`${start} setup --yes`);
+  check("but it mends a copy that can't be run any more", said.ok && /Connected/.test(run("claude mcp get tomada").text), said.text);
+}
+truncateSync(servers().tomada.command, 1000);
+said = run(`${start} setup --yes`);
+check("and one that is damaged", said.ok && /Connected/.test(run("claude mcp get tomada").text), said.text);
 
 const ours = servers();
 said = run(`${start} setup --undo --yes claude`, session);
@@ -83,6 +65,7 @@ said = run(`${start} setup --undo --yes`);
 check("undo", said.ok, said.text);
 check("Claude Code's servers are as before", isDeepStrictEqual(servers(), { other, tomada: mine }), readFileSync(claude, "utf8"));
 check("Codex's file is as before, to the byte", readFileSync(codex, "utf8") === toml, readFileSync(codex, "utf8"));
+check("and no engine is left", !copies().length, copies().join());
 
 // Broken off between the two steps, with nothing there.
 fresh({ other, tomada: mine });
@@ -154,5 +137,4 @@ if (WINDOWS) {
   said = run(`${start} setup claude --yes --root "${home}\\100^ films"`, quiet);
   check("a folder the shell would misread is refused", !said.ok && /can't be given a folder/.test(said.text), said.text);
 }
-rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-console.log("all of it");
+done();

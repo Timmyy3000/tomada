@@ -8,9 +8,11 @@ It's an early alpha, for **Windows and Linux, 64-bit**, and **Macs with Apple si
 npx tomada setup
 ```
 
-That connects it to your agent. Then open the agent in a folder with a video and ask: "Use Tomada to cut the first two seconds and show me a frame."
+Run it in your own folder, not in a project from somebody else ([why](#run-npx-outside-of-folders-from-others)). It connects Tomada to your agent. Then open the agent in a folder with a video and ask: "Use Tomada to cut the first two seconds and show me a frame."
 
-`bunx tomada` works the same way.
+`bunx tomada setup` works the same way.
+
+**Did you run `setup` with 0.7.1 or older? Run `npx tomada@latest setup` once more.** Until then your agent starts Tomada through `npx` in the project's folder, and a folder from somebody else can put its own program in the way.
 
 Your agent can ask Tomada's own guide how to do things (the tool `guide`). The same text is in [Tomada for agents](https://github.com/Timmyy3000/tomada/blob/main/docs/agent-guide.md), also for when something is in the way before Tomada runs.
 
@@ -20,7 +22,7 @@ Your agent can ask Tomada's own guide how to do things (the tool `guide`). The s
 |---|---|
 | `npx tomada setup` | Connects Tomada to Claude Code and Codex, whichever you have. It shows the change and asks first. |
 | `npx tomada app` | Windows: downloads the desktop app, checks it, installs it and opens it. It asks first. On a Mac it installs nothing and says where to download the app. |
-| `npx tomada` | Starts the MCP server. Your agent does this by itself. It works in the folder it's started in, and in the desktop app's project folders if you use the app. `--root <folder>` names another. |
+| `npx tomada` | Starts the MCP server by hand, for a trial or an MCP client that `setup` doesn't know. After `setup` your agent starts the engine without this command. It works in the folder it's started in, and in the desktop app's project folders if you use the app. `--root <folder>` names another. |
 
 `npx tomada ffmpeg` says which FFmpeg is used and offers a download if you need one. `npx tomada help` lists everything.
 
@@ -29,6 +31,16 @@ For another MCP client:
 ```json
 { "mcpServers": { "tomada": { "command": "npx", "args": ["-y", "tomada"] } } }
 ```
+
+This goes through `npx` at every start, so use it only where the client starts its servers in a folder of your own.
+
+## Run npx outside of folders from others
+
+`npx` reads the folder it's started in, before Tomada begins: a `tomada` package in its `node_modules` runs in place of the real one, and its `.npmrc` can name another registry or a file to run. `bunx` takes a package from there too, and Bun reads `bunfig.toml` and `.env`. This is how npm and Bun work, and Tomada can't prevent it. So run the commands on this page in your home folder, for example. If your agent offers to run one in a project, run it yourself elsewhere.
+
+What `setup` gives your agent is safe from this. The agent starts a copy of Tomada's engine by its whole path, and FFmpeg by its whole path, with no `npx`, Bun or Node in between.
+
+On Linux, one thing is left that Tomada can't change: an empty or relative entry in your own `LD_LIBRARY_PATH` makes the system look for libraries in the folder a program is started in.
 
 ## What you need
 
@@ -48,17 +60,17 @@ Tomada sends no usage data. Your agent sends its provider what it reads and sees
 
 ## What it changes, and how to undo it
 
-`setup` adds one MCP server called `tomada` to your user settings: `~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex. Everything else in them stays. If you already had a server called `tomada`, it asks before replacing it.
+`setup` copies the engine to Tomada's own folder, named below, and adds one MCP server called `tomada` to your user settings: `~/.claude.json` for Claude Code, `~/.codex/config.toml` for Codex. Everything else in them stays. If you already had a server called `tomada`, it asks before replacing it.
 
 ```sh
 npx tomada setup --undo
 ```
 
-This removes the server again, or puts back the one that was there. If you changed the entry since, it's left alone. Before it replaces an entry, `setup` checks that it can put it back exactly, and refuses if it can't. Claude Code lets an earlier entry be put back only from an ordinary terminal, not by an agent.
+This removes the server and the copy of the engine again, or puts back the server that was there. A copy that is still running stays, and the command says so; the next `setup` or `setup --undo` removes it. If you changed the entry since, it's left alone. Before it replaces an entry, `setup` checks that it can put it back exactly, and refuses if it can't. Claude Code lets an earlier entry be put back only from an ordinary terminal, not by an agent.
 
-FFmpeg and the notes for undo are in `%LOCALAPPDATA%\Tomada\npm` on Windows, `~/Library/Application Support/Tomada/npm` on a Mac and `~/.local/share/tomada/npm` on Linux. Delete that folder after the undo to remove them, and the `models` folder named above to remove what cutouts downloaded. On Windows the desktop app is removed under **Settings > Apps**; on a Mac, drag it from Applications to the Trash. In the folders you work in, Tomada keeps finished frames in `.tomada-cache`, which you can delete at any time.
+The copy of the engine (30 to 40 MB), FFmpeg and the notes for undo are in `%LOCALAPPDATA%\Tomada\npm` on Windows, `~/Library/Application Support/Tomada/npm` on a Mac and `~/.local/share/tomada/npm` on Linux. Delete that folder after the undo to remove them, and the `models` folder named above to remove what cutouts downloaded. On Windows the desktop app is removed under **Settings > Apps**; on a Mac, drag it from Applications to the Trash. In the folders you work in, Tomada keeps finished frames in `.tomada-cache`, which you can delete at any time.
 
-`setup` keeps to the version you ran it with. To update, run `npx tomada@latest setup`.
+`setup` keeps to the version you ran it with, and to the FFmpeg it found. To update, or after you moved or removed FFmpeg, run `npx tomada@latest setup`. Agents that are open go on with the old version until you start them again.
 
 ## Known limits
 
