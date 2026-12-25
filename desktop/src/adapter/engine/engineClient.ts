@@ -28,10 +28,10 @@ import { compareVersions, EXPECTED_ENGINE_CONTRACT, parseVersion } from "../host
 export const ENGINE_CONTRACT: string = EXPECTED_ENGINE_CONTRACT;
 
 /**
- * What the engine tells whoever made an edit that they may not have meant (0.49.0, src/notes.rs): in ids and pixels, for
+ * What the engine tells whoever made an edit that they may not have meant (0.49.0, src/notes.rs and src/bare.rs): in ids and pixels, for
  * someone who doesn't see the film. The person does, and nothing was changed besides, which is what Details lists.
  */
-const FOR_AGENTS = /^(layer "|the sound of clip ")/;
+const FOR_AGENTS = /^(layer "|the sound of clip "|clip ".*" does not fill the frame )/;
 
 /** Exports go in this folder of the workspace. */
 export const EXPORTS_DIR = "exports";

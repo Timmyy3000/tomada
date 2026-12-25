@@ -81,6 +81,17 @@ describe("commit notes", () => {
     expect(store.getState().toast).toMatchObject({ text: "Trimmed the start of street.mov", undoable: true, detail: note, detailLabel: "The engine also changed:" });
   });
 
+  it("leaves out what the engine tells an agent, who doesn't see the film: a black edge is no change of the engine's", async () => {
+    const bare = 'clip "s" does not fill the frame all the while it moves: from 2.00 s (frame 60) on some of it is bare, at most 12 %, at 3.00 s (frame 90). Make it larger there or move it less, unless that is meant';
+    const changed = 'clip "s": level change "lift" shortened to 0.5 s .. 2 s';
+    const alone = await opened(2, [bare]);
+    expect(await alone.store.getState().edit({ type: "trim", clipId: "s-sound", edge: "start", delta: 15 }, "Trimmed")).toBe(true);
+    expect(alone.store.getState().toast).not.toHaveProperty("detail");
+    const both = await opened(2, [bare, changed]);
+    expect(await both.store.getState().edit({ type: "trim", clipId: "s-sound", edge: "start", delta: 15 }, "Trimmed")).toBe(true);
+    expect(both.store.getState().toast).toMatchObject({ detail: changed });
+  });
+
   it("adds no Details when the engine has no notes", async () => {
     const { store } = await opened();
     expect(await store.getState().edit({ type: "trim", clipId: "s-sound", edge: "start", delta: 15 }, "Trimmed")).toBe(true);
