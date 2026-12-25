@@ -25,8 +25,11 @@ export type ProviderEvent =
   /** `server` is the MCP server for an MCP tool ("tomada" for Tomada's own), absent for a built-in tool. */
   | { type: "tool.started"; turnId: string; toolId: string; name: string; server?: string; input?: unknown }
   | { type: "tool.finished"; turnId: string; toolId: string; ok: boolean; error?: string }
-  /** The provider waits for the user: answer with the host's `approve` command. */
-  | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string }
+  /**
+   * The provider waits for the user: answer with the host's `approve` command. `tries`: a yes is to this release of
+   * Codex, newer than those Tomada was checked with, and holds from then on (SessionOptions.tried).
+   */
+  | { type: "approval.needed"; turnId: string; approvalId: string; title: string; detail?: string; tries?: string }
   /** A Tomada edit committed a new revision: the timeline shows it. */
   | { type: "edit.landed"; turnId: string; toolId: string; tool: string; revision?: number }
   /**
@@ -105,6 +108,8 @@ export interface SessionOptions {
   effort?: string;
   /** A provider session id from an earlier `session` event. */
   resume?: string;
+  /** The newer release of Codex (major.minor) the user said yes to. */
+  tried?: string;
   /** Tomada's MCP for this session; null for none (tests, or before the app has an engine). */
   mcp: McpEndpoint | null;
 }

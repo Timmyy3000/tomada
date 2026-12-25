@@ -6,7 +6,8 @@ import type { AgentEvent, AgentProvider, AgentSession, McpEndpoint, ProviderId, 
  * event stream, each event marked with its chat. One turn at a time per chat.
  *
  * What a session may reach is fixed when the host starts, never taken from a command: the workspace comes from its
- * --root argument and Tomada's MCP is the host's own. A command picks only the model, effort and session to resume.
+ * --root argument and Tomada's MCP is the host's own. A command picks only the model, effort and session to resume, and
+ * says which newer Codex the user said yes to.
  */
 
 /** What a chat may choose for its session. */
@@ -14,6 +15,8 @@ export interface OpenOptions {
   model?: string;
   effort?: string;
   resume?: string;
+  /** The newer Codex the user said yes to. */
+  tried?: string;
 }
 
 export type HostCommand =
@@ -68,9 +71,9 @@ export class AgentHost {
           if (!provider) return fail("Tomada doesn't know that provider.");
           // Only the chat's choices are read from the command; anything else in it is ignored.
           const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-          const { model, effort, resume } = { model: text(c.options?.model), effort: text(c.options?.effort), resume: text(c.options?.resume) };
+          const { model, effort, resume, tried } = { model: text(c.options?.model), effort: text(c.options?.effort), resume: text(c.options?.resume), tried: text(c.options?.tried) };
           const mcp = this.bridge ? this.bridge.endpoint(c.chatId) : this.fixed.mcp;
-          const session = await provider.open({ ...this.fixed, mcp, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}) });
+          const session = await provider.open({ ...this.fixed, mcp, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}), ...(tried ? { tried } : {}) });
           this.sessions.set(c.chatId, { session, busy: false });
           this.out({ type: "opened", chatId: c.chatId });
         } catch (e) {

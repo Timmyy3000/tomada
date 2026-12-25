@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FakeProvider, type FakeStep } from "../../../agent-host/fake";
 import type { ProviderModel } from "../../../agent-host/events";
 import { AgentHost, type HostCommand } from "../../../agent-host/host";
-import { AgentLink, promptOf, type ProviderEvent } from "../agent";
+import { AgentLink, promptOf, TRIED_KEY, type ProviderEvent } from "../agent";
 import type { ChatMessage } from "../../domain/types";
 import type { LineTransport } from "../engine/transport";
 import { McpClient } from "../engine/mcp";
@@ -61,6 +61,21 @@ describe("the app's link to the agent host", () => {
     await new Promise((r) => setTimeout(r, 0));
     exit();
     expect(await waiting).toBeNull();
+  });
+
+  it("keeps a yes to a newer Codex for every later session, and no other answer", async () => {
+    localStorage.removeItem(TRIED_KEY);
+    const ask = (tries?: string) => [{ ask: "?", ...(tries ? { tries } : {}), allowed: [], declined: [] }];
+    const { link, codex } = setup([ask("0.181"), ask(), ask("0.181"), ask("0.181")]);
+    const answer = (allow: boolean, chat = "c1") => link.send(chat, "C:/work/cut.toma", "cut.toma", message("a"), { id: "codex:default" }, (e) => e.type === "approval.needed" && queueMicrotask(() => link.approve(chat, e.approvalId, allow)));
+    await answer(false);
+    await answer(true); // something else: a file
+    expect(localStorage.getItem(TRIED_KEY)).toBeNull();
+    await answer(true);
+    expect(localStorage.getItem(TRIED_KEY)).toBe("0.181");
+    await answer(false, "c2");
+    expect(codex.opened.map((o) => o.tried)).toEqual([undefined, "0.181"]);
+    localStorage.removeItem(TRIED_KEY);
   });
 
   it("starts the host anew for a program installed since, but never under a turn", async () => {

@@ -9,7 +9,7 @@ import type { AgentProvider, AgentSession, ProviderEvent, ProviderId, ProviderMo
 export type FakeStep =
   | { text: string }
   | { tool: string; server?: string; input?: unknown; ok?: boolean; revision?: number }
-  | { ask: string; detail?: string; allowed: FakeStep[]; declined: FakeStep[] }
+  | { ask: string; detail?: string; tries?: string; allowed: FakeStep[]; declined: FakeStep[] }
   | { fail: string };
 
 export class FakeProvider implements AgentProvider {
@@ -57,7 +57,7 @@ export class FakeProvider implements AgentProvider {
             } else {
               const allow = await new Promise<boolean>((resolve) => {
                 waiting = resolve;
-                emit({ type: "approval.needed", turnId, approvalId: `${turnId}-a${i}`, title: s.ask, ...(s.detail ? { detail: s.detail } : {}) });
+                emit({ type: "approval.needed", turnId, approvalId: `${turnId}-a${i}`, title: s.ask, ...(s.detail ? { detail: s.detail } : {}), ...(s.tries ? { tries: s.tries } : {}) });
               });
               waiting = null;
               const r = await play(allow ? s.allowed : s.declined);
