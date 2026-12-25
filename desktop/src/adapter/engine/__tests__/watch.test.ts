@@ -182,6 +182,27 @@ describe("live refresh (project_watch)", () => {
     expect(project.media.map((m) => m.name)).toEqual(expect.arrayContaining(["a.mp4", "b.mp4"]));
   });
 
+  it("doesn't take this app's own import for someone else's, whenever its notice comes", async () => {
+    const { client, t, changed } = await watched();
+    const notice = (m: ReturnType<typeof media>) => t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [m], removed: [] } });
+    // Before the import has answered: it can't be told yet, and is looked at again once it has.
+    const answer = t.responder!;
+    t.responder = (msg) => {
+      if (msg.params?.name !== "media_import") return answer(msg);
+      notice(media(N, "b.mp4"));
+      return toolResult(msg.id!, media(N, "b.mp4"));
+    };
+    await client.importPaths("p.toma", ["/ws/media/b.mp4"]);
+    expect(changed).toHaveBeenCalled();
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    // And after it.
+    notice(media(N, "b.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    // The same file from elsewhere, linked at another place, is news.
+    notice(media(N, "moved.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+  });
+
   it("reloads when the tip moved before the watch began", async () => {
     const e = engine();
     e.setWatchRevision(2);

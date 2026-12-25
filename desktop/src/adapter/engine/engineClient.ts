@@ -819,9 +819,22 @@ export class EngineClient implements TomadaClient {
     if (!was) throw new EngineError("not_found", "That media isn’t in this project any more.");
     const rel = relativeTo(this.root, absPath);
     if (rel === null) throw EngineError.own("media", `${basename(absPath)} is outside ${this.root}. Copy it into that folder first.`);
-    const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
-    p.media.set(m.hash, m);
-    return this.asset(m, p);
+    return this.asset(await this.link(p, rel), p);
+  }
+
+  /** Imports of this app's own under way: until one has answered, its notice looks like someone else's. */
+  private linking = 0;
+  private async link(p: Open, rel: string): Promise<EngineMedia> {
+    this.linking++;
+    try {
+      const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
+      p.media.set(m.hash, m);
+      return m;
+    } finally {
+      this.linking--;
+      // What came meanwhile was left: now it can be told whose it is.
+      if (!this.linking) for (const w of this.watches.values()) if (w.media.length) w.changed();
+    }
   }
 
   /** Where `assetId`'s file is, as an absolute path, or null when the project has no such media. */
@@ -842,8 +855,7 @@ export class EngineClient implements TomadaClient {
         continue;
       }
       try {
-        const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
-        p.media.set(m.hash, m);
+        const m = await this.link(p, rel);
         if (imported.some((a) => a.id === m.hash)) continue;
         imported.push(await this.asset(m, p));
       } catch (e) {
@@ -1191,7 +1203,12 @@ export class EngineClient implements TomadaClient {
     const p = this.open.get(projectId);
     if (!p) return false;
     const w = this.watches.get(projectId);
-    if (w?.live) return w.reload || w.media.length > 0 || (w.notice !== undefined && w.notice.revision > p.head);
+    if (w?.live) {
+      // An import makes no step, so its notice can't say whose it was. This app's own names only what is held already.
+      const news = (n: MediaNotice) => n.removed.some((hash) => p.media.has(hash)) || n.added.some((m) => p.media.get(m.hash)?.path !== m.path);
+      if (!this.linking) w.media = w.media.filter(news);
+      return w.reload || (!this.linking && w.media.length > 0) || (w.notice !== undefined && w.notice.revision > p.head);
+    }
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
     return status.head_revision !== p.head;
   }
