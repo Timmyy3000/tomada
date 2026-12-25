@@ -192,10 +192,10 @@ describe("Captions: when it doesn't work (18I, failure, replace)", () => {
   it("offers only what works where the client can't transcribe: an SRT file or the agent", async () => {
     const client = new FixtureClient();
     const real = client.unsupported.bind(client);
-    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "transcribe" ? "Auto captions are coming later. For now, import an SRT file or ask the agent to add captions." : real(cap)));
+    vi.spyOn(client, "unsupported").mockImplementation((cap) => (cap === "transcribe" ? "Auto captions are coming later. For now, import an SRT file or ask the chat to add captions." : real(cap)));
     const { store, user } = await setup(client);
     expect(screen.queryByRole("button", { name: "Generate" })).toBeNull();
-    expect(screen.getByText("Import an SRT file, or ask the agent to add captions.")).toBeInTheDocument();
+    expect(screen.getByText("Import an SRT file, or ask the chat to add captions.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Import SRT" })).toBeEnabled();
     await act(() => store.getState().edit({ type: "setCaptions", captions: captionTrack([{ id: "k", start: 0, end: 30, text: "Kept" }]) }, "x"));
     await user.click(screen.getByRole("button", { name: "Caption options" }));

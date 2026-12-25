@@ -487,7 +487,7 @@ describe("text and graphics on the timeline", () => {
 
   it("moves what an animated group carries by hand in the picture, and says why it can't by number or in time", async () => {
     const { store } = await setup(null, RAW.map((l) => ({ ...l, group: "page/line" })), [{ group: "page", keyframes: [{ property: "scale", keys: [{ at: "0", value: 2 }] }] }]);
-    const why = "It moves with its group. Ask the agent to change it.";
+    const why = "It moves with its group. Ask the chat to change it.";
     const layers = () => JSON.stringify(store.getState().project!.sequence.layers);
     let before = layers();
     const pull = async (press: () => void) => {

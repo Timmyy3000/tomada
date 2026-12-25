@@ -622,7 +622,7 @@ export class EngineClient implements TomadaClient {
       case "redo":
         return null;
       case "transcribe":
-        return "Auto captions are coming later. For now, import an SRT file or ask the agent to add captions.";
+        return "Auto captions are coming later. For now, import an SRT file or ask the chat to add captions.";
       case "exportSettings":
         return "The engine exports at the project’s own size, frame rate and format for now.";
       case "exportProject":
@@ -658,7 +658,7 @@ export class EngineClient implements TomadaClient {
   private layersTooOld(): string | null {
     const contract = this.serverInfo?.contract;
     if (!contract || !this.olderThan(LAYERS_SINCE)) return null;
-    return `This Tomada’s engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the agent.`;
+    return `This Tomada’s engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the chat.`;
   }
 
   private olderThan(version: string): boolean {

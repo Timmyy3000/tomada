@@ -67,7 +67,7 @@ describe("engine errors in plain words", () => {
     expect(out).toEqual([
       "“Intro” is shown as one picture, so nothing else can lie between its parts. Put it in the group too, or above or below all of it.",
       "“Intro” is shown as one picture, and a transition joins a clip in it to one outside. Remove the transition, or put both clips in the group.",
-      "“Intro” is stretched in one direction, and clips can’t be. Ask the agent to scale it the same both ways first.",
+      "“Intro” is stretched in one direction, and clips can’t be. Ask the chat to scale it the same both ways first.",
       "Couldn’t join: the clips have different motion blur.",
       "The computer ran out of memory, so this was stopped and nothing was kept. Close other programs, then try again.",
     ]);
@@ -110,7 +110,7 @@ describe("engine errors in plain words", () => {
       ["invalid_op", `ops[0]: source_in + duration is 3 s but the video of "GX_010.mp4" ends at 2 s (2.0); shorten the clip to at most 1 s${FOOTER}`, "That runs past the end of GX_010.mp4."],
       ["invalid_op", `ops[0]: source_in is 7 s and the audio of "GX_010.mp4" ends at 2 s (2.0): it must begin before that${FOOTER}`, "That starts past the end of GX_010.mp4."],
       ["invalid_op", `ops[0]: a text with number holds {number} once, where it is to stand, such as "{number} %"; this one is "100 %"${FOOTER}`, "Keep {number} in the text, once: that’s where the number that counts stands."],
-      ["invalid_op", `ops[0]: the text holds {number} and the layer has no number: give number, such as { "decimals": 0 }, and count with keys of property number${FOOTER}`, "{number} is where a counting number stands, and this text has none. Ask the agent for one, or write it without the brackets."],
+      ["invalid_op", `ops[0]: the text holds {number} and the layer has no number: give number, such as { "decimals": 0 }, and count with keys of property number${FOOTER}`, "{number} is where a counting number stands, and this text has none. Ask the chat for one, or write it without the brackets."],
       ["unsafe_path", `"exports/First_cut.mp4" already exists; pass overwrite: true to replace a video, or choose a new name`, "First_cut.mp4 already exists, and Tomada never replaces a file. Move or rename it, then try again."],
       ["not_found", `the file at "media/DJI_0001.MP4" has changed since it was imported (sha256 is now abc)`, "DJI_0001.MP4 has changed since it was imported. Import it again to use the new version."],
       ["not_found", `abc is not at "media/IMG_0042.MOV"; restore the file, or import it from where it is now with media_import`, "IMG_0042.MOV isn’t where it was imported from. Put it back, or import it again from its new place."],

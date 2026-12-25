@@ -64,7 +64,7 @@ export function promptOf(message: ChatMessage, project: string): string {
   return `${message.text}${pointed}\n\n(Open project: ${JSON.stringify(project)}, the \`project\` argument of the tomada tools.)`;
 }
 
-const STOPPED = "The agent stopped unexpectedly. Send the request again to restart it.";
+const STOPPED = "The chat stopped unexpectedly. Send the request again to restart it.";
 
 /** A running host and what waits on it. */
 interface HostRun {
@@ -159,7 +159,7 @@ export class AgentLink {
     try {
       t = await h.transport;
     } catch (e) {
-      return { delivered: false, reason: `Not sent. The agent couldn’t start: ${e instanceof Error ? e.message : String(e)}` };
+      return { delivered: false, reason: `Not sent. The chat couldn’t start: ${e instanceof Error ? e.message : String(e)}` };
     }
     const key = `${parsed.provider}|${parsed.model ?? ""}|${effort ?? ""}`;
     const session = this.opened.get(chatId);

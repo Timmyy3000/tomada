@@ -132,7 +132,7 @@ export function CaptionsPanel() {
           </>
         }
       >
-        <p>{canGenerate ? "Tomada can write them from the voices in your film. It runs on this computer, so your audio stays here." : "Import an SRT file, or ask the agent to add captions."}</p>
+        <p>{canGenerate ? "Tomada can write them from the voices in your film. It runs on this computer, so your audio stays here." : "Import an SRT file, or ask the chat to add captions."}</p>
         {canGenerate && autoBlocked && <p>{autoBlocked}</p>}
       </Blank>
     );

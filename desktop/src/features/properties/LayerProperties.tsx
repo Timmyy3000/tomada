@@ -47,7 +47,7 @@ function KeysMark({ bar, property, label }: { bar: LayerBar; property: "position
   const here = useEditor((s) => at.includes(s.frame));
   if (!at.length) return null;
   const what = here ? `${label} has a keyframe here` : `${label} has keyframes`;
-  return <KeyDiamond label={what} title={`${what}. Ask the agent to change them.`} state={here ? "on" : "animated"} />;
+  return <KeyDiamond label={what} title={`${what}. Ask the chat to change them.`} state={here ? "on" : "animated"} />;
 }
 
 const isText = (bar: LayerBar) => bar.layers.some((l) => l.kind === "text");
@@ -268,7 +268,7 @@ function BarProperties({ seq, bar, parent }: { seq: Sequence; bar: LayerBar; par
             ) : (
               <>
                 <p className={`${css.words} selectable`}>{last.words}</p>
-                <Why>These words come in step by step. Ask the agent to change them.</Why>
+                <Why>These words come in step by step. Ask the chat to change them.</Why>
               </>
             ))}
           {text && last.size !== undefined && (

@@ -712,7 +712,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       // Picking is never an edit; ignore stray edit requests until it ends.
       if (get().picking) {
-        tell?.("Finish or cancel picking for the agent, then save it again.");
+        tell?.("Finish or cancel picking for the chat, then save it again.");
         return false;
       }
       let op = asked;
@@ -1413,7 +1413,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const chats = [...s.chats, ...[...rooms.values()].flatMap((r) => r.chats)];
         if (s.exporting) return "It waits until your export is done.";
         if (s.projectCopy?.status === "running") return "It waits until your project is copied.";
-        if (chats.some((c) => agentWorking(c.messages))) return "It waits until your agent is done.";
+        if (chats.some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
         if (s.captionJob?.status === "running") return "It waits until your captions are done.";
         if (s.saveState.kind === "saving") return "It waits until your last change is saved.";
         if (s.saveState.kind === "failed") return "Your last change isn’t saved yet. Save it or undo it first.";

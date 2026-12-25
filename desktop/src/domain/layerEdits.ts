@@ -289,9 +289,9 @@ export function carriedReason(bar: Pick<LayerBar, "layers" | "group">, does: Lay
   // A group moved as a whole takes its own keys along.
   const whole = bar.group !== undefined && WHOLE.includes(does);
   const by = bar.layers.flatMap((l) => Object.entries(l.carried ?? {})).filter(([path]) => !(whole && within(path, bar.group!))).map(([, how]) => how);
-  if (by.includes("moves")) return "It moves with its group. Ask the agent to change it.";
+  if (by.includes("moves")) return "It moves with its group. Ask the chat to change it.";
   // A group's keys stay at their time of the film: moved to another, it would miss its fade.
-  return does === "shift" && by.length ? "It fades with its group. Ask the agent to move it in time." : null;
+  return does === "shift" && by.length ? "It fades with its group. Ask the chat to move it in time." : null;
 }
 
 /** The bar of these layers as they are now; when they are no bar any more, each of them on its own. */
@@ -361,7 +361,7 @@ export function groupsAfter(groups: readonly LayerGroup[], group: string, change
 export function keyedReason(bar: LayerBar, property: "scale" | "opacity" | "rotation"): string | null {
   const why = property !== "opacity" && carriedReason(bar, "turn");
   if (why) return why;
-  return bar.layers.some((l) => (l.keys?.[property]?.length ?? 0) > 0) ? `Its ${property} is animated. Ask the agent to change it.` : null;
+  return bar.layers.some((l) => (l.keys?.[property]?.length ?? 0) > 0) ? `Its ${property} is animated. Ask the chat to change it.` : null;
 }
 
 /* ------------------------------------------------- back to how it was */
