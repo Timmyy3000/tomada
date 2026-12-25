@@ -8,8 +8,8 @@ permissions:
 env:
   GH_TOKEN: ${{ github.token }}
   R: ${{ github.repository }}
-  WIN_RUN: "51851937982"
-  MAC_RUN: "51851936928"
+  WIN_RUN: "51862588427"
+  MAC_RUN: "51862658008"
 jobs:
   windows:
     if: ${{ !contains(github.event.head_commit.message, '[mac]') }}
