@@ -139,7 +139,7 @@ class Plan(unittest.TestCase):
             self.assertTrue(installer_plan.must_build(event, ref, list), ref)
 
     def test_a_feature_branch_builds_when_what_goes_in_changed(self):
-        for file, builds in (("desktop/src-tauri/src/lib.rs", True), ("desktop/engine-pin.json", True), ("docs/releases/v1.md", True), ("desktop/src/app/App.tsx", False), ("docs/audio.md", False)):
+        for file, builds in (("desktop/src-tauri/src/lib.rs", True), ("desktop/engine-pin.json", True), ("docs/releases/v1.md", True), ("desktop/sample/Paper boat/Paper boat.toma", True), ("desktop/src/app/App.tsx", False), ("docs/audio.md", False)):
             self.assertEqual(installer_plan.must_build("push", "refs/heads/feat/x", lambda: ["README.md", file]), builds, file)
 
     def test_compares_with_the_last_installer_not_the_last_push(self):

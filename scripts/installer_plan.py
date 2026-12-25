@@ -24,7 +24,7 @@ WORKFLOW = ".github/workflows/installer.yml"
 TESTS = ".github/workflows/ci.yml"
 ARTIFACT = "tomada-windows-installer"
 # What goes into the installer. main, release branches, tags and runs by hand don't ask: they always build.
-PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/engine-pin\.json|desktop/scripts/(build-agent\.mjs|check-imports\.ps1)|scripts/(test_)?(draft_release|installer_plan|mac_release)\.py|docs/releases/.+")
+PATHS = re.compile(r"\.github/workflows/installer\.yml|desktop/src-tauri/.+|desktop/sample/Paper boat/.+|desktop/engine-pin\.json|desktop/scripts/(build-agent\.mjs|check-imports\.ps1)|scripts/(test_)?(draft_release|installer_plan|mac_release)\.py|docs/releases/.+")
 
 
 def ask(path):
