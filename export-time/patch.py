@@ -1,0 +1,65 @@
+"""Two changes to src/render.rs of an engine that is measured, and never shipped.
+
+1. The clock no longer holds the drawing up. Reading the card's own times waited until the card had
+   nothing left to do, the next frame included, so with TOMADA_TIMING=1 no two frames overlapped and
+   the wait was counted as copying.
+2. TOMADA_STAND_IN=<raw RGB frames>: a card that takes no time. Everything is prepared and uploaded as
+   ever, the card only copies an empty picture back, and the pixels that go on are those of the file,
+   so that the encoder and the cache have real pictures to work on.
+"""
+import sys
+
+def sub(s, a, b):
+    assert s.count(a) == 1, (s.count(a), a)
+    return s.replace(a, b)
+
+p = sys.argv[1] + "/src/render.rs"
+s = open(p, encoding="utf-8").read()
+s = sub(s, "WaitForSubmissionIndex(submitted));", "WaitForSubmissionIndex(submitted.clone()));")
+s = sub(s, """        readback.unmap();
+        if let Some(marks) = &marks {
+            marks.report(&self.device, self.queue.get_timestamp_period());
+        }
+""", """        readback.unmap();
+        if let Some(frames) = stand_in().filter(|_| !rgba) {
+            static AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let size = rgb.len();
+            let at = AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % (frames.len() / size) * size;
+            rgb.copy_from_slice(&frames[at..at + size]);
+        }
+""")
+s = sub(s, """        crate::timing::add("cpu: copy the frame out as RGB", clock);
+""", """        crate::timing::add("cpu: copy the frame out as RGB", clock);
+        if let Some(marks) = &marks {
+            marks.report(&self.device, submitted, self.queue.get_timestamp_period());
+        }
+""")
+s = sub(s, "fn report(&self, device: &wgpu::Device, period: f32) {", "fn report(&self, device: &wgpu::Device, submitted: wgpu::SubmissionIndex, period: f32) {")
+s = sub(s, """        self.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::Maintain::Wait);
+""", """        self.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
+""")
+s = sub(s, """        let commands = enc.finish();
+        self.sound()?;
+        let submitted = queue.submit([commands]);
+""", """        if stand_in().is_some() {
+            drop(enc.finish());
+            enc = device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                whole(&out_tex),
+                wgpu::TexelCopyBufferInfo { buffer: &readback, layout: layout(padded, h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        }
+        let commands = enc.finish();
+        self.sound()?;
+        let submitted = queue.submit([commands]);
+""")
+s = sub(s, "/// With `TOMADA_TIMING`, the card's own clock", """fn stand_in() -> Option<&'static Vec<u8>> {
+    static FRAMES: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    FRAMES.get_or_init(|| std::env::var("TOMADA_STAND_IN").ok().map(|f| std::fs::read(f).expect("the frames of the stand-in"))).as_ref()
+}
+
+/// With `TOMADA_TIMING`, the card's own clock""")
+open(p, "w", encoding="utf-8", newline="").write(s)
