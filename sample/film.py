@@ -49,10 +49,10 @@ ops += [{"op": "add_clip", "id": "music", "media": music, "stream": "audio", "tr
         {"op": "add_text", "id": "title", "text": "Paper boat", "font": font, "size_px": 150, "x": 960, "y": 330, "align": "center", "color": "#1f4e66", "start": "1/2", "duration": "7/2"}]
 e.edit("The sample film", *ops); say("the film is", round(e.end()[0], 2), "s long")
 for s in SCENES:
-    wrong, r = e.ask("transcribe", media=f"media/{s}.mp4")
+    wrong, r = e.ask("transcribe", media=hashes[s])
     if wrong:
         phrase = re.search(r'download: \\*"([^"\\]+)\\*"', json.dumps(r)); say("the model:", json.dumps(r)[:300])
-        r = e.call("transcribe", media=f"media/{s}.mp4", download=phrase.group(1))
+        r = e.call("transcribe", media=hashes[s], download=phrase.group(1))
     say(s, [w[:4] + w[4:] for w in r["said"][0]["words"]])
 
 e.close()

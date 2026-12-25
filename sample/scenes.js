@@ -27,7 +27,7 @@ const SCENES = {
       wave(770, 7, 170, t, 0.9, "#4f9db4") + boat(x, y, 0.92, r) + wave(838, 9, 210, t, -1.05, "#3f8ba6", 0.93) + glints(850, 1070, t, "#dff4f6") + wave(960, 12, 260, t, 1.15, "#2f7894", 0.85);
   },
   boat(t) {
-    const [y, r] = bob(t, 720, 26), x = 860 + 60 * S(t * 0.4);
+    const [y, r] = bob(t, 768, 24), x = 860 + 60 * S(t * 0.4);
     return sky("sky", "#5fb4de", "#a9dcec", "#e4f3ec") + `<circle cx="1530" cy="210" r="86" fill="#fff3c9"/><circle cx="1530" cy="210" r="150" fill="#fff3c9" opacity=".25"/>` +
       cloud(260 - t * 20, 170, 1.2, "#ffffff", 0.92) + cloud(1080 - t * 13, 330, 0.72, "#ffffff", 0.7) + gull(1180 - t * 40, 300 + 12 * S(t), 1.15, t, "#4c6b80") +
       wave(640, 18, 240, t, 0.8, "#6cbcd0") + wave(700, 24, 300, t, -0.9, "#4aa3c0") + boat(x, y, 1.7, r * 1.7) + wave(806, 30, 330, t, 1.25, "#2f8aad", 0.95) + glints(830, 1060, t, "#d9f3f7", 30) + wave(940, 34, 400, t, -1.35, "#22708f", 0.93);
@@ -41,7 +41,7 @@ const SCENES = {
       gull(700 - t * 30, 330, 0.9, t, "#5a5568") + wave(806, 10, 200, t, 0.9, "#7a9cb0") + boat(x, y, 0.95, r, { mid: "#efdcc6", dark: "#d5bda4" }) + wave(872, 13, 240, t, -1.05, "#5d84a0", 0.95) + glints(886, 1070, t, "#ffe9c4") + wave(972, 16, 300, t, 1.2, "#476d8c", 0.92);
   },
   evening(t) {
-    const [y, r] = bob(t, 800, 11), sun = 560 + t * 13, x = 1010 + t * 16, k = Math.min(1, t / 8);
+    const [y, r] = bob(t, 834, 10), sun = 560 + t * 13, x = 1010 + t * 16, k = Math.min(1, t / 8);
     return sky("sky", mix("#4a4b86", "#2b2f63", k), mix("#e8836b", "#b8607a", k), mix("#ffcf8a", "#f0a27c", k)) +
       Array.from({ length: 34 }, (_, i) => `<circle cx="${(i * 577) % W}" cy="${(i * 131) % 360}" r="${1.6 + (i % 3)}" fill="#fff" opacity="${Math.max(0, k * (0.5 + 0.4 * S(t * 2 + i))).toFixed(2)}"/>`).join("") +
       `<circle cx="760" cy="${sun}" r="128" fill="#ffe0a3"/><circle cx="760" cy="${sun}" r="210" fill="#ffd9a0" opacity=".22"/>` + cloud(1180 + t * 6, 260, 0.9, "#f3a98d", 0.55) + cloud(150 + t * 8, 360, 0.7, "#f3a98d", 0.5) +
