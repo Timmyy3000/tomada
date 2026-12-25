@@ -5,7 +5,7 @@
 .cards { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-16); margin: 36px 0 28px; padding: 0; list-style: none; text-align: start; }
 .card { display: flex; flex-direction: column; width: 300px; overflow: hidden; border-radius: var(--radius-panel); background: var(--color-panel); }
 .art { display: flex; align-items: center; justify-content: center; height: 190px; background: var(--color-raised); color: var(--color-text-muted); }
-.say { max-width: 128px; padding: 9px 13px; border-radius: 12px; background: var(--color-control); color: var(--color-text); font-size: 14px; line-height: 20px; }
+.say { max-width: 156px; box-sizing: border-box; padding: 9px 13px; border-radius: 12px; background: var(--color-control); color: var(--color-text); font-size: 14px; line-height: 20px; }
 .words { display: flex; flex: 1; flex-direction: column; align-items: flex-start; padding: 18px 20px 20px; }
 .words h2 { margin: 0; font-size: 15px; line-height: 22px; font-weight: var(--weight-semibold); }
 .words p { margin: 4px 0 18px; color: var(--color-text-muted); line-height: 19px; }
