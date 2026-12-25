@@ -593,11 +593,13 @@ describe("MediaPanel: add at the playhead", () => {
     expect(store.getState().toast?.text).toBe("other-take.mp4 isn’t the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 was added to Media.");
     expect(store.getState().project!.media.find((m) => m.id === "m-beach")!.status).toBe("missing");
     expect(row("other-take.mp4")).toBeInTheDocument();
-    // Picking it again: it's already there.
+    // Picking it again: it's already there. Missing itself, it is found by that.
     set("m-beach", { status: "missing" });
+    set("m-other", { status: "missing" });
     locateMedia.mockResolvedValueOnce({ ...fixed("m-beach"), id: "m-other", name: "other-take.mp4" });
     await user.click(within(foot()!).getByRole("button", { name: "Locate" }));
     expect(store.getState().toast?.text).toBe("other-take.mp4 isn’t the same file as beach-01.mov, so beach-01.mov is still missing. other-take.mp4 is already in Media.");
+    expect(store.getState().project!.media.find((m) => m.id === "m-other")!.status).toBe("ready");
     expect(store.getState().project!.media.filter((m) => m.id === "m-other")).toHaveLength(1);
     // A refusal says why, in the app's words.
     locateMedia.mockRejectedValueOnce(EngineError.own("media", "b.mp4 is outside the workspace."));

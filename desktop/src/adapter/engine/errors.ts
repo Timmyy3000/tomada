@@ -82,7 +82,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
     say: ([name]) => `That runs past the end of ${name}.`,
   },
   { re: /^A text with number holds \{number\} once/i, say: () => "Keep {number} in the text, once: that’s where the number that counts stands." },
-  { re: /^The text holds \{number\} and the layer has no number/i, say: () => "{number} is where a counting number stands, and this text has none. Ask the agent for one, or write it without the brackets." },
+  { re: /^The text holds \{number\} and the layer has no number/i, say: () => "{number} is where a counting number stands, and this text has none. Ask the chat for one, or write it without the brackets." },
   { re: /^Source_in is .* and the (?:video|audio) of "(.+)" ends at /i, say: ([name]) => `That starts past the end of ${name}.` },
   { re: /^Clip "[^"]*" would start at .* before the start of the timeline/i, say: () => "That would start before the beginning of the timeline." },
   { re: /^Media "[^"]*" is not imported/i, say: () => "That media isn’t in this project any more. Import it again." },
@@ -112,7 +112,7 @@ const RULES: { re: RegExp; say: (g: string[]) => string }[] = [
   // Groups drawn as one picture (0.54.0).
   { re: /^Group "([^"]*)" has .*drawn as one picture, .*: transition /i, say: ([group]) => `“${group}” is shown as one picture, and a transition joins a clip in it to one outside. Remove the transition, or put both clips in the group.` },
   { re: /^Group "([^"]*)" has .*drawn as one picture, /i, say: ([group]) => `“${group}” is shown as one picture, so nothing else can lie between its parts. Put it in the group too, or above or below all of it.` },
-  { re: /^Group "([^"]*)" has clips in it, and a clip is scaled the same/i, say: ([group]) => `“${group}” is stretched in one direction, and clips can’t be. Ask the agent to scale it the same both ways first.` },
+  { re: /^Group "([^"]*)" has clips in it, and a clip is scaled the same/i, say: ([group]) => `“${group}” is stretched in one direction, and clips can’t be. Ask the chat to scale it the same both ways first.` },
   { re: /^Cues cannot overlap/i, say: () => "A caption would land on another one. Move or shorten one of them first." },
   { re: /^The caption track is locked/i, say: () => "The captions are locked. Unlock them first." },
   { re: /^Clip "[^"]*" would be .* linked clips are in one group or in none/i, say: () => "A clip and its sound are in one group or in none. Separate them first." },

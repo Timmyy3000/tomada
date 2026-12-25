@@ -130,7 +130,7 @@ export function RulerBand({
           <span
             className={styles.range}
             style={{ left: timeToX(liveRange.start, ppf), width: Math.max(2, timeToX(liveRange.end - liveRange.start, ppf)) }}
-            title="Drag to the Agent to reference this range"
+            title="Drag to the chat to reference this range"
             onPointerDown={(e) => {
               e.stopPropagation();
               if (e.button !== 0 || marking) return;

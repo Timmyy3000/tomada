@@ -4,7 +4,7 @@ import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
 import { devApp } from "../../devApp";
-import type { FolderProblem } from "../client";
+import type { ChatProgram, FolderProblem } from "../client";
 import type { OutsideMedia } from "../engine/engineClient";
 import type { PreviewFile, PreviewFolder } from "../engine/previewStore";
 import { isRenderScrap } from "../engine/paths";
@@ -22,7 +22,8 @@ import { baseName, joinNative, relativeToRoot, safeFileName, stripVerbatimPrefix
 
 export const MEDIA_DIR = "media";
 export const DEFAULT_WORKSPACE_NAME = "Tomada";
-export const MEDIA_EXTENSIONS = ["mp4", "mov", "mkv", "webm", "wav", "m4a", "png", "jpg", "jpeg", "webp"] as const;
+/** What the engine imports: the same list as its own (src/media.rs). */
+export const MEDIA_EXTENSIONS = ["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg", "png", "jpg", "jpeg", "webp"] as const;
 const LAST_WORKSPACE_KEY = "tomada.host.lastWorkspace";
 
 export function isTauri(): boolean {
@@ -136,6 +137,19 @@ export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 
 /** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
 export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
+
+/** Pages of the chat's providers, and our form for a bug (src-tauri/src/help.rs, which knows their addresses). */
+export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help" | "report";
+/** A Mac's own Help menu asks for one of the app's windows. */
+export const onHelpMenu = (then: (what: "chat" | "shortcuts") => void): (() => void) => {
+  if (!isTauri()) return () => {};
+  const on = import("@tauri-apps/api/event").then(({ listen }) => listen<"chat" | "shortcuts">("tomada://help", (e) => then(e.payload)));
+  return () => void on.then((off) => off());
+};
+export const openPage = (name: Page): Promise<void> => ask("open_page", { name });
+
+/** Whether Claude Code or Codex is on this computer, and signed in, by its own exit code. */
+export const chatProgram = (provider: "claude" | "codex"): Promise<ChatProgram> => ask("chat_program", { provider });
 
 /** Why an update from inside the app didn't work (src-tauri/src/update.rs). */
 export type UpdateProblem = "offline" | "missing" | "wrong" | "refused" | "stopped";

@@ -182,6 +182,70 @@ describe("live refresh (project_watch)", () => {
     expect(project.media.map((m) => m.name)).toEqual(expect.arrayContaining(["a.mp4", "b.mp4"]));
   });
 
+  it("doesn't take this app's own import for someone else's, whenever its notice comes", async () => {
+    const { client, t, changed } = await watched();
+    const notice = (m: ReturnType<typeof media>) => t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [m], removed: [] } });
+    // Before the import has answered: it can't be told yet, and is looked at again once it has.
+    const answer = t.responder!;
+    t.responder = (msg) => {
+      if (msg.params?.name !== "media_import") return answer(msg);
+      notice(media(N, "b.mp4"));
+      return toolResult(msg.id!, media(N, "b.mp4"));
+    };
+    await client.importPaths("p.toma", ["/ws/media/b.mp4"]);
+    expect(changed).toHaveBeenCalled();
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    // And after it.
+    notice(media(N, "b.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    // The same file from elsewhere, linked at another place, is news. And so is the way back.
+    notice(media(N, "moved.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+    await client.openProject("p.toma");
+    notice(media(N, "b.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+  });
+
+  it("knows two places of one file as its own, and none once the project was read with another", async () => {
+    const { client, t } = await watched();
+    const notice = (m: ReturnType<typeof media>) => t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [m], removed: [] } });
+    const answer = t.responder!;
+    t.responder = (msg) => {
+      if (msg.params?.name !== "media_import") return answer(msg);
+      const path = (msg.params.arguments as { path: string }).path;
+      return toolResult(msg.id!, { ...media(N, "b.mp4"), path });
+    };
+    await client.importPaths("p.toma", ["/ws/media/b.mp4", "/ws/media/copy.mp4"]);
+    notice(media(N, "b.mp4"));
+    notice({ ...media(N, "b.mp4"), path: "media/copy.mp4" });
+    expect(await client.changedElsewhere("p.toma")).toBe(false);
+    // Read whole, and the file isn't in it any more: the same one from elsewhere is news.
+    await (client as unknown as { refresh(id: string, p: unknown): Promise<void>; open: Map<string, unknown> }).refresh("p.toma", (client as unknown as { open: Map<string, unknown> }).open.get("p.toma"));
+    notice({ ...media(N, "b.mp4"), path: "media/copy.mp4" });
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+  });
+
+  it("hears of an agent's file though an edit of this app's read it meanwhile, and keeps the last place of one that both linked", async () => {
+    const O = "c".repeat(64);
+    const { client, t } = await watched();
+    const notice = (m: ReturnType<typeof media>) => t.emit({ jsonrpc: "2.0", method: "notifications/tomada/media", params: { project: "p.toma", added: [m], removed: [] } });
+    // What the project holds in this client's eyes, as after the read that follows an edit.
+    (client as unknown as { open: Map<string, { media: Map<string, unknown> }> }).open.get("p.toma")!.media.set(O, media(O, "theirs.mp4"));
+    notice(media(O, "theirs.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+    expect((await client.openProject("p.toma")).media.map((m) => m.name)).toContain("theirs.mp4");
+
+    const answer = t.responder!;
+    t.responder = (msg) => (msg.params?.name === "media_import" ? toolResult(msg.id!, media(N, "b.mp4")) : answer(msg));
+    notice(media(N, "a-place.mp4"));
+    await client.importPaths("p.toma", ["/ws/media/b.mp4"]);
+    notice(media(N, "b.mp4"));
+    expect(await client.changedElsewhere("p.toma")).toBe(true);
+    const names = (await client.openProject("p.toma")).media.map((m) => m.name);
+    expect(names).toContain("b.mp4");
+    expect(names).not.toContain("a-place.mp4");
+  });
+
   it("reloads when the tip moved before the watch began", async () => {
     const e = engine();
     e.setWatchRevision(2);

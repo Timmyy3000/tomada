@@ -49,7 +49,7 @@ export function groupsMap(film: Film, path: string | undefined, at: Frames): Aff
 /** How far a group turns what is in it, in degrees. */
 export const turnOf = (m: Affine): number => (Math.atan2(m[1], m[0]) * 180) / Math.PI;
 
-const CANT = "Its group stretches it here, so it can’t be done by hand. Ask the agent.";
+const CANT = "Its group stretches it here, so it can’t be done by hand. Ask the chat.";
 
 /**
  * What a hand did in the picture at frame `act.at`, as the same thing in the layers' own numbers. A whole group is moved
@@ -62,7 +62,7 @@ export function throughGroups(film: Film, bar: LayerBar, act: LayerAct, whole: b
   const maps = [...new Set(paths)].map((p) => groupsMap(film, p, at));
   const m = maps[0] ?? STILL;
   // Moved by different groups, there is no one way back for all of it.
-  if (maps.some((o) => o.some((v, i) => Math.abs(v - m[i]!) > 1e-6))) throw new Error("Parts of it move with groups of their own. Change one of them at a time, or ask the agent.");
+  if (maps.some((o) => o.some((v, i) => Math.abs(v - m[i]!) > 1e-6))) throw new Error("Parts of it move with groups of their own. Change one of them at a time, or ask the chat.");
   const own = back(m);
   if (!own) throw new Error(CANT);
   const place = placeOf(bar);

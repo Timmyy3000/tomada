@@ -49,11 +49,17 @@ impl Sidecars {
         Self { next: Mutex::new(0), children: Mutex::new(HashMap::new()), agent_env: std::env::vars_os().collect() }
     }
 
-    fn agent_env(&self) -> Vec<(OsString, OsString)> {
+    /// The environment a provider's program runs in, wherever it was installed since.
+    /// What the agent host gets, and whoever is asked for its version or its sign-in (chat.rs).
+    pub fn agent_env(&self) -> Vec<(OsString, OsString)> {
         #[cfg(target_os = "macos")]
         let env = crate::mac::with_shell(&self.agent_env);
-        #[cfg(not(target_os = "macos"))]
+        // With the folders an installer added since the app was started.
+        #[cfg(windows)]
+        let env = crate::chat::with_their_folders(self.agent_env.clone());
+        #[cfg(not(any(windows, target_os = "macos")))]
         let env = self.agent_env.clone();
+        // Last, over all of it.
         by_path_alone(env)
     }
 }
@@ -401,6 +407,29 @@ mod tests {
         let env = by_path_alone(vec![(name.into(), path), ("KEPT".into(), "as it is".into()), (NOT_HERE.into(), "".into())]);
         assert_eq!(env, [(name.into(), whole.clone().into_os_string()), ("KEPT".into(), "as it is".into()), (NOT_HERE.into(), OsString::from("1"))]);
         std::fs::remove_dir_all(&whole).unwrap();
+    }
+
+    /// All that adds folders comes before the protection, so nothing gets past it.
+    #[test]
+    fn what_agents_get_has_whole_paths_alone_whatever_was_added() {
+        let mut started = Sidecars::new();
+        let path = std::env::join_paths([Path::new("."), Path::new("tools"), &std::env::temp_dir()]).unwrap();
+        started.agent_env.retain(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case("PATH"));
+        started.agent_env.push(("PATH".into(), path));
+        // One of the folders that are added is made of this, and so isn't a whole path.
+        started.agent_env.retain(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case("APPDATA"));
+        started.agent_env.push(("APPDATA".into(), "tools".into()));
+        let env = started.agent_env();
+        let get = |name: &str| env.iter().filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        assert_eq!(get(NOT_HERE), [OsString::from("1")]);
+        let folders: Vec<PathBuf> = get("PATH").iter().flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>()).collect();
+        assert!(!folders.is_empty() && folders.iter().all(|f| f.is_absolute()), "{folders:?}");
+        // (A Mac's PATH is the one its shell says.)
+        #[cfg(not(target_os = "macos"))]
+        assert!(folders.contains(&std::env::temp_dir()), "{folders:?}");
+        // The installers' own folders are there on Windows and a Mac.
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(folders.iter().any(|f| f.ends_with(Path::new(".local").join("bin"))), "{folders:?}");
     }
 
     /// A script like the ones npm installs, which calls a program by its name alone, started in a project's folder.

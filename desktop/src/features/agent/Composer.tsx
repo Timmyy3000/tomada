@@ -11,7 +11,6 @@ import { modelName, shortModelName } from "../../../agent-host/modelName";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { chipText, clipTarget, describeTarget, mentionCandidates, mentionToken, shiftAnchor, toReference, type Mention } from "./references";
 import { Menu, MenuHeading, MenuItem, MenuSeparator } from "../../components/Menu";
-import { ClaudeMark, CodexMark } from "../settings/providerMarks";
 import { RoleIcon, TargetIcon } from "./shared";
 import styles from "./AgentPanel.module.css";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -309,7 +308,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
           className={styles.draft}
           rows={1}
           aria-label="Request"
-          placeholder={unconnected ? "Write now, send once an agent is connected" : working || refs.length ? "Add to this request" : "Ask for an edit"}
+          placeholder={unconnected ? "Set up the chat to write here" : working || refs.length ? "Add to this request" : "Ask for an edit"}
           value={draft}
           aria-autocomplete="list"
           aria-controls={menuOpen ? menuId : undefined}
@@ -342,7 +341,7 @@ export function Composer({ draftRef }: { draftRef: RefObject<HTMLTextAreaElement
               <span className={styles.square} aria-hidden />
             </button>
           ) : (
-            <button type="button" className={styles.send} data-kind="send" aria-label="Send" title={unconnected ? "Connect an agent to send" : "Send"} disabled={empty || unconnected} onClick={send}>
+            <button type="button" className={styles.send} data-kind="send" aria-label="Send" title={unconnected ? "Set up the chat to send" : "Send"} disabled={empty || unconnected} onClick={send}>
               <ArrowUp size={17} strokeWidth={2.2} aria-hidden />
             </button>
           )}
@@ -442,11 +441,8 @@ const standsFor = (m: AgentModel) => {
   return name === m.label ? undefined : name;
 };
 
-/** Whose model it is: always beside its name, which doesn't say. */
-function MakerMark({ model }: { model: AgentModel }) {
-  const Mark = model.provider === "Codex" ? CodexMark : ClaudeMark;
-  return <Mark size={14} />;
-}
+/** Whose model it is, before its name, which doesn't say. */
+const makerOf = (model: AgentModel) => (model.provider === "Codex" ? "Codex" : "Claude");
 
 /** An effort level as shown; the provider's own word goes to it. */
 const effortLabel = (level: string) => (level === "xhigh" ? "Extra high" : level.charAt(0).toUpperCase() + level.slice(1));
@@ -496,8 +492,7 @@ function ModelAndEffort() {
             title={current?.detail ?? name}
             onClick={() => toggle("model")}
           >
-            {current && <MakerMark model={current} />}
-            <span className={styles.ellipsis}>{name ? shortModelName(name) : "Choose model"}</span>
+            <span className={styles.ellipsis}>{current && name ? `${makerOf(current)} ${shortModelName(name)}` : "Choose model"}</span>
           </button>
           {levels.length > 0 && (
             <button
@@ -533,7 +528,6 @@ function ModelAndEffort() {
                         key={m.id}
                         radio
                         checked={m.id === modelId}
-                        icon={<MakerMark model={m} />}
                         detail={now && shortModelName(now)}
                         aria-label={now ? `${m.label}, ${now}` : m.label}
                         title={m.detail}

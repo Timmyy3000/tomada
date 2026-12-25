@@ -59,15 +59,15 @@ describe("Panel dividers", () => {
     expect(shellVar("--media-width")).toBe("280px");
 
     // The dock sits right of its divider: ArrowLeft widens it.
-    sep("Resize Agent panel").focus();
+    sep("Resize Chat panel").focus();
     await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
     expect(layout().right.width).toBe(492);
-    expect(sep("Resize Agent panel")).toHaveAttribute("aria-valuenow", "492");
+    expect(sep("Resize Chat panel")).toHaveAttribute("aria-valuenow", "492");
   });
 
   it("previews a drag without writing the store until release", async () => {
     await setup();
-    const s = sep("Resize Agent panel");
+    const s = sep("Resize Chat panel");
     fireEvent.pointerDown(s, { pointerId: 1, button: 0, clientX: 1000 });
     fireEvent.pointerMove(s, { pointerId: 1, clientX: 960 });
     expect(shellVar("--dock-width")).toBe("468px");
@@ -107,11 +107,11 @@ describe("Panel dividers", () => {
 
   it("collapses the dock from its divider and restores the last width", async () => {
     const { user } = await setup();
-    sep("Resize Agent panel").focus();
+    sep("Resize Chat panel").focus();
     await user.keyboard("{Shift>}{ArrowLeft}{/Shift}");
     await user.keyboard("{Enter}");
     expect(layout().right.collapsed).toBe(true);
-    expect(screen.queryByRole("separator", { name: "Resize Agent panel" })).toBeNull();
+    expect(screen.queryByRole("separator", { name: "Resize Chat panel" })).toBeNull();
     expect(shellVar("--dock-width")).toBe("0px");
     const open = screen.getByRole("button", { name: "Open right panel" });
     expect(open).toHaveFocus();
@@ -153,12 +153,12 @@ describe("Panel dividers", () => {
     expect(effects).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("one button shows Agent and Properties one above the other, and puts them back as tabs", async () => {
+  it("one button shows Chat and Properties one above the other, and puts them back as tabs", async () => {
     const { user } = await setup();
     const shape = () => layout().right.stacks.map((s) => s.tabs.join("+"));
-    await user.click(screen.getByRole("button", { name: "Show Agent and Properties" }));
+    await user.click(screen.getByRole("button", { name: "Show Chat and Properties" }));
     expect(shape()).toEqual(["agent", "properties"]);
-    expect(screen.getByRole("tabpanel", { name: "Agent" })).toBeVisible();
+    expect(screen.getByRole("tabpanel", { name: "Chat" })).toBeVisible();
     expect(screen.getByRole("tabpanel", { name: "Properties" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Put Properties back in a tab" }));
     expect(shape()).toEqual(["agent+properties"]);
@@ -224,14 +224,14 @@ describe("Panel dividers", () => {
     const viewer = screen.getByRole("region", { name: "Viewer" }).firstElementChild;
     const timeline = screen.getByRole("region", { name: "Timeline" }).firstElementChild;
 
-    const right = sep("Resize Agent panel");
+    const right = sep("Resize Chat panel");
     fireEvent.pointerDown(right, { pointerId: 1, button: 0, clientX: 1000 });
     fireEvent.pointerMove(right, { pointerId: 1, clientX: 940 });
     fireEvent.pointerUp(right, { pointerId: 1, clientX: 940 });
     sep("Resize timeline").focus();
     await user.keyboard("{ArrowUp}");
     // Keyboard-only collapse, so no click lands anywhere that could pause or reselect.
-    sep("Resize Agent panel").focus();
+    sep("Resize Chat panel").focus();
     await user.keyboard("{Enter}");
     screen.getByRole("button", { name: "Open right panel" }).focus();
     await user.keyboard("{Enter}");

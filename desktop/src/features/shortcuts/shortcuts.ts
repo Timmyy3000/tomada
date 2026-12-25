@@ -66,12 +66,12 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     ],
   },
   {
-    title: "Agent",
+    title: "Chat",
     items: [
       { action: "Mention a clip, track or range", keys: ["@"] }, // Composer
-      { action: "Reference a clip", keys: ["Alt+drag it to the Agent"] }, // Timeline clip draggable when Alt is held
-      { action: "Reference a track", keys: ["Drag its icon to the Agent"] },
-      { action: "Reference a range", keys: ["Drag a marked range to the Agent"] },
+      { action: "Reference a clip", keys: ["Alt+drag it to the chat"] }, // Timeline clip draggable when Alt is held
+      { action: "Reference a track", keys: ["Drag its icon to the chat"] },
+      { action: "Reference a range", keys: ["Drag a marked range to the chat"] },
       { action: "Send", keys: ["Enter"] },
       { action: "New line", keys: ["Shift+Enter"] },
       { action: "Stop picking on the timeline", keys: ["Esc"] },

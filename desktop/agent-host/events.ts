@@ -31,9 +31,9 @@ export type ProviderEvent =
   | { type: "edit.landed"; turnId: string; toolId: string; tool: string; revision?: number }
   /**
    * `rejected`: the provider refused the user. "signIn": it isn't signed in, which its own CLI's login puts right.
-   * "key": a gateway or key setting, which a login can't. "model": it has no such model for this user.
+   * "plan": it is, with an account whose plan doesn't include it. "key": a gateway or key setting, which a login can't. "model": it has no such model for this user.
    */
-  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; rejected?: "signIn" | "key" | "model" };
+  | { type: "turn.done"; turnId: string; status: "completed" | "interrupted" | "failed"; error?: string; rejected?: "signIn" | "plan" | "key" | "model" };
 
 export type AgentEvent = ProviderEvent & { chatId: string };
 
@@ -42,12 +42,18 @@ export const TOMADA_SERVER = "tomada";
 
 const REJECTED = /not logged in|\/login|missing environment variable|(invalid|incorrect) (x-)?api[- ]key|unauthori[sz]ed|\b401\b|authenticat/i;
 
+/** An account that can't use it at all. */
+const NO_PLAN = /does(n't| not) have access to claude(?!-)|\b(pro|plus|paid) (plan |subscription )?(is|are) required\b|\brequires? an? (paid|pro|plus|chatgpt|claude)\b.{0,30}\b(plan|subscription)\b/i;
+/** About something else: a limit that is used up, which passes, one model, or what an organisation allows. Said in their words. */
+const NOT_THE_PLAN = /\b(model|context|limit|usage|organi[sz]ation|workspace|administrator)\b/i;
+
 /**
  * Whether a failure is the provider refusing the user, and what would put it right: "signIn" when its own login can,
  * "key" when it can't (a gateway token, an API key or the variable that holds one). `keyed`: the provider is set up
  * with a gateway or key, which decides the messages that fit both, a bare 401 above all. Null for any other failure.
  */
-export function rejection(message: string, keyed: boolean): "signIn" | "key" | null {
+export function rejection(message: string, keyed: boolean): "signIn" | "plan" | "key" | null {
+  if (!keyed && NO_PLAN.test(message) && !NOT_THE_PLAN.test(message)) return "plan";
   if (!REJECTED.test(message)) return null;
   if (/missing environment variable/i.test(message)) return "key";
   if (/not logged in/i.test(message)) return "signIn";
@@ -63,15 +69,17 @@ const NO_MODEL = /unknown provider for model|model[_ ]not[_ ]found|not_found_err
  * A failed turn's error for `turn.done`. A refusal is said without the provider's own text, which can name the user's
  * config (a gateway, a key variable), and marked with what would put it right. Anything else passes through.
  */
-export function failure(provider: ProviderId, message: string, keyed: boolean, model?: string, noModel = false): { error: string; rejected?: "signIn" | "key" | "model" } {
+export function failure(provider: ProviderId, message: string, keyed: boolean, model?: string, noModel = false): { error: string; rejected?: "signIn" | "plan" | "key" | "model" } {
   const rejected = noModel ? null : rejection(message, keyed);
   if (!rejected && !noModel && !NO_MODEL.test(message)) return { error: message };
   const [name, cli, set] = provider === "claude" ? ["Claude Code", "claude", "gateway"] : ["Codex", "codex", "provider"];
   if (!rejected) return { error: `${model ? `The model ${modelName(model)}` : "The default model"} isn't available to ${name} here. Choose another model, then send again.`, rejected: "model" };
   const error =
     rejected === "signIn"
-      ? `${name} isn't signed in. Sign in with the ${name} CLI, then send again.`
-      : `${name} rejected its sign-in. Check that the ${cli} CLI works in a terminal, and your ${name} ${set} or key settings.`;
+      ? `${name} isn't signed in. Sign in, then send again.`
+      : rejected === "plan"
+        ? `This account can't use ${name}. It needs a paid plan.`
+        : `${name} rejected its sign-in. Check that the ${cli} CLI works in a terminal, and your ${name} ${set} or key settings.`;
   return { error, rejected };
 }
 
@@ -135,6 +143,8 @@ export interface ProviderModel {
   defaultEffort?: string;
   /** The one the provider runs when the user hasn't chosen. */
   isDefault?: true;
+  /** It runs on a key, gateway or local model of the user's own, not on the provider's login: what its login says doesn't matter then. */
+  ownKey?: true;
 }
 
 export interface AgentProvider {

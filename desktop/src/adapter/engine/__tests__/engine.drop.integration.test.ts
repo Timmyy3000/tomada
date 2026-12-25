@@ -80,4 +80,21 @@ describe.skipIf(!BIN)("drops against the real engine (TOMADA_MCP)", { timeout: 6
     const undone = await a.undo(project.id);
     expect(undone?.sequence.clips).toEqual([]);
   });
+
+  it("an import of the app's own isn't taken for someone else's change", async () => {
+    const heard = vi.fn();
+    const stop = a.watchChanges(project.id, heard, () => {});
+    try {
+      await makeClip(`${root}/media/late.mp4`, 4);
+      // The watch is up, and its first look is behind us.
+      await vi.waitFor(async () => expect(await a.changedElsewhere(project.id)).toBe(false), { timeout: 5000 });
+      expect((await a.importPaths(project.id, [`${root}/media/late.mp4`])).rejected).toEqual([]);
+      // The engine tells of it within about a second.
+      await vi.waitFor(() => expect(heard).toHaveBeenCalled(), { timeout: 10_000 });
+      expect(await a.changedElsewhere(project.id)).toBe(false);
+    } finally {
+      stop?.();
+      project = await a.openProject(project.id);
+    }
+  });
 });

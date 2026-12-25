@@ -47,6 +47,62 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     expect(screen.getByRole("button", { name: "Add a transition at 0:24" })).toBeInTheDocument();
   });
 
+  it("shortens the clip that is pulled into from the +, which lies over both ends, and still takes a click", async () => {
+    const store = createEditorStore(new FixtureClient());
+    await store.getState().openProject("p-walkthrough");
+    render(
+      <StoreContext.Provider value={store}>
+        <Timeline />
+      </StoreContext.Provider>,
+    );
+    const clip = (id: string) => store.getState().project!.sequence.clips.find((c) => c.id === id)!;
+    const was = [clip(CUT.from).duration, clip(CUT.to).start];
+    const pull = (by: number) => {
+      // Another one after each edit: with a gap there is no cut.
+      const plus = screen.getByRole("button", { name: "Add a transition at 0:06" });
+      fireEvent.pointerDown(plus, { button: 0, clientX: 300, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 300 + by, clientY: 10 });
+      fireEvent.pointerMove(window, { clientX: 300 + by, clientY: 10 });
+      fireEvent.pointerUp(window, { clientX: 300 + by, clientY: 10 });
+      fireEvent.click(plus, { detail: 1 });
+    };
+    pull(-60);
+    await waitFor(() => expect(clip(CUT.from).duration).toBeLessThan(was[0]!));
+    expect(clip(CUT.to).start).toBe(was[1]);
+    expect(store.getState().selectedCut).toBeNull();
+    await act(() => store.getState().undo());
+    // The other way it is the next one's beginning.
+    pull(60);
+    await waitFor(() => expect(clip(CUT.to).start).toBeGreaterThan(was[1]!));
+    expect(clip(CUT.from).duration).toBe(was[0]);
+    await act(() => store.getState().undo());
+    // Not with the razor, which has no ends to pull, and a key works at once after a pull let go elsewhere.
+    act(() => store.setState({ tool: "razor" }));
+    const plus = screen.getByRole("button", { name: "Add a transition at 0:06" });
+    fireEvent.pointerDown(plus, { button: 0, clientX: 300, clientY: 10 });
+    for (const x of [240, 230]) fireEvent.pointerMove(window, { clientX: x, clientY: 10 });
+    fireEvent.pointerUp(window, { clientX: 230, clientY: 10 });
+    await act(() => new Promise((r) => setTimeout(r, 0)));
+    expect(clip(CUT.from).duration).toBe(was[0]);
+    expect(store.getState().selectedCut).toBeNull();
+    // Where nothing can be pulled, a press that wandered is a click still.
+    fireEvent.click(plus, { detail: 1 });
+    expect(store.getState().selectedCut).toEqual(CUT);
+    act(() => store.setState({ tool: "select", selectedCut: null }));
+    // A pull that was given up leaves the clip, and the next key on the + counts.
+    fireEvent.pointerDown(plus, { button: 0, clientX: 300, clientY: 10 });
+    for (const x of [240, 230]) fireEvent.pointerMove(window, { clientX: x, clientY: 10 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerUp(window, { clientX: 230, clientY: 10 });
+    expect(clip(CUT.from).duration).toBe(was[0]);
+    fireEvent.click(plus, { detail: 0 });
+    expect(store.getState().selectedCut).toEqual(CUT);
+    act(() => store.setState({ selectedCut: null }));
+    // A hand that shakes a little still clicks.
+    pull(2);
+    expect(store.getState().selectedCut).toEqual(CUT);
+  });
+
   it("picks the cut and opens Transitions from its +, the library too when it is closed", async () => {
     const { store, user } = await setup();
     act(() => useLayout.getState().setCollapsed("left", true));

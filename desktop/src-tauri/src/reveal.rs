@@ -67,6 +67,11 @@ pub fn release_page(version: &str) -> Result<String, String> {
     Ok(format!("https://github.com/Timmyy3000/tomada/releases/tag/v{version}"))
 }
 
+/// A page in the person's own browser. Never one the webview names.
+pub fn browse(url: &str) -> Result<(), String> {
+    os::browse(url)
+}
+
 /// Opens the page of a release in the person's own browser.
 #[tauri::command(async)]
 pub fn open_release_page(version: String) -> Result<(), String> {

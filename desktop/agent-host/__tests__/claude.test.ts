@@ -68,6 +68,8 @@ describe("Claude through the Agent SDK", () => {
   it("says what to do about a Claude it can't start, and starts nothing", async () => {
     const run = vi.fn();
     const claude = new ClaudeProvider(run, "C:\\npm\\claude.cmd");
+    // So that a good one is looked for again, and the setup offered.
+    expect(claude.installed).toBe(false);
     await expect(claude.open({ cwd: "/work", mcp: null })).rejects.toThrow(/Update it, or install it with Anthropic's own installer/);
     await expect(claude.models("/work", new AbortController().signal)).rejects.toThrow(/can't start this Claude Code/);
     expect(run).not.toHaveBeenCalled();
@@ -169,7 +171,7 @@ describe("Claude through the Agent SDK", () => {
     const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     const events: ProviderEvent[] = [];
     await session.send("hi", (e) => events.push(e));
-    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude Code isn't signed in. Sign in with the Claude Code CLI, then send again.", rejected: "signIn" });
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "t1", status: "failed", error: "Claude Code isn't signed in. Sign in, then send again.", rejected: "signIn" });
   });
 
   it("says a login can fix it only when Claude runs on its login, not a gateway or key (founder's setup)", async () => {
@@ -182,7 +184,7 @@ describe("Claude through the Agent SDK", () => {
       await session.send("hi", (e) => events.push(e));
       return events.at(-1) as { error?: string; rejected?: string };
     };
-    const signedOut = "Claude Code isn't signed in. Sign in with the Claude Code CLI, then send again.";
+    const signedOut = "Claude Code isn't signed in. Sign in, then send again.";
     const rejected = "Claude Code rejected its sign-in. Check that the claude CLI works in a terminal, and your Claude Code gateway or key settings.";
     const expired = 'Please run /login · API Error: 401 {"error":"token expired"} · https://gw.example';
     expect(await ended({}, expired)).toMatchObject({ error: signedOut, rejected: "signIn" });
@@ -193,6 +195,11 @@ describe("Claude through the Agent SDK", () => {
     expect(await ended({ ANTHROPIC_BASE_URL: "" }, "API Error: 401")).toMatchObject({ rejected: "signIn" }); // set but empty is not set
     expect(await ended({ CLAUDE_CODE_USE_BEDROCK: "0" }, "API Error: 401")).toMatchObject({ rejected: "signIn" }); // switched off
     expect(await ended({}, "Not logged in · Please run /login")).toMatchObject({ rejected: "signIn" });
+    // Signed in, with an account that can't use it. A limit that is used up passes: it stays in their words.
+    expect(await ended({}, "Your account does not have access to Claude Code. Please run /login")).toMatchObject({ error: "This account can't use Claude Code. It needs a paid plan.", rejected: "plan" });
+    expect((await ended({}, "You've hit your usage limit. Upgrade to Pro to continue")).rejected).toBeUndefined();
+    // Nor is a paying person told that they need a plan.
+    for (const other of ["Your organization does not have access to Claude. Contact your administrator.", "Your account does not have access to claude-opus-4-1", "This model requires a Max plan", "Usage limit reached. More usage requires a Max plan"]) expect((await ended({}, other)).rejected, other).not.toBe("plan");
     // A gateway's words for a model it doesn't have (this PC's), and Claude's own.
     for (const none of ["API Error: 400 unknown provider for model claude-nope-9", "There's an issue with the selected model (claude-nope-9). It may not exist or you may not have access to it."]) {
       expect(await ended({ ANTHROPIC_BASE_URL: "x" }, none)).toMatchObject({ error: "The model Claude Nope 9 isn't available to Claude Code here. Choose another model, then send again.", rejected: "model" });

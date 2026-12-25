@@ -176,7 +176,7 @@ describe("Transform and keyframes in Properties (17F)", () => {
     await user.type(field("Scale in percent"), "70");
     act(() => store.setState({ picking: { kind: "clip" } as never }));
     await user.tab();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Finish or cancel picking for the agent");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Finish or cancel picking for the chat");
     expect(field("Scale in percent")).toHaveValue("70");
     act(() => store.setState({ picking: null }));
     // Another project that has a clip of the same name.

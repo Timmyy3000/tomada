@@ -7,12 +7,10 @@ import { useLayout } from "../../app/layout/store";
 import { IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
 import { groupKey, merged } from "../../domain/agentWork";
-import { whoOf } from "../../domain/history";
 import type { LayerBar } from "../../domain/layers";
 import { formatCompact } from "../../domain/time";
 import type { Frames } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
-import { ClaudeMark, CodexMark } from "../settings/providerMarks";
 import { closeAgentWork, INK_MS, shortName, showAgain, useAgentWork, type Lit, type PlacedTrace, type Step } from "./agentWork";
 import { RULER_HEIGHT, timeToX } from "./timelineMath";
 import css from "./AgentMarks.module.css";
@@ -143,9 +141,8 @@ function Trace({ of: t, heads, left, width }: { of: PlacedTrace; heads: number; 
 type By = string | null | undefined;
 
 function Maker({ by, size }: { by: By; size: number }) {
-  const who = by && whoOf(by);
-  const Mark = !by ? Pencil : who === "claude" ? ClaudeMark : who === "codex" ? CodexMark : Bot;
-  return <Mark size={size} />;
+  const Mark = by ? Bot : Pencil;
+  return <Mark size={size} aria-hidden />;
 }
 /** Nobody is named who isn't known to have made it. */
 const lead = (by: By) => (by ? shortName(by) : by === null ? "Several changes:" : "Changed elsewhere:");
@@ -298,7 +295,7 @@ export function EdgeTab({ scroller, heads, ppf, fps }: { scroller: RefObject<HTM
   return (
     <button type="button" className={css.edge} style={{ top: 42 + RULER_HEIGHT + 2, ...(side === "left" ? { left: heads + 4 } : { right: 14 }) }} data-side={side} aria-label={by ? `Go to where ${shortName(by)} works, ${at}` : `Go to the newest change, ${at}`} onClick={() => showAgain(step.ids, span)}>
       {side === "left" && <ChevronLeft size={14} strokeWidth={2.2} aria-hidden />}
-      <Maker by={by} size={12} />
+      {by ? <b>{shortName(by)}</b> : <Pencil size={12} aria-hidden />}
       <span>{at}</span>
       {side === "right" && <ChevronRight size={14} strokeWidth={2.2} aria-hidden />}
     </button>

@@ -8,7 +8,8 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { ProviderEvent } from "../../agent-host/events";
 import { modelName } from "../../agent-host/modelName";
-import type { BroughtStep, TomadaClient } from "../adapter/client";
+import { ownDefault } from "../adapter/agent";
+import type { BroughtStep, ChatProgram, TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
@@ -68,6 +69,8 @@ const savedRows = (project: Id) => {
 /** The in-app agent's providers (decision 0041). Each is used only once connected in Settings (24B), kept across launches. */
 export type AgentProviderId = "claude" | "codex";
 export const PROVIDERS_KEY = "tomada.providers";
+/** The first start was skipped. */
+export const FIRST_KEY = "tomada.firstStart";
 export type AgentProviders = Record<AgentProviderId, { connected: boolean; signedOut: boolean }>;
 function savedProviders(): AgentProviders {
   let on: Partial<Record<AgentProviderId, unknown>> = {};
@@ -99,6 +102,13 @@ function savedModel(): ModelChoice | null {
     return null;
   }
 }
+/** `media` with what was just linked: one that was there already can have been missing, and be found by this. */
+const withMedia = (media: MediaAsset[], linked: MediaAsset[]): MediaAsset[] => {
+  const now = new Map(linked.map((m) => [m.id, m]));
+  const was = media.map((m) => now.get(m.id) ?? m);
+  for (const m of media) now.delete(m.id);
+  return [...was, ...now.values()];
+};
 /** Each provider's own list, once it has come. */
 /** How often an answer being written is shown anew. */
 const AGENT_TEXT_MS = 50;
@@ -106,16 +116,17 @@ const AGENT_TEXT_MS = 50;
 type ModelCatalog = Partial<Record<AgentProviderId, AgentModel[]>>;
 /**
  * The models the composer offers: those of connected providers, by provider. Without its list a provider offers its
- * own default, and the model the user had chosen, which only a list can say is gone. A catalog not from the agent
+ * own default, and the models the user had chosen (saved, and in this film), which only a list can say is gone. A catalog not from the agent
  * host (demo) is shown as it is.
  */
-export function agentView(all: AgentConnection, providers: AgentProviders, catalog: ModelCatalog = {}, choice: ModelChoice | null = null): AgentConnection {
+export function agentView(all: AgentConnection, providers: AgentProviders, catalog: ModelCatalog = {}, ...choices: (Pick<ModelChoice, "id" | "label"> | null | undefined)[]): AgentConnection {
   if (!all.installed) return all;
   const models = all.models.flatMap((own) => {
     const p = providerOf(own.id);
     if (!p) return [own];
     if (!providers[p].connected) return [];
-    const kept = choice && choice.id !== own.id && providerOf(choice.id) === p ? [{ id: choice.id, label: choice.label, provider: own.provider, efforts: [], ...(exactModel(choice.id) ? { detail: exactModel(choice.id)! } : {}) }] : [];
+    const theirs = choices.filter((c, i) => !!c && c.id !== own.id && providerOf(c.id) === p && choices.findIndex((o) => o?.id === c.id) === i) as Pick<ModelChoice, "id" | "label">[];
+    const kept = theirs.map((c) => ({ id: c.id, label: c.label, provider: own.provider, efforts: [], ...(exactModel(c.id) ? { detail: exactModel(c.id)! } : {}) }));
     return catalog[p] ?? [own, ...kept];
   });
   return { ...all, status: models.length ? "connected" : "disconnected", models };
@@ -202,6 +213,9 @@ export interface EditorState {
   /** Counts engine restarts, so what holds the old engine (the live-refresh watch) is set up again. */
   engineEpoch: number;
   recents: RecentProject[];
+  /** Nothing was done here yet: Home asks what to do first. Never for someone who has opened a film or set up the chat. */
+  firstStart: boolean;
+  skipFirstStart(): void;
   homeError: string | null;
   lastImport: ImportResult | null;
   busy: string | null;
@@ -319,6 +333,12 @@ export interface EditorActions {
   openSettings(page?: SettingsPage): void;
   /** Settings > Providers: use a provider in Tomada, or stop (Tomada only; the CLI stays signed in). */
   setProviderConnected(provider: AgentProviderId, connected: boolean): void;
+  /** What was heard last of the chat's two programs on this computer, project or not. */
+  programs: Partial<Record<AgentProviderId, ChatProgram>>;
+  /** Asks this computer for one of them, and hears that it was installed or signed in since. Null when it can't be asked. */
+  lookAt(provider: AgentProviderId): Promise<ChatProgram | null>;
+  /** The chat was set up with this provider: it is used from here on, by the open film's chat too. */
+  chatIsReady(provider: AgentProviderId): void;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -615,8 +635,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     const mergeImport = (projectId: Id, result: ImportResult): ImportResult => {
       set((s) => {
         if (s.project?.id !== projectId) return {};
-        const have = new Set(s.project.media.map((m) => m.id));
-        return { project: { ...s.project, media: [...s.project.media, ...result.imported.filter((m) => !have.has(m.id))] }, lastImport: result };
+        return { project: { ...s.project, media: withMedia(s.project.media, result.imported) }, lastImport: result };
       });
       return result;
     };
@@ -709,7 +728,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       }
       // Picking is never an edit; ignore stray edit requests until it ends.
       if (get().picking) {
-        tell?.("Finish or cancel picking for the agent, then save it again.");
+        tell?.("Finish or cancel picking for the chat, then save it again.");
         return false;
       }
       let op = asked;
@@ -894,7 +913,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // The engine may rename clip ids, so select what is new rather than the planned ids.
       const old = new Set(before.clips.map((c) => c.id));
       const added = after.clips.filter((c) => !old.has(c.id)).map((c) => c.id);
-      get().selectClips(added);
+      // One thing just placed is likely changed next. Several would all go with the next Delete.
+      get().selectClips(assets.length === 1 ? added : []);
       return added;
     };
     /** The installed providers of the open project's agent host, before Settings' connections filter them. */
@@ -911,9 +931,9 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       save(PROVIDERS_KEY, JSON.stringify({ claude: providers.claude.connected, codex: providers.codex.connected }));
       if (!allAgents) return set({ agentProviders: providers });
       const choice = savedModel();
-      const connection = agentView(allAgents, providers, catalog, choice);
-      const { models } = connection;
       const chosen = get().modelId;
+      const connection = agentView(allAgents, providers, catalog, choice, get().connection?.models.find((m) => m.id === chosen));
+      const { models } = connection;
       const owner = providerOf(chosen);
       // A row from its provider's list says which efforts there are, none included; a placeholder doesn't know.
       const listed = (m: AgentModel) => !allAgents?.installed || !!catalog[providerOf(m.id)!];
@@ -949,10 +969,40 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (list?.length) catalog[p] = list;
           set((s) => ({ modelLists: { ...s.modelLists, [p]: list?.length ? "ready" : "failed" } }));
           showAgents(get().agentProviders);
+          // Said before the first request, not after it. The list is there: it tells whether a sign-in is needed at all.
+          void get().lookAt(p);
           // The project closed on the way, and its agent host with it: ask the new one's.
           if (!list?.length && get().project?.id !== project.id) loadModels();
         });
       }
+    };
+    /** Hears again who is installed, once `provider` has been since the film was opened. One at a time: it can start the host anew. */
+    let asking: Promise<void> | null = null;
+    const askAgents = (provider: AgentProviderId): Promise<void> =>
+      (asking ??= (async () => {
+        const { project } = get();
+        const mine = session;
+        if (!project) return;
+        const all = await client.agentConnection(project.id);
+        if (mine !== session) return;
+        allAgents = all;
+        showAgents(get().agentProviders, provider);
+        loadModels();
+      })().finally(() => (asking = null)));
+    /** The one the chat was just set up with: taken over whichever was used before, once the film's chat has it. */
+    let wanted: AgentProviderId | null = null;
+    const takeWanted = () => {
+      const own = get().connection?.models.find((m) => m.isDefault && providerOf(m.id) === wanted);
+      if (!own) return;
+      if (providerOf(get().modelId) !== wanted) get().setModel(own.id);
+      wanted = null;
+    };
+    const connect = (provider: AgentProviderId, connected: boolean) => {
+      // Connected again: its list may have changed since.
+      if (connected) delete catalog[provider];
+      showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }, connected ? provider : undefined);
+      if (connected) set({ firstStart: false });
+      loadModels();
     };
     /** The tail of the edit queue. Each step handles its own failures, so the chain never rejects. */
     let queue: Promise<unknown> = Promise.resolve();
@@ -989,6 +1039,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. */
     const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false) => {
       const mine = ++session;
+      wanted = null;
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
       captionAbort = null;
@@ -1010,6 +1061,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       solid.clear();
       set({
         screen: "editor",
+        firstStart: false,
         project,
         // The last project's status (and its Undo) goes with it; a running export's or copy's stays, and its outcome.
         toast: carried(project.id),
@@ -1074,6 +1126,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       engine: { state: "up" },
       engineEpoch: 0,
       recents: [],
+      firstStart: !!client.chatProgram && saved(FIRST_KEY) === null && saved(PROVIDERS_KEY) === null,
+      skipFirstStart: () => {
+        save(FIRST_KEY, "skipped");
+        set({ firstStart: false });
+      },
       homeError: null,
       lastImport: null,
       busy: null,
@@ -1139,10 +1196,37 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       openSettings: (page = "general") => set({ settings: page }),
       setProviderConnected: (provider, connected) => {
-        // Connected again: its list may have changed since.
-        if (connected) delete catalog[provider];
-        showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }, connected ? provider : undefined);
-        loadModels();
+        connect(provider, connected);
+        if (connected) void get().lookAt(provider);
+        else wanted = null;
+      },
+      programs: {},
+      lookAt: async (provider) => {
+        const p = (await client.chatProgram?.(provider).catch(() => null)) ?? null;
+        if (!p) return null;
+        // One that doesn't say this time takes back nothing it said before.
+        const before = get().programs[provider]?.signedIn ?? null;
+        const says = p.installed ? (p.signedIn ?? before) : null;
+        set((s) => ({ programs: { ...s.programs, [provider]: { ...p, signedIn: says } } }));
+        // Its own word on the sign-in, where that is what it runs on. "Yes" takes back only its own "no": one that says
+        // yes and was refused stays signed out.
+        // Codex says no to people with a key or gateway of their own, which only its list tells.
+        const mine = get().agentProviders[provider];
+        const own = provider === "codex" ? (catalog.codex ? catalog.codex.some((m) => m.ownKey) : null) : false;
+        const signedOut = says === false ? (own === null ? mine.signedOut : !own) : before === false && says ? false : mine.signedOut;
+        if (mine.connected && signedOut !== mine.signedOut) set((s) => ({ agentProviders: { ...s.agentProviders, [provider]: { ...mine, signedOut } } }));
+        // Installed since the film was opened.
+        if (p.installed && mine.connected && allAgents?.installed?.[provider] === false) await askAgents(provider);
+        return p;
+      },
+      chatIsReady: (provider) => {
+        connect(provider, true);
+        const saved = savedModel();
+        if (!saved || providerOf(saved.id) !== provider) saveModel(ownDefault(provider), null);
+        // The film's chat heard who is installed before this one was.
+        wanted = provider;
+        if (allAgents?.installed?.[provider] === false) void askAgents(provider).then(takeWanted);
+        else takeWanted();
       },
       loadModels,
       closeSettings: () => set({ settings: null }),
@@ -1344,7 +1428,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
           if (fixed.id !== assetId) {
             // Other contents: the engine added it as new media (or had it already) and the original is unchanged.
             const known = p.media.some((m) => m.id === fixed.id);
-            set((s) => (s.project?.id === p.id && !s.project.media.some((m) => m.id === fixed.id) ? { project: { ...s.project, media: [...s.project.media, fixed] } } : {}));
+            set((s) => (s.project?.id === p.id ? { project: { ...s.project, media: withMedia(s.project.media, [fixed]) } } : {}));
             const still = asset.status === "missing" ? "is still missing" : "still can’t play here";
             say(`${fixed.name} isn’t the same file as ${asset.name}, so ${asset.name} ${still}. ${fixed.name} ${known ? "is already in Media" : "was added to Media"}.`);
             return false;
@@ -1387,7 +1471,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         const chats = [...s.chats, ...[...rooms.values()].flatMap((r) => r.chats)];
         if (s.exporting) return "It waits until your export is done.";
         if (s.projectCopy?.status === "running") return "It waits until your project is copied.";
-        if (chats.some((c) => agentWorking(c.messages))) return "It waits until your agent is done.";
+        if (chats.some((c) => agentWorking(c.messages))) return "It waits until the chat is done.";
         if (s.captionJob?.status === "running") return "It waits until your captions are done.";
         if (s.saveState.kind === "saving") return "It waits until your last change is saved.";
         if (s.saveState.kind === "failed") return "Your last change isn’t saved yet. Save it or undo it first.";
@@ -1744,6 +1828,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setModel: (id) => {
         const model = get().connection?.models.find((m) => m.id === id);
         if (!model) return;
+        // Whatever was to be taken later: this is what they want now.
+        wanted = null;
         const before = get().connection?.models.find((m) => m.id === get().modelId);
         // An effort the user picked carries over; one that was only the last model's default doesn't.
         const picked = get().effort !== (before?.defaultEffort ?? null) ? get().effort : null;
@@ -1803,7 +1889,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         }));
         const projectId = s.project.id;
         const inChat = (fn: (messages: ChatMessage[]) => ChatMessage[]) => inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id ? { ...c, messages: fn(c.messages) } : c)));
-        const apply = (e: ProviderEvent) => inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e) : m)));
+        const apply = (e: ProviderEvent) => inChat((ms) => ms.map((m) => (m.id === message.id && !m.delivery ? { ...m, delivery: "sent" as const } : m.id === reply.id ? applyAgentEvent(m, e, provider) : m)));
         // Text comes in many small pieces: the first shows at once, those that follow together. Whatever else happens
         // shows what is held first, so that nothing is lost or out of order.
         let held: Extract<ProviderEvent, { type: "text.delta" }> | null = null;
@@ -1837,6 +1923,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             inRoom(projectId, (chats) => chats.map((c) => (c.id === chat.id && !c.draft && !c.draftReferences.length ? { ...c, draft: chat.draft, draftReferences: chat.draftReferences } : c)));
           }
         }).finally(release);
+        // Set up while this ran: the film's chat couldn't hear of it then, for that starts its host anew.
+        for (const p of ["claude", "codex"] as const) if (get().agentProviders[p].connected && get().programs[p]?.installed && allAgents?.installed?.[p] === false) void askAgents(p).then(takeWanted);
         if (result.delivered) return;
         // Not sent: the reply goes, and the reason takes its place.
         inChat((ms) => [

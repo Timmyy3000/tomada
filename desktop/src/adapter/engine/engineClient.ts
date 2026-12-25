@@ -622,7 +622,7 @@ export class EngineClient implements TomadaClient {
       case "redo":
         return null;
       case "transcribe":
-        return "Auto captions are coming later. For now, import an SRT file or ask the agent to add captions.";
+        return "Auto captions are coming later. For now, import an SRT file or ask the chat to add captions.";
       case "exportSettings":
         return "The engine exports at the project’s own size, frame rate and format for now.";
       case "exportProject":
@@ -658,7 +658,7 @@ export class EngineClient implements TomadaClient {
   private layersTooOld(): string | null {
     const contract = this.serverInfo?.contract;
     if (!contract || !this.olderThan(LAYERS_SINCE)) return null;
-    return `This Tomada’s engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the agent.`;
+    return `This Tomada’s engine is too old to change text and graphics by hand (it is ${contract}, and that needs ${LAYERS_SINCE}). Update Tomada, or ask the chat.`;
   }
 
   private olderThan(version: string): boolean {
@@ -819,9 +819,33 @@ export class EngineClient implements TomadaClient {
     if (!was) throw new EngineError("not_found", "That media isn’t in this project any more.");
     const rel = relativeTo(this.root, absPath);
     if (rel === null) throw EngineError.own("media", `${basename(absPath)} is outside ${this.root}. Copy it into that folder first.`);
-    const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
-    p.media.set(m.hash, m);
-    return this.asset(m, p);
+    return this.asset(await this.link(p, rel), p);
+  }
+
+  /** Imports of this app's own under way: until one has answered, its notice looks like someone else's. */
+  private linking = 0;
+  /** Where this app linked each file of a project, the last place last: the same file can lie at two. */
+  private readonly linked = new Map<string, Map<string, string[]>>();
+  private linkedIn(rel: string): Map<string, string[]> {
+    let own = this.linked.get(rel);
+    if (!own) this.linked.set(rel, (own = new Map()));
+    return own;
+  }
+  private async link(p: Open, rel: string): Promise<EngineMedia> {
+    this.linking++;
+    try {
+      const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
+      // Read again meanwhile, the project is another object.
+      (this.open.get(p.rel) ?? p).media.set(m.hash, m);
+      p.media.set(m.hash, m);
+      const own = this.linkedIn(p.rel);
+      own.set(m.hash, [...(own.get(m.hash) ?? []).filter((at) => at !== m.path), m.path]);
+      return m;
+    } finally {
+      this.linking--;
+      // What came meanwhile was left: now it can be told whose it is.
+      if (!this.linking) for (const w of this.watches.values()) if (w.media.length) w.changed();
+    }
   }
 
   /** Where `assetId`'s file is, as an absolute path, or null when the project has no such media. */
@@ -842,8 +866,7 @@ export class EngineClient implements TomadaClient {
         continue;
       }
       try {
-        const m = await this.mcp.callTool<EngineMedia>("media_import", { project: p.rel, path: rel });
-        p.media.set(m.hash, m);
+        const m = await this.link(p, rel);
         if (imported.some((a) => a.id === m.hash)) continue;
         imported.push(await this.asset(m, p));
       } catch (e) {
@@ -1191,7 +1214,21 @@ export class EngineClient implements TomadaClient {
     const p = this.open.get(projectId);
     if (!p) return false;
     const w = this.watches.get(projectId);
-    if (w?.live) return w.reload || w.media.length > 0 || (w.notice !== undefined && w.notice.revision > p.head);
+    if (w?.live) {
+      // An import makes no step, so its notice can't say whose it was: this app knows its own by what it linked. All go
+      // or all stay, for the last one about a file counts.
+      const own = this.linkedIn(p.rel);
+      const theirs = w.media.filter((n) => n.removed.length > 0 || n.added.some((m) => !own.get(m.hash)?.includes(m.path)));
+      if (!this.linking) {
+        if (!theirs.length) {
+          w.media = [];
+          for (const [hash, paths] of own) own.set(hash, paths.slice(-1));
+        }
+        // Linked elsewhere since: back where this app had it would be news too.
+        for (const n of theirs) for (const m of n.added) own.delete(m.hash);
+      }
+      return w.reload || (!this.linking && w.media.length > 0) || (w.notice !== undefined && w.notice.revision > p.head);
+    }
     const status = await this.mcp.callTool<EngineStatus>("project_status", { project: p.rel, detail: "full" });
     return status.head_revision !== p.head;
   }
@@ -1433,6 +1470,9 @@ export class EngineClient implements TomadaClient {
     const main = status.branches?.find((b) => b.name === "main");
     p.history = { canUndo: main?.can_undo ?? false, canRedo: main?.can_redo ?? false, ...(main?.undo_label ? { undoLabel: main.undo_label } : {}) };
     p.media = new Map(status.media.map((m) => [m.hash, m]));
+    // Another place now, or gone, by someone else's hand or in another film at this path: no longer this app's.
+    const own = this.linkedIn(p.rel);
+    for (const [hash, paths] of own) if (p.media.get(hash)?.path !== paths.at(-1)) own.delete(hash);
     this.followMoves(p, timeline, moves);
     p.timeline = timeline;
     p.canvas = status.state.canvas;

@@ -194,7 +194,7 @@ export function GainLine({
       })}
     </svg>
     {drag?.kind === "keyed" && (
-      <PointerReadout x={drag.x} y={drag.y} detail="Ask your agent to change it">
+      <PointerReadout x={drag.x} y={drag.y} detail="Ask the chat to change it">
         Keyframes set this volume
       </PointerReadout>
     )}

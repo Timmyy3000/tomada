@@ -14,6 +14,10 @@ import type { RecentProject } from "../../domain/types";
 import { ariaKeys, SYSTEM } from "../../platform";
 import { useEditor, useEditorApi, type Toast } from "../../state/store";
 import { ProgressText, useWork, WorkBar } from "../../app/ActionStatus";
+import { openChatSetup } from "../chat-setup/store";
+import { HelpMenu } from "../help/HelpMenu";
+import { ShortcutsHost } from "../shortcuts/ShortcutsSheet";
+import { FirstStart, HOME_FIRST } from "./FirstStart";
 import { ProjectSettingsDialog } from "./ProjectSettingsDialog";
 import { draftOf, newSettings } from "./projectSettings";
 import { classifyDrag, classifyFiles, relativeDay, type DragVerdict } from "./homeLogic";
@@ -37,6 +41,7 @@ export function Home() {
   const mode = useEditor((s) => s.client.mode);
   const defaultFolder = useEditor((s) => s.client.defaultFolder);
   const canReveal = useEditor((s) => !!s.client.revealPath);
+  const firstStart = useEditor((s) => s.firstStart);
   const agent = useEditor((s) => s.agentProviders.claude.connected || s.agentProviders.codex.connected);
 
   const [query, setQuery] = useState("");
@@ -320,6 +325,7 @@ export function Home() {
 
   return (
     <div className={styles.page}>
+      <ShortcutsHost />
       <header className={styles.top} data-tauri-drag-region>
         <div className={styles.wordmark} role="img" aria-label="Tomada" data-tauri-drag-region="deep">
           <Wordmark />
@@ -350,6 +356,7 @@ export function Home() {
             </>
           )}
           <span className={styles.gear}>
+            <HelpMenu />
             <SettingsButton />
           </span>
         </div>
@@ -360,7 +367,9 @@ export function Home() {
         <DropState verdict={drag} />
       ) : (
         <OverlayScroll as="main" wrapperClassName={styles.surfaceWrap} className={styles.surface}>
-          {recents.length === 0 ? (
+          {recents.length === 0 && firstStart ? (
+            <FirstStart onChooseFiles={chooseMedia} waiting={waiting} />
+          ) : recents.length === 0 ? (
             <section className={styles.empty} aria-labelledby="empty-heading" {...waiting}>
               <Clapperboard size={36} strokeWidth={1.3} aria-hidden />
               <h1 id="empty-heading" className={styles.title}>
@@ -368,7 +377,7 @@ export function Home() {
               </h1>
               <p>Several files become one project, ready to cut.</p>
               <div className={styles.emptyButtons}>
-                <Button variant="primary" onClick={chooseMedia}>
+                <Button id={HOME_FIRST} variant="primary" onClick={chooseMedia}>
                   Choose files
                 </Button>
                 <Button id="home-new-project" onClick={() => setDialogOpen(true)} aria-keyshortcuts={ariaKeys("Ctrl+N")}>
@@ -380,9 +389,8 @@ export function Home() {
               </div>
               {!agent && (
                 <div className={styles.agent}>
-                  <span>Want an agent to edit with you?</span>
-                  <Button variant="quiet" onClick={() => api.getState().openSettings("providers")}>
-                    Connect Claude Code or Codex
+                  <Button variant="quiet" onClick={() => openChatSetup()}>
+                    Set up the chat
                   </Button>
                 </div>
               )}

@@ -1,16 +1,16 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Bot, ChevronRight, X } from "lucide-react";
+import { ChevronRight, X } from "lucide-react";
 import { HISTORY_LIST_ID, toggleHistory } from "../../app/layout/commands";
 import { useHeaderSlots } from "../../app/layout/headerSlots";
 import { isVisible } from "../../app/layout/model";
 import { useLayout } from "../../app/layout/store";
 import { Button, IconButton } from "../../components/Button";
 import { OverlayScroll } from "../../components/OverlayScroll";
-import { difference, inFilm, inWords, linesOf, requestsOf, rowName, whoName, whoOf, type HistoryRow, type Who } from "../../domain/history";
+import { difference, inFilm, inWords, linesOf, requestsOf, rowName, whoName, whoOf, type HistoryRow } from "../../domain/history";
 import { useEditor, useEditorApi } from "../../state/store";
 import { relativeDay } from "../home/homeLogic";
-import { ClaudeMark, CodexMark } from "../settings/providerMarks";
+import { shortName } from "../timeline/agentWork";
 import { useSteps } from "./useSteps";
 import styles from "./HistoryPanel.module.css";
 
@@ -254,8 +254,6 @@ export function HistoryPanel() {
 
 const idOf = (key: string) => `history-${key}`;
 
-const MARK: Record<Exclude<Who, "you">, typeof ClaudeMark> = { claude: ClaudeMark, codex: CodexMark, agent: ({ size = 14 }) => <Bot size={size} aria-hidden /> };
-
 const Row = memo(function Row({
   item,
   now,
@@ -287,8 +285,7 @@ const Row = memo(function Row({
 }) {
   const step = item.steps[0]!;
   const n = item.steps.length;
-  const who = whoOf(step.author);
-  const Mark = who === "you" || step.kind === "create" ? null : MARK[who];
+  const by = item.child || step.kind === "create" || whoOf(step.author) === "you" ? null : shortName(step.author!);
   const time = step.at === undefined ? "" : new Date(step.at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   const count = n > 1 ? `${held > 0 && held < n ? `${held} of ` : ""}${n} edits` : "";
   const said = [item.name, count, step.kind === "create" ? "" : whoName(step), time, held === 0 ? "undone" : here ? "the film is here" : ""].filter(Boolean).join(", ");
@@ -321,7 +318,6 @@ const Row = memo(function Row({
         onPointerEnter={() => act.point(item)}
         onClick={() => act.press(item)}
       >
-        {!item.child && <span className={styles.mark}>{Mark && <Mark size={14} />}</span>}
         <span className={styles.name}>{item.name}</span>
         {n > 1 && (
           <>
@@ -329,6 +325,7 @@ const Row = memo(function Row({
             <ChevronRight size={14} className={styles.arrow} aria-hidden />
           </>
         )}
+        {by && <span className={styles.by}>{by}</span>}
         <span className={styles.when}>{held === 0 ? "Undone" : time}</span>
         {!here && (
           <button

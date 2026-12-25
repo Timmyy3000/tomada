@@ -273,23 +273,30 @@ class ClaudeSession implements AgentSession {
 
 export class ClaudeProvider implements AgentProvider {
   readonly id = "claude" as const;
+  /** One that can't be started (`startable`) is as good as none: the page looks again for another, and leads to the setup. */
   get installed(): boolean {
-    return this.executable !== null;
+    const found = this.found();
+    return found !== null && !/\.cmd$/i.test(found ?? "");
   }
   constructor(
     private readonly run: QueryFn,
     /** The installed Claude to run. Null when it isn't installed; undefined only in tests, for the SDK's own copy. */
-    private readonly executable?: string | null,
+    private readonly executable?: string | null | (() => string | null),
     /** Read at each open, so a sign-in the user changes is picked up by the next chat. */
     private readonly env: () => Record<string, string | undefined> = claudeEnv,
   ) {}
 
+  private found(): string | null | undefined {
+    return typeof this.executable === "function" ? this.executable() : this.executable;
+  }
+
   /** The program to start, or why there is none. */
   private startable(): string | undefined {
-    if (this.executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
+    const executable = this.found();
+    if (executable === null) throw new Error("Claude Code isn't installed (not found on PATH).");
     // A script that leads to no program (shim.ts): a Claude from before it was one, or one put there in a way unknown here.
-    if (/\.cmd$/i.test(this.executable ?? "")) throw new Error("Tomada can't start this Claude Code. Update it, or install it with Anthropic's own installer, then try again.");
-    return this.executable;
+    if (/\.cmd$/i.test(executable ?? "")) throw new Error("Tomada can't start this Claude Code. Update it, or install it with Anthropic's own installer, then try again.");
+    return executable;
   }
 
   /** Asked of a query that is never sent a message: it starts Claude, which answers from its own settings, and stops. */

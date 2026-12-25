@@ -1,0 +1,46 @@
+/* Setting up the chat: three steps in one window, each with what to do and how far it is. */
+.setup { padding-bottom: 2px; }
+.setup h3 { margin: 0; font-size: 15px; line-height: 22px; font-weight: var(--weight-semibold); }
+.fine { margin: 4px 0 0; color: var(--color-text-muted); line-height: 19px; }
+.left { margin-inline-end: auto; }
+
+.steps { display: flex; align-items: center; gap: var(--space-8); margin: 0 0 18px; padding: 0; color: var(--color-text-dim); list-style: none; }
+.step { display: flex; align-items: center; gap: 7px; }
+.step > span:first-child { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 10px; background: var(--color-field); color: var(--color-text-muted); font-size: 11.5px; font-weight: var(--weight-semibold); }
+.step[data-state="now"] { color: var(--color-text); font-weight: var(--weight-semibold); }
+.step[data-state="now"] > span:first-child { background: var(--color-primary); color: var(--color-on-primary); }
+.step[data-state="done"] > span:first-child { background: none; color: var(--color-ok); }
+.between { flex: 0 0 22px; height: 1px; background: var(--color-control-border); }
+
+.choices { display: flex; flex-direction: column; gap: var(--space-8); margin: 14px 0 12px; }
+.choice { display: flex; gap: 14px; padding: 14px 16px; border-radius: 12px; background: var(--color-raised); line-height: 19px; cursor: pointer; }
+.choice:has(:checked) { background: var(--color-selected); box-shadow: inset 0 0 0 1.5px var(--color-accent); }
+.choice input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--color-accent); }
+.choice strong { font-size: 14.5px; font-weight: var(--weight-semibold); }
+.by { color: var(--color-text-muted); }
+.needs { display: block; margin-top: 3px; }
+.there { flex: none; margin-inline-start: auto; color: var(--color-ok); font-size: 12px; font-weight: var(--weight-semibold); }
+
+.todo { display: flex; flex-direction: column; gap: 14px; margin: 14px 0 0; padding: 0; counter-reset: todo; list-style: none; }
+.todo > li { position: relative; padding-inline-start: 34px; line-height: 22px; counter-increment: todo; }
+.todo > li::before { content: counter(todo); position: absolute; left: 0; top: 0; width: 22px; border-radius: 11px; background: var(--color-field); color: var(--color-text-muted); font-size: 12px; font-weight: var(--weight-semibold); text-align: center; }
+.todo kbd { display: inline-block; min-width: 20px; padding: 0 6px; box-sizing: border-box; border-radius: 5px; background: var(--color-field); font: inherit; font-size: 11.5px; line-height: 20px; font-weight: var(--weight-semibold); text-align: center; }
+.todo strong { font-weight: var(--weight-semibold); }
+.line { display: flex; align-items: center; gap: var(--space-8); margin-top: 6px; padding: 5px 5px 5px 12px; border-radius: var(--radius-control); background: var(--color-canvas); box-shadow: inset 0 0 0 1px var(--color-control-border); }
+.line code { flex: 1; min-width: 0; font: 500 12.5px/18px Consolas, Menlo, monospace; overflow-wrap: anywhere; }
+
+.now { display: flex; align-items: center; gap: 10px; margin-top: 18px; padding: 12px 14px; border-radius: 10px; background: var(--color-raised); color: var(--color-text-muted); line-height: 18px; }
+.now strong { color: var(--color-text); font-weight: var(--weight-semibold); }
+.now[data-kind="ok"], .now[data-kind="ok"] strong { color: var(--color-ok); }
+.now[data-kind="help"] { align-items: flex-start; }
+.now > svg { flex: none; }
+.now[data-kind="help"] > svg { margin-top: 1px; color: var(--color-warning); }
+.own { margin: var(--space-12) 0 0; color: var(--color-text-muted); line-height: 19px; }
+.link { padding: 0; border: 0; background: none; color: var(--color-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.spin { flex: none; width: 15px; height: 15px; box-sizing: border-box; border: 2px solid var(--color-switch-off); border-top-color: var(--color-text); border-radius: 50%; animation: turn 0.9s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+
+.says { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-8); margin: 14px 0 12px; padding: 0; list-style: none; }
+.says li { padding: 9px 13px; border-radius: 12px; background: var(--color-control); font-size: 14px; line-height: 20px; }
+.problem { margin: 12px 0 0; color: var(--color-error); }

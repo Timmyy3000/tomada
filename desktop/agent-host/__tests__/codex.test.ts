@@ -159,7 +159,7 @@ describe("Codex through codex app-server", () => {
     };
     const proxy = { model_provider: "proxy", model_providers: { proxy: { env_key: "SOME_KEY" }, other: {} } };
     const bare = "unexpected status 401 Unauthorized";
-    expect(await ended({}, bare)).toMatchObject({ error: "Codex isn't signed in. Sign in with the Codex CLI, then send again.", rejected: "signIn" });
+    expect(await ended({}, bare)).toMatchObject({ error: "Codex isn't signed in. Sign in, then send again.", rejected: "signIn" });
     expect((await ended({ ...proxy, model_provider: "other" }, bare)).rejected).toBe("signIn"); // another provider's key
     expect((await ended(proxy, bare)).rejected).toBe("key");
     expect((await ended({}, "Not logged in")).rejected).toBe("signIn");
@@ -249,6 +249,13 @@ describe("Codex's models", () => {
     expect(codex.sent.filter((m) => m.method === "model/list").map((m) => m.params)).toEqual([{ cursor: null, includeHidden: false }, { cursor: "p2", includeHidden: false }]);
     expect(codex.sent.some((m) => m.method === "thread/start")).toBe(false);
     expect(codex.killed()).toBe(true);
+  });
+
+  it("says of each model that it runs on something of the user's own, also a local one without a key", async () => {
+    const own = async (config: Record<string, unknown>) => (await new CodexProvider(() => fakeCodex(undefined, undefined, config, { "": { data: [row("gpt-a")], nextCursor: null } }).proc).models("C:/work", new AbortController().signal)).every((m) => m.ownKey);
+    expect(await own({ model_provider: "local", model_providers: { local: {} } })).toBe(true);
+    expect(await own({ model_provider: "openai" })).toBe(false);
+    expect(await own({})).toBe(false);
   });
 
   it("stops at a page that comes round again, and refuses a version it wasn't checked with", async () => {

@@ -35,7 +35,7 @@ async function setup(client = new DropClient()) {
 const end = (store: Awaited<ReturnType<typeof setup>>["store"]) => Math.max(...store.getState().project!.sequence.clips.map((c) => c.start + c.duration));
 
 describe("files dropped from the OS on the timeline", () => {
-  it("imports them, then places what was imported back to back as one undoable edit, and selects it", async () => {
+  it("imports them, then places what was imported back to back as one undoable edit, and selects none of several: the next Delete would take them all", async () => {
     const { store } = await setup();
     const at = end(store) + FPS;
     const before = store.getState().project!.sequence.clips.length;
@@ -43,7 +43,7 @@ describe("files dropped from the OS on the timeline", () => {
     const s = store.getState();
     expect(s.project!.media.map((m) => m.id)).toEqual(expect.arrayContaining(["m-drop-0", "m-drop-1"]));
     expect(ids).not.toBeNull();
-    expect(s.selectedClipIds).toEqual(ids);
+    expect(s.selectedClipIds).toEqual([]);
     const placed = s.project!.sequence.clips.filter((c) => ids!.includes(c.id));
     const pictures = placed.filter((c) => c.trackId.includes("v")).sort((x, y) => x.start - y.start);
     expect(pictures.map((c) => [c.assetId, c.start])).toEqual([
@@ -53,6 +53,24 @@ describe("files dropped from the OS on the timeline", () => {
     expect(s.toast).toMatchObject({ text: expect.stringMatching(/^Added 2 clips at /), undoable: true });
     await store.getState().undo();
     expect(store.getState().project!.sequence.clips).toHaveLength(before);
+  });
+
+  it("selects a single one", async () => {
+    const { store } = await setup();
+    const ids = await store.getState().dropFilesOnTimeline(["C:\\clips\\a.mp4"], end(store) + FPS);
+    expect(ids).not.toBeNull();
+    expect(store.getState().selectedClipIds).toEqual(ids);
+  });
+
+  it("finds a missing file again that is imported from its new place", async () => {
+    const { store, client } = await setup();
+    const lost = store.getState().project!.media[0]!;
+    store.setState((s) => ({ project: { ...s.project!, media: s.project!.media.map((m) => (m.id === lost.id ? { ...m, status: "missing" as const } : m)) } }));
+    const before = store.getState().project!.media.length;
+    client.imports = async () => ({ imported: [{ ...lost, status: "ready" as const }], rejected: [] });
+    await store.getState().importDroppedPaths(["C:\\new\\place.mp4"]);
+    expect(store.getState().project!.media).toHaveLength(before);
+    expect(store.getState().project!.media.find((m) => m.id === lost.id)!.status).toBe("ready");
   });
 
   it("places nothing and says why when no file was imported", async () => {

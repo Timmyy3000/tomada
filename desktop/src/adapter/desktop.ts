@@ -1,10 +1,10 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { AgentLink, type ProviderEvent } from "./agent";
-import type { AgentSendResult, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
+import type { AgentSendResult, ChatProgram, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { ENGINE_BUILD } from "./host/engineVersion";
-import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
+import { chatProgram, host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine, spawnLiveEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
@@ -68,9 +68,19 @@ export class DesktopEngineClient extends EngineClient {
   private readonly startLive: (() => Promise<LiveTransport>) | undefined;
   private readonly agent: AgentLink;
 
+  chatProgram(provider: "claude" | "codex"): Promise<ChatProgram> {
+    return chatProgram(provider);
+  }
+
   /** Not before a project is open: the agent works in the open project's folder, one host per folder. */
-  override agentConnection(projectId?: string): Promise<AgentConnection> {
-    return projectId ? this.agent.connection(this.projectFile(projectId)) : Promise.resolve({ status: "disconnected", models: [] });
+  override async agentConnection(projectId?: string): Promise<AgentConnection> {
+    if (!projectId) return { status: "disconnected", models: [] };
+    const file = this.projectFile(projectId);
+    const all = await this.agent.connection(file);
+    // The host looks on the PATH it was started with. One installed since can be on the PATH of now alone.
+    const missing = (["claude", "codex"] as const).filter((p) => all.installed?.[p] === false);
+    const there = await Promise.all(missing.map((p) => this.chatProgram(p).then((x) => x.installed, () => false)));
+    return there.includes(true) && this.agent.renew(file) ? this.agent.connection(file) : all;
   }
 
   agentModels(projectId: string, provider: "claude" | "codex"): Promise<AgentModel[] | null> {

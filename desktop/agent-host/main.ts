@@ -16,12 +16,12 @@ import { programOf } from "./shim";
  */
 
 /** The first of `names` on PATH, as Windows or a shell would find it, but only in whole paths: any other is the project's folder. */
-export function onPath(names: string[], path = process.env.PATH ?? ""): string | null {
+export function onPath(names: string[], fits: (file: string) => boolean = () => true, path = process.env.PATH ?? ""): string | null {
   for (const dir of path.split(delimiter)) {
     if (!isAbsolute(dir)) continue;
     for (const name of names) {
       const p = join(dir, name);
-      if (existsSync(p)) return p;
+      if (existsSync(p) && fits(p)) return p;
     }
   }
   return null;
@@ -45,15 +45,21 @@ if (!root || problem) {
   process.exit(2);
 }
 
+/** Both are looked for each time: people install them while Tomada runs, from the chat's own setup. */
+
 /** The installed Claude: claude on PATH (TOMADA_CLAUDE in development). Never the SDK's own copy. */
-const claudeFound = devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
-const claudeExe = claudeFound && programOf(claudeFound);
+const claudeExe = () => {
+  const names = windows ? ["claude.exe", "claude.cmd"] : ["claude"];
+  // One that can be started, also where an old one from npm that can't stands before it on the PATH.
+  const found = devEnv("TOMADA_CLAUDE") ?? onPath(names, (p) => !/\.cmd$/i.test(programOf(p))) ?? onPath(names);
+  return found && programOf(found);
+};
 
 /** The installed Codex: TOMADA_CODEX, or codex on PATH. */
-const codexExe = devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
+const codexExe = () => devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
 
 function startCodex(): CodexProcess {
-  const exe = codexExe;
+  const exe = codexExe();
   if (!exe) throw new Error("Codex isn't installed (not found on PATH).");
   // An npm install is a .cmd shim, which only a shell runs: quoted, for a path with spaces. The arguments are fixed.
   const shim = windows && exe.toLowerCase().endsWith(".cmd");
@@ -88,7 +94,7 @@ const out = (o: HostOutput) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const bridge = new McpBridge(out);
 await bridge.listen();
 const host = new AgentHost(
-  { claude: new ClaudeProvider(query, devEnv("TOMADA_CLAUDE_BUNDLED") === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, codexExe !== null) },
+  { claude: new ClaudeProvider(query, devEnv("TOMADA_CLAUDE_BUNDLED") === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, () => codexExe() !== null) },
   out,
   // Each session gets its own endpoint from the bridge.
   { cwd: root, mcp: null },

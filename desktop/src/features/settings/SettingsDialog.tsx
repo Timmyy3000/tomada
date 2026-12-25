@@ -1,5 +1,5 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { Activity, Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
+import { Activity, Clapperboard, Info, Keyboard, MessageSquare, Palette as PaletteIcon, Search, X } from "lucide-react";
 import { COMPUTER } from "../../platform";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
@@ -22,7 +22,7 @@ import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Short
 import { relativeDay } from "../home/homeLogic";
 import { Monitoring } from "./Monitoring";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
-import { ClaudeMark, CodexMark } from "./providerMarks";
+import { openChatSetup } from "../chat-setup/store";
 import { dropUpdate, install, learnPossible, look, setAuto, update, useDailyLook, useNewer, useUpdates } from "./updates";
 import styles from "./SettingsDialog.module.css";
 
@@ -54,7 +54,7 @@ export function SettingsHost() {
 
 const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
   { id: "general", label: "General", icon: PaletteIcon },
-  { id: "providers", label: "Agent", icon: Sparkles },
+  { id: "providers", label: "Chat", icon: MessageSquare },
   { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
   { id: "monitoring", label: "Monitoring", icon: Activity },
   { id: "about", label: "About", icon: Info },
@@ -454,54 +454,69 @@ function NewProjectsFolder() {
   );
 }
 
-const PROVIDERS: { id: AgentProviderId; mark: typeof CodexMark; install: string }[] = [
-  { id: "claude", mark: ClaudeMark, install: "Install Claude Code from Anthropic" },
-  { id: "codex", mark: CodexMark, install: "Install Codex from OpenAI" },
-];
+const PROVIDERS: AgentProviderId[] = ["claude", "codex"];
 
 /**
  * Settings > Providers (24B, C, M): Tomada uses the providers installed and signed in on this PC, never a key of its
- * own, and never opens a login itself (decision 0041). Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
+ * own, and never opens a login itself (decision 0041): the setup says how. Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
  */
 function Providers() {
   const installed = useEditor((s) => s.connection?.installed);
   const providers = useEditor((s) => s.agentProviders);
   const setConnected = useEditor((s) => s.setProviderConnected);
+  const programs = useEditor((s) => s.programs);
+  const ownKey = useEditor((s) => !!s.connection?.models.some((m) => m.ownKey));
+  const api = useEditorApi();
+  const [looked, setLooked] = useState(false);
+  // Also without a project, and again when the person comes back from installing one or signing in.
+  useEffect(() => {
+    const look = () => void Promise.all(PROVIDERS.map((id) => api.getState().lookAt(id))).then(() => setLooked(true));
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [api]);
   return (
     <>
       <ul className={styles.providers}>
-        {PROVIDERS.map(({ id, mark: Mark, install }) => {
+        {PROVIDERS.map((id) => {
           const label = PROVIDER_LABEL[id];
-          const { connected, signedOut } = providers[id];
-          // Unknown until a project has started the agent host: then only what Tomada itself holds is shown.
-          const missing = installed?.[id] === false;
-          const status = missing ? "Not installed" : !connected ? "Not connected" : signedOut ? "Not signed in" : "Connected";
-          const tone = status === "Connected" ? "ok" : status === "Not connected" ? undefined : "warn";
+          const { connected } = providers[id];
+          // Codex says no to people with a key or gateway of their own. In a film its list tells; else both are said.
+          const unsure = id === "codex" && programs.codex?.signedIn === false && !providers.codex.signedOut && !ownKey;
+          const signedOut = providers[id].signedOut || (connected && unsure);
+          const there = programs[id]?.installed ?? installed?.[id];
+          const looking = there === undefined && !looked;
+          const missing = there === false;
+          const status = looking ? "Looking for it…" : missing ? "Not installed" : !connected ? "Not connected" : signedOut ? (unsure ? "Not signed in, unless it uses a key of your own" : "Not signed in") : "Connected";
+          const tone = status === "Connected" ? "ok" : looking || status === "Not connected" ? undefined : "warn";
           return (
             <li key={id} className={styles.provider}>
-              <span className={styles.mark}>
-                <Mark size={20} />
-              </span>
               <span className={styles.providerText}>
                 <span className={styles.providerName}>{label}</span>
                 <span className={styles.providerStatus} data-tone={tone}>
                   {status}
                 </span>
               </span>
-              {missing ? (
-                <span className={styles.note}>{install}</span>
+              {looking ? null : missing ? (
+                <Button aria-label={`Set up ${label}`} onClick={() => openChatSetup({ provider: id })}>
+                  Set up
+                </Button>
               ) : !connected ? (
                 <Button aria-label={`Connect ${label}`} onClick={() => setConnected(id, true)}>
                   Connect
                 </Button>
-              ) : signedOut ? (
-                <span className={styles.note}>Sign in with the {label} CLI</span>
               ) : (
                 <>
-                  <span id={`${id}-only`} className={styles.note}>
-                    Tomada only
-                  </span>
-                  <Button aria-label={`Disconnect ${label}`} aria-describedby={`${id}-only`} onClick={() => setConnected(id, false)}>
+                  {signedOut ? (
+                    <Button aria-label={`Sign in to ${label}`} onClick={() => openChatSetup({ provider: id })}>
+                      Sign in
+                    </Button>
+                  ) : (
+                    <span id={`${id}-only`} className={styles.note}>
+                      Tomada only
+                    </span>
+                  )}
+                  <Button aria-label={`Disconnect ${label}`} aria-describedby={signedOut ? undefined : `${id}-only`} onClick={() => setConnected(id, false)}>
                     Disconnect
                   </Button>
                 </>
@@ -510,7 +525,7 @@ function Providers() {
           );
         })}
       </ul>
-      <p className={styles.lead}>Connect a provider here. Choose its model in the Agent panel.</p>
+      <p className={styles.lead}>The chat works with the ones connected here. Choose the model in the chat.</p>
     </>
   );
 }

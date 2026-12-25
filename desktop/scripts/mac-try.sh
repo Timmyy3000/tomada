@@ -57,14 +57,27 @@ osascript -e 'tell application "System Settings" to quit' 2>/dev/null; pkill -f 
 # What Open Anyway leaves behind; a machine can't type the password it asks for.
 xattr -dr com.apple.quarantine "$app"
 
-echo "== 3. agents, as people install them"
-npm install --global --silent --prefix "$HOME/.npm-global" @openai/codex@0.179.0; echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
-curl -fsSL https://claude.ai/install.sh | bash > /dev/null 2>&1; ls -l ~/.local/bin/claude ~/.npm-global/bin/codex
-echo "PATH an app gets: $(launchctl getenv PATH || true)"
-
 echo "== 2. a film"
 mkdir -p ~/Documents/Tomada
 limited 120 python3 "$repo/desktop/scripts/mac-film.py" "$app" ~/Documents/Tomada/trial; ls ~/Documents/Tomada/trial
+echo "== the first start"
+begin "$app"; shot first-start; check "it asks what to do first" "ax dump | grep -q 'What would you like to do first'"
+ax press "Set Up the Chat…"; sleep 2; shot help-set-up-the-chat; check "the Help menu leads to the chat's setup" "ax dump | grep -q 'The chat works with one of these two'"
+keys 'key code 53'; sleep 1; ax press "Keyboard Shortcuts"; sleep 2; shot help-shortcuts; keys 'key code 53'; sleep 1; ax press Skip; sleep 1; shot home-after-skip
+check "Skip leads Home" "ax dump | grep -q 'Drop videos to start'"; quit
+
+echo "== 3. the chat, set up as people do it"
+begin ~/Documents/Tomada/trial/"First film.toma"; shot chat-empty; ax press "Set up the chat"; sleep 3; shot setup-choose; ax press Continue; sleep 4; shot setup-install; ax dump > "$shots/ax-setup.txt"
+check "nothing is there, so it says how to install it" "grep -q 'Install Claude Code' '$shots/ax-setup.txt'"
+curl -fsSL https://claude.ai/install.sh | bash > /dev/null 2>&1; sleep 10; shot setup-sign-in
+check "it is noticed though Tomada was running" "ax dump | grep -q 'Sign in to Claude'"
+# A stand-in that says it is signed in: nobody signs in here.
+mv ~/.local/bin/claude ~/claude.kept; printf '#!/bin/sh\n[ "$1" = --version ] && echo "2.1.358 (Claude Code)"\nexit 0\n' > ~/.local/bin/claude; chmod +x ~/.local/bin/claude; sleep 6; shot setup-ready
+check "and so is the sign-in" "ax dump | grep -q 'The chat is ready'"
+ax press Done; mv ~/claude.kept ~/.local/bin/claude; sleep 1; quit; rm -f "$log"
+npm install --global --silent --prefix "$HOME/.npm-global" @openai/codex@0.179.0; echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.zshrc
+ls -l ~/.local/bin/claude ~/.npm-global/bin/codex; echo "PATH an app gets: $(launchctl getenv PATH || true)"
+
 begin "$app"; shot home; ax dump | head -60
 osascript -e 'tell application "System Events" to get {name of windows, description of windows} of (every process whose background only is false)' 2>&1 | head -5
 begin ~/Documents/Tomada/trial/"First film.toma"; shot film-open; ax dump | head -150 > "$shots/ax-editor.txt"
@@ -93,7 +106,7 @@ best="$(for f in 90 178 179 180 181 182; do echo "$(like $f) dB to frame $f"; do
 check "the fast shot runs at twice the speed" "echo '$best' | head -1 | grep -q 'frame 180$'"
 cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
 keys 'key code 53'; sleep 1
-keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Agent; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
+keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Chat; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
 ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 3; shot not-live
 keys 'keystroke space'; sleep 2; shot not-live-playing; keys 'keystroke space'
 check "without the live preview the film shows too" "lit $shots/*not-live-playing.png"
@@ -117,12 +130,13 @@ if [ "$first" != none ]; then
   IFS=, read -r x y a b <<< "$(small)"; corner="$((x + a - 6)),$((y + b - 6))"; cliclick -w 60 "dd:$corner" "dm:$((x + a + 60)),$((y + b + 30))" "dm:$((x + a + 154)),$((y + b + 84))" "du:$((x + a + 154)),$((y + b + 84))"; sleep 1; echo "pulled by its corner: $(small)"
   check "and is sized by its corner" "[ '$(small)' = '$x,$y,$((a + 160)),$((b + 90))' ]"
   echo "a note" > "$RUNNER_TEMP/note.txt"; open -a TextEdit "$RUNNER_TEMP/note.txt"; sleep 3; shot float-other-program; cliclick "m:$(at 40 40)"; sleep 1; shot float-pointed-at-from-another-program
-  # To its end and from there again: the film is half a minute long.
-  ax press Play; sleep 18; ax press Play; sleep 2; IFS=, read -r x y a b <<< "$(small)"; check "it plays over another program" "goes_on float-plays"
+  # To its end and from there again: the film is half a minute long, and this Mac can take as long for a picture.
+  from_start() { local left=$((32 - SECONDS + began)); [ $left -le 0 ] || sleep $left; ax press Play; began=$SECONDS; }
+  ax press Play; sleep 18; ax press Play; began=$SECONDS; sleep 2; IFS=, read -r x y a b <<< "$(small)"; check "it plays over another program" "goes_on float-plays"; from_start
   osascript -e 'tell application "System Events" to tell process "tomada-desktop"' -e 'repeat with w in windows' -e 'set {a, b} to size of w' -e 'if a > 700 then' -e 'click button 1 of w' -e 'return "clicked"' -e 'end if' -e 'end repeat' -e 'end tell' 2>&1 | head -2; sleep 3
   check "the editor is closed, the small window stays" "[ '$(of ">")' = none ] && [ '$(small)' != none ]"; check "and the film goes on in it" "goes_on float-alone"
   sleep 8; check "still after a while" "goes_on float-alone-later"
-  sleep 12; ax press Play; open -a TextEdit; sleep 1; keys 'keystroke "f" using {control down, command down}'; sleep 5; check "over a program that is full screen too" "goes_on float-over-full-screen"
+  from_start; open -a TextEdit; sleep 1; keys 'keystroke "f" using {control down, command down}'; sleep 5; check "over a program that is full screen too" "goes_on float-over-full-screen"
   keys 'keystroke "f" using {control down, command down}'; sleep 4; pkill TextEdit; sleep 1
   ax press "Full screen"; sleep 2; shot float-fills-the-screen; echo "full: $(of ">") $(small)"; ax press "Leave full screen"; sleep 2; echo "back: $(small)"; shot float-back
   ax press "Open editor"; sleep 3; shot float-editor-back; check "Open editor brings it back" "[ '$(of ">")' != none ] && [ '$(small)' = none ]"
@@ -139,7 +153,7 @@ check "the red button ends it and all it started" "! running && [ \$(grep -c 'To
 
 echo "== 3. again, with Homebrew's"
 rm -rf ~/.local/bin/claude ~/.npm-global; rm -f ~/.zshrc; brew install --quiet --cask claude-code codex 2>&1 | tail -3; ls -l /opt/homebrew/bin/claude /opt/homebrew/bin/codex
-begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using command down'; sleep 2; ax press Agent; sleep 8; shot settings-agent-homebrew; quit
+begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using command down'; sleep 2; ax press Chat; sleep 8; shot settings-agent-homebrew; quit
 echo "== a small screen"
 # The window lies wholly on the screen, under the menu bar.
 placed() {

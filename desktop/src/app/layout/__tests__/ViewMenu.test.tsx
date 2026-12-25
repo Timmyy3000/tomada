@@ -34,7 +34,7 @@ describe("View menu", () => {
     const { user } = await setup();
     await openView(user);
     expect(screen.getByRole("menuitemcheckbox", { name: "Media" })).toHaveAttribute("aria-checked", "true");
-    expect(screen.getByRole("menuitemcheckbox", { name: "Agent" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("menuitemcheckbox", { name: "Chat" })).toHaveAttribute("aria-checked", "true");
     expect(screen.getByRole("menuitemcheckbox", { name: "Properties" })).toHaveAttribute("aria-checked", "false");
   });
 
@@ -54,13 +54,13 @@ describe("View menu", () => {
   it("hides Agent off the tab strip like Media, and brings it back", async () => {
     const { user } = await setup();
     await openView(user);
-    await user.click(screen.getByRole("menuitemcheckbox", { name: "Agent" }));
-    expect(screen.queryByRole("tab", { name: "Agent" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Chat" }));
+    expect(screen.queryByRole("tab", { name: "Chat" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Properties" })).toHaveAttribute("aria-selected", "true");
     await openView(user);
-    expect(screen.getByRole("menuitemcheckbox", { name: "Agent" })).toHaveAttribute("aria-checked", "false");
-    await user.click(screen.getByRole("menuitemcheckbox", { name: "Agent" }));
-    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("menuitemcheckbox", { name: "Chat" })).toHaveAttribute("aria-checked", "false");
+    await user.click(screen.getByRole("menuitemcheckbox", { name: "Chat" }));
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("brings Media back when another rail tool is selected", async () => {
@@ -88,7 +88,7 @@ describe("View menu", () => {
     await user.keyboard("{Enter}");
     expect(useLayout.getState().layout).toEqual(defaultLayout(window.innerWidth));
     expect(screen.queryByRole("menu", { name: "View" })).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("Escape closes the menu and returns focus to View", async () => {

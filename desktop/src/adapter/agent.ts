@@ -31,7 +31,7 @@ export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: "Claude Code
 const modelId = (provider: ProviderId, model: string | null) => `${provider}:${model ?? "default"}`;
 
 /** What a provider offers before its list has come, or without one: whatever the user's own install is set to. */
-const ownDefault = (provider: ProviderId): AgentModel => ({ id: modelId(provider, null), label: `${PROVIDER_LABEL[provider]} default`, provider: PROVIDER_LABEL[provider], efforts: [], isDefault: true });
+export const ownDefault = (provider: ProviderId): AgentModel => ({ id: modelId(provider, null), label: `${PROVIDER_LABEL[provider]} default`, provider: PROVIDER_LABEL[provider], efforts: [], isDefault: true });
 
 function offered(provider: ProviderId, m: ProviderModel): AgentModel {
   const exact = m.detail ?? m.model;
@@ -43,6 +43,7 @@ function offered(provider: ProviderId, m: ProviderModel): AgentModel {
     ...(exact ? { detail: exact } : {}),
     ...(m.defaultEffort ? { defaultEffort: m.defaultEffort } : {}),
     ...(m.isDefault ? { isDefault: true as const } : {}),
+    ...(m.ownKey ? { ownKey: true as const } : {}),
   };
 }
 
@@ -64,7 +65,7 @@ export function promptOf(message: ChatMessage, project: string): string {
   return `${message.text}${pointed}\n\n(Open project: ${JSON.stringify(project)}, the \`project\` argument of the tomada tools.)`;
 }
 
-const STOPPED = "The agent stopped unexpectedly. Send the request again to restart it.";
+const STOPPED = "The chat stopped unexpectedly. Send the request again to restart it.";
 
 /** A running host and what waits on it. */
 interface HostRun {
@@ -119,6 +120,14 @@ export class AgentLink {
     return { status: models.length ? "connected" : "disconnected", models, installed };
   }
 
+  /** Lets go of the project's host, for a new one with the PATH of now. Not while it works: false then. */
+  renew(project: string): boolean {
+    const h = this.hosts.get(project.replace(/[\\/][^\\/]*$/, ""));
+    if (h?.busy.size) return false;
+    if (h) this.shut(h);
+    return true;
+  }
+
   /** The models a provider offers this user, or null when it couldn't say. */
   async models(project: string, provider: ProviderId): Promise<AgentModel[] | null> {
     try {
@@ -159,7 +168,7 @@ export class AgentLink {
     try {
       t = await h.transport;
     } catch (e) {
-      return { delivered: false, reason: `Not sent. The agent couldn’t start: ${e instanceof Error ? e.message : String(e)}` };
+      return { delivered: false, reason: `Not sent. The chat couldn’t start: ${e instanceof Error ? e.message : String(e)}` };
     }
     const key = `${parsed.provider}|${parsed.model ?? ""}|${effort ?? ""}`;
     const session = this.opened.get(chatId);

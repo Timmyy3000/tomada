@@ -46,6 +46,9 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().fullscreen().build()?;
     let help = SubmenuBuilder::new(app, "Help")
+        .item(&MenuItem::with_id(app, "help-chat", "Set Up the Chat…", true, None::<&str>)?)
+        .item(&MenuItem::with_id(app, "help-shortcuts", "Keyboard Shortcuts", true, None::<&str>)?)
+        .separator()
         .item(&MenuItem::with_id(app, "report", "Report a Problem…", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "log", "Show Log", true, None::<&str>)?)
         .build()?;
@@ -56,7 +59,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
 /// in the page: Undo and Redo the writing in a text field, else the edit.
 pub fn chosen(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
-        "report" => return open(&[report(&app.package_info().version.to_string()).as_str()]),
+        "report" => return open(&[crate::help::report(app).as_str()]),
         "log" => {
             let Ok(dir) = app.path().app_log_dir() else { return };
             return open(&["-R".as_ref(), dir.join("tomada.log").as_os_str()]);
@@ -64,6 +67,12 @@ pub fn chosen(app: &AppHandle, event: MenuEvent) {
         _ => {}
     }
     let Some(window) = app.get_webview_window("main") else { return };
+    // The page has these windows of its own.
+    if let Some(what) = event.id().as_ref().strip_prefix("help-") {
+        use tauri::Emitter;
+        let _ = window.emit_to("main", "tomada://help", what);
+        return;
+    }
     let (key, shift, typing) = match event.id().as_ref() {
         "quit" => {
             let _ = window.close();
@@ -96,13 +105,6 @@ pub fn about() -> String {
     let said = Command::new("/usr/sbin/sysctl").args(["-n", "kern.osproductversion", "hw.model", "machdep.cpu.brand_string"]).output();
     let said = said.map(|o| String::from_utf8_lossy(&o.stdout).trim().replace('\n', ", ")).unwrap_or_default();
     format!("macOS {said}")
-}
-
-/// Our form for a bug on GitHub, with what we always have to ask filled in. Nothing is sent before the person sends it.
-fn report(version: &str) -> String {
-    let environment = format!("Tomada {version} for Mac\n{}\n\nThe log helps a lot: in Tomada, choose Help > Show Log and drag tomada.log in here.", about());
-    let fields = [("template", "bug_report.yml"), ("environment", environment.as_str())];
-    tauri::Url::parse_with_params("https://github.com/Timmyy3000/tomada/issues/new", fields).map_or_else(|_| "https://github.com/Timmyy3000/tomada/issues".into(), String::from)
 }
 
 /// The floating preview's class: a panel takes keys only if its class says so.
@@ -470,14 +472,6 @@ mod tests {
         let get = |k: &str| whole.iter().filter(|(name, _)| name == k).map(|(_, v)| v.to_str().unwrap()).collect::<Vec<_>>();
         assert_eq!(get("PATH"), ["/usr/local/bin:/usr/bin:/Users/me/.local/bin:/opt/homebrew/bin"]);
         assert_eq!(get("KEPT"), ["1"]);
-    }
-
-    #[test]
-    fn a_report_says_what_we_ask_for_and_names_no_one() {
-        let url = report("0.4.0");
-        let said = tauri::Url::parse(&url).unwrap().query_pairs().find(|(k, _)| k == "environment").unwrap().1.into_owned();
-        assert!(said.starts_with("Tomada 0.4.0 for Mac\nmacOS 1") || said.starts_with("Tomada 0.4.0 for Mac\nmacOS 2"), "{said}");
-        assert!(!said.contains(&std::env::var("USER").unwrap_or_else(|_| "nobody".into())));
     }
 
     #[test]

@@ -122,7 +122,7 @@ describe("Space plays and pauses wherever focus is", () => {
 
     const activeTab = () => useLayout.getState().layout.right.stacks[0]!.active;
     const dockTab = activeTab();
-    const other = screen.getByRole("tab", { name: dockTab === "agent" ? "Properties" : "Agent" });
+    const other = screen.getByRole("tab", { name: dockTab === "agent" ? "Properties" : "Chat" });
     other.focus();
     await user.keyboard(" ");
     expect(activeTab()).toBe(dockTab);

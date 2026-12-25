@@ -44,7 +44,7 @@ function BothButton({ panel, stack }: { panel: PanelId; stack: Stack }) {
     l.focusPanel("agent");
   };
   return (
-    <IconButton label={together ? "Show Agent and Properties" : "Put Properties back in a tab"} title={together ? `Show ${PANEL_LABEL[other]} too` : undefined} aria-pressed={!together} onClick={press}>
+    <IconButton label={together ? "Show Chat and Properties" : "Put Properties back in a tab"} title={together ? `Show ${PANEL_LABEL[other]} too` : undefined} aria-pressed={!together} onClick={press}>
       <SquareSplitVertical size={17} />
     </IconButton>
   );

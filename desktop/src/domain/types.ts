@@ -375,6 +375,8 @@ export interface AgentActivity {
   /** Which steps of the project's history those were, as far as the tools said. */
   landed?: number[];
   error?: string;
+  /** The provider refused the person: they aren't signed in, or their plan doesn't include it. The setup puts it right. */
+  refused?: { by: "claude" | "codex"; why: "signIn" | "plan" };
 }
 
 export interface AgentStep {
@@ -416,6 +418,8 @@ export interface AgentModel {
   defaultEffort?: string;
   /** The provider's own default. */
   isDefault?: true;
+  /** It runs on a key or gateway of the person's own, not on a sign-in. */
+  ownKey?: true;
 }
 
 export interface AgentConnection {

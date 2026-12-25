@@ -123,7 +123,7 @@ describe.skipIf(!BIN)("layers changed by hand in the engine (TOMADA_MCP)", { tim
     expect(carried.map((l) => [l.id, l.carried])).toEqual([["inside", { page: "moves" }], ["beside", undefined], ["alone", undefined]]);
     const edit = (layer: string, act: LayerAct) => client.applyEdit(id, { type: "layers", ids: [layer], act });
     const placing: LayerAct[] = [{ do: "move", dx: 100, dy: 0 }, { do: "place", x: 5 }, { do: "size", size: 90 }, { do: "grow", by: 2, about: { x: 0, y: 0 } }, { do: "scale", to: 150 }, { do: "turn", by: 30 }, { do: "shift", by: 10 }];
-    for (const act of placing) await expect(edit("inside", act), act.do).rejects.toThrow("It moves with its group. Ask the agent to change it.");
+    for (const act of placing) await expect(edit("inside", act), act.do).rejects.toThrow("It moves with its group. Ask the chat to change it.");
     await edit("beside", { do: "move", dx: 100, dy: 0 });
     await edit("inside", { do: "words", words: "said" });
     const after = (await edit("inside", { do: "color", color: "#00ff00" })).sequence.layers!;
@@ -133,7 +133,7 @@ describe.skipIf(!BIN)("layers changed by hand in the engine (TOMADA_MCP)", { tim
     const fade = [{ at: "1", value: 0 }, { at: "2", value: 1 }];
     expect((await agent({ op: "set_group", group: "page", keyframes: [{ property: "scale", keys: [] }, { property: "opacity", keys: fade }] }))[0]!.carried).toEqual({ page: "fades" });
     await edit("inside", { do: "move", dx: 10, dy: 0 });
-    await expect(edit("inside", { do: "shift", by: 10 })).rejects.toThrow("It fades with its group. Ask the agent to move it in time.");
+    await expect(edit("inside", { do: "shift", by: 10 })).rejects.toThrow("It fades with its group. Ask the chat to move it in time.");
 
     // At rest again it is where its own numbers say.
     expect((await agent({ op: "set_group", group: "page", keyframes: [{ property: "opacity", keys: [] }] }))[0]!.carried).toBeUndefined();

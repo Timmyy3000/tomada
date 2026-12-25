@@ -1,10 +1,12 @@
-import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { Plus } from "lucide-react";
 import { PointerReadout } from "../../components/PointerReadout";
 import { formatCompact, framesText } from "../../domain/time";
 import { cutsOn, transitionProblem, transitionsOf, type Cut } from "../../domain/transitions";
 import type { Id, Sequence, Transition } from "../../domain/types";
 import { useLayout } from "../../app/layout/store";
+import type { ClipHandlers } from "../timeline/ClipView";
+import { closedPart } from "../timeline/partEdits";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./CutTransitionOverlay.module.css";
 
@@ -14,7 +16,7 @@ import styles from "./CutTransitionOverlay.module.css";
  * viewer follows, one edit when the drag ends) or steps a frame with the arrow keys. The lead's Timeline
  * mounts it inside a track's lane, after the clips. Memoised: none of its props change on playback ticks.
  */
-export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, trackId, ppf }: { seq: Sequence; trackId: Id; ppf: number }) {
+export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, trackId, ppf, on }: { seq: Sequence; trackId: Id; ppf: number; on?: RefObject<ClipHandlers> }) {
   const api = useEditorApi();
   const selectedCut = useEditor((s) => s.selectedCut);
   const selectedId = useEditor((s) => s.selectedTransitionId);
@@ -36,20 +38,23 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
           <div key={`${cut.from}>${cut.to}`} className={styles.zone} style={{ left: cut.at * ppf }} data-picked={picked || undefined}>
             {previewing && <span className={styles.ghost} style={{ left: -previewing.before * ppf, width: (previewing.before + previewing.after) * ppf }} aria-hidden />}
             {!track.locked && (
-              <button
-                type="button"
-                className={styles.plus}
-                aria-label={`Add a transition at ${at(cut)}`}
-                title={`Add a transition at ${at(cut)}`}
-                onClick={() => {
+              <AddAt
+                label={`Add a transition at ${at(cut)}`}
+                onAdd={() => {
                   api.getState().selectCut({ from: cut.from, to: cut.to });
                   api.getState().setRailTool("transitions");
                   // The library may be closed, or behind another tab.
                   useLayout.getState().focusPanel("media");
                 }}
-              >
-                <Plus size={15} />
-              </button>
+                onPull={(down, left) => {
+                  const clip = seq.clips.find((c) => c.id === (left ? cut.from : cut.to));
+                  const s = api.getState();
+                  // Only where a clip's own ends can be taken hold of: not in a group that is closed, with the razor or with a key that adds to the selection.
+                  if (!clip || s.tool !== "select" || down.shiftKey || down.ctrlKey || down.metaKey || closedPart(seq, s.openedPart, clip.group) !== null) return false;
+                  on?.current.trim(down, clip, left ? "end" : "start");
+                  return true;
+                }}
+              />
             )}
           </div>
         );
@@ -57,6 +62,45 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
     </>
   );
 });
+
+/** How far a press on the + may wander and still be a click, in px. */
+const STILL = 4;
+
+/**
+ * The + on a cut. It lies over the ends of both clips, where people take hold of one to make it shorter: so a pull from
+ * it is that, of the clip it goes into.
+ */
+function AddAt({ label, onAdd, onPull }: { label: string; onAdd: () => void; /** False where there is nothing to pull: then the press is a click still. */ onPull: (down: PointerEvent<HTMLElement>, left: boolean) => boolean }) {
+  const pulled = useRef(false);
+  const onPointerDown = (down: PointerEvent<HTMLElement>) => {
+    pulled.current = false;
+    if (down.button !== 0) return;
+    const stop = new AbortController();
+    const { signal } = stop;
+    window.addEventListener(
+      "pointermove",
+      (e) => {
+        const by = e.clientX - down.clientX;
+        if (Math.abs(by) < STILL) return;
+        stop.abort();
+        pulled.current = onPull(down, by < 0);
+      },
+      { signal },
+    );
+    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, () => stop.abort(), { signal });
+  };
+  const onClick = (e: MouseEvent) => {
+    // The click that ends a pull. One by a key has no press count, and is meant.
+    const ends = pulled.current && e.detail !== 0;
+    pulled.current = false;
+    if (!ends) onAdd();
+  };
+  return (
+    <button type="button" className={styles.plus} aria-label={label} title={label} onPointerDown={onPointerDown} onClick={onClick}>
+      <Plus size={15} />
+    </button>
+  );
+}
 
 type Edge = "before" | "after";
 

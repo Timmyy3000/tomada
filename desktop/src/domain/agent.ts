@@ -1,4 +1,4 @@
-import type { ProviderEvent } from "../../agent-host/events";
+import type { ProviderEvent, ProviderId } from "../../agent-host/events";
 import type { AgentActivity, AgentStep, ChatMessage } from "./types";
 
 /** An agent reply before its first event: working, nothing done yet. */
@@ -16,8 +16,8 @@ function does(tool: string, input: unknown): AgentStep["does"] {
   return undefined;
 }
 
-/** One provider event applied to the reply it belongs to. */
-export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
+/** One provider event applied to the reply it belongs to. `by`: whose turn it is. */
+export function applyAgentEvent(m: ChatMessage, e: ProviderEvent, by?: ProviderId | null): ChatMessage {
   const a = m.activity;
   if (!a) return m;
   const activity = (next: Partial<AgentActivity>): ChatMessage => ({ ...m, activity: { ...a, ...next } });
@@ -45,6 +45,7 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
         steps: a.steps.map((s) => (s.state === "running" ? { ...s, state: e.status === "completed" ? "done" : "failed" } : s)),
         asks: a.asks.map((q) => (q.answer ? q : { ...q, answer: "declined" })),
         ...(e.error ? { error: e.error } : {}),
+        ...(by && (e.rejected === "signIn" || e.rejected === "plan") ? { refused: { by, why: e.rejected } } : {}),
       });
     default:
       return m;
