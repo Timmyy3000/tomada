@@ -98,7 +98,7 @@ fn scale_keys_ease_into_each_key_and_hold_outside_them() {
     assert_eq!(frame(&mut ws, first_eased.revision, 16), frame(&mut ws, revision, 16));
 
     // While a property has keys, its static value is not used; it is again when they are gone.
-    let static_scale = ws.edit_apply(P, first_eased.revision, &[Op::SetTransform { clip: "w".into(), x: None, y: None, scale: Some(0.9), rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    let static_scale = ws.edit_apply(P, first_eased.revision, &[Op::SetTransform { clip: "w".into(), x: None, y: None, scale: Some(0.9), rotation: None, opacity: None, framing: None, zoom: None }], None, None).unwrap();
     assert_eq!(frame(&mut ws, static_scale.revision, 16), frame(&mut ws, first_eased.revision, 16));
     let cleared = ws.edit_apply(P, static_scale.revision, &[Op::ClearKeyframes { clip: Some("w".into()), layer: None, property: Animated::Scale, effect: None, param: None }], None, None).unwrap();
     near(width(&frame(&mut ws, cleared.revision, 16)), 0.9 * W as f64, "the static scale");
@@ -136,7 +136,7 @@ fn every_property_animates_and_the_lanes_follow_their_clip() {
     let order: Vec<Animated> = lanes(&mut ws, "v").iter().map(|l| l.property).collect();
     assert_eq!(order, [Animated::Position, Animated::Scale, Animated::Rotation, Animated::Opacity, Animated::Effect], "lanes are kept in one order");
     // Frame 0 is every lane's first key: half size, at rest, unblurred.
-    let at_rest = ws.edit_apply(P, keyed.revision, &[Op::SetTransform { clip: "v".into(), x: None, y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    let at_rest = ws.edit_apply(P, keyed.revision, &[Op::SetTransform { clip: "v".into(), x: None, y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None, zoom: None }], None, None).unwrap();
     let mut seen = Vec::new();
     for k in [0, 10, 20, 30, 45] {
         seen.push(frame(&mut ws, keyed.revision, k));

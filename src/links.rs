@@ -147,6 +147,11 @@ impl<'a> Links<'a> {
                 self.said.extend(crate::speed::unasked_pitch(state, op, &steps));
                 Ok(steps)
             }
+            Op::SetTransform { zoom: Some(_), .. } => {
+                let (steps, said) = crate::zoom::spread(state, op, check)?;
+                self.said.extend(said);
+                Ok(steps)
+            }
             Op::TakeOut { .. } => {
                 let (steps, said, on) = crate::shorten::spread(state, op, rev, nth, check)?;
                 self.said.extend(said);

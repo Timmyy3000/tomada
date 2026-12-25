@@ -8,7 +8,7 @@ pub use crate::effects::types::*;
 pub use crate::time::Time;
 
 /// Version of this contract, independent of the crate version.
-pub const CONTRACT_VERSION: &str = "0.59.0";
+pub const CONTRACT_VERSION: &str = "0.60.0";
 
 // ------------------------------------------------------------------ errors
 
@@ -839,6 +839,38 @@ pub struct Transform {
     pub opacity: f64,
 }
 
+/// A zoom of a video clip to a point or a box, for [`Op::SetTransform`].
+///
+/// The point is given where it is seen in the frame at `start`, in canvas
+/// pixels from the top left. At `end` it is in the middle of the canvas, or as
+/// near as it comes without the picture's edge showing: of a picture too small
+/// to fill the canvas, without more of it cut off than needed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Zoom {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    /// Instead of `x` and `y`: its middle is the point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#box: Option<Rect>,
+    /// How many times larger than in the frame at `start` the picture gets.
+    /// With a box it can be left out: as large as the box still fits the canvas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<f64>,
+    /// Timeline seconds, on the clip.
+    pub start: Time,
+    pub end: Time,
+    /// The way from one to the other.
+    #[serde(default = "smooth")]
+    pub ease: KeyEase,
+}
+
+fn smooth() -> KeyEase {
+    KeyEase::Smooth
+}
+
 /// Where a layer was, for the inverse of [`Op::SetCanvas`].
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -1663,7 +1695,11 @@ pub enum Op {
     /// `framing` changes how the picture is sized to the canvas before the
     /// rest applies: see [`Framing`]. It can be given alone.
     ///
-    /// The stored form has all six fields.
+    /// `zoom` moves a point of the picture to the middle over a stretch of time:
+    /// see [`Zoom`]. It stands alone, and what is stored is the
+    /// [`Op::SetKeyframes`] of position and scale it comes to.
+    ///
+    /// The stored form has the six fields before it.
     SetTransform {
         clip: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1678,6 +1714,8 @@ pub enum Op {
         opacity: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         framing: Option<Framing>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zoom: Option<Zoom>,
     },
     /// Motion blur of a video clip or picture, a text or vector layer, or
     /// everything in a group that has none of its own: how long the shutter is open, in
@@ -2817,6 +2855,9 @@ pub enum Request {
         peak_ceiling: Option<f64>,
         #[serde(default)]
         limiter: bool,
+        /// For `.mp4` only. Left out: `standard`.
+        #[serde(default)]
+        quality: Option<Quality>,
     },
     /// Render a range twice, once reusing cached frames and once from the
     /// project alone, and compare the two frame by frame.
@@ -4863,6 +4904,19 @@ pub struct CueTiming {
     /// start is in `start .. end`. Empty when the cue is shorter than a frame.
     pub first_frame: i64,
     pub end_frame: i64,
+}
+
+/// How an `.mp4` is encoded: how large the file gets and how long it takes, for how near it comes to the film.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Quality {
+    /// A small file to look at or to send for an opinion.
+    Draft,
+    /// What every `.mp4` was before there was a choice.
+    #[default]
+    Standard,
+    /// Nearest to the film, for a site that encodes it again.
+    High,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

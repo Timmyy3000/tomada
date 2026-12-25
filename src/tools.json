@@ -65,7 +65,7 @@
           {"properties": {"op": {"const": "remove_duck"}, "track": {"$ref": "#/$defs/track"}}, "required": ["op", "track"]},
           {"description": "Remove one level change.", "properties": {"op": {"const": "remove_gain"}, "clip": {"type": "string"}, "id": {"type": "string"}}, "required": ["op", "clip", "id"]},
           {"description": "Move a clip in time and/or to another track of its kind; the place must be free. alone (here, trim, split, join, remove) edits only this clip; the two stay linked. To unlink: link_clips, linked: false.", "properties": {"op": {"const": "move_clip"}, "alone": {"type": "boolean"}, "delta_frames": {"type": "integer", "description": "Negative is earlier"}, "id": {"type": "string"}, "start": {"$ref": "#/$defs/t", "description": "New position"}, "track": {"$ref": "#/$defs/track"}}, "required": ["op", "id"]},
-          {"description": "Scale, turn, place, fade a video clip's picture (from: x 0, y 0, scale 1, rotation 0, opacity 1, stretch). Picture in picture: higher track, scale and position. Only given fields.", "properties": {"op": {"const": "set_transform"}, "clip": {"type": "string"}, "framing": {"enum": ["fit", "fill", "stretch"]}, "opacity": {"$ref": "#/$defs/opacity"}, "rotation": {"maximum": 36000, "minimum": -36000, "type": "number", "description": "Degrees clockwise"}, "scale": {"maximum": 100, "minimum": 0.01, "type": "number", "description": "1 is the framed size"}, "x": {"maximum": 65536, "minimum": -65536, "type": "number", "description": "Centre offset from canvas centre, px; + right"}, "y": {"maximum": 65536, "minimum": -65536, "type": "number", "description": "+ down"}}, "required": ["op", "clip"]},
+          {"description": "Scale, turn, place, fade a video clip's picture (from: x 0, y 0, scale 1, rotation 0, opacity 1, stretch). Picture in picture: higher track, scale and position. Only given fields.", "properties": {"op": {"const": "set_transform"}, "clip": {"type": "string"}, "framing": {"enum": ["fit", "fill", "stretch"]}, "opacity": {"$ref": "#/$defs/opacity"}, "rotation": {"maximum": 36000, "minimum": -36000, "type": "number", "description": "Degrees clockwise"}, "scale": {"maximum": 100, "minimum": 0.01, "type": "number", "description": "1 is the framed size"}, "x": {"maximum": 65536, "minimum": -65536, "type": "number", "description": "Centre offset from canvas centre, px; + right"}, "y": {"maximum": 65536, "minimum": -65536, "type": "number", "description": "+ down"}, "zoom": {"type": "object", "description": "Alone. Brings point x, y (or box {x0,y0,x1,y1}) to the middle by keys, no edge showing. Canvas px in the frame at start (timeline). by 2: double", "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "box": {}, "by": {"type": "number"}, "start": {"$ref": "#/$defs/t"}, "end": {"$ref": "#/$defs/t"}, "ease": {"$ref": "#/$defs/ease"}}, "required": ["start", "end"]}}, "required": ["op", "clip"]},
           {"description": "Motion blur of what its position, scale or rotation keys move (clip, picture, layer, or a group as one picture): 180 as filmed, 0 off.", "properties": {"op": {"const": "set_shutter"}, "clip": {"type": "string"}, "group": {"type": "string"}, "layer": {"type": "string"}, "shutter": {"maximum": 360, "minimum": 0, "type": "integer", "description": "Degrees"}}, "required": ["op", "shutter"]},
           {"description": "Add an effect to a video clip (give clip), text/vector layer (layer) or whole group as one picture (group); applied in order, before a clip's transform. colour_adjust temperature: 0.4 warms an ordinary shot; one that looks blue needs 1 to 1.5. See effect_list.", "properties": {"op": {"const": "add_effect"}, "bypass": {"type": "boolean", "description": "Keep but skip"}, "clip": {"type": "string"}, "effect": {"type": "string", "description": "blur, or an effect file's name or hash"}, "id": {"type": "string"}, "index": {"$ref": "#/$defs/index", "description": "Stack place; default last"}, "group": {"type": "string"}, "layer": {"type": "string"}, "params": {"additionalProperties": true, "type": "object", "description": "Effect files: values by name"}, "radius": {"maximum": 100, "minimum": 0, "type": "number", "description": "blur only, required: px"}}, "required": ["op", "effect"]},
           {"description": "Change an effect; only given fields and params.", "properties": {"op": {"const": "update_effect"}, "bypass": {"type": "boolean"}, "clip": {"type": "string"}, "effect": {"type": "string", "description": "Another version of the same effect"}, "id": {"type": "string", "description": "Effect id"}, "index": {"$ref": "#/$defs/index"}, "group": {"type": "string"}, "layer": {"type": "string"}, "params": {"type": "object"}, "radius": {"maximum": 100, "minimum": 0, "type": "number"}}, "required": ["op", "id"]},
@@ -261,7 +261,7 @@
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"} } } },
   { "name": "render_range",
-    "description": "Render to .mp4 (H.264/AAC) or lossless .mkv, with sound. Returns range, hashes, what each frame run showed, cache reuse.",
+    "description": "Render with sound to .mp4, for YouTube and watching, or .mkv, lossless and very large. Returns range, hashes, what each frame run showed, cache reuse.",
     "inputSchema": { "type": "object", "additionalProperties": false, "required": ["project", "output"],
       "$defs": {
         "t": {"type": ["string", "integer"], "description": "Seconds: 2 or \"1/5\", no decimals"} },
@@ -276,6 +276,7 @@
         "overwrite": {"type": "boolean"},
         "peak_ceiling": {"type": "number"},
         "project": {"type": "string"},
+        "quality": {"enum": ["draft", "standard", "high"], "description": "mp4"},
         "revision": {"type": "integer"},
         "start": {"$ref": "#/$defs/t"} } } },
   { "name": "render_compare",
@@ -431,7 +432,7 @@
       "properties": {
  } } },
   { "name": "guide",
-    "description": "How-tos and trouble. Topics: first film, cutting, speed, parts, titles, captions, cutouts, sound, checking, going back, trouble",
+    "description": "How-tos and trouble. Topics: first film, cutting, zoom, speed, parts, titles, captions, cutouts, sound, checking, going back, trouble",
     "inputSchema": { "type": "object", "properties": {
         "topic": {"type": "string"} } } }
 ]

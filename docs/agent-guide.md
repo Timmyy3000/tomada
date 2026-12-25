@@ -8,6 +8,7 @@ In the examples, a line begins with the tool and its arguments follow as JSON. `
 
 - [A first film](#a-first-film): from files to a finished video, and the order of calls
 - [Cutting with sound](#cutting-with-sound): cuts, pauses, J and L cuts, linked clips
+- [Zooming in](#zooming-in): closer to a face or a detail, and out again
 - [Speed](#speed): faster, slower, backwards, a held frame
 - [Parts of a film](#parts-of-a-film): move, hide, trim or remove a whole stretch with everything in it
 - [Titles and motion](#titles-and-motion): text, keyframes, words on the beat, counters, shapes, groups
@@ -82,6 +83,31 @@ render_sheet {"project":"film.toma","moments":"cuts"}
 - Leaving a hole after `remove_clip`: later clips don't move up by themselves.
 - Music that is longer than the picture gives black at the end. Trim it and give it a `set_fade`.
 - If a locked track, a taken place or a fade at the cut is in the way, nothing changes. The refusal names it.
+
+## Zooming in
+
+`set_transform` with `zoom` brings a point of the picture to the middle over time. It works out the keys; you name what you see.
+
+1. **Look at the frame** at which the zoom begins: `render_png` with `frame`. Read the point there, or a box round what should fill the frame. The picture in the reply is often smaller than the canvas: count in canvas pixels. `region` shows a part at full size when you aren't sure.
+2. **Zoom:** `x` and `y`, or `box` with `x0`, `y0`, `x1`, `y1`. `by` 2 is twice as large as in that frame; a box needs none. `start` and `end` are times on the timeline. Half a second to a second looks natural.
+3. **If the thing moves**, take the point where it will be when the zoom ends.
+4. **Out again:** a second zoom with the inverse, `by` 0.5 after 2. A picture that just filled the frame before ends as it was, whatever the point.
+
+- **Near an edge** the point can't reach the middle without black showing. The zoom stops before that, and the note says where the point is then.
+- **Not too close:** above 2 a film as large as the canvas gets soft. A larger source has more to give.
+- **Text and graphics** over the clip stay as they are. To move them along, put all of it in a group and give the group keys, see topic titles.
+
+Here `film.toma` is at revision 1, with `talk` from 0 to 8 s on a canvas of 1920 × 1080.
+
+```
+render_png {"project":"film.toma","frame":60}
+edit_apply {"project":"film.toma","expected_revision":1,"label":"Zoom on the face and out","ops":[
+  {"op":"set_transform","clip":"talk","zoom":{"x":1250,"y":420,"by":2,"start":2,"end":3}},
+  {"op":"set_transform","clip":"talk","zoom":{"x":960,"y":540,"by":0.5,"start":5,"end":6}}]}
+render_sheet {"project":"film.toma","moments":"keys","of":"talk"}
+```
+
+**Check:** read `notes`. When a picture that filled the frame no longer does, one names the clip, from when on, and how much is bare.
 
 ## Speed
 
@@ -281,7 +307,7 @@ render_range {"project":"film.toma","output":"film.mp4","loudness_target":-14,"l
 4. **Measure instead of guessing:** `layer_inspect` with `frame` gives the box of the ink. `bounds` and `leaves` in an edit's reply say where layers rest and which edge they pass.
 5. **Look for warnings:** `timeline_inspect` lists gaps, captions too short to show and mattes out of step.
 6. **Sound:** `audio_measure`. See the topic `sound`.
-7. **Export** with `render_range`, and check the length in the reply.
+7. **Export** with `render_range` to `.mp4`, and check the length in the reply. That is the file for YouTube, for other sites and for watching; `quality` `high` is for an upload, `draft` for a small file to show around. An `.mkv` is lossless and very large, many gigabytes for a few minutes: never the one to upload.
 
 Here `film.toma` has a clip and a text layer `title`.
 

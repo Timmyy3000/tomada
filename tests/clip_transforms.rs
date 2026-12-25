@@ -52,7 +52,7 @@ fn add(id: &str, media: &str, stream: Stream, track: u32, duration: Time) -> Op 
 
 /// A request that gives every field.
 fn set(clip: &str, x: f64, y: f64, scale: f64, rotation: f64, opacity: f64) -> Op {
-    Op::SetTransform { clip: clip.into(), x: Some(x), y: Some(y), scale: Some(scale), rotation: Some(rotation), opacity: Some(opacity), framing: Some(Framing::Stretch) }
+    Op::SetTransform { clip: clip.into(), x: Some(x), y: Some(y), scale: Some(scale), rotation: Some(rotation), opacity: Some(opacity), framing: Some(Framing::Stretch), zoom: None }
 }
 
 /// A request that gives some fields.
@@ -67,7 +67,7 @@ struct Part {
 }
 
 fn part(clip: &str, p: Part) -> Op {
-    Op::SetTransform { clip: clip.into(), x: p.x, y: p.y, scale: p.scale, rotation: p.rotation, opacity: p.opacity, framing: p.framing }
+    Op::SetTransform { clip: clip.into(), x: p.x, y: p.y, scale: p.scale, rotation: p.rotation, opacity: p.opacity, framing: p.framing, zoom: None }
 }
 
 fn only(clip: &str) -> Op {
@@ -405,7 +405,7 @@ fn framing_sizes_the_picture_and_only_the_canvas_cuts_it_off() {
     check("4:3 fitted", &fit, 0.0, |x, y| if (8..56).contains(&x) { [0, 1, 2].map(|c| wide_px[(y * 48 + x - 8) * 3 + c] as f64) } else { as_f(px(&below, x, y)) });
     assert_eq!((clip(&mut ws, "wide").framing, clip(&mut ws, "wide").transform, under_spans(&mut ws)), (Some(Framing::Fit), None, vec!["under".to_string()]));
     let stored = ws.history_list(P).unwrap().last().unwrap().ops[0].clone();
-    assert_eq!(stored, Op::SetTransform { clip: "wide".into(), x: Some(0.0), y: Some(0.0), scale: Some(1.0), rotation: Some(0.0), opacity: Some(1.0), framing: Some(Framing::Fit) });
+    assert_eq!(stored, Op::SetTransform { clip: "wide".into(), x: Some(0.0), y: Some(0.0), scale: Some(1.0), rotation: Some(0.0), opacity: Some(1.0), framing: Some(Framing::Fit), zoom: None });
 
     // Moved 40 px right, the fitted picture runs off the canvas and is cut there, nowhere else.
     let off = with(&mut ws, &[part("wide", Part { x: Some(40.0), ..Part::default() })]);

@@ -39,7 +39,7 @@ fn a_frame_of_many_clips_is_the_frame_a_render_draws() {
     let mut ops = Vec::new();
     for i in 0..13usize {
         ops.push(Op::AddClip { id: Some(format!("c{i}")), media: media[i % 5].clone(), stream: Stream::Video, track: Some(i as u32), start: Time::ZERO, source_in: Time::new(i as i64 % 4, 2).unwrap(), duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None });
-        ops.push(Op::SetTransform { clip: format!("c{i}"), x: Some(i as f64 * 20.0 - 120.0), y: Some((i % 3) as f64 * 40.0 - 40.0), scale: Some(0.3), rotation: Some(i as f64 * 7.0), opacity: Some(0.9), framing: None });
+        ops.push(Op::SetTransform { clip: format!("c{i}"), x: Some(i as f64 * 20.0 - 120.0), y: Some((i % 3) as f64 * 40.0 - 40.0), scale: Some(0.3), rotation: Some(i as f64 * 7.0), opacity: Some(0.9), framing: None, zoom: None });
     }
     // One picture through the brightness of another, as a cutout is.
     ops.push(Op::SetMask { clip: "c5".into(), mask: Some(serde_json::from_value(serde_json::json!({ "matte": media[2] })).unwrap()), keyframes: vec![] });
@@ -60,7 +60,7 @@ fn a_frame_of_many_clips_is_the_frame_a_render_draws() {
 
     // An edit draws the new picture from the same source frames.
     let held = ws.source_frames_held();
-    ws.edit_apply(P, 1, &[Op::SetTransform { clip: "c3".into(), x: Some(0.0), y: Some(0.0), scale: None, rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    ws.edit_apply(P, 1, &[Op::SetTransform { clip: "c3".into(), x: Some(0.0), y: Some(0.0), scale: None, rotation: None, opacity: None, framing: None, zoom: None }], None, None).unwrap();
     let (_, moved) = ws.render_frame_pixels(P, None, 17).unwrap();
     assert_eq!(ws.source_frames_held(), held);
     let again = ws.render_range_clean(P, "again.mkv", None, None, None, false, true).unwrap().frame_hashes.unwrap();
@@ -85,7 +85,7 @@ fn inset(media: &str, n: u32) -> Vec<Op> {
         let clip = format!("c{i}");
         [
             Op::AddClip { id: Some(clip.clone()), media: media.into(), stream: Stream::Video, track: Some(i), start: Time::ZERO, source_in: Time::new(i as i64, 10).unwrap(), duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None },
-            Op::SetTransform { clip, x: Some(i as f64 * 30.0 - 90.0), y: Some(0.0), scale: Some(0.4), rotation: None, opacity: None, framing: None },
+            Op::SetTransform { clip, x: Some(i as f64 * 30.0 - 90.0), y: Some(0.0), scale: Some(0.4), rotation: None, opacity: None, framing: None, zoom: None },
         ]
     };
     (0..n).flat_map(place).collect()

@@ -46,7 +46,7 @@ pub fn duration(state: &State) -> Result<Time> {
 }
 
 /// First output index at or after `t` on a grid of `rate` per second.
-fn grid(t: Time, rate: Time) -> Result<i64> {
+pub(crate) fn grid(t: Time, rate: Time) -> Result<i64> {
     Ok(t.times(rate)?.ceil())
 }
 
@@ -162,28 +162,33 @@ impl Placed {
     }
 }
 
+/// A clip's transform `at` seconds into the clip: its keys, where it has them, override it.
+pub(crate) fn transform_at(c: &Clip, at: Time) -> Result<Transform> {
+    let mut transform = c.transform.unwrap_or(Transform::NONE);
+    // An easing that runs past its key stays inside what the property can be.
+    for lane in c.keyframes.iter().filter(|l| !matches!(l.property, Animated::Mask | Animated::Effect)) {
+        match (lane.property, value_at(&lane.keys, at)?) {
+            (Animated::Position, KeyValue::Point { x, y }) => (transform.x, transform.y) = (x, y),
+            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v.clamp(MIN_SCALE, MAX_SCALE),
+            (Animated::Rotation, KeyValue::Number(v)) => transform.rotation = v,
+            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v.clamp(0.0, 1.0),
+            _ => return Err(Error::new(Code::Corrupt, format!("clip {:?} has a {:?} key of the wrong form", c.id, lane.property))),
+        }
+    }
+    Ok(transform)
+}
+
 /// How a clip lies on the canvas `at` seconds into the clip: its keys, where
 /// it has them, override its transform and its effects' values.
 pub fn placed(c: &Clip, library: &Library, canvas: Canvas, at: Time) -> Result<Placed> {
     let info = &lookup(library, c)?.info;
     let video = info.video.as_ref().ok_or_else(|| Error::new(Code::Corrupt, format!("media {} has no video index", info.hash)))?;
     let (width, height) = c.framing.unwrap_or(Framing::Stretch).size(video.width, video.height, canvas);
-    let mut transform = c.transform.unwrap_or(Transform::NONE);
+    let transform = transform_at(c, at)?;
     let mut radii: Vec<f64> = c.effects.iter().map(|e| e.radius.unwrap_or(0.0)).collect();
-    // An easing that runs past its key stays inside what the property can be.
-    for lane in c.keyframes.iter().filter(|l| l.property != Animated::Mask) {
-        let value = value_at(&lane.keys, at)?;
-        match (lane.property, value) {
-            (Animated::Position, KeyValue::Point { x, y }) => (transform.x, transform.y) = (x, y),
-            (Animated::Scale, KeyValue::Number(v)) => transform.scale = v.clamp(MIN_SCALE, MAX_SCALE),
-            (Animated::Rotation, KeyValue::Number(v)) => transform.rotation = v,
-            (Animated::Opacity, KeyValue::Number(v)) => transform.opacity = v.clamp(0.0, 1.0),
-            (Animated::Effect, value) => {
-                if let (Some(i), KeyValue::Number(v)) = (c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()), value) {
-                    radii[i] = v.clamp(BLUR_RADIUS.0, BLUR_RADIUS.1);
-                }
-            }
-            _ => return Err(Error::new(Code::Corrupt, format!("clip {:?} has a {:?} key of the wrong form", c.id, lane.property))),
+    for lane in c.keyframes.iter().filter(|l| l.property == Animated::Effect) {
+        if let (Some(i), KeyValue::Number(v)) = (c.effects.iter().position(|e| Some(&e.id) == lane.effect.as_ref()), value_at(&lane.keys, at)?) {
+            radii[i] = v.clamp(BLUR_RADIUS.0, BLUR_RADIUS.1);
         }
     }
     // Gaussians in a row are one Gaussian: their variances add.

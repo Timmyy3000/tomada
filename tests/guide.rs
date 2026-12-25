@@ -47,7 +47,7 @@ impl Desk {
         self.ws.project_create_timeline(p, 1920, 1080, Time::int(30), None).unwrap();
         let talk = self.hash(p, "talk.mp4");
         let sound = !matches!(topic, "cutouts" | "titles");
-        let length = if matches!(topic, "cutting" | "speed" | "parts" | "sound") { 8 } else { 6 };
+        let length = if matches!(topic, "cutting" | "zoom" | "speed" | "parts" | "sound") { 8 } else { 6 };
         let mut ops = vec![json!({ "op": "add_clip", "id": "talk", "media": talk, "stream": "video", "start": 0, "duration": length, "sound": sound })];
         match topic {
             "cutting" | "speed" | "parts" => ops.push(json!({ "op": "add_clip", "id": "next", "media": talk, "stream": "video", "start": 8, "source_in": 2, "duration": 4, "sound": 0 })),
@@ -159,6 +159,7 @@ macro_rules! each {
 each! {
     first_film: "first film",
     cutting: "cutting",
+    zoom: "zoom",
     speed: "speed",
     parts: "parts",
     titles: "titles",

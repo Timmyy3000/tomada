@@ -164,6 +164,7 @@ A project may link media outside its folder, such as one clip in Downloads. Allo
 | Trim an edge | `trim_clip` with `edge` and `to` or `delta_frames` |
 | Cut it in two | `split_clip` with `at` or `frame`, and `new_id` for the second half |
 | Heal a cut | `join_clips` with `id` and `next` |
+| Zoom in on a point someone picked | `set_transform` with `zoom` |
 | Scale, turn, place or fade a picture | `set_transform` with any of `x`, `y`, `scale`, `rotation`, `opacity` |
 | Remove it | `remove_clip` |
 | Mute, label or set the level of a track | `set_track` |

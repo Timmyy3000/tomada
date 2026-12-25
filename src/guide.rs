@@ -43,7 +43,7 @@ mod tests {
     #[test]
     fn every_topic_is_short_and_found_by_its_name() {
         let names: Vec<&str> = topics().map(|t| t.name).collect();
-        assert_eq!(names, ["first film", "cutting", "speed", "parts", "titles", "captions", "cutouts", "sound", "checking", "going back", "trouble"]);
+        assert_eq!(names, ["first film", "cutting", "zoom", "speed", "parts", "titles", "captions", "cutouts", "sound", "checking", "going back", "trouble"]);
         let index = read(None).unwrap();
         for t in topics() {
             assert!(t.text.chars().count() <= 3_000, "{}: {} characters", t.name, t.text.chars().count());

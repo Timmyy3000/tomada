@@ -148,7 +148,7 @@ fn transition_ops_refuse_what_cannot_be_and_edits_carry_the_transitions() {
             clip("gap", &red, Time::int(4), Time::ZERO, Time::int(1)),
             Op::AddClip { id: Some("up".into()), media: white.clone(), stream: Stream::Video, track: Some(1), start: Time::int(1), source_in: Time::ZERO, duration: Time::int(1), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None },
             // A small inset over b, out of the way.
-            Op::SetTransform { clip: "up".into(), x: Some(-28.0), y: Some(-14.0), scale: Some(0.1), rotation: None, opacity: None, framing: None },
+            Op::SetTransform { clip: "up".into(), x: Some(-28.0), y: Some(-14.0), scale: Some(0.1), rotation: None, opacity: None, framing: None, zoom: None },
         ], None, None)
         .unwrap();
     let head = made.revision;

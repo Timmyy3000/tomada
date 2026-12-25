@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::live::budget;
-use crate::contract::{AudioInfo, Code, Error, MediaInfo, Result, Time, VideoInfo};
+use crate::contract::{AudioInfo, Code, Error, MediaInfo, Quality, Result, Time, VideoInfo};
 
 /// Containers `media_import` accepts, by file extension.
 pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg", "png", "jpg", "jpeg", "webp"];
@@ -1684,15 +1684,25 @@ pub enum Format {
     /// Matroska with FFV1 and 32-bit float PCM. Decodes to the exact frames and samples.
     Mkv,
     /// MP4 with H.264 and AAC, for viewing.
-    Mp4,
+    Mp4(Quality),
 }
 
 impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Format::Mkv => "mkv",
-            Format::Mp4 => "mp4",
+            Format::Mp4(_) => "mp4",
         }
+    }
+}
+
+/// The preset and rate factor of libx264. Those of `standard` are what every
+/// `.mp4` had before there was a choice, and stay: the same film is the same file.
+fn x264(quality: Quality) -> (&'static str, &'static str) {
+    match quality {
+        Quality::Draft => ("veryfast", "26"),
+        Quality::Standard => ("veryfast", "18"),
+        Quality::High => ("veryfast", "14"),
     }
 }
 
@@ -1715,9 +1725,9 @@ impl Encoder {
             Format::Mkv => c.args(["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "-f", "matroska"]),
             // The colours are made with the matrix players expect at this size and the file says so,
             // for players that ask and for those that guess. FFmpeg's own choice is BT.601, unsaid.
-            Format::Mp4 => c.args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p,setparams=range=tv:colorspace={matrix}:color_primaries=bt709:color_trc=bt709")])
+            Format::Mp4(quality) => c.args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p,setparams=range=tv:colorspace={matrix}:color_primaries=bt709:color_trc=bt709")])
                 .args(["-colorspace", matrix, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
+                .args(["-c:v", "libx264", "-preset", x264(quality).0, "-crf", x264(quality).1, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
         };
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;

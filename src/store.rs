@@ -1032,6 +1032,9 @@ impl AssetCheck for Check<'_> {
         }
         Ok(())
     }
+    fn svg(&self, hash: &str) -> Result<Vec<u8>> {
+        asset_bytes(self.0, hash)
+    }
     fn effect(&self, name: &str) -> Result<Option<(String, crate::effects::file::Manifest)>> {
         let row = effects::find(self.0, name)?;
         // The engine's own, unless the project has another of that name: a
@@ -1258,6 +1261,7 @@ fn committed(conn: &mut Connection, branch: &str, expected: i64, ops: &[Op], bat
     notes.splice(0..0, first);
     let mut said = crate::notes::few(along);
     said.extend(crate::notes::of(&base.state, &state));
+    said.extend(crate::bare::notes(&base.state, &state, &Check(&tx)));
     told |= !said.is_empty();
     notes.extend(said);
     // A batch that changes nothing at all makes no revision, and nothing to undo.
