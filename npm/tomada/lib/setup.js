@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { clear, copy, place } from "./copy.js";
 import { ensure, find, pair, folder } from "./ffmpeg.js";
 import { words } from "./main.js";
-import { ask, byHand, engine, home, onPath, real, remove } from "./system.js";
+import { ask, byHand, engine, home, onPath, outside, real, remove } from "./system.js";
 
 /*
  * The agents' own commands change their settings (claude mcp add, codex mcp add): they know the file, its other
@@ -23,7 +23,7 @@ function run(program, args, { input, env } = {}) {
   // Windows starts a .cmd only through its shell, which takes one line.
   const shell = program.endsWith(".cmd");
   const quoted = (a) => (/^[\w@./:=\\-]+$/.test(a) ? a : `"${a.replaceAll('"', '\\"')}"`);
-  const options = { encoding: "utf8", input: input ?? "", windowsHide: true, timeout: 180000, env: { ...process.env, ...env } };
+  const options = { encoding: "utf8", input: input ?? "", windowsHide: true, timeout: 180000, env: { ...outside(), ...env } };
   const said = shell ? spawnSync(`"${program}" ${args.map(quoted).join(" ")}`, { ...options, shell: true }) : spawnSync(program, args, options);
   if (said.error) throw new Error(`${program} didn't run: ${said.error.message}`);
   return { ok: said.status === 0, out: said.stdout, text: `${said.stdout}\n${said.stderr}`.trim() };

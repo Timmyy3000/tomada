@@ -26,14 +26,22 @@ export const real = (dir) => {
 };
 const ofProject = (dir) => relative(dir, real(process.cwd())) === "" || relative(dir, process.cwd()) === "" || /[\\/]node_modules[\\/]\.bin[\\/]*$/i.test(dir);
 
+/** The folders of PATH without the project's own. */
+const folders = () => (process.env.PATH ?? "").split(delimiter).filter((dir) => whole(dir) && !ofProject(dir) && !ofProject(real(dir)));
+
+/** The environment for a program that looks for another one itself, as an agent installed by npm does for Node: it finds none in the project. */
+export function outside() {
+  const PATH = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  return { ...process.env, [PATH]: folders().join(delimiter), NoDefaultCurrentDirectoryInExePath: "1" };
+}
+
 /**
  * A program on PATH, by its whole path, or null. Windows itself would look in the current folder first, which is the
  * person's project here: a program lying there must never be run in place of the real one. npx also puts the project's
  * node_modules/.bin on PATH before all else. The engine looks by the same rule (src/folder.rs).
  */
-export function onPath(name, ends = process.platform === "win32" ? [".exe"] : [""], path = process.env.PATH ?? "") {
-  for (const dir of path.split(delimiter)) {
-    if (!whole(dir) || ofProject(dir) || ofProject(real(dir))) continue;
+export function onPath(name, ends = process.platform === "win32" ? [".exe"] : [""]) {
+  for (const dir of folders()) {
     for (const end of ends) {
       const file = join(dir, name + end);
       try {
