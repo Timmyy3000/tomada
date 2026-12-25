@@ -85,9 +85,19 @@ describe("cut transitions on the timeline (17C/D/I)", () => {
     await act(() => new Promise((r) => setTimeout(r, 0)));
     expect(clip(CUT.from).duration).toBe(was[0]);
     expect(store.getState().selectedCut).toBeNull();
-    fireEvent.click(plus, { detail: 0 });
+    // Where nothing can be pulled, a press that wandered is a click still.
+    fireEvent.click(plus, { detail: 1 });
     expect(store.getState().selectedCut).toEqual(CUT);
     act(() => store.setState({ tool: "select", selectedCut: null }));
+    // A pull that was given up leaves the clip, and the next key on the + counts.
+    fireEvent.pointerDown(plus, { button: 0, clientX: 300, clientY: 10 });
+    for (const x of [240, 230]) fireEvent.pointerMove(window, { clientX: x, clientY: 10 });
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.pointerUp(window, { clientX: 230, clientY: 10 });
+    expect(clip(CUT.from).duration).toBe(was[0]);
+    fireEvent.click(plus, { detail: 0 });
+    expect(store.getState().selectedCut).toEqual(CUT);
+    act(() => store.setState({ selectedCut: null }));
     // A hand that shakes a little still clicks.
     pull(2);
     expect(store.getState().selectedCut).toEqual(CUT);

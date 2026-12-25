@@ -49,8 +49,10 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
                 onPull={(down, left) => {
                   const clip = seq.clips.find((c) => c.id === (left ? cut.from : cut.to));
                   const s = api.getState();
-                  // Only where a clip's own ends can be taken hold of: not in a group that is closed, nor with the razor.
-                  if (clip && s.tool === "select" && closedPart(seq, s.openedPart, clip.group) === null) on?.current.trim(down, clip, left ? "end" : "start");
+                  // Only where a clip's own ends can be taken hold of: not in a group that is closed, with the razor or with a key that adds to the selection.
+                  if (!clip || s.tool !== "select" || down.shiftKey || down.ctrlKey || down.metaKey || closedPart(seq, s.openedPart, clip.group) !== null) return false;
+                  on?.current.trim(down, clip, left ? "end" : "start");
+                  return true;
                 }}
               />
             )}
@@ -68,7 +70,7 @@ const STILL = 4;
  * The + on a cut. It lies over the ends of both clips, where people take hold of one to make it shorter: so a pull from
  * it is that, of the clip it goes into.
  */
-function AddAt({ label, onAdd, onPull }: { label: string; onAdd: () => void; onPull: (down: PointerEvent<HTMLElement>, left: boolean) => void }) {
+function AddAt({ label, onAdd, onPull }: { label: string; onAdd: () => void; /** False where there is nothing to pull: then the press is a click still. */ onPull: (down: PointerEvent<HTMLElement>, left: boolean) => boolean }) {
   const pulled = useRef(false);
   const onPointerDown = (down: PointerEvent<HTMLElement>) => {
     pulled.current = false;
@@ -81,8 +83,7 @@ function AddAt({ label, onAdd, onPull }: { label: string; onAdd: () => void; onP
         const by = e.clientX - down.clientX;
         if (Math.abs(by) < STILL) return;
         stop.abort();
-        pulled.current = true;
-        onPull(down, by < 0);
+        pulled.current = onPull(down, by < 0);
       },
       { signal },
     );
