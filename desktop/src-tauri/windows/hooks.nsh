@@ -21,7 +21,27 @@
   !insertmacro TOMADA_MOVE_ASIDE "ffmpeg.exe"
   !insertmacro TOMADA_MOVE_ASIDE "ffprobe.exe"
 !macroend
+
+; The engine's small copies of footage (src/small.rs), files side by side in one folder. Only those go, by name, and then
+; the folder if nothing else is in it: nothing here goes into a folder. One in use stays, and the uninstall goes on.
+; Not in an update, nor when the setup window uninstalls the old version first: that one runs the uninstaller in its own
+; folder and says nothing of an update, while on its own it runs from a copy elsewhere.
+!macro TOMADA_REMOVE_COPIES
+  ${If} $UpdateMode <> 1
+  ${AndIf} $EXEDIR != $INSTDIR
+    System::Call 'kernel32::GetFileAttributes(t "$LOCALAPPDATA\Tomada\copies") i .R8'
+    ; A link or junction (FILE_ATTRIBUTE_REPARSE_POINT) isn't followed: RMDir takes the link away and leaves where it leads.
+    IntOp $R8 $R8 & 0x400
+    ${If} $R8 = 0
+      Delete "$LOCALAPPDATA\Tomada\copies\*.copies"
+      Delete "$LOCALAPPDATA\Tomada\copies\*.tmp"
+    ${EndIf}
+    RMDir "$LOCALAPPDATA\Tomada\copies"
+    ClearErrors
+  ${EndIf}
+!macroend
 !macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro TOMADA_REMOVE_COPIES
   Delete "$INSTDIR\ns*.tmp"
   RMDir "$INSTDIR"
 !macroend

@@ -57,6 +57,7 @@ On some Windows 11 PCs, Smart App Control blocks Tomada and offers no way to run
 | Exported videos and project copies | `Documents\Tomada\exports\`; for a project opened from elsewhere, an `exports` folder beside it |
 | Recent projects and session records | `%APPDATA%\Tomada\` |
 | Models for cutouts and speech, if you agreed to download them | `%LOCALAPPDATA%\Tomada\models\` |
+| Small copies of footage, for busy films | `%LOCALAPPDATA%\Tomada\copies\` |
 | The app's WebView data (cache, storage) | `%LOCALAPPDATA%\dev.tomada.desktop\` |
 
 Importing copies a file into `media`, so allow for a second copy of your footage. A file that is already in the
@@ -70,12 +71,16 @@ The agent uses your own Claude Code or Codex. Tomada doesn't install either one.
 ## Uninstalling
 
 Uninstall Tomada from Settings → Apps → Installed apps, or run `uninstall.exe` in the install folder. It removes the
-app, the engine, the agent host, ffmpeg, the Start menu entry and the uninstaller itself.
+app, the engine, the agent host, ffmpeg, the Start menu entry and the uninstaller itself. It also removes the small copies
+of your footage that keep busy films playing (`%LOCALAPPDATA%\Tomada\copies\`, up to 512 MB). An update keeps them.
 
 It keeps:
 - your projects and their media;
 - recent projects and session records (`%APPDATA%\Tomada\`);
-- models for cutouts and speech (`%LOCALAPPDATA%\Tomada\models\`). The install folder stays as long as anything else is in it.
+- models for cutouts and speech (`%LOCALAPPDATA%\Tomada\models\`);
+- the rendered frames beside your projects (`.tomada-cache` in each folder), which you can delete.
+
+The install folder stays as long as anything else is in it.
 
 The uninstaller offers to "Delete the application data". That removes only the WebView data folder
 (`%LOCALAPPDATA%\dev.tomada.desktop\`, plus `%APPDATA%\dev.tomada.desktop\` if it exists). Projects, session
