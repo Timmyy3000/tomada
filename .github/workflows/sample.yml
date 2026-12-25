@@ -67,4 +67,5 @@ jobs:
           path: |
             out/Paper boat
             out/copy/exports
+            out/first/exports
           retention-days: 7

@@ -6,8 +6,8 @@ from kokoro_onnx import Kokoro
 out = sys.argv[1]; R = 48000
 # What is said, and seconds of quiet between.
 SAID = {
-    "harbour": [0.5, "This is my little boat.", 1.9, "Um.", 0.6, "I folded it this morning.", 0.5],
-    "boat": [0.4, "The sea is bigger than I thought.", 1.8, "Uh.", 0.7, "But look, it floats!", 0.5],
+    "harbour": [0.5, "This is the boat that I made.", 1.9, "Um.", 0.6, "I folded it this morning, and it's ready.", 0.5],
+    "boat": [0.4, "And this is the sea.", 1.8, "Um.", 0.7, "It's bigger than I thought, but the boat floats!", 0.5],
     "lighthouse": [0.4, "That is the lighthouse.", 1.7, "Um.", 0.5, "It shows us the way home.", 0.5],
     "evening": [0.4, "And then the sun goes down.", 2.0, "Good night, little boat.", 1.4],
 }
@@ -29,9 +29,9 @@ def trim(s, r):
 import onnx_asr
 heard = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", quantization="int8")
 def hear(s): return heard.recognize(np.interp(np.arange(0, len(s), 3), np.arange(len(s)), s).astype(np.float32), sample_rate=16000)
-plain = lambda t: "".join(c for c in t.lower() if c.isalpha() or c == " ").split()
+plain = lambda t: "".join(c for c in t.lower().replace("it is", "its") if c.isalpha() or c == " ").split()
 # A short um is hard for the voice. These ways of it are tried until the listener hears an um in its place, and nothing else.
-WAYS = [(t, v, f) for v in ("af_heart", "af_bella", "af_nicole", "af_sarah") for f in (0.7, 0.85, 1.0) for t in ("ʌm", "ˈʌm.", "ʌːm", "əm", "ˈʌmː,", "hˈʌm")]
+WAYS = [("ʌm", "af_heart", 0.7)] + [(t, v, f) for v in ("af_heart", "af_bella", "af_nicole", "af_sarah") for f in (0.7, 0.85, 1.0) for t in ("ʌm", "ˈʌm.", "ʌːm", "əm", "ˈʌmː,", "hˈʌm")]
 def um(way):
     text, voice, speed_now[0] = way
     s, r = k.create(text, voice=voice, speed=1.0, lang="en-us", is_phonemes=True)
