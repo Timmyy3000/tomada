@@ -8,7 +8,7 @@
 
 - **Zoom on what you point at.** `set_transform` takes `zoom`: a point or a box in the picture as a frame shows it, how much and from when to when. The point ends in the middle, or as near as it comes without the picture's edge showing, also for a clip that is cropped, turned, at another speed or in a moving group. What comes of it is ordinary keyframes, and one undo takes it back. See [zoom to a point](docs/effects-keyframes-transitions.md#zoom-to-a-point).
 - **Black beside a moving picture is told.** When keys move a clip that filled the frame so that it no longer does, the reply says which clip, from when and how much is bare.
-- **An export has a quality.** `render_range` to an `.mp4` takes `quality`: `draft` for a small file, `high` for an upload. Without it the file is what it was, to the byte. The `.mp4` is the one for YouTube; an `.mkv` is lossless and very large. See [the quality of an export](docs/reference.md#the-quality-of-an-export).
+- **An export has a quality.** `render_range` to an `.mp4` takes `quality`: `draft` for a small file, `high` for an upload. Without it the file is what it was, to the byte. In the app, **Export** has the same choice under **Quality**. The `.mp4` is the one for YouTube; an `.mkv` is lossless and very large. See [the quality of an export](docs/reference.md#the-quality-of-an-export).
 
 - Captions begin a sentence with a capital also where the "um" before it was cut out, or had been written small, and keep the full stop that stood behind one.
 

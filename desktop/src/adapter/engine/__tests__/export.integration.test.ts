@@ -106,6 +106,16 @@ describe.skipIf(!BIN)("export in a second engine (TOMADA_MCP)", { timeout: 240_0
     expect(await scraps("background.mp4")).toEqual([]);
   });
 
+  it("asks the engine for the quality chosen: the better, the bigger", async () => {
+    const sizes: number[] = [];
+    for (const quality of ["draft", "standard", "high"] as const) {
+      await a.exportVideo(project.id, { output: `exports/${quality}.mp4`, quality });
+      sizes.push((await fs.readFile(`${exportsDir()}/${quality}.mp4`)).length);
+    }
+    expect(sizes).toEqual([...sizes].sort((x, y) => x - y));
+    expect(new Set(sizes).size).toBe(3);
+  });
+
   it("refuses to start when an original is missing, and names it", async () => {
     const t = await spawnEngine(BIN!, root);
     procs.push(t);

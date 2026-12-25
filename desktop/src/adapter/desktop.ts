@@ -1,6 +1,6 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { AgentLink, type ProviderEvent } from "./agent";
-import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
+import type { AgentSendResult, ExportProgress, ExportQuality, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { ENGINE_BUILD } from "./host/engineVersion";
@@ -162,7 +162,7 @@ export class DesktopEngineClient extends EngineClient {
    * Export to the workspace's exports folder, made if needed, under a name no
    * other file has: an earlier export is never replaced.
    */
-  override async exportVideo(projectId: string, options: { name?: string; output?: string; signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ExportResult> {
+  override async exportVideo(projectId: string, options: { name?: string; output?: string; quality?: ExportQuality; signal?: AbortSignal; onProgress?: (p: ExportProgress) => void } = {}): Promise<ExportResult> {
     const { name, ...rest } = options;
     return super.exportVideo(projectId, { ...rest, output: options.output ?? (await this.os.prepareExport(this.workspace, EXPORTS_DIR, exportFileNameFor(projectId, name))) });
   }

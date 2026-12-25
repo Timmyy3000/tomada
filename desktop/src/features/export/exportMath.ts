@@ -1,4 +1,4 @@
-import type { ExportSettings, LackingOriginal } from "../../adapter/client";
+import type { ExportQuality, ExportSettings, LackingOriginal } from "../../adapter/client";
 import type { Clip, Id, Project } from "../../domain/types";
 import { clipEnd } from "../../domain/edits";
 import { formatCompact } from "../../domain/time";
@@ -27,8 +27,16 @@ export function presetOf(project: Project, s: ExportSettings): PresetId {
   return presets(project).find((p) => same(p.settings, s))?.id ?? "custom";
 }
 
-/** Bytes a video of these settings and length takes, from its video bitrate. */
-export const videoBytes = (s: ExportSettings, seconds: number) => Math.round((s.bitrateMbps * 1_000_000 * seconds) / 8);
+/** Each quality, in a few words, and its file against a standard one: about twice as big for 6 steps of the engine's CRF (26, 18, 14). */
+export const QUALITIES: { value: ExportQuality; label: string; size: number }[] = [
+  { value: "draft", label: "Draft, small file", size: 0.4 },
+  { value: "standard", label: "Standard, as before", size: 1 },
+  { value: "high", label: "High, for uploading", size: 1.6 },
+];
+
+/** Bytes a video of these settings, length and quality takes, from its video bitrate. */
+export const videoBytes = (s: ExportSettings, seconds: number, quality: ExportQuality = "standard") =>
+  Math.round((s.bitrateMbps * 1_000_000 * seconds * QUALITIES.find((q) => q.value === quality)!.size) / 8);
 
 /** "49 MB", "1.2 GB". */
 export function formatBytes(n: number): string {

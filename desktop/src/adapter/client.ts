@@ -89,6 +89,9 @@ export interface ExportSettings {
   captions: "off" | "burn";
 }
 
+/** How near a video's picture comes to the film, and so how big its file is (contract 0.60.0). Left out, it is standard. */
+export type ExportQuality = "draft" | "standard" | "high";
+
 /** A finished Editable project copy (20): a folder with the project, its whole history and its original media. */
 export interface ProjectCopyResult {
   path: string;
@@ -304,7 +307,7 @@ export interface TomadaClient {
    */
   exportVideo?(
     projectId: Id,
-    options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings },
+    options?: { signal?: AbortSignal; onProgress?: (p: ExportProgress) => void; name?: string; settings?: ExportSettings; quality?: ExportQuality },
   ): Promise<ExportResult>;
   /** Whether exportVideo can be cancelled, and edits go on while it renders. */
   readonly backgroundExport?: boolean;

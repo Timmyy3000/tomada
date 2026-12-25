@@ -52,6 +52,26 @@ describe("Export: a video (20)", () => {
     for (const size of ["40 MB", "32 MB", "16 MB"]) expect(dialog()).toHaveTextContent(size);
   });
 
+  it("exports in the quality chosen, Standard unless it is changed, and says the size of each", async () => {
+    const { store, user } = await setup(new EngineLike({ exportTick: 30 }));
+    const asked = vi.spyOn(FixtureClient.prototype, "exportVideo");
+    expect(screen.getByRole("button", { name: "Quality: Standard, as before" })).toBeEnabled();
+    expect(dialog()).toHaveTextContent("40 MB");
+    await pick(user, "Quality", "Draft, small file");
+    expect(dialog()).toHaveTextContent("16 MB");
+    await pick(user, "Quality", "High, for uploading");
+    expect(dialog()).toHaveTextContent("64 MB");
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(asked.mock.lastCall![1]).toMatchObject({ quality: "high" });
+    await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
+    // Nothing is remembered: the next one is Standard again.
+    act(() => store.getState().openExport());
+    await user.click(screen.getByRole("button", { name: "Export video" }));
+    expect(asked.mock.lastCall![1]).toMatchObject({ quality: "standard" });
+    await waitFor(() => expect(store.getState().exporting).toBe(false), SLOW);
+    asked.mockRestore();
+  });
+
   it("marks a manual change Custom, and a preset puts its settings back", async () => {
     const { user } = await setup();
     await user.click(screen.getByRole("button", { name: /Settings/ }));

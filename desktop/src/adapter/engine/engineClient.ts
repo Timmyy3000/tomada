@@ -12,7 +12,7 @@ import { sequenceDuration } from "../../domain/edits";
 import { markParts } from "../../domain/parts";
 import type { ProviderEvent } from "../../../agent-host/events";
 import type { AgentConnection, ChatMessage, Id, MediaAsset, Project, RecentProject, Sequence } from "../../domain/types";
-import type { AgentSendResult, Capability, EditResult, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
+import type { AgentSendResult, Capability, EditResult, ExportQuality, ExportResult, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TomadaClient, FramePart, FrameParts } from "../client";
 import { CAPTION_FONT, CAPTION_LOOK, CLIP_GROUPS, CLIP_SPEED, exportOutsideRoot, graphicsEnd, HELD_KEYS, LAYER_STATE, LINKS, layerGroupsOf, layersOf, mergeLocal, trackMovesIn, parseTrackId, type TrackRef, newPlan, removeTrackUnsupported, storedSolos, toEngineOps, toMediaAsset, toSequence, trackMoves, UNSUPPORTED_EDITS, withLocalTracks, type LocalTrack } from "./mapping";
 import { EngineError, McpClient, type CallOptions, type Progress, type ServerInfo } from "./mcp";
 import { basename, dirname, isAbsolute, joinRoot, mediaPath, normalize, outsideWorkspace, relativeTo, stripVerbatim } from "./paths";
@@ -1244,9 +1244,10 @@ export class EngineClient implements TomadaClient {
     {
       name,
       output = `${EXPORTS_DIR}/${exportFileNameFor(projectId, name)}`,
+      quality,
       signal,
       onProgress,
-    }: { name?: string; output?: string; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
+    }: { name?: string; output?: string; quality?: ExportQuality; signal?: AbortSignal; onProgress?: (p: Progress) => void } = {},
   ): Promise<ExportResult> {
     const p = await this.require(projectId);
     if (sequenceDuration(p.seq) === 0) throw new EngineError("invalid_request", "There’s nothing on the timeline to export yet.");
@@ -1265,7 +1266,7 @@ export class EngineClient implements TomadaClient {
     }
     const seconds = sequenceDuration(p.seq) / p.seq.fps;
     const started = this.now();
-    const args = { project: p.rel, output, revision, overwrite: false };
+    const args = { project: p.rel, output, revision, overwrite: false, ...(quality ? { quality } : {}) };
     // A render can take a while; a timeout here doesn't stop the engine, so be generous.
     const timeout = Math.min(4 * 3600_000, Math.max(10 * 60_000, seconds * 30_000));
     const call = { timeoutMs: timeout, ...(onProgress ? { onProgress } : {}), ...(signal ? { signal } : {}) };

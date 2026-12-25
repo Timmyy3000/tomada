@@ -10,7 +10,7 @@ import type { ProviderEvent } from "../../agent-host/events";
 import { modelName } from "../../agent-host/modelName";
 import type { BroughtStep, TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
-import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
+import type { Capability, EditResult, ExportProgress, ExportQuality, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
 import { agentReply, agentWorking, applyAgentEvent } from "../domain/agent";
 import { audioStamp, captionTrack, cuesFromWords } from "../domain/captions";
 import { follow, type Layer } from "../domain/layers";
@@ -425,7 +425,7 @@ export interface EditorActions {
    * folder. Progress, the result and any refusal show in the action status.
    * Resolves the result, or null when it was refused or failed.
    */
-  exportVideo(options?: { name?: string; settings?: ExportSettings }): Promise<ExportResult | null>;
+  exportVideo(options?: { name?: string; settings?: ExportSettings; quality?: ExportQuality }): Promise<ExportResult | null>;
   /** Show or close the Export dialog (20). Closing never stops a running export. */
   openExport(): void;
   closeExport(): void;

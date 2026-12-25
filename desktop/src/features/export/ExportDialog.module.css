@@ -18,6 +18,7 @@
 .folder svg { flex: none; color: var(--color-text-dim); }
 .folder span { min-width: 0; overflow-wrap: anywhere; }
 
+.quality { flex: none; }
 .presets { display: flex; flex-direction: column; gap: 2px; margin-top: var(--space-12); }
 .preset { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 var(--space-12) 0 10px; border-radius: 10px; cursor: pointer; }
 .preset:hover { background: var(--color-hover); }

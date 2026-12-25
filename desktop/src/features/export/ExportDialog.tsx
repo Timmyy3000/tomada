@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Film, Folder, Minus, Play, TriangleAlert } from "lucide-react";
-import type { ExportSettings } from "../../adapter/client";
+import type { ExportQuality, ExportSettings } from "../../adapter/client";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { OverlayScroll } from "../../components/OverlayScroll";
@@ -15,7 +15,7 @@ import type { Project } from "../../domain/types";
 import { SYSTEM } from "../../platform";
 import { useEditor, useEditorApi } from "../../state/store";
 import { posterUrl } from "../media/posters";
-import { formatBytes, missingOriginals, presetOf, presets, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
+import { formatBytes, missingOriginals, presetOf, presets, QUALITIES, safeName, timeLeft, videoBytes, type PresetId } from "./exportMath";
 import styles from "./ExportDialog.module.css";
 
 /** Mounted with the editor: the Export dialog, or its small card, while the store says it is open. */
@@ -53,6 +53,7 @@ export function ExportDialog({ project }: { project: Project }) {
   const [name, setName] = useState(safeName(project.name) || "Export");
   const [folderName, setFolderName] = useState(safeName(project.name) || "Project");
   const [settings, setSettings] = useState<ExportSettings>(() => presets(project)[0]!.settings);
+  const [quality, setQuality] = useState<ExportQuality>("standard");
   const [failed, setFailed] = useState<string | null>(null);
   const [copySize, setCopySize] = useState<number | null>(null);
   /** The written file or folder Windows couldn't open or show, when it was last asked to. */
@@ -158,7 +159,7 @@ export function ExportDialog({ project }: { project: Project }) {
     if (missing.length) return setView("missing");
     setFailed(null);
     setCancelledElsewhere(false);
-    await api.getState().exportVideo({ name: fileName, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
+    await api.getState().exportVideo({ name: fileName, quality, ...(preset === "match" || settingsBlocked ? {} : { settings }) });
   };
   const createCopy = () => {
     if (missing.length) return setView("missing");
@@ -478,7 +479,7 @@ export function ExportDialog({ project }: { project: Project }) {
     );
     footer = (
       <>
-        {estimate(videoBytes(settings, seconds))}
+        {estimate(videoBytes(settings, seconds, quality))}
         {exportButton(false)}
       </>
     );
@@ -509,6 +510,8 @@ export function ExportDialog({ project }: { project: Project }) {
           />
           <span className={styles.label}>Save to</span>
           <Folders parts={folders.video} reason="Videos go to the workspace’s exports folder for now." />
+          <span className={styles.label}>Quality</span>
+          <Select label="Quality" value={quality} options={QUALITIES} onChange={setQuality} className={styles.quality!} />
           <div className={styles.presets} role="radiogroup" aria-label="Preset">
             {rows.map((p) => (
               <label key={p.id} className={styles.preset}>
@@ -519,7 +522,7 @@ export function ExportDialog({ project }: { project: Project }) {
                     {p.settings.width} × {p.settings.height}, {Number(p.settings.fps.toFixed(3))} fps
                   </span>
                 </span>
-                <span className={styles.size}>{formatBytes(videoBytes(p.settings, seconds))}</span>
+                <span className={styles.size}>{formatBytes(videoBytes(p.settings, seconds, quality))}</span>
               </label>
             ))}
           </div>
