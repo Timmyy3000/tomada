@@ -52,7 +52,7 @@ jobs:
       - name: The app, a chat that exports the film
         run: |
           python in/installfilms.py C:\new C:\new "$env:USERPROFILE\Documents\Tomada" C:\Films
-          C:\in\node.exe C:\in\sand.mjs chat "claude=Before.toma,10" "file=C:/Films/real/Before.toma" "chatlong=C:/Films/real" keeplog close
+          C:\in\node.exe C:\in\sand.mjs chat "claude=Before.toma,10" "openrel=C:/Films/real,Before.toma" "chatlong=C:/Films/real" keeplog close
           Get-Content C:\out\chat.txt
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
