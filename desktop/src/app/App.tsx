@@ -4,6 +4,7 @@ import { createEditorStore, StoreContext, useEditor, useEditorApi, type EditorSt
 import { isTauri, onClosing, onProjectFromSystem } from "../adapter/host/host";
 import { Home } from "../features/home/Home";
 import { EditorShell } from "./EditorShell";
+import { ChatSetupHost } from "../features/chat-setup/ChatSetup";
 import { SettingsHost } from "../features/settings/SettingsDialog";
 import { FloatingPreview } from "../features/preview/FloatingPreview";
 import { ScreenBoundary } from "./Failure";
@@ -38,6 +39,7 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
         <SavesOnClose />
         <FloatingPreview />
         <SettingsHost />
+        <ChatSetupHost />
       </StoreContext.Provider>
     </ClientContext.Provider>
   );

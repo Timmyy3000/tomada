@@ -319,6 +319,8 @@ export interface EditorActions {
   openSettings(page?: SettingsPage): void;
   /** Settings > Providers: use a provider in Tomada, or stop (Tomada only; the CLI stays signed in). */
   setProviderConnected(provider: AgentProviderId, connected: boolean): void;
+  /** The chat was set up with this provider: it is used from here on, by the open film's chat too. */
+  chatIsReady(provider: AgentProviderId): void;
   /** Start the stopped engine again and reopen the project shown at its head (or refresh Home). */
   restartEngine(): Promise<void>;
   closeSettings(): void;
@@ -1143,6 +1145,20 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         if (connected) delete catalog[provider];
         showAgents({ ...get().agentProviders, [provider]: { connected, signedOut: false } }, connected ? provider : undefined);
         loadModels();
+      },
+      chatIsReady: (provider) => {
+        get().setProviderConnected(provider, true);
+        const { project } = get();
+        const mine = session;
+        // The film's chat heard who is installed before this one was.
+        if (project) {
+          void client.agentConnection(project.id).then((all) => {
+            if (mine !== session) return;
+            allAgents = all;
+            showAgents(get().agentProviders, provider);
+            loadModels();
+          });
+        }
       },
       loadModels,
       closeSettings: () => set({ settings: null }),

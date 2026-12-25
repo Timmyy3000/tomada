@@ -4,7 +4,7 @@ import { documentDir } from "@tauri-apps/api/path";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { copyFile, exists, mkdir, open as openFile, readDir, stat, type FileHandle } from "@tauri-apps/plugin-fs";
 import { devApp } from "../../devApp";
-import type { FolderProblem } from "../client";
+import type { ChatProgram, FolderProblem } from "../client";
 import type { OutsideMedia } from "../engine/engineClient";
 import type { PreviewFile, PreviewFolder } from "../engine/previewStore";
 import { isRenderScrap } from "../engine/paths";
@@ -136,6 +136,13 @@ export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 
 /** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
 export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
+
+/** Pages of the chat's providers (src-tauri/src/chat.rs, which knows their addresses). */
+export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help";
+export const openPage = (name: Page): Promise<void> => ask("open_page", { name });
+
+/** Whether Claude Code or Codex is on this computer, and signed in, by its own exit code. */
+export const chatProgram = (provider: "claude" | "codex"): Promise<ChatProgram> => ask("chat_program", { provider });
 
 /** Why an update from inside the app didn't work (src-tauri/src/update.rs). */
 export type UpdateProblem = "offline" | "missing" | "wrong" | "refused" | "stopped";

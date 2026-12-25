@@ -1,10 +1,10 @@
 import type { AgentConnection, AgentModel, ChatMessage, MediaAsset, RecentProject } from "../domain/types";
 import { AgentLink, type ProviderEvent } from "./agent";
-import type { AgentSendResult, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
+import type { AgentSendResult, ChatProgram, ExportProgress, ExportResult, ImportResult, ProjectCopyResult } from "./client";
 import { EngineClient, EXPORTS_DIR, exportFileNameFor } from "./engine/engineClient";
 import { EngineError } from "./engine/mcp";
 import { ENGINE_BUILD } from "./host/engineVersion";
-import { host, MEDIA_EXTENSIONS, type Host } from "./host/host";
+import { chatProgram, host, MEDIA_EXTENSIONS, type Host } from "./host/host";
 import { relativeToRoot, toEngineRelative } from "./host/paths";
 import { spawnAgentHost, spawnEngine, spawnLiveEngine } from "./host/tauriTransport";
 import type { LineTransport } from "./engine/transport";
@@ -67,6 +67,10 @@ export class DesktopEngineClient extends EngineClient {
   readonly liveEngine: ((projectId: string) => Promise<LiveTransport>) | undefined;
   private readonly startLive: (() => Promise<LiveTransport>) | undefined;
   private readonly agent: AgentLink;
+
+  chatProgram(provider: "claude" | "codex"): Promise<ChatProgram> {
+    return chatProgram(provider);
+  }
 
   /** Not before a project is open: the agent works in the open project's folder, one host per folder. */
   override agentConnection(projectId?: string): Promise<AgentConnection> {

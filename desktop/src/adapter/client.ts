@@ -19,6 +19,12 @@ export interface NewProject {
   settings?: Omit<SettingsPatch, "title">;
 }
 
+/** One of the chat's two programs on this computer. `signedIn` is null when it didn't say. */
+export interface ChatProgram {
+  installed: boolean;
+  signedIn: boolean | null;
+}
+
 /** Why a project can't be made in a folder: it isn't there, takes no files, or has one of that name. */
 export type FolderProblem = "gone" | "unwritable" | "taken";
 
@@ -333,6 +339,8 @@ export interface TomadaClient {
 
   /** The agent the editor can use for a project: the providers installed, as models. */
   agentConnection(projectId?: Id): Promise<AgentConnection>;
+  /** Desktop app: whether Claude Code or Codex is on this computer, and signed in. Needs no project. Absent: the chat can't be set up here. */
+  chatProgram?(provider: "claude" | "codex"): Promise<ChatProgram>;
   /** The models a provider offers this user (its own list); null when it couldn't say. */
   agentModels?(projectId: Id, provider: "claude" | "codex"): Promise<AgentModel[] | null>;
   /** One agent turn: its events stream to `onEvent` until `turn.done`, and it resolves after. Not delivered: no events. */
