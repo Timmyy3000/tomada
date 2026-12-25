@@ -8,19 +8,20 @@ import { CodexProvider, type CodexProcess } from "./codex";
 import { McpBridge } from "./bridge";
 import { AgentHost, type HostCommand, type HostOutput } from "./host";
 import { rootProblem } from "./root";
+import { programOf } from "./shim";
 
 /*
  * The agent host process: commands in on stdin, the event stream out on stdout, one JSON object per line. The app
  * starts it once; it starts the user's installed Claude and Codex as chats need them.
  */
 
-/** The first of `names` on PATH, as Windows or a shell would find it. Only in whole paths: "." would be the film's folder. */
-export function onPath(names: string[], path = process.env.PATH ?? ""): string | null {
+/** The first of `names` on PATH, as Windows or a shell would find it, but only in whole paths: any other is the project's folder. */
+export function onPath(names: string[], fits: (file: string) => boolean = () => true, path = process.env.PATH ?? ""): string | null {
   for (const dir of path.split(delimiter)) {
     if (!isAbsolute(dir)) continue;
     for (const name of names) {
       const p = join(dir, name);
-      if (existsSync(p)) return p;
+      if (existsSync(p) && fits(p)) return p;
     }
   }
   return null;
@@ -47,7 +48,12 @@ if (!root || problem) {
 /** Both are looked for each time: people install them while Tomada runs, from the chat's own setup. */
 
 /** The installed Claude: claude on PATH (TOMADA_CLAUDE in development). Never the SDK's own copy. */
-const claudeExe = () => devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
+const claudeExe = () => {
+  const names = windows ? ["claude.exe", "claude.cmd"] : ["claude"];
+  // One that can be started, also where an old one from npm that can't stands before it on the PATH.
+  const found = devEnv("TOMADA_CLAUDE") ?? onPath(names, (p) => !/\.cmd$/i.test(programOf(p))) ?? onPath(names);
+  return found && programOf(found);
+};
 
 /** The installed Codex: TOMADA_CODEX, or codex on PATH. */
 const codexExe = () => devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);

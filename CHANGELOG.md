@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.1 (25 December 2026)
+
+A security update. If you use Tomada on Windows, please install it before you open films from other people.
+
+- Opening a film that somebody sent you could start a program from the film's folder. Tomada now looks for programs only where they are installed, and takes no settings from a film's folder. Every earlier version is affected.
+
 ## 0.7.0 (25 December 2026)
 
 Busy films play much more smoothly, and your agent can caption speech and cut out ums.

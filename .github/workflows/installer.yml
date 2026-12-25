@@ -200,6 +200,8 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
       # The agent host as one executable, its developer overrides compiled out (TOMADA_RELEASE).
       - run: bun scripts/build-agent.mjs
+      - run: bun scripts/check-agent-folder.mjs "src-tauri/binaries/tomada-agent-$env:TRIPLE.exe"
+      - run: bun scripts/check-claude-npm.mjs "src-tauri/binaries/tomada-agent-$env:TRIPLE.exe"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
