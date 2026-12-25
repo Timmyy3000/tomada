@@ -1,3 +1,4 @@
+import { useHelp } from "../features/help/HelpMenu";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { pairPlan } from "../domain/pairs";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -80,6 +81,7 @@ export function ProjectMenu() {
   const shown = (p: PanelId) => isVisible(layout, p) && (p !== "media" || railTool === "media");
   const pairing = s.project && !s.unsupported("link") ? pairPlan(s.project.sequence, s.selectedClipIds) : null;
   const timeline = (c: TimelineCommand) => ({ disabled: !timelineCommands[c], run: () => timelineCommands[c]?.() });
+  const help = useHelp();
   const items: Item[] = [
     { label: "Back to Home", run: () => s.goHome() },
     "separator",
@@ -137,7 +139,15 @@ export function ProjectMenu() {
       ],
     },
     "separator",
-    { label: "Keyboard shortcuts", keys: "?", run: () => s.openShortcuts() },
+    {
+      label: "Help",
+      items: [
+        { label: "Set up the chat", run: help.chat },
+        "separator",
+        { label: "Keyboard shortcuts", keys: "?", run: help.shortcuts },
+        { label: "Report a problem", run: help.report },
+      ],
+    },
     { label: "Settings", keys: "Ctrl+,", run: () => s.openSettings() },
     ...(devApp ? (["separator", { label: `Engine ${devApp.engine}`, disabled: true, run: () => {} }] satisfies Item[]) : []),
   ];

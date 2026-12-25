@@ -69,6 +69,8 @@ const savedRows = (project: Id) => {
 /** The in-app agent's providers (decision 0041). Each is used only once connected in Settings (24B), kept across launches. */
 export type AgentProviderId = "claude" | "codex";
 export const PROVIDERS_KEY = "tomada.providers";
+/** The first start was skipped. */
+export const FIRST_KEY = "tomada.firstStart";
 export type AgentProviders = Record<AgentProviderId, { connected: boolean; signedOut: boolean }>;
 function savedProviders(): AgentProviders {
   let on: Partial<Record<AgentProviderId, unknown>> = {};
@@ -203,6 +205,9 @@ export interface EditorState {
   /** Counts engine restarts, so what holds the old engine (the live-refresh watch) is set up again. */
   engineEpoch: number;
   recents: RecentProject[];
+  /** Nothing was done here yet: Home asks what to do first. Never for someone who has opened a film or set up the chat. */
+  firstStart: boolean;
+  skipFirstStart(): void;
   homeError: string | null;
   lastImport: ImportResult | null;
   busy: string | null;
@@ -1039,6 +1044,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       solid.clear();
       set({
         screen: "editor",
+        firstStart: false,
         project,
         // The last project's status (and its Undo) goes with it; a running export's or copy's stays, and its outcome.
         toast: carried(project.id),
@@ -1103,6 +1109,11 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       engine: { state: "up" },
       engineEpoch: 0,
       recents: [],
+      firstStart: !!client.chatProgram && saved(FIRST_KEY) === null && saved(PROVIDERS_KEY) === null,
+      skipFirstStart: () => {
+        save(FIRST_KEY, "skipped");
+        set({ firstStart: false });
+      },
       homeError: null,
       lastImport: null,
       busy: null,

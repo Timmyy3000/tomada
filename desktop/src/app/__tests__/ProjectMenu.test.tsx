@@ -37,7 +37,7 @@ describe("the project menu", () => {
     expect(name()).toHaveTextContent("First walkthrough");
     expect(name()).toHaveAttribute("title", "~/Tomada/First walkthrough.toma");
     await open(user);
-    expect(labels("Project")).toEqual(["Back to Home", "New project", "Open project", "Project settings", "Export", "Edit", "View", "Keyboard shortcuts", "Settings"]);
+    expect(labels("Project")).toEqual(["Back to Home", "New project", "Open project", "Project settings", "Export", "Edit", "View", "Help", "Settings"]);
     await user.hover(item("Project", "Edit")); // pointing at one opens it
     expect(labels("Edit")).toEqual(["Undo", "Redo", "Split at playhead", "Split every track", "Trim start to playhead", "Trim end to playhead", "Separate picture and sound", "Group", "Ungroup", "Delete, close the gap", "Delete"]);
     expect(item("Edit", "Split at playhead")).toHaveAttribute("aria-keyshortcuts", "Control+K");
@@ -45,8 +45,10 @@ describe("the project menu", () => {
     await user.hover(item("Project", "View"));
     expect(screen.queryByRole("menu", { name: "Edit" })).toBeNull();
     expect(labels("View")).toEqual(["Media", "Chat", "Properties", "History", "Fit timeline", "Expand viewer", "Theme", "Reset layout"]);
+    await user.hover(item("Project", "Help"));
+    expect(labels("Help")).toEqual(["Set up the chat", "Keyboard shortcuts", "Report a problem"]);
     await user.hover(item("Project", "Settings"));
-    expect(screen.queryByRole("menu", { name: "View" })).toBeNull();
+    expect(screen.queryByRole("menu", { name: "Help" })).toBeNull();
     // The focus was in View: it stays in the menu, so Delete isn't the timeline's.
     expect(item("Project", "Settings")).toHaveFocus();
   });
@@ -154,7 +156,7 @@ describe("the project menu", () => {
     const play = screen.getAllByRole("button", { name: /^Play/ })[0]!;
     play.focus();
     alt();
-    await user.keyboard("{End}{ArrowUp}{Enter}");
+    await user.keyboard("{End}{ArrowUp}{ArrowRight}{ArrowDown}{Enter}");
     expect(screen.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(play).toHaveFocus();

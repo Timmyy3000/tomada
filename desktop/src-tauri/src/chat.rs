@@ -41,20 +41,26 @@ fn var<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
     env.iter().find(|(k, _)| same(k)).map(|(_, v)| v.as_os_str()).filter(|v| !v.is_empty())
 }
 
+/// A text in Windows' registry, with the names in it (%USERPROFILE%) filled in.
+#[cfg(windows)]
+pub fn registry(root: windows::Win32::System::Registry::HKEY, key: windows::core::PCWSTR, name: windows::core::PCWSTR) -> Option<String> {
+    use windows::Win32::System::Registry::{RegGetValueW, RRF_RT_REG_SZ};
+    // As long as Windows lets one be.
+    let mut text = vec![0u16; 32_768];
+    let mut size = (text.len() * 2) as u32;
+    // SAFETY: the names end in a nul, and `size` is the room in `text`, in bytes.
+    let done = unsafe { RegGetValueW(root, key, name, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)) };
+    let end = text.iter().position(|c| *c == 0)?;
+    done.is_ok().then(|| String::from_utf16_lossy(&text[..end]))
+}
+
 /// The PATH a program started now gets from Windows: this computer's, then the person's. Installers change it there, and
 /// Tomada, which runs already, keeps the one it was started with.
 #[cfg(windows)]
 fn windows_path() -> Vec<PathBuf> {
-    use windows::core::{w, PCWSTR};
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    let read = |root: HKEY, key: PCWSTR| {
-        // As long as Windows lets one be. Names in it (%USERPROFILE%) come back filled in.
-        let mut text = vec![0u16; 32_768];
-        let mut size = (text.len() * 2) as u32;
-        let done = unsafe { RegGetValueW(root, key, w!("Path"), RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)) };
-        let end = text.iter().position(|c| *c == 0).unwrap_or(0);
-        if done.is_ok() { String::from_utf16_lossy(&text[..end]) } else { String::new() }
-    };
+    use windows::core::w;
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    let read = |root, key| registry(root, key, w!("Path")).unwrap_or_default();
     let whole = [read(HKEY_LOCAL_MACHINE, w!(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")), read(HKEY_CURRENT_USER, w!("Environment"))];
     whole.iter().flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>()).filter(|p| p.is_absolute()).collect()
 }
@@ -181,23 +187,6 @@ pub fn chat_program(state: State<'_, Sidecars>, provider: String) -> Result<Prog
     look(&provider, &state.agent_env(), PATIENCE)
 }
 
-/// The pages the app sends people to, by name: the page can't have any other opened.
-fn page(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "claude-plans" => "https://claude.com/pricing",
-        "claude-help" => "https://code.claude.com/docs/en/troubleshoot-install",
-        "codex-plans" => "https://chatgpt.com/pricing",
-        "codex-help" => "https://learn.chatgpt.com/docs/codex/cli",
-        _ => return None,
-    })
-}
-
-/// Opens one of them in the person's own browser.
-#[tauri::command(async)]
-pub fn open_page(name: String) -> Result<(), String> {
-    crate::reveal::browse(page(&name).ok_or("no such page")?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -289,13 +278,5 @@ mod tests {
     #[test]
     fn reads_the_path_that_windows_gives_new_programs() {
         assert!(windows_path().iter().any(|p| p.join("cmd.exe").is_file()));
-    }
-
-    #[test]
-    fn opens_only_the_pages_it_knows() {
-        for name in ["claude-plans", "claude-help", "codex-plans", "codex-help"] {
-            assert!(page(name).unwrap().starts_with("https://"), "{name}");
-        }
-        assert!(page("https://example.com").is_none());
     }
 }

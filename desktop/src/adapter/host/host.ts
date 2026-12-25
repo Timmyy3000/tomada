@@ -138,8 +138,14 @@ export const openLogFolder = (): Promise<void> => ask("open_log_folder");
 /** Open the page of a release of Tomada in the person's browser (src-tauri/src/reveal.rs, which knows the address). */
 export const openReleasePage = (version: string): Promise<void> => ask("open_release_page", { version });
 
-/** Pages of the chat's providers (src-tauri/src/chat.rs, which knows their addresses). */
-export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help";
+/** Pages of the chat's providers, and our form for a bug (src-tauri/src/help.rs, which knows their addresses). */
+export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help" | "report";
+/** A Mac's own Help menu asks for one of the app's windows. */
+export const onHelpMenu = (then: (what: "chat" | "shortcuts") => void): (() => void) => {
+  if (!isTauri()) return () => {};
+  const on = import("@tauri-apps/api/event").then(({ listen }) => listen<"chat" | "shortcuts">("tomada://help", (e) => then(e.payload)));
+  return () => void on.then((off) => off());
+};
 export const openPage = (name: Page): Promise<void> => ask("open_page", { name });
 
 /** Whether Claude Code or Codex is on this computer, and signed in, by its own exit code. */

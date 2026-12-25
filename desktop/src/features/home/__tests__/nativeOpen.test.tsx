@@ -6,7 +6,7 @@ import { DesktopEngineClient } from "../../../adapter/desktop";
 import { FakeTransport, initResult, toolResult } from "../../../adapter/engine/__tests__/fakeTransport";
 import type { EngineClip, EngineMedia, EngineOp, EngineStatus } from "../../../adapter/engine/wire";
 import { ensureInWorkspace, type Host } from "../../../adapter/host/host";
-import { createEditorStore, StoreContext } from "../../../state/store";
+import { createEditorStore, FIRST_KEY, StoreContext } from "../../../state/store";
 import { ExportHost } from "../../export/ExportDialog";
 import { Home } from "../Home";
 
@@ -109,7 +109,10 @@ async function home(projects: Record<string, "ok" | "corrupt" | "newer_format"> 
 }
 
 const win = window as unknown as Record<string, unknown>;
-beforeEach(() => (win.__TAURI_INTERNALS__ = {}));
+beforeEach(() => {
+  win.__TAURI_INTERNALS__ = {};
+  localStorage.setItem(FIRST_KEY, "skipped");
+});
 afterEach(() => {
   delete win.__TAURI_INTERNALS__;
   vi.restoreAllMocks();

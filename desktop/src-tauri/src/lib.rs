@@ -13,6 +13,7 @@
 #[cfg(feature = "dev-app")]
 mod dev_app;
 mod chat;
+mod help;
 mod live;
 mod log;
 #[cfg(target_os = "macos")]
@@ -411,7 +412,7 @@ pub fn run() {
             usage::usage,
             usage::usage_done,
             chat::chat_program,
-            chat::open_page
+            help::open_page
         ]))
         .build(context)
         .expect("error while running Tomada")
