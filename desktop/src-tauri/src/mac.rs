@@ -1,5 +1,5 @@
 //! What only a Mac needs, in one place: its menu bar, the project Finder hands over, the environment of the user's
-//! shell, and what the system says of its disks.
+//! shell, what the system says of its disks, and the floating preview as a panel.
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::io::Read;
@@ -105,6 +105,115 @@ fn report(version: &str) -> String {
     tauri::Url::parse_with_params("https://github.com/Timmyy3000/tomada/issues/new", fields).map_or_else(|_| "https://github.com/Timmyy3000/tomada/issues".into(), String::from)
 }
 
+/// The floating preview's class: a panel takes keys only if its class says so.
+fn panel_class() -> &'static objc2::runtime::AnyClass {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel};
+    use objc2::{class, sel};
+    extern "C-unwind" fn yes(_: &AnyObject, _: Sel) -> Bool {
+        Bool::YES
+    }
+    static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+    CLASS.get_or_init(|| {
+        let mut class = ClassBuilder::new(c"TomadaPreviewPanel", class!(NSPanel)).expect("a name nobody has");
+        // SAFETY: the method takes nothing and answers a BOOL, as AppKit has it.
+        unsafe { class.add_method(sel!(canBecomeKeyWindow), yes as extern "C-unwind" fn(_, _) -> _) };
+        class.register()
+    })
+}
+
+/// The class its window was made with, while it is a panel.
+static WAS: Mutex<Option<&'static objc2::runtime::AnyClass>> = Mutex::new(None);
+const NON_ACTIVATING: usize = 1 << 7;
+
+/// Makes the floating preview a panel. An ordinary window stays away from the space of a program that is full screen,
+/// whatever it asks for; a panel that leaves the program in front as it is comes along. Its corners are round.
+pub fn as_panel(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use objc2::{class, ffi::object_setClass, msg_send, runtime::AnyObject};
+    const ON_EVERY_SPACE: usize = 1;
+    const BESIDE_FULL_SCREEN: usize = 1 << 8;
+    let own = window.clone();
+    window.run_on_main_thread(move || {
+        let Ok(it) = own.ns_window() else { return };
+        let it = it as *mut AnyObject;
+        // SAFETY: on the main thread, with a window that is open. NSPanel is an NSWindow without fields of its own to set
+        // up, and what is asked of it are properties of either.
+        unsafe {
+            let was = object_setClass(it, panel_class());
+            *WAS.lock().unwrap_or_else(|e| e.into_inner()) = was.as_ref();
+            let style: usize = msg_send![it, styleMask];
+            let _: () = msg_send![it, setStyleMask: style | NON_ACTIVATING];
+            let _: () = msg_send![it, setHidesOnDeactivate: false];
+            let _: () = msg_send![it, setCollectionBehavior: ON_EVERY_SPACE | BESIDE_FULL_SCREEN];
+            let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
+            let _: () = msg_send![it, setOpaque: false];
+            let _: () = msg_send![it, setBackgroundColor: clear];
+        }
+        shape(&own, false);
+    })
+}
+
+/// Its own window again, before it closes: the library that made it takes down what it made, and nothing else.
+pub fn as_window(window: &tauri::WebviewWindow) {
+    use objc2::{ffi::object_setClass, msg_send, runtime::AnyObject};
+    let own = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Some(was) = WAS.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let Ok(it) = own.ns_window() else { return };
+        let it = it as *mut AnyObject;
+        // SAFETY: on the main thread, with a window that is still open, and the class it had.
+        unsafe {
+            let style: usize = msg_send![it, styleMask];
+            let _: () = msg_send![it, setStyleMask: style & !NON_ACTIVATING];
+            object_setClass(it, was);
+        }
+    });
+}
+
+/// Tells the page when the pointer comes to the floating preview and when it goes. The system tells a page only while its
+/// window has the keys, and this one is looked at from another program. Ends with the window.
+pub fn watch_pointer(app: &AppHandle, label: &'static str) {
+    use tauri::Emitter;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut was = false;
+        while let Some(window) = app.get_webview_window(label) {
+            let there = (|| {
+                let (p, at, size) = (app.cursor_position().ok()?, window.outer_position().ok()?, window.outer_size().ok()?);
+                let within = |v: f64, from: i32, long: u32| v >= f64::from(from) && v < f64::from(from) + f64::from(long);
+                Some(within(p.x, at.x, size.width) && within(p.y, at.y, size.height))
+            })()
+            .unwrap_or(false);
+            if there != was {
+                let _ = app.emit_to("main", "tomada://preview-pointed", there);
+                was = there;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    });
+}
+
+/// Over the whole screen, the menu bar too, or as the small window it is.
+pub fn shape(window: &tauri::WebviewWindow, full: bool) {
+    use objc2::{msg_send, runtime::AnyObject};
+    // The system's own levels: over the menu bar, and over other programs' windows.
+    let level: isize = if full { 25 } else { 5 };
+    let round: f64 = if full { 0.0 } else { 14.0 };
+    let own = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(it) = own.ns_window() else { return };
+        let it = it as *mut AnyObject;
+        // SAFETY: as above.
+        unsafe {
+            let _: () = msg_send![it, setLevel: level];
+            let view: *mut AnyObject = msg_send![it, contentView];
+            let _: () = msg_send![view, setWantsLayer: true];
+            let layer: *mut AnyObject = msg_send![view, layer];
+            let _: () = msg_send![layer, setCornerRadius: round];
+            let _: () = msg_send![layer, setMasksToBounds: true];
+        }
+    });
+}
+
 /// A project Finder asked for before the app was set up.
 static EARLY: Mutex<Option<String>> = Mutex::new(None);
 
@@ -115,10 +224,7 @@ pub fn opened(app: &AppHandle, urls: &[tauri::Url]) {
         *EARLY.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
         return;
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    crate::preview::show_editor(app.clone());
     // As a program started with it: the first word is the program's own name.
     crate::projects::opened_from_system(app, &[String::new(), path], None);
 }

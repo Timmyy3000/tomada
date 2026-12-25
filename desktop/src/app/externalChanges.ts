@@ -6,8 +6,11 @@
  * Either way it also runs when the window regains focus or is shown again.
  *
  * Never mid-gesture: while a clip, trim or Media item is being dragged the sync waits. A pushed change that
- * arrives then, or while a sync runs or the window is hidden, is kept and synced as soon as it can be.
+ * arrives then, or while a sync runs or nobody sees the film, is kept and synced as soon as it can be.
  */
+import { usePreview } from "../features/preview/store";
+import { filmSeen } from "./clock";
+
 export const EXTERNAL_CHECK_MS = 1000;
 /** How soon a pushed change that had to wait is tried again. */
 export const EXTERNAL_RETRY_MS = 200;
@@ -25,7 +28,7 @@ export function watchExternalChanges(sync: () => Promise<unknown>, busy: () => b
   let pending = false;
   let polling = !subscribe;
   let closed = false;
-  const hidden = () => document.visibilityState === "hidden";
+  const hidden = () => !filmSeen();
   const check = () => {
     if (closed || hidden()) return;
     if (inFlight || busy()) {
@@ -64,12 +67,14 @@ export function watchExternalChanges(sync: () => Promise<unknown>, busy: () => b
   );
   schedule();
   document.addEventListener("visibilitychange", onVisibility);
+  const small = usePreview.subscribe((now, was) => now.small !== was.small && onVisibility());
   window.addEventListener("focus", check);
   return () => {
     closed = true;
     if (timer) clearInterval(timer);
     if (retry) clearTimeout(retry);
     unsubscribe?.();
+    small();
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("focus", check);
   };

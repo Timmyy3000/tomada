@@ -7,6 +7,7 @@ import { Viewer } from "../../features/viewer/Viewer";
 import { createEditorStore, StoreContext } from "../../state/store";
 import type { LiveTransport } from "../engine";
 import { MadeUpEngine } from "../madeUp";
+import { setMirror } from "../mirror";
 import { reloadLivePreview, setLivePreview } from "../setting";
 
 const gl = new Proxy({}, { get: (_, p: string) => (p === "getProgramParameter" ? () => true : /^[A-Z_0-9]+$/.test(p) ? 1 : () => ({})) });
@@ -181,4 +182,27 @@ it("stays behind an image until that has loaded", async () => {
   fireEvent.load(image);
   // Like a video, it is given a moment to be on screen.
   await vi.waitFor(() => expect(v.live()).toBe("off"));
+});
+
+it("hands each live picture to a mirror as it is drawn, and a mirror that comes late the one on screen", async () => {
+  const v = await shown();
+  v.draw(v.lines.at(-1)!.frame);
+  await vi.waitFor(() => expect(v.live()).toBe("covers"));
+  const take = vi.fn();
+  const stop = setMirror(take);
+  // Paused, and nothing new comes from the engine.
+  await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(1));
+  expect(take).toHaveBeenCalledWith(v.canvas());
+  act(() => v.store.getState().seek(40));
+  await vi.waitFor(() => expect(v.lines.at(-1)).toMatchObject({ do: "show", frame: 40 }));
+  v.draw(40);
+  await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(2));
+  stop();
+  act(() => v.store.getState().seek(50));
+  await vi.waitFor(() => expect(v.lines.at(-1)).toMatchObject({ frame: 50 }));
+  v.draw(50);
+  await vi.waitFor(() => expect(v.live()).toBe("covers"));
+  expect(take).toHaveBeenCalledTimes(2);
+  // One engine for both.
+  expect(v.start).toHaveBeenCalledTimes(1);
 });

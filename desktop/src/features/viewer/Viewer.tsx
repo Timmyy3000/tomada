@@ -26,6 +26,8 @@ const CaptureControls = import.meta.env.VITE_PCM_CAPTURE === "1" ? lazy(() => im
 import { errorVerdict, MEDIA_ERR_SRC_NOT_SUPPORTED, metadataVerdict, reachable, reportUnplayable, unplayableOf, useUnplayable } from "../../adapter/playability";
 import { retryPoster } from "../media/posters";
 import { peaksCache } from "../media/peaks";
+import { cancelFrame, nextFrame } from "../../app/clock";
+import { usePreview, type Says } from "../preview/store";
 import styles from "./Viewer.module.css";
 import { CaptionOverlay } from "../captions/CaptionOverlay";
 import { leaveField } from "../../app/spaceKey";
@@ -121,11 +123,11 @@ function usePlaybackClock(api: StoreApi<EditorStore>, direction: 1 | -1, audio: 
       }
       if (next !== cur.frame) write(next);
       last = next;
-      raf = requestAnimationFrame(tick);
+      raf = nextFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
+    raf = nextFrame(tick);
     return () => {
-      cancelAnimationFrame(raf);
+      cancelFrame(raf);
       setHeard(false);
       setStalled(false);
     };
@@ -355,7 +357,7 @@ function ViewerBody({ project }: { project: Project }) {
     }
   }, [frame, playing, api]);
   const [reverse, setReverse] = useState(false);
-  const [previewMuted, setPreviewMuted] = useState(false);
+  const previewMuted = usePreview((s) => s.muted);
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   /** URLs whose element errored: only those, once they load, ask their poster and waveform again. */
   const errored = useRef(new Set<string>());
@@ -675,6 +677,14 @@ function ViewerBody({ project }: { project: Project }) {
   const loadedHere = onTop ? stillHere === onTop : topKey ? arrived === these : !waiting && !engine.holding;
   const ownHere = empty || saysWhy || loadedHere;
 
+  // What the floating preview shows of this, and says in its place.
+  const gone = !drawn ? failedAsset : undefined;
+  const says = empty ? "empty" : gone ? `gone:${gone.name}` : !live.covers && engine.missing === "preparing" && !engine.still && !onScreen.length ? "drawing" : "";
+  const captions = !isSource && !engine.whole;
+  useEffect(() => {
+    usePreview.setState({ live: live.covers, says: saysOf(says), captions });
+  }, [live.covers, says, captions]);
+
   return (
     <div
       ref={rootRef}
@@ -717,7 +727,7 @@ function ViewerBody({ project }: { project: Project }) {
             <CaptureControls />
           </Suspense>
         )}
-        <div className={styles.frame} data-gap={!picture || undefined} style={{ "--frame-ar": seq.frame.width / seq.frame.height } as CSSProperties}>
+        <div className={styles.frame} data-film-frame data-gap={!picture || undefined} style={{ "--frame-ar": seq.frame.width / seq.frame.height } as CSSProperties}>
           {layerSlots.map((l, i) => (
             <PictureLayer
               key={`${epoch}:${i}`}
@@ -752,7 +762,7 @@ function ViewerBody({ project }: { project: Project }) {
           )}
           {live.canvas(ownHere)}
           {!isSource && !playing && !notAllowed && <LayerPicker key={project.id} project={project} frame={frame} drawn={live.covers ? live.here : engine.missing === null} />}
-          {!isSource && !engine.whole && <CaptionOverlay seq={seq} frame={frame} />}
+          {captions && <CaptionOverlay seq={seq} frame={frame} />}
           <FrameMessages
             source={sourceAsset}
             trying={!isSource && trying}
@@ -796,11 +806,19 @@ function ViewerBody({ project }: { project: Project }) {
         expanded={expanded}
         muted={previewMuted}
         onForward={() => setReverse(false)}
-        onMute={() => setPreviewMuted((m) => !m)}
+        onMute={() => usePreview.setState({ muted: !previewMuted })}
+        film={seq.frame}
       />
       {isSource && <SourceRangeBar source={source} asset={sourceAsset} frame={frame} fps={fps} />}
     </div>
   );
+}
+
+/** In the floating preview's words. */
+function saysOf(what: string): Says | null {
+  if (what === "empty") return { title: "Nothing to watch yet", text: "The film shows here once the agent adds a first clip." };
+  if (what === "drawing") return { title: "Drawing this part", text: "It plays when it’s ready." };
+  return what ? { title: `${what.slice("gone:".length)} has moved`, text: "Open the editor to find it." } : null;
 }
 
 /** A picture the viewer shows: a timeline clip's layer, or the source file on its own (whole, fitted). */

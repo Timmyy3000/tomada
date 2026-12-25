@@ -5,6 +5,7 @@ import { isTauri, onClosing, onProjectFromSystem } from "../adapter/host/host";
 import { Home } from "../features/home/Home";
 import { EditorShell } from "./EditorShell";
 import { SettingsHost } from "../features/settings/SettingsDialog";
+import { FloatingPreview } from "../features/preview/FloatingPreview";
 import { ScreenBoundary } from "./Failure";
 import { EngineStopped } from "./EngineStopped";
 
@@ -35,6 +36,7 @@ export function App({ client, initial }: { client: TomadaClient; initial?: Parti
         <EngineStopped />
         <ProjectsFromSystem />
         <SavesOnClose />
+        <FloatingPreview />
         <SettingsHost />
       </StoreContext.Provider>
     </ClientContext.Provider>

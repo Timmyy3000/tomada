@@ -61,6 +61,14 @@
   --color-viewer-white: #ffffff;
   /* Under small text on a picture, and around what is drawn on one. */
   --color-picture-tag: rgb(0 0 0 / 0.6);
+  /* The floating preview, which is a picture and nothing else: what lies on it. */
+  --color-float-pill: rgb(13 13 13 / 0.88);
+  --color-float-veil: rgb(13 13 13 / 0.62);
+  --color-float-rail: rgb(255 255 255 / 0.3);
+  --color-float-hover: rgb(255 255 255 / 0.12);
+  --color-float-button: rgb(255 255 255 / 0.16);
+  --color-float-mark: rgb(255 255 255 / 0.5);
+  --look-float-shade: linear-gradient(0deg, rgb(0 0 0 / 0.92) 0, rgb(0 0 0 / 0.8) 48px, rgb(0 0 0 / 0) 116px);
   --shadow-on-picture: drop-shadow(0 1px 2px rgb(0 0 0 / 0.5));
   /* What an agent just changed on the timeline: white with a shimmer, the same in every theme (AgentMarks.module.css). */
   --color-agent: #dadae3;

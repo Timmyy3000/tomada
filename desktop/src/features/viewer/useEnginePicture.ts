@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { unplayableOf, useUnplayableVersion } from "../../adapter/playability";
 import { sequenceDuration } from "../../domain/edits";
+import { usePreview } from "../preview/store";
 import type { Clip, Frames, MediaAsset, Project, Sequence, Track } from "../../domain/types";
 import { useEditor, useEditorApi } from "../../state/store";
 import { planOf } from "./picturePlan";
@@ -75,7 +76,9 @@ function useInFront(): boolean {
       document.removeEventListener("visibilitychange", seen);
     };
   }, []);
-  return front;
+  // The floating preview is there to be watched from another app.
+  const floating = usePreview((s) => s.small !== null);
+  return front || floating;
 }
 
 const TRACK: Track = { id: "engine-picture", ref: "V0", role: "video", initialRole: "video", hidden: false, muted: false, locked: false, soloed: false, color: null };

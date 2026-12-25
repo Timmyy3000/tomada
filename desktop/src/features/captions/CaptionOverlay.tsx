@@ -29,7 +29,7 @@ export function lineWidths(rects: Pick<DOMRect, "left" | "right" | "top" | "bott
  */
 function fitToWidestLine(el: HTMLElement) {
   el.style.width = "";
-  const range = document.createRange?.();
+  const range = el.ownerDocument.createRange?.();
   if (!range?.getClientRects) return;
   range.selectNodeContents(el.firstChild ?? el);
   const widths = lineWidths(Array.from(range.getClientRects()));
@@ -52,9 +52,10 @@ export interface DrawnLine {
  * the text itself goes line by line, over the letters of the line above, and with spikes where the engine's is round.
  */
 function linesOf(el: HTMLElement): DrawnLine[] {
-  const words = el.firstChild;
-  const range = document.createRange?.();
-  if (!(words instanceof Text) || !range?.getClientRects) return [];
+  // Of the page it is drawn in, which can be the floating preview's: a text there is none of this page's Text.
+  const words = el.firstChild as Text | null;
+  const range = el.ownerDocument.createRange?.();
+  if (words?.nodeType !== 3 || !range?.getClientRects) return [];
   const box = el.getBoundingClientRect();
   const css = getComputedStyle(el);
   const tall = parseFloat(css.lineHeight);
@@ -100,12 +101,14 @@ export function CaptionOverlay({ seq, frame }: { seq: Sequence; frame: Frames })
     };
     measure();
     // The frame box scales with the viewer, and the text with it: fit again when it does.
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    const page = el.ownerDocument;
+    const Observer = (page.defaultView as typeof globalThis | null)?.ResizeObserver;
+    const ro = Observer ? new Observer(measure) : null;
     if (el.parentElement) ro?.observe(el.parentElement);
     // A face loads when it is first used (Bold, or another alphabet's file), after this measured its stand-in: fit
     // again once the faces this text needs are in.
     let live = true;
-    void document.fonts
+    void page.fonts
       ?.load(`${s?.weight} 72px "${s?.font}", "DM Sans"`, el.textContent ?? "")
       .then(() => live && measure(), () => {});
     return () => {

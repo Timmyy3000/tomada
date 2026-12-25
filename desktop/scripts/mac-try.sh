@@ -101,6 +101,34 @@ ax dump | grep -i "couldn.t be drawn" && { echo "FAIL a part could not be drawn"
 keys 'keystroke "," using command down'; sleep 2; ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 1; keys 'keystroke "h" using control down'; sleep 2; shot history
 osascript -e 'tell application "System Events" to tell process "tomada-desktop" to get name of every menu bar item of menu bar 1' 2>&1
 
+echo "== the floating preview"
+# "x,y,width,height" of the small window, or of the editor's: by their width.
+of() { osascript -e 'tell application "System Events" to tell process "tomada-desktop"' -e 'repeat with w in windows' -e 'set {x, y} to position of w' -e 'set {a, b} to size of w' -e "if a $1 700 then return (x as text) & \",\" & y & \",\" & a & \",\" & b" -e 'end repeat' -e 'end tell' -e 'return "none"'; }
+small() { of "<"; }
+at() { IFS=, read -r x y a b <<< "$(small)"; echo "$((x + a * $1 / 100)),$((y + b * $2 / 100))"; }
+# Two pictures of the screen a second apart, where the small window is: the film goes on in it.
+goes_on() { shot "$1-1"; sleep 1; shot "$1-2"; local c="crop=$a:$b:$x:$y" one two; one=$("$app/Contents/MacOS/ffmpeg" -v error -i "$(ls "$shots"/*"$1-1.png")" -vf "$c" -f md5 -) two=$("$app/Contents/MacOS/ffmpeg" -v error -i "$(ls "$shots"/*"$1-2.png")" -vf "$c" -f md5 -); [ -n "$one" ] && [ "$one" != "$two" ]; }
+/usr/bin/open "$app"; sleep 2; ax press "Floating preview"; sleep 4; shot float-open; first="$(small)"; echo "small window: $first; editor: $(of ">")"
+check "it opens, small" "[ '$first' != none ]"
+if [ "$first" != none ]; then
+  cliclick "m:$(at 50 40)"; sleep 1; shot float-pointed-at
+  from="$(at 50 40)"; cliclick -w 60 "dd:$from" "dm:$((${from%,*} - 100)),$((${from#*,} - 60))" "dm:$((${from%,*} - 200)),$((${from#*,} - 120))" "du:$((${from%,*} - 200)),$((${from#*,} - 120))"; sleep 1; echo "pulled by its picture: $first -> $(small)"
+  check "it moves by its picture" "[ '$(small)' = '$(IFS=, read -r x y a b <<< "$first"; echo "$((x - 200)),$((y - 120)),$a,$b")' ]"
+  IFS=, read -r x y a b <<< "$(small)"; corner="$((x + a - 6)),$((y + b - 6))"; cliclick -w 60 "dd:$corner" "dm:$((x + a + 60)),$((y + b + 30))" "dm:$((x + a + 154)),$((y + b + 84))" "du:$((x + a + 154)),$((y + b + 84))"; sleep 1; echo "pulled by its corner: $(small)"
+  check "and is sized by its corner" "[ '$(small)' = '$x,$y,$((a + 160)),$((b + 90))' ]"
+  echo "a note" > "$RUNNER_TEMP/note.txt"; open -a TextEdit "$RUNNER_TEMP/note.txt"; sleep 3; shot float-other-program; cliclick "m:$(at 40 40)"; sleep 1; shot float-pointed-at-from-another-program
+  # To its end and from there again: the film is half a minute long.
+  ax press Play; sleep 18; ax press Play; sleep 2; IFS=, read -r x y a b <<< "$(small)"; check "it plays over another program" "goes_on float-plays"
+  osascript -e 'tell application "System Events" to tell process "tomada-desktop"' -e 'repeat with w in windows' -e 'set {a, b} to size of w' -e 'if a > 700 then' -e 'click button 1 of w' -e 'return "clicked"' -e 'end if' -e 'end repeat' -e 'end tell' 2>&1 | head -2; sleep 3
+  check "the editor is closed, the small window stays" "[ '$(of ">")' = none ] && [ '$(small)' != none ]"; check "and the film goes on in it" "goes_on float-alone"
+  sleep 8; check "still after a while" "goes_on float-alone-later"
+  sleep 12; ax press Play; open -a TextEdit; sleep 1; keys 'keystroke "f" using {control down, command down}'; sleep 5; check "over a program that is full screen too" "goes_on float-over-full-screen"
+  keys 'keystroke "f" using {control down, command down}'; sleep 4; pkill TextEdit; sleep 1
+  ax press "Full screen"; sleep 2; shot float-fills-the-screen; echo "full: $(of ">") $(small)"; ax press "Leave full screen"; sleep 2; echo "back: $(small)"; shot float-back
+  ax press "Open editor"; sleep 3; shot float-editor-back; check "Open editor brings it back" "[ '$(of ">")' != none ] && [ '$(small)' = none ]"
+  for f in ~/Library/Logs/DiagnosticReports/tomada-desktop-*.ips; do [ -f "$f" ] && { echo "FAIL it broke down"; bad=$((bad + 1)); cp "$f" "$shots/"; python3 -c 'import json,sys; t=open(sys.argv[1]).read().split("\n",1)[1]; r=json.loads(t); print(r.get("exception"), r.get("asi")); [print("  ", r["usedImages"][f["imageIndex"]].get("name"), f.get("symbol"), f.get("symbolLocation")) for f in r["threads"][r["faultingThread"]]["frames"][:25]]' "$f"; }; done
+fi
+
 echo "== 4. closing and opening again"
 quit; check "Cmd+Q ends it and all it started" "! running && grep -q 'Tomada closed' '$log'"
 begin "$app"; shot reopened-home

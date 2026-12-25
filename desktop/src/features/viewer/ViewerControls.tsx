@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { Film, Maximize, Minimize, Music, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
+import { Film, Maximize, Minimize, Music, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { Button, IconButton } from "../../components/Button";
 import { formatCompact, formatTimecode } from "../../domain/time";
 import type { Frames, MediaAsset } from "../../domain/types";
@@ -7,6 +7,7 @@ import { useEditor, useEditorApi, type SourcePreview } from "../../state/store";
 import { formatSeconds } from "../timeline/editMath";
 import { sourceRange } from "./playback";
 import { addFromSource, markAt } from "./sourceMarks";
+import { closePreview, openPreview, usePreview } from "../preview/store";
 import styles from "./Viewer.module.css";
 
 /** The position to the frame: "0:45.18". */
@@ -41,6 +42,7 @@ export function ControlBar({
   muted,
   onForward,
   onMute,
+  film,
 }: {
   /** The Source being shown, null on the timeline. */
   source: SourcePreview | null;
@@ -53,8 +55,11 @@ export function ControlBar({
   /** Play always runs forwards: before it starts, whatever J left is undone. */
   onForward: () => void;
   onMute: () => void;
+  /** The film's size, for the shape of the floating preview. */
+  film: { width: number; height: number };
 }) {
   const api = useEditorApi();
+  const floating = usePreview((s) => s.small !== null || s.opening);
   return (
     <>
       <Scrub
@@ -104,6 +109,11 @@ export function ControlBar({
           <IconButton label="Mute preview" aria-pressed={muted} onClick={onMute}>
             {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
           </IconButton>
+          {!source && (
+            <IconButton label="Floating preview" title={floating ? "Close the floating preview" : "Show the film in a small window over your other apps"} aria-pressed={floating} onClick={() => (floating ? closePreview() : void openPreview(film))}>
+              <PictureInPicture2 size={17} />
+            </IconButton>
+          )}
           {expanded ? (
             <Button title="Back to editing  Esc" aria-keyshortcuts="F Escape" onClick={() => api.getState().setExpanded(false)}>
               <Minimize size={15} aria-hidden /> Back to editing

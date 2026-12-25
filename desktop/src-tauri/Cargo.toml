@@ -34,11 +34,13 @@ serde_json = "1"
 # versions Tauri's own webview uses.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 # What a Mac says of its disks (src/mac.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+# The floating preview as a panel, which stands beside programs that are full screen (src/mac.rs). Tauri's own version.
+objc2 = "0.6"
 
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
