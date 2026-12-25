@@ -156,7 +156,8 @@ quit; displayplacer "id:$id res:1920x1080"; sleep 2
 echo "== 5. the log"; cat "$log"; cp "$log" "$shots/"
 check "no picture failed" "! grep 'picture error' '$log'"
 check "there is a log" "[ -s '$log' ]"
-check "the log names no file and no folder" "! grep -iE 'film|clip|/Users|runner' '$log'"
+# By the names of what was opened and made, not by the words: the engine says how many clips a slow frame has.
+check "the log names no file and no folder" "! grep -iE 'first film|\\.(toma|mp4|png)|/Users|runner' '$log'"
 check "both agents were found both times" "! grep -E '(claude|codex): not found' '$log'" && check "and the log says so" "grep -q 'codex: found' '$log'"
 ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i tomada
 echo "$bad failed"; [ "$bad" = 0 ]
