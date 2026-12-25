@@ -633,7 +633,7 @@ function TimelineBody({ project }: { project: Project }) {
                       on={handlers}
                     />
                   ))}
-                  <CutTransitionOverlay seq={seq} trackId={t.id} ppf={ppf} />
+                  <CutTransitionOverlay seq={seq} trackId={t.id} ppf={ppf} on={handlers} />
                 </div>
                 <KeyLanes seq={seq} track={t} top={h} ppf={ppf} width={scale.contentWidth} headerWidth={heads} />
               </div>
