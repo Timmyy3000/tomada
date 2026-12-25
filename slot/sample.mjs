@@ -40,6 +40,7 @@ try {
   // Again, with a chat that works: a made-up model behind the real Claude Code.
   Object.assign(ENV, { CLAUDE_CONFIG_DIR: path.join(OUT, "claude"), ANTHROPIC_BASE_URL: "http://127.0.0.1:8773", ANTHROPIC_API_KEY: "sk-ant-made-up", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", PATH: `${process.env.SLOT_CLAUDE};${process.env.PATH}` });
   await start(); await sleep(4000); await shot("home-with-the-sample");
+  check("Home has it as the last film, after a restart too", await p.getByRole("heading", { name: "Paper boat" }).count().then((c) => c > 0), (await p.locator("main").innerText()).replace(/\s+/g, " ").slice(0, 120));
   await press("Help"); await p.getByRole("menuitem", { name: "Sample film", exact: true }).click(); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 }); await sleep(3000);
   await p.getByRole("button", { name: "Set up the chat", exact: true }).first().click(); await sleep(2500); await press("Continue"); await seen("The chat is ready"); check("ready, and it doesn't lead to the film that is open", !(await p.getByRole("button", { name: "Try it on the sample film" }).count())); await press("Done"); await sleep(3000); await shot("sample-with-the-chat");
   const before = await length();
@@ -54,7 +55,7 @@ try {
   check("three are done", (await list().getByLabel("Done").count()) === 3); await shot("captions-made");
   await p.getByRole("button", { name: "“Make the title bigger and red”" }).click(); await p.getByText(/The title is bigger|went wrong/).first().waitFor({ timeout: 90000 }); await sleep(2500);
   check("all four are done", (await list().getByLabel("Done").count()) === 4 && (await list().innerText()).includes("All done"), (await p.getByTestId("agent-thread").innerText()).slice(-160).replace(/\s+/g, " "));
-  await p.locator('[role=slider][aria-label="Playhead"]').focus(); for (let i = 0; i < 4; i++) { await p.keyboard.press("Shift+ArrowRight"); await sleep(200); } await sleep(2500); await shot("title-bigger-and-red");
+  await p.locator('[role=slider][aria-label="Playhead"]').focus(); await sleep(2500); await shot("title-bigger-and-red");
 } catch (e) { bad++; say("BROKE OFF", e.message.slice(0, 700)); await shot("broke-off").catch(() => {}); }
 say(`${bad} wrong`); spawnSync("taskkill", ["/im", "tomada-desktop.exe", "/f"], { stdio: "ignore" });
 process.exit(bad ? 1 : 0);
