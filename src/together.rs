@@ -20,18 +20,24 @@ pub const FLAG: &str = "--end-with-engine";
 /// Have all that is started from now on end with this process, which is `program`.
 pub fn end_with_me(program: Option<PathBuf>) {
     #[cfg(unix)]
-    if let Some(program) = program {
-        let _ = guard::PROGRAM.set(program);
+    match program {
+        Some(program) => drop(guard::PROGRAM.set(program)),
+        None => tell(&"the engine's own program cannot be found"),
     }
     #[cfg(windows)]
     {
         let _ = program;
         if let Err(e) = job() {
-            eprintln!("[tomada] FFmpeg may go on for a moment when this engine is stopped by force: {e}");
+            tell(&e);
         }
     }
     #[cfg(not(any(unix, windows)))]
     let _ = program;
+}
+
+#[cfg(any(unix, windows))]
+fn tell(why: &dyn std::fmt::Display) {
+    eprintln!("[tomada] FFmpeg may go on for a moment when this engine is stopped by force: {why}");
 }
 
 /// To be called with every command before it is started.
@@ -83,7 +89,7 @@ mod guard {
             *guard = started
                 .inspect_err(|e| {
                     if !TOLD.swap(true, Ordering::Relaxed) {
-                        eprintln!("[tomada] FFmpeg may go on for a moment when this engine is stopped by force: {e}");
+                        super::tell(e);
                     }
                 })
                 .ok();

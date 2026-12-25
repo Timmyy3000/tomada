@@ -48,9 +48,12 @@ pub(crate) fn note(files: &[&Path]) -> Option<Noted> {
     OWN.get()?.note(files)
 }
 
+/// A temporary file, and what [`disk`] its folder is on.
+type Named = (PathBuf, Option<u64>);
+
 /// Temporary files that are noted. Dropped once they are gone.
 pub(crate) struct Noted {
-    files: Vec<PathBuf>,
+    files: Vec<Named>,
     of: &'static Records,
 }
 
@@ -63,10 +66,11 @@ impl Records {
         }
         let record = own.as_mut()?;
         // On a line of its own, also after one that a full disk cut short.
-        let lines: String = files.iter().filter_map(|f| f.to_str()).map(|f| format!("\n{}\n", serde_json::Value::from(f))).collect();
+        let files: Vec<Named> = files.iter().map(|f| (f.to_path_buf(), f.parent().and_then(disk))).collect();
+        let lines: String = files.iter().filter_map(|f| serde_json::to_string(f).ok()).map(|f| format!("\n{f}\n")).collect();
         record.file.write_all(lines.as_bytes()).ok()?;
         record.open += 1;
-        Some(Noted { files: files.iter().map(|f| f.to_path_buf()).collect(), of: self })
+        Some(Noted { files, of: self })
     }
 }
 
@@ -113,9 +117,9 @@ fn clear(folder: &Path, young: Duration) {
         let mut said = Vec::new();
         let _ = file.read_to_end(&mut said);
         // The last line may be half a one: the engine ended as it wrote it, and before it wrote that file.
-        let named = said.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice::<PathBuf>(line).ok());
+        let named = said.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice::<Named>(line).ok());
         // Not `all`: each is to be seen to.
-        let all = named.filter(|f| ours(f)).fold(true, |all, f| remove(&f) && all);
+        let all = named.filter(|(f, _)| ours(f)).fold(true, |all, f| remove(&f) && all);
         if age > OLD || all && age > young {
             drop(file);
             let _ = fs::remove_file(entry.path());
@@ -133,15 +137,28 @@ fn ours(file: &Path) -> bool {
     file.is_absolute() && numbers.is_some_and(|(process, number)| digits(process) && digits(number))
 }
 
-/// Whether a file is not there, in a folder that is.
-fn gone(file: &Path) -> bool {
-    fs::symlink_metadata(file).is_err_and(|e| e.kind() == ErrorKind::NotFound) && file.parent().is_some_and(Path::is_dir)
+/// What tells the disk a folder is on from others: where one is away, the
+/// folder it is mounted on can still be there. On Windows it is not. `None`:
+/// there is no such folder.
+fn disk(folder: &Path) -> Option<u64> {
+    let there = fs::metadata(folder).ok().filter(|m| m.is_dir())?;
+    #[cfg(unix)]
+    return Some(std::os::unix::fs::MetadataExt::dev(&there));
+    #[cfg(not(unix))]
+    Some(there).map(|_| 0)
 }
 
-/// Remove a plain file. False while it is there, or its folder is not.
-fn remove(file: &Path) -> bool {
-    match fs::symlink_metadata(file) {
-        Ok(m) if m.is_file() => fs::remove_file(file).is_ok(),
+/// Whether a file is not there, in a folder that is, on the disk noted. A disk
+/// can have another number later: then this is never sure, and the note stays
+/// until it is old.
+fn gone((file, on): &Named) -> bool {
+    fs::symlink_metadata(file).is_err_and(|e| e.kind() == ErrorKind::NotFound) && on.is_some() && file.parent().and_then(disk) == *on
+}
+
+/// Remove a plain file. False while it is there, or may come back with its disk.
+fn remove(file: &Named) -> bool {
+    match fs::symlink_metadata(&file.0) {
+        Ok(m) if m.is_file() => fs::remove_file(&file.0).is_ok(),
         // Not what an engine wrote.
         Ok(_) => true,
         Err(_) => gone(file),
@@ -166,7 +183,7 @@ mod tests {
         };
         let record = |name: &str, files: &[&Path], end: &str| {
             let path = records.join(name);
-            let lines: String = files.iter().map(|f| format!("{}\n", serde_json::json!(f))).collect();
+            let lines: String = files.iter().map(|f| format!("{}\n", serde_json::json!([f, disk(&films)]))).collect();
             fs::write(&path, lines + end).unwrap();
             path
         };
@@ -175,9 +192,13 @@ mod tests {
         let others = [file("a.mp4"), file(".a.mp4.tmp"), file(".a.mp4.x7-1.tmp"), films.join(".a.mp4.7-4.tmp")];
         let unnamed = file(".a.mp4.7-2.tmp");
         let named: Vec<&Path> = [&left, &side].into_iter().chain(&others).map(PathBuf::as_path).collect();
-        let broken = format!("{:?}", unnamed.to_str().unwrap());
+        let broken = serde_json::json!([unnamed, 0]).to_string();
         let ended = record("7-1", &named, &broken[..broken.len() - 3]);
         let away = record("7-2", &[&dir.join("away/.a.mp4.7-3.tmp")], "");
+        // Its folder is there, but on another disk: the one it was on is away.
+        let unmounted = records.join("7-3");
+        let empty = films.join(".c.mp4.7-5.tmp");
+        fs::write(&unmounted, serde_json::json!([empty, disk(&films).unwrap() + 1]).to_string() + "\n").unwrap();
         let running = record("8-1", &[&held], "");
         let lock = OpenOptions::new().write(true).open(&running).unwrap();
         lock.try_lock().unwrap();
@@ -190,6 +211,10 @@ mod tests {
         fs::write(&left, "late").unwrap();
         clear(&records, Duration::ZERO);
         assert!(!left.exists() && !ended.exists());
+        assert!(unmounted.exists());
+        fs::write(&empty, "x").unwrap();
+        clear(&records, Duration::ZERO);
+        assert!(!empty.exists() && !unmounted.exists(), "the disk is back");
         assert!(away.exists() && running.exists() && held.exists(), "a drive that is away, and an engine that runs");
         drop(lock);
         clear(&records, Duration::ZERO);
@@ -218,7 +243,12 @@ mod tests {
         fs::rename(&drive, &away).unwrap();
         drop(noted);
         fs::rename(&away, &drive).unwrap();
+        // The second goes as it should: the first is noted still.
+        fs::remove_file(&next).unwrap();
         drop(other);
+        assert!(folder.exists());
+        std::mem::forget(records.note(&[&next]));
+        fs::write(&next, "x").unwrap();
         // The engine ends, and the next one starts.
         *records.own.lock().unwrap() = None;
         clear(&folder, Duration::ZERO);
@@ -235,7 +265,7 @@ mod tests {
         let (film, link) = (dir.join("film.mp4"), dir.join(".a.mp4.7-1.tmp"));
         fs::write(&film, "x").unwrap();
         std::os::unix::fs::symlink(&film, &link).unwrap();
-        assert!(ours(&link) && remove(&link));
+        assert!(ours(&link) && remove(&(link.clone(), None)));
         assert!(film.exists() && fs::symlink_metadata(&link).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
