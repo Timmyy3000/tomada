@@ -12,7 +12,9 @@ const say = (...a) => { const l = `${((Date.now() - T0) / 1000).toFixed(0).padSt
 let bad = 0, n = 0;
 const check = (what, ok, more = "") => { if (!ok) bad++; say(ok ? "good " : "WRONG", what, more); };
 const ENV = { ...process.env, TOMADA_HOME: path.join(OUT, "home"), WEBVIEW2_USER_DATA_FOLDER: path.join(OUT, "profile") };
-const ps = (command) => spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], { encoding: "utf8", timeout: 400000 });
+// This runs under PowerShell 7, whose module folders an older PowerShell can't use. A person's own window has none of it.
+const PSENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^psmodulepath$/i.test(k)));
+const ps = (command) => spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command], { encoding: "utf8", timeout: 400000, env: PSENV });
 const exe = path.join(process.env.USERPROFILE, ".local", "bin", "claude.exe"), standIn = exe.replace(/exe$/, "cmd");
 check("neither is on this computer", spawnSync("where", ["claude"]).status !== 0 && spawnSync("where", ["codex"]).status !== 0);
 
@@ -41,7 +43,7 @@ try {
   const copied = ps("Get-Clipboard").stdout.trim();
   check("Copy copies the line", copied === line, copied);
   let t = Date.now(), r = ps(copied);
-  say(`the installer took ${((Date.now() - t) / 1000).toFixed(0)} s, exit ${r.status}, claude.exe there: ${fs.existsSync(exe)}`);
+  say(`the installer took ${((Date.now() - t) / 1000).toFixed(0)} s, exit ${r.status}, claude.exe there: ${fs.existsSync(exe)}`, r.status ? (r.stdout + r.stderr).slice(0, 700) : "");
   check("noticed though Tomada was running", await heading("Sign in to Claude", 15000), `${((Date.now() - t) / 1000).toFixed(0)} s after it began`);
   await sleep(4000); await shot("sign-in");
   say("claude auth status ends with", spawnSync(exe, ["auth", "status"], { stdio: "ignore" }).status);
