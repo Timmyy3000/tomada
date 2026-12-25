@@ -22,10 +22,10 @@ export async function serve(args) {
     // Nobody can be asked here. The engine looks where a download would go, so one made meanwhile is found at once.
     env.TOMADA_FFMPEG = join(folder(), exe("ffmpeg"));
     env.TOMADA_FFPROBE = join(folder(), exe("ffprobe"));
-    env.TOMADA_FFMPEG_HELP = "Tomada needs FFmpeg and found none it can use. With the user's leave, run `npx tomada ffmpeg --yes`: it downloads a checked build, and this server finds it without a restart";
-    console.error(`[tomada] no FFmpeg that will do (${why}). Media can't be read until you run: npx tomada ffmpeg`);
+    env.TOMADA_FFMPEG_HELP = "Tomada needs FFmpeg and found none it can use. Ask the person to run `npx tomada ffmpeg` in a terminal of their own, outside this project's folder: it offers a checked build, and this server finds it without a restart. Don't run it here, because npx takes settings and programs from the project's folder";
+    console.error(`[tomada] no FFmpeg that will do (${why}). Media can't be read until the person runs this, outside the project's folder: npx tomada ffmpeg`);
   }
-  if (process.stdin.isTTY) console.error("[tomada] This is the MCP server, for an agent to talk to. To connect one: npx tomada setup. Ctrl+C ends it.");
+  if (process.stdin.isTTY) console.error("[tomada] This is the MCP server, for an agent to talk to. To connect one, run this in a folder of your own: npx tomada setup. Ctrl+C ends it.");
   const child = spawn(program, args, { stdio: "inherit", env, windowsHide: true });
   // The client closes the engine's input to end it. A signal to this process has to reach the engine too.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));

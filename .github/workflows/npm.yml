@@ -148,6 +148,12 @@ jobs:
         run: |
           npm install --global --silent @anthropic-ai/claude-code@2.1.353 @openai/codex@0.179.0
           node npm/test/setup.mjs npx -y "$TOMADA"
+          node npm/test/copies.mjs npx -y "$TOMADA"
+      - name: Setup, and its server in a project folder full of planted files
+        if: ${{ !cancelled() }}
+        run: |
+          node npm/test/planted.mjs "$TOMADA"
+          node npm/test/planted.mjs "$TOMADA" --with bun
       - name: The desktop app
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
