@@ -66,20 +66,13 @@ fn windows_path() -> Vec<PathBuf> {
 /// does it.)
 #[cfg(windows)]
 pub fn with_their_folders(env: Env) -> Env {
-    let mut env = with_folders(env, windows_path());
-    // A script finds what it calls by name on the PATH alone, never first in the folder Tomada or a chat works in: that
-    // is the film's, and a film can come from anyone. (npm's codex.cmd calls node so.)
-    env.retain(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case(NOT_HERE));
-    env.push((NOT_HERE.into(), "1".into()));
-    env
+    with_folders(env, windows_path())
 }
-#[cfg(windows)]
-const NOT_HERE: &str = "NoDefaultCurrentDirectoryInExePath";
 
 #[cfg(any(windows, test))]
 fn with_folders(mut env: Env, more: Vec<PathBuf>) -> Env {
     let theirs = [("USERPROFILE", r".local\bin"), ("LOCALAPPDATA", r"Programs\OpenAI\Codex\bin"), ("APPDATA", "npm"), ("LOCALAPPDATA", r"Microsoft\WinGet\Links")];
-    let mut folders: Vec<PathBuf> = var(&env, "PATH").map(|p| std::env::split_paths(p).filter(|p| p.is_absolute()).collect()).unwrap_or_default();
+    let mut folders: Vec<PathBuf> = var(&env, "PATH").map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
     for folder in more.into_iter().chain(theirs.iter().filter_map(|(base, below)| var(&env, base).map(|b| Path::new(b).join(below)))) {
         if !folders.contains(&folder) {
             folders.push(folder);
@@ -95,7 +88,21 @@ fn with_folders(mut env: Env, more: Vec<PathBuf>) -> Env {
 
 fn find(env: &[(OsString, OsString)], names: &[&str]) -> Option<PathBuf> {
     let path = var(env, "PATH")?;
-    std::env::split_paths(path).filter(|d| d.is_absolute()).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file())
+    std::env::split_paths(path).filter(|d| d.is_absolute()).flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file() && startable(p))
+}
+
+/// Whether Tomada can start this Claude: a script of npm's only through the program it leads to, beside the script. One
+/// from before Claude was a program leads to none, and is passed over for what comes after it on the PATH. The agent host
+/// does the same (agent-host/shim.ts). Codex's script is started as it is.
+fn startable(program: &Path) -> bool {
+    if !program.file_name().is_some_and(|n| n.eq_ignore_ascii_case("claude.cmd")) {
+        return true;
+    }
+    let (Ok(text), Some(folder)) = (std::fs::read_to_string(program), program.parent()) else { return false };
+    text.split('"').filter_map(|part| part.strip_prefix("%dp0%").or(part.strip_prefix("%~dp0"))).map(|p| p.trim_start_matches('\\')).any(|p| {
+        let p = p.to_ascii_lowercase();
+        p.ends_with(".exe") && p != "node.exe" && !p.ends_with("\\node.exe") && folder.join(p).is_file()
+    })
 }
 
 /// How a new window for typing starts `program`. By its name where that window's PATH (`new`) has it; else by its place,
@@ -258,7 +265,9 @@ mod tests {
     fn program(dir: &Path, name: &str, args: &str, code: i32, first: &str) {
         std::fs::create_dir_all(dir).unwrap();
         #[cfg(windows)]
-        std::fs::write(dir.join(format!("{name}.cmd")), format!("@echo off\r\nif \"%*\"==\"--version\" (echo 2.1.41 ^(Claude Code^)& exit /b 0)\r\n{first}\r\necho someone@example.com\r\nif \"%*\"==\"{args}\" exit /b {code}\r\nexit /b 9\r\n")).unwrap();
+        std::fs::write(dir.join("its-program.exe"), "").unwrap();
+        #[cfg(windows)]
+        std::fs::write(dir.join(format!("{name}.cmd")), format!("@echo off\r\nrem \"%dp0%\\its-program.exe\"\r\nif \"%*\"==\"--version\" (echo 2.1.41 ^(Claude Code^)& exit /b 0)\r\n{first}\r\necho someone@example.com\r\nif \"%*\"==\"{args}\" exit /b {code}\r\nexit /b 9\r\n")).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -362,19 +371,19 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn nothing_from_the_films_folder_is_started() {
-        let (film, tools) = (temp("film"), temp("shims"));
-        std::fs::write(film.join("tomada-nobody.cmd"), "@echo x> \"%~dp0started\"\r\n").unwrap();
-        std::fs::write(tools.join("codex.cmd"), "@tomada-nobody %*\r\n").unwrap();
-        let start = |env: Env| {
-            Command::new(tools.join("codex.cmd")).current_dir(&film).env_clear().envs(env).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
-            film.join("started").exists()
-        };
-        // Safe with the environment the app gives; and not without, or this would prove nothing.
-        assert!(!start(with_their_folders(only(&tools))));
-        let bare: Env = only(&tools).into_iter().filter(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case(NOT_HERE)).collect();
-        assert!(start(bare));
-        for d in [film, tools] {
+    fn a_claude_that_cant_be_started_is_passed_over() {
+        let (old, new) = (temp("npm-old"), temp("npm-new"));
+        // npm's own words, for a Claude that is a script for Node, and for one that is a program.
+        std::fs::write(old.join("node.exe"), "").unwrap();
+        std::fs::write(old.join("claude.cmd"), "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n)\r\n\"%_prog%\"  \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n").unwrap();
+        assert!(!startable(&old.join("claude.cmd")));
+        std::fs::create_dir_all(new.join("node_modules")).unwrap();
+        std::fs::write(new.join("claude.cmd"), "@ECHO off\r\n\"%dp0%\\node_modules\\claude.exe\"   %*\r\n").unwrap();
+        assert!(!startable(&new.join("claude.cmd")), "its program isn't there");
+        std::fs::write(new.join("node_modules").join("claude.exe"), "").unwrap();
+        let path = std::env::join_paths([&old, &new]).unwrap();
+        assert_eq!(find(&[("PATH".into(), path)], &["claude.exe", "claude.cmd"]), Some(new.join("claude.cmd")));
+        for d in [old, new] {
             std::fs::remove_dir_all(d).unwrap();
         }
     }
