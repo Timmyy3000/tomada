@@ -11,6 +11,11 @@ macro_rules! film {
 }
 const FILES: &[(&str, &[u8])] = film!["Paper boat.toma", "media/harbour.mp4", "media/boat.mp4", "media/lighthouse.mp4", "media/evening.mp4", "media/guitar and waves.m4a", "About this film.txt"];
 
+fn write(to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to.join("media"))?;
+    FILES.iter().try_for_each(|(file, bytes)| fs::write(to.join(file), bytes))
+}
+
 /// Its project in `folder`: the one there is, with whatever the person did to it, or a new one.
 fn put(folder: &Path) -> std::io::Result<PathBuf> {
     let project = format!("{NAME}.toma");
@@ -26,13 +31,22 @@ fn put(folder: &Path) -> std::io::Result<PathBuf> {
         // Whole or not at all: under its name only once everything is written.
         let part = folder.join(format!(".{NAME}.{}.tmp", std::process::id()));
         let _ = fs::remove_dir_all(&part);
-        fs::create_dir_all(part.join("media"))?;
-        for (file, bytes) in FILES {
-            fs::write(part.join(file), bytes)?;
-        }
-        if let Err(e) = fs::rename(&part, &at) {
+        let done = write(&part).and_then(|()| {
+            // What looks into every new file (a virus scanner, a synced folder) can hold one for a moment.
+            let mut moved = fs::rename(&part, &at);
+            for wait in [100, 400] {
+                if moved.is_ok() || at.symlink_metadata().is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                moved = fs::rename(&part, &at);
+            }
+            moved
+        });
+        if let Err(e) = done {
             let _ = fs::remove_dir_all(&part);
-            return Err(e);
+            // Another Tomada was quicker.
+            return if at.join(&project).is_file() { Ok(at.join(project)) } else { Err(e) };
         }
         return Ok(at.join(project));
     }
@@ -41,8 +55,13 @@ fn put(folder: &Path) -> std::io::Result<PathBuf> {
 
 /// Puts the sample film where the person's films are, unless it is there, and says where its project is.
 #[tauri::command(async)]
-pub fn sample_film(app: tauri::AppHandle) -> Result<String, String> {
+pub fn sample_film(app: tauri::AppHandle, projects: tauri::State<'_, crate::projects::Projects>) -> Result<String, String> {
+    // One at a time: both would write to the same place.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let project = put(&crate::workspace(&app)?).map_err(|e| format!("The sample film couldn’t be written. {e}"))?;
+    // Asked for by the person, as a project they choose: it is in Recent from here on.
+    let project = projects.choose(&project)?;
     project.into_os_string().into_string().map_err(|_| "Its folder has a name Tomada can’t read.".into())
 }
 
@@ -66,6 +85,14 @@ mod tests {
         assert_eq!(put(&dir).unwrap(), project);
         assert_eq!(fs::read(&project).unwrap(), b"changed");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+
+        // Where it can't be put, nothing is left behind.
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a file");
+        fs::write(&file, "").unwrap();
+        assert!(put(&file).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 }

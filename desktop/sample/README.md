@@ -14,3 +14,5 @@ What was said is kept in the project, so the chat can cut its pauses and ums and
 4. `film.py` puts the project together, has it listened to once, and tries a copy without the speech model.
 
 Then copy the project, write `film.json` and make `picture.webp` from `picture.png`, 960 wide and without the clouds: the card shows a strip of it, which would cut them.
+
+Once a version with this film is out, its hash has to stay known beside a new one: people keep the copy they have.

@@ -9,8 +9,8 @@
 .thing { display: flex; align-items: flex-start; gap: 11px; width: 100%; box-sizing: border-box; padding: 10px; border: 0; border-radius: 10px; background: none; color: var(--color-text); font: inherit; font-size: 13.5px; line-height: 20px; text-align: start; }
 .thing > svg { flex: none; }
 .thing small { display: block; color: var(--color-text-muted); font-size: 12.5px; line-height: 18px; }
-button.thing:hover:enabled { background: var(--color-hover); }
-button.thing:disabled { color: var(--color-text-muted); }
+button.thing:hover:enabled:not([aria-disabled]) { background: var(--color-hover); }
+button.thing:is(:disabled, [aria-disabled]) { color: var(--color-text-muted); }
 [data-done] .thing { color: var(--color-text-dim); }
 .open, .send { color: var(--color-text-dim); }
 .done { color: var(--color-ok); }

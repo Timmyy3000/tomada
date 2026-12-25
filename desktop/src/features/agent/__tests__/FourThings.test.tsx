@@ -54,11 +54,20 @@ describe("Four things to try, in the sample film", () => {
   it("sends a sentence that is clicked, leaves what is being written, and marks it once it changed the film", async () => {
     const { store } = await setup();
     let sent = "";
-    store.setState({ send: async () => void (sent = store.getState().chats.find((c) => c.id === store.getState().activeChatId)!.draft) });
-    act(() => store.getState().setDraft("My own idea"));
+    let pointedAt = -1;
+    const now = () => store.getState().chats.find((c) => c.id === store.getState().activeChatId)!;
+    store.setState({ send: async () => void ([sent, pointedAt] = [now().draft, now().draftReferences.length]) });
+    act(() => {
+      store.getState().setDraft("My own idea");
+      store.getState().addReference({ id: "r1", target: { kind: "clip", clipId: "harbour-V1", label: "harbour", trackRef: "V1", start: 0, end: 10 } });
+    });
+    const points = now().draftReferences;
     fireEvent.click(screen.getByRole("button", { name: `“${SENTENCES[0]}”` }));
     expect(sent).toBe(SENTENCES[0]);
     expect(screen.getByRole("textbox", { name: "Request" })).toHaveValue("My own idea");
+    // What it points at is its own, not the sentence's.
+    expect(pointedAt).toBe(0);
+    expect(now().draftReferences).toEqual(points);
     const answer = (edits: number) =>
       act(() =>
         store.setState((s) => ({
@@ -79,6 +88,36 @@ describe("Four things to try, in the sample film", () => {
     expect(isDone(SENTENCES[0]!)).toBe(false);
     answer(1);
     expect(isDone(SENTENCES[0]!)).toBe(true);
+  });
+
+  it("marks nothing for a sentence that wasn't sent, nor for other pictures a second", async () => {
+    const { store } = await setup();
+    act(() =>
+      store.setState((s) => ({
+        project: { ...s.project!, sequence: { ...s.project!.sequence, fps: 24, clips: s.project!.sequence.clips.map((c) => ({ ...c, duration: Math.round((film.frames / 30) * 24) })) } },
+        chats: s.chats.map((c) =>
+          c.id === s.activeChatId
+            ? {
+                ...c,
+                messages: [
+                  { id: "q", role: "user" as const, text: SENTENCES[1]!, at: 1, references: [], delivery: "not-sent" as const },
+                  { id: "r", role: "user" as const, text: "Turn the music down", at: 2, references: [] },
+                  { id: "a", role: "agent" as const, text: "", at: 3, references: [], activity: { status: "done" as const, steps: [], asks: [], edits: 1 } },
+                ],
+              }
+            : c,
+        ),
+      })),
+    );
+    expect(isDone(SENTENCES[1]!)).toBe(false);
+    expect(isDone("Drag the end")).toBe(false);
+  });
+
+  it("asks for no setup before it is known whether the chat is there", async () => {
+    const { store } = await setup();
+    act(() => store.setState({ connection: null }));
+    expect(screen.queryByRole("button", { name: "Set up the chat" })).toBeNull();
+    expect(screen.getByRole("button", { name: `“${SENTENCES[0]}”` })).toBeDisabled();
   });
 
   it("offers the setup while the sentences need it, instead of the other start", async () => {

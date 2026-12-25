@@ -1133,10 +1133,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
         ? {
             openSample: async () => {
               if (get().busy) return;
+              // From the first press on: a second one would write it a second time.
+              set({ busy: "Opening the sample film…", homeError: null });
               let id: Id;
               try {
                 id = await client.sampleProject!();
+                set({ busy: null });
               } catch (e) {
+                set({ busy: null });
                 const why = plainError(e).text;
                 return get().screen === "home" ? set({ homeError: why }) : get().notify(why);
               }

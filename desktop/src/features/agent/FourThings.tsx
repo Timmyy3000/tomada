@@ -3,7 +3,7 @@ import { ArrowUp, ChevronDown, ChevronRight, Circle, CircleCheck } from "lucide-
 import film from "../../../sample/film.json";
 import { Button } from "../../components/Button";
 import { agentWorking } from "../../domain/agent";
-import type { Project } from "../../domain/types";
+import type { Chat, Project } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { openChatSetup } from "../chat-setup/store";
 import { isPictureTrack } from "../timeline/editMath";
@@ -26,11 +26,11 @@ const kept = (): string[] => {
   }
 };
 
-/** Its first scene is one clip still, and ends sooner than it did. */
+/** Its first scene is one clip still, and ends sooner than it did: in seconds, for the film can be given other pictures a second. */
 const trimmed = (p: Project) => {
   const pictures = new Set(p.sequence.tracks.filter(isPictureTrack).map((t) => t.id));
   const own = p.sequence.clips.filter((c) => c.assetId === film.first && pictures.has(c.trackId));
-  return own.length === 1 && own[0]!.duration < film.frames;
+  return own.length === 1 && own[0]!.duration / p.sequence.fps < film.frames / 30 - 0.02;
 };
 
 /** At the top of the sample film's chat: one thing to do by hand, and three sentences to click. */
@@ -38,6 +38,8 @@ export function FourThings() {
   const api = useEditorApi();
   const project = useEditor((s) => s.project)!;
   const connected = useEditor((s) => s.connection?.status === "connected");
+  // Not before it is known: the programs take a moment to answer.
+  const missing = useEditor((s) => s.connection?.status === "disconnected");
   const chats = useEditor((s) => s.chats);
   const working = useEditor((s) => agentWorking(selectActiveChat(s)?.messages ?? []));
   const talking = useEditor((s) => (selectActiveChat(s)?.messages.length ?? 0) > 0);
@@ -54,6 +56,8 @@ export function FourThings() {
       for (const m of messages) {
         if (m.role === "user" && SENTENCES.includes(m.text)) asked = m.text;
         if (asked && (m.activity?.edits ?? 0) > 0) now.add(asked);
+        // Nothing came of it: what is done next is something else's.
+        if (m.delivery === "not-sent" || m.activity?.status === "failed" || m.activity?.status === "stopped") asked = null;
       }
     }
     if (now.size === done.length) return;
@@ -66,12 +70,13 @@ export function FourThings() {
   }, [project, chats, done]);
 
   const ask = (text: string) => {
-    const s = api.getState();
-    // What is being written stays for the next request.
-    const draft = selectActiveChat(s)?.draft ?? "";
-    s.setDraft(text);
-    void s.send();
-    s.setDraft(draft);
+    const chat = selectActiveChat(api.getState());
+    if (!chat || working) return;
+    // What is being written stays for the next request, and what it points at.
+    const put = (draft: string, draftReferences: Chat["draftReferences"]) => api.setState((s) => ({ chats: s.chats.map((c) => (c.id === chat.id ? { ...c, draft, draftReferences } : c)) }));
+    put(text, []);
+    void api.getState().send();
+    put(chat.draft, chat.draftReferences);
   };
   const Arrow = open ? ChevronDown : ChevronRight;
   return (
@@ -85,7 +90,7 @@ export function FourThings() {
       </h3>
       {open && (
         <>
-          {!talking && <p>{connected ? "Do the first by hand. Click a sentence and the chat does it." : "The first works right away. The sentences need the chat."}</p>}
+          {!talking && <p>{missing ? "The first works right away. The sentences need the chat." : "Do the first by hand. Click a sentence and the chat does it."}</p>}
           <ul>
             <li data-done={done.includes(BY_HAND) || undefined}>
               <span className={styles.thing}>
@@ -98,7 +103,7 @@ export function FourThings() {
             </li>
             {SENTENCES.map((t) => (
               <li key={t} data-done={done.includes(t) || undefined}>
-                <button type="button" className={styles.thing} disabled={!connected || working} onClick={() => ask(t)}>
+                <button type="button" className={styles.thing} disabled={!connected} aria-disabled={working || undefined} onClick={() => ask(t)}>
                   <Mark done={done.includes(t)} />
                   <span>“{t}”</span>
                   <ArrowUp size={15} className={styles.send} aria-hidden />
@@ -106,7 +111,7 @@ export function FourThings() {
               </li>
             ))}
           </ul>
-          {!connected && (
+          {missing && (
             <Button variant="primary" onClick={() => openChatSetup()}>
               Set up the chat
             </Button>

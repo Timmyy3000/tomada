@@ -88,6 +88,18 @@ describe("The sample film", () => {
     await waitFor(() => expect(asked).toHaveBeenCalledTimes(3));
   });
 
+  it("is asked for once, however often it is pressed", async () => {
+    let there!: (id: string) => void;
+    const asked = vi.fn(() => new Promise<string>((r) => (there = r)));
+    const { store } = withSample(asked);
+    void store.getState().openSample!();
+    void store.getState().openSample!();
+    expect(asked).toHaveBeenCalledTimes(1);
+    await act(async () => there("p-walkthrough"));
+    await waitFor(() => expect(store.getState().screen).toBe("editor"));
+    expect(store.getState().busy).toBeNull();
+  });
+
   it("says why when it can't be written", async () => {
     const { user } = withSample(() => Promise.reject(new Error("The sample film couldn’t be written. The disk is full.")));
     await user.click(screen.getByRole("button", { name: "Open the sample film" }));

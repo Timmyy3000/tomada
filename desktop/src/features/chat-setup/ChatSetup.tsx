@@ -69,7 +69,8 @@ const ENTER = isMac ? "Return" : "Enter";
 function ChatSetup({ from }: { from: SetupFrom }) {
   const api = useEditorApi();
   const sample = useEditor((s) => s.openSample);
-  const inSample = useEditor((s) => isSample(s.project));
+  // Home keeps the film that was open last.
+  const inSample = useEditor((s) => s.screen === "editor" && isSample(s.project));
   const [who, setWho] = useState<AgentProviderId>(from.provider ?? "claude");
   const [step, setStep] = useState<Step>(from.provider ? "sign" : "choose");
   const [found, setFound] = useState<Partial<Record<AgentProviderId, ChatProgram>>>({});
