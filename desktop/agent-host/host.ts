@@ -36,6 +36,8 @@ export type HostOutput =
   | { type: "models"; provider: ProviderId; models: ProviderModel[] | null }
   | { type: "opened"; chatId: string }
   | { type: "error"; chatId: string; message: string }
+  /** The chat's session had ended by itself, so the request went nowhere: open another and send it again. */
+  | { type: "gone"; chatId: string; message: string }
   | BridgeCall
   | BridgeCancel;
 
@@ -84,6 +86,12 @@ export class AgentHost {
       case "send": {
         if (!open) return fail("This chat has no agent session.");
         if (open.busy) return fail("The agent is still working on the last request.");
+        const dead = open.session.dead;
+        if (dead) {
+          open.session.close();
+          this.sessions.delete(c.chatId);
+          return this.out({ type: "gone", chatId: c.chatId, message: dead });
+        }
         open.busy = true;
         try {
           await open.session.send(c.text, (e) => this.out({ ...e, chatId: c.chatId }));

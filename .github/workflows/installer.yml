@@ -247,6 +247,45 @@ jobs:
             desktop/src-tauri/target/release/bundle/nsis/SHA256SUMS.txt
           if-no-files-found: error
 
+  # The built app itself, with a stand-in for Codex: the question before a newer one, and a chat whose Codex crashed.
+  # Not for a release: that takes the installer of a run in which all passed, and has been through this on its branch.
+  try:
+    needs: [plan, windows]
+    if: ${{ !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: tomada-windows-installer
+          path: setup
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile --ignore-scripts
+        working-directory: desktop
+      - name: The question before a newer Codex, and a chat after a crash
+        run: |
+          7z x -y -bso0 -bsp0 -oapp (Get-ChildItem setup -Recurse -Filter *setup.exe).FullName
+          if ($LASTEXITCODE) { throw "the installer couldn't be unpacked" }
+          # Only for this app, on this machine: its page can be reached.
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9451 --mute-audio" /f
+          node desktop/scripts/try-codex.mjs app pictures
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: tried-codex
+          path: pictures
+          retention-days: 7
+
   # The release step without its write access: its tests on every run, and on a tag a dry run on the installer. Not on
   # other runs: once a version is published, the script refuses it, as it should. After a build all of it must have
   # passed; without one there is nothing to wait for but the plan.

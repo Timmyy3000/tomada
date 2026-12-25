@@ -122,6 +122,8 @@ export interface AgentSession {
   /** Stops the turn in progress; it ends with `turn.done` interrupted. */
   interrupt(): Promise<void>;
   close(): void;
+  /** Why its program ended by itself, a crash as a rule: no turn runs in it any more. Null while it runs. */
+  readonly dead: string | null;
 }
 
 /** `work`, or a rejection as soon as `signal` aborts. */

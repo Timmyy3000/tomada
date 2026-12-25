@@ -218,6 +218,7 @@ describe("Claude through the Agent SDK", () => {
     const session = await new ClaudeProvider(run, undefined, () => ({})).open({ cwd: "C:/work", mcp: null });
     await Promise.resolve();
     for (const turnId of ["t1", "t2"]) {
+      if (turnId === "t2") expect(session.dead).toBe("Claude Code process exited with code 1");
       const events: ProviderEvent[] = [];
       await session.send("hi", (e) => events.push(e));
       expect(events).toEqual([

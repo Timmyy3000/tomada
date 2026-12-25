@@ -28,6 +28,7 @@ function scriptedAgent(project: string, media: string, log: string[]): AgentProv
       return (await r.json()) as Rpc;
     };
     return {
+      dead: null,
       send: async (_text, emit: (e: ProviderEvent) => void) => {
         emit({ type: "turn.started", turnId: "t1" });
         await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "scripted", version: "1" } });

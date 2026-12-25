@@ -82,6 +82,9 @@ function keepTried(release: string): void {
   }
 }
 
+/** Codex's and Claude Code's words for a conversation they don't have: it crashed before it was kept, or was deleted since. */
+const NOT_KEPT = /no rollout found|no conversation found/i;
+
 const STOPPED = "The chat stopped unexpectedly. Send the request again to restart it.";
 
 /** A running host and what waits on it. */
@@ -182,7 +185,9 @@ export class AgentLink {
     }
   }
 
-  private async turn(h: HostRun, chatId: string, name: string, message: ChatMessage, parsed: { provider: ProviderId; model?: string }, effort: string | undefined, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+  private async turn(h: HostRun, chatId: string, name: string, message: ChatMessage, parsed: { provider: ProviderId; model?: string }, effort: string | undefined, onEvent: (e: ProviderEvent) => void, more = 2): Promise<AgentSendResult> {
+    /** Another session for the same request, which reached no model yet. */
+    const anew = () => this.turn(h, chatId, name, message, parsed, effort, onEvent, more - 1);
     let t: LineTransport;
     try {
       t = await h.transport;
@@ -195,6 +200,10 @@ export class AgentLink {
       const earlier = this.sessions.get(chatId);
       const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}), ...(parsed.provider === "codex" && tried() ? { tried: tried()! } : {}) };
       const opened = await this.next(h, chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
+      if (opened.type === "error" && options.resume && NOT_KEPT.test(opened.message) && more) {
+        this.sessions.delete(chatId);
+        return anew();
+      }
       if (opened.type === "error") return { delivered: false, reason: `Not sent. ${opened.message}` };
       this.opened.set(chatId, { host: h, key });
     }
@@ -204,6 +213,7 @@ export class AgentLink {
       return { delivered: true };
     }
     let started = false;
+    let kept = true;
     // Ids start again with each session: an earlier turn's question is nobody's now.
     this.tries.delete(chatId);
     const before = this.sessions.get(chatId);
@@ -212,8 +222,10 @@ export class AgentLink {
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, name) }),
       (o) => {
-        if (o.type === "error" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error";
+        if (o.type === "error" || o.type === "gone" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error" || o.type === "gone";
         const { chatId: _, ...event } = o;
+        // Claude says so only when it is asked something; the person hears of it only if there is no way on.
+        if (event.type === "turn.done" && event.status === "failed" && before && more && NOT_KEPT.test(event.error ?? "")) return !(kept = false);
         if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
         if (event.type === "turn.started") started = true;
         if (event.type === "approval.needed" && event.tries) this.tries.set(chatId, { approvalId: event.approvalId, release: event.tries });
@@ -228,6 +240,12 @@ export class AgentLink {
         return event.type === "turn.done";
       },
     );
+    if (!kept) this.sessions.delete(chatId);
+    if (end.type === "gone" || !kept) {
+      // Its Claude or Codex crashed, maybe long ago: a new one goes on with the conversation, or begins one.
+      this.opened.delete(chatId);
+      return end.type === "gone" && !more ? { delivered: false, reason: `Not sent. ${end.message}` } : anew();
+    }
     if (end.type === "error" && !started) return { delivered: false, reason: `Not sent. ${end.message}` };
     if (end.type === "error") onEvent({ type: "turn.done", turnId: "", status: "failed", error: end.message });
     return { delivered: true };

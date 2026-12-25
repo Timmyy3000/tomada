@@ -116,7 +116,7 @@ class ClaudeSession implements AgentSession {
   private readonly approvals = new Map<string, (allow: boolean) => void>();
   private nextApproval = 1;
   /** Why the query ended, once it has: every later turn fails with it rather than wait on a query that won't answer. */
-  private dead: string | null = null;
+  dead: string | null = null;
   private readonly keyed: boolean;
   private readonly model: string | undefined;
 

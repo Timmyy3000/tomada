@@ -78,6 +78,51 @@ describe("the app's link to the agent host", () => {
     localStorage.removeItem(TRIED_KEY);
   });
 
+  it.each(["claude", "codex"] as const)("goes on with the conversation after %s crashed, in the turn or after it", async (provider) => {
+    const s = setup([[{ text: "one" }, { die: "after" }]]);
+    const { link, sent } = s;
+    const say = async (text: string, chat = "c1") => {
+      const events: ProviderEvent[] = [];
+      return { result: await link.send(chat, "C:/work/cut.toma", "cut.toma", message(text), { id: `${provider}:default` }, (e) => events.push(e)), end: events.at(-1) };
+    };
+    expect((await say("a")).end).toMatchObject({ status: "completed" });
+    // The dead one is replaced and the request reaches the new one, once.
+    expect(await say("b")).toMatchObject({ result: { delivered: true }, end: { status: "completed" } });
+    expect(s[provider].opened.map((o) => o.resume)).toEqual([undefined, "fake-session"]);
+    expect(sent.map((c) => c.cmd)).toEqual(["open", "send", "send", "open", "send"]);
+
+    // Crashed, or stopped, before it said a word: the providers keep what was asked, so that isn't lost either.
+    const early = setup([[{ die: "now" }]]);
+    await early.link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: `${provider}:default` }, () => {});
+    await early.link.send("c1", "C:/work/cut.toma", "cut.toma", message("b"), { id: `${provider}:default` }, () => {});
+    expect(early[provider].opened.map((o) => o.resume)).toEqual([undefined, "fake-session"]);
+
+    // One that crashes each time it starts: said, not tried for ever.
+    const never = setup([]);
+    never[provider].open = async (o) => ({ ...(await new FakeProvider(provider, []).open(o)), dead: "It stopped (exit 9)." });
+    expect(await never.link.send("c1", "C:/work/cut.toma", "cut.toma", message("a"), { id: `${provider}:default` }, () => {})).toEqual({ delivered: false, reason: "Not sent. It stopped (exit 9)." });
+  });
+
+  it.each([
+    ["codex", "at its start"],
+    ["claude", "when it is asked"],
+  ] as const)("begins anew, within the request, when %s says %s that it doesn't have the conversation", async (provider, _when) => {
+    const s = setup([[{ text: "one" }, { die: "after" }]]);
+    const p = s[provider], open = p.open.bind(p);
+    p.open = async (o) => {
+      if (!o.resume) return open(o);
+      p.opened.push(o);
+      if (provider === "codex") throw new Error("no rollout found for thread id fake-session");
+      return new FakeProvider(provider, [[{ fail: "No conversation found with session ID: fake-session" }]]).open(o);
+    };
+    const events: ProviderEvent[] = [];
+    const say = (text: string) => s.link.send("c1", "C:/work/cut.toma", "cut.toma", message(text), { id: `${provider}:default` }, (e) => events.push(e));
+    await say("a");
+    expect(await say("b")).toEqual({ delivered: true });
+    expect(p.opened.map((o) => o.resume)).toEqual([undefined, "fake-session", undefined]);
+    expect(events.filter((e) => e.type === "turn.done").map((e) => e.type === "turn.done" && e.status)).toEqual(["completed", "completed"]);
+  });
+
   it("starts the host anew for a program installed since, but never under a turn", async () => {
     const { link, spawned } = setup([[{ text: "a" }]]);
     await link.connection("C:/work/cut.toma");
