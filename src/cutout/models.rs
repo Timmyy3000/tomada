@@ -432,9 +432,10 @@ pub(crate) fn load(dir: &Path) -> Result<()> {
             ort::init_from(&library)
                 .map_err(|e| {
                     format!(
-                        "the model runtime {} does not load: {e}. Delete the folder {}, restart Tomada, and try again: it offers the download anew",
+                        "the model runtime {} does not load: {e}. Delete the folder {}, restart Tomada, and try again: it offers the download anew{}",
                         library.display(),
-                        dir.display()
+                        dir.display(),
+                        if cfg!(windows) { ". It also needs Microsoft's Visual C++ Redistributable (x64), installed in Windows itself" } else { "" }
                     )
                 })?
                 .with_name("tomada")

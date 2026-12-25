@@ -3,7 +3,7 @@
 //! decodes, converts to RGB8 or float PCM, and encodes the result.
 //!
 //! `TOMADA_FFMPEG` and `TOMADA_FFPROBE` name the programs; the defaults are
-//! found on `PATH`.
+//! found on `PATH`, which [`crate::folder`] has cleaned by then.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::live::budget;
-use crate::contract::{AudioInfo, Code, Error, MediaInfo, Result, Time, VideoInfo};
+use crate::contract::{AudioInfo, Code, Error, MediaInfo, Quality, Result, Time, VideoInfo};
+
+/// The variables that name the programs: by a path, or by a name alone, which is looked for on `PATH`.
+pub(crate) const PROGRAMS: &[&str] = &["TOMADA_FFMPEG", "TOMADA_FFPROBE"];
 
 /// Containers `media_import` accepts, by file extension.
 pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg", "png", "jpg", "jpeg", "webp"];
@@ -136,8 +139,8 @@ fn err(msg: impl Into<String>) -> Error {
     Error::new(Code::Media, msg)
 }
 
-fn program(var: &str, default: &str) -> String {
-    std::env::var(var).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.to_string())
+fn program(var: &str, default: &str) -> std::ffi::OsString {
+    std::env::var_os(var).filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
 }
 
 fn ffmpeg() -> Command {
@@ -203,11 +206,13 @@ pub fn identity() -> Result<String> {
 /// tell that the program has not been replaced since its identity was read.
 pub fn stamp() -> Option<String> {
     let name = program("TOMADA_FFMPEG", "ffmpeg");
-    let file = if name.contains(std::path::MAIN_SEPARATOR) {
+    let file = if Path::new(&name).components().count() > 1 {
         std::path::PathBuf::from(&name)
     } else {
         // On Windows the program is found under its name with `.exe`.
-        let names = [name.clone(), format!("{name}{}", std::env::consts::EXE_SUFFIX)];
+        let mut ending = name.clone();
+        ending.push(std::env::consts::EXE_SUFFIX);
+        let names = [name, ending];
         std::env::split_paths(&std::env::var_os("PATH")?).flat_map(|dir| names.iter().map(move |n| dir.join(n)).collect::<Vec<_>>()).find(|file| file.is_file())?
     };
     let file = std::fs::canonicalize(file).ok()?;
@@ -1684,15 +1689,25 @@ pub enum Format {
     /// Matroska with FFV1 and 32-bit float PCM. Decodes to the exact frames and samples.
     Mkv,
     /// MP4 with H.264 and AAC, for viewing.
-    Mp4,
+    Mp4(Quality),
 }
 
 impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Format::Mkv => "mkv",
-            Format::Mp4 => "mp4",
+            Format::Mp4(_) => "mp4",
         }
+    }
+}
+
+/// The preset and rate factor of libx264. Those of `standard` are what every
+/// `.mp4` had before there was a choice, and stay: the same film is the same file.
+fn x264(quality: Quality) -> (&'static str, &'static str) {
+    match quality {
+        Quality::Draft => ("veryfast", "26"),
+        Quality::Standard => ("veryfast", "18"),
+        Quality::High => ("veryfast", "14"),
     }
 }
 
@@ -1715,9 +1730,9 @@ impl Encoder {
             Format::Mkv => c.args(["-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-c:a", "pcm_f32le", "-f", "matroska"]),
             // The colours are made with the matrix players expect at this size and the file says so,
             // for players that ask and for those that guess. FFmpeg's own choice is BT.601, unsaid.
-            Format::Mp4 => c.args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p,setparams=range=tv:colorspace={matrix}:color_primaries=bt709:color_trc=bt709")])
+            Format::Mp4(quality) => c.args(["-vf", &format!("scale=out_color_matrix={matrix}:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_inp,format=yuv420p,setparams=range=tv:colorspace={matrix}:color_primaries=bt709:color_trc=bt709")])
                 .args(["-colorspace", matrix, "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
-                .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
+                .args(["-c:v", "libx264", "-preset", x264(quality).0, "-crf", x264(quality).1, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4"]),
         };
         c.arg(output).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = spawn(c)?;

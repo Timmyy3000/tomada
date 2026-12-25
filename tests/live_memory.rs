@@ -142,7 +142,7 @@ fn plays(root: &Root, file: &Path, clips: u32, limit: u64) -> u64 {
     for i in 0..clips {
         let id = format!("c{i}");
         ops.push(Op::AddClip { id: Some(id.clone()), media: media.clone(), stream: Stream::Video, track: Some(i), start: Time::ZERO, source_in: Time::new(i64::from(i), 4).unwrap(), duration: Time::int(2), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None });
-        ops.push(Op::SetTransform { clip: id, x: Some(f64::from(i) * 20.0 - 80.0), y: None, scale: Some(0.4), rotation: None, opacity: None, framing: Some(Framing::Fit) });
+        ops.push(Op::SetTransform { clip: id, x: Some(f64::from(i) * 20.0 - 80.0), y: None, scale: Some(0.4), rotation: None, opacity: None, framing: Some(Framing::Fit), zoom: None });
     }
     let head = ws.edit_apply(&project, 0, &ops, None, None).unwrap().revision;
     ws.watch_live();

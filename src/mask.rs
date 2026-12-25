@@ -419,6 +419,28 @@ pub fn values(c: &Clip, at: Time) -> Result<Option<Values>> {
     Ok(Some(v))
 }
 
+/// The box round what a shape mask shows of a clip `at` seconds into it, in
+/// canvas pixels as the clip lies without a transform. `None`: it has none, or
+/// one that does not crop the picture, such as a matte or a hole in it.
+pub(crate) fn outline(c: &Clip, at: Time, asset: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Option<Rect>> {
+    let (Some(m), Some(v)) = (&c.mask, values(c, at)?) else { return Ok(None) };
+    if m.invert || m.background_only || v.background_blur.is_some() {
+        return Ok(None);
+    }
+    let Some(laid) = Laid::new(m, asset)? else { return Ok(None) };
+    let map = Pose::moved(laid.rest, laid.pivot, (v.x, v.y), v.scale, v.rotation).map();
+    // What paints nothing shows nothing.
+    let painted = laid.paths.iter().filter(|p| p.folds.iter().all(|f| f.1 > 0.0)).flat_map(|p| {
+        let fill = p.fill.as_ref().filter(|_| p.opacity > 0.0).map(|_| &p.shape);
+        fill.into_iter().chain(p.stroke.as_ref().filter(|s| s.ink.is_some() && s.opacity > 0.0).map(|s| &s.shape))
+    });
+    let shapes = painted.filter(|s| !s.is_empty()).map(|s| crate::pose::map_rect(map, s.bounds));
+    let round = shapes.reduce(|a, b| Rect { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) });
+    // A soft edge is see-through as far as it reaches inwards.
+    let by = v.grow - v.feather;
+    Ok(round.map(|r| Rect { x0: r.x0 - by, y0: r.y0 - by, x1: r.x1 + by, y1: r.y1 + by }))
+}
+
 /// The matte's frame for source frame `frame` of the clip: the one nearest in
 /// time, so a matte whose file rounds its times differently stays in step.
 /// A picture has one frame, and its matte plays by the picture's own clock as

@@ -449,7 +449,7 @@ fn decoders_while_playing(name: &str, ops: impl Fn(&str) -> Vec<Op>, frames: i64
 fn placed(id: usize, media: &str, track: u32, source_in: i64, seconds: i64, scale: f64) -> [Op; 2] {
     let id = format!("c{id}");
     let clip = Op::AddClip { id: Some(id.clone()), media: media.into(), stream: Stream::Video, track: Some(track), start: Time::ZERO, source_in: Time::int(source_in), duration: Time::int(seconds), gains: vec![], resampler: None, framing: None, still: false, clear: false, sound: None, link: None };
-    [clip, Op::SetTransform { clip: id, x: Some(track as f64 * 9.0 - 20.0), y: None, scale: Some(scale), rotation: None, opacity: None, framing: None }]
+    [clip, Op::SetTransform { clip: id, x: Some(track as f64 * 9.0 - 20.0), y: None, scale: Some(scale), rotation: None, opacity: None, framing: None, zoom: None }]
 }
 
 #[test]

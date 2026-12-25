@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::contract::{Agreed, Heard as Row, Mark, Said, SpeechOrder, Transcript};
+use crate::cueing::ends;
 use crate::speech::{self, words::Word, Ear, Listener};
 use crate::store::transcripts;
 
@@ -16,6 +17,12 @@ pub(super) struct Placed {
     pub text: String,
     pub sure: f32,
     pub mark: Option<Mark>,
+    /// Said, and not written in captions: a filler or a broken word, also one that a clip plays a part of.
+    pub left_out: bool,
+    /// In its file it begins a sentence with a filler or a broken word before it, so it may have no capital.
+    pub opens: bool,
+    /// In its file it ends a sentence whose dot a filler or a broken word after it has.
+    pub closes: bool,
     /// Which of the clips or files says it.
     pub of: usize,
 }
@@ -209,7 +216,42 @@ pub(super) fn ms(t: Time) -> Result<i64> {
 fn in_seconds(words: &[Word], info: &MediaInfo) -> Result<Vec<Placed>> {
     let from = info.audio.as_ref().map_or(Time::ZERO, |a| a.start);
     let at = |n: usize| from.plus(Time::int(n as i64).over(Time::int(speech::RATE as i64))?);
-    words.iter().zip(speech::marks(words)).map(|(w, mark)| Ok(Placed { start: at(w.start)?, end: at(w.end)?, text: w.text.clone(), sure: w.sure, mark, of: 0 })).collect()
+    let mut out = Vec::new();
+    for (w, mark) in words.iter().zip(speech::marks(words)) {
+        out.push(Placed { start: at(w.start)?, end: at(w.end)?, text: w.text.clone(), sure: w.sure, mark, left_out: matches!(mark, Some(Mark::Filler | Mark::BrokenOff)), opens: false, closes: false, of: 0 });
+    }
+    sentences(&mut out);
+    Ok(out)
+}
+
+/// See where sentences begin and end round what captions leave out, while all of it is there: a clip may not play it.
+fn sentences(words: &mut [Placed]) {
+    // Thinking, not the end: "the uh... lighthouse".
+    let trails = |w: &Placed| w.text.ends_with('…') || w.text.ends_with("...");
+    let stops = |w: &Placed| ends(&w.text) && !trails(w);
+    // A dot can be a part of the word, as in p.m., etc. or 3. in German: then a small filler after it begins nothing.
+    let surely = |w: &Placed| {
+        let bare = w.text.trim_end_matches('.');
+        stops(w) && !(w.text.ends_with('.') && (bare.contains('.') || bare.ends_with(|c: char| c.is_ascii_digit()) || ["etc", "ca", "bzw"].contains(&bare.to_lowercase().as_str())))
+    };
+    let mut before: Option<usize> = None;
+    for i in 0..words.len() {
+        if words[i].left_out {
+            continue;
+        }
+        let between = &words[before.map_or(0, |b| b + 1)..i];
+        let ended = between.iter().any(stops);
+        // A broken word can have a capital of its own, as I has.
+        let began = between.iter().any(|w| w.mark == Some(Mark::Filler) && w.text.starts_with(char::is_uppercase));
+        words[i].opens = !between.is_empty() && (ended || began || before.is_none_or(|b| surely(&words[b])));
+        if let Some(b) = before {
+            words[b].closes = ended;
+        }
+        before = Some(i);
+    }
+    if let Some(b) = before {
+        words[b].closes = words[b + 1..].iter().any(stops);
+    }
 }
 
 /// The words a clip plays, where the timeline plays them: at its speed, and
@@ -226,7 +268,7 @@ fn played(tl: &Timeline, clip: &Clip, file: &[Placed], of: usize) -> Result<Vec<
         }
         let (a, b) = (clip.shows_at(start)?, clip.shows_at(end)?);
         let mark = if heard < all { Some(Mark::Cut) } else { w.mark };
-        out.push(Placed { start: a.min(b), end: a.max(b), text: w.text.clone(), sure: w.sure, mark, of });
+        out.push(Placed { start: a.min(b), end: a.max(b), text: w.text.clone(), sure: w.sure, mark, left_out: w.left_out, opens: w.opens, closes: w.closes, of });
     }
     Ok(out)
 }

@@ -576,6 +576,7 @@ mod tests {
                     (_, "kind") => json!("image"),
                     (_, "detail") => json!("full"),
                     (_, "moments") => json!("cuts"),
+                    (_, "quality") => json!("high"),
                     (_, "region") => json!({ "x0": 0, "y0": 0, "x1": 1, "y1": 1 }),
                     (_, "format") => json!("array"),
                     (_, "ops") => json!([{ "op": "remove_clip", "id": "x" }]),

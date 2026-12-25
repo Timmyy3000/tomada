@@ -70,7 +70,7 @@ fn a_source_frame_preview_starts_no_gpu_and_a_repeat_is_written_from_memory() {
     assert_eq!(fresh.output_counters().1, 0, "the decoder noted by the last process names the keys");
 
     // A picture the compositor draws names its adapter, and keeps doing so from the cache.
-    let moved = fresh.edit_apply(P, made.revision, &[Op::SetTransform { clip: "v".into(), x: Some(8.0), y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    let moved = fresh.edit_apply(P, made.revision, &[Op::SetTransform { clip: "v".into(), x: Some(8.0), y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None, zoom: None }], None, None).unwrap();
     let drawn = fresh.render_frame_png(P, "c.png", Some(moved.revision), 10, true).unwrap();
     assert!(drawn.adapter.is_some() && fresh.gpu_started());
     drop(fresh);

@@ -31,6 +31,8 @@ pub trait AssetCheck {
     /// An effect file of the project with its hash, by hash, or by name for
     /// the version stored last.
     fn effect(&self, name: &str) -> Result<Option<(String, Manifest)>>;
+    /// The bytes of an imported SVG.
+    fn svg(&self, hash: &str) -> Result<Vec<u8>>;
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -2297,12 +2299,15 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             let stored = Op::SetFade { clip: clip.clone(), fade_in: Some(c.fade_in), fade_out: Some(c.fade_out) };
             Ok((stored, Op::SetFade { clip: clip.clone(), fade_in: Some(before.0), fade_out: Some(before.1) }))
         }
-        Op::SetTransform { clip, x, y, scale, rotation, opacity, framing } => {
+        Op::SetTransform { clip, x, y, scale, rotation, opacity, framing, zoom } => {
             let tl = timeline(state)?;
+            if zoom.is_some() {
+                return Err(invalid("a zoom comes to keys; it is not stored itself"));
+            }
             let at = find_clip(tl, clip)?;
             let c = &mut tl.clips[at];
             if x.is_none() && y.is_none() && scale.is_none() && rotation.is_none() && opacity.is_none() && framing.is_none() {
-                return Err(invalid("set_transform needs at least one of x, y, scale, rotation, opacity and framing"));
+                return Err(invalid("set_transform needs at least one of x, y, scale, rotation, opacity, framing and zoom"));
             }
             if c.stream != Stream::Video {
                 return Err(invalid(format!("clip {clip:?} is an audio clip; a transform needs a video clip")));
@@ -2321,7 +2326,7 @@ fn apply_one(state: &mut State, op: &Op, rev: i64, index_in_batch: usize, check:
             valid_transform(&Clip { transform: kept, framing: kept_framing, ..c.clone() })?;
             c.transform = kept;
             c.framing = kept_framing;
-            let whole = |t: Transform, f: Framing| Op::SetTransform { clip: clip.clone(), x: Some(t.x), y: Some(t.y), scale: Some(t.scale), rotation: Some(t.rotation), opacity: Some(t.opacity), framing: Some(f) };
+            let whole = |t: Transform, f: Framing| Op::SetTransform { clip: clip.clone(), x: Some(t.x), y: Some(t.y), scale: Some(t.scale), rotation: Some(t.rotation), opacity: Some(t.opacity), framing: Some(f), zoom: None };
             Ok((whole(after, reframed), whole(before, framed)))
         }
         Op::AddEffect { clip: Some(clip), .. } | Op::UpdateEffect { clip: Some(clip), .. } | Op::RemoveEffect { clip: Some(clip), .. } => {
@@ -2591,6 +2596,9 @@ mod tests {
         }
         fn place_vector(&self, _: &Vector, _: f64) -> Result<()> {
             Ok(())
+        }
+        fn svg(&self, _: &str) -> Result<Vec<u8>> {
+            Ok(Vec::new())
         }
     }
 

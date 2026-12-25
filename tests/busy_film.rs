@@ -91,7 +91,7 @@ impl Root {
                 ops.push(Op::SetMask { clip: id.clone(), mask: Some(serde_json::from_value(json!({ "path": "M200 100H1720V980H200Z" })).unwrap()), keyframes: vec![] });
             }
             if scale != 1.0 {
-                ops.push(Op::SetTransform { clip: id, x: Some((i % 6) as f64 * 280.0 - 700.0), y: Some((i % 4) as f64 * 200.0 - 300.0), scale: Some(scale), rotation: None, opacity: None, framing: Some(Framing::Fit) });
+                ops.push(Op::SetTransform { clip: id, x: Some((i % 6) as f64 * 280.0 - 700.0), y: Some((i % 4) as f64 * 200.0 - 300.0), scale: Some(scale), rotation: None, opacity: None, framing: Some(Framing::Fit), zoom: None });
             }
         }
         ws.edit_apply(P, 0, &ops, None, None).unwrap().revision

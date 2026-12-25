@@ -104,7 +104,7 @@ fn a_blur_is_a_gaussian_of_radius_over_three_at_the_framed_size() {
     assert!(rgb.iter().zip(&plain).all(|(a, b)| a.abs_diff(*b) <= 1), "a flat picture blurred is the same picture");
 
     // At half scale the blur is half as wide on the canvas: σ 5 about the step's new place.
-    let small = ws.edit_apply(P, flat_blurred.revision, &[Op::RemoveClip { id: "flat".into(), alone: false }, Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    let small = ws.edit_apply(P, flat_blurred.revision, &[Op::RemoveClip { id: "flat".into(), alone: false }, Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(0.5), rotation: None, opacity: None, framing: None, zoom: None }], None, None).unwrap();
     let rgb = pixels(&mut ws, small.revision);
     // The picture spans x 32 .. 96 and its step is at 64, as the full-size step is.
     let row = (H / 2) * W;
@@ -114,7 +114,7 @@ fn a_blur_is_a_gaussian_of_radius_over_three_at_the_framed_size() {
         assert!((got - want).abs() <= 6.0, "x {x}: {got}, a Gaussian of σ 5 gives {want:.1}");
     }
     // Two blurs in a stack are one: σ² adds, so 18 and 24 draw as 30.
-    let two = ws.edit_apply(P, small.revision, &[Op::RemoveEffect { clip: Some("edge".into()), layer: None, group: None, id: "soft".into() }, blur("edge", Some("a"), 18.0), blur("edge", Some("b"), 24.0), Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(1.0), rotation: None, opacity: None, framing: None }], None, None).unwrap();
+    let two = ws.edit_apply(P, small.revision, &[Op::RemoveEffect { clip: Some("edge".into()), layer: None, group: None, id: "soft".into() }, blur("edge", Some("a"), 18.0), blur("edge", Some("b"), 24.0), Op::SetTransform { clip: "edge".into(), x: None, y: None, scale: Some(1.0), rotation: None, opacity: None, framing: None, zoom: None }], None, None).unwrap();
     let one = pixels(&mut ws, blurred.revision);
     assert!(pixels(&mut ws, two.revision).iter().zip(&one).all(|(a, b)| a.abs_diff(*b) <= 1));
 }

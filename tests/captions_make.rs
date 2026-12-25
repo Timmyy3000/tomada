@@ -139,6 +139,77 @@ fn what_is_there_is_kept_unless_told_otherwise() {
     assert_eq!(made.cues.len(), 1);
 }
 
+/// What is played of the talk, by seconds of its file, in this order.
+fn pieces(name: &str, words: &[Option<&'static str>], parts: &[(&str, &str)]) -> Vec<String> {
+    let (_root, mut ws, first) = build(name, words, &[], (1920, 1080));
+    let clip = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips[0].clone();
+    let mut ops = vec![json!({ "op": "remove_clip", "id": "talk" })];
+    let mut at = Time::ZERO;
+    for (i, (from, until)) in parts.iter().enumerate() {
+        let (from, until): (Time, Time) = (serde_json::from_value(json!(from)).unwrap(), serde_json::from_value(json!(until)).unwrap());
+        let long = until.minus(from).unwrap();
+        ops.push(json!({ "op": "add_clip", "id": format!("p{i}"), "media": clip.media, "stream": "audio", "track": 0, "start": at, "duration": long, "source_in": from }));
+        at = at.plus(long).unwrap();
+    }
+    let cut = edit(&mut ws, first, Value::Array(ops));
+    ws.captions_make(P, cut, &CaptionOrder::default()).unwrap();
+    texts(&cues(&mut ws)).join(" ").split_whitespace().map(String::from).collect()
+}
+
+/// Word n begins at 1 + 0.48 n seconds.
+#[test]
+fn a_sentence_begins_the_same_with_its_filler_or_without() {
+    for (i, (words, says)) in [
+        // The filler has the capital, or nothing has it.
+        (["The", "lighthouse.", "Uhm,", "it", "shows", "us."], "The lighthouse. It shows us."),
+        (["The", "lighthouse.", "uh,", "it", "shows", "us."], "The lighthouse. It shows us."),
+        // The filler has the dot.
+        (["The", "lighthouse", "uh.", "it", "shows", "us."], "The lighthouse. It shows us."),
+        // It is in the middle of a sentence.
+        (["The", "lighthouse", "uh,", "it", "shows", "us."], "The lighthouse it shows us."),
+        (["At", "the", "uh...", "lighthouse", "of", "ours."], "At the lighthouse of ours."),
+        // A dot that ends no sentence, and one that does.
+        (["At", "p.m.", "uh,", "on", "the", "beach."], "At p.m. on the beach."),
+        (["Shops,", "etc.", "uh,", "and", "so", "on."], "Shops, etc. and so on."),
+        (["Am", "3.", "äh,", "oder", "am", "4."], "Am 3. oder am 4."),
+        (["Oh", "no.", "Uhm,", "it's", "the", "way."], "Oh no. It's the way."),
+        // It has its capital further in.
+        (["The", "shop.", "uh,", "iPhone", "sales", "rose."], "The shop. iPhone sales rose."),
+    ].into_iter().enumerate() {
+        let words = words.map(Some);
+        assert_eq!(pieces(&format!("with-{i}"), &words, &[("0", "39/10")]).join(" "), says, "{words:?}");
+        assert_eq!(pieces(&format!("without-{i}"), &words, &[("0", "19/10"), ("12/5", "39/10")]).join(" "), says, "{words:?} without the filler");
+    }
+}
+
+#[test]
+fn a_sentence_cut_in_the_middle_gets_no_capital() {
+    let words = ["We", "left.", "Then", "I-", "uh,", "we", "went", "home."].map(Some);
+    // After "left." comes what followed in the middle of the next sentence: with the filler, without it, and further on.
+    for (name, from) in [("broken-word", "12/5"), ("filler", "29/10"), ("no-filler", "17/5"), ("later", "77/20")] {
+        let said = pieces(name, &words, &[("0", "19/10"), (from, "24/5")]).join(" ");
+        assert!(said == "We left. we went home." || name == "later" && said == "We left. went home.", "{name}: {said}");
+    }
+    // A clip that ends in the filler.
+    let words = ["The", "lighthouse", "uh.", "it", "shows", "us."].map(Some);
+    assert_eq!(pieces("half", &words, &[("0", "219/100"), ("12/5", "39/10")]).join(" "), "The lighthouse. It shows us.");
+    let words = ["We", "left.", "Uhm,", "so", "we", "went", "home."].map(Some);
+    assert_eq!(pieces("word-gone", &words, &[("0", "47/20"), ("29/10", "43/10")]).join(" "), "We left. we went home.");
+}
+
+/// A filler of somebody else, in the middle of what one says.
+#[test]
+fn a_filler_on_another_track_ends_no_sentence() {
+    let (_root, mut ws, first) = build("two", &["The", "lighthouse", "shows.", "Hmm."].map(Some), &[], (1920, 1080));
+    let media = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips[0].media.clone();
+    let both = edit(&mut ws, first, json!([
+        { "op": "trim_clip", "id": "talk", "edge": "end", "to": "12/5" },
+        { "op": "add_clip", "id": "other", "media": media, "stream": "audio", "track": 1, "start": "27/20", "duration": "2/5", "source_in": "12/5" }
+    ]));
+    ws.captions_make(P, both, &CaptionOrder::default()).unwrap();
+    assert_eq!(texts(&cues(&mut ws)).join(" "), "The lighthouse shows.");
+}
+
 /// After a cut they are made anew, and what somebody put right stays right.
 #[test]
 fn they_follow_a_cut_and_corrections_stay() {

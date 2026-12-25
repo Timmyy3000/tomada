@@ -36,6 +36,11 @@ fn main() {
         feed(&bytes);
     }
     println!("cargo:rustc-env=TOMADA_BUILD_ID={hash:016x}");
+    // The libraries the program is linked with are loaded before any of its code runs: from Windows' own folder alone,
+    // and never from the one it is started in (src/folder.rs has the rest).
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=build.rs");

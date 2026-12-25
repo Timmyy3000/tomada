@@ -593,6 +593,8 @@ pub struct MixOptions {
     pub limiter: bool,
     pub overwrite: bool,
     pub clean: bool,
+    /// Of an `.mp4` from [`Workspace::render_range_as`]. Left out: `standard`.
+    pub quality: Option<Quality>,
 }
 
 /// What [`Workspace::sound_begin`] found.
@@ -5570,9 +5572,12 @@ impl Workspace {
         let &MixOptions { revision, start, end, overwrite, clean, .. } = options;
         let format = match Path::new(output).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
             Some("mkv") => Format::Mkv,
-            Some("mp4") => Format::Mp4,
-            _ => return Err(Error::new(Code::InvalidRequest, "output must end in .mkv (lossless, for checking) or .mp4 (H.264 and AAC, for viewing)")),
+            Some("mp4") => Format::Mp4(options.quality.unwrap_or_default()),
+            _ => return Err(Error::new(Code::InvalidRequest, "output must end in .mp4 (H.264 and AAC: for viewing, YouTube and other sites) or .mkv (lossless and very large, for checking)")),
         };
+        if format == Format::Mkv && options.quality.is_some() {
+            return Err(Error::new(Code::InvalidRequest, "quality is for an .mp4, the file for YouTube and other sites; an .mkv is lossless, and very large"));
+        }
         if options.tracks.is_some() {
             return Err(Error::new(Code::InvalidRequest, "a render with picture has every heard track; mute the others with set_track"));
         }
@@ -5587,7 +5592,7 @@ impl Workspace {
             return Err(Error::new(Code::InvalidRequest, format!("a render is limited to {MAX_RANGE_FRAMES} frames; choose a shorter range")));
         }
         let Canvas { width, height } = state.canvas;
-        if format == Format::Mp4 && (width % 2 == 1 || height % 2 == 1) {
+        if format != Format::Mkv && (width % 2 == 1 || height % 2 == 1) {
             return Err(Error::new(Code::InvalidRequest, "an .mp4 needs even canvas dimensions; render to .mkv instead"));
         }
         let (first_sample, end_sample) = (timeline::sample_at_frame(tl, first_frame)?, timeline::sample_at_frame(tl, end_frame)?);
@@ -5645,7 +5650,7 @@ impl Workspace {
         self.job.stage(0.0, 1.0);
         let video = timeline::video_spans(tl, &stacks, first_frame)?;
         let clips = tl.clips.iter().map(|c| timeline::clip_timing(tl, c)).collect::<Result<Vec<_>>>()?;
-        let encoded = (normalization.is_some() && format == Format::Mp4).then(|| "loudness and true peak are of the sound before it is encoded: AAC can put a peak a few tenths of a dB higher. For a strict limit ask for a lower peak_ceiling, or render an .mkv".to_string());
+        let encoded = (normalization.is_some() && format != Format::Mkv).then(|| "loudness and true peak are of the sound before it is encoded: AAC can put a peak a few tenths of a dB higher. For a strict limit ask for a lower peak_ceiling, or render an .mkv".to_string());
         Ok(RangeRender {
             path: path.to_string_lossy().into_owned(),
             revision,
@@ -6712,9 +6717,9 @@ impl Workspace {
             Request::HistoryList { project, limit, before, branch } if limit.is_some() || before.is_some() || branch.is_some() => out(self.history_page(&project, branch.as_deref().unwrap_or(store::MAIN), before, limit.unwrap_or(50))?),
             Request::HistoryList { project, .. } => out(serde_json::json!({ "revisions": self.history_list(&project)?, "branches": self.branch_list(&project)? })),
             Request::TimelineInspect { project, revision, start, end } => out(self.timeline_inspect(&project, revision, start, end)?),
-            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter } => {
+            Request::RenderRange { project, output, revision, branch, start, end, overwrite, frame_hashes, clean, loudness_target, peak_ceiling, limiter, quality } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, ..MixOptions::default() })?)
+                out(self.render_range_as(&project, &output, frame_hashes, &MixOptions { revision, start, end, loudness_target, peak_ceiling, limiter, overwrite, clean, quality, ..MixOptions::default() })?)
             }
             Request::RenderCompare { project, a, b, start, end, clean } => out(self.render_compare_as(&project, a, b, start, end, clean)?),
             Request::RenderVerify { project, revision, start, end } => out(self.render_verify(&project, revision, start, end)?),
@@ -6751,7 +6756,7 @@ impl Workspace {
             Request::ProjectReplay { project } => out(self.project_replay(&project)?),
             Request::RenderAudio { project, output, revision, branch, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean } => {
                 let revision = self.pinned(&project, revision, branch.as_deref())?;
-                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean })?)
+                out(self.render_audio(&project, &output, &MixOptions { revision, start, end, tracks, master_gain_db, loudness_target, peak_ceiling, limiter, overwrite, clean, quality: None })?)
             }
             Request::RenderPcmWindow { project, revision, start_sample, n_samples, tracks, master_gain_db, clean } => {
                 out(self.render_pcm_window(&project, revision, start_sample, n_samples, tracks.as_deref(), master_gain_db, clean)?)

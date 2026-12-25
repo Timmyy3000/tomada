@@ -18,6 +18,7 @@
 
 mod asked;
 pub mod audio;
+mod bare;
 pub mod cache;
 pub mod captions;
 pub mod contract;
@@ -26,6 +27,7 @@ pub mod cutout;
 mod easing;
 pub mod effects;
 pub mod export;
+pub mod folder;
 pub mod footage;
 pub mod frames;
 pub mod guide;
@@ -79,6 +81,7 @@ pub mod timing;
 pub mod watch;
 mod workspace;
 pub mod whole;
+mod zoom;
 
 pub use contract::*;
 pub use workspace::{CacheConfig, Film, Job, MixOptions, Moments, Workspace};
