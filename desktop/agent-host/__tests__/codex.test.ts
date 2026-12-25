@@ -275,7 +275,9 @@ describe("Codex through codex app-server", () => {
     const events: ProviderEvent[] = [];
     const done = session.send("Go", (e) => events.push(e));
     codex.notify("item/started", { threadId: "th-child", turnId: "tu-child", item: { type: "webSearch", id: "w" } });
+    expect(session.dead).toBeNull();
     codex.close("Codex stopped (exit 1).");
+    expect(session.dead).toBe("Codex stopped (exit 1).");
     await done;
     expect(events.at(-1)).toMatchObject({ status: "failed", error: "Codex tried to search the web, which Tomada doesn't allow, so the request was stopped." });
     void session.send("Again", (e) => events.push(e));

@@ -107,7 +107,7 @@ export class AgentLink {
   private readonly listeners = new Map<string, { host: HostRun; hear: (o: HostOutput) => void }>();
   /** The session each chat has open, where, and as provider|model|effort; and the provider session to resume. */
   private readonly opened = new Map<string, { host: HostRun; key: string }>();
-  private readonly sessions = new Map<string, { provider: ProviderId; id: string }>();
+  private readonly sessions = new Map<string, { provider: ProviderId; id: string; said?: true }>();
   /** Chats whose turn asks to try a newer Codex: which question that is, and the release. */
   private readonly tries = new Map<string, { approvalId: string; release: string }>();
   /** Who each chat asks: the engine keeps it with the steps made for it. */
@@ -182,7 +182,7 @@ export class AgentLink {
     }
   }
 
-  private async turn(h: HostRun, chatId: string, name: string, message: ChatMessage, parsed: { provider: ProviderId; model?: string }, effort: string | undefined, onEvent: (e: ProviderEvent) => void): Promise<AgentSendResult> {
+  private async turn(h: HostRun, chatId: string, name: string, message: ChatMessage, parsed: { provider: ProviderId; model?: string }, effort: string | undefined, onEvent: (e: ProviderEvent) => void, again = false): Promise<AgentSendResult> {
     let t: LineTransport;
     try {
       t = await h.transport;
@@ -193,7 +193,7 @@ export class AgentLink {
     const session = this.opened.get(chatId);
     if (session?.host !== h || session.key !== key) {
       const earlier = this.sessions.get(chatId);
-      const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider ? { resume: earlier.id } : {}), ...(parsed.provider === "codex" && tried() ? { tried: tried()! } : {}) };
+      const options = { ...(parsed.model ? { model: parsed.model } : {}), ...(effort ? { effort } : {}), ...(earlier?.provider === parsed.provider && earlier.said ? { resume: earlier.id } : {}), ...(parsed.provider === "codex" && tried() ? { tried: tried()! } : {}) };
       const opened = await this.next(h, chatId, () => this.write(t, { cmd: "open", chatId, provider: parsed.provider, options }), (o) => o.type === "opened" || o.type === "error");
       if (opened.type === "error") return { delivered: false, reason: `Not sent. ${opened.message}` };
       this.opened.set(chatId, { host: h, key });
@@ -212,9 +212,12 @@ export class AgentLink {
       chatId,
       () => this.write(t, { cmd: "send", chatId, text: promptOf(message, name) }),
       (o) => {
-        if (o.type === "error" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error";
+        if (o.type === "error" || o.type === "gone" || o.type === "opened" || o.type === "status" || o.type === "models" || o.type === "mcp.call" || o.type === "mcp.cancel") return o.type === "error" || o.type === "gone";
         const { chatId: _, ...event } = o;
-        if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId });
+        if (event.type === "session") this.sessions.set(chatId, { provider: parsed.provider, id: event.sessionId, ...(before?.provider === parsed.provider && before.said ? { said: true as const } : {}) });
+        // Until it answered there may be nothing to go back to: the provider keeps a conversation from its first words on.
+        const now = this.sessions.get(chatId);
+        if (now && (event.type === "text.delta" || event.type === "tool.started" || (event.type === "turn.done" && event.status === "completed"))) now.said = true;
         if (event.type === "turn.started") started = true;
         if (event.type === "approval.needed" && event.tries) this.tries.set(chatId, { approvalId: event.approvalId, release: event.tries });
         if (event.type === "turn.done" && event.rejected) {
@@ -228,6 +231,11 @@ export class AgentLink {
         return event.type === "turn.done";
       },
     );
+    if (end.type === "gone") {
+      // Its Claude or Codex crashed, maybe long ago: a new one goes on with the conversation.
+      this.opened.delete(chatId);
+      return again ? { delivered: false, reason: `Not sent. ${end.message}` } : this.turn(h, chatId, name, message, parsed, effort, onEvent, true);
+    }
     if (end.type === "error" && !started) return { delivered: false, reason: `Not sent. ${end.message}` };
     if (end.type === "error") onEvent({ type: "turn.done", turnId: "", status: "failed", error: end.message });
     return { delivered: true };

@@ -10,7 +10,9 @@ export type FakeStep =
   | { text: string }
   | { tool: string; server?: string; input?: unknown; ok?: boolean; revision?: number }
   | { ask: string; detail?: string; tries?: string; allowed: FakeStep[]; declined: FakeStep[] }
-  | { fail: string };
+  | { fail: string }
+  /** Its program stops in the middle of the turn, or once the turn has ended. */
+  | { die: "now" | "after" };
 
 export class FakeProvider implements AgentProvider {
   /** Options each session was opened with. */
@@ -31,6 +33,7 @@ export class FakeProvider implements AgentProvider {
     this.opened.push(options);
     const turns = [...this.turns];
     let n = 0;
+    let died: string | null = null;
     let waiting: ((allow: boolean) => void) | null = null;
     let stop: (() => void) | null = null;
     return {
@@ -47,6 +50,11 @@ export class FakeProvider implements AgentProvider {
           for (const [i, s] of steps.entries()) {
             if (interrupted) return null;
             if ("fail" in s) return s.fail;
+            if ("die" in s) {
+              died = "It stopped (exit 1).";
+              if (s.die === "now") return died;
+              continue;
+            }
             if ("text" in s) emit({ type: "text.delta", turnId, text: s.text });
             else if ("tool" in s) {
               const toolId = `${turnId}-${i}`;
@@ -75,6 +83,9 @@ export class FakeProvider implements AgentProvider {
       approve: (_id, allow) => waiting?.(allow),
       interrupt: async () => stop?.(),
       close: () => stop?.(),
+      get dead() {
+        return died;
+      },
     };
   }
 }

@@ -306,8 +306,11 @@ class CodexSession implements AgentSession {
     this.proc.kill();
   }
 
-  /** The other side went away mid-turn. */
+  dead: string | null = null;
+
+  /** The other side went away. */
   lost(reason: string): void {
+    this.dead = reason;
     if (this.turn) this.finish(this.turn, "failed", reason);
   }
 
