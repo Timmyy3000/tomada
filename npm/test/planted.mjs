@@ -104,7 +104,8 @@ const springs = (what, file, how) => {
 const caches = (name) => ({ NoDefaultCurrentDirectoryInExePath: "1", npm_config_cache: join(home, `${name} cache`), BUN_INSTALL_CACHE_DIR: join(home, `${name} bun cache`) });
 const old = bun ? `bunx tomada@${version}` : `npx -y tomada@${version}`;
 springs("a program", ran, () => run(join(project, WINDOWS ? "ffmpeg.exe" : "ffmpeg"), []));
-springs(old, ran, () => run(old, [], { cwd: project, shell: true, more: caches("first") }));
+// On Windows bunx itself takes nothing from there.
+if (!(bun && WINDOWS)) springs(old, ran, () => run(old, [], { cwd: project, shell: true, more: caches("first") }));
 
 // Trusted, as somebody says yes to who wants to look at the films in it.
 const settings = join(home, ".claude.json");
