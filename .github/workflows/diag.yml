@@ -41,10 +41,14 @@ jobs:
           gh release download v0.7.0 -R $env:R -p "*setup.exe" -D new
           Copy-Item (Get-Item new\*setup.exe) C:\in\new-setup.exe
           powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/new-setup.exe new
-          Set-Content C:\Marked\Texts.toma ""
+          7z x -y -bso0 -bsp0 -oC:\new C:\in\new-setup.exe
+          python in/installfilms.py C:\new C:\new "$env:USERPROFILE\Documents\Tomada" C:\Films
+          New-Item -ItemType Directory -Force C:\Marked\media | Out-Null
+          Copy-Item C:\Films\Texts.toma C:\Marked; Copy-Item C:\Films\media\photo.jpg C:\Marked\media
           Remove-Item C:\out\marks.txt -ea 0
           powershell -NoProfile -ExecutionPolicy Bypass -File C:\in\dbl.ps1 C:\Marked\Texts.toma
-          Start-Sleep 8
+          Start-Sleep 12
+          Get-Process tomada* -ea 0 | % { "RUNS $($_.Name)" }
           "MARKS after opening it: $(if (Test-Path C:\out\marks.txt) { (Get-Content C:\out\marks.txt) -join ' ' } else { 'none' })"
           Get-Process tomada* -ea 0 | Stop-Process -Force
           foreach ($s in "own", "npm") { node C:\in\ask-host.mjs "$env:LOCALAPPDATA\Tomada\tomada-agent.exe" C:\Marked $s }
