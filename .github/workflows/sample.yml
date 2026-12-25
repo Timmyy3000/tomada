@@ -23,7 +23,13 @@ jobs:
           for f in kokoro-v1.0.onnx voices-v1.0.bin; do curl -fsSL -o $f https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$f; done
           cd sample && npm init -y > /dev/null && npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
       - name: Sound
-        run: mkdir -p out && python sample/sound.py out | tail -1 | tee lengths.json
+        run: |
+          mkdir -p out && python sample/sound.py out voice
+          npm install --prefix engine --no-audit --no-fund --ignore-scripts @tomada/linux-x64@latest
+          E=$(find engine/node_modules/@tomada/linux-x64 -type f -name 'tomada-mcp*' | head -1); chmod -R u+x engine/node_modules/@tomada/linux-x64; echo "$E"
+          python sample/pick.py "$E" out
+          python sample/sound.py out music "$(python -c 'import json;print(sum(json.load(open("out/lengths.json")).values()))')"
+          rm -rf out/tries out/models out/home; cp out/lengths.json . && cat lengths.json
       - name: Pictures
         run: node sample/pictures.mjs out "$(cat lengths.json)" stills && node sample/pictures.mjs out "$(cat lengths.json)"
       - name: Together
@@ -33,7 +39,7 @@ jobs:
           ffmpeg -v error -y -i music.wav -c:a aac -b:a 128k music.m4a
           printf "file %s.mp4\n" harbour boat lighthouse evening > list.txt
           ffmpeg -v error -y -f concat -i list.txt -i music.wav -filter_complex "[1:a]volume=0.35[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]" -map 0:v -map "[a]" -c:v copy -c:a aac -b:a 160k -movflags +faststart as-it-is.mp4
-          cp ../lengths.json . && ls -l *.mp4 *.m4a
+          ls -l *.mp4 *.m4a
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: parts
