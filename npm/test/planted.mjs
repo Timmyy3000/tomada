@@ -100,7 +100,8 @@ const springs = (what, file, how) => {
   console.log(`     ${readFileSync(file, "utf8").trim().split(/\r?\n/).join(", ")}`);
   for (const f of [ran, asked]) rmSync(f, { force: true });
 };
-const caches = (name) => ({ npm_config_cache: join(home, `${name} cache`), BUN_INSTALL_CACHE_DIR: join(home, `${name} bun cache`) });
+// The real npx, also on Windows, whose shell would take the one lying there.
+const caches = (name) => ({ NoDefaultCurrentDirectoryInExePath: "1", npm_config_cache: join(home, `${name} cache`), BUN_INSTALL_CACHE_DIR: join(home, `${name} bun cache`) });
 const old = bun ? `bunx tomada@${version}` : `npx -y tomada@${version}`;
 springs("a program", ran, () => run(join(project, WINDOWS ? "ffmpeg.exe" : "ffmpeg"), []));
 springs(old, ran, () => run(old, [], { cwd: project, shell: true, more: caches("first") }));
@@ -159,7 +160,8 @@ quiet("Claude Code");
 rmSync(join(project, "node_modules"), { recursive: true });
 // Bunx asks its own registry all the same.
 if (!bun) springs(`${old}, with the settings files alone`, asked, () => run(old, [], { cwd: project, shell: true, more: caches("second") }));
-start("with the settings files alone", caches("third"));
+const { NoDefaultCurrentDirectoryInExePath: _, ...third } = caches("third");
+start("with the settings files alone", third);
 
 console.log(failed ? `${failed} failed` : "all of it");
 process.exit(failed ? 1 : 0);
