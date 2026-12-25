@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { clear, copy, place } from "./copy.js";
 import { ensure, find, pair, folder } from "./ffmpeg.js";
 import { words } from "./main.js";
-import { ask, byHand, engine, home, onPath } from "./system.js";
+import { ask, byHand, engine, home, onPath, real, remove } from "./system.js";
 
 /*
  * The agents' own commands change their settings (claude mcp add, codex mcp add): they know the file, its other
@@ -59,9 +59,10 @@ const AGENTS = {
     add: (program, { command, args, env: own }, env) => must(program, ["mcp", "add", "--scope", "user", NAME, ...envFlags(own, "--env"), "--", command, ...args], { env }),
     restore: (program, before, env) => must(program, ["mcp", "add-json", "--scope", "user", NAME, "-"], { input: JSON.stringify(before), env }),
     /** A folder that holds this entry and nothing else, and the environment that points the agent to it. */
+    at: (dir) => ({ CLAUDE_CONFIG_DIR: dir }),
     copy(dir, entry) {
       writeFileSync(join(dir, ".claude.json"), JSON.stringify({ mcpServers: { [NAME]: entry } }), { mode: 0o600 });
-      return { CLAUDE_CONFIG_DIR: dir };
+      return this.at(dir);
     },
     /** What a copy holds, to compare before and after. */
     holds(program, env) {
@@ -84,9 +85,10 @@ const AGENTS = {
       if (type === "stdio") must(program, ["mcp", "add", NAME, ...envFlags(own, "--env"), "--", command, ...args], { env });
       else must(program, ["mcp", "add", NAME, "--url", url, ...(key ? ["--bearer-token-env-var", key] : [])], { env });
     },
+    at: (dir) => ({ CODEX_HOME: dir }),
     copy(dir) {
       writeFileSync(join(dir, "config.toml"), readFileSync(this.file()), { mode: 0o600 });
-      return { CODEX_HOME: dir };
+      return this.at(dir);
     },
     // Its lines in any order: an entry put back may stand elsewhere in the file. What Codex's --json leaves out, and a
     // comment inside the entry, count too.
@@ -131,7 +133,7 @@ function rehearse(agent, program, entry, { there = true } = {}) {
   } catch (e) {
     return /inside a Claude Code session/i.test(e.message) ? "SESSION" : e.message;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    remove(dir);
   }
 }
 
@@ -147,14 +149,20 @@ function state() {
   }
 }
 
+/** A settings file by where its folder really is: a folder can be spelled through a link, or in other letters. */
+const whereIs = (file) => join(real(dirname(file)), basename(file));
+
 /**
  * Where an agent's note is: under its name, and for a second settings file (CLAUDE_CONFIG_DIR, CODEX_HOME) under that
- * too. Up to 0.7.1 a note didn't say which file it was for.
+ * too. Up to 0.7.1 a note didn't say which file it was for: it is this one's only if it fits what is in there.
  */
-function noteOf(name) {
-  const [all, file] = [state(), AGENTS[name].file()];
-  const [first, own] = [all[name], `${name} ${file}`];
-  return all[own] || (first?.file && first.file !== file) ? own : name;
+function noteOf(name, now) {
+  const [all, file] = [state(), whereIs(AGENTS[name].file())];
+  const own = Object.keys(all).find((key) => (key === name || key.startsWith(`${name} `)) && all[key].file && whereIs(all[key].file) === file);
+  if (own) return own;
+  const first = all[name];
+  const fits = first && !first.file && (first.put ? isDeepStrictEqual(now(), first.put) : !now() || looksOurs(now()));
+  return !first || fits ? name : `${name} ${file}`;
 }
 
 /** Whole or not at all, and only for this user: an entry that was there before can hold a key. */
@@ -189,13 +197,13 @@ async function alone(work) {
       }
       if (runs && pid) throw new Error(`another setup is running (process ${pid}). Wait until it has ended`);
       // It was broken off.
-      rmSync(lock, { force: true });
+      remove(lock);
     }
   }
   try {
     return await work();
   } finally {
-    rmSync(lock, { force: true });
+    remove(lock);
   }
 }
 
@@ -223,6 +231,7 @@ function clearCopies(also = []) {
   const given = Object.values(state()).flatMap(({ put, before }) => [put, before]);
   try {
     for (const [name, agent] of Object.entries(AGENTS)) if (agentProgram(name)) given.push(agent.read(agentProgram(name)));
+    for (const { name, file } of state().restored ?? []) if (existsSync(file) && agentProgram(name)) given.push(AGENTS[name].read(agentProgram(name), AGENTS[name].at(dirname(file))));
   } catch (e) {
     // They could name any of them.
     console.log(`\nCopies of the engine that nothing uses any more were left in ${home()}, because not all settings can be read: ${e.message}`);
@@ -252,7 +261,7 @@ async function connect(said, put) {
       if (!said["dry-run"]) copy();
       continue;
     }
-    const note = noteOf(name);
+    const note = noteOf(name, () => now);
     const mine = state()[note];
     // Without `put` that setup was broken off, and the entry can be there all the same.
     const ours = !!mine && (isDeepStrictEqual(now, mine.put) || (!mine.put && !!now && looksOurs(now)));
@@ -308,9 +317,10 @@ async function connect(said, put) {
 
 async function undo(said) {
   const all = state();
-  const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => all[noteOf(name)]);
+  const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => all[noteOf(name, () => agentProgram(name) && AGENTS[name].read(agentProgram(name)))]);
   if (!names.length) {
-    console.log("There is nothing to undo: setup hasn't changed anything here.");
+    const others = Object.entries(all).filter(([key]) => key !== "restored").map(([key, { file }]) => file ?? `another settings folder of ${AGENTS[key]?.title ?? key}, or an entry that was changed since`);
+    console.log(`There is nothing to undo in these settings.${others.length ? ` There is a note in ${stateFile()} for: ${others.join(", ")}. CLAUDE_CONFIG_DIR or CODEX_HOME names such a folder.` : ""}`);
     if (!said["dry-run"]) clearCopies();
     return 0;
   }
@@ -319,7 +329,7 @@ async function undo(said) {
     const agent = AGENTS[name];
     const program = agentProgram(name);
     if (!program) throw new Error(`${agent.title} isn't on PATH any more, so its settings can't be changed`);
-    const note = noteOf(name);
+    const note = noteOf(name, () => agent.read(program));
     const { put, before } = all[note];
     const now = agent.read(program);
     console.log(`\n${agent.title}`);
@@ -350,7 +360,9 @@ async function undo(said) {
     }
     // Only now is it given up.
     const { [note]: _, ...rest } = state();
-    remember(rest);
+    // An entry of ours that is back names an engine, which has to stay as long as it does.
+    const back = before && looksOurs(before) ? [{ name, file: agent.file() }] : [];
+    remember(back.length ? { ...rest, restored: [...(rest.restored ?? []).filter(({ file }) => file !== back[0].file), ...back] } : rest);
     console.log("  Done.");
     if (before && says(before).includes(`${NAME}@`)) console.log("  That entry starts Tomada through npx or bunx, which take programs and settings from the project's folder. setup without --undo changes it.");
   }

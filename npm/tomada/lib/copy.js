@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { engine, exe, home, VERSION } from "./system.js";
+import { engine, exe, home, real, remove, VERSION } from "./system.js";
 
 /*
  * The engine that agents start: a copy of its own, for each version. An agent starts its servers in the project's
@@ -68,9 +68,10 @@ export function copy() {
       throw new Error(`the engine can't be put at ${dirname(to)}: ${e.message}.${replaces ? " If an agent is open, close it, then run this again" : " Run this again"}`);
     }
   } finally {
-    for (const dir of [work, old]) {
+    // The old one stays where nothing could take its place.
+    for (const dir of existsSync(dirname(to)) ? [work, old] : [work]) {
       try {
-        rmSync(dir, { recursive: true, force: true });
+        remove(dir);
       } catch {
         // The next setup or undo removes it.
       }
@@ -97,13 +98,6 @@ function runs(dir) {
 export function clear(used) {
   if (!existsSync(home())) return [];
   // By where they really are: the same folder can be spelled through a link, or in other letters.
-  const real = (dir) => {
-    try {
-      return realpathSync.native(dir);
-    } catch {
-      return dir;
-    }
-  };
   const kept = used.filter(Boolean).map((program) => real(dirname(program)));
   return readdirSync(home())
     .filter((name) => /^(engine|copying)-/.test(name))
@@ -113,8 +107,8 @@ export function clear(used) {
       if (runs(dir)) return true;
       try {
         // The program first: where it can't be removed, nothing else of it goes.
-        rmSync(join(dir, NAME), { force: true });
-        rmSync(dir, { recursive: true, force: true });
+        remove(join(dir, NAME));
+        remove(dir);
         return false;
       } catch {
         return true;

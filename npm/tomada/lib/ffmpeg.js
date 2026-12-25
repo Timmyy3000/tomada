@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { words } from "./main.js";
-import { ask, byHand, download, exe, home, megabytes, onPath, SYSTEM } from "./system.js";
+import { ask, byHand, download, exe, home, megabytes, onPath, remove, SYSTEM } from "./system.js";
 import { unzip } from "./zip.js";
 
 /** What a render is made with. */
@@ -94,10 +94,10 @@ async function fetchBuild(build) {
     writeFileSync(join(dir, "README.txt"), NOTICE);
     const why = await lacks(pair(dir));
     if (why) throw new Error(`the downloaded FFmpeg can't be used here: ${why}`);
-    rmSync(folder(), { recursive: true, force: true });
+    remove(folder());
     renameSync(dir, folder());
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    remove(work);
   }
 }
 

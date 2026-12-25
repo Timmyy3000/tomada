@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { words } from "./main.js";
-import { ask, byHand, download, HERE, megabytes, SYSTEM } from "./system.js";
+import { ask, byHand, download, HERE, megabytes, remove, SYSTEM } from "./system.js";
 
 function run(program, args) {
   const said = spawnSync(program, args, { encoding: "utf8", windowsHide: true });
@@ -44,16 +44,16 @@ const SYSTEMS = {
       const fresh = `${where}.new`;
       try {
         mkdirSync(join(where, ".."), { recursive: true });
-        rmSync(fresh, { recursive: true, force: true });
+        remove(fresh);
         run("/usr/bin/ditto", [join(disk, "Tomada.app"), fresh]);
         run("/usr/bin/codesign", ["--verify", "--deep", "--strict", fresh]);
         // The old one goes only when the new one is whole.
         if (existsSync(where)) renameSync(where, join(work, "old.app"));
         renameSync(fresh, where);
       } finally {
-        rmSync(fresh, { recursive: true, force: true });
+        remove(fresh);
         spawnSync("/usr/bin/hdiutil", ["detach", disk, "-force"]);
-        rmSync(work, { recursive: true, force: true });
+        remove(work);
       }
       return () => run("/usr/bin/open", [where]);
     },
@@ -90,7 +90,7 @@ export async function app(args) {
     open();
     console.log("Tomada is installed and opens now. To update it later, run this in a folder of your own: npx tomada@latest app");
   } finally {
-    rmSync(work, { recursive: true, force: true });
+    remove(work);
   }
   return 0;
 }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { createWriteStream, lstatSync, readdirSync, readFileSync, realpathSync, rmdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -17,7 +17,7 @@ export const exe = (name) => name + EXE;
 const whole = (dir) => isAbsolute(dir) && (process.platform !== "win32" || /^([a-z]:|[\\/])[\\/]/i.test(dir));
 
 /** A folder without the links on the way to it: the project's can be spelled through one. */
-const real = (dir) => {
+export const real = (dir) => {
   try {
     return realpathSync.native(dir);
   } catch {
@@ -70,6 +70,18 @@ export function home() {
   return resolve(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "tomada", "npm");
 }
 
+/**
+ * Remove a file, or a folder with all in it, if it is there; throws where it can't. Not rmSync: some versions of Node
+ * leave what has a name outside ASCII on Windows, such as a person's, and say nothing (nodejs/node#56049).
+ */
+export function remove(path) {
+  const what = lstatSync(path, { throwIfNoEntry: false });
+  if (!what) return;
+  if (!what.isDirectory()) return unlinkSync(path);
+  for (const name of readdirSync(path)) remove(join(path, name));
+  rmdirSync(path);
+}
+
 /** Ask a yes or no question. Without a person at a terminal the answer is no. */
 export async function ask(question, yes = false) {
   if (yes) return true;
@@ -113,7 +125,7 @@ export async function download(url, file, { sha256, bytes }) {
     if (done !== bytes || got !== sha256) throw new Error(`the download isn't the expected file (SHA-256 ${got}, expected ${sha256}). Nothing of it was kept`);
   } catch (e) {
     to.destroy();
-    if (existsSync(file)) rmSync(file, { force: true });
+    remove(file);
     throw e;
   }
 }
