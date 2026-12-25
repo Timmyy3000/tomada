@@ -19,7 +19,7 @@ const whole = (dir) => isAbsolute(dir) && (process.platform !== "win32" || /^([a
 /** A folder without the links on the way to it: the project's can be spelled through one. */
 const real = (dir) => {
   try {
-    return realpathSync(dir);
+    return realpathSync.native(dir);
   } catch {
     return dir;
   }
@@ -65,9 +65,9 @@ export function engine() {
 export function home() {
   const env = process.env;
   if (env.TOMADA_NPM_HOME) return resolve(env.TOMADA_NPM_HOME);
-  if (process.platform === "win32") return join(env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Tomada", "npm");
+  if (process.platform === "win32") return resolve(env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), "Tomada", "npm");
   if (process.platform === "darwin") return join(homedir(), "Library", "Application Support", "Tomada", "npm");
-  return join(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "tomada", "npm");
+  return resolve(env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "tomada", "npm");
 }
 
 /** Ask a yes or no question. Without a person at a terminal the answer is no. */

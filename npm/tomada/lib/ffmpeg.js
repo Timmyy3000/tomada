@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { words } from "./main.js";
 import { ask, download, exe, home, megabytes, onPath, SYSTEM } from "./system.js";
@@ -69,8 +69,8 @@ export async function lacks({ ffmpeg, ffprobe }) {
 /** The FFmpeg to use: what the person named, the system's, or the one downloaded before. `use` is null when none will do. */
 export async function find() {
   const env = process.env;
-  // Whole paths, also for the engine: see onPath.
-  const whole = (named, name) => (named && isAbsolute(named) ? named : onPath((named || name).replace(/\.exe$/i, "")));
+  // Whole paths, also for the engine: see onPath. Only a bare name is looked for there.
+  const whole = (named, name) => (named && /[\\/]/.test(named) ? resolve(named) : onPath((named || name).replace(/\.exe$/i, "")));
   const own = { ffmpeg: whole(env.TOMADA_FFMPEG, "ffmpeg"), ffprobe: whole(env.TOMADA_FFPROBE, "ffprobe") };
   const why = await lacks(own);
   if (!why) return { use: own, from: env.TOMADA_FFMPEG ? "TOMADA_FFMPEG" : "the system" };

@@ -14,11 +14,16 @@
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 
 use crate::media::PROGRAMS;
 
 /// Variables that name a file or folder the engine uses. A relative one is meant from where the engine was started.
 const NAMED: &[&str] = &["TOMADA_HOME", "TOMADA_MODELS", "APPDATA", "LOCALAPPDATA", "HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TMPDIR", "TMP", "TEMP"];
+
+/// The most time the start spends on finding out where the folders on `PATH` really are.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Where the engine was started, and as what.
 pub struct Start {
@@ -50,7 +55,9 @@ pub fn leave() -> Start {
             }
         }
     }
-    if let Some(path) = std::env::var_os("PATH") {
+    // The helper that reads effect files starts no program, and has the engine's own PATH.
+    let helper = std::env::args_os().nth(1).is_some_and(|a| a == crate::effects::apart::FLAG);
+    if let Some(path) = std::env::var_os("PATH").filter(|_| !helper) {
         match whole_entries(&path, start.began.as_deref()) {
             Some(kept) => std::env::set_var("PATH", kept),
             // An empty one would be the current folder again; without any, the system has its own.
@@ -102,15 +109,27 @@ fn whole_entries(path: &OsString, began: Option<&Path>) -> Option<OsString> {
         let mut next = |name: &str| ends.next().is_some_and(|c| c.as_os_str().eq_ignore_ascii_case(name));
         next(".bin") && next("node_modules")
     };
+    let kept: Vec<PathBuf> = std::env::split_paths(path).filter(|p| p.is_absolute()).map(|p| std::path::absolute(&p).unwrap_or(p)).filter(|p| !began.is_some_and(|b| same(p, b)) && !of_a_project(p)).collect();
     // Also behind a link: either can be spelled through one.
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let real_began = began.map(real);
-    let kept = std::env::split_paths(path).filter(|p| p.is_absolute()).filter(|p| {
-        let p = std::path::absolute(p).unwrap_or_else(|_| p.clone());
-        let behind = real(&p);
-        !began.is_some_and(|b| same(&p, b)) && !real_began.as_deref().is_some_and(|b| same(&behind, b)) && !of_a_project(&p) && !of_a_project(&behind)
-    });
+    let mut real = real_paths(began.into_iter().map(Path::to_path_buf).chain(kept.iter().cloned()));
+    let real_began = began.and_then(|_| real.remove(0));
+    let kept = kept.into_iter().zip(real).filter(|(_, real)| !real.as_deref().is_some_and(|r| real_began.as_deref().is_some_and(|b| same(r, b)) || of_a_project(r))).map(|(p, _)| p);
     std::env::join_paths(kept).ok().filter(|kept| !kept.is_empty())
+}
+
+/// These folders without the links on the way to them, in their order. `None`: not there, or not told within
+/// [`PATIENCE`], as with a network drive that is away. The start does not wait for one of those.
+fn real_paths(all: impl Iterator<Item = PathBuf>) -> Vec<Option<PathBuf>> {
+    let until = Instant::now() + PATIENCE;
+    let asked: Vec<_> = all
+        .map(|p| {
+            let (tell, told) = channel();
+            // Each on its own, so that a slow one holds up none of the others.
+            let _ = std::thread::Builder::new().stack_size(256 << 10).spawn(move || tell.send(std::fs::canonicalize(p).ok()));
+            told
+        })
+        .collect();
+    asked.into_iter().map(|told| told.recv_timeout(until.saturating_duration_since(Instant::now())).ok().flatten()).collect()
 }
 
 /// Have Windows look for libraries in the engine's own folder and in its own, and nowhere else: not in the current
