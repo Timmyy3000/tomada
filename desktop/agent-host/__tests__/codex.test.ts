@@ -3,7 +3,7 @@ import { codexModels, CodexProvider, codexVersion, LOCKED_FEATURES, type CodexPr
 import type { ProviderEvent } from "../events";
 
 /** A scripted `codex app-server`: answers the session's setup, and lets the test send what Codex would. */
-function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: false })), userAgent = "codex/0.179.0 (Windows 10.0.26300; x86_64)", config: Record<string, unknown> = {}, pages: Record<string, unknown> = {}) {
+function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: false })), userAgent = "codex/0.179.0 (Windows 10.0.26300; x86_64)", config: Record<string, unknown> = {}, pages: Record<string, unknown> = {}, more: Record<string, unknown> = {}) {
   const sent: { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown }[] = [];
   let onLine: (l: string) => void = () => {};
   let onClose: (r: string) => void = () => {};
@@ -12,10 +12,12 @@ function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: fa
     initialize: { userAgent, codexHome: "/h", platformFamily: "windows", platformOs: "windows" },
     "experimentalFeature/list": { data: [{ name: "steer", enabled: true }, ...features], nextCursor: null },
     "config/read": { config: { mcp_servers: { node_repl: { command: "node" }, pencil: { url: "http://x" } }, ...config }, origins: {} },
-    "thread/start": { thread: { id: "th-1" } },
+    "thread/start": { thread: { id: "th-1" }, sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "on-request" },
     "thread/resume": { thread: { id: "th-old" } },
     "turn/start": { turn: { id: "tu-1" } },
     "turn/interrupt": {},
+    "mcpServerStatus/list": { data: [{ name: "node_repl", runtimeStatus: "disabled" }, { name: "tomada", runtimeStatus: "ready" }], nextCursor: null },
+    ...more,
   };
   const proc: CodexProcess = {
     write: (line) => {
@@ -39,7 +41,7 @@ function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: fa
 }
 
 const flush = async () => {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
+  for (let i = 0; i < 40; i++) await Promise.resolve();
 };
 
 describe("Codex through codex app-server", () => {
@@ -126,7 +128,8 @@ describe("Codex through codex app-server", () => {
       void session.send("Cut it", (e) => events.push(e));
       await flush();
       expect(events).toEqual([{ type: "approval.needed", turnId: "", approvalId: "a1", title: `Try Codex ${release}?`, detail: expect.stringContaining("read files outside this film"), tries: release }]);
-      expect(codex.sent.some((m) => m.method === "turn/start")).toBe(false);
+      // Not even a thread: only what it is, and what it is set to.
+      expect(codex.sent.map((m) => m.method)).toEqual(["initialize", "initialized", "config/read"]);
       session.approve("a1", true);
       await flush();
       expect(codex.sent.at(-1)).toMatchObject({ method: "turn/start", params: { input: [{ text: "Cut it" }] } });
@@ -143,6 +146,27 @@ describe("Codex through codex app-server", () => {
         await flush();
         expect(heard.some((e) => e.type === "approval.needed")).toBe(asks);
       }
+    });
+
+    it.each([
+      ["the server mail", { "mcpServerStatus/list": { data: [{ name: "mail", runtimeStatus: "ready" }], nextCursor: null } }],
+      ["the server mail", { "mcpServerStatus/list": { data: [{ name: "mail", runtimeStatus: null }], nextCursor: null } }],
+      ["writing and the network", { "thread/start": { thread: { id: "th-1" }, sandbox: { type: "readOnly", networkAccess: true }, approvalPolicy: "on-request" } }],
+      ["writing and the network, acting without asking", { "thread/start": { thread: { id: "th-1" } } }],
+      ["acting without asking", { "thread/start": { thread: { id: "th-1" }, sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "never" } }],
+    ])("is refused when it says that %s stayed on", async (what, more) => {
+      const start = (version: string) => fakeCodex(undefined, `codex/${version} (Windows)`, {}, {}, more);
+      await expect(open(start("0.181.0"), "0.181")).rejects.toThrow(`Tomada couldn't turn off: ${what}.`);
+      await expect(open(start("0.180.0"))).resolves.toBeTruthy();
+      // Found out after the yes: said in the turn, and nothing is sent.
+      const codex = start("0.181.0");
+      const session = await open(codex);
+      const events: ProviderEvent[] = [];
+      const done = session.send("Cut it", (e) => events.push(e));
+      session.approve("a1", true);
+      await done;
+      expect(events.at(-1)).toMatchObject({ status: "failed", error: expect.stringContaining(what) });
+      expect(codex.sent.some((m) => m.method === "turn/start")).toBe(false);
     });
 
     it("sends nothing after a no or a Stop, and asks again with the next request", async () => {
@@ -185,6 +209,34 @@ describe("Codex through codex app-server", () => {
         expect(events.at(-1)).toEqual(stops ? { type: "turn.done", turnId: "tu-1", status: "failed", error: `Codex tried to ${does}, which Tomada doesn't allow, so the request was stopped.` } : { type: "turn.done", turnId: "tu-1", status: "completed" });
       }
     });
+  });
+
+  it("stops what it begins by itself between turns, and the next turn goes on", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    codex.notify("item/started", { threadId: "th-1", turnId: "tu-own", item: { type: "commandExecution", id: "c", command: "dir" } });
+    await flush();
+    expect(codex.sent.at(-1)).toMatchObject({ method: "turn/interrupt", params: { threadId: "th-1", turnId: "tu-own" } });
+    const events: ProviderEvent[] = [];
+    const done = session.send("Go", (e) => events.push(e));
+    await flush();
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "completed", error: null } });
+    await done;
+    expect(events.at(-1)).toMatchObject({ status: "completed" });
+  });
+
+  it("says what broke the rules however the turn ends, and starts the next one without it", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("Go", (e) => events.push(e));
+    codex.notify("item/started", { threadId: "th-child", turnId: "tu-child", item: { type: "webSearch", id: "w" } });
+    codex.close("Codex stopped (exit 1).");
+    await done;
+    expect(events.at(-1)).toMatchObject({ status: "failed", error: "Codex tried to search the web, which Tomada doesn't allow, so the request was stopped." });
+    void session.send("Again", (e) => events.push(e));
+    codex.ask(5, "item/fileChange/requestApproval", { threadId: "th-1", turnId: "tu-2" });
+    expect(events.at(-1)).toMatchObject({ type: "approval.needed" });
   });
 
   it("stops a turn whose sub-agent runs a command, and the sub-agent with it", async () => {

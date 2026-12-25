@@ -35,7 +35,7 @@ jobs:
           bun-version: 1.5.0
       # The rules themselves changed: the versions they were made on as well.
       - env:
-          VERSIONS: ${{ inputs.versions || (github.event_name == 'push' && '0.178.0 0.179.0 latest') || 'latest' }}
+          VERSIONS: ${{ inputs.versions || (github.event_name == 'push' && '0.178.0 0.179.0 0.180.0 latest') || 'latest' }}
         run: |
           bad=0
           for v in $VERSIONS; do

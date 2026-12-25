@@ -155,32 +155,53 @@ class CodexSession implements AgentSession {
   /** A newer release nobody said yes to yet: asked before anything is sent. */
   private untried: string | null;
 
+  /** Empty until the thread is there. */
+  private threadId = "";
+
   constructor(
     readonly peer: RpcPeer,
     private readonly proc: CodexProcess,
-    readonly threadId: string,
     private readonly options: SessionOptions,
     private readonly keyed: boolean,
     /** Its release (major.minor) when it is newer than those Tomada was checked with. */
     private readonly newer: string | null,
+    /** Starts or resumes the thread, locked, and gives its id. */
+    private readonly thread: () => Promise<string>,
   ) {
     this.untried = newer !== options.tried ? newer : null;
+  }
+
+  /** The thread, at once; for a newer release nobody said yes to only after that yes. */
+  async open(): Promise<void> {
+    if (!this.untried) this.threadId = await this.thread();
   }
 
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
     return new Promise<void>((resolve) => {
       const turn: Turn = { id: null, emit, done: resolve, stop: false };
       this.turn = turn;
-      const newer = this.untried;
-      if (!newer) return this.begin(turn, text);
-      const detail = "It’s newer than what Tomada was checked with. Tomada turned off everything in it that it doesn’t know, but it could still read files outside this film.";
-      void this.ask("", `Try Codex ${newer}?`, detail, newer).then((yes) => {
-        if (this.turn !== turn) return;
-        if (!yes) return this.finish(turn, turn.stop ? "interrupted" : "failed", turn.stop ? undefined : `Nothing was sent to Codex ${newer}.`);
-        this.untried = null;
-        this.begin(turn, text);
-      });
+      if (this.threadId) return this.begin(turn, text);
+      this.first(turn).then(
+        (go) => go && this.turn === turn && this.begin(turn, text),
+        (e: Error) => this.finish(turn, "failed", e.message),
+      );
     });
+  }
+
+  /** A newer release: the question, then the thread. False when the turn ended there. */
+  private async first(turn: Turn): Promise<boolean> {
+    const newer = this.untried;
+    if (newer) {
+      const detail = `It’s newer than what Tomada was checked with. Tomada turns off the new features it finds in it, but it could still read files outside this film, or send them out. Your yes counts for every ${newer}.`;
+      if (!(await this.ask("", `Try Codex ${newer}?`, detail, newer))) {
+        this.finish(turn, turn.stop ? "interrupted" : "failed", turn.stop ? undefined : `Nothing was sent to Codex ${newer}.`);
+        return false;
+      }
+      this.untried = null;
+    }
+    this.threadId = await this.thread();
+    if (turn.stop) this.finish(turn, "interrupted");
+    return !turn.stop;
   }
 
   private begin(turn: Turn, text: string): void {
@@ -217,15 +238,15 @@ class CodexSession implements AgentSession {
     if (item.type === "webSearch") return "search the web";
     if (!this.newer) return null;
     if (!KNOWN_STEPS.has(item.type)) return `do something new (${item.type})`;
-    // Codex says "codex" for its own look at what its servers offer.
+    // Codex's own look at what the servers offer comes as "codex"; a server of the person's by that name is off (checkLocked).
     return item.type === "mcpToolCall" && item.server !== TOMADA_SERVER && item.server !== "codex" ? `use the tools of ${item.server ?? "another program"}` : null;
   }
 
-  /** Stops what does that anyway, in the chat's own thread or in a sub-agent's: this Codex has no others. */
+  /** Stops what does that anyway, in the chat's own thread or in a sub-agent's (this Codex has no others), in a turn of ours or in one it began by itself. */
   private guard(item: Item, threadId: string, turnId: string | undefined): void {
     const does = this.breaks(item);
     if (!does) return;
-    if (threadId !== this.threadId && turnId) void this.sendInterrupt(turnId, threadId);
+    if ((threadId !== this.threadId || !this.turn) && turnId) void this.sendInterrupt(turnId, threadId);
     if (!this.turn || this.forbidden) return;
     this.forbidden = `Codex tried to ${does}, which Tomada doesn't allow, so the request was stopped.`;
     void this.interrupt();
@@ -276,15 +297,17 @@ class CodexSession implements AgentSession {
   private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string, noModel = false): void {
     if (this.turn !== turn) return;
     this.turn = null;
+    // However it ended: what Codex did against the rules is the reason, and the next turn starts without it.
+    if (this.forbidden) [status, error, noModel] = ["failed", this.forbidden, false];
+    this.forbidden = null;
     turn.emit({ type: "turn.done", turnId: turn.id ?? "", status, ...(error ? failure("codex", error, this.keyed, this.options.model, noModel) : {}) });
     turn.done();
   }
 
   notification(method: string, params: Record<string, unknown>): void {
     const turn = this.turn;
-    const step = method === "item/started" || method === "item/completed" ? (params.item as Item) : null;
-    if (params.threadId !== this.threadId) return step ? this.guard(step, String(params.threadId), params.turnId as string | undefined) : undefined;
-    if (!turn) return;
+    if (method === "item/started" || method === "item/completed") this.guard(params.item as Item, String(params.threadId), params.turnId as string | undefined);
+    if (!turn || params.threadId !== this.threadId) return;
     const turnId = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id ?? turn.id ?? "";
     if (turnId) this.started(turn, turnId);
     switch (method) {
@@ -295,12 +318,10 @@ class CodexSession implements AgentSession {
         const item = params.item as Item;
         const tool = toolOf(item);
         if (tool) turn.emit({ type: "tool.started", turnId, toolId: item.id, ...tool });
-        this.guard(item, this.threadId, turnId);
         return;
       }
       case "item/completed": {
         const item = params.item as Item;
-        this.guard(item, this.threadId, turnId);
         const tool = toolOf(item);
         if (!tool) return;
         const ok = item.status === "completed" && !item.error && (item.exitCode ?? 0) === 0;
@@ -312,9 +333,6 @@ class CodexSession implements AgentSession {
       }
       case "turn/completed": {
         const t = params.turn as { status: string; error: { message: string; codexErrorInfo?: unknown } | null };
-        const forbidden = this.forbidden;
-        this.forbidden = null;
-        if (forbidden) return this.finish(turn, "failed", forbidden);
         const status = t.status === "completed" ? "completed" : t.status === "interrupted" ? "interrupted" : "failed";
         this.finish(turn, status, t.error?.message, t.error?.codexErrorInfo === "modelNotFound");
         return;
@@ -344,6 +362,13 @@ class CodexSession implements AgentSession {
   }
 }
 
+/** What Codex says of a thread it started or resumed, as far as Tomada reads it. */
+interface ThreadStarted {
+  thread: { id: string };
+  sandbox?: { type: string; networkAccess?: unknown };
+  approvalPolicy?: unknown;
+}
+
 /** Codex's features and whether each is on: a thread's own, or without one as the person's config leaves them. */
 async function featuresOf(peer: RpcPeer, threadId?: string): Promise<Map<string, boolean>> {
   const features = new Map<string, boolean>();
@@ -357,16 +382,28 @@ async function featuresOf(peer: RpcPeer, threadId?: string): Promise<Map<string,
 }
 
 /** Those that are on and that nobody checked. The lock's own are turned off by name. */
-const unknownOn = (features: Map<string, boolean>): string[] => [...features].filter(([f, on]) => on && !KNOWN_ON.has(f) && !LOCKED_FEATURES.includes(f)).map(([f]) => f);
+export const unknownOn = (features: Map<string, boolean>): string[] => [...features].filter(([f, on]) => on && !KNOWN_ON.has(f) && !LOCKED_FEATURES.includes(f)).map(([f]) => f);
 
 /**
  * Fail closed: the thread's own feature list must name every locked feature, and show it off. Codex ignores a feature
  * name it doesn't know, so a renamed or misspelled one would otherwise leave its tool on without a word. In a newer
- * Codex nothing may be on that nobody checked: some features can't be turned off.
+ * Codex nothing may be on that nobody checked (some features can't be turned off), and the thread's sandbox, approvals
+ * and servers must be as they were asked for. Web search has nothing to read back: a search stops the turn.
  */
-async function checkLocked(peer: RpcPeer, threadId: string, newer: boolean): Promise<void> {
-  const features = await featuresOf(peer, threadId);
-  const open = [...LOCKED_FEATURES.filter((f) => features.get(f) !== false), ...(newer ? unknownOn(features) : [])];
+async function checkLocked(peer: RpcPeer, r: ThreadStarted, newer: boolean): Promise<void> {
+  const features = await featuresOf(peer, r.thread.id);
+  const open = LOCKED_FEATURES.filter((f) => features.get(f) !== false);
+  if (newer) {
+    open.push(...unknownOn(features));
+    if (r.sandbox?.type !== "readOnly" || r.sandbox.networkAccess !== false) open.push("writing and the network");
+    if (r.approvalPolicy !== "on-request") open.push("acting without asking");
+    for (let cursor: string | null = null; ; ) {
+      const page: { data: { name: string; runtimeStatus: string | null }[]; nextCursor: string | null } = await peer.request("mcpServerStatus/list", { threadId: r.thread.id, cursor, limit: 100, detail: "toolsAndAuthOnly" });
+      for (const s of page.data) if (s.name !== TOMADA_SERVER && s.runtimeStatus !== "disabled") open.push(`the server ${s.name}`);
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+  }
   if (open.length) throw new Error(`${UNSUPPORTED} Tomada couldn't turn off: ${open.join(", ")}.`);
 }
 
@@ -381,7 +418,10 @@ export class CodexProvider implements AgentProvider {
     return this.found();
   }
 
-  /** Says hello to a started app-server, and refuses one from before those Tomada was checked with. A newer one's release, or null. */
+  /**
+   * Says hello to a started app-server, and refuses one from before those Tomada was checked with. A newer one's release,
+   * or null. Before the person's yes such a one only says its version, its config and its models: no thread, no request.
+   */
   private async greet(peer: RpcPeer): Promise<string | null> {
     const init = await peer.request<{ userAgent: string }>("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
     const version = codexVersion(init.userAgent);
@@ -433,18 +473,20 @@ export class CodexProvider implements AgentProvider {
       const newer = await this.greet(peer);
       // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
       const read = await peer.request<{ config: UserConfig }>("config/read", { cwd: options.cwd });
-      const thread = {
-        cwd: options.cwd,
-        approvalPolicy: "on-request",
-        sandbox: "read-only",
-        ...(options.model ? { model: options.model } : {}),
-        config: sessionConfig(options.mcp, Object.keys(read.config.mcp_servers ?? {}), newer ? unknownOn(await featuresOf(peer)) : []),
+      const thread = async () => {
+        const params = {
+          cwd: options.cwd,
+          approvalPolicy: "on-request",
+          sandbox: "read-only",
+          ...(options.model ? { model: options.model } : {}),
+          config: sessionConfig(options.mcp, Object.keys(read.config.mcp_servers ?? {}), newer ? unknownOn(await featuresOf(peer)) : []),
+        };
+        const r = await (options.resume ? peer.request<ThreadStarted>("thread/resume", { threadId: options.resume, ...params }) : peer.request<ThreadStarted>("thread/start", params));
+        await checkLocked(peer, r, newer !== null);
+        return r.thread.id;
       };
-      const r = options.resume
-        ? await peer.request<{ thread: { id: string } }>("thread/resume", { threadId: options.resume, ...thread })
-        : await peer.request<{ thread: { id: string } }>("thread/start", thread);
-      await checkLocked(peer, r.thread.id, newer !== null);
-      session = new CodexSession(peer, proc, r.thread.id, options, codexKeyed(read.config), newer);
+      session = new CodexSession(peer, proc, options, codexKeyed(read.config), newer, thread);
+      await session.open();
       return session;
     } catch (e) {
       proc.kill();
