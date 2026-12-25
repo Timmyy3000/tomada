@@ -210,19 +210,47 @@ async function alone(work) {
 const TERMINAL = (command) => `Claude Code doesn't let an agent put back an entry, only an ordinary terminal does. So ${byHand(command)}`;
 
 export async function setup(args) {
-  const said = words(args, { flags: ["yes", "undo", "dry-run"], values: ["root"], names: Object.keys(AGENTS) });
+  const said = words(args, { flags: ["yes", "undo", "dry-run", "print"], values: ["root"], names: Object.keys(AGENTS) });
+  if (said.print && (said.undo || said["dry-run"] || said.names.length)) throw new Error("--print goes with --root alone: it changes no agent's settings");
   if (said.undo) return alone(() => undo(said));
   // Before anything is changed: an agent must not be given a server that can't start here.
   engine();
   const root = said.root && resolve(said.root);
   if (root && !(existsSync(root) && statSync(root).isDirectory())) throw new Error(`${root} isn't a folder`);
   const put = await entry(root);
+  if (said.print) return alone(() => print(put));
   if (WINDOWS) {
     if (/[%"!^]/.test(root ?? "")) throw new Error(`Windows' shell can't be given a folder with %, ! or ^ in its name safely: ${root}. Rename it, or leave out --root and start your agent in it`);
     const odd = [put.command, ...Object.values(put.env)].find((path) => /[%"!^]/.test(path));
     if (odd) throw new Error(`Windows' shell can't be given a path with %, ! or ^ in it safely: ${odd}. ${odd === put.command ? "TOMADA_NPM_HOME can name another folder" : "TOMADA_FFMPEG and TOMADA_FFPROBE can name another FFmpeg"}`);
   }
   return alone(() => connect(said, put));
+}
+
+/** For an MCP client that isn't known here: the entry alone on the output, so that it can be piped, and a note that its engine is given away. */
+function print(put) {
+  copy();
+  const printed = state().printed ?? [];
+  if (!printed.includes(put.command)) remember({ ...state(), printed: [...printed, put.command] });
+  console.log(JSON.stringify({ mcpServers: { [NAME]: put } }, null, 2));
+  console.error(`\nPut this into the settings of your MCP client. Nothing else was changed.${existsSync(put.env.TOMADA_FFMPEG) ? "" : `\nThere is no FFmpeg yet that will do, and media can't be read without it. To download one to where this looks for it, ${byHand("ffmpeg")}`}
+After an update of Tomada, print it again. setup --undo removes the engine it starts, after asking.`);
+  return 0;
+}
+
+/** Undo for what was printed: whether a client still has it can't be seen from here, so it is said and asked. Whether that was agreed to. */
+async function unprint(said) {
+  const { printed = [], ...rest } = state();
+  const there = printed.filter((command) => existsSync(command));
+  if (there.length) {
+    console.log(`\nAnother MCP client (setup --print)
+  Now     a client you gave the printed entry to starts: ${there.join(", ")}
+  Then    this is removed, and such a client can't start Tomada any more. Take the entry out of it first`);
+    if (said["dry-run"]) return true;
+    if (!(await ask("Remove it?", said.yes))) return false;
+  }
+  if (printed.length && !said["dry-run"]) remember(rest);
+  return true;
 }
 
 /** Remove the engines that no agent is given any more, and say which can't be removed now. */
@@ -237,7 +265,7 @@ function clearCopies(also = []) {
     console.log(`\nCopies of the engine that nothing uses any more were left in ${home()}, because not all settings can be read: ${e.message}`);
     return;
   }
-  const left = clear([...given.map((entry) => inside(entry).command), ...also]);
+  const left = clear([...given.map((entry) => inside(entry).command), ...also, ...(state().printed ?? [])]);
   if (left.length) console.log(`\nStill running, so it stays for now: ${left.join(", ")}\nIt goes with the next setup or setup --undo after your agents are closed.`);
 }
 
@@ -245,7 +273,7 @@ async function connect(said, put) {
   const wanted = said.names.length ? said.names : Object.keys(AGENTS);
   const here = wanted.filter((name) => agentProgram(name));
   for (const name of said.names) if (!here.includes(name)) throw new Error(`${AGENTS[name].title} isn't installed (no ${name} on PATH)`);
-  if (!here.length) throw new Error("neither Claude Code nor Codex is installed (no claude or codex on PATH). Install one, then run this again");
+  if (!here.length) throw new Error("neither Claude Code nor Codex is installed (no claude or codex on PATH). Install one, then run this again. For another MCP client, setup --print prints what to put into its settings");
 
   let changed = 0;
   let refused = 0;
@@ -318,8 +346,10 @@ async function connect(said, put) {
 async function undo(said) {
   const all = state();
   const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => all[noteOf(name, () => agentProgram(name) && AGENTS[name].read(agentProgram(name)))]);
-  if (!names.length) {
-    const others = Object.entries(all).filter(([key]) => key !== "restored").map(([key, { file }]) => file ?? `another settings folder of ${AGENTS[key]?.title ?? key}, or an entry that was changed since`);
+  // Without a name it is all taken back, also what was printed.
+  const printed = !said.names.length && all.printed?.some((command) => existsSync(command));
+  if (!names.length && !printed) {
+    const others = Object.entries(all).filter(([, note]) => "put" in note).map(([key, { file }]) => file ?? `another settings folder of ${AGENTS[key]?.title ?? key}, or an entry that was changed since`);
     console.log(`There is nothing to undo in these settings.${others.length ? ` There is a note in ${stateFile()} for: ${others.join(", ")}. CLAUDE_CONFIG_DIR or CODEX_HOME names such a folder.` : ""}`);
     if (!said["dry-run"]) clearCopies();
     return 0;
@@ -366,6 +396,7 @@ async function undo(said) {
     console.log("  Done.");
     if (before && says(before).includes(`${NAME}@`)) console.log("  That entry starts Tomada through npx or bunx, which take programs and settings from the project's folder. setup without --undo changes it.");
   }
+  if (printed && !(await unprint(said))) refused++;
   if (!said["dry-run"]) clearCopies();
   return refused ? 1 : 0;
 }

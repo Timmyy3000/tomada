@@ -162,6 +162,33 @@ said = run(`${start} setup --undo --yes`);
 check("the next one removes it", said.ok && !copies().length, `${copies().join()}\n${said.text}`);
 (WINDOWS ? rmdirSync : unlinkSync)(link.TOMADA_NPM_HOME);
 
+// For a client that setup doesn't know. Its entry can't be seen, so its engine goes only when somebody says so.
+fresh({ other });
+const print = (more = "") => {
+  const { status, stdout, stderr } = spawnSync(`${start} setup --print ${more}`, { shell: true, env, cwd: project, encoding: "utf8", timeout: 120000 });
+  return { ok: status === 0, out: stdout, text: `${stdout}${stderr}` };
+};
+said = print(`--root "${project}"`);
+check("print gives the entry as JSON and nothing else", said.ok && isDeepStrictEqual(JSON.parse(said.out), { mcpServers: { tomada: { command: newest.command, args: ["--root", project], env: newest.env } } }), said.text);
+check("and changes no agent's settings", untouched({ other }));
+engine = await running(newest.command);
+check("the engine it names answers", await engine.answers());
+await engine.end();
+check("print doesn't mix with undo or a name", !print("--undo").ok && !print("claude").ok && existsSync(newest.command));
+// As if a newer version came after it.
+twin(dirname(newest.command), older);
+writeFileSync(saved, JSON.stringify({ printed: [was.command] }));
+for (const _ of [1, 2]) said = run(`${start} setup claude --yes`);
+check("setup never removes a copy that was printed", said.ok && existsSync(was.command), said.text);
+said = run(`${start} setup claude --undo --yes`);
+check("nor does the undo for one agent", said.ok && isDeepStrictEqual(servers(), { other }) && copies().length === 1 && existsSync(was.command), said.text);
+said = run(`${start} setup --undo --dry-run`);
+check("undo says what it would remove", said.ok && said.text.includes(was.command) && existsSync(was.command), said.text);
+said = run(`${start} setup --undo`);
+check("and doesn't without an answer", !said.ok && said.text.includes(was.command) && existsSync(was.command), said.text);
+said = run(`${start} setup --undo --yes`);
+check("with one it does", said.ok && said.text.includes(was.command) && !copies().length, said.text);
+
 // The entry of 0.6.0, which goes through npx.
 fresh({ other });
 const npmjs = { npm_config_registry: "https://registry.npmjs.org/" };

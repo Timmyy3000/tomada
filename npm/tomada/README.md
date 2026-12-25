@@ -21,18 +21,19 @@ Your agent can ask Tomada's own guide how to do things (the tool `guide`). The s
 | Command | What it does |
 |---|---|
 | `npx tomada setup` | Connects Tomada to Claude Code and Codex, whichever you have. It shows the change and asks first. |
+| `npx tomada setup --print` | For another MCP client: prints the entry for its settings. |
 | `npx tomada app` | Windows only: downloads the desktop app, checks it, installs it and opens it. It asks first. |
-| `npx tomada` | Starts the MCP server by hand, for a trial or an MCP client that `setup` doesn't know. After `setup` your agent starts the engine without this command. It works in the folder it's started in, and in the desktop app's project folders if you use the app. `--root <folder>` names another. |
+| `npx tomada` | Starts the MCP server by hand, for a trial. After `setup` your agent starts the engine without this command. It works in the folder it's started in, and in the desktop app's project folders if you use the app. `--root <folder>` names another. |
 
 `npx tomada ffmpeg` says which FFmpeg is used and offers a download if you need one. `npx tomada help` lists everything.
 
 For another MCP client:
 
-```json
-{ "mcpServers": { "tomada": { "command": "npx", "args": ["-y", "tomada"] } } }
+```sh
+npx tomada setup --print
 ```
 
-This goes through `npx` at every start, so use it only where the client starts its servers in a folder of your own.
+This prints the entry to put into the client's settings, as JSON, and changes no settings itself. Like `setup`, it copies the engine to Tomada's own folder, and the entry names it and FFmpeg by their whole paths, so your client doesn't go through `npx`. Print it again after an update. If your client uses another format, take the command and the two variables from it.
 
 ## Run npx outside of folders from others
 
@@ -66,7 +67,7 @@ Tomada sends no usage data. Your agent sends its provider what it reads and sees
 npx tomada setup --undo
 ```
 
-This removes the server and the copy of the engine again, or puts back the server that was there. A copy that is still running stays, and the command says so; the next `setup` or `setup --undo` removes it. If you changed the entry since, it's left alone. Before it replaces an entry, `setup` checks that it can put it back exactly, and refuses if it can't. Claude Code lets an earlier entry be put back only from an ordinary terminal, not by an agent.
+This removes the server and the copy of the engine again, or puts back the server that was there. A copy that is still running stays, and the command says so; the next `setup` or `setup --undo` removes it. A copy that `setup --print` gave to another client stays through every `setup`. Only `setup --undo` removes it, after asking, so take the entry out of that client first. If you changed the entry since, it's left alone. Before it replaces an entry, `setup` checks that it can put it back exactly, and refuses if it can't. Claude Code lets an earlier entry be put back only from an ordinary terminal, not by an agent.
 
 The copy of the engine (30 to 40 MB), FFmpeg and the notes for undo are in `%LOCALAPPDATA%\Tomada\npm` on Windows and `~/.local/share/tomada/npm` on Linux. Delete that folder after the undo to remove them, and the `models` folder named above to remove what cutouts downloaded. The desktop app is removed under **Settings > Apps**. In the folders you work in, Tomada keeps finished frames in `.tomada-cache`, which you can delete at any time.
 

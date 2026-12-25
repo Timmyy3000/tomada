@@ -36,7 +36,7 @@ On Windows and Linux, 64-bit, one command connects Tomada to Claude Code or Code
 npx tomada setup
 ```
 
-If you ran it with 0.7.1 or older, run it once more: your agent then starts Tomada without `npx`. It needs Node 20 or newer. The [package's page](https://www.npmjs.com/package/tomada) says what it downloads and changes. It doesn't run on a Mac yet.
+If you ran it with 0.7.1 or older, run it once more: your agent then starts Tomada without `npx`. For another MCP client, `npx tomada setup --print` prints the entry for its settings. It needs Node 20 or newer. The [package's page](https://www.npmjs.com/package/tomada) says what it downloads and changes. It doesn't run on a Mac yet.
 
 ## Try the engine locally
 
