@@ -52,6 +52,6 @@ it.each([
   expect(last()).toEqual({ voice: a.id, endsIn: undefined }); // a second away: nothing is set yet
   time = (a.sourceIn + 57) / fps;
   act(() => store.setState({ frame: at - 3 }));
-  if (out) expect(last()!.endsIn).toBeCloseTo(3 / fps - 0.02);
+  if (out) expect(last()!.endsIn).toBeCloseTo(3 / fps);
   else expect(last()).toEqual({ voice: a.id, endsIn: undefined });
 });

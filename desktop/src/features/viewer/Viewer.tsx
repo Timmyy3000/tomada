@@ -156,8 +156,6 @@ const HAVE_CURRENT_DATA = 2;
 const LIP_COOLDOWN_MS = 500;
 /** A sound's end is set this many seconds before it comes: some playhead frames, so one late frame doesn't miss it. */
 const END_AHEAD_S = 0.15;
-/** And this much sooner than its last sample: what the element reports lags behind what is already on its way out. */
-const END_EARLY_S = 0.02;
 /** The most a heard sound's rate is moved to catch up with its picture (lip sync): 1 ± this. */
 const LIP_NUDGE = 0.1;
 /** Rate change per second of drift, up to LIP_NUDGE: 150 ms behind plays 7.5% fast. */
@@ -1089,7 +1087,7 @@ function SoundSlot({
     const el = ref.current;
     if (!el) return;
     const left = playing && end !== undefined && !el.seeking ? end - el.currentTime : Infinity;
-    setLevel(el, gain, track, left < END_AHEAD_S && !goesOn() ? left - END_EARLY_S : undefined);
+    setLevel(el, gain, track, left < END_AHEAD_S && !goesOn() ? left : undefined);
     // `goesOn` is made anew each time; it is asked at every playhead frame through `time`.
   }, [gain, track, voice?.key, voice?.time, playing, end]);
   return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} data-voice={voice?.key} aria-hidden />;
