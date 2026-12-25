@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The frame cache packs and reads its frames a little faster: an export made again is 3 to 6 % quicker in our measurements. Frames kept by an earlier version are drawn again once.
 - The engine uses programs and libraries of the system and those you name, never ones that lie in the folder it is started in. FFmpeg is found in the whole folders on `PATH`, or where `TOMADA_FFMPEG` says. What comes before the engine, such as `npx`, still reads the project it is started in. See [the engine process](docs/engine-process.md).
 
 ## Unreleased, with contract 0.60.0

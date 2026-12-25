@@ -6372,14 +6372,14 @@ impl Workspace {
                         (m.png, m.pixels_sha256, m.file_sha256)
                     }
                     None => {
-                        // A frame drawn just now went into the cache as this very PNG, its pixels hashed.
+                        // A frame drawn just now went into the cache as this very PNG, which was hashed there.
                         let stored = key.and_then(|key| self.cache.as_mut()?.take_last(&key));
-                        let (pixels, png) = match stored {
-                            Some((pixels, png)) => (hex(&pixels), png),
-                            None => (sha256_hex(&rgb), image::encode_png(width, height, &rgb, frame.is_some())?),
+                        let (file, png) = match stored {
+                            Some((sum, png)) => (Some(hex(&sum)), png),
+                            None => (None, image::encode_png(width, height, &rgb, frame.is_some())?),
                         };
                         let clock = timing::add("output: encode the PNG", clock);
-                        let hashes = (pixels, sha256_hex(&png));
+                        let hashes = (sha256_hex(&rgb), file.unwrap_or_else(|| sha256_hex(&png)));
                         timing::add("output: hash pixels and file", clock);
                         (png, hashes.0, hashes.1)
                     }

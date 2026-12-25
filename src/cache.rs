@@ -6,7 +6,7 @@
 //! An entry is found by its key alone, so the same picture is reused whatever
 //! revision, branch, range or output frame asks for it. A changed input gives
 //! a different key; nothing is ever invalidated in place. Entries carry the
-//! hash of their own pixels and are checked on every read: one that is
+//! hash of their own packed bytes and are checked on every read: one that is
 //! truncated, damaged or of the wrong size is deleted and drawn again.
 //!
 //! The directory never grows past its limit: the entries used longest ago go
@@ -35,7 +35,9 @@ pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Name of the default cache directory inside a workspace root.
 pub const DEFAULT_DIR: &str = ".tomada-cache";
 
-const MAGIC: &[u8; 8] = b"TOMAFRM1";
+/// The first kind, `TOMAFRM1`, had the hash of the pixels, several times as
+/// many bytes. One of those is not this kind: it is taken away and not read.
+const MAGIC: &[u8; 8] = b"TOMAFRM2";
 const HEADER: usize = 8 + 32 + 4 + 4 + 32;
 const EXTENSION: &str = "frame";
 /// Decoded sound: the same header with a count of floats where a frame has
@@ -101,7 +103,7 @@ pub struct FrameCache {
     /// Whether the directory has been read, so `bytes` is its whole size.
     read: bool,
     session: Session,
-    /// The frame stored last: its key, the hash of its pixels and its PNG.
+    /// The frame stored last: its key, the hash of its PNG and that PNG.
     last: Option<(Key, [u8; 32], Vec<u8>)>,
     /// Frames handed over by [`FrameCache::put_later`] and not in place yet.
     later: Option<Later>,
@@ -169,21 +171,21 @@ impl Drop for Later {
     }
 }
 
-/// The head of a frame's entry, the hash of its pixels and its body, the PNG
+/// The head of a frame's entry, the hash of its body and that body, the PNG
 /// `render_png` writes for this frame.
 fn entry(key: &Key, width: u32, height: u32, rgb: &[u8]) -> Option<(Vec<u8>, [u8; 32], Vec<u8>)> {
     let clock = crate::timing::start();
     let png = crate::image::encode_png(width, height, rgb, true).ok()?;
     let clock = crate::timing::add("cache: pack a frame", clock);
-    let pixels: [u8; 32] = Sha256::digest(rgb).into();
+    let sum: [u8; 32] = Sha256::digest(&png).into();
     crate::timing::add("cache: hash a frame", clock);
     let mut head = Vec::with_capacity(HEADER);
     head.extend(MAGIC);
     head.extend(key);
     head.extend(width.to_le_bytes());
     head.extend(height.to_le_bytes());
-    head.extend(pixels);
-    Some((head, pixels, png))
+    head.extend(sum);
+    Some((head, sum, png))
 }
 
 /// An entry written whole beside `path`, where it is to be renamed to.
@@ -385,11 +387,13 @@ impl FrameCache {
             if &head[..8] != MAGIC || head[8..40] != key[..] || (size(40), size(44)) != (width, height) {
                 return None;
             }
+            if Sha256::digest(&bytes[HEADER..])[..] != head[48..80] {
+                return None;
+            }
+            let clock = crate::timing::add("cache: check a frame", clock);
             let rgb = unpack(&bytes[HEADER..], width, height)?;
-            let clock = crate::timing::add("cache: unpack a frame", clock);
-            let sound = Sha256::digest(&rgb)[..] == head[48..80];
-            crate::timing::add("cache: check a frame", clock);
-            sound.then_some(rgb)
+            crate::timing::add("cache: unpack a frame", clock);
+            Some(rgb)
         };
         match sound() {
             Some(rgb) => {
@@ -411,13 +415,13 @@ impl FrameCache {
         if rgb.len() != width as usize * height as usize * 3 {
             return;
         }
-        let Some((head, pixels, png)) = entry(key, width, height, rgb) else { return };
+        let Some((head, sum, png)) = entry(key, width, height, rgb) else { return };
         if (HEADER + png.len()) as u64 > self.max_bytes {
             return;
         }
         let clock = crate::timing::start();
         self.store(key, self.path(key), &head, &png);
-        self.last = Some((*key, pixels, png));
+        self.last = Some((*key, sum, png));
         crate::timing::add("cache: write a frame", clock);
     }
 
@@ -466,10 +470,10 @@ impl FrameCache {
         }
     }
 
-    /// The PNG of the frame stored last and the hash of its pixels, if that
+    /// The PNG of the frame stored last and the hash of it, if that
     /// was this one: a preview need not make them again.
     pub fn take_last(&mut self, key: &Key) -> Option<([u8; 32], Vec<u8>)> {
-        self.last.take().filter(|(of, ..)| of == key).map(|(_, pixels, png)| (pixels, png))
+        self.last.take().filter(|(of, ..)| of == key).map(|(_, sum, png)| (sum, png))
     }
 
     /// Write an entry as a new file renamed into place, and make room for it.
@@ -743,14 +747,14 @@ mod tests {
                 0 => bytes.truncate(middle),
                 1 => bytes[12] ^= 1, // the recorded key
                 2 => bytes[middle] ^= 0x40,
-                _ => bytes[50] ^= 1, // the recorded pixel hash
+                _ => bytes[50] ^= 1, // the recorded hash
             }
             fs::write(&path, &bytes).unwrap();
             assert!(cache.get(&key, 32, 16).is_none(), "damage {damage}");
             assert!(!path.exists(), "damage {damage}: the entry is deleted");
         }
         // Whatever byte is changed, what comes back is the frame or nothing:
-        // the pixels are checked against their own hash, whatever the container says.
+        // what is packed is checked against its hash before anything reads it.
         cache.put(&key, 32, 16, &rgb);
         let sound = fs::read(&path).unwrap();
         for at in (0..sound.len()).step_by(7).chain([sound.len() - 1]) {
@@ -762,6 +766,13 @@ mod tests {
                 assert_eq!(read, rgb, "byte {at}");
             }
         }
+        // One as earlier versions made them, with the hash of the pixels, is taken away and not read.
+        let mut old = sound.clone();
+        old[..8].copy_from_slice(b"TOMAFRM1");
+        old[48..80].copy_from_slice(&Sha256::digest(&rgb));
+        fs::write(&path, &old).unwrap();
+        cache.known.insert(key, old.len() as u64);
+        assert!(cache.get(&key, 32, 16).is_none() && !path.exists());
         cache.session.rejected = 5;
         // An entry copied under another name is not that frame.
         cache.put(&key, 32, 16, &rgb);

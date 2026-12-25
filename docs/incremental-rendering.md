@@ -72,8 +72,8 @@ A clean render neither reads nor fills the cache. Use it when the result has to 
 | | |
 | --- | --- |
 | Where | `.tomada-cache` inside the workspace root. `--cache-dir <dir>` (SDK: `CacheConfig.dir`) names another directory. It holds a `CACHEDIR.TAG`, so backup tools skip it. |
-| Entry | One file per frame: the key, the size, a SHA-256 of the pixels and the pixels as a lossless PNG. About 0.5 MB per 1920 × 1080 frame in the story above; photographic footage is larger. |
-| Checks | Every entry is checked against its key, size and pixel hash each time it is read. One that fails is deleted and the frame is drawn. Writes go to a temporary file and are renamed. |
+| Entry | One file per frame: the key, the size, the pixels as a lossless PNG and a SHA-256 of that PNG. About 0.5 MB per 1920 × 1080 frame in the story above; photographic footage is larger. |
+| Checks | Every entry is checked against its key, size and hash each time it is read. One that fails is deleted and the frame is drawn. Writes go to a temporary file and are renamed. |
 | Limit | 2 GiB by default; `--cache-max-bytes <n>` (SDK: `CacheConfig.max_bytes`). When a new frame would pass the limit, the least recently used entries are deleted first. Frames the running render is about to read are kept; if they leave no room, the new frame is not stored. The directory never exceeds the limit. |
 | Tools | `cache_status`: directory, limit, bytes, entries, and counts since the server started. `cache_clear`: delete every entry. |
 | Safety | Deleting the directory, or any file in it, at any time costs only time. The project file never refers to it. |
