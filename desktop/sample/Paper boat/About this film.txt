@@ -1,0 +1,13 @@
+Paper boat
+
+The sample film that comes with Tomada. Change it as you like: it is a copy of your own.
+To start afresh, delete this folder and open the sample film again.
+
+Where it comes from
+Pictures: drawn for Tomada.
+Music: made for Tomada, the guitar and the sea both by a program.
+Voice: a computer voice, made with Kokoro 82M (Apache 2.0), https://huggingface.co/hexgrad/Kokoro-82M
+Title and captions: DM Sans (SIL Open Font License 1.1).
+The words were found with NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0).
+
+You may use, change and pass on the pictures, the music and the recording for anything.

@@ -45,7 +45,14 @@ export function FourThings() {
   useEffect(() => {
     const now = new Set(done);
     if (trimmed(project)) now.add(BY_HAND);
-    for (const { messages } of chats) messages.forEach((m, i) => m.role === "user" && SENTENCES.includes(m.text) && (messages[i + 1]?.activity?.edits ?? 0) > 0 && now.add(m.text));
+    for (const { messages } of chats) {
+      // The chat may ask first: what it does once that is answered is still this sentence's.
+      let asked: string | null = null;
+      for (const m of messages) {
+        if (m.role === "user" && SENTENCES.includes(m.text)) asked = m.text;
+        if (asked && (m.activity?.edits ?? 0) > 0) now.add(asked);
+      }
+    }
     if (now.size === done.length) return;
     setDone([...now]);
     try {
