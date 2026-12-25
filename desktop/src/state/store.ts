@@ -897,7 +897,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       // The engine may rename clip ids, so select what is new rather than the planned ids.
       const old = new Set(before.clips.map((c) => c.id));
       const added = after.clips.filter((c) => !old.has(c.id)).map((c) => c.id);
-      get().selectClips(added);
+      // One thing just placed is likely changed next. Several would all go with the next Delete.
+      get().selectClips(assets.length === 1 ? added : []);
       return added;
     };
     /** The installed providers of the open project's agent host, before Settings' connections filter them. */
