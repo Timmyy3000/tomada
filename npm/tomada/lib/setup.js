@@ -233,8 +233,8 @@ function print(put) {
   const printed = state().printed ?? [];
   if (!printed.includes(put.command)) remember({ ...state(), printed: [...printed, put.command] });
   console.log(JSON.stringify({ mcpServers: { [NAME]: put } }, null, 2));
-  console.error(`\nPut this into the settings of your MCP client. Nothing else was changed.${existsSync(put.env.TOMADA_FFMPEG) ? "" : `\nThere is no FFmpeg yet that will do, and media can't be read without it. To download one to where this looks for it, ${byHand("ffmpeg")}`}
-After an update of Tomada, print it again. setup --undo removes the engine it starts, after asking.`);
+  console.error(`\nPut this into the settings of your MCP client. Nothing else was changed.${existsSync(put.env.TOMADA_FFMPEG) ? "" : `\nThere is no FFmpeg yet that will do, and media can't be read without it. To get one, ${byHand("ffmpeg")}. Then print the entry again`}
+After an update of Tomada, print it again. setup --undo takes back everything: the engine this starts, and what setup gave to Claude Code or Codex.`);
   return 0;
 }
 
@@ -245,7 +245,7 @@ async function unprint(said) {
   if (there.length) {
     console.log(`\nAnother MCP client (setup --print)
   Now     a client you gave the printed entry to starts: ${there.join(", ")}
-  Then    this is removed, and such a client can't start Tomada any more. Take the entry out of it first`);
+  Then    it is removed, unless an agent here uses it too. Take the entry out of such a client first: it can't start Tomada then`);
     if (said["dry-run"]) return true;
     if (!(await ask("Remove it?", said.yes))) return false;
   }
@@ -358,7 +358,11 @@ async function undo(said) {
   for (const name of names) {
     const agent = AGENTS[name];
     const program = agentProgram(name);
-    if (!program) throw new Error(`${agent.title} isn't on PATH any more, so its settings can't be changed`);
+    if (!program) {
+      console.log(`\n${agent.title}\n  Left alone: it isn't on PATH any more, so its settings can't be changed.`);
+      refused++;
+      continue;
+    }
     const note = noteOf(name, () => agent.read(program));
     const { put, before } = all[note];
     const now = agent.read(program);

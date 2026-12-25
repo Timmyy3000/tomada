@@ -9,6 +9,7 @@ const HELP = `Tomada ${VERSION}: a local video editor that agents can use.
                                  update of Tomada, run it again: the agent keeps to the version it was given.
   npx tomada setup claude|codex  Only that one. --root <folder>: always work in that folder.
   npx tomada setup --print       For another MCP client: print the entry for its settings, and change none.
+                                 --root <folder> as above.
   npx tomada setup --undo        Take it out again, and put back what was there.
   npx tomada ffmpeg              Look for an FFmpeg that Tomada can use, and offer to download one.
   npx tomada app                 Download, check, install and open the desktop app.

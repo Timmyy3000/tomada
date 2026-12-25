@@ -8,7 +8,7 @@
  * It also takes over what 0.6.0 put in, which it gets from npm's own registry.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { WINDOWS, check, claude, codex, copies, done, env, fresh, home, mine, other, project, put, run, saved, servers, start, toml, trusted, untouched } from "./home.mjs";
@@ -170,7 +170,8 @@ const print = (more = "") => {
 };
 said = print(`--root "${project}"`);
 check("print gives the entry as JSON and nothing else", said.ok && isDeepStrictEqual(JSON.parse(said.out), { mcpServers: { tomada: { command: newest.command, args: ["--root", project], env: newest.env } } }), said.text);
-check("and changes no agent's settings", untouched({ other }));
+const noted = () => JSON.parse(readFileSync(saved, "utf8"));
+check("and changes no agent's settings, but notes it", untouched({ other }) && isDeepStrictEqual(noted(), { printed: [newest.command] }));
 engine = await running(newest.command);
 check("the engine it names answers", await engine.answers());
 await engine.end();
@@ -178,14 +179,26 @@ check("print doesn't mix with undo or a name", !print("--undo").ok && !print("cl
 // As if a newer version came after it.
 twin(dirname(newest.command), older);
 writeFileSync(saved, JSON.stringify({ printed: [was.command] }));
+for (const _ of [1, 2]) said = print();
+check("a newer one is noted beside the older, once", said.ok && isDeepStrictEqual(noted(), { printed: [was.command, newest.command] }), said.text);
 for (const _ of [1, 2]) said = run(`${start} setup claude --yes`);
 check("setup never removes a copy that was printed", said.ok && existsSync(was.command), said.text);
 said = run(`${start} setup claude --undo --yes`);
-check("nor does the undo for one agent", said.ok && isDeepStrictEqual(servers(), { other }) && copies().length === 1 && existsSync(was.command), said.text);
+check("nor does the undo for one agent", said.ok && isDeepStrictEqual(servers(), { other }) && copies().length === 2, said.text);
 said = run(`${start} setup --undo --dry-run`);
 check("undo says what it would remove", said.ok && said.text.includes(was.command) && existsSync(was.command), said.text);
 said = run(`${start} setup --undo`);
 check("and doesn't without an answer", !said.ok && said.text.includes(was.command) && existsSync(was.command), said.text);
+// An agent that is gone since doesn't stand in the way.
+writeFileSync(saved, JSON.stringify({ ...noted(), codex: { file: codex, put: newest, before: null } }));
+if (!WINDOWS) {
+  const bare = join(home, "bare");
+  mkdirSync(bare);
+  for (const name of ["node", "npx", "sh"]) symlinkSync(realpathSync(run(`command -v ${name}`).text.trim()), join(bare, name));
+  said = run(`${start} setup --undo`, { PATH: bare });
+  check("an agent that isn't installed any more is left out", !said.ok && /Codex\n  Left alone/.test(said.text) && said.text.includes(was.command), said.text);
+}
+writeFileSync(saved, JSON.stringify({ printed: noted().printed }));
 said = run(`${start} setup --undo --yes`);
 check("with one it does", said.ok && said.text.includes(was.command) && !copies().length, said.text);
 

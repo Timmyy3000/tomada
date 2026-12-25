@@ -166,7 +166,7 @@ fn spawn_at(mut c: Command, aside: bool) -> Result<Child> {
     }
     let name = c.get_program().to_string_lossy().into_owned();
     // Who started the engine can know a better way (npm/tomada/lib/serve.js).
-    let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "If `npx tomada setup` connected this server, ask the person to run it again in a terminal of their own, outside this project's folder. Don't run it here, because npx takes settings and programs from the project's folder. Otherwise install FFmpeg, or name it with TOMADA_FFMPEG and TOMADA_FFPROBE".into());
+    let help = || std::env::var("TOMADA_FFMPEG_HELP").unwrap_or_else(|_| "If `npx tomada setup` connected this server, ask the person to run it again (with --print, if the entry was printed) in a terminal of their own, outside this project's folder. Don't run it here, because npx takes settings and programs from the project's folder. Otherwise install FFmpeg, or name it with TOMADA_FFMPEG and TOMADA_FFPROBE".into());
     let child = c.spawn().map_err(|e| if crate::memory::refused(&e) { crate::memory::error("FFmpeg could not be started.") } else { err(format!("cannot run {name:?}: {e}. {}", help())) })?;
     // Elsewhere right after it began: the threads it starts from then on have it too.
     #[cfg(unix)]
