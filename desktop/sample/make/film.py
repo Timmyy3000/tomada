@@ -46,7 +46,7 @@ ops, at = [{"op": "set_project_name", "name": "Paper boat"}], 0
 for s in SCENES:
     n = round(lengths[s] * 30); ops.append({"op": "add_clip", "id": s, "media": hashes[s], "stream": "video", "track": 0, "start": f"{at}/30", "source_in": 0, "duration": f"{n}/30", "sound": 0}); at += n
 ops += [{"op": "add_clip", "id": "music", "media": music, "stream": "audio", "track": 1, "start": 0, "source_in": 0, "duration": f"{at}/30"}, {"op": "set_clip_gain", "clip": "music", "gain_db": -10}, {"op": "set_fade", "clip": "music", "fade_out": 2},
-        {"op": "add_text", "id": "title", "text": "Paper boat", "font": font, "size_px": 150, "x": 960, "y": 330, "align": "center", "color": "#1f4e66", "start": "1/2", "duration": "7/2"}]
+        {"op": "add_text", "id": "title", "text": "Paper boat", "font": font, "size_px": 150, "x": 960, "y": 330, "align": "center", "color": "#1f4e66", "start": 0, "duration": 4}]
 e.edit("The sample film", *ops); say("the film is", round(e.end()[0], 2), "s long")
 for s in SCENES:
     wrong, r = e.ask("transcribe", media=hashes[s])
@@ -74,7 +74,7 @@ first = os.path.join(OUT, "first"); shutil.copytree(HOME, first, ignore=shutil.i
 e = Engine(first, "Paper boat.toma", none); e.call("render_range", start=0, end=f"{at}/30", output="exports/as-it-comes.mp4", overwrite=True); e.call("render_png", frame=60, output="exports/picture.png", overwrite=True); e.close()
 shutil.rmtree(HOME + "/.tomada-cache", ignore_errors=True)
 size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(HOME) for f in fs); say("the whole sample:", size, "bytes", sorted(os.path.relpath(os.path.join(d, f), HOME) for d, _, fs in os.walk(HOME) for f in fs))
-# The title twice as large, as the last sentence may make it.
-e = Engine(first, "Paper boat.toma", none); e.edit("Larger", {"op": "remove_layer", "id": "title"}, {"op": "add_text", "id": "title-2", "text": "Paper boat", "font": font, "size_px": 300, "x": 960, "y": 330, "align": "center", "color": "#c8352b", "start": "1/2", "duration": "7/2"})
-e.call("render_png", frame=60, output="exports/title-larger.png", overwrite=True); e.call("render_png", frame=110, output="exports/title-larger-late.png", overwrite=True); e.close()
+# The title is there from the first picture on: whoever has it changed at the start of the film sees it. Twice as large, as the last sentence may make it:
+e = Engine(first, "Paper boat.toma", none); e.edit("Larger", {"op": "remove_layer", "id": "title"}, {"op": "add_text", "id": "title-2", "text": "Paper boat", "font": font, "size_px": 300, "x": 960, "y": 330, "align": "center", "color": "#c8352b", "start": 0, "duration": 4})
+e.call("render_png", frame=0, output="exports/title-larger.png", overwrite=True); e.call("render_png", frame=110, output="exports/title-larger-late.png", overwrite=True); e.close()
 say(bad, "wrong"); sys.exit(bad > 0)
