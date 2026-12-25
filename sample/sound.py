@@ -11,7 +11,7 @@ if what == "voice":
     SAID = {
         "harbour": [[0.5, before, 1.9, "Um.", 0.6, "I folded it this morning.", 0.5] for before in ("This is my boat, and this is the harbour.", "This is the boat, and that is the harbour.", "This is the harbour, and this is my paper boat.", "This is the boat that I made yesterday.")],
         "boat": [[0.4, "And this is the sea in the afternoon.", 2.1, "It's bigger than I thought, but the boat floats!", 0.5]],
-        "lighthouse": [[0.4, "That is the lighthouse.", 1.7, "Um.", 0.5, "It shows us the way home.", 0.5]],
+        "lighthouse": [[0.4, "That is the lighthouse.", 1.7, "Um.", quiet, after, 0.5] for quiet, after in ((0.7, "It shows us the way home."), (1.0, "It shows us the way home."), (0.7, "I know the way home from there."), (0.7, "We can find the way home now."))],
         "evening": [[0.4, "And then the sun goes down.", 2.0, "Good night, little boat.", 1.4]],
     }
     k = Kokoro("kokoro-v1.0.onnx", "voices-v1.0.bin")

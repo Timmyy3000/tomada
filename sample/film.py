@@ -64,7 +64,7 @@ wrong, r = e.ask("transcribe"); check("the words are there without the model", n
 wrong, r = e.ask("speech_tighten", expected_revision=e.head(), list=True); say("would go:", r.get("summary"), json.dumps([o[:3] for o in r.get("out", [])]), "left:", json.dumps(r.get("left"))); check("both ums go, and nothing is left", sum(o[0] != "pause" for o in r.get("out", [])) == 2 and not r.get("left"))
 wrong, r = e.ask("speech_tighten", expected_revision=e.head()); check("pauses and ums are cut without the model", not wrong, json.dumps(r)[:300])
 after, t = e.end(); check("the film is clearly shorter", after < before - 5, f"{before:.1f} s -> {after:.1f} s, {len([c for c in t['clips'] if c['stream'] == 'video'])} pictures")
-wrong, r = e.ask("captions_make", expected_revision=e.head()); check("captions are made without the model", not wrong, json.dumps(r, ensure_ascii=False)[:900])
+wrong, r = e.ask("captions_make", expected_revision=e.head()); lines = [l for c in r.get("cues", []) for l in [c[3]]]; whole = " ".join(lines).replace("\n", " "); check("every sentence begins with a capital", not re.search(r"[.!?] [a-z]", whole) and whole[:1].isupper(), whole); check("captions are made without the model", not wrong, json.dumps(r, ensure_ascii=False)[:900])
 os.makedirs(copy + "/exports", exist_ok=True)
 for f, name in ((60, "title"), (240, "middle")): e.call("render_png", frame=f, output=f"exports/{name}.png", overwrite=True)
 e.call("render_png", frame=30, output="exports/with-captions.png", overwrite=True)
@@ -74,4 +74,7 @@ first = os.path.join(OUT, "first"); shutil.copytree(HOME, first, ignore=shutil.i
 e = Engine(first, "Paper boat.toma", none); e.call("render_range", start=0, end=f"{at}/30", output="exports/as-it-comes.mp4", overwrite=True); e.call("render_png", frame=60, output="exports/picture.png", overwrite=True); e.close()
 shutil.rmtree(HOME + "/.tomada-cache", ignore_errors=True)
 size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(HOME) for f in fs); say("the whole sample:", size, "bytes", sorted(os.path.relpath(os.path.join(d, f), HOME) for d, _, fs in os.walk(HOME) for f in fs))
+# The title twice as large, as the last sentence may make it.
+e = Engine(first, "Paper boat.toma", none); e.edit("Larger", {"op": "remove_layer", "layer": "title"}, {"op": "add_text", "id": "title-2", "text": "Paper boat", "font": font, "size_px": 300, "x": 960, "y": 330, "align": "center", "color": "#c8352b", "start": "1/2", "duration": "7/2"})
+e.call("render_png", frame=60, output="exports/title-larger.png", overwrite=True); e.call("render_png", frame=110, output="exports/title-larger-late.png", overwrite=True); e.close()
 say(bad, "wrong"); sys.exit(bad > 0)

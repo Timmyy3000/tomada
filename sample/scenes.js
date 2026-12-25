@@ -19,7 +19,8 @@ const house = (x, y, w, h, wall, roof) => `<rect x="${x}" y="${y - h}" width="${
 const SCENES = {
   harbour(t) {
     const [y, r] = bob(t, 800, 9), x = 700 + t * 26;
-    return sky("sky", "#8ec9e8", "#cfe9ee", "#f6eddc") + cloud(160 + t * 9, 120, 1.05, "#ffffff", 0.9) + cloud(1290 + t * 6, 210, 0.8, "#ffffff", 0.75) +
+    // The clouds stand over the title, clear of it also when it is made twice as large.
+    return sky("sky", "#8ec9e8", "#cfe9ee", "#f6eddc") + cloud(190 + t * 9, 44, 0.6, "#ffffff", 0.9) + cloud(1450 + t * 6, 36, 0.5, "#ffffff", 0.75) +
       `<path d="M0 640 C240 520 420 560 640 600 S1080 500 1320 560 S1720 520 ${W} 580 V760 H0Z" fill="#9fc3a4"/><path d="M0 690 C300 620 620 660 900 650 S1500 610 ${W} 660 V780 H0Z" fill="#7fae8c"/>` +
       house(1130, 712, 128, 118, "#f4e7cf", "#c8553d") + house(1284, 712, 112, 150, "#e9c9a2", "#a8483a") + house(1424, 712, 140, 104, "#f7f0e2", "#d5734f") + house(1592, 712, 108, 138, "#dfe6e2", "#5b7f95") +
       `<rect x="1080" y="708" width="${W - 1080}" height="58" fill="#b69b78"/><g fill="#8f7657">${[1120, 1300, 1480, 1660, 1840].map((p) => `<rect x="${p}" y="742" width="26" height="120"/>`).join("")}</g>` +
