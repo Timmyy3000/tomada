@@ -1,5 +1,7 @@
 # Changelog
 
+## 0.7.1 (25 December 2026)
+
 ## 0.7.0 (25 December 2026)
 
 Busy films play much more smoothly, and your agent can caption speech and cut out ums.
