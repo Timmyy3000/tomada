@@ -1,0 +1,54 @@
+name: Start folder, looked at closely
+on:
+  push:
+    branches: [ci/start-diag]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  look:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: A script of npm's in the marked folder, without Tomada
+        run: |
+          New-Item -ItemType Directory -Force C:\in, C:\out, C:\Marked | Out-Null
+          Copy-Item in\* C:\in -Recurse
+          Copy-Item in\marks\* C:\Marked
+          npm install -g --no-audit --no-fund "@openai/codex@0.180.0"
+          $n = "NoDefaultCurrentDirectoryInExePath"
+          "SET for this job: '$([Environment]::GetEnvironmentVariable($n))', machine: '$([Environment]::GetEnvironmentVariable($n, 'Machine'))', user: '$([Environment]::GetEnvironmentVariable($n, 'User'))'"
+          $at = (Get-Command codex.cmd).Source; "SCRIPT $at; node beside it: $(Test-Path (Join-Path (Split-Path $at) 'node.exe'))"
+          Get-Content $at | % { "  | $_" }
+          Set-Location C:\Marked
+          foreach ($v in "as it is", "1", "none") {
+            if ($v -eq "1") { Set-Item "Env:$n" 1 } elseif ($v -eq "none") { Remove-Item "Env:$n" -ea 0 }
+            Remove-Item C:\out\marks.txt -ea 0
+            $said = cmd /d /s /c "`"$at`" --version" 2>&1
+            "RAN with the variable ${v}: said '$said'; marks: $(if (Test-Path C:\out\marks.txt) { (Get-Content C:\out\marks.txt) -join ' ' } else { 'none' })"
+          }
+      - name: A film opened in a window of Explorer
+        run: |
+          gh release download v0.7.0 -R $env:R -p "*setup.exe" -D new
+          Copy-Item (Get-Item new\*setup.exe) C:\in\new-setup.exe
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:/in/s1.ps1 C:/in/new-setup.exe new
+          Set-Content C:\Marked\Texts.toma ""
+          Remove-Item C:\out\marks.txt -ea 0
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\in\dbl.ps1 C:\Marked\Texts.toma
+          Start-Sleep 8
+          Get-Process tomada* -ea 0 | % { "RUNS $($_.Name)" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: look
+          path: C:/out/*.png
+          retention-days: 3
