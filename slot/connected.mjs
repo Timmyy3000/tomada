@@ -32,9 +32,9 @@ try {
   // In the version people have: connected there, by hand.
   await start(path.join(FILMS, "Tone.toma"), process.env.SLOT_OLD); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 }); await sleep(6000);
   await p.keyboard.press("Control+Comma"); await p.getByRole("dialog").getByRole("button", { name: "Agent", exact: true }).click(); await sleep(1500);
-  await p.getByRole("button", { name: "Connect Claude Code", exact: true }).click(); await sleep(6000); await shot("0.7.0-connected"); await p.keyboard.press("Escape"); await sleep(500);
+  await p.getByRole("button", { name: "Connect Claude Code", exact: true }).click(); await sleep(6000); await shot("0.7.1-connected"); await p.keyboard.press("Escape"); await sleep(500);
   const kept = () => p.evaluate(() => JSON.stringify(Object.fromEntries(["tomada.providers", "tomada.agentModel"].map((k) => [k, localStorage.getItem(k)]))));
-  say("0.7.0 keeps:", await kept()); await sleep(3000);
+  say("0.7.1 keeps:", await kept()); await sleep(3000);
   await end(); await start(path.join(FILMS, "Tone.toma")); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 });
   say("the new one finds:", await kept());
   await sleep(9000); await shot("connected-before");
