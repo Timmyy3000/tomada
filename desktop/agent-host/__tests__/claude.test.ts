@@ -68,6 +68,8 @@ describe("Claude through the Agent SDK", () => {
   it("says what to do about a Claude it can't start, and starts nothing", async () => {
     const run = vi.fn();
     const claude = new ClaudeProvider(run, "C:\\npm\\claude.cmd");
+    // So that a good one is looked for again, and the setup offered.
+    expect(claude.installed).toBe(false);
     await expect(claude.open({ cwd: "/work", mcp: null })).rejects.toThrow(/Update it, or install it with Anthropic's own installer/);
     await expect(claude.models("/work", new AbortController().signal)).rejects.toThrow(/can't start this Claude Code/);
     expect(run).not.toHaveBeenCalled();

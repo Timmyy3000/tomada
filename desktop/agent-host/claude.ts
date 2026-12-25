@@ -273,8 +273,10 @@ class ClaudeSession implements AgentSession {
 
 export class ClaudeProvider implements AgentProvider {
   readonly id = "claude" as const;
+  /** One that can't be started (`startable`) is as good as none: the page looks again for another, and leads to the setup. */
   get installed(): boolean {
-    return this.found() !== null;
+    const found = this.found();
+    return found !== null && !/\.cmd$/i.test(found ?? "");
   }
   constructor(
     private readonly run: QueryFn,
