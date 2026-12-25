@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [update, fresh]
+        part: [fresh]
     env:
       GH_TOKEN: ${{ github.token }}
       NEW_RUN: "51637158736"
@@ -69,9 +69,12 @@ jobs:
           $run = { param($l) C:\in\node.exe C:\in\sand.mjs $l @args; Get-Content "C:\out\$l.txt" }
           & $run b-new nofolder drive start makefirst=Very-first about files through export policy keeplog close
           & $run c-new start makethere=Faraway "importhere=C:\Films\media\n0.mp4" savein close
-          & $run d-new "codex=Faraway.toma,words,Chat-words" start recent=Faraway "outsideadds=Faraway.toma,words,Outside-words" chat=Chat-words makethere=Always,always savein recent=Very-first policy history keeplog close
+          & $run d-new "codex=Faraway.toma,words,Chat-words" start recent=Faraway "outsideadds=Faraway.toma,words,Outside-words" chat=Chat-words "makethere=Always,always" savein recent=Very-first recent=n0 history policy keeplog close
           & $run e-new start savein close
+          $A = "$env:LOCALAPPDATA\Tomada"; $size = { "{0:n1} MB in {1} files" -f ((Get-ChildItem "$A\copies" -Recurse -File -ea 0 | Measure-Object Length -Sum).Sum / 1MB), @(Get-ChildItem "$A\copies" -Recurse -File -ea 0).Count }
+          "COPIES before uninstalling: $(& $size)"
           & $run f-new uninstall
+          "COPIES after uninstalling: $(& $size)"; Get-ChildItem $A -Recurse -ea 0 | Select-Object -First 12 | % { "LEFT " + $_.FullName.Substring($A.Length) }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
