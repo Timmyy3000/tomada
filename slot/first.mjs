@@ -33,9 +33,11 @@ try {
   await press("Help"); await sleep(600); await shot("help"); await p.keyboard.press("Escape");
   await help("Keyboard shortcuts"); check("the shortcuts open on Home", await p.getByRole("dialog", { name: "Keyboard shortcuts" }).isVisible()); await sleep(400); await shot("shortcuts"); await p.keyboard.press("Escape");
   await press("Set up"); check("the chat's setup opens from here", await p.getByRole("dialog", { name: "Set up the chat" }).isVisible()); await p.keyboard.press("Escape");
-  const title = () => spawnSync("powershell", ["-NoProfile", "-c", "(Get-Process msedge,chrome,firefox -ea 0 | ? MainWindowTitle | % MainWindowTitle) -join '|'"], { encoding: "utf8" }).stdout.trim();
-  await help("Report a problem"); let t = ""; for (let i = 0; i < 20 && !t; i++) { await sleep(1000); t = title(); }
-  say("the browser shows:", t || "nothing"); check("our form opens in the browser", /GitHub/i.test(t));
+  const lines = () => spawnSync("powershell", ["-NoProfile", "-c", "Get-CimInstance Win32_Process | ? { $_.CommandLine -match 'issues/new' -and $_.Name -notmatch 'powershell|node' } | % { $_.Name + ' ' + $_.CommandLine }"], { encoding: "utf8" }).stdout.trim();
+  await help("Report a problem"); let t = ""; for (let i = 0; i < 12 && !t; i++) { await sleep(1000); t = lines(); }
+  spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, "$1")), "win.ps1"), "picture", path.join(OUT, "report-in-the-browser.png")], { stdio: "ignore" });
+  say("given to the browser:", decodeURIComponent(/https:\S+/.exec(t)?.[0] ?? "nothing").slice(0, 420), "| the page says:", (await p.locator("[role=alert]").allInnerTexts()).join(" "));
+  check("our form is given to the browser, filled in", /Tomada.*Windows/.test(decodeURIComponent(t).replace(/\+/g, " ")));
   spawnSync("taskkill", ["/im", "msedge.exe", "/f"], { stdio: "ignore" });
   await end(); await start();
   check("not answered, it asks again at the next start", await seen(FIRST, 60000));
