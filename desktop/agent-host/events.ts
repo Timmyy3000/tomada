@@ -42,8 +42,10 @@ export const TOMADA_SERVER = "tomada";
 
 const REJECTED = /not logged in|\/login|missing environment variable|(invalid|incorrect) (x-)?api[- ]key|unauthori[sz]ed|\b401\b|authenticat/i;
 
-/** An account that can't use it at all. Not one whose limit is used up, which passes, and is told in their words. */
-const NO_PLAN = /does(n't| not) have access to claude|\b(pro|plus|max|paid) (plan |subscription )?(is|are) required\b|\brequires? an? (paid|pro|plus|max|chatgpt|claude)\b.{0,30}\b(plan|subscription)\b/i;
+/** An account that can't use it at all. */
+const NO_PLAN = /does(n't| not) have access to claude(?!-)|\b(pro|plus|paid) (plan |subscription )?(is|are) required\b|\brequires? an? (paid|pro|plus|chatgpt|claude)\b.{0,30}\b(plan|subscription)\b/i;
+/** About something else: a limit that is used up, which passes, one model, or what an organisation allows. Said in their words. */
+const NOT_THE_PLAN = /\b(model|context|limit|usage|organi[sz]ation|workspace|administrator)\b/i;
 
 /**
  * Whether a failure is the provider refusing the user, and what would put it right: "signIn" when its own login can,
@@ -51,7 +53,7 @@ const NO_PLAN = /does(n't| not) have access to claude|\b(pro|plus|max|paid) (pla
  * with a gateway or key, which decides the messages that fit both, a bare 401 above all. Null for any other failure.
  */
 export function rejection(message: string, keyed: boolean): "signIn" | "plan" | "key" | null {
-  if (!keyed && NO_PLAN.test(message)) return "plan";
+  if (!keyed && NO_PLAN.test(message) && !NOT_THE_PLAN.test(message)) return "plan";
   if (!REJECTED.test(message)) return null;
   if (/missing environment variable/i.test(message)) return "key";
   if (/not logged in/i.test(message)) return "signIn";
@@ -141,7 +143,7 @@ export interface ProviderModel {
   defaultEffort?: string;
   /** The one the provider runs when the user hasn't chosen. */
   isDefault?: true;
-  /** It runs on a key of the user's own, not on the provider's login: what its login says doesn't matter then. */
+  /** It runs on a key, gateway or local model of the user's own, not on the provider's login: what its login says doesn't matter then. */
   ownKey?: true;
 }
 

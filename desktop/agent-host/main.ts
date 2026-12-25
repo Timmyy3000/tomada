@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { createInterface } from "node:readline";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeProvider } from "./claude";
@@ -14,12 +14,13 @@ import { rootProblem } from "./root";
  * starts it once; it starts the user's installed Claude and Codex as chats need them.
  */
 
-/** The first of `names` on PATH, as Windows or a shell would find it. */
+/** The first of `names` on PATH, as Windows or a shell would find it. Only in whole paths: "." would be the film's folder. */
 export function onPath(names: string[], path = process.env.PATH ?? ""): string | null {
   for (const dir of path.split(delimiter)) {
+    if (!isAbsolute(dir)) continue;
     for (const name of names) {
       const p = join(dir, name);
-      if (dir && existsSync(p)) return p;
+      if (existsSync(p)) return p;
     }
   }
   return null;
@@ -52,7 +53,8 @@ const claudeExe = () => devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe
 const codexExe = () => devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
 
 function startCodex(): CodexProcess {
-  const exe = codexExe() ?? "codex";
+  const exe = codexExe();
+  if (!exe) throw new Error("Codex isn't installed (not found on PATH).");
   // An npm install is a .cmd shim, which only a shell runs: quoted, for a path with spaces. The arguments are fixed.
   const shim = windows && exe.toLowerCase().endsWith(".cmd");
   const child = spawn(shim ? `"${exe}"` : exe, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], shell: shim, windowsHide: true });

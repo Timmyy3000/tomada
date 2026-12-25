@@ -376,7 +376,7 @@ export interface AgentActivity {
   landed?: number[];
   error?: string;
   /** The provider refused the person: they aren't signed in, or their plan doesn't include it. The setup puts it right. */
-  refused?: "signIn" | "plan";
+  refused?: { by: "claude" | "codex"; why: "signIn" | "plan" };
 }
 
 export interface AgentStep {

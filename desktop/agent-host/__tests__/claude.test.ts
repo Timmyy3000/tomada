@@ -188,6 +188,8 @@ describe("Claude through the Agent SDK", () => {
     // Signed in, with an account that can't use it. A limit that is used up passes: it stays in their words.
     expect(await ended({}, "Your account does not have access to Claude Code. Please run /login")).toMatchObject({ error: "This account can't use Claude Code. It needs a paid plan.", rejected: "plan" });
     expect((await ended({}, "You've hit your usage limit. Upgrade to Pro to continue")).rejected).toBeUndefined();
+    // Nor is a paying person told that they need a plan.
+    for (const other of ["Your organization does not have access to Claude. Contact your administrator.", "Your account does not have access to claude-opus-4-1", "This model requires a Max plan", "Usage limit reached. More usage requires a Max plan"]) expect((await ended({}, other)).rejected, other).not.toBe("plan");
     // A gateway's words for a model it doesn't have (this PC's), and Claude's own.
     for (const none of ["API Error: 400 unknown provider for model claude-nope-9", "There's an issue with the selected model (claude-nope-9). It may not exist or you may not have access to it."]) {
       expect(await ended({ ANTHROPIC_BASE_URL: "x" }, none)).toMatchObject({ error: "The model Claude Nope 9 isn't available to Claude Code here. Choose another model, then send again.", rejected: "model" });
