@@ -281,6 +281,23 @@ describe("AI providers (24B, C, M; decision 0041)", () => {
     await sent;
     await settled();
     expect(store.getState().modelId).toBe("codex:gpt-b");
+
+    // But not over what was chosen meanwhile.
+    there = false;
+    store.getState().setProviderConnected("codex", false);
+    await store.getState().openProject("p-walkthrough");
+    await settled();
+    store.getState().setModel("claude:default");
+    const again = send(store, "And the next");
+    await settled();
+    store.getState().chatIsReady("codex");
+    await settled();
+    store.getState().setModel("claude:claude-opus-5-6");
+    there = true;
+    done();
+    await again;
+    await settled();
+    expect(store.getState().modelId).toBe("claude:claude-opus-5-6");
   });
 
   it("keeps the choice made on Home for the next film", async () => {

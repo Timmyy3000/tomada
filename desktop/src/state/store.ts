@@ -1032,6 +1032,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
     /** `created`: a new project, which starts with no chats even where an earlier one at its path had some. */
     const enterProject = async (project: Project, lastImport: ImportResult | null = null, created = false) => {
       const mine = ++session;
+      wanted = null;
       // A transcription belongs to the project it was started in.
       captionAbort?.abort();
       captionAbort = null;
@@ -1190,6 +1191,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setProviderConnected: (provider, connected) => {
         connect(provider, connected);
         if (connected) void get().lookAt(provider);
+        else wanted = null;
       },
       programs: {},
       lookAt: async (provider) => {
@@ -1819,6 +1821,8 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       setModel: (id) => {
         const model = get().connection?.models.find((m) => m.id === id);
         if (!model) return;
+        // Whatever was to be taken later: this is what they want now.
+        wanted = null;
         const before = get().connection?.models.find((m) => m.id === get().modelId);
         // An effort the user picked carries over; one that was only the last model's default doesn't.
         const picked = get().effort !== (before?.defaultEffort ?? null) ? get().effort : null;

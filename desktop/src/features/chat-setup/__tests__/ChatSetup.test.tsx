@@ -150,6 +150,29 @@ describe("Setting up the chat", () => {
     expect(store.getState().agentProviders.codex).toEqual({ connected: true, signedOut: false });
   });
 
+  it("updates a Claude Code from before it could be asked, then signs in", async () => {
+    programs.claude = { installed: true, signedIn: null, run: "claude", old: true };
+    setup();
+    await wait();
+    await press("Continue");
+    expect(screen.getByRole("heading", { name: "Update Claude Code" })).toBeInTheDocument();
+    expect(screen.getByText("claude update")).toBeInTheDocument();
+    programs.claude = { ...HERE, run: "claude", old: false };
+    await wait(2000);
+    expect(screen.getByText("claude auth login")).toBeInTheDocument();
+  });
+
+  it("believes a sign-in that was made after the refusal", async () => {
+    programs.claude = HERE;
+    const store = setup();
+    await act(() => store.getState().lookAt("claude"));
+    act(closeChatSetup);
+    programs.claude = READY;
+    act(() => openChatSetup({ provider: "claude", refused: "signIn" }));
+    await wait();
+    expect(screen.getByRole("heading", { name: "The chat is ready" })).toBeInTheDocument();
+  });
+
   it("goes back to installing for one that isn't there", async () => {
     setup({ provider: "codex" });
     await wait();
