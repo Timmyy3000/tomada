@@ -1,0 +1,47 @@
+"""sound.py <out>: what is said in each scene, with its pauses, and the music. Prints how long each scene is, as JSON.
+The voice is Kokoro 82M's (Apache 2.0); the guitar and the sea are worked out here."""
+import json, sys
+import numpy as np, soundfile as sf
+from kokoro_onnx import Kokoro
+out = sys.argv[1]; R = 48000
+# What is said, and seconds of quiet between.
+SAID = {
+    "harbour": [0.5, "This is my paper boat.", 1.9, "Um.", 0.6, "I folded it this morning.", 0.5],
+    "boat": [0.4, "The sea is bigger than I thought.", 1.8, "Uh.", 0.7, "But look, it floats!", 0.5],
+    "lighthouse": [0.4, "That is the lighthouse.", 1.7, "Um.", 0.5, "It shows us the way home.", 0.5],
+    "evening": [0.4, "And then the sun goes down.", 2.0, "Good night, little boat.", 1.4],
+}
+k = Kokoro("kokoro-v1.0.onnx", "voices-v1.0.bin")
+def say(text):
+    s, r = k.create(text, voice="af_heart", speed=0.95 if len(text) > 4 else 0.8, lang="en-us")
+    s = np.asarray(s, dtype=np.float64); loud = np.flatnonzero(np.abs(s) > 0.01); s = s[max(0, loud[0] - 300): loud[-1] + 700]
+    s = np.interp(np.arange(0, len(s), r / R), np.arange(len(s)), s); f = min(200, len(s) // 4); s[:f] *= np.linspace(0, 1, f); s[-f:] *= np.linspace(1, 0, f)
+    return s
+lengths = {}
+for name, parts in SAID.items():
+    s = np.concatenate([np.zeros(int(p * R)) if isinstance(p, float) else say(p) for p in parts])
+    frames = int(np.ceil(len(s) / R * 30)); s = np.pad(s, (0, frames * R // 30 - len(s))); lengths[name] = frames / 30
+    s *= 0.5 / np.abs(s).max(); sf.write(f"{out}/{name}.wav", np.stack([s, s], 1), R, subtype="PCM_16")
+# A plucked guitar: a noise in a loop that loses its edge.
+rng = np.random.default_rng(7)
+def pluck(freq, seconds, soft):
+    n = int(R / freq); a = rng.uniform(-1, 1, n); a = np.convolve(np.concatenate([a, a[:8]]), np.ones(8) / 8, "valid")[:n]; o = np.empty(int(R * seconds)); i = 0
+    while i < len(o):
+        m = min(n, len(o) - i); o[i:i + m] = a[:m]; a = 0.4985 * (a + np.roll(a, 1)); i += m
+    return o * soft
+total = sum(lengths.values()) + 1; music = np.zeros((int(R * total), 2)); beat = 60 / 76
+note = lambda m: 440 * 2 ** ((m - 69) / 12)
+CHORDS = [[48, 55, 60, 64, 67], [43, 55, 59, 62, 67], [45, 52, 57, 60, 64], [41, 53, 57, 60, 65]]; ORDER = [0, 2, 3, 4, 3, 2, 3, 2]; at = 0.0; bar = 0
+while at < total - 2.5:
+    for i, o in enumerate(ORDER):
+        t0 = int((at + i * beat / 2) * R)
+        if t0 >= len(music): break
+        s = pluck(note(CHORDS[bar % 4][o]), 2.6, 0.5 if o == 0 else 0.34)[: len(music) - t0]; pan = 0.35 + 0.08 * o
+        music[t0:t0 + len(s), 0] += s * (1 - pan); music[t0:t0 + len(s), 1] += s * pan
+    at += beat * 4; bar += 1
+for d, g in ((0.031, 0.22), (0.047, 0.18), (0.083, 0.12)):
+    n = int(d * R); music[n:] += g * music[:-n, ::-1]
+n = len(music); sea = np.cumsum(rng.normal(size=(n, 2)), 0); sea -= np.stack([np.convolve(sea[:, c], np.ones(400) / 400, "same") for c in (0, 1)], 1); sea /= np.abs(sea).max(); t = np.arange(n) / R
+sea *= (0.35 + 0.3 * np.sin(2 * np.pi * t / 6.3) + 0.12 * np.sin(2 * np.pi * t / 3.9))[:, None]
+mix = music / np.abs(music).max() * 0.55 + sea * 0.16; f = int(R * 1.8); mix[-f:] *= np.linspace(1, 0, f)[:, None]; mix[:R // 4] *= np.linspace(0, 1, R // 4)[:, None]
+sf.write(f"{out}/music.wav", mix * 0.5 / np.abs(mix).max(), R, subtype="PCM_16"); print(json.dumps(lengths))

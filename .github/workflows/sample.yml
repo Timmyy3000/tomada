@@ -1,0 +1,38 @@
+name: Sample film
+on:
+  push:
+    branches: [ci/sample-film]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  parts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get install -y -qq ffmpeg > /dev/null
+          pip install -q kokoro-onnx soundfile numpy
+          for f in kokoro-v1.0.onnx voices-v1.0.bin; do curl -fsSL -o $f https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$f; done
+          cd sample && npm init -y > /dev/null && npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
+      - name: Sound
+        run: mkdir -p out && python sample/sound.py out | tail -1 | tee lengths.json
+      - name: Pictures
+        run: node sample/pictures.mjs out "$(cat lengths.json)" stills && node sample/pictures.mjs out "$(cat lengths.json)"
+      - name: Together
+        run: |
+          cd out
+          for s in harbour boat lighthouse evening; do ffmpeg -v error -y -i $s-silent.mp4 -i $s.wav -c:v copy -c:a aac -b:a 128k -movflags +faststart $s.mp4; done
+          ffmpeg -v error -y -i music.wav -c:a aac -b:a 128k music.m4a
+          printf "file %s.mp4\n" harbour boat lighthouse evening > list.txt
+          ffmpeg -v error -y -f concat -i list.txt -i music.wav -filter_complex "[1:a]volume=0.35[m];[0:a][m]amix=inputs=2:duration=first:normalize=0[a]" -map 0:v -map "[a]" -c:v copy -c:a aac -b:a 160k -movflags +faststart as-it-is.mp4
+          ls -l *.mp4 *.m4a
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: parts
+          path: out
+          retention-days: 7
