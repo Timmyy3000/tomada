@@ -6,7 +6,7 @@ permissions:
   actions: read
   contents: read
 jobs:
-  parts:
+  voice:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -16,20 +16,63 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Tools
-        run: |
-          sudo apt-get install -y -qq ffmpeg > /dev/null
-          pip install -q kokoro-onnx soundfile numpy 'onnx-asr[cpu,hub]'
-          for f in kokoro-v1.0.onnx voices-v1.0.bin; do curl -fsSL -o $f https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$f; done
-          cd sample && npm init -y > /dev/null && npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
       - name: Sound
         run: |
+          pip install -q kokoro-onnx soundfile numpy 'onnx-asr[cpu,hub]'
+          for f in kokoro-v1.0.onnx voices-v1.0.bin; do curl -fsSL -o $f https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$f; done
           mkdir -p out && python sample/sound.py out voice
-          npm install --prefix engine --no-audit --no-fund --ignore-scripts @tomada/linux-x64@latest
-          E=$(find engine/node_modules/@tomada/linux-x64 -type f -name 'tomada-mcp*' | head -1); chmod -R u+x engine/node_modules/@tomada/linux-x64; echo "$E"
-          python sample/pick.py "$E" out
-          python sample/sound.py out music "$(python -c 'import json;print(sum(json.load(open("out/lengths.json")).values()))')"
-          rm -rf out/tries out/models out/home; cp out/lengths.json . && cat lengths.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tries
+          path: out/tries
+          retention-days: 7
+  pick:
+    needs: voice
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The app
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51829789369 -R ${{ github.repository }} -n tomada-windows-installer -D setup
+          7z x -y -bso0 -bsp0 -oapp (Get-Item setup/*setup.exe).FullName
+          gh run download ${{ github.run_id }} -R ${{ github.repository }} -n tries -D out/tries
+      - name: Sound
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: python sample/pick.py app/tomada-mcp.exe out && cat out/lengths.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: voice
+          path: |
+            out/*.wav
+            out/lengths.json
+          retention-days: 7
+  parts:
+    needs: pick
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Sound
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq ffmpeg > /dev/null; pip install -q soundfile numpy
+          cd sample && npm init -y > /dev/null && npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1; cd ..
+          gh run download ${{ github.run_id }} -R ${{ github.repository }} -n voice -D out && cp out/lengths.json .
+          python sample/sound.py out music "$(python -c 'import json;print(sum(json.load(open("lengths.json")).values()))')"
       - name: Pictures
         run: node sample/pictures.mjs out "$(cat lengths.json)" stills && node sample/pictures.mjs out "$(cat lengths.json)"
       - name: Together

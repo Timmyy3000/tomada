@@ -1,13 +1,13 @@
 """pick.py <engine> <out>: has Tomada listen to every recording, and takes the first of each scene whose um it would cut."""
 import glob, json, os, re, shutil, subprocess, sys, wave
 ENGINE, OUT = sys.argv[1], os.path.abspath(sys.argv[2]); T = OUT + "/tries"
-p = subprocess.Popen([ENGINE, "--no-app", "--root", T], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=dict(os.environ, TOMADA_HOME=OUT + "/home", TOMADA_MODELS=OUT + "/models")); os.makedirs(OUT + "/models", exist_ok=True); k = 0
+p = subprocess.Popen([ENGINE, "--no-app", "--root", T], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8", env=dict(os.environ, TOMADA_HOME=OUT + "/home", TOMADA_MODELS=OUT + "/models", PATH=os.path.dirname(os.path.abspath(ENGINE)) + os.pathsep + os.environ["PATH"])); os.makedirs(OUT + "/models", exist_ok=True); k = 0
 def rpc(method, params):
     global k; k += 1; p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": k, "method": method, "params": params}) + "\n"); p.stdin.flush()
     while True:
         r = json.loads(p.stdout.readline())
         if r.get("id") == k: return r
-def ask(tool, file, **a): r = rpc("tools/call", {"name": tool, "arguments": dict(a, project=file)})["result"]; return r.get("isError", False), r.get("structuredContent") or json.loads(r["content"][0]["text"])
+def ask(tool, file, **a): r = rpc("tools/call", {"name": tool, "arguments": dict(a, project=file)}); assert "result" in r, r; r = r["result"]; return r.get("isError", False), r.get("structuredContent") or json.loads(r["content"][0]["text"])
 rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "Tomada", "version": "1"}}); p.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
 lengths = {}
 for scene in ("harbour", "boat", "lighthouse", "evening"):
