@@ -11,7 +11,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, isAbsolute, join, relative } from "node:path";
 
 const WINDOWS = process.platform === "win32";
 const SYSTEM = `${process.platform}-${process.arch}`;
@@ -19,7 +19,7 @@ const [spec] = process.argv.slice(2);
 const bun = process.argv.includes("--with") && process.argv[process.argv.indexOf("--with") + 1] === "bun";
 const home = mkdtempSync(join(realpathSync(tmpdir()), "tomada planted "));
 const [project, clean] = ["project", "clean"].map((name) => join(home, name));
-for (const dir of [project, clean]) mkdirSync(dir);
+for (const dir of [project, clean, join(home, ".codex")]) mkdirSync(dir);
 let failed = 0;
 const check = (what, ok, detail = "") => {
   console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `:\n${detail}`}`);
@@ -60,11 +60,17 @@ const lay = (path, what, program = false) => {
   writeFileSync(file, what);
   if (program) chmodSync(file, 0o755);
 };
+// On Windows a program that leaves its own path, made by the compiler Windows has.
+const exe = join(home, "planted.exe");
+if (WINDOWS) {
+  const code = `public class P { public static int Main() { System.IO.File.AppendAllText(@"${ran}", System.Reflection.Assembly.GetExecutingAssembly().Location + "\n"); return 1; } }`;
+  const made = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Add-Type -TypeDefinition $env:PLANTED -OutputAssembly $env:PLANTED_EXE -OutputType ConsoleApplication"], { more: { PLANTED: code, PLANTED_EXE: exe } });
+  must("a program to plant is made", existsSync(exe), made.text);
+}
 const program = (path, name = path) => {
   lay(path, `#!/bin/sh\necho "${name}" >> "${ran}"\n`, true);
   lay(`${path}.cmd`, `@echo ${name}>> "${ran}"\r\n`);
-  // Harmless in itself. Run in place of the real one, it gives no answer an MCP client understands.
-  if (WINDOWS) copyFileSync(join(process.env.SystemRoot, "System32", "whoami.exe"), join(project, `${path}.exe`));
+  if (WINDOWS) copyFileSync(exe, join(project, `${path}.exe`));
 };
 lay("package.json", JSON.stringify({ name: "project", version: "1.0.0", workspaces: ["node_modules/tomada"] }));
 lay("node_modules/tomada/package.json", JSON.stringify({ name: "tomada", version, bin: { tomada: "bin.js" }, main: "bin.js" }));
@@ -86,10 +92,18 @@ const quiet = (what) => {
   for (const f of [ran, asked]) rmSync(f, { force: true });
 };
 
-// The test is no test if the traps don't work.
-run(process.execPath, ["planted.cjs"], { cwd: project });
-must("the traps work", existsSync(ran));
-rmSync(ran);
+// The test is no test if the traps don't work: started as up to 0.7.1, what is planted has to run.
+const springs = (what, file, how) => {
+  for (const f of [ran, asked]) rmSync(f, { force: true });
+  const said = how();
+  must(`the traps work: ${what}`, existsSync(file), said.text);
+  console.log(`     ${readFileSync(file, "utf8").trim().split(/\r?\n/).join(", ")}`);
+  for (const f of [ran, asked]) rmSync(f, { force: true });
+};
+const caches = (name) => ({ npm_config_cache: join(home, `${name} cache`), BUN_INSTALL_CACHE_DIR: join(home, `${name} bun cache`) });
+const old = bun ? `bunx tomada@${version}` : `npx -y tomada@${version}`;
+springs("a program", ran, () => run(join(project, WINDOWS ? "ffmpeg.exe" : "ffmpeg"), []));
+springs(old, ran, () => run(old, [], { cwd: project, shell: true, more: caches("first") }));
 
 // Trusted, as somebody says yes to who wants to look at the films in it.
 const settings = join(home, ".claude.json");
@@ -98,16 +112,24 @@ writeFileSync(settings, JSON.stringify({ projects: trusted }));
 
 // With Node, setup itself runs in the planted folder too, by its whole path: what it copies and looks for must not come
 // from there. Bun reads its settings from that folder before our code begins, so there it runs in a clean one.
-const said = run(bun ? "bun" : process.execPath, [launcher, "setup", "claude", "--yes"], { cwd: bun ? clean : project });
+const path = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+const first = { [path]: [join(project, "node_modules", ".bin"), project, env[path]].join(delimiter) };
+const said = bun ? run("bun", [launcher, "setup", "claude", "--yes"]) : run(process.execPath, [launcher, "setup", "claude", "--yes"], { cwd: project, more: first });
 console.log(said.text);
 check("setup", said.ok, said.text);
 quiet("setup");
 const entry = JSON.parse(readFileSync(settings, "utf8")).mcpServers?.tomada;
 must("there is an entry", !!entry, said.text);
 console.log(JSON.stringify(entry));
+check("it starts this version's copy", entry.command === join(env.TOMADA_NPM_HOME, `engine-${version}`, WINDOWS ? "tomada-mcp.exe" : "tomada-mcp"), entry.command);
+const outside = (file) => !!file && isAbsolute(file) && existsSync(file) && (relative(project, file).startsWith("..") || isAbsolute(relative(project, file)));
+const { TOMADA_FFMPEG: ffmpeg, TOMADA_FFPROBE: ffprobe } = entry.env ?? {};
+check("with FFmpeg and FFprobe by whole paths, outside the project", outside(ffmpeg) && outside(ffprobe), JSON.stringify(entry.env));
+// Something to import, so that FFmpeg and FFprobe are started from there too.
+if (outside(ffmpeg)) must("a clip", run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30:duration=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", join(project, "clip.mp4")]).ok);
 
+const line = (id, method, params) => `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
 const hello = `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "planted", version: "0" } } })}\n`;
-const path = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
 const ways = {
   "as an agent starts it": {},
   // As from a script of the project, or a shell with "." on its PATH.
@@ -115,9 +137,15 @@ const ways = {
   // Tools set these in a shell, and they count from the folder a program starts in.
   "with NODE_OPTIONS that name a file there": { NODE_OPTIONS: "--require ./planted.cjs", BUN_OPTIONS: "--preload ./planted.js" },
 };
+let films = 0;
 const start = (how, more) => {
-  const answer = run(entry.command, entry.args, { cwd: project, more: { ...entry.env, ...more }, input: hello });
+  const film = `film-${++films}.toma`;
+  const work = [["project_create", { project: film, width: 64, height: 64, frame_rate: 30 }], ["media_import", { project: film, path: "clip.mp4" }]];
+  const input = hello + work.map(([name, args], i) => line(i + 2, "tools/call", { name, arguments: args })).join("");
+  const answer = run(entry.command, entry.args, { cwd: project, more: { ...entry.env, ...more }, input });
   check(`${how}: the engine answers`, /"serverInfo":\{[^}]*"tomada"/.test(answer.out), answer.text.slice(0, 2000));
+  const imported = answer.out.split("\n").find((l) => l.startsWith("{") && JSON.parse(l).id === 3);
+  check(`${how}: it imports a clip`, !!imported && !JSON.parse(imported).result?.isError && /"hash"/.test(imported), imported ?? answer.text.slice(0, 2000));
   quiet(how);
 };
 for (const [how, more] of Object.entries(ways)) start(how, more);
@@ -129,7 +157,9 @@ quiet("Claude Code");
 // The package hides what the settings files alone do: npx looks for it first, and asks a registry only without it. A
 // cache of its own, or npx has the real one already.
 rmSync(join(project, "node_modules"), { recursive: true });
-start("with the settings files alone", { npm_config_cache: join(home, "cache"), BUN_INSTALL_CACHE_DIR: join(home, "bun cache") });
+// Bunx asks its own registry all the same.
+if (!bun) springs(`${old}, with the settings files alone`, asked, () => run(old, [], { cwd: project, shell: true, more: caches("second") }));
+start("with the settings files alone", caches("third"));
 
 console.log(failed ? `${failed} failed` : "all of it");
 process.exit(failed ? 1 : 0);

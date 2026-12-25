@@ -4,49 +4,14 @@
  * exactly, whatever goes wrong in between, and the entry works.
  *
  *   node npm/test/setup.mjs npx -y tomada@0.4.2
- *
- * It also takes over what 0.6.0 put in, which it gets from npm's own registry.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { WINDOWS, check, claude, codex, copies, done, env, fresh, home, mine, other, project, put, run, saved, servers, start, toml, untouched } from "./home.mjs";
 
-const WINDOWS = process.platform === "win32";
-const start = process.argv.slice(2).join(" ");
-const home = mkdtempSync(join(realpathSync(tmpdir()), "tomada setup "));
-const project = join(home, "project");
-mkdirSync(project);
-const env = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"), TOMADA_NPM_HOME: join(home, "tomada") };
-for (const k of Object.keys(env)) if (/^CLAUDE/.test(k)) delete env[k];
-const check = (what, ok, detail = "") => {
-  console.log(`${ok ? "ok  " : "FAIL"} ${what}${ok ? "" : `:\n${detail}`}`);
-  if (!ok) process.exit(1);
-};
-const run = (line, more = {}) => {
-  const said = spawnSync(line, { shell: true, env: { ...env, ...more }, cwd: project, encoding: "utf8", timeout: 300000 });
-  return { ok: said.status === 0, text: `${said.stdout}${said.stderr}` };
-};
-
-const claude = join(home, ".claude.json");
-const codex = join(home, ".codex", "config.toml");
-const saved = join(home, "tomada", "setup.json");
-const servers = () => JSON.parse(readFileSync(claude, "utf8")).mcpServers;
-const other = { type: "stdio", command: "other", args: ["--flag"], env: { KEY: "kept" } };
-const mine = { type: "stdio", command: "/old/tomada-mcp", args: ["--root", "/films"], env: { TOMADA_SECRET: "hush" } };
-const toml = '# a comment of the user\'s own\nmodel = "some-model" # and another\n\n[mcp_servers.other]\ncommand = "other"\n\n[mcp_servers.tomada]\ncommand = "/old/tomada-mcp"\nargs = ["--root", "/films"]\n\n[mcp_servers.tomada.env]\nTOMADA_SECRET = "hush"\n';
-mkdirSync(join(home, ".codex"));
-// Claude Code starts no server in a folder the person hasn't said they trust: in this home, the test's own.
-const trusted = { [project]: { hasTrustDialogAccepted: true }, [project.replaceAll("\\", "/")]: { hasTrustDialogAccepted: true } };
-const put = (entries) => writeFileSync(claude, JSON.stringify({ mcpServers: entries, projects: trusted }));
-const fresh = (entries, config = toml) => {
-  put(entries);
-  writeFileSync(codex, config);
-  rmSync(join(home, "tomada", "setup.json"), { force: true });
-};
-const untouched = (entries, config = toml) => isDeepStrictEqual(servers(), entries) && readFileSync(codex, "utf8") === config;
 let said;
 
 fresh({ other, tomada: mine });
@@ -80,9 +45,14 @@ console.log(edited.stdout);
 check("an edit and a render by the written entry, with no FFmpeg on PATH", edited.status === 0, edited.stderr);
 said = run(`${start} setup --yes`);
 check("a second setup has nothing to do", said.ok && /has this already/.test(said.text), said.text);
+if (!WINDOWS) {
+  chmodSync(servers().tomada.command, 0o644);
+  said = run(`${start} setup --yes`);
+  check("but it mends a copy that can't be run any more", said.ok && /Connected/.test(run("claude mcp get tomada").text), said.text);
+}
 truncateSync(servers().tomada.command, 1000);
 said = run(`${start} setup --yes`);
-check("but it mends a copy that is damaged", said.ok && /Connected/.test(run("claude mcp get tomada").text), said.text);
+check("and one that is damaged", said.ok && /Connected/.test(run("claude mcp get tomada").text), said.text);
 
 const ours = servers();
 said = run(`${start} setup --undo --yes claude`, session);
@@ -95,74 +65,7 @@ said = run(`${start} setup --undo --yes`);
 check("undo", said.ok, said.text);
 check("Claude Code's servers are as before", isDeepStrictEqual(servers(), { other, tomada: mine }), readFileSync(claude, "utf8"));
 check("Codex's file is as before, to the byte", readFileSync(codex, "utf8") === toml, readFileSync(codex, "utf8"));
-const copies = () => readdirSync(join(home, "tomada")).filter((name) => /^(engine|copying)-/.test(name));
 check("and no engine is left", !copies().length, copies().join());
-
-// From one version to the next. The older one's agent still runs, and so does its engine.
-fresh({ other });
-run(`${start} setup claude --yes`);
-const newest = servers().tomada;
-const older = join(home, "tomada", "engine-0.0.1");
-cpSync(dirname(newest.command), older, { recursive: true });
-rmSync(dirname(newest.command), { recursive: true });
-const was = { ...newest, command: newest.command.replace(dirname(newest.command), older) };
-put({ other, tomada: was });
-writeFileSync(saved, JSON.stringify({ claude: { put: was, before: null } }));
-mkdirSync(join(home, "tomada", "copying-broken"));
-const running = async (command) => {
-  const engine = spawn(command, ["--root", home, "--no-app"], { stdio: ["pipe", "pipe", "ignore"] });
-  engine.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } } })}\n`);
-  await new Promise((r) => engine.stdout.once("data", r));
-  return { answers: () => new Promise((r) => (engine.stdout.once("data", () => r(true)), engine.once("exit", () => r(false)), engine.stdin.write('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n'))), end: () => new Promise((r) => (engine.once("exit", r), engine.stdin.end())) };
-};
-let engine = await running(was.command);
-said = run(`${start} setup claude --yes`);
-check("a newer version replaces the entry", said.ok && isDeepStrictEqual(servers().tomada, newest), said.text);
-check("the older engine goes on, and a broken-off copy is gone", (await engine.answers()) && existsSync(was.command) && copies().length === 2, copies().join());
-said = run(`${start} setup claude --yes`);
-check("also after one more setup, which names it", (await engine.answers()) && existsSync(was.command) && said.text.includes(older), said.text);
-await engine.end();
-said = run(`${start} setup claude --yes`);
-check("once it has ended, the next setup removes it", said.ok && copies().length === 1, `${copies().join()}\n${said.text}`);
-engine = await running(newest.command);
-said = run(`${start} setup --undo --yes`);
-check("undo with the engine running takes out the entry and says what stays", said.ok && isDeepStrictEqual(servers(), { other }) && said.text.includes(dirname(newest.command)) && (await engine.answers()), said.text);
-await engine.end();
-said = run(`${start} setup --undo --yes`);
-check("the next undo removes it", said.ok && !copies().length, `${copies().join()}\n${said.text}`);
-
-// The entry of 0.6.0, which goes through npx.
-fresh({ other });
-const npmjs = { npm_config_registry: "https://registry.npmjs.org/" };
-if (process.env.TOMADA_OLD !== "none") {
-  said = run("npx -y tomada@0.6.0 setup claude --yes", npmjs);
-  const old = servers().tomada;
-  check("0.6.0 puts in npx", said.ok && old.args.includes("tomada@0.6.0"), said.text);
-  said = run(`${start} setup claude`);
-  check("this one shows the change, and changes nothing without an answer", !said.ok && said.text.includes("tomada@0.6.0") && isDeepStrictEqual(servers().tomada, old), said.text);
-  said = run(`${start} setup claude --yes`);
-  check("and replaces it", said.ok && isDeepStrictEqual(servers().tomada, newest), said.text);
-  said = run(`${start} setup --undo --yes`);
-  check("undo leaves neither", said.ok && isDeepStrictEqual(servers(), { other }) && !copies().length, said.text);
-}
-
-// The system's FFmpeg, through a link as Homebrew makes them, and gone later.
-if (!WINDOWS) {
-  fresh({ other });
-  const [real, bin] = ["cellar", "bin"].map((name) => join(home, name));
-  for (const dir of [real, bin]) mkdirSync(dir);
-  for (const [name, from] of Object.entries({ ffmpeg: newest.env.TOMADA_FFMPEG, ffprobe: newest.env.TOMADA_FFPROBE })) {
-    copyFileSync(from, join(real, name));
-    symlinkSync(join(real, name), join(bin, name));
-  }
-  said = run(`${start} setup claude --yes`, { PATH: [bin, env.PATH].join(delimiter) });
-  check("the entry names the system's FFmpeg as it was found", said.ok && servers().tomada.env.TOMADA_FFMPEG === join(bin, "ffmpeg") && servers().tomada.env.TOMADA_FFPROBE === join(bin, "ffprobe"), JSON.stringify(servers().tomada));
-  rmSync(bin, { recursive: true });
-  const { command, args, env: own } = servers().tomada;
-  const lines = [["initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "0" } }], ["tools/call", { name: "project_create", arguments: { project: "gone.toma", width: 64, height: 64, frame_rate: 30 } }], ["tools/call", { name: "media_import", arguments: { project: "gone.toma", path: "clip.mp4" } }]].map(([method, params], id) => JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-  const gone = spawnSync(command, [...args, "--no-app"], { cwd: join(home, "edit"), env: { ...env, ...own }, input: `${lines.join("\n")}\n`, encoding: "utf8", timeout: 60000 });
-  check("when it is gone, the engine says to run setup again, outside the project", /npx tomada setup.{0,200}outside/.test(gone.stdout), `${gone.stdout}${gone.stderr}`);
-}
 
 // Broken off between the two steps, with nothing there.
 fresh({ other, tomada: mine });
@@ -234,5 +137,4 @@ if (WINDOWS) {
   said = run(`${start} setup claude --yes --root "${home}\\100^ films"`, quiet);
   check("a folder the shell would misread is refused", !said.ok && /can't be given a folder/.test(said.text), said.text);
 }
-rmSync(home, { recursive: true, force: true, maxRetries: 5 });
-console.log("all of it");
+done();
