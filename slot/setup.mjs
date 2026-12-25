@@ -46,6 +46,11 @@ try {
   say(`the installer took ${((Date.now() - t) / 1000).toFixed(0)} s, exit ${r.status}, claude.exe there: ${fs.existsSync(exe)}`, r.status ? (r.stdout + r.stderr).slice(0, 700) : "");
   check("noticed though Tomada was running", await heading("Sign in to Claude", 15000), `${((Date.now() - t) / 1000).toFixed(0)} s after it began`);
   await sleep(4000); await shot("sign-in");
+  // The line must work in a new window: Windows' own PATH of now, nothing of this one's.
+  const signLine = await dialog.locator("code").innerText();
+  const fresh = (line) => ps(`$env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'); ${line.replace("login", "--help")}; exit $LASTEXITCODE`);
+  const tried = fresh(signLine);
+  check("its line starts Claude Code in a new window", tried.status === 0 && !/not recognized/.test(tried.stderr), signLine);
   say("claude auth status ends with", spawnSync(exe, ["auth", "status"], { stdio: "ignore" }).status);
   await press("Cancel");
 
@@ -80,8 +85,13 @@ try {
   t = Date.now(); r = ps(await dialog.locator("code").innerText());
   say(`Codex' installer took ${((Date.now() - t) / 1000).toFixed(0)} s, exit ${r.status}`, r.status ? r.stderr.slice(0, 300) : "");
   check("noticed too", await heading("Sign in to ChatGPT", 15000)); await sleep(3000); await shot("sign-in-codex");
+  const codexLine = await dialog.locator("code").innerText(), triedCodex = fresh(codexLine);
+  check("its line starts Codex in a new window", triedCodex.status === 0, codexLine);
   await press("Cancel");
 
+  // Without a project, too: Settings says what is here, and that nobody is signed in.
+  await sleep(1500); await p.getByRole("note").first().waitFor({ timeout: 15000 }).catch(() => {}); await shot("chat-says-not-signed-in");
+  check("the chat says before a request that nobody is signed in", (await p.getByTestId("agent-thread").innerText()).includes("isn’t signed in") || (await p.getByTestId("agent-thread").innerText()).includes("isn't signed in"));
   // An agent from outside changes the film: its name in the line over the timeline and in the history.
   const mcp = spawn(path.join(APP, "tomada-mcp.exe"), ["--no-app", "--root", FILMS], { env: { ...process.env, PATH: APP + ";" + process.env.PATH, TOMADA_HOME: path.join(FILMS, "home") }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   let k = 0; const waiting = new Map();
@@ -97,6 +107,12 @@ try {
   check("the line names it", (await p.locator("[data-agent-line]").innerText().catch(() => "")).includes("Claude")); await shot("claude-in-the-line");
   await p.keyboard.press("Control+H"); await sleep(1500); await shot("claude-in-the-history");
   mcp.kill();
+  await p.keyboard.press("Control+H");
+  await p.getByRole("button", { name: "Back to projects" }).click().catch((e) => say("to Home:", e.message.slice(0, 120)));
+  await sleep(2500); await p.keyboard.press("Control+Comma"); await sleep(400);
+  await p.getByRole("dialog").getByRole("button", { name: "Chat", exact: true }).click(); await sleep(3500); await shot("settings-on-home");
+  const said = await p.getByRole("dialog").innerText();
+  check("Settings without a project knows both", !/Not installed|Looking for it/.test(said) && /Not signed in/.test(said), said.replace(/\s+/g, " ").slice(-260));
   const logos = await p.evaluate(() => [...document.querySelectorAll("svg:not(.lucide)")].map((s) => s.outerHTML.slice(0, 90)));
   say("pictures drawn by hand on the page:", logos.length, logos.slice(0, 5).join(" | "));
 } catch (e) { bad++; say("BROKE OFF", e.message.slice(0, 600)); await shot("broke-off").catch(() => {}); }
