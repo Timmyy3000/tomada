@@ -116,6 +116,7 @@ fn ask(program: &Path, source: &str) -> std::io::Result<Option<String>> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    crate::together::with_engine(&mut command);
     let mut helper = command.spawn()?;
     // On a thread of its own: a helper that does not read would hold it up. It
     // may also end before it has read all; how it ended says more.

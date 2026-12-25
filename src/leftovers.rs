@@ -1,0 +1,199 @@
+//! What an engine that was stopped by force left beside its output, such as
+//! half a film. Before an engine writes a temporary file it notes the path in a
+//! record of its own, in Tomada's local folder, which it holds locked. A lock
+//! ends with its process, however that ends. So the next engine knows which
+//! records are abandoned, and removes the files they name, and no others: it
+//! never looks for files in the person's folders.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use crate::paths::number;
+
+/// A record this young stays when all it names is gone: a file may still come.
+const YOUNG: Duration = Duration::from_secs(60);
+/// A record whose files cannot be reached, as on a drive that is away, is kept this long.
+const OLD: Duration = Duration::from_secs(30 * 24 * 3600);
+/// More than any record holds.
+const MOST: u64 = 1 << 20;
+
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+static RECORD: Mutex<Option<Record>> = Mutex::new(None);
+
+/// This engine's own record. There is none while it writes nothing.
+struct Record {
+    path: PathBuf,
+    file: File,
+    /// Outputs noted and not yet seen to.
+    open: usize,
+}
+
+/// Keep the records in `folder`, and remove meanwhile what those of engines
+/// that ended name. Without this call nothing is noted and nothing removed.
+pub fn keep_in(folder: PathBuf) {
+    let old = folder.clone();
+    if FOLDER.set(folder).is_ok() {
+        // Nobody waits for it: a drive can be slow, or away.
+        let _ = std::thread::Builder::new().name("tomada-leftovers".into()).spawn(move || clear(&old, YOUNG));
+    }
+}
+
+/// Temporary files that are noted. Dropped once they are gone.
+pub(crate) struct Noted(Vec<PathBuf>);
+
+/// Note these files, before the first of them is there. A record that cannot
+/// be written is no reason not to write the output.
+pub(crate) fn note(files: &[&Path]) -> Noted {
+    let Some(folder) = FOLDER.get() else { return Noted(Vec::new()) };
+    let mut record = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+    if record.is_none() {
+        *record = begin(folder);
+    }
+    let Some(r) = record.as_mut() else { return Noted(Vec::new()) };
+    let lines: String = files.iter().filter_map(|f| f.to_str()).map(|f| format!("{}\n", serde_json::Value::from(f))).collect();
+    if r.file.write_all(lines.as_bytes()).is_err() {
+        return Noted(Vec::new());
+    }
+    r.open += 1;
+    Noted(files.iter().map(|f| f.to_path_buf()).collect())
+}
+
+impl Drop for Noted {
+    fn drop(&mut self) {
+        // One that could not be removed stays noted, for an engine after this one.
+        if self.0.is_empty() || self.0.iter().any(|f| fs::symlink_metadata(f).is_ok()) {
+            return;
+        }
+        let mut record = RECORD.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(r) = record.as_mut() else { return };
+        r.open -= 1;
+        if r.open == 0 {
+            let _ = fs::remove_file(&r.path);
+            // An empty folder would keep that of an app that is removed.
+            let _ = r.path.parent().map(fs::remove_dir);
+            *record = None;
+        }
+    }
+}
+
+fn begin(folder: &Path) -> Option<Record> {
+    // Another engine may look into a new one before it is locked, and has the lock then, or remove the folder while it is empty.
+    (0..3).find_map(|_| {
+        fs::create_dir_all(folder).ok()?;
+        let path = folder.join(format!("{}-{}", std::process::id(), number()));
+        let file = OpenOptions::new().write(true).create_new(true).open(&path).ok()?;
+        file.try_lock().ok()?;
+        Some(Record { path, file, open: 0 })
+    })
+}
+
+/// Remove the files named in the records in `folder` that nobody holds, and those records.
+fn clear(folder: &Path, young: Duration) {
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let Ok(mut file) = OpenOptions::new().read(true).write(true).open(entry.path()) else { continue };
+        if file.try_lock().is_err() {
+            continue;
+        }
+        let age = file.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+        let mut said = Vec::new();
+        let _ = Read::by_ref(&mut file).take(MOST).read_to_end(&mut said);
+        // The last line may be half a one: the engine ended as it wrote it, and before it wrote that file.
+        let named = said.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice::<PathBuf>(line).ok());
+        // Not `all`: each is to be seen to.
+        let gone = named.filter(|f| ours(f)).fold(true, |gone, f| remove(&f) && gone);
+        if age > OLD || gone && age > young {
+            drop(file);
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    let _ = fs::remove_dir(folder);
+}
+
+/// Whether a path is one an engine gives a temporary file: see [`crate::paths::Root::begin`].
+fn ours(file: &Path) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let stem = name.strip_prefix('.').and_then(|n| n.strip_suffix(".tmp"));
+    let numbers = stem.and_then(|s| s.strip_suffix(".side").unwrap_or(s).rsplit_once('.')).and_then(|(_, n)| n.split_once('-'));
+    file.is_absolute() && numbers.is_some_and(|(process, number)| digits(process) && digits(number))
+}
+
+/// Remove a plain file. False while it is there, or its folder is not.
+fn remove(file: &Path) -> bool {
+    match fs::symlink_metadata(file) {
+        Ok(m) if m.is_file() => fs::remove_file(file).is_ok(),
+        // Not what an engine wrote.
+        Ok(_) => true,
+        Err(e) => e.kind() == ErrorKind::NotFound && file.parent().is_some_and(Path::is_dir),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_an_abandoned_record_names_is_removed() {
+        let dir = std::env::temp_dir().join(format!("tomada-leftovers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (records, films) = (dir.join("records"), dir.join("films"));
+        fs::create_dir_all(&records).unwrap();
+        fs::create_dir_all(films.join(".a.mp4.7-4.tmp")).unwrap();
+        let file = |name: &str| {
+            let path = films.join(name);
+            fs::write(&path, "x").unwrap();
+            path
+        };
+        let record = |name: &str, files: &[&Path], end: &str| {
+            let path = records.join(name);
+            let lines: String = files.iter().map(|f| format!("{}\n", serde_json::json!(f))).collect();
+            fs::write(&path, lines + end).unwrap();
+            path
+        };
+        let (left, side, held) = (file(".a.mp4.7-1.tmp"), file(".a.mp4.7-1.side.tmp"), file(".b.mp4.8-1.tmp"));
+        // Named, but by no engine: a film, one that only ends like ours, and a folder.
+        let others = [file("a.mp4"), file(".a.mp4.tmp"), file(".a.mp4.x7-1.tmp"), films.join(".a.mp4.7-4.tmp")];
+        let unnamed = file(".a.mp4.7-2.tmp");
+        let named: Vec<&Path> = [&left, &side].into_iter().chain(&others).map(PathBuf::as_path).collect();
+        let broken = format!("{:?}", unnamed.to_str().unwrap());
+        let ended = record("7-1", &named, &broken[..broken.len() - 3]);
+        let away = record("7-2", &[&dir.join("away/.a.mp4.7-3.tmp")], "");
+        let running = record("8-1", &[&held], "");
+        let lock = OpenOptions::new().write(true).open(&running).unwrap();
+        lock.try_lock().unwrap();
+
+        clear(&records, YOUNG);
+        assert!(!left.exists() && !side.exists());
+        assert!(others.iter().chain([&unnamed, &held]).all(|f| f.exists()));
+        assert!(ended.exists(), "a file it names may still come");
+        // One that did is removed the next time, and once nothing comes the record goes.
+        fs::write(&left, "late").unwrap();
+        clear(&records, Duration::ZERO);
+        assert!(!left.exists() && !ended.exists());
+        assert!(away.exists() && running.exists() && held.exists(), "a drive that is away, and an engine that runs");
+        drop(lock);
+        clear(&records, Duration::ZERO);
+        assert!(!held.exists() && !running.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_place_of_a_file_stays_as_what_it_leads_to_does() {
+        let dir = std::env::temp_dir().join(format!("tomada-leftovers-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (film, link) = (dir.join("film.mp4"), dir.join(".a.mp4.7-1.tmp"));
+        fs::write(&film, "x").unwrap();
+        std::os::unix::fs::symlink(&film, &link).unwrap();
+        assert!(ours(&link) && remove(&link));
+        assert!(film.exists() && fs::symlink_metadata(&link).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
