@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         part: [first, connected, setup]
-        build: [51826608930]
+        build: [51827756815]
     defaults:
       run:
         shell: pwsh
@@ -21,6 +21,7 @@ jobs:
       SLOT_APP: ${{ github.workspace }}\app
       SLOT_FILMS: ${{ github.workspace }}\films
       SLOT_ID: dev.tomada.desktop
+      SLOT_OLD: ${{ github.workspace }}\old
       SLOT_OUT: ${{ github.workspace }}\out
       SLOT_MODELS: ${{ github.workspace }}\models
       SLOT_CLAUDE: ${{ github.workspace }}\slot\node_modules\@anthropic-ai\claude-agent-sdk-win32-x64
@@ -35,6 +36,13 @@ jobs:
           gh run download ${{ matrix.build }} -R ${{ github.repository }} -n tomada-windows-installer -D setup
           7z x -y -bso0 -bsp0 -oapp (Get-Item setup/*setup.exe).FullName
           Get-ChildItem app -File | % { "$($_.Length) $($_.Name)" }
+      - name: The version people have
+        if: matrix.part == 'connected'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.7.0 -R ${{ github.repository }} -p "*setup.exe" -D oldsetup
+          7z x -y -bso0 -bsp0 -oold (Get-Item oldsetup/*setup.exe).FullName
       - name: Tools
         run: |
           cd slot

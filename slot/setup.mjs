@@ -65,7 +65,7 @@ try {
   check("and passes over installing", await heading("Sign in to Claude"));
 
   // A stand-in that says it is signed in: nobody signs in here.
-  fs.renameSync(exe, exe + ".kept"); fs.writeFileSync(standIn, "@exit /b 0\r\n");
+  fs.renameSync(exe, exe + ".kept"); fs.writeFileSync(standIn, "@if \"%1\"==\"--version\" echo 2.1.358 (Claude Code)\r\n@exit /b 0\r\n");
   check("noticed when it's signed in", await heading("The chat is ready", 15000));
   await shot("ready");
   await press("Done");

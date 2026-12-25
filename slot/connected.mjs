@@ -13,8 +13,8 @@ let bad = 0, n = 0;
 const check = (what, ok, more = "") => { if (!ok) bad++; say(ok ? "good " : "WRONG", what, more); };
 const ENV = { ...process.env, TOMADA_HOME: path.join(OUT, "home"), WEBVIEW2_USER_DATA_FOLDER: path.join(OUT, "profile") };
 let b, p;
-async function start(file) {
-  spawn(path.join(APP, "tomada-desktop.exe"), file ? [file] : [], { env: ENV, detached: true, stdio: "ignore" }).unref();
+async function start(file, app = APP) {
+  spawn(path.join(app, "tomada-desktop.exe"), file ? [file] : [], { env: ENV, detached: true, stdio: "ignore" }).unref();
   b = p = null;
   for (let i = 0; i < 150 && !b; i++) b = await chromium.connectOverCDP("http://127.0.0.1:9451").catch(() => sleep(400));
   for (let i = 0; i < 100 && !(p = b.contexts()[0].pages().find((x) => /tauri/.test(x.url()) && !/preview\.html/.test(x.url()))); i++) await sleep(300);
@@ -29,10 +29,14 @@ const HERE = path.dirname(new URL(import.meta.url).pathname.replace(/^\/(\w:)/, 
 spawn(process.execPath, [path.join(HERE, "tablemodel.mjs"), "8772"], { stdio: "ignore", windowsHide: true, detached: true }).unref();
 Object.assign(ENV, { CLAUDE_CONFIG_DIR: path.join(OUT, "claude"), ANTHROPIC_BASE_URL: "http://127.0.0.1:8772", ANTHROPIC_API_KEY: "sk-ant-made-up", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", PATH: `${process.env.SLOT_CLAUDE};${process.env.PATH}` });
 try {
-  await start(path.join(FILMS, "Tone.toma")); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 });
-  // As an older version left it: connected in Settings, and nothing else known.
-  await p.evaluate(() => { localStorage.setItem("tomada.providers", '{"claude":true,"codex":false}'); localStorage.setItem("tomada.agentModel", '{"id":"claude:default","label":"Claude Code default","effort":null}'); });
+  // In the version people have: connected there, by hand.
+  await start(path.join(FILMS, "Tone.toma"), process.env.SLOT_OLD); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 }); await sleep(6000);
+  await p.keyboard.press("Control+Comma"); await p.getByRole("dialog").getByRole("button", { name: "Agent", exact: true }).click(); await sleep(1500);
+  await p.getByRole("button", { name: "Connect Claude Code", exact: true }).click(); await sleep(6000); await shot("0.7.0-connected"); await p.keyboard.press("Escape"); await sleep(500);
+  const kept = () => p.evaluate(() => JSON.stringify(Object.fromEntries(["tomada.providers", "tomada.agentModel"].map((k) => [k, localStorage.getItem(k)]))));
+  say("0.7.0 keeps:", await kept()); await sleep(3000);
   await end(); await start(path.join(FILMS, "Tone.toma")); await p.getByRole("menubar", { name: "Editor" }).waitFor({ timeout: 60000 });
+  say("the new one finds:", await kept());
   await sleep(9000); await shot("connected-before");
   const thread = p.getByTestId("agent-thread");
   check("no setup and no sign-in is asked of them", !/Set up the chat|isn’t signed in/.test(await thread.innerText()), (await thread.innerText()).replace(/\s+/g, " ").slice(0, 160));
