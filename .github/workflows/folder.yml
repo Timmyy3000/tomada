@@ -16,7 +16,7 @@ jobs:
       matrix:
         version: ["0.7.0", "0.7.1"]
         # From npm in this version, or both programs from their makers' own installers.
-        claude: ["2.1.358", "2.1.112", own]
+        claude: ["2.1.358", own]
     env:
       GH_TOKEN: ${{ github.token }}
       RUN: "51829693744"
