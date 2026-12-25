@@ -73,6 +73,14 @@ const S = {
     await p.keyboard.press("Escape");
     return r;
   },
+  /** The export window with its choice of quality: pictures of it closed and open, then an export in the one named. */
+  quality: async (name) => {
+    await p.getByRole("button", { name: "Export", exact: true }).first().click(); await wait(1500); const d = p.getByRole("dialog").first(), row = d.getByRole("button", { name: /^Quality:/ });
+    const box = await d.boundingBox(), was = await row.getAttribute("aria-label"); await shot("export-window"); await row.click(); await wait(400); await shot("export-quality"); const all = await d.getByRole("option").allInnerTexts();
+    await d.getByRole("option", { name: new RegExp("^" + name) }).click(); await wait(300); await shot("export-chosen"); const size = (await text(d)).match(/[\d.]+ [MG]B/)?.[0];
+    await d.getByRole("button", { name: "Export video" }).click(); const t = Date.now(); while (Date.now() - t < 300000 && !(await p.getByRole("button", { name: "Show in folder" }).count()) && !/failed|Couldn/i.test(await text())) await wait(500);
+    const end = (await text()).match(/[^|]*(xported|ailed|ouldn)[^|]*/g)?.slice(0, 3).join(";"); await p.keyboard.press("Escape"); return `first ${was}; to choose from: ${all.join(" / ")}; ${name}: ${size}; ${end}; the window ${JSON.stringify(box)}`;
+  },
   opendialog: async () => { await home(); typeInDialog("C:\\Films\\Elsewhere.toma"); await p.getByRole("button", { name: "Open project" }).first().click(); await wait(6000); await editor(); await shot("opendialog"); return (await text()).slice(0, 160); },
   files: async () => { await home(); typeInDialog('"C:\\Films\\media\\n0.mp4" "C:\\Films\\media\\n1.mp4"'); await p.getByRole("button", { name: "Choose files" }).first().click(); await wait(9000); await editor(); await shot("files"); return (await text()).slice(0, 300); },
   damaged: async () => { fs.writeFileSync("C:/Films/notes.toma", "just some words"); await home(); start("C:\\Films\\notes.toma"); await wait(4000); await shot("damaged"); return (await text()).slice(0, 700); },
