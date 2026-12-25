@@ -1,0 +1,124 @@
+name: Trial rehearsal
+on:
+  push:
+    branches: [ci/slot-rehearsal]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  part:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [speech, tighten, group, sound, again, splits, cuts]
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SLOT_APP: ${{ github.workspace }}\app
+      SLOT_ID: dev.tomada.desktop
+      SLOT_FILMS: ${{ github.workspace }}\films
+      SLOT_OUT: ${{ github.workspace }}\out
+      SLOT_MODELS: ${{ github.workspace }}\models
+      SLOT_CLAUDE: ${{ github.workspace }}\slot\node_modules\@anthropic-ai\claude-agent-sdk-win32-x64
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download (Get-Content slot/run.txt).Trim() -R ${{ github.repository }} -n tomada-windows-installer -D setup
+          7z x -y -bso0 -bsp0 -oapp (Get-Item setup/*setup.exe).FullName
+          Get-ChildItem app -File | % { "$($_.Length) $($_.Name)" }
+      - name: Tools
+        run: |
+          cd slot
+          npm init -y | Out-Null
+          npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1 @anthropic-ai/claude-agent-sdk-win32-x64@0.3.353
+      - name: A voice
+        if: matrix.part == 'speech'
+        run: |
+          powershell -NoProfile -c "Add-Type -AssemblyName System.Speech; `$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; `$s.SetOutputToWaveFile('${{ github.workspace }}\speech.wav'); `$s.Speak('Welcome to the workshop. Today we build a small wooden boat, and we begin with the hull. First you measure twice, then you cut once. When the glue is dry, we sand it and paint it blue.'); `$s.Dispose()"
+      - name: Films
+        if: ${{ !contains('tighten cuts again splits', matrix.part) && !startsWith(matrix.part, 'early') }}
+        run: python slot/films.py $env:SLOT_APP $env:SLOT_FILMS ${{ matrix.part == 'speech' && 'speech.wav' || '' }}
+      # NASA TV, public domain.
+      - name: A film of a real interview
+        if: ${{ contains('tighten cuts again splits', matrix.part) || startsWith(matrix.part, 'early') }}
+        run: |
+          curl.exe -sfL --retry 3 -o interview.mp3 https://archive.org/download/nasa_tv-Reporters_Interview_Space_Station_Crews_100809/Reporters_Interview_Space_Station_Crews_100809.mp3
+          if ($LASTEXITCODE) { throw "the interview can't be fetched" }
+          pip install -q numpy
+          python slot/listen.py check
+          python slot/films.py $env:SLOT_APP $env:SLOT_FILMS talk interview.mp3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: matrix.part == 'cuts'
+        with:
+          name: talk-films
+          path: |
+            films/Cut.toma
+            films/CutMixed.toma
+            films/media/interview.mp4
+            films/media/music.wav
+            films/exports/Cut*
+          retention-days: 3
+      - name: The page can be reached
+        run: |
+          reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9451 --mute-audio --autoplay-policy=no-user-gesture-required" /f
+      - name: The part
+        if: matrix.part != 'engines'
+        run: node slot/slot.mjs ${{ matrix.part }}
+      - name: Against the export
+        if: matrix.part == 'group' && !cancelled()
+        run: python slot/compare.py $env:SLOT_APP $env:SLOT_FILMS $env:SLOT_OUT
+      - name: The engines
+        if: matrix.part == 'engines'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAVY_ADAPTER: ""
+          HEAVY_FILMS: ${{ github.workspace }}/films
+          HEAVY_ERR: ${{ github.workspace }}/out/lines.txt
+          PYTHONUTF8: "1"
+        run: |
+          mkdir out | Out-Null
+          pip install -q psutil
+          python slot/engines.py check
+          foreach ($e in "ahead:51605652708") {
+            $n, $r = $e -split ":"
+            gh run download $r -R ${{ github.repository }} -n tomada-windows-installer -D "s-$n"
+            7z x -y -bso0 -bsp0 "-oengines/$n" (Get-Item "s-$n/*setup.exe").FullName
+            $env:HEAVY_HOME = "${{ github.workspace }}/home-$n"
+            foreach ($o in "1st", "2nd") {
+              $env:HEAVY_NOTE = "$n, $o opening "
+              python slot/engines.py "${{ github.workspace }}\engines\$n\tomada-mcp.exe" Tone
+              if ($LASTEXITCODE) { exit 1 }
+            }
+          }
+      - name: The cuts, against the engine's mix
+        if: matrix.part == 'cuts' && !cancelled()
+        run: python slot/listen.py $env:SLOT_OUT "$env:SLOT_FILMS/exports" cuts
+      - name: Edits while it plays
+        if: matrix.part == 'splits' && !cancelled()
+        run: python slot/listen.py $env:SLOT_OUT "$env:SLOT_FILMS/exports" splits
+      - name: How early, against the engine's mix
+        if: ${{ startsWith(matrix.part, 'early') && !cancelled() }}
+        run: python slot/listen.py $env:SLOT_OUT "$env:SLOT_FILMS/exports" early
+      - name: What was heard, against the engine's mix
+        if: matrix.part == 'tighten' && !cancelled()
+        run: python slot/listen.py $env:SLOT_OUT "$env:SLOT_FILMS/exports"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: out-${{ strategy.job-index }}
+          path: |
+            out/*.png
+            out/*.txt
+            out/*.json
+            out/*.f32
+            films/exports/*.wav
+            films/exports/*.png
+          retention-days: 3
