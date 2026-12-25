@@ -1,11 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { ensure } from "./ffmpeg.js";
+import { clear, copy, place } from "./copy.js";
+import { ensure, find, pair, folder } from "./ffmpeg.js";
 import { words } from "./main.js";
-import { ask, engine, home, onPath, VERSION } from "./system.js";
+import { ask, engine, home, onPath } from "./system.js";
 
 /*
  * The agents' own commands change their settings (claude mcp add, codex mcp add): they know the file, its other
@@ -33,22 +34,15 @@ function must(program, args, options) {
   if (!said.ok) throw new Error(`"${args.slice(0, 3).join(" ")}" was refused: ${said.text}`);
 }
 
-/** How an agent starts this very version. Fixed to the version: nothing changes by itself. */
-export function starter(root) {
-  const exact = `tomada@${VERSION}`;
-  const end = root ? ["--root", root] : [];
-  const bun = !!process.versions.bun || /^bun\//.test(process.env.npm_config_user_agent ?? "");
-  if (!WINDOWS) return bun ? { command: "bunx", args: [exact, ...end], env: {} } : { command: "npx", args: ["-y", exact, ...end], env: {} };
-  // On Windows `npx` is a script, which only the shell runs, and the shell looks in the project's folder first and takes
-  // an & in a folder's name for the end of the command. So programs by their whole path, and no shell.
-  const env = { NoDefaultCurrentDirectoryInExePath: "1" };
-  const bunx = onPath("bunx");
-  if (bun && bunx) return { command: bunx, args: [exact, ...end], env };
-  const npm = process.env.npm_execpath;
-  const beside = [npm && dirname(npm), join(dirname(process.execPath), "node_modules", "npm", "bin")];
-  const npx = beside.map((dir) => dir && join(dir, "npx-cli.js")).find((file) => file && existsSync(file));
-  if (!npx || process.versions.bun) throw new Error("npm's own npx wasn't found, which starts Tomada for your agent. Install Node from https://nodejs.org, then run: npx tomada setup");
-  return { command: realpathSync(process.execPath), args: [realpathSync(npx), "-y", exact, ...end], env };
+/**
+ * How an agent starts this very version: the copy of its engine, and nothing before it. FFmpeg by its whole path too, as
+ * it was found: an agent started from a menu can have a shorter PATH than this terminal. Where there is none yet, the
+ * place a download goes to.
+ */
+async function entry(root) {
+  const { use } = await find();
+  const { ffmpeg, ffprobe } = use ?? pair(folder());
+  return { command: place(), args: root ? ["--root", root] : [], env: { TOMADA_FFMPEG: ffmpeg, TOMADA_FFPROBE: ffprobe } };
 }
 
 const envFlags = (env, flag) => Object.entries(env ?? {}).flatMap(([k, v]) => [flag, `${k}=${v}`]);
@@ -110,12 +104,18 @@ function says(entry) {
   return url ?? [command, ...(args ?? [])].join(" ");
 }
 
+/** Whether an entry does what `put` would. A variable somebody added doesn't matter. */
+const does = (entry, put) => says(entry) === says(put) && Object.entries(put.env).every(([k, v]) => inside(entry).env?.[k] === v);
+
+/** Whether an entry looks like one of this command: the engine's copy, or npx or bunx in versions up to 0.7.1. */
+const looksOurs = (entry) => /^engine-/.test(basename(dirname(inside(entry).command ?? ""))) || says(entry).includes(`${NAME}@`);
+
 /** What else an entry sets, by name alone. */
-function besides(entry) {
+function besides(entry, put) {
   const { type, command, args, url, env, ...more } = inside(entry);
   const own = entry?.transport ? Object.fromEntries(Object.entries(entry).filter(([k]) => !["name", "transport", "disabled_reason"].includes(k))) : {};
   const set = Object.entries({ ...more, ...own }).filter(([k, v]) => v !== null && v !== undefined && !(k === "enabled" && v === true) && !(Array.isArray(v) && !v.length));
-  return [...Object.keys(env ?? {}).map((k) => `the variable ${k}`), ...set.map(([k, v]) => (k === "enabled" ? "that it is switched off" : k))];
+  return [...Object.keys(env ?? {}).filter((k) => !(k in (put?.env ?? {}))).map((k) => `the variable ${k}`), ...set.map(([k, v]) => (k === "enabled" ? "that it is switched off" : k))];
 }
 
 /** Why an entry that is there couldn't be put back later, or null. Tried in a copy; the agent's own settings aren't touched. */
@@ -189,7 +189,7 @@ async function alone(work) {
   }
 }
 
-const TERMINAL = (command) => `Claude Code doesn't let an agent put back an entry. Run this yourself in an ordinary terminal: ${command}`;
+const TERMINAL = (command) => `Claude Code doesn't let an agent put back an entry. Ask the person to run this in an ordinary terminal, outside the project's folder: ${command}`;
 
 export async function setup(args) {
   const said = words(args, { flags: ["yes", "undo", "dry-run"], values: ["root"], names: Object.keys(AGENTS) });
@@ -198,8 +198,27 @@ export async function setup(args) {
   engine();
   const root = said.root && resolve(said.root);
   if (root && !(existsSync(root) && statSync(root).isDirectory())) throw new Error(`${root} isn't a folder`);
-  if (root && WINDOWS && /[%"!^]/.test(root)) throw new Error(`Windows' shell can't be given a folder with %, ! or ^ in its name safely: ${root}. Rename it, or leave out --root and start your agent in it`);
-  return alone(() => connect(said, starter(root)));
+  const put = await entry(root);
+  if (WINDOWS) {
+    if (/[%"!^]/.test(root ?? "")) throw new Error(`Windows' shell can't be given a folder with %, ! or ^ in its name safely: ${root}. Rename it, or leave out --root and start your agent in it`);
+    const odd = [put.command, ...Object.values(put.env)].find((path) => /[%"!^]/.test(path));
+    if (odd) throw new Error(`Windows' shell can't be given a path with %, ! or ^ in it safely: ${odd}. ${odd === put.command ? "TOMADA_NPM_HOME can name another folder" : "TOMADA_FFMPEG and TOMADA_FFPROBE can name another FFmpeg"}`);
+  }
+  return alone(() => connect(said, put));
+}
+
+/** Remove the engines that no agent is given any more, and say which can't be removed now. */
+function clearCopies(also = []) {
+  // What is noted, and what the settings say now: somebody can have changed either.
+  const given = Object.values(state()).map(({ put }) => put);
+  try {
+    for (const [name, agent] of Object.entries(AGENTS)) if (agentProgram(name)) given.push(agent.read(agentProgram(name)));
+  } catch {
+    // Settings that can't be read could name any of them.
+    return;
+  }
+  const left = clear([...given.map((entry) => inside(entry).command), ...also]);
+  if (left.length) console.log(`\nStill running, so it stays for now: ${left.join(", ")}\nClose your agents. The next npx tomada setup, or setup --undo, removes it.`);
 }
 
 async function connect(said, put) {
@@ -210,17 +229,21 @@ async function connect(said, put) {
 
   let changed = 0;
   let refused = 0;
+  // An agent that runs now can still start what its entry named.
+  const replaced = [];
   for (const name of here) {
     const agent = AGENTS[name];
     const program = agentProgram(name);
     const now = agent.read(program);
     console.log(`\n${agent.title}`);
-    if (now && says(now) === says(put)) {
+    if (now && does(now, put)) {
       console.log(`  It has this already: ${says(now)}`);
+      if (!said["dry-run"]) copy();
       continue;
     }
     const mine = state()[name];
-    const ours = !!mine && isDeepStrictEqual(now, mine.put);
+    // Without `put` that setup was broken off, and the entry can be there all the same.
+    const ours = !!mine && (isDeepStrictEqual(now, mine.put) || (!mine.put && !!now && looksOurs(now)));
     // An entry that waits to be put back is never given up for a newer one.
     if (now && mine?.before && !ours) {
       console.log(`  Left alone: ${NAME} was changed since the last setup, and what was there before that is still kept.\n  Remove ${NAME} from ${agent.file()} yourself, then run this again.`);
@@ -236,35 +259,36 @@ async function connect(said, put) {
         continue;
       }
     }
-    const lost = ours ? [] : besides(now);
+    const lost = ours ? [] : besides(now, put);
     console.log(`  File    ${agent.file()}, for all your projects
   Now     ${now ? `${NAME} starts: ${says(now)}` : `no server called ${NAME}`}${lost.length ? `\n          and sets ${lost.join(", ")}, which the new one doesn't` : ""}
   Then    ${NAME} starts: ${says(put)}
+          a copy of this version's engine, with FFmpeg from ${dirname(put.env.TOMADA_FFMPEG)}
   Stays   everything else in it. npx tomada setup --undo takes this back`);
     if (said["dry-run"]) continue;
     if (!(await ask(now ? "Replace it?" : "Add it?", said.yes))) {
       refused++;
       continue;
     }
+    copy();
     // Before the first change, so that whatever happens then can be undone.
     const before = mine ? (ours || !now ? mine.before : now) : now;
     remember({ ...state(), [name]: { put: null, before } });
     if (now) agent.remove(program);
     agent.add(program, put);
     const is = agent.read(program);
-    if (says(is) !== says(put)) throw new Error(`${agent.title} doesn't show the new entry. See ${agent.file()}`);
+    if (!does(is, put)) throw new Error(`${agent.title} doesn't show the new entry. See ${agent.file()}`);
     remember({ ...state(), [name]: { put: is, before } });
     changed++;
+    replaced.push(inside(now).command);
     console.log("  Done. It counts from the agent's next start.");
   }
   if (said["dry-run"]) return refused ? 1 : 0;
   console.log();
   await ensure({ yes: said.yes });
+  // Those of other versions that nothing uses any more.
+  clearCopies(replaced);
   if (changed) {
-    // The first start downloads this version once more under its exact name, and agents don't wait long for a server.
-    const program = onPath(put.command) ?? put.command;
-    const tried = run(program, [...put.args.slice(0, put.args.findIndex((a) => a.startsWith("tomada@")) + 1), "--version"], { env: put.env });
-    if (!tried.ok || !tried.out.includes(VERSION)) throw new Error(`the entry is there, but its command doesn't work yet: ${tried.text}`);
     console.log(`\nTry it: open your agent in a folder with a video and say "Use Tomada to cut the first two seconds and show me a frame."`);
   }
   return refused ? 1 : 0;
@@ -275,6 +299,7 @@ async function undo(said) {
   const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => all[name]);
   if (!names.length) {
     console.log("There is nothing to undo: npx tomada setup hasn't changed anything here.");
+    if (!said["dry-run"]) clearCopies();
     return 0;
   }
   let refused = 0;
@@ -287,7 +312,7 @@ async function undo(said) {
     console.log(`\n${agent.title}`);
     // A setup that was broken off left either what was there, ours, or nothing.
     const done = isDeepStrictEqual(now, before);
-    if (now && !done && !(put ? isDeepStrictEqual(now, put) : says(now).includes(`${NAME}@`))) {
+    if (now && !done && !(put ? isDeepStrictEqual(now, put) : looksOurs(now))) {
       console.log(`  Left alone: ${NAME} was changed since, and starts: ${says(now)}${besides(now).length ? `\n  It sets ${besides(now).join(", ")}.` : ""}
   To go back all the same, remove ${NAME} from ${agent.file()} yourself, then run this again.${before ? " What was there before is still kept." : ""}`);
       refused++;
@@ -315,5 +340,6 @@ async function undo(said) {
     remember(rest);
     console.log("  Done.");
   }
+  if (!said["dry-run"]) clearCopies();
   return refused ? 1 : 0;
 }

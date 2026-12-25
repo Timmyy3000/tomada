@@ -49,7 +49,7 @@ FFmpeg's source: https://github.com/FFmpeg/FFmpeg/tree/946fcce07b6dcd0331c8cc609
 
 const run = promisify(execFile);
 export const folder = () => join(home(), "ffmpeg-9.0.2");
-const pair = (dir) => ({ ffmpeg: join(dir, exe("ffmpeg")), ffprobe: join(dir, exe("ffprobe")) });
+export const pair = (dir) => ({ ffmpeg: join(dir, exe("ffmpeg")), ffprobe: join(dir, exe("ffprobe")) });
 
 /** Whether these two programs run and can do what Tomada needs. What they lack, or null. */
 export async function lacks({ ffmpeg, ffprobe }) {
@@ -111,7 +111,7 @@ export async function ensure({ yes = false } = {}) {
   console.log(`FFmpeg: Tomada reads and writes media with it, and the system's won't do: ${found.why}.`);
   const build = BUILDS[SYSTEM];
   if (!build) {
-    console.log("There is no download for this system. Install FFmpeg with libx264, or name one with TOMADA_FFMPEG and TOMADA_FFPROBE.");
+    console.log("There is no download for this system. Install FFmpeg with libx264, or name one with TOMADA_FFMPEG and TOMADA_FFPROBE. Then run npx tomada setup again.");
     return false;
   }
   console.log(`  Download   FFmpeg 9.0.2 by ${build.by}, ${megabytes(build.files.reduce((sum, f) => sum + f.bytes, 0))}, checked against its hash
@@ -126,5 +126,7 @@ export async function ensure({ yes = false } = {}) {
 
 export async function command(args) {
   const { yes } = words(args, { flags: ["yes"] });
-  return (await ensure({ yes })) ? 0 : 1;
+  if (!(await ensure({ yes }))) return 1;
+  console.log("An agent you connected before may still look for another one. If it can't read media, run npx tomada setup again.");
+  return 0;
 }

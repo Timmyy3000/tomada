@@ -1,6 +1,6 @@
 # Tomada for agents
 
-How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: `npx tomada setup` (Windows and Linux for now), or **Settings > Agent** in the app.
+How to use [Tomada](https://github.com/Timmyy3000/tomada), a local video editor with an MCP server, and what to do when something is in the way. An agent that is connected gets the same text from the tool `guide`, a topic at a time. To connect one: the person runs `npx tomada setup` in a terminal, outside of folders from others, because npx takes settings and programs from the folder it is started in (Windows and Linux for now). Or they use **Settings > Agent** in the app.
 
 In the examples, a line begins with the tool and its arguments follow as JSON. `<hash of talk.mp4>` stands for the hash that `media_import` gave.
 
@@ -370,7 +370,8 @@ Say what a protection does and let the person decide. Never advise switching one
 **Windows: the screen flickers or goes black while playing.** Update the graphics driver first. Then, in **Settings > General**: turn on **Play video without the graphics card** and restart Tomada; if only the preview misbehaves, turn off **Live preview**. With the first one on, HEVC files play only on the timeline and in exports.
 **"This Codex version isn't supported yet".** The app's chat checks each version; the message names those that work. Install one of them, or use Claude Code. Codex in a terminal isn't held to this.
 **`matte_make` or `transcribe` asks for a download.** About 140 MB for cutouts, 0.7 GB for speech, once. Ask, then repeat with the phrase from the refusal. If it was cut off, the same call goes on where it stopped.
-**"cannot run ffmpeg".** With npm: ask, then run `npx tomada ffmpeg --yes`; no restart needed. Otherwise install FFmpeg. The Windows app brings its own.
+**"cannot run ffmpeg".** With npm: ask the person to run `npx tomada setup` again in a terminal of their own, outside the project's folder, then to start you again. Otherwise install FFmpeg. The Windows app brings its own.
+**Never run `npx`, `bunx` or `npm` for Tomada in a project's folder.** They take settings and programs from it before Tomada begins, and a folder from somebody else can hold its own. Ask the person to run the command outside of it.
 **`newer_format`.** A newer Tomada saved this project. Update Tomada; the file is fine. Nothing makes it open in the old one.
 **`effect_not_allowed`.** The project brings an effect from another computer: a small program that draws, with no access to files or the internet. The person allows it in the app if they trust where the project came from. Or set the effect's `bypass`.
 **`not_found` for media.** The file was moved or changed. Ask where it is and `media_import` it from there; same content, same clips.
@@ -378,4 +379,4 @@ Say what a protection does and let the person decide. Never advise switching one
 **`out_of_memory`.** The computer's memory was full. Close other programs, or render a part at a time. If the engine ended with it, connect it again.
 **`unsafe_path`.** The file is outside the folders Tomada may use. Copy it into the workspace.
 
-**Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.
+**Report a problem:** github.com/Timmyy3000/tomada/issues, with the version (**Settings > About**, or `npx tomada --version`, which the person runs outside the project's folder) and the steps. The log is under **Settings > About > Open log folder**; it holds no file names or words from projects. Leave out private footage. Show the person the text before you send anything.

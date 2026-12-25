@@ -2,6 +2,14 @@
 
 [`tomada`](https://www.npmjs.com/package/tomada) brings the engine to an agent with one command. The engine itself is in a package for each system, `@tomada/win32-x64` and `@tomada/linux-x64`, of which npm installs the one that fits. `npm/build.mjs` makes them all; the version is the app's, from `desktop/src-tauri/tauri.conf.json`.
 
+## What setup gives an agent
+
+An agent starts its servers in the project's folder, which can come from anyone, and `npx`, `bunx`, Bun and Node all take something from there. So `tomada setup` copies the engine out of the npm package to `engine-<version>` in Tomada's npm folder (`home()` in `npm/tomada/lib/system.js`), and the agent's settings name that program and FFmpeg by their whole paths. Nothing else runs at start.
+
+- The copy is compared with the package's engine before it gets its name, so half a copy is never used. It is started once before any settings change.
+- Each version has a folder of its own. The next `setup` removes those that no agent's settings name, except the one it just replaced and any that is running. `setup --undo` removes them all, except one that is running, which it names.
+- `npm/test/planted.mjs` starts what `setup` wrote in a folder full of planted files.
+
 ## With every release
 
 1. **Publish the app's release on GitHub first,** and have `main` on its commit. The package names the installer with its hash.
