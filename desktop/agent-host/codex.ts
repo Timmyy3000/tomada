@@ -287,8 +287,12 @@ export class CodexProvider implements AgentProvider {
   readonly id = "codex" as const;
   constructor(
     private readonly start: () => CodexProcess,
-    readonly installed = true,
+    private readonly found: () => boolean = () => true,
   ) {}
+
+  get installed(): boolean {
+    return this.found();
+  }
 
   /** Says hello to a started app-server, and refuses a version Tomada wasn't checked with. */
   private async greet(peer: RpcPeer): Promise<void> {

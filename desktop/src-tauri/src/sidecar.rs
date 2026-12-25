@@ -49,10 +49,13 @@ impl Sidecars {
         Self { next: Mutex::new(0), children: Mutex::new(HashMap::new()), agent_env: std::env::vars_os().collect() }
     }
 
-    fn agent_env(&self) -> Vec<(OsString, OsString)> {
+    /// The environment a provider's program runs in, wherever it was installed since.
+    pub fn agent_env(&self) -> Vec<(OsString, OsString)> {
         #[cfg(target_os = "macos")]
         return crate::mac::with_shell(&self.agent_env);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        return crate::chat::with_their_folders(self.agent_env.clone());
+        #[cfg(not(any(windows, target_os = "macos")))]
         self.agent_env.clone()
     }
 }

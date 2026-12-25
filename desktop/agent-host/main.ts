@@ -43,14 +43,16 @@ if (!root || problem) {
   process.exit(2);
 }
 
+/** Both are looked for each time: people install them while Tomada runs, from the chat's own setup. */
+
 /** The installed Claude: claude on PATH (TOMADA_CLAUDE in development). Never the SDK's own copy. */
-const claudeExe = devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
+const claudeExe = () => devEnv("TOMADA_CLAUDE") ?? onPath(windows ? ["claude.exe", "claude.cmd"] : ["claude"]);
 
 /** The installed Codex: TOMADA_CODEX, or codex on PATH. */
-const codexExe = devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
+const codexExe = () => devEnv("TOMADA_CODEX") ?? onPath(windows ? ["codex.exe", "codex.cmd"] : ["codex"]);
 
 function startCodex(): CodexProcess {
-  const exe = codexExe ?? "codex";
+  const exe = codexExe() ?? "codex";
   // An npm install is a .cmd shim, which only a shell runs: quoted, for a path with spaces. The arguments are fixed.
   const shim = windows && exe.toLowerCase().endsWith(".cmd");
   const child = spawn(shim ? `"${exe}"` : exe, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], shell: shim, windowsHide: true });
@@ -84,7 +86,7 @@ const out = (o: HostOutput) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const bridge = new McpBridge(out);
 await bridge.listen();
 const host = new AgentHost(
-  { claude: new ClaudeProvider(query, devEnv("TOMADA_CLAUDE_BUNDLED") === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, codexExe !== null) },
+  { claude: new ClaudeProvider(query, devEnv("TOMADA_CLAUDE_BUNDLED") === "1" ? undefined : claudeExe), codex: new CodexProvider(startCodex, () => codexExe() !== null) },
   out,
   // Each session gets its own endpoint from the bridge.
   { cwd: root, mcp: null },
