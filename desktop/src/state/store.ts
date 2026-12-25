@@ -215,6 +215,8 @@ export interface EditorState {
   recents: RecentProject[];
   /** Nothing was done here yet: Home asks what to do first. Never for someone who has opened a film or set up the chat. */
   firstStart: boolean;
+  /** Opens the sample film; absent where there is none (the browser). */
+  openSample?: () => Promise<void>;
   skipFirstStart(): void;
   homeError: string | null;
   lastImport: ImportResult | null;
@@ -1127,6 +1129,24 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       engineEpoch: 0,
       recents: [],
       firstStart: !!client.chatProgram && saved(FIRST_KEY) === null && saved(PROVIDERS_KEY) === null,
+      ...(client.sampleProject
+        ? {
+            openSample: async () => {
+              if (get().busy) return;
+              let id: Id;
+              try {
+                id = await client.sampleProject!();
+              } catch (e) {
+                const why = plainError(e).text;
+                return get().screen === "home" ? set({ homeError: why }) : get().notify(why);
+              }
+              await get().openProject(id);
+              // From another film: what went wrong would be said on Home alone.
+              const { homeError, screen, notify } = get();
+              if (homeError && screen === "editor") notify(homeError);
+            },
+          }
+        : {}),
       skipFirstStart: () => {
         save(FIRST_KEY, "skipped");
         set({ firstStart: false });

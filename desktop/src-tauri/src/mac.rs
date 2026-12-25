@@ -46,6 +46,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .build()?;
     let window = SubmenuBuilder::new(app, "Window").minimize().maximize().separator().fullscreen().build()?;
     let help = SubmenuBuilder::new(app, "Help")
+        .item(&MenuItem::with_id(app, "help-sample", "Sample Film", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "help-chat", "Set Up the Chat…", true, None::<&str>)?)
         .item(&MenuItem::with_id(app, "help-shortcuts", "Keyboard Shortcuts", true, None::<&str>)?)
         .separator()

@@ -31,6 +31,7 @@ function fakeHost(over: Partial<Host> = {}): Host {
     pickProjectFolder: async () => null,
     useForNewProjects: async () => {},
     folderProblem: async () => null,
+    sampleFilm: async () => "/docs/Tomada/Paper boat/Paper boat.toma",
     showWorkspace: async () => {},
     revealPath: async () => {},
     playVideo: async () => {},

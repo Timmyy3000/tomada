@@ -5,7 +5,8 @@ import { Button } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
 import { openPage, type Page } from "../../adapter/host/host";
 import { COMPUTER, isMac } from "../../platform";
-import { useEditorApi, type AgentProviderId } from "../../state/store";
+import { isSample } from "../agent/FourThings";
+import { useEditor, useEditorApi, type AgentProviderId } from "../../state/store";
 import { closeChatSetup, useChatSetup, type SetupFrom } from "./store";
 import styles from "./ChatSetup.module.css";
 
@@ -67,6 +68,8 @@ const ENTER = isMac ? "Return" : "Enter";
 
 function ChatSetup({ from }: { from: SetupFrom }) {
   const api = useEditorApi();
+  const sample = useEditor((s) => s.openSample);
+  const inSample = useEditor((s) => isSample(s.project));
   const [who, setWho] = useState<AgentProviderId>(from.provider ?? "claude");
   const [step, setStep] = useState<Step>(from.provider ? "sign" : "choose");
   const [found, setFound] = useState<Partial<Record<AgentProviderId, ChatProgram>>>({});
@@ -316,9 +319,21 @@ function ChatSetup({ from }: { from: SetupFrom }) {
         </>
       ),
       foot: (
-        <Button variant="primary" onClick={finish}>
-          Done
-        </Button>
+        <>
+          {sample && !inSample && (
+            <Button
+              onClick={() => {
+                closeChatSetup();
+                void sample();
+              }}
+            >
+              Try it on the sample film
+            </Button>
+          )}
+          <Button variant="primary" onClick={finish}>
+            Done
+          </Button>
+        </>
       ),
     },
   };

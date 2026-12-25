@@ -112,6 +112,7 @@ describe.skipIf(!BIN)("a project in a folder inside the workspace (TOMADA_MCP)",
       pickProjectFolder: async () => null,
       useForNewProjects: async () => {},
       folderProblem: async () => null,
+      sampleFilm: async () => "/docs/Tomada/Paper boat/Paper boat.toma",
     };
     return withProjectsAnywhere(await client(root), root, client, host, newFolder);
   };

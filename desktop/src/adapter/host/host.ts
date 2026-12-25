@@ -141,9 +141,9 @@ export const openReleasePage = (version: string): Promise<void> => ask("open_rel
 /** Pages of the chat's providers, and our form for a bug (src-tauri/src/help.rs, which knows their addresses). */
 export type Page = "claude-plans" | "claude-help" | "codex-plans" | "codex-help" | "report";
 /** A Mac's own Help menu asks for one of the app's windows. */
-export const onHelpMenu = (then: (what: "chat" | "shortcuts") => void): (() => void) => {
+export const onHelpMenu = (then: (what: "sample" | "chat" | "shortcuts") => void): (() => void) => {
   if (!isTauri()) return () => {};
-  const on = import("@tauri-apps/api/event").then(({ listen }) => listen<"chat" | "shortcuts">("tomada://help", (e) => then(e.payload)));
+  const on = import("@tauri-apps/api/event").then(({ listen }) => listen<"sample" | "chat" | "shortcuts">("tomada://help", (e) => then(e.payload)));
   return () => void on.then((off) => off());
 };
 export const openPage = (name: Page): Promise<void> => ask("open_page", { name });
@@ -400,6 +400,8 @@ export async function onClosing(save: () => Promise<void>): Promise<() => void> 
 export interface Host {
   isTauri(): boolean;
   defaultWorkspace(): Promise<string>;
+  /** The full path of the sample film's project, put there first if it wasn't. */
+  sampleFilm(): Promise<string>;
   ensureWorkspace(root: string): Promise<void>;
   pickWorkspace(): Promise<string | null>;
   pickMedia(): Promise<string[]>;
@@ -438,6 +440,7 @@ export interface Host {
 export const host: Host = {
   isTauri,
   defaultWorkspace,
+  sampleFilm: () => ask("sample_film"),
   ensureWorkspace,
   pickWorkspace,
   pickMedia,

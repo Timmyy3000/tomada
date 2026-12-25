@@ -42,6 +42,7 @@ export function Home() {
   const defaultFolder = useEditor((s) => s.client.defaultFolder);
   const canReveal = useEditor((s) => !!s.client.revealPath);
   const firstStart = useEditor((s) => s.firstStart);
+  const sample = useEditor((s) => s.openSample);
   const agent = useEditor((s) => s.agentProviders.claude.connected || s.agentProviders.codex.connected);
 
   const [query, setQuery] = useState("");
@@ -387,11 +388,19 @@ export function Home() {
                   Open project
                 </Button>
               </div>
-              {!agent && (
+              {(sample || !agent) && (
                 <div className={styles.agent}>
-                  <Button variant="quiet" onClick={() => openChatSetup()}>
-                    Set up the chat
-                  </Button>
+                  {sample && (
+                    <Button variant="quiet" onClick={() => void sample()}>
+                      Try the sample film
+                    </Button>
+                  )}
+                  {sample && !agent && <span aria-hidden>·</span>}
+                  {!agent && (
+                    <Button variant="quiet" onClick={() => openChatSetup()}>
+                      Set up the chat
+                    </Button>
+                  )}
                 </div>
               )}
             </section>

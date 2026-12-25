@@ -13,7 +13,7 @@ import { KeptPictures, laterFrame } from "./keptPictures";
  * (src-tauri/src/projects.rs): here is only the routing.
  */
 
-export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "projectRooted" | "rootProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder" | "pickProjectFolder" | "useForNewProjects" | "folderProblem">;
+export type ProjectsHost = Pick<Host, "openChosenProject" | "recentProjects" | "forgetProject" | "restoreProject" | "projectRooted" | "rootProject" | "newProjectsFolder" | "pickNewProjectsFolder" | "resetNewProjectsFolder" | "pickProjectFolder" | "useForNewProjects" | "folderProblem" | "sampleFilm">;
 
 /** Folder clients kept once nothing shows them, for their chats, unfinished work and a quick way back. */
 const KEPT = 3;
@@ -168,6 +168,13 @@ class Projects {
     // Its media will be found from here, wherever new projects go later.
     if (this.base.projectAt(path) !== null) await this.host.rootProject(path, true, true);
     return this.named(project, path);
+  }
+
+  async sampleProject(): Promise<Id> {
+    const path = await this.host.sampleFilm();
+    // Its media lies beside it.
+    await this.host.rootProject(path, true, true);
+    return path;
   }
 
   private named(project: Project, path: string): Project {

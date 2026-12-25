@@ -1,0 +1,110 @@
+import { useEffect, useState } from "react";
+import { ArrowUp, ChevronDown, ChevronRight, Circle, CircleCheck } from "lucide-react";
+import film from "../../../sample/film.json";
+import { Button } from "../../components/Button";
+import { agentWorking } from "../../domain/agent";
+import type { Project } from "../../domain/types";
+import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
+import { openChatSetup } from "../chat-setup/store";
+import styles from "./FourThings.module.css";
+
+/** The sample film, wherever its copy lies and whatever it is called now: by the file of its first scene. */
+export const isSample = (p: Project | null): boolean => !!p?.media.some((m) => m.id === film.first);
+
+const BY_HAND = "Drag the end of the first clip to make it shorter";
+/** Each works on this film without the speech model: its words came with it (sample/make/film.py tries them so). */
+export const SENTENCES = ["Cut the pauses and the ums", "Add captions", "Make the title bigger and red"];
+
+const KEY = "tomada.sample";
+const kept = (): string[] => {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+    return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Its first scene is one clip still, and ends sooner than it did. */
+const trimmed = (p: Project) => {
+  const own = p.sequence.clips.filter((c) => c.assetId === film.first && c.trackId.includes("v"));
+  return own.length === 1 && own[0]!.duration < film.frames;
+};
+
+/** At the top of the sample film's chat: one thing to do by hand, and three sentences to click. */
+export function FourThings() {
+  const api = useEditorApi();
+  const project = useEditor((s) => s.project)!;
+  const connected = useEditor((s) => s.connection?.status === "connected");
+  const chats = useEditor((s) => s.chats);
+  const working = useEditor((s) => agentWorking(selectActiveChat(s)?.messages ?? []));
+  const [done, setDone] = useState(kept);
+  const [open, setOpen] = useState(true);
+
+  // Done stays done, though it is undone in the film or another chat is opened.
+  useEffect(() => {
+    const now = new Set(done);
+    if (trimmed(project)) now.add(BY_HAND);
+    for (const { messages } of chats) messages.forEach((m, i) => m.role === "user" && SENTENCES.includes(m.text) && (messages[i + 1]?.activity?.edits ?? 0) > 0 && now.add(m.text));
+    if (now.size === done.length) return;
+    setDone([...now]);
+    try {
+      localStorage.setItem(KEY, JSON.stringify([...now]));
+    } catch {
+      // Storage refused: known for this run.
+    }
+  }, [project, chats, done]);
+
+  const ask = (text: string) => {
+    const s = api.getState();
+    // What is being written stays for the next request.
+    const draft = selectActiveChat(s)?.draft ?? "";
+    s.setDraft(text);
+    void s.send();
+    s.setDraft(draft);
+  };
+  const Arrow = open ? ChevronDown : ChevronRight;
+  return (
+    <section className={styles.four} aria-labelledby="four-things">
+      <h3 id="four-things" className={styles.head}>
+        <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          Four things to try
+          {done.length > 0 && <span className={styles.count}>{done.length === 4 ? "All done" : `${done.length} done`}</span>}
+          <Arrow size={15} aria-hidden />
+        </button>
+      </h3>
+      {open && (
+        <>
+          <p>{connected ? "Do the first by hand. Click a sentence and the chat does it." : "The first works right away. The sentences need the chat."}</p>
+          <ul>
+            <li data-done={done.includes(BY_HAND) || undefined}>
+              <span className={styles.thing}>
+                <Mark done={done.includes(BY_HAND)} />
+                <span>
+                  {BY_HAND}
+                  {!done.includes(BY_HAND) && <small>On the timeline</small>}
+                </span>
+              </span>
+            </li>
+            {SENTENCES.map((t) => (
+              <li key={t} data-done={done.includes(t) || undefined}>
+                <button type="button" className={styles.thing} disabled={!connected || working} onClick={() => ask(t)}>
+                  <Mark done={done.includes(t)} />
+                  <span>“{t}”</span>
+                  <ArrowUp size={15} className={styles.send} aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {!connected && (
+            <Button variant="primary" onClick={() => openChatSetup()}>
+              Set up the chat
+            </Button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+const Mark = ({ done }: { done: boolean }) => (done ? <CircleCheck size={20} strokeWidth={1.6} className={styles.done} aria-label="Done" /> : <Circle size={20} strokeWidth={1.5} className={styles.open} aria-hidden />);

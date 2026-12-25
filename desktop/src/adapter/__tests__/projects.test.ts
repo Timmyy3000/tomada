@@ -59,6 +59,7 @@ function setup(over: Partial<ProjectsHost> = {}, newFolder: string | null = null
     pickProjectFolder: async () => "F:\\client",
     useForNewProjects: vi.fn(async () => {}),
     folderProblem: async () => null,
+    sampleFilm: async () => "/docs/Tomada/Paper boat/Paper boat.toma",
     ...over,
   };
   return { base, opened, open, host, client: withProjectsAnywhere(base.client, WORK, open, host, newFolder) as TomadaClient & { close(): void } };
@@ -171,6 +172,14 @@ describe("projects anywhere", () => {
   const CLIENTS = `${WORK}\\Clients`;
   const ONE = `${CLIENTS}\\one.toma`;
   const chosen = { recentProjects: async () => [{ path: ONE, opened: 9, present: true }, { path: `${WORK}\\here.toma`, opened: 8, present: true }] };
+
+  it("opens the sample film with the engine of its own folder, where its media lies, though it is in the workspace", async () => {
+    const FILM = `${WORK}\\Paper boat\\Paper boat.toma`;
+    const { client, open, base } = setup({ sampleFilm: async () => FILM });
+    await client.openProject(await client.sampleProject!());
+    expect(open).toHaveBeenCalledWith(`${WORK}\\Paper boat`);
+    expect(base.calls.some((x) => x[0] === "openProject")).toBe(false);
+  });
 
   it("keeps a project made in a folder inside the workspace on Home, with the engine of that folder, also after a restart", async () => {
     const roots = new Map<string, boolean>();

@@ -1,0 +1,18 @@
+/* The sample film's list, at the top of its chat. */
+.four { flex: none; padding: var(--space-4) 20px var(--space-16); }
+.head { margin: 0; font-size: 18px; line-height: 24px; font-weight: var(--weight-semibold); }
+.head button { display: flex; align-items: center; gap: var(--space-8); width: 100%; padding: 0; border: 0; border-radius: var(--radius-small); background: none; color: inherit; font: inherit; text-align: start; }
+.head svg { flex: none; margin-inline-start: auto; color: var(--color-text-dim); }
+.count { color: var(--color-ok); font-size: var(--type-ui-size); font-weight: var(--weight-medium); }
+.four p { margin: 4px 0 0; color: var(--color-text-muted); font-size: 13.5px; line-height: 20px; }
+.four ul { display: flex; flex-direction: column; gap: 2px; margin: var(--space-12) -10px 0; padding: 0; list-style: none; }
+.thing { display: flex; align-items: flex-start; gap: 11px; width: 100%; box-sizing: border-box; padding: 10px; border: 0; border-radius: 10px; background: none; color: var(--color-text); font: inherit; font-size: 13.5px; line-height: 20px; text-align: start; }
+.thing > svg { flex: none; }
+.thing small { display: block; color: var(--color-text-muted); font-size: 12.5px; line-height: 18px; }
+button.thing:hover:enabled { background: var(--color-hover); }
+button.thing:disabled { color: var(--color-text-muted); }
+[data-done] .thing { color: var(--color-text-dim); }
+.open, .send { color: var(--color-text-dim); }
+.done { color: var(--color-ok); }
+.send { align-self: center; margin-inline-start: auto; }
+.four > button { margin-top: 14px; }

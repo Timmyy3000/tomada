@@ -61,6 +61,40 @@ it("is over once the chat was set up", () => {
   expect(first()).toBeNull();
 });
 
+describe("The sample film", () => {
+  /** The desktop app with the sample film, which is put there when it is asked for. */
+  const withSample = (sampleProject: () => Promise<string>) => {
+    const client = Object.assign(new FixtureClient(), { chatProgram: async () => ({ installed: false, signedIn: null }), listRecents: async () => [], sampleProject });
+    const store = createEditorStore(client);
+    render(
+      <StoreContext.Provider value={store}>
+        <Home />
+      </StoreContext.Provider>,
+    );
+    return { store, user: userEvent.setup({ delay: null }) };
+  };
+
+  it("opens from the first start, and from Home and Help after it", async () => {
+    const asked = vi.fn(async () => "p-walkthrough");
+    const { store, user } = withSample(asked);
+    await user.click(screen.getByRole("button", { name: "Open the sample film" }));
+    await waitFor(() => expect(store.getState().project?.id).toBe("p-walkthrough"));
+    act(() => store.getState().goHome());
+    await user.click(await screen.findByRole("button", { name: "Try the sample film" }));
+    await waitFor(() => expect(store.getState().screen).toBe("editor"));
+    act(() => store.getState().goHome());
+    await user.click(screen.getByRole("button", { name: "Help" }));
+    await user.click(screen.getByRole("menuitem", { name: "Sample film" }));
+    await waitFor(() => expect(asked).toHaveBeenCalledTimes(3));
+  });
+
+  it("says why when it can't be written", async () => {
+    const { user } = withSample(() => Promise.reject(new Error("The sample film couldn’t be written. The disk is full.")));
+    await user.click(screen.getByRole("button", { name: "Open the sample film" }));
+    expect(await screen.findByText(/The disk is full/)).toBeInTheDocument();
+  });
+});
+
 describe("Help on Home", () => {
   it("leads to the chat's setup, the shortcuts and our form for a bug", async () => {
     const { user } = start();

@@ -142,6 +142,7 @@ export function ProjectMenu() {
     {
       label: "Help",
       items: [
+        ...(help.sample ? [{ label: "Sample film", run: help.sample }] : []),
         { label: "Set up the chat", run: help.chat },
         "separator",
         { label: "Keyboard shortcuts", keys: "?", run: help.shortcuts },

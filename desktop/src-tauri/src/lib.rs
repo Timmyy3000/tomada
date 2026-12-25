@@ -22,6 +22,7 @@ mod outside;
 mod preview;
 mod projects;
 mod reveal;
+mod sample;
 mod scraps;
 mod session;
 mod sidecar;
@@ -412,7 +413,8 @@ pub fn run() {
             usage::usage,
             usage::usage_done,
             chat::chat_program,
-            help::open_page
+            help::open_page,
+            sample::sample_film
         ]))
         .build(context)
         .expect("error while running Tomada")

@@ -7,6 +7,7 @@ import type { AgentConnection, Chat, ChatMessage } from "../../domain/types";
 import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { openChatSetup } from "../chat-setup/store";
 import { AgentTurn, changedNothing } from "./AgentTurn";
+import { FourThings, isSample } from "./FourThings";
 import { Answer } from "./Answer";
 import { Composer } from "./Composer";
 import { describeTarget } from "./references";
@@ -251,10 +252,12 @@ function ChatName({ title, onDone }: { title: string; onDone: (title: string | n
 export function AgentPanel() {
   const chat = useEditor(selectActiveChat);
   const connection = useEditor((s) => s.connection);
+  const sample = useEditor((s) => isSample(s.project));
   const draftRef = useRef<HTMLTextAreaElement>(null);
   if (!chat) return <div className={styles.panel} />;
   return (
     <div className={styles.panel}>
+      {sample && <FourThings />}
       <Thread key={`thread-${chat.id}`} messages={chat.messages} draftRef={draftRef} connection={connection} />
       <Composer key={chat.id} draftRef={draftRef} />
     </div>
@@ -424,6 +427,7 @@ function useReadingPlace(messages: ChatMessage[]) {
 function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; draftRef: RefObject<HTMLTextAreaElement | null>; connection: AgentConnection | null }) {
   const api = useEditorApi();
   const fps = useEditor((s) => s.project?.sequence.fps ?? 30);
+  const sample = useEditor((s) => isSample(s.project));
   const { viewport, onScroll, more, toEnd } = useReadingPlace(messages);
   const drafting = useEditor((s) => {
     const c = selectActiveChat(s);
@@ -434,7 +438,8 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
     return (
       <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={viewport} data-testid="agent-thread">
         {connection?.status === "demo" && <DemoNote />}
-        {connection?.status === "disconnected" ? <SetUp /> : <NewChat draftRef={draftRef} />}
+        {/* The sample film has its own list, above. */}
+        {sample ? null : connection?.status === "disconnected" ? <SetUp /> : <NewChat draftRef={draftRef} />}
         <SignedOut />
       </OverlayScroll>
     );

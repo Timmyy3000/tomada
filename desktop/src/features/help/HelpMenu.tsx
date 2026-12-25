@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useState } from "react";
-import { Bug, CircleQuestionMark, ExternalLink, Keyboard, MessageSquare } from "lucide-react";
+import { Bug, CircleQuestionMark, ExternalLink, Keyboard, MessageSquare, Play } from "lucide-react";
 import { onHelpMenu, openPage } from "../../adapter/host/host";
 import { IconButton } from "../../components/Button";
 import { Menu, MenuItem, MenuSeparator } from "../../components/Menu";
 import { Popover } from "../../components/Popover";
-import { useEditorApi } from "../../state/store";
+import { useEditor, useEditorApi } from "../../state/store";
 import { openChatSetup } from "../chat-setup/store";
 
 /** What Help offers, on Home and in the project's menu. A Mac has it in the menu bar too (src-tauri/src/mac.rs). */
 export function useHelp() {
   const api = useEditorApi();
+  const sample = useEditor((s) => s.openSample);
   return {
+    sample: sample && (() => void sample()),
     chat: () => openChatSetup(),
     shortcuts: () => api.getState().openShortcuts(),
     report: () =>
@@ -44,6 +46,11 @@ export function HelpMenu() {
       }
     >
       <Menu label="Help">
+        {help.sample && (
+          <MenuItem icon={<Play size={16} />} onClick={then(help.sample)}>
+            Sample film
+          </MenuItem>
+        )}
         <MenuItem icon={<MessageSquare size={16} />} onClick={then(help.chat)}>
           Set up the chat
         </MenuItem>
@@ -61,7 +68,7 @@ export function HelpMenu() {
 
 /** The Mac's own Help menu, wherever the person is. */
 export function HelpFromMenuBar() {
-  const { chat, shortcuts } = useHelp();
-  useEffect(() => onHelpMenu((what) => (what === "chat" ? chat() : shortcuts())));
+  const { sample, chat, shortcuts } = useHelp();
+  useEffect(() => onHelpMenu((what) => (what === "sample" ? sample?.() : what === "chat" ? chat() : shortcuts())));
   return null;
 }

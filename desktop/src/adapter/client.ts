@@ -343,6 +343,8 @@ export interface TomadaClient {
 
   /** The agent the editor can use for a project: the providers installed, as models. */
   agentConnection(projectId?: Id): Promise<AgentConnection>;
+  /** Desktop app: puts the sample film with the person's films, unless it is there, and says which project it is. */
+  sampleProject?(): Promise<Id>;
   /** Desktop app: whether Claude Code or Codex is on this computer, and signed in. Needs no project. Absent: the chat can't be set up here. */
   chatProgram?(provider: "claude" | "codex"): Promise<ChatProgram>;
   /** The models a provider offers this user (its own list); null when it couldn't say. */
