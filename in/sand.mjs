@@ -245,7 +245,7 @@ const S = {
     fs.writeFileSync(h + "\\config.toml", 'openai_base_url = "http://127.0.0.1:8765/v1"\nchatgpt_base_url = "http://127.0.0.1:8765/backend-api"\n');
     spawn("C:\\in\\node.exe", ["C:\\in\\model.mjs", project, id, words], { detached: true, stdio: "ignore" }).unref();
     await sleep(1500);
-    return execSync('"C:\\in\\codex\\bin\\codex.exe" --version', { encoding: "utf8" }).trim();
+    return execSync("codex --version", { encoding: "utf8" }).trim();
   },
   /** Connects Codex in Settings, then one turn in the chat. */
   chat: async (words) => {
@@ -273,6 +273,10 @@ const S = {
     const box = d.getByRole("region", { name: new RegExp("^Tomada " + version.replaceAll(".", "\\.")) }), t = await text(d), said = (await box.count()) ? `${await text(box)} [buttons: ${(await box.getByRole("button").allInnerTexts()).join(", ")}; links: ${(await box.getByRole("link").allInnerTexts()).join(", ")}]` : "NO BOX";
     await p.keyboard.press("Escape"); await wait(500); await p.unroute("https://api.github.com/**/releases*"); return `${t.match(/Tomada Nightly[^|]*\|[^|]*/)?.[0]}; the box: ${said}; the gear: ${await p.getByRole("button", { name: /^Settings/ }).first().getAttribute("aria-label")}`;
   },
+  /** A film as a double-click in Explorer opens it: Explorer starts Tomada, in the film's folder. */
+  openby: async (path) => { spawn("C:\\Windows\\explorer.exe", [path.replaceAll("/", "\\")], { detached: true, stdio: "ignore", cwd: "C:\\Windows" }).unref(); await attach(); await editor(); await wait(6000); await shot("openby"); return (await text()).slice(0, 120); },
+  /** What the marks lying in the film's folder have left. */
+  marks: async () => { const f = "C:/out/marks.txt", t = fs.existsSync(f) ? fs.readFileSync(f, "utf8").trim().split(/\s+/) : []; fs.rmSync(f, { force: true }); return t.length ? "STARTED from the film's folder: " + [...new Set(t)].map((k) => `${k} ${t.filter((x) => x === k).length} times`).join(", ") : "nothing from the film's folder was started"; },
   /** What the page's policy blocked since the start. */
   policy: async () => p.evaluate(() => JSON.stringify([...new Set(window.__pol)])),
   /** That the policy is in force: what it must stop, and an engine address on this machine, which it must let through (it answers 404 without CORS). */
@@ -546,14 +550,14 @@ const pick = (to) => execSync(`powershell -NoProfile -ExecutionPolicy Bypass -Fi
     const h = process.env.USERPROFILE + "\\.claude"; fs.mkdirSync(h, { recursive: true });
     fs.writeFileSync(h + "\\settings.json", JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:8766", ANTHROPIC_API_KEY: "sk-ant-made-up", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } }));
     spawn("C:\\in\\node.exe", ["C:\\in\\claudemodel.mjs", project, end], { detached: true, stdio: "ignore" }).unref(); await sleep(1500);
-    return execSync('"C:\\in\\claude\\claude.exe" --version', { encoding: "utf8" }).trim();
+    return execSync("claude --version", { encoding: "utf8" }).trim();
   },
   /** Connects Claude Code, one turn that exports for more than a minute, and disconnects it again, so that Codex is the one after. */
   chatlong: async (folder) => {
     const set = async (name) => { await p.keyboard.press("Control+,"); await wait(700); await p.getByRole("dialog").getByText("Agent", { exact: true }).first().click(); await wait(800); const b = p.getByRole("button", { name, exact: true }); if (await b.count()) await b.click(); await wait(800); const t = await text(p.getByRole("dialog").first()); await p.keyboard.press("Escape"); await wait(500); return t.slice(-200); };
     await set("Disconnect Codex"); const state = await set("Connect Claude Code"), panel = p.locator("aside[aria-label='Right panels']"), f = folder + "/exports/chat-long.mp4"; fs.mkdirSync(folder + "/exports", { recursive: true }); fs.rmSync(f, { force: true });
     await p.getByRole("tab", { name: "Agent" }).first().click(); await wait(2500); await panel.getByRole("textbox").last().click(); await p.keyboard.type("Export the film"); await p.keyboard.press("Enter"); const t = Date.now();
-    while (Date.now() - t < 660000 && !/film is exported|broke off|went wrong|try again/i.test(await text(panel))) await wait(1000);
+    while (Date.now() - t < 150000 && !/film is exported|broke off|went wrong|try again/i.test(await text(panel))) await wait(1000);
     const s = Math.round((Date.now() - t) / 1000); await wait(1500); await shot("chatlong"); const said = (await text(panel)).slice(0, 420); await set("Disconnect Claude Code");
     return `${s} s${s < 61 ? " (TOO SHORT to prove anything)" : ""}; file: ${fs.existsSync(f) ? fs.statSync(f).size + " bytes" : "none"}; settings: ${state}; panel: ${said}`;
   },
