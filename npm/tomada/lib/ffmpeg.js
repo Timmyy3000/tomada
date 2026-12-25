@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { words } from "./main.js";
 import { ask, download, exe, home, megabytes, onPath, SYSTEM } from "./system.js";
@@ -54,7 +54,8 @@ const pair = (dir) => ({ ffmpeg: join(dir, exe("ffmpeg")), ffprobe: join(dir, ex
 /** Whether these two programs run and can do what Tomada needs. What they lack, or null. */
 export async function lacks({ ffmpeg, ffprobe }) {
   if (!ffmpeg || !ffprobe) return "it isn't installed";
-  const options = { timeout: 15000, windowsHide: true, maxBuffer: 8 << 20 };
+  // In its own folder: it can look for parts of itself in the one it is started in, which is the project's here.
+  const options = { cwd: dirname(ffmpeg), timeout: 15000, windowsHide: true, maxBuffer: 8 << 20 };
   try {
     const [{ stdout }] = await Promise.all([run(ffmpeg, ["-hide_banner", "-encoders"], options), run(ffprobe, ["-version"], options)]);
     const has = new Set(stdout.split("\n").map((line) => line.trim().split(/\s+/)[1]));

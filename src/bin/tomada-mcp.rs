@@ -98,6 +98,9 @@ const USAGE: &str = "usage: tomada-mcp [--root <workspace directory>]... [--file
   --cache-max-bytes   Keep the cache directory at or under this size. Default: 2147483648.";
 
 fn main() {
+    // Before anything else: see there.
+    let began = tomada::folder::leave();
+    let whole = |given: String| tomada::folder::from(began.as_deref(), given.as_ref());
     if std::env::args().nth(1).as_deref() == Some(apart::FLAG) {
         MOST.store(apart::MEMORY, Ordering::Relaxed);
         return apart::serve_checks();
@@ -119,10 +122,10 @@ fn main() {
             "--no-cache" => cache = false,
             "--no-app" => app = false,
             "--live" => (live, cache) = (true, false),
-            "--root" => roots.push(args.next().unwrap_or_else(|| usage()).into()),
-            "--file" => files.push(args.next().unwrap_or_else(|| usage()).into()),
-            "--file-list" => list = Some(args.next().unwrap_or_else(|| usage()).into()),
-            "--cache-dir" => config.dir = Some(args.next().unwrap_or_else(|| usage()).into()),
+            "--root" => roots.push(whole(args.next().unwrap_or_else(|| usage()))),
+            "--file" => files.push(whole(args.next().unwrap_or_else(|| usage()))),
+            "--file-list" => list = Some(whole(args.next().unwrap_or_else(|| usage()))),
+            "--cache-dir" => config.dir = Some(whole(args.next().unwrap_or_else(|| usage()))),
             "--cache-max-bytes" => config.max_bytes = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()),
             _ => usage(),
         }
@@ -132,7 +135,7 @@ fn main() {
         roots = home.as_deref().map(tomada::session::roots).unwrap_or_default();
     }
     if roots.is_empty() {
-        roots.push(".".into());
+        roots.push(whole(".".into()));
     }
     let opened = if cache { Workspace::with_cache(&roots[0], config) } else { Workspace::without_cache(&roots[0]) };
     let opened = opened.and_then(|mut w| {

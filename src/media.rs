@@ -3,7 +3,7 @@
 //! decodes, converts to RGB8 or float PCM, and encodes the result.
 //!
 //! `TOMADA_FFMPEG` and `TOMADA_FFPROBE` name the programs; the defaults are
-//! found on `PATH`.
+//! found on `PATH`, which [`crate::folder`] has cleaned by then.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,9 @@ use serde_json::Value;
 
 use crate::live::budget;
 use crate::contract::{AudioInfo, Code, Error, MediaInfo, Quality, Result, Time, VideoInfo};
+
+/// The variables that name the programs: by a path, or by a name alone, which is looked for on `PATH`.
+pub(crate) const PROGRAMS: &[&str] = &["TOMADA_FFMPEG", "TOMADA_FFPROBE"];
 
 /// Containers `media_import` accepts, by file extension.
 pub const EXTENSIONS: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "wav", "m4a", "mp3", "flac", "aac", "ogg", "png", "jpg", "jpeg", "webp"];
