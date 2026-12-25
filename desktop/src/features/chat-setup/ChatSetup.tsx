@@ -286,7 +286,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
       body: (
         <>
           <h3 tabIndex={-1}>The chat is ready</h3>
-          <p className={styles.fine}>You’re signed in to {maker.account}. Open a film and say what you want in your own words, like:</p>
+          <p className={styles.fine}>You’re signed in to {maker.account}. {api.getState().project ? "Say" : "Open a film and say"} what you want in your own words, like:</p>
           <ul className={styles.says}>
             {["Cut every pause longer than a second", "Make the title bigger", "What would you change in this film?"].map((t) => (
               <li key={t}>{t}</li>
