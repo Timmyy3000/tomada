@@ -727,9 +727,11 @@ impl Marks {
         enc.copy_buffer_to_buffer(&held, 0, &self.read, 0, count as u64 * 8);
     }
 
-    fn report(&self, device: &wgpu::Device, period: f32) {
+    /// `submitted`: the frame they are of, which is there already. The next one is being drawn, and
+    /// waiting for that as well would make the measured render another than the one meant.
+    fn report(&self, device: &wgpu::Device, submitted: wgpu::SubmissionIndex, period: f32) {
         self.read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::Maintain::Wait);
+        let _ = device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
         let bytes = self.read.slice(..).get_mapped_range();
         let ticks: Vec<u64> = bytes.chunks_exact(8).map(|b| u64::from_le_bytes(b.try_into().expect("eight bytes"))).collect();
         let names = self.names.borrow();
@@ -2098,7 +2100,7 @@ impl Renderer {
     fn read(&mut self, flight: Flight) -> Result<Vec<u8>> {
         let clock = crate::timing::start();
         let Flight { width: w, height: h, row, rgba, readback, submitted, mapped, used, marks, files, .. } = flight;
-        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted));
+        let _ = self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(submitted.clone()));
         self.sound()?;
         mapped.recv().map_err(|e| err(e.to_string()))?.map_err(|e| err(format!("map readback: {e}")))?;
         let clock = crate::timing::add("gpu: wait for the frame", clock);
@@ -2115,9 +2117,6 @@ impl Renderer {
             }
         }
         readback.unmap();
-        if let Some(marks) = &marks {
-            marks.report(&self.device, self.queue.get_timestamp_period());
-        }
         let spent = if files.is_empty() { Vec::new() } else { self.told.as_ref().map_or(Ok(Vec::new()), |told| told.answer(&files))? };
         self.pools.push(used);
         if !spent.is_empty() {
@@ -2126,6 +2125,9 @@ impl Renderer {
             self.spent = spent;
         }
         crate::timing::add("cpu: copy the frame out as RGB", clock);
+        if let Some(marks) = &marks {
+            marks.report(&self.device, submitted, self.queue.get_timestamp_period());
+        }
         Ok(rgb)
     }
 }
