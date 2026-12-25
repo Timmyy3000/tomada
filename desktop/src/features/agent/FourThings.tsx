@@ -6,6 +6,7 @@ import { agentWorking } from "../../domain/agent";
 import type { Project } from "../../domain/types";
 import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
 import { openChatSetup } from "../chat-setup/store";
+import { isPictureTrack } from "../timeline/editMath";
 import styles from "./FourThings.module.css";
 
 /** The sample film, wherever its copy lies and whatever it is called now: by the file of its first scene. */
@@ -27,7 +28,8 @@ const kept = (): string[] => {
 
 /** Its first scene is one clip still, and ends sooner than it did. */
 const trimmed = (p: Project) => {
-  const own = p.sequence.clips.filter((c) => c.assetId === film.first && c.trackId.includes("v"));
+  const pictures = new Set(p.sequence.tracks.filter(isPictureTrack).map((t) => t.id));
+  const own = p.sequence.clips.filter((c) => c.assetId === film.first && pictures.has(c.trackId));
   return own.length === 1 && own[0]!.duration < film.frames;
 };
 

@@ -5,6 +5,7 @@ import film from "../../../../sample/film.json";
 import { FixtureClient } from "../../../adapter/fixtureClient";
 import { createEditorStore, StoreContext } from "../../../state/store";
 import { useChatSetup } from "../../chat-setup/store";
+import { isPictureTrack } from "../../timeline/editMath";
 import { AgentPanel } from "../AgentPanel";
 import { SENTENCES } from "../FourThings";
 
@@ -13,9 +14,11 @@ async function setup(connected = true) {
   const store = createEditorStore(new FixtureClient());
   await store.getState().openProject("p-walkthrough");
   const p = store.getState().project!;
-  const clip = { ...p.sequence.clips.find((c) => c.trackId.includes("v"))!, assetId: film.first, start: 0, duration: film.frames };
+  // Its tracks as the engine names them, and its sound beside its picture.
+  const tracks = [{ ...p.sequence.tracks.find(isPictureTrack)!, id: "V1" }, { ...p.sequence.tracks.find((t) => !isPictureTrack(t))!, id: "A1" }];
+  const clips = tracks.map((t) => ({ ...p.sequence.clips[0]!, id: `harbour-${t.id}`, trackId: t.id, assetId: film.first, start: 0, duration: film.frames }));
   store.setState({
-    project: { ...p, media: [{ ...p.media[0]!, id: film.first }, ...p.media], sequence: { ...p.sequence, clips: [clip] } },
+    project: { ...p, media: [{ ...p.media[0]!, id: film.first }, ...p.media], sequence: { ...p.sequence, tracks, clips } },
     connection: connected ? { status: "connected", models: [], installed: { claude: true, codex: false } } : { status: "disconnected", models: [], installed: { claude: false, codex: false } },
   });
   store.getState().newChat();
