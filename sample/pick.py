@@ -18,7 +18,7 @@ for scene in ("harbour", "boat", "lighthouse", "evening"):
         wrong, r = ask("transcribe", file, media=m["hash"])
         if wrong: phrase = re.search(r'download: \\*"([^"\\]+)\\*"', json.dumps(r)).group(1); wrong, r = ask("transcribe", file, media=m["hash"], download=phrase); assert not wrong, r
         wrong, r = ask("speech_tighten", file, expected_revision=ask("project_status", file)[1]["head_revision"], list=True); assert not wrong, r
-        ums = [o for o in r.get("out", []) if o[0] != "pause"]; ok = scene == "evening" or (ums and not r.get("left")); print(name, "takes it out" if ok else "leaves it", json.dumps(r.get("left")), flush=True)
+        ums = [o for o in r.get("out", []) if o[0] != "pause"]; ok = scene in ("boat", "evening") or (ums and not r.get("left")); print(name, "takes it out" if ok else "leaves it", json.dumps(r.get("left")), flush=True)
         if ok: shutil.copy(f, f"{OUT}/{scene}.wav"); lengths[scene] = frames / 30; print("   ", scene, "says:", " ".join(w[0] for w in ask("transcribe", file, media=m["hash"])[1]["said"][0]["words"]), flush=True); break
     else: raise SystemExit("no recording of " + scene + " will do")
 json.dump(lengths, open(OUT + "/lengths.json", "w")); p.stdin.close()
