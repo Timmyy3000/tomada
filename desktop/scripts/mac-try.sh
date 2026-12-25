@@ -93,7 +93,7 @@ best="$(for f in 90 178 179 180 181 182; do echo "$(like $f) dB to frame $f"; do
 check "the fast shot runs at twice the speed" "echo '$best' | head -1 | grep -q 'frame 180$'"
 cp ~/Documents/Tomada/trial/by-the-engine.png "$shots/"
 keys 'key code 53'; sleep 1
-keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Agent; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
+keys 'keystroke "," using command down'; sleep 3; shot settings; ax press Chat; sleep 8; shot settings-agent; ax dump | head -80 > "$shots/ax-agent.txt"
 ax press General; sleep 1; ax press "Live preview"; sleep 1; keys 'key code 53'; sleep 3; shot not-live
 keys 'keystroke space'; sleep 2; shot not-live-playing; keys 'keystroke space'
 check "without the live preview the film shows too" "lit $shots/*not-live-playing.png"
@@ -139,7 +139,7 @@ check "the red button ends it and all it started" "! running && [ \$(grep -c 'To
 
 echo "== 3. again, with Homebrew's"
 rm -rf ~/.local/bin/claude ~/.npm-global; rm -f ~/.zshrc; brew install --quiet --cask claude-code codex 2>&1 | tail -3; ls -l /opt/homebrew/bin/claude /opt/homebrew/bin/codex
-begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using command down'; sleep 2; ax press Agent; sleep 8; shot settings-agent-homebrew; quit
+begin ~/Documents/Tomada/trial/"First film.toma"; keys 'keystroke "," using command down'; sleep 2; ax press Chat; sleep 8; shot settings-agent-homebrew; quit
 echo "== a small screen"
 # The window lies wholly on the screen, under the menu bar.
 placed() {

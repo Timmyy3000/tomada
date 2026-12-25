@@ -101,7 +101,7 @@ const fewerAnimations = () => !!window.matchMedia?.("(prefers-reduced-motion: re
 const count = (n: number) => (n === 1 ? "1 edit" : `${n} edits`);
 
 /** One agent turn: its text as it streams, its questions, and one line for what it does or did. Built only from real events. */
-export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activity: AgentActivity }; onRetry?: (() => void) | undefined }) {
+export function AgentTurn({ message, onRetry, onSignIn }: { message: ChatMessage & { activity: AgentActivity }; onRetry?: (() => void) | undefined; onSignIn?: (() => void) | undefined }) {
   const api = useEditorApi();
   const [open, setOpen] = useState(false);
   const a = message.activity;
@@ -182,7 +182,7 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
         )
       )}
       {a.status === "failed" && (
-        <TurnEnd failed onRetry={onRetry}>
+        <TurnEnd failed onRetry={onRetry} onSignIn={onSignIn}>
           {["Couldn’t finish.", a.error, a.edits > 0 && kept(a.edits)].filter(Boolean).join(" ")}
         </TurnEnd>
       )}
@@ -194,11 +194,16 @@ export function AgentTurn({ message, onRetry }: { message: ChatMessage & { activ
 const kept = (edits: number) => (edits === 1 ? "The edit it made is kept." : `The ${edits} edits it made are kept.`);
 
 /** How a turn, or a request that didn't go out, ended early. */
-export function TurnEnd({ failed = false, onRetry, children }: { failed?: boolean; onRetry?: (() => void) | undefined; children: string }) {
+export function TurnEnd({ failed = false, onRetry, onSignIn, children }: { failed?: boolean; onRetry?: (() => void) | undefined; onSignIn?: (() => void) | undefined; children: string }) {
   return (
     <div className={styles.turnEnd} role={failed ? "alert" : undefined} data-failed={failed || undefined}>
       {failed ? <CircleAlert size={15} aria-hidden /> : <CircleStop size={15} aria-hidden />}
       <span>{children}</span>
+      {onSignIn && (
+        <Button variant="primary" onClick={onSignIn}>
+          Sign in
+        </Button>
+      )}
       {onRetry && <Button onClick={onRetry}>Try again</Button>}
     </div>
   );

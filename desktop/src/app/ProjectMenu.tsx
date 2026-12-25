@@ -25,7 +25,7 @@ type Sub = { label: string; top: number };
 
 const PANELS: [PanelId, string][] = [
   ["media", "Media"],
-  ["agent", "Agent"],
+  ["agent", "Chat"],
   ["properties", "Properties"],
   ["history", "History"],
 ];

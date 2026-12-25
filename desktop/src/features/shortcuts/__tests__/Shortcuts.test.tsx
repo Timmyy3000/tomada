@@ -98,7 +98,7 @@ describe("Keyboard shortcuts sheet", () => {
     for (const g of SHORTCUT_GROUPS) expect(within(dialog).getByRole("heading", { name: g.title })).toBeInTheDocument();
     expect(within(dialog).getByText("Split at playhead").closest("div")).toHaveTextContent("S");
     expect(within(dialog).getByText("Ctrl+wheel")).toBeInTheDocument();
-    expect(within(dialog).getByText("Alt+drag it to the Agent")).toBeInTheDocument();
+    expect(within(dialog).getByText("Alt+drag it to the chat")).toBeInTheDocument();
   });
 });
 

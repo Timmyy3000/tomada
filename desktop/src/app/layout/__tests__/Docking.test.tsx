@@ -96,23 +96,23 @@ describe("rendering the layout", () => {
     const left = screen.getByRole("region", { name: "Left panels" });
     expect(within(left).getByRole("tab", { name: "Media" })).toHaveAttribute("aria-selected", "true");
     const right = screen.getByRole("complementary", { name: "Right panels" });
-    const agent = within(right).getByRole("tab", { name: "Agent" });
+    const agent = within(right).getByRole("tab", { name: "Chat" });
     expect(agent).toHaveAttribute("aria-selected", "true");
     expect(agent).toHaveAttribute("tabindex", "0");
     expect(within(right).getByRole("tab", { name: "Properties" })).toHaveAttribute("tabindex", "-1");
-    const panel = screen.getByRole("tabpanel", { name: "Agent" });
+    const panel = screen.getByRole("tabpanel", { name: "Chat" });
     expect(agent).toHaveAttribute("aria-controls", panel.id);
     expect(screen.queryByRole("tabpanel", { name: "Properties" })).not.toBeInTheDocument();
   });
 
   it("arrow keys switch tabs within a group", async () => {
     const { user } = await setup();
-    screen.getByRole("tab", { name: "Agent" }).focus();
+    screen.getByRole("tab", { name: "Chat" }).focus();
     await user.keyboard("{ArrowRight}");
     expect(screen.getByRole("tab", { name: "Properties" })).toHaveFocus();
     expect(screen.getByRole("tab", { name: "Properties" })).toHaveAttribute("aria-selected", "true");
     await user.keyboard("{Home}");
-    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
   });
 });
 
@@ -122,7 +122,7 @@ describe("panel menu", () => {
     fireEvent.contextMenu(screen.getByRole("tab", { name: "Properties" }));
     await user.click(screen.getByRole("menuitem", { name: "Hide Properties" }));
     expect(screen.queryByRole("tab", { name: "Properties" })).toBeNull();
-    expect(screen.getByRole("tab", { name: "Agent" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
   });
 
   it("offers only Hide, on a right-click on the tab: panels move by dragging (founder, L8)", async () => {
@@ -146,12 +146,12 @@ describe("keeping panels mounted", () => {
     const before = { frame: store.getState().frame, sel: store.getState().selectedClipIds, project: store.getState().project, canUndo: store.getState().canUndo };
     const propsNode = document.querySelector('[data-panel-host="properties"]')!.firstElementChild;
 
-    await menuMove(user, "Agent", "Move to left");
+    await menuMove(user, "Chat", "Move to left");
     expect(screen.getByRole("textbox", { name: "Request" })).toBe(draft);
     expect(draft).toHaveValue("trim the intro");
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     await menuMove(user, "Properties", "Group with Agent");
-    await user.click(screen.getByRole("tab", { name: "Agent" }));
+    await user.click(screen.getByRole("tab", { name: "Chat" }));
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     act(() => useLayout.getState().setCollapsed("left", true));
     act(() => useLayout.getState().reset());
@@ -179,7 +179,7 @@ describe("keeping panels mounted", () => {
     });
     el.scrollTop = 120;
     fireEvent.scroll(el);
-    await menuMove(user, "Agent", "Move to left");
+    await menuMove(user, "Chat", "Move to left");
     expect(within(screen.getByRole("region", { name: "Left panels" })).getByTestId("agent-thread")).toBe(el);
     expect(el.scrollTop).toBe(120);
   });
@@ -194,7 +194,7 @@ describe("keeping panels mounted", () => {
     };
     const agent = scrolled("agent");
     const props = scrolled("properties");
-    await menuMove(user, "Agent", "Move to left");
+    await menuMove(user, "Chat", "Move to left");
     expect(agent.scrollTop).toBe(80);
     await user.click(within(screen.getByRole("menubar", { name: "Editor" })).getByRole("menuitem"));
     await user.click(screen.getByRole("menuitem", { name: "View" }));
@@ -245,7 +245,7 @@ describe("drag to dock", () => {
 
   it("joins a tab group when dropped in the middle or on the tab bar", async () => {
     await setup();
-    drag(screen.getByRole("tab", { name: "Agent" }), [[150, 400]]);
+    drag(screen.getByRole("tab", { name: "Chat" }), [[150, 400]]);
     expect(useDockDrag.getState().drag?.dest).toEqual({ kind: "tab", side: "left", stackIndex: 0 });
     release(150, 400);
     expect(shape()).toEqual({ left: ["media+agent"], right: ["properties"] });
@@ -267,7 +267,7 @@ describe("drag to dock", () => {
   it("dropping where the panel already is previews nothing and changes nothing", async () => {
     await setup();
     const before = layout();
-    drag(screen.getByRole("tab", { name: "Agent" }), [[1200, 400]]);
+    drag(screen.getByRole("tab", { name: "Chat" }), [[1200, 400]]);
     expect(useDockDrag.getState().drag?.dest).toBeNull();
     expect(document.querySelector("[data-dock-preview]")).toBeNull();
     release(1200, 400);
@@ -372,7 +372,7 @@ describe("Media header actions", () => {
     const header = screen.getByRole("tab", { name: "Media" }).closest("[data-dock-header]") as HTMLElement;
     expect(within(header).getByRole("button", { name: "Import" })).toBeInTheDocument();
     // Behind another tab it is hidden along with Media.
-    await menuMove(user, "Agent", "Group with Media");
+    await menuMove(user, "Chat", "Group with Media");
     expect(screen.queryByRole("button", { name: "Import" })).not.toBeInTheDocument();
   });
 
@@ -392,13 +392,13 @@ describe("names and references that follow the layout", () => {
   it("names dividers by what their column holds", async () => {
     const { user } = await setup();
     expect(screen.getByRole("separator", { name: "Resize Media panel" })).toBeInTheDocument();
-    expect(screen.getByRole("separator", { name: "Resize Agent panel" })).toBeInTheDocument();
+    expect(screen.getByRole("separator", { name: "Resize Chat panel" })).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Properties" }));
     expect(screen.getByRole("separator", { name: "Resize Properties panel" })).toBeInTheDocument();
     await menuMove(user, "Properties", "Move to left");
     expect(screen.getByRole("separator", { name: "Resize left panels" })).toBeInTheDocument();
-    expect(screen.getByRole("separator", { name: "Resize Agent panel" })).toBeInTheDocument();
-    await menuMove(user, "Agent", "Move to left");
+    expect(screen.getByRole("separator", { name: "Resize Chat panel" })).toBeInTheDocument();
+    await menuMove(user, "Chat", "Move to left");
     await menuMove(user, "Media", "Move to right");
     expect(screen.getByRole("separator", { name: "Resize Media panel" })).toBeInTheDocument();
     expect(screen.getByRole("separator", { name: "Resize left panels" })).toBeInTheDocument();

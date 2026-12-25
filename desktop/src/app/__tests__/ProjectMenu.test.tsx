@@ -44,7 +44,7 @@ describe("the project menu", () => {
     expect(within(menu("Edit")).getByText("Ctrl+Shift+K")).toBeInTheDocument();
     await user.hover(item("Project", "View"));
     expect(screen.queryByRole("menu", { name: "Edit" })).toBeNull();
-    expect(labels("View")).toEqual(["Media", "Agent", "Properties", "History", "Fit timeline", "Expand viewer", "Theme", "Reset layout"]);
+    expect(labels("View")).toEqual(["Media", "Chat", "Properties", "History", "Fit timeline", "Expand viewer", "Theme", "Reset layout"]);
     await user.hover(item("Project", "Settings"));
     expect(screen.queryByRole("menu", { name: "View" })).toBeNull();
     // The focus was in View: it stays in the menu, so Delete isn't the timeline's.

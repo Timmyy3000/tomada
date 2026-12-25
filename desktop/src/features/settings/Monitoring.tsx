@@ -10,7 +10,7 @@ const PARTS: [UsagePart, string][] = [
   ["window", "Window"],
   ["engine", "Engine"],
   ["video", "Reading and writing video"],
-  ["agent", "Agent chat"],
+  ["agent", "Chat"],
 ];
 
 const percent = (n: number) => (n > 0 && n < 1 ? "Under 1%" : `${Math.round(n)}%`);

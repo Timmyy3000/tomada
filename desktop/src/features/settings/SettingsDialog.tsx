@@ -1,5 +1,5 @@
 import { useEffect, useId, useReducer, useRef, useState } from "react";
-import { Activity, Clapperboard, Info, Keyboard, Palette as PaletteIcon, Search, Sparkles, X } from "lucide-react";
+import { Activity, Clapperboard, Info, Keyboard, MessageSquare, Palette as PaletteIcon, Search, X } from "lucide-react";
 import { COMPUTER } from "../../platform";
 import { Button, IconButton } from "../../components/Button";
 import { DialogFrame } from "../../components/DialogFrame";
@@ -22,7 +22,7 @@ import { REFERENCE_TABS, referenceRows, spacedKey, type ReferenceTab, type Short
 import { relativeDay } from "../home/homeLogic";
 import { Monitoring } from "./Monitoring";
 import { PALETTES, SWATCHES, TILES } from "./palettes";
-import { ClaudeMark, CodexMark } from "./providerMarks";
+import { openChatSetup } from "../chat-setup/store";
 import { dropUpdate, install, learnPossible, look, setAuto, update, useDailyLook, useNewer, useUpdates } from "./updates";
 import styles from "./SettingsDialog.module.css";
 
@@ -54,7 +54,7 @@ export function SettingsHost() {
 
 const PAGES: { id: SettingsPage; label: string; icon: typeof Keyboard }[] = [
   { id: "general", label: "General", icon: PaletteIcon },
-  { id: "providers", label: "Agent", icon: Sparkles },
+  { id: "providers", label: "Chat", icon: MessageSquare },
   { id: "shortcuts", label: "Keyboard shortcuts", icon: Keyboard },
   { id: "monitoring", label: "Monitoring", icon: Activity },
   { id: "about", label: "About", icon: Info },
@@ -454,14 +454,11 @@ function NewProjectsFolder() {
   );
 }
 
-const PROVIDERS: { id: AgentProviderId; mark: typeof CodexMark; install: string }[] = [
-  { id: "claude", mark: ClaudeMark, install: "Install Claude Code from Anthropic" },
-  { id: "codex", mark: CodexMark, install: "Install Codex from OpenAI" },
-];
+const PROVIDERS: AgentProviderId[] = ["claude", "codex"];
 
 /**
  * Settings > Providers (24B, C, M): Tomada uses the providers installed and signed in on this PC, never a key of its
- * own, and never opens a login itself (decision 0041). Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
+ * own, and never opens a login itself (decision 0041): the setup says how. Connecting only lets Tomada use one; disconnecting leaves its CLI signed in.
  */
 function Providers() {
   const installed = useEditor((s) => s.connection?.installed);
@@ -470,7 +467,7 @@ function Providers() {
   return (
     <>
       <ul className={styles.providers}>
-        {PROVIDERS.map(({ id, mark: Mark, install }) => {
+        {PROVIDERS.map((id) => {
           const label = PROVIDER_LABEL[id];
           const { connected, signedOut } = providers[id];
           // Unknown until a project has started the agent host: then only what Tomada itself holds is shown.
@@ -479,9 +476,6 @@ function Providers() {
           const tone = status === "Connected" ? "ok" : status === "Not connected" ? undefined : "warn";
           return (
             <li key={id} className={styles.provider}>
-              <span className={styles.mark}>
-                <Mark size={20} />
-              </span>
               <span className={styles.providerText}>
                 <span className={styles.providerName}>{label}</span>
                 <span className={styles.providerStatus} data-tone={tone}>
@@ -489,13 +483,17 @@ function Providers() {
                 </span>
               </span>
               {missing ? (
-                <span className={styles.note}>{install}</span>
+                <Button aria-label={`Set up ${label}`} onClick={() => openChatSetup({ provider: id })}>
+                  Set up
+                </Button>
               ) : !connected ? (
                 <Button aria-label={`Connect ${label}`} onClick={() => setConnected(id, true)}>
                   Connect
                 </Button>
               ) : signedOut ? (
-                <span className={styles.note}>Sign in with the {label} CLI</span>
+                <Button aria-label={`Sign in to ${label}`} onClick={() => openChatSetup({ provider: id })}>
+                  Sign in
+                </Button>
               ) : (
                 <>
                   <span id={`${id}-only`} className={styles.note}>
@@ -510,7 +508,7 @@ function Providers() {
           );
         })}
       </ul>
-      <p className={styles.lead}>Connect a provider here. Choose its model in the Agent panel.</p>
+      <p className={styles.lead}>The chat works with the ones connected here. Choose the model in the chat.</p>
     </>
   );
 }

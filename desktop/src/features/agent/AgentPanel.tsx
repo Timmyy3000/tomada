@@ -1,11 +1,10 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ArrowDown, AudioLines, Check, CircleAlert, Ellipsis, Info, MessageSquare, MessagesSquare, Pencil, Plus, Scissors, Search } from "lucide-react";
-import { COMPUTER } from "../../platform";
 import { Button, IconButton } from "../../components/Button";
 import { Popover } from "../../components/Popover";
-import { PROVIDER_LABEL } from "../../adapter/agent";
 import type { AgentConnection, Chat, ChatMessage } from "../../domain/types";
-import { selectActiveChat, useEditor, useEditorApi } from "../../state/store";
+import { providerOf, selectActiveChat, useEditor, useEditorApi } from "../../state/store";
+import { openChatSetup } from "../chat-setup/store";
 import { AgentTurn, changedNothing } from "./AgentTurn";
 import { Answer } from "./Answer";
 import { Composer } from "./Composer";
@@ -264,45 +263,34 @@ export function AgentPanel() {
 const DemoNote = () => (
   <p className={styles.banner} role="note">
     <Info size={15} aria-hidden />
-    <span>Demo mode. No agent is connected, so requests aren’t sent. Connect Claude Code or Codex in Settings.</span>
+    <span>Demo mode. The chat isn’t set up, so requests aren’t sent.</span>
   </p>
 );
 
-/** An empty chat with no agent: which ones Tomada works with, and the way to connect one. */
-function ConnectAgent() {
-  const api = useEditorApi();
-  const installed = useEditor((s) => s.connection?.installed);
-  return (
-    <div className={styles.start}>
-      <h3 className={styles.startTitle}>Connect an agent</h3>
-      <p className={styles.startText}>Tomada works with an agent on this {COMPUTER}, signed in with your own account. Install one of these, then connect it in Settings.</p>
-      <ul className={styles.agents}>
-        {(["claude", "codex"] as const).map((id) => (
-          <li key={id}>
-            <span>{PROVIDER_LABEL[id]}</span>
-            {/* Unknown until the agent host has looked: then nothing is claimed. */}
-            {installed && <span className={styles.agentState}>{installed[id] ? "Not connected" : "Not installed"}</span>}
-          </li>
-        ))}
-      </ul>
-      <Button variant="primary" onClick={() => api.getState().openSettings("providers")}>
-        Open Settings
-      </Button>
-    </div>
-  );
-}
+/** An empty chat that isn't set up: what it's for, and the way to it. */
+const SetUp = () => (
+  <div className={styles.start}>
+    <h3 className={styles.startTitle}>Say it, and it’s cut</h3>
+    <p className={styles.startText}>Write what to change in your own words. The chat does it on the timeline, and Undo takes it back.</p>
+    <ul className={styles.says} aria-label="For example">
+      <li>Cut every pause longer than a second</li>
+      <li>Add captions to the first minute</li>
+    </ul>
+    <Button variant="primary" onClick={() => openChatSetup()}>
+      Set up the chat
+    </Button>
+    <p className={styles.needs}>You need a Claude or ChatGPT account, usually a paid one.</p>
+  </div>
+);
 
 /** The same in a chat that already has messages. */
-function Disconnected() {
-  const api = useEditorApi();
-  return (
-    <div className={styles.banner} role="note">
-      <CircleAlert size={15} aria-hidden />
-      <span>No agent is connected. Install Claude Code or Codex, then connect it in Settings.</span>
-      <Button onClick={() => api.getState().openSettings("providers")}>Open Settings</Button>
-    </div>
-  );
-}
+const Disconnected = () => (
+  <div className={styles.banner} role="note">
+    <CircleAlert size={15} aria-hidden />
+    <span>The chat isn’t set up. It needs Claude or Codex.</span>
+    <Button onClick={() => openChatSetup()}>Set up the chat</Button>
+  </div>
+);
 
 const SUGGESTIONS = [
   { text: "Tighten the first ten seconds", icon: Scissors },
@@ -421,7 +409,7 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
     return (
       <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={viewport} data-testid="agent-thread">
         {connection?.status === "demo" && <DemoNote />}
-        {connection?.status === "disconnected" ? <ConnectAgent /> : <NewChat draftRef={draftRef} />}
+        {connection?.status === "disconnected" ? <SetUp /> : <NewChat draftRef={draftRef} />}
       </OverlayScroll>
     );
   }
@@ -440,6 +428,13 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
         }
       : undefined;
   const waiting = last?.activity?.asks.some((q) => !q.answer);
+  const refused = last?.activity?.refused;
+  const signIn = refused
+    ? () => {
+        const provider = providerOf(api.getState().modelId);
+        openChatSetup({ ...(provider ? { provider } : {}), plan: refused === "plan" });
+      }
+    : undefined;
 
   return (
     <OverlayScroll wrapperClassName={styles.threadWrap} className={styles.thread} viewportRef={viewport} onScroll={onScroll} data-scroll-end data-testid="agent-thread">
@@ -477,7 +472,7 @@ function Thread({ messages, draftRef, connection }: { messages: ChatMessage[]; d
                 </div>
               );
             }
-            if (m.activity) return <AgentTurn key={m.id} message={{ ...m, activity: m.activity }} onRetry={onRetry} />;
+            if (m.activity) return <AgentTurn key={m.id} message={{ ...m, activity: m.activity }} onRetry={onRetry} onSignIn={m === last ? signIn : undefined} />;
             return <Answer key={m.id} text={m.text} />;
           })}
         </div>

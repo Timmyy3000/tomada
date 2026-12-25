@@ -191,7 +191,7 @@ describe("0045 keys on the timeline", () => {
   /** The marked range in seconds, from where it's drawn. */
   const markedRange = () => {
     const ppf = parseFloat(el("c-interview").style.left) / (6 * FPS);
-    const r = screen.getByTitle("Drag to the Agent to reference this range");
+    const r = screen.getByTitle("Drag to the chat to reference this range");
     const start = parseFloat(r.style.left) / ppf / FPS;
     return [Math.round(start * 100) / 100, Math.round((start + parseFloat(r.style.width) / ppf / FPS) * 100) / 100];
   };

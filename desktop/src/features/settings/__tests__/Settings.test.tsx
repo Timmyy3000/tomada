@@ -351,11 +351,11 @@ describe("Settings > Providers (24B, C, M)", () => {
   };
   const row = (name: string) => screen.getByText(name, { selector: "span" }).closest("li")!;
 
-  it("is the Agent page, names Claude Code, and offers no Connect for a provider that isn't installed (24M)", async () => {
+  it("is the Chat page, names Claude Code, and offers no Connect for a provider that isn't installed (24M)", async () => {
     const user = openProviders({ claude: true, codex: false });
-    await user.click(within(dialog()).getByRole("button", { name: "Agent" }));
-    expect(within(dialog()).getByRole("heading", { name: "Agent" })).toBeInTheDocument();
-    expect(screen.getByText("Connect a provider here. Choose its model in the Agent panel.")).toBeInTheDocument();
+    await user.click(within(dialog()).getByRole("button", { name: "Chat" }));
+    expect(within(dialog()).getByRole("heading", { name: "Chat" })).toBeInTheDocument();
+    expect(screen.getByText("The chat works with the ones connected here. Choose the model in the chat.")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Not installed")).toBeInTheDocument();
     expect(within(row("Codex")).getByText("Install Codex from OpenAI")).toBeInTheDocument();
     expect(within(row("Codex")).queryByRole("button")).toBeNull();
@@ -366,7 +366,7 @@ describe("Settings > Providers (24B, C, M)", () => {
 
   it("connects and disconnects for Tomada only, and keeps the choice (24B)", async () => {
     const user = openProviders({ claude: true, codex: true });
-    await user.click(within(dialog()).getByRole("button", { name: "Agent" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Chat" }));
     await user.click(screen.getByRole("button", { name: "Connect Codex" }));
     expect(within(row("Codex")).getByText("Connected")).toBeInTheDocument();
     const disconnect = screen.getByRole("button", { name: "Disconnect Codex" });
@@ -380,7 +380,7 @@ describe("Settings > Providers (24B, C, M)", () => {
   it("says to sign in with the provider's CLI when it isn't signed in, with nothing to press (24C)", async () => {
     const user = openProviders({ claude: true, codex: true });
     act(() => store.setState({ agentProviders: { claude: { connected: true, signedOut: true }, codex: { connected: true, signedOut: true } } }));
-    await user.click(within(dialog()).getByRole("button", { name: "Agent" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Chat" }));
     for (const name of ["Codex", "Claude Code"]) {
       expect(within(row(name)).getByText("Not signed in")).toBeInTheDocument();
       expect(within(row(name)).getByText(`Sign in with the ${name} CLI`)).toBeInTheDocument();

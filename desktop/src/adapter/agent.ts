@@ -31,7 +31,7 @@ export const PROVIDER_LABEL: Record<ProviderId, string> = { claude: "Claude Code
 const modelId = (provider: ProviderId, model: string | null) => `${provider}:${model ?? "default"}`;
 
 /** What a provider offers before its list has come, or without one: whatever the user's own install is set to. */
-const ownDefault = (provider: ProviderId): AgentModel => ({ id: modelId(provider, null), label: `${PROVIDER_LABEL[provider]} default`, provider: PROVIDER_LABEL[provider], efforts: [], isDefault: true });
+export const ownDefault = (provider: ProviderId): AgentModel => ({ id: modelId(provider, null), label: `${PROVIDER_LABEL[provider]} default`, provider: PROVIDER_LABEL[provider], efforts: [], isDefault: true });
 
 function offered(provider: ProviderId, m: ProviderModel): AgentModel {
   const exact = m.detail ?? m.model;

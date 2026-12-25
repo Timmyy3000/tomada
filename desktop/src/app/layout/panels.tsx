@@ -9,7 +9,7 @@ import { ALL_PANELS as PANELS } from "./model";
 import { useLayout } from "./store";
 import type { PanelId } from "./types";
 
-export const PANEL_LABEL: Record<PanelId, string> = { media: "Media", agent: "Agent", properties: "Properties", history: "History" };
+export const PANEL_LABEL: Record<PanelId, string> = { media: "Media", agent: "Chat", properties: "Properties", history: "History" };
 
 function PanelContent({ panel }: { panel: PanelId }) {
   if (panel === "media") return <MediaPanel docked />;

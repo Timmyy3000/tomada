@@ -8,6 +8,7 @@ import { safeFileName } from "../adapter/host/paths";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { ProviderEvent } from "../../agent-host/events";
 import { modelName } from "../../agent-host/modelName";
+import { ownDefault } from "../adapter/agent";
 import type { BroughtStep, TomadaClient } from "../adapter/client";
 import { useLayout } from "../app/layout/store";
 import type { Capability, EditResult, ExportProgress, ExportResult, ExportSettings, ImportResult, LackingOriginal, NewProject, ProjectCopyResult, TranscribeProgress } from "../adapter/client";
@@ -1148,6 +1149,14 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
       },
       chatIsReady: (provider) => {
         get().setProviderConnected(provider, true);
+        // It was just chosen, over whichever was used before.
+        const take = () => {
+          if (providerOf(get().modelId) === provider) return;
+          const own = get().connection?.models.find((m) => m.isDefault && providerOf(m.id) === provider);
+          if (own) get().setModel(own.id);
+        };
+        const saved = savedModel();
+        if (!saved || providerOf(saved.id) !== provider) saveModel(ownDefault(provider), null);
         const { project } = get();
         const mine = session;
         // The film's chat heard who is installed before this one was.
@@ -1156,6 +1165,7 @@ export function createEditorStore(client: TomadaClient, initial: Partial<EditorS
             if (mine !== session) return;
             allAgents = all;
             showAgents(get().agentProviders, provider);
+            take();
             loadModels();
           });
         }

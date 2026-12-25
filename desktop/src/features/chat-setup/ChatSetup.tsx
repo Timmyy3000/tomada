@@ -70,7 +70,12 @@ function ChatSetup({ from }: { from: SetupFrom }) {
   const [who, setWho] = useState<AgentProviderId>(from.provider ?? "claude");
   const [step, setStep] = useState<Step>(from.provider ? "sign" : "choose");
   const [found, setFound] = useState<Partial<Record<AgentProviderId, ChatProgram>>>({});
-  const [plan, setPlan] = useState(!!from.plan);
+  /**
+   * Signed in by its own word, and yet refused: the plan doesn't include it, or the sign-in has run out. Nothing can be
+   * noticed then, so the person says when it's done.
+   */
+  const [refused, setRefused] = useState<"plan" | "stale" | null>(from.plan ? "plan" : null);
+  const doubted = useRef(!!from.provider);
   const [slow, setSlow] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const maker = MAKERS[who];
@@ -95,20 +100,34 @@ function ChatSetup({ from }: { from: SetupFrom }) {
     if (to === "done") api.getState().chatIsReady(who);
     setStep(to);
   };
+  const back = () => {
+    doubted.current = false;
+    setRefused(null);
+    go("choose");
+  };
+  /** The person says it's done: what they wrote is in the chat again, to send. */
+  const trust = () => {
+    api.getState().chatIsReady(who);
+    closeChatSetup();
+  };
   const latest = useRef(go);
   latest.current = go;
 
   // Looks until the step is done, one look at a time: each starts the provider's own program.
   useEffect(() => {
     if (step !== "install" && step !== "sign") return;
-    // With an account that isn't enough nothing comes by itself: the person signs in with another, or says so.
-    if (step === "sign" && plan) return;
+    if (step === "sign" && refused) return;
     let over = false;
     let timer: ReturnType<typeof setTimeout>;
     const began = Date.now();
     const again = async () => {
       const p = await look(who);
       if (over) return;
+      if (step === "sign" && p) {
+        if (!p.installed) return latest.current("install");
+        if (p.signedIn && doubted.current) return setRefused("stale");
+        doubted.current = false;
+      }
       if (step === "install" ? p?.installed : p?.signedIn) {
         timer = setTimeout(() => latest.current(next(p ?? undefined)), step === "install" ? SEEN_MS : 0);
         return;
@@ -121,7 +140,7 @@ function ChatSetup({ from }: { from: SetupFrom }) {
       over = true;
       clearTimeout(timer);
     };
-  }, [step, who, plan, look]);
+  }, [step, who, refused, look]);
 
   // The step's own heading is where reading goes on.
   const first = useRef(true);
@@ -209,7 +228,13 @@ function ChatSetup({ from }: { from: SetupFrom }) {
           )}
         </>
       ),
-      foot: <Foot back={() => setStep("choose")} />,
+      foot: (
+        <Foot back={back}>
+          <Button variant="primary" disabled={!here?.installed} onClick={() => go(next(here))}>
+            Continue
+          </Button>
+        </Foot>
+      ),
     },
     sign: {
       body: (
@@ -223,9 +248,13 @@ function ChatSetup({ from }: { from: SetupFrom }) {
             </li>
             <li>Your browser opens. Sign in there, then come back here.</li>
           </ol>
-          {plan ? (
+          {refused === "plan" ? (
             <Now kind="help">
               <strong>You’re signed in, but this account can’t use {maker.program}.</strong> It needs a paid plan. {link(`${who}-plans`, `See ${maker.by}’s plans`)}, or sign in with another account.
+            </Now>
+          ) : refused === "stale" ? (
+            <Now kind="help">
+              <strong>{maker.program} is signed in, but {maker.by} refused it.</strong> Sign in once more with the two steps above, then press Done.
             </Now>
           ) : slow ? (
             <Now kind="help">
@@ -237,10 +266,15 @@ function ChatSetup({ from }: { from: SetupFrom }) {
         </>
       ),
       foot: (
-        <Foot back={() => (setPlan(false), setStep("choose"))}>
-          {plan && (
-            <Button variant="primary" onClick={() => (setPlan(false), go("done"))}>
-              Try again
+        <Foot back={back}>
+          {/* One that doesn't say whether it's signed in, too. */}
+          {refused || (slow && here?.signedIn === null) ? (
+            <Button variant="primary" onClick={trust}>
+              Done
+            </Button>
+          ) : (
+            <Button variant="primary" disabled>
+              Continue
             </Button>
           )}
         </Foot>

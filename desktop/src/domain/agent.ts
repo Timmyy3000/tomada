@@ -45,6 +45,7 @@ export function applyAgentEvent(m: ChatMessage, e: ProviderEvent): ChatMessage {
         steps: a.steps.map((s) => (s.state === "running" ? { ...s, state: e.status === "completed" ? "done" : "failed" } : s)),
         asks: a.asks.map((q) => (q.answer ? q : { ...q, answer: "declined" })),
         ...(e.error ? { error: e.error } : {}),
+        ...(e.rejected === "signIn" || e.rejected === "plan" ? { refused: e.rejected } : {}),
       });
     default:
       return m;

@@ -1,10 +1,10 @@
 import { create } from "zustand";
 import type { AgentProviderId } from "../../state/store";
 
-/** Where the setup begins: at the choice, or with one of the two, whose account was refused. */
+/** Where the setup begins: at the choice, or with one of the two: it is missing, or refused the person. */
 export interface SetupFrom {
   provider?: AgentProviderId;
-  /** Its plan doesn't include it. */
+  /** It refused for the plan, which doesn't include it. */
   plan?: boolean;
 }
 

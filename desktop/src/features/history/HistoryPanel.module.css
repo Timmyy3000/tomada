@@ -11,14 +11,16 @@
 .now::after { content: ""; flex: 1; height: 1px; background: var(--color-control-border); }
 
 .row { display: flex; align-items: center; gap: var(--space-8); height: 36px; padding: 0 10px; border-radius: var(--radius-control); white-space: nowrap; cursor: default; }
-.row[data-child] { padding-left: 34px; color: var(--color-text-muted); }
-.mark { display: grid; place-items: center; flex: none; width: 16px; }
+.row[data-child] { padding-left: 24px; color: var(--color-text-muted); }
 .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .count { flex: none; color: var(--color-text-dim); }
 .arrow { flex: none; color: var(--color-text-dim); }
 .row[aria-expanded="true"] .arrow { rotate: 90deg; }
 .when { flex: none; margin-inline-start: auto; color: var(--color-text-dim); font-variant-numeric: tabular-nums; }
-.row[data-out]:not([data-change="back"]) :is(.mark, .name, .count) { opacity: 0.55; }
+/* Whose step it is, unless it's the person's own. */
+.by { flex: none; max-width: 40%; overflow: hidden; margin-inline-start: auto; color: var(--color-text-muted); text-overflow: ellipsis; }
+.by + .when { margin-inline-start: 0; }
+.row[data-out]:not([data-change="back"]) :is(.by, .name, .count) { opacity: 0.55; }
 /* Going to the step pointed at takes this one out. */
 .row[data-change="out"] .name { color: var(--color-text-dim); text-decoration: line-through; }
 
@@ -26,7 +28,7 @@
 .go:hover { background: color-mix(in srgb, var(--color-pressed), var(--color-text) 8%); }
 .row:not([data-here]):is(:hover, [data-active]) { background: var(--color-raised); }
 .row:not([data-here]):is(:hover, [data-active]) .go { display: block; }
-.row:not([data-here]):is(:hover, [data-active]) .when { display: none; }
+.row:not([data-here]):is(:hover, [data-active]) :is(.by, .when) { display: none; }
 .row[data-active] { outline: var(--stroke-focus) solid var(--color-focus); outline-offset: calc(-1 * var(--stroke-focus)); }
 
 .foot { flex: none; min-height: 62px; padding: var(--space-12) 18px; border-top: 1px solid var(--color-rule); color: var(--color-text-muted); }

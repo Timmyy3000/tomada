@@ -142,7 +142,7 @@ export function TrackHead({
         aria-haspopup={picking ? undefined : "menu"}
         aria-expanded={picking ? undefined : menuOpen}
         aria-keyshortcuts={picking ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
-        title={picking ? `Pick ${t.ref}` : `${t.ref}, ${ROLE_LABEL[t.role]}. Click for its menu. Drag it up or down to move the track, or to the Agent to point at it.`}
+        title={picking ? `Pick ${t.ref}` : `${t.ref}, ${ROLE_LABEL[t.role]}. Click for its menu. Drag it up or down to move the track, or to the chat to point at it.`}
         onPointerDown={picking ? undefined : moving.onIconPointerDown(t, top, (e) => beginItemDrag({ kind: "reference", target: { kind: "track", trackId: t.id, label: t.ref } }, e))}
         onKeyDown={picking ? undefined : moving.onIconKeyDown(t)}
         onPointerEnter={() => onLinkHover(true)}
