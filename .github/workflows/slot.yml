@@ -1,7 +1,7 @@
 name: Trial rehearsal
 on:
   push:
-    branches: [ci/slot-float]
+    branches: [ci/slot-setup]
 permissions:
   actions: read
   contents: read
@@ -12,9 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [floating]
-        build: [51608415661, 51610604817]
-        again: [1, 2, 3]
+        part: [setup]
+        build: [51807940888]
     defaults:
       run:
         shell: pwsh
@@ -51,7 +50,7 @@ jobs:
         run: |
           reg add "HKLM\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v tomada-desktop.exe /t REG_SZ /d "--remote-debugging-port=9451 --mute-audio --autoplay-policy=no-user-gesture-required" /f
       - name: The part
-        run: node slot/slot.mjs ${{ matrix.part }}
+        run: node slot/setup.mjs
       - name: Against the export
         if: matrix.part == 'group' && !cancelled()
         run: python slot/compare.py $env:SLOT_APP $env:SLOT_FILMS $env:SLOT_OUT
