@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync }
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { words } from "./main.js";
-import { ask, download, exe, home, megabytes, onPath, SYSTEM } from "./system.js";
+import { ask, byHand, download, exe, home, megabytes, onPath, SYSTEM } from "./system.js";
 import { unzip } from "./zip.js";
 
 /** What a render is made with. */
@@ -111,7 +111,7 @@ export async function ensure({ yes = false } = {}) {
   console.log(`FFmpeg: Tomada reads and writes media with it, and the system's won't do: ${found.why}.`);
   const build = BUILDS[SYSTEM];
   if (!build) {
-    console.log("There is no download for this system. Install FFmpeg with libx264, or name one with TOMADA_FFMPEG and TOMADA_FFPROBE. Then run npx tomada setup again.");
+    console.log(`There is no download for this system. Install FFmpeg with libx264, or name one with TOMADA_FFMPEG and TOMADA_FFPROBE. Then ${byHand("setup")}`);
     return false;
   }
   console.log(`  Download   FFmpeg 9.0.2 by ${build.by}, ${megabytes(build.files.reduce((sum, f) => sum + f.bytes, 0))}, checked against its hash
@@ -127,6 +127,6 @@ export async function ensure({ yes = false } = {}) {
 export async function command(args) {
   const { yes } = words(args, { flags: ["yes"] });
   if (!(await ensure({ yes }))) return 1;
-  console.log("An agent you connected before may still look for another one. If it can't read media, run npx tomada setup again.");
+  console.log(`An agent that was connected before may still look for another one. If it can't read media, ${byHand("setup")}`);
   return 0;
 }

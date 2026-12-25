@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { words } from "./main.js";
-import { ask, download, HERE, megabytes, SYSTEM } from "./system.js";
+import { ask, byHand, download, HERE, megabytes, SYSTEM } from "./system.js";
 
 function run(program, args) {
   const said = spawnSync(program, args, { encoding: "utf8", windowsHide: true });
@@ -69,7 +69,7 @@ export async function app(args) {
   if (!file || !system) {
     const here = process.platform === "darwin" ? "the Mac" : process.platform === "linux" ? "Linux" : SYSTEM;
     console.log(`There is no Tomada app for ${here} yet, only for Windows 10 and 11 (64-bit). Nothing was downloaded.`);
-    if (process.platform === "linux") console.log("The engine works here without it: npx tomada setup");
+    if (process.platform === "linux") console.log(`The engine works here without it. To connect an agent to it, ${byHand("setup")}`);
     return 1;
   }
   const where = system.where();
@@ -88,7 +88,7 @@ export async function app(args) {
     await download(file.url, to, file);
     const open = system.install(to, where);
     open();
-    console.log("Tomada is installed and opens now. To update it later: npx tomada@latest app");
+    console.log("Tomada is installed and opens now. To update it later, run this in a folder of your own: npx tomada@latest app");
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

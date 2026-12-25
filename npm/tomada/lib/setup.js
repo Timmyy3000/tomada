@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { clear, copy, place } from "./copy.js";
 import { ensure, find, pair, folder } from "./ffmpeg.js";
 import { words } from "./main.js";
-import { ask, engine, home, onPath } from "./system.js";
+import { ask, byHand, engine, home, onPath } from "./system.js";
 
 /*
  * The agents' own commands change their settings (claude mcp add, codex mcp add): they know the file, its other
@@ -147,6 +147,16 @@ function state() {
   }
 }
 
+/**
+ * Where an agent's note is: under its name, and for a second settings file (CLAUDE_CONFIG_DIR, CODEX_HOME) under that
+ * too. Up to 0.7.1 a note didn't say which file it was for.
+ */
+function noteOf(name) {
+  const [all, file] = [state(), AGENTS[name].file()];
+  const [first, own] = [all[name], `${name} ${file}`];
+  return all[own] || (first?.file && first.file !== file) ? own : name;
+}
+
 /** Whole or not at all, and only for this user: an entry that was there before can hold a key. */
 function remember(now) {
   const file = `${stateFile()}.${process.pid}`;
@@ -189,7 +199,7 @@ async function alone(work) {
   }
 }
 
-const TERMINAL = (command) => `Claude Code doesn't let an agent put back an entry. Ask the person to run this in an ordinary terminal, outside the project's folder: ${command}`;
+const TERMINAL = (command) => `Claude Code doesn't let an agent put back an entry, only an ordinary terminal does. So ${byHand(command)}`;
 
 export async function setup(args) {
   const said = words(args, { flags: ["yes", "undo", "dry-run"], values: ["root"], names: Object.keys(AGENTS) });
@@ -210,15 +220,16 @@ export async function setup(args) {
 /** Remove the engines that no agent is given any more, and say which can't be removed now. */
 function clearCopies(also = []) {
   // What is noted, and what the settings say now: somebody can have changed either.
-  const given = Object.values(state()).map(({ put }) => put);
+  const given = Object.values(state()).flatMap(({ put, before }) => [put, before]);
   try {
     for (const [name, agent] of Object.entries(AGENTS)) if (agentProgram(name)) given.push(agent.read(agentProgram(name)));
-  } catch {
-    // Settings that can't be read could name any of them.
+  } catch (e) {
+    // They could name any of them.
+    console.log(`\nCopies of the engine that nothing uses any more were left in ${home()}, because not all settings can be read: ${e.message}`);
     return;
   }
   const left = clear([...given.map((entry) => inside(entry).command), ...also]);
-  if (left.length) console.log(`\nStill running, so it stays for now: ${left.join(", ")}\nClose your agents. The next npx tomada setup, or setup --undo, removes it.`);
+  if (left.length) console.log(`\nStill running, so it stays for now: ${left.join(", ")}\nIt goes with the next setup or setup --undo after your agents are closed.`);
 }
 
 async function connect(said, put) {
@@ -241,7 +252,8 @@ async function connect(said, put) {
       if (!said["dry-run"]) copy();
       continue;
     }
-    const mine = state()[name];
+    const note = noteOf(name);
+    const mine = state()[note];
     // Without `put` that setup was broken off, and the entry can be there all the same.
     const ours = !!mine && (isDeepStrictEqual(now, mine.put) || (!mine.put && !!now && looksOurs(now)));
     // An entry that waits to be put back is never given up for a newer one.
@@ -254,7 +266,7 @@ async function connect(said, put) {
       const why = rehearse(agent, program, now);
       if (why) {
         console.log(`  Left alone: there is a server called ${NAME} already, which starts: ${says(now)}
-  ${why === "SESSION" ? TERMINAL("npx tomada setup") : `It couldn't be put back exactly by --undo (${why}). Remove or rename it in ${agent.file()} yourself, then run this again.`}`);
+  ${why === "SESSION" ? TERMINAL("setup") : `It couldn't be put back exactly by --undo (${why}). Remove or rename it in ${agent.file()} yourself, then run this again.`}`);
         refused++;
         continue;
       }
@@ -264,7 +276,7 @@ async function connect(said, put) {
   Now     ${now ? `${NAME} starts: ${says(now)}` : `no server called ${NAME}`}${lost.length ? `\n          and sets ${lost.join(", ")}, which the new one doesn't` : ""}
   Then    ${NAME} starts: ${says(put)}
           a copy of this version's engine, with FFmpeg from ${dirname(put.env.TOMADA_FFMPEG)}
-  Stays   everything else in it. npx tomada setup --undo takes this back`);
+  Stays   everything else in it. To take it back: setup --undo, in place of setup`);
     if (said["dry-run"]) continue;
     if (!(await ask(now ? "Replace it?" : "Add it?", said.yes))) {
       refused++;
@@ -273,12 +285,12 @@ async function connect(said, put) {
     copy();
     // Before the first change, so that whatever happens then can be undone.
     const before = mine ? (ours || !now ? mine.before : now) : now;
-    remember({ ...state(), [name]: { put: null, before } });
+    remember({ ...state(), [note]: { file: agent.file(), put: null, before } });
     if (now) agent.remove(program);
     agent.add(program, put);
     const is = agent.read(program);
     if (!does(is, put)) throw new Error(`${agent.title} doesn't show the new entry. See ${agent.file()}`);
-    remember({ ...state(), [name]: { put: is, before } });
+    remember({ ...state(), [note]: { file: agent.file(), put: is, before } });
     changed++;
     replaced.push(inside(now).command);
     console.log("  Done. It counts from the agent's next start.");
@@ -296,9 +308,9 @@ async function connect(said, put) {
 
 async function undo(said) {
   const all = state();
-  const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => all[name]);
+  const names = (said.names.length ? said.names : Object.keys(AGENTS)).filter((name) => all[noteOf(name)]);
   if (!names.length) {
-    console.log("There is nothing to undo: npx tomada setup hasn't changed anything here.");
+    console.log("There is nothing to undo: setup hasn't changed anything here.");
     if (!said["dry-run"]) clearCopies();
     return 0;
   }
@@ -307,7 +319,8 @@ async function undo(said) {
     const agent = AGENTS[name];
     const program = agentProgram(name);
     if (!program) throw new Error(`${agent.title} isn't on PATH any more, so its settings can't be changed`);
-    const { put, before } = all[name];
+    const note = noteOf(name);
+    const { put, before } = all[note];
     const now = agent.read(program);
     console.log(`\n${agent.title}`);
     // A setup that was broken off left either what was there, ours, or nothing.
@@ -323,7 +336,7 @@ async function undo(said) {
     if (!done) {
       const why = before && rehearse(agent, program, before, { there: false });
       if (why) {
-        console.log(`  Nothing was changed. ${why === "SESSION" ? TERMINAL("npx tomada setup --undo") : `What was there can't be put back: ${why}. It is kept in ${stateFile()}`}`);
+        console.log(`  Nothing was changed. ${why === "SESSION" ? TERMINAL("setup --undo") : `What was there can't be put back: ${why}. It is kept in ${stateFile()}`}`);
         refused++;
         continue;
       }
@@ -336,9 +349,10 @@ async function undo(said) {
       if (!isDeepStrictEqual(agent.read(program), before)) throw new Error(`${agent.title} doesn't show the entry that was there. It is kept in ${stateFile()}`);
     }
     // Only now is it given up.
-    const { [name]: _, ...rest } = state();
+    const { [note]: _, ...rest } = state();
     remember(rest);
     console.log("  Done.");
+    if (before && says(before).includes(`${NAME}@`)) console.log("  That entry starts Tomada through npx or bunx, which take programs and settings from the project's folder. setup without --undo changes it.");
   }
   if (!said["dry-run"]) clearCopies();
   return refused ? 1 : 0;

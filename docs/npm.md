@@ -6,8 +6,10 @@
 
 An agent starts its servers in the project's folder, which can come from anyone, and `npx`, `bunx`, Bun and Node all take something from there. So `tomada setup` copies the engine out of the npm package to `engine-<version>` in Tomada's npm folder (`home()` in `npm/tomada/lib/system.js`), and the agent's settings name that program and FFmpeg by their whole paths. Nothing else runs at start.
 
-- The copy is compared with the package's engine before it gets its name, so half a copy is never used. It is started once before any settings change.
-- Each version has a folder of its own. The next `setup` removes those that no agent's settings name, except the one it just replaced and any that is running. `setup --undo` removes them all, except one that is running, which it names.
+- The copy is compared with the package's engine and started once before it gets its name and before any settings change, so half a copy, or an engine that doesn't run here, is never given to an agent.
+- Each version has a folder of its own. The next `setup` removes those that neither an agent's settings nor a note for undo names, except the one it just replaced and any that is running. `setup --undo` removes them all, except one that is running, which it names. If an agent's settings can't be read, both leave the copies and say so.
+- The notes for undo (`setup.json`) are kept for each settings file, so `CLAUDE_CONFIG_DIR` or `CODEX_HOME` can name a second one.
+- A message that an agent can read never tells it to run `npx`: it says to ask the person, outside the project's folder.
 - `npm/test/planted.mjs` starts what `setup` wrote in a folder full of planted files.
 
 ## With every release

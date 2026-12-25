@@ -58,7 +58,7 @@ export function words(args, { flags = [], values = [], names = [] }) {
       if (args[i + 1] === undefined) throw new Error(`${word} needs a value`);
       out[key] = args[++i];
     } else if (names.includes(word)) out.names.push(word);
-    else throw new Error(`"${word}" isn't known here. See npx tomada help`);
+    else throw new Error(`"${word}" isn't known here. The command "help" lists what is`);
   }
   return out;
 }

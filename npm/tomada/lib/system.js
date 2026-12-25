@@ -85,6 +85,9 @@ export async function ask(question, yes = false) {
   }
 }
 
+/** How a person is told to run a command: an agent reads this too, and must not run npx where it works, in the project. */
+export const byHand = (command) => `ask the person to run this in a terminal of their own, outside the project's folder: npx tomada ${command}`;
+
 export const megabytes = (bytes) => `${Math.round(bytes / 1e6)} MB`;
 
 /** Download `url` to `file` and keep it only if it is exactly what was expected. */
