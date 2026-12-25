@@ -691,6 +691,11 @@ fn whole(texture: &wgpu::Texture) -> wgpu::TexelCopyTextureInfo<'_> {
     wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All }
 }
 
+fn stand_in() -> Option<&'static Vec<u8>> {
+    static FRAMES: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    FRAMES.get_or_init(|| std::env::var("TOMADA_STAND_IN").ok().map(|f| std::fs::read(f).expect("the frames of the stand-in"))).as_ref()
+}
+
 /// With `TOMADA_TIMING`, the card's own clock read between the passes of one
 /// frame: how long each kind of pass took there, apart from any waiting.
 struct Marks {
@@ -924,7 +929,7 @@ impl Renderer {
             backend: format!("{:?}", info.backend),
             device_type: format!("{:?}", info.device_type),
             driver: format!("{} {}", info.driver, info.driver_info).trim().to_string(),
-            software: info.device_type == wgpu::DeviceType::Cpu,
+            software: info.device_type == wgpu::DeviceType::Cpu && stand_in().is_none(),
         };
         eprintln!("[tomada] adapter: {} | {} | {}", adapter.name, adapter.backend, adapter.device_type);
         Ok(Renderer { deep: None, asked: Asked::default(), pools: Vec::new(), view: None, finished: Vec::new(), seen: Vec::new(), keep_bytes: KEEP_BYTES, faults, injected: None, flying: 0, device, queue, adapter, tex_layout, told, spent: Vec::new(), uniform_layout, bg_pipe, plate_pipe, acc_pipe, coverage, comp_pipe, layer_pipe, blur_pipe, blur_one_pipe, paste_pipe, fade_pipe, alpha_pipe, framing_pipe, add_pipe, add_alpha_pipe, solo, shader, ink_layout, shade_pipes: Default::default(), moving_pipes: Default::default(), smear_pipes: Default::default(), compiled: Default::default(), masks })
@@ -1259,7 +1264,7 @@ impl Renderer {
 
         let bg_bind = background.map(|img| {
             let src = tex("background", img.width, img.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
-            queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 });
+            if stand_in().is_none() { queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }); }
             let uniform = buffer("background", bytemuck::cast_slice(&[0.0, 0.0, img.width as f32, img.height as f32, w as f32, h as f32, 0.0, 0.0]), wgpu::BufferUsages::UNIFORM);
             bind("background", &self.tex_layout, &uniform, Some(&src.create_view(&Default::default())))
         });
@@ -1309,7 +1314,7 @@ impl Renderer {
                 let (w, h) = (*w, *h);
                 let img = plate.image;
                 let src = tex("plate", img.width, img.height, F::Rgba8Unorm, U::TEXTURE_BINDING | U::COPY_DST);
-                queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 });
+                if stand_in().is_none() { queue.write_texture(whole(&src), &img.data, layout(img.width * 4, img.height), wgpu::Extent3d { width: img.width, height: img.height, depth_or_array_layers: 1 }); }
                 // The framed picture is held at most as large as a texture may be;
                 // past that it is held smaller, and blurred less by as much.
                 let (fw, fh) = ((plate.width.round() as u32).clamp(1, MAX_FRAMED), (plate.height.round() as u32).clamp(1, MAX_FRAMED));
@@ -2081,6 +2086,15 @@ impl Renderer {
         if let Some(marks) = &marks {
             marks.collect(&mut enc, device);
         }
+        if stand_in().is_some() {
+            drop(enc.finish());
+            enc = device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                whole(&out_tex),
+                wgpu::TexelCopyBufferInfo { buffer: &readback, layout: layout(padded, h) },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        }
         let commands = enc.finish();
         self.sound()?;
         let submitted = queue.submit([commands]);
@@ -2117,6 +2131,12 @@ impl Renderer {
             }
         }
         readback.unmap();
+        if let Some(frames) = stand_in().filter(|_| !rgba) {
+            static AT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let size = rgb.len();
+            let at = AT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % (frames.len() / size) * size;
+            rgb.copy_from_slice(&frames[at..at + size]);
+        }
         let spent = if files.is_empty() { Vec::new() } else { self.told.as_ref().map_or(Ok(Vec::new()), |told| told.answer(&files))? };
         self.pools.push(used);
         if !spent.is_empty() {

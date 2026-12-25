@@ -67,17 +67,6 @@ fn key_of(name: &str) -> Option<Key> {
     Some(key)
 }
 
-fn unpack(bytes: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
-    let info = reader.info();
-    if (info.width, info.height, info.color_type, info.bit_depth) != (width, height, png::ColorType::Rgb, png::BitDepth::Eight) {
-        return None;
-    }
-    let mut rgb = vec![0u8; width as usize * height as usize * 3];
-    let frame = reader.next_frame(&mut rgb).ok()?;
-    (frame.buffer_size() == rgb.len()).then_some(rgb)
-}
-
 /// Counts since this cache was opened.
 #[derive(Default, Clone, Copy)]
 struct Session {
@@ -173,10 +162,8 @@ impl Drop for Later {
 /// `render_png` writes for this frame.
 fn entry(key: &Key, width: u32, height: u32, rgb: &[u8]) -> Option<(Vec<u8>, [u8; 32], Vec<u8>)> {
     let clock = crate::timing::start();
-    let png = crate::image::encode_png(width, height, rgb, true).ok()?;
-    let clock = crate::timing::add("cache: pack a frame", clock);
-    let pixels: [u8; 32] = Sha256::digest(rgb).into();
-    crate::timing::add("cache: hash a frame", clock);
+    let (png, pixels) = crate::packed::pack(crate::packed::way(), width, height, rgb);
+    crate::timing::add("cache: pack a frame", clock);
     let mut head = Vec::with_capacity(HEADER);
     head.extend(MAGIC);
     head.extend(key);
@@ -385,11 +372,9 @@ impl FrameCache {
             if &head[..8] != MAGIC || head[8..40] != key[..] || (size(40), size(44)) != (width, height) {
                 return None;
             }
-            let rgb = unpack(&bytes[HEADER..], width, height)?;
-            let clock = crate::timing::add("cache: unpack a frame", clock);
-            let sound = Sha256::digest(&rgb)[..] == head[48..80];
-            crate::timing::add("cache: check a frame", clock);
-            sound.then_some(rgb)
+            let rgb = crate::packed::unpack(crate::packed::way(), width, height, &bytes[HEADER..], &head[48..80])?;
+            crate::timing::add("cache: unpack a frame", clock);
+            Some(rgb)
         };
         match sound() {
             Some(rgb) => {
