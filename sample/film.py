@@ -75,6 +75,6 @@ e = Engine(first, "Paper boat.toma", none); e.call("render_range", start=0, end=
 shutil.rmtree(HOME + "/.tomada-cache", ignore_errors=True)
 size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(HOME) for f in fs); say("the whole sample:", size, "bytes", sorted(os.path.relpath(os.path.join(d, f), HOME) for d, _, fs in os.walk(HOME) for f in fs))
 # The title twice as large, as the last sentence may make it.
-e = Engine(first, "Paper boat.toma", none); e.edit("Larger", {"op": "remove_layer", "layer": "title"}, {"op": "add_text", "id": "title-2", "text": "Paper boat", "font": font, "size_px": 300, "x": 960, "y": 330, "align": "center", "color": "#c8352b", "start": "1/2", "duration": "7/2"})
+e = Engine(first, "Paper boat.toma", none); e.edit("Larger", {"op": "remove_layer", "id": "title"}, {"op": "add_text", "id": "title-2", "text": "Paper boat", "font": font, "size_px": 300, "x": 960, "y": 330, "align": "center", "color": "#c8352b", "start": "1/2", "duration": "7/2"})
 e.call("render_png", frame=60, output="exports/title-larger.png", overwrite=True); e.call("render_png", frame=110, output="exports/title-larger-late.png", overwrite=True); e.close()
 say(bad, "wrong"); sys.exit(bad > 0)
