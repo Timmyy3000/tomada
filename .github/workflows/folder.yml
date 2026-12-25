@@ -89,6 +89,8 @@ jobs:
             & $models
             & $run "$d-codex" "codex=Texts.toma,line,Words-$d" "openby=C:/$d/Texts.toma" "chat=Words-$d" marks close
             & $models
+            & $run "$d-codexrel" "codex=Texts.toma,line,Again-$d" "openrel=C:/$d,Texts.toma" "chat=Again-$d" marks close
+            & $models
           }
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

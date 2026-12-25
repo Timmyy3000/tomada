@@ -1,7 +1,7 @@
 name: Installer check
 on:
   push:
-    branches: [ci/start-folder]
+    branches: [ci/install-check]
 permissions:
   actions: read
   contents: read

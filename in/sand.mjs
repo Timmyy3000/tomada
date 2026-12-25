@@ -274,7 +274,7 @@ const S = {
     await p.keyboard.press("Escape"); await wait(500); await p.unroute("https://api.github.com/**/releases*"); return `${t.match(/Tomada Nightly[^|]*\|[^|]*/)?.[0]}; the box: ${said}; the gear: ${await p.getByRole("button", { name: /^Settings/ }).first().getAttribute("aria-label")}`;
   },
   /** A film as a double-click in Explorer opens it: Explorer starts Tomada, in the film's folder. */
-  openby: async (path) => { spawn("C:\\Windows\\explorer.exe", [path.replaceAll("/", "\\")], { detached: true, stdio: "ignore", cwd: "C:\\Windows" }).unref(); await attach(); await editor(); await wait(6000); await shot("openby"); return (await text()).slice(0, 120); },
+  openby: async (path) => { const how = execSync(`powershell -NoProfile -ExecutionPolicy Bypass -File C:\\in\\dbl.ps1 "${path.replaceAll("/", "\\")}"`, { encoding: "utf8", cwd: "C:\\Windows" }).trim(); await attach(); await editor(); await wait(6000); await shot("openby"); return `${how}; ${(await text()).slice(0, 80)}`; },
   /** A film named without its folder, as from a command line that stands in it. */
   openrel: async (folder, name) => { spawn(A + "\\tomada-desktop.exe", [name], { detached: true, stdio: "ignore", cwd: folder.replaceAll("/", "\\") }).unref(); await attach(); await editor(); await wait(4000); await shot("openrel"); return (await text()).slice(0, 120); },
   /** Import into the film that is open: whether it is in Media, and what its folder holds then. */
