@@ -311,7 +311,7 @@ class CodexSession implements AgentSession {
   /** The other side went away. */
   lost(reason: string): void {
     this.dead = reason;
-    if (this.turn) this.finish(this.turn, "failed", reason);
+    if (this.turn) this.finish(this.turn, this.turn.stop ? "interrupted" : "failed", this.turn.stop ? undefined : reason);
   }
 
   private finish(turn: Turn, status: "completed" | "interrupted" | "failed", error?: string, noModel = false): void {

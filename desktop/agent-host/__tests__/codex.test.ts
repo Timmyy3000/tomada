@@ -233,6 +233,18 @@ describe("Codex through codex app-server", () => {
     expect(events.at(-1)).toMatchObject({ status: "completed" });
   });
 
+  it("says that a turn was stopped, not that it crashed, when Codex ends after Stop", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const done = session.send("Go", (e) => events.push(e));
+    await flush();
+    await session.interrupt();
+    codex.close("Codex stopped (exit 1).");
+    await done;
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "tu-1", status: "interrupted" });
+  });
+
   it("stops a turn of Codex's own beside the running one, and both end", async () => {
     const codex = fakeCodex();
     const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
