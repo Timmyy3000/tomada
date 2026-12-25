@@ -85,6 +85,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       apps: ${{ steps.pack.outputs.apps }}
+      by_hand: ${{ steps.pack.outputs.by_hand }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -104,13 +105,15 @@ jobs:
           gh release download "v${{ steps.version.outputs.version }}" --dir apps --pattern "Tomada_*" || echo "::warning::there is no release v${{ steps.version.outputs.version }}: the package names no app"
           app=()
           for f in apps/*_x64-setup.exe; do [ -f "$f" ] && app+=(--app "win32-x64=$f"); done
-          for f in apps/*_aarch64.dmg; do [ -f "$f" ] && app+=(--app "darwin-arm64=$f"); done
+          # Not installed by `tomada app`, which says where to get it. With --app in place of --by-hand it would be.
+          for f in apps/*_aarch64.dmg; do [ -f "$f" ] && app+=(--by-hand "darwin-arm64=$f"); done
           node npm/build.mjs --out packages "${app[@]}" \
             --engine win32-x64=engines/npm-engine-win32-x64/tomada-mcp.exe \
             --engine darwin-arm64=engines/npm-engine-darwin-arm64/tomada-mcp \
             --engine linux-x64=engines/npm-engine-linux-x64/tomada-mcp
           cat packages/tomada/release.json
           echo "apps=$(jq -r '.files | keys | join(" ")' packages/tomada/release.json)" >> "$GITHUB_OUTPUT"
+          echo "by_hand=$(jq -r '.byHand | join(" ")' packages/tomada/release.json)" >> "$GITHUB_OUTPUT"
           mkdir tgz && for d in packages/*/; do npm pack "./$d" --pack-destination tgz; done
           (cd tgz && sha256sum ./*.tgz | tee SHA256SUMS)
           for f in tgz/*.tgz; do echo "== $f"; tar -tvzf "$f"; npm publish --dry-run --ignore-scripts "./$f" 2>&1 | grep -vE '^npm (warn|WARN)'; done
@@ -179,11 +182,20 @@ jobs:
           pgrep -fl /Applications/Tomada.app/Contents/MacOS/tomada-desktop
           pgrep -fl /Applications/Tomada.app/Contents/MacOS/tomada-mcp
           screencapture -x "$RUNNER_TEMP/app.png"
-      - name: Where there is no app, it says so
+      - name: Where it installs no app, it says so
+        env:
+          BY_HAND: ${{ contains(needs.pack.outputs.by_hand, 'darwin-arm64') }}
         if: ${{ !cancelled() && ((runner.os == 'Windows' && !contains(needs.pack.outputs.apps, 'win32-x64')) || (runner.os == 'macOS' && !contains(needs.pack.outputs.apps, 'darwin-arm64')) || runner.os == 'Linux') }}
         run: |
           if npx -y "$TOMADA" app --yes > said.txt; then exit 1; fi
-          grep "has no app for" said.txt
+          cat said.txt
+          if [ "$RUNNER_OS" = macOS ] && [ "$BY_HAND" = true ]; then
+            grep "doesn't install Tomada on a Mac yet" said.txt
+            for page in $(grep -oE 'https://[^ ]+' said.txt); do curl -sSfL -o /dev/null -w '%{http_code} %{url_effective}\n' "$page"; done
+            if [ -e /Applications/Tomada.app ] || [ -e "$HOME/Applications/Tomada.app" ]; then echo "it was installed"; exit 1; fi
+          else
+            grep "has no app for" said.txt
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:

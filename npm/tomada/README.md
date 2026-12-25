@@ -19,7 +19,7 @@ Your agent can ask Tomada's own guide how to do things (the tool `guide`). The s
 | Command | What it does |
 |---|---|
 | `npx tomada setup` | Connects Tomada to Claude Code and Codex, whichever you have. It shows the change and asks first. |
-| `npx tomada app` | Windows and Mac: downloads the desktop app, checks it, installs it and opens it. It asks first. |
+| `npx tomada app` | Windows: downloads the desktop app, checks it, installs it and opens it. It asks first. On a Mac it installs nothing and says where to download the app. |
 | `npx tomada` | Starts the MCP server. Your agent does this by itself. It works in the folder it's started in, and in the desktop app's project folders if you use the app. `--root <folder>` names another. |
 
 `npx tomada ffmpeg` says which FFmpeg is used and offers a download if you need one. `npx tomada help` lists everything.
@@ -41,7 +41,7 @@ For another MCP client:
 Installing the package runs no scripts. These come later, and only if you agree:
 
 - **FFmpeg 9.0.2**, if your system has none that will do: 115 MB on Windows, 57 MB on a Mac, 67 MB on Linux. It comes from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/) or [Martin Riedl's build server](https://ffmpeg.martin-riedl.de), and is checked against a hash in this package. It's a separate program under the GNU GPL 3.
-- **The desktop app**, from [Tomada's releases on GitHub](https://github.com/Timmyy3000/tomada/releases), checked the same way.
+- **The desktop app**, on Windows, if you run `npx tomada app`: from [Tomada's releases on GitHub](https://github.com/Timmyy3000/tomada/releases), checked the same way.
 - **For cutouts,** if you ask your agent to cut out a person or thing: the models and ONNX Runtime, the program that runs them, together about 140 MB. They come from Hugging Face, GitHub and PyPI, and each file is checked against its hash. They go to `%LOCALAPPDATA%\Tomada\models` on Windows, `~/Library/Application Support/Tomada/models` on a Mac and `~/.local/share/tomada/models` on Linux.
 
 Tomada sends no usage data. Your agent sends its provider what it reads and sees, as it always does.
@@ -63,7 +63,7 @@ FFmpeg and the notes for undo are in `%LOCALAPPDATA%\Tomada\npm` on Windows, `~/
 ## Known limits
 
 - The Windows programs aren't signed yet. Where Smart App Control is on, Windows blocks them.
-- The Mac app is an early test and isn't checked by Apple yet. This command compares it with a hash in this package instead. What is known not to work is in the [Mac guide](https://github.com/Timmyy3000/tomada/blob/main/docs/mac.md).
+- `npx tomada app` doesn't install the Mac app yet. You download it from [Tomada's releases](https://github.com/Timmyy3000/tomada/releases). It's an early test that Apple hasn't checked, so macOS stops it the first time. How to allow it, and what is known not to work, is in the [Mac guide](https://github.com/Timmyy3000/tomada/blob/main/docs/mac.md).
 - There's no desktop app for Linux.
 - Projects made with a newer version may not open in an older one.
 - On a computer without a graphics card, rendering is slow.

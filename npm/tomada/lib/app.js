@@ -68,9 +68,17 @@ export async function app(args) {
   const system = SYSTEMS[SYSTEM];
   if (!file || !system) {
     if (SYSTEM === "darwin-x64") throw new Error(intel());
+    if (release.byHand?.includes(SYSTEM) && process.platform === "darwin") {
+      console.log(`This command doesn't install Tomada on a Mac yet. Nothing was downloaded.
+There is an early test version of the desktop app for Macs with Apple silicon, which you install yourself:
+  Download     https://github.com/Timmyy3000/tomada/releases/tag/v${release.version}
+  How to       https://github.com/Timmyy3000/tomada/blob/main/docs/mac.md
+Your agent can use Tomada without the app: npx tomada setup`);
+      return 1;
+    }
     const here = process.platform === "darwin" ? "the Mac" : process.platform === "linux" ? "Linux" : SYSTEM;
     const names = { "win32-x64": "Windows 10 and 11 (64-bit)", "darwin-arm64": "Macs with Apple silicon" };
-    const known = Object.keys(release.files).map((s) => names[s] ?? s).join(" and ");
+    const known = [...Object.keys(release.files), ...(release.byHand ?? [])].map((s) => names[s] ?? s).join(" and ");
     console.log(`Tomada ${release.version} has no app for ${here}${known ? `, only for ${known}` : ""}. Nothing was downloaded.`);
     if (process.platform === "linux") console.log("The engine works here without it: npx tomada setup");
     return 1;

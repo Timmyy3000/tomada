@@ -9,7 +9,8 @@ const HELP = `Tomada ${VERSION}: a local video editor that agents can use.
   npx tomada setup claude|codex  Only that one. --root <folder>: always work in that folder.
   npx tomada setup --undo        Take it out again, and put back what was there.
   npx tomada ffmpeg              Look for an FFmpeg that Tomada can use, and offer to download one.
-  npx tomada app                 Download, check, install and open the desktop app.
+  npx tomada app                 Windows: download, check, install and open the desktop app.
+                                 On a Mac it says where to download it.
 
   --yes answers every question with yes. --dry-run (setup, app) only shows what would happen.`;
 
