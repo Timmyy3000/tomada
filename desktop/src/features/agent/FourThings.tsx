@@ -38,6 +38,7 @@ export function FourThings() {
   const connected = useEditor((s) => s.connection?.status === "connected");
   const chats = useEditor((s) => s.chats);
   const working = useEditor((s) => agentWorking(selectActiveChat(s)?.messages ?? []));
+  const talking = useEditor((s) => (selectActiveChat(s)?.messages.length ?? 0) > 0);
   const [done, setDone] = useState(kept);
   const [open, setOpen] = useState(true);
 
@@ -72,7 +73,7 @@ export function FourThings() {
   };
   const Arrow = open ? ChevronDown : ChevronRight;
   return (
-    <section className={styles.four} aria-labelledby="four-things">
+    <section className={styles.four} aria-labelledby="four-things" data-small={talking || undefined}>
       <h3 id="four-things" className={styles.head}>
         <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           Four things to try
@@ -82,14 +83,14 @@ export function FourThings() {
       </h3>
       {open && (
         <>
-          <p>{connected ? "Do the first by hand. Click a sentence and the chat does it." : "The first works right away. The sentences need the chat."}</p>
+          {!talking && <p>{connected ? "Do the first by hand. Click a sentence and the chat does it." : "The first works right away. The sentences need the chat."}</p>}
           <ul>
             <li data-done={done.includes(BY_HAND) || undefined}>
               <span className={styles.thing}>
                 <Mark done={done.includes(BY_HAND)} />
                 <span>
                   {BY_HAND}
-                  {!done.includes(BY_HAND) && <small>On the timeline</small>}
+                  {!done.includes(BY_HAND) && !talking && <small>On the timeline</small>}
                 </span>
               </span>
             </li>

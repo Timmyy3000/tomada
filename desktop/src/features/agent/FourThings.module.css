@@ -16,3 +16,7 @@ button.thing:disabled { color: var(--color-text-muted); }
 .done { color: var(--color-ok); }
 .send { align-self: center; margin-inline-start: auto; }
 .four > button { margin-top: 14px; }
+/* Beside a conversation it takes no more room than it needs. */
+.four[data-small] { padding-bottom: var(--space-8); border-bottom: 1px solid var(--color-rule); }
+.four[data-small] ul { gap: 0; margin-top: var(--space-4); }
+.four[data-small] .thing { padding-block: 5px; }

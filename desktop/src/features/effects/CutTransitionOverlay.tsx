@@ -1,10 +1,11 @@
-import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { Plus } from "lucide-react";
 import { PointerReadout } from "../../components/PointerReadout";
 import { formatCompact, framesText } from "../../domain/time";
 import { cutsOn, transitionProblem, transitionsOf, type Cut } from "../../domain/transitions";
 import type { Id, Sequence, Transition } from "../../domain/types";
 import { useLayout } from "../../app/layout/store";
+import type { ClipHandlers } from "../timeline/ClipView";
 import { useEditor, useEditorApi } from "../../state/store";
 import styles from "./CutTransitionOverlay.module.css";
 
@@ -14,7 +15,7 @@ import styles from "./CutTransitionOverlay.module.css";
  * viewer follows, one edit when the drag ends) or steps a frame with the arrow keys. The lead's Timeline
  * mounts it inside a track's lane, after the clips. Memoised: none of its props change on playback ticks.
  */
-export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, trackId, ppf }: { seq: Sequence; trackId: Id; ppf: number }) {
+export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, trackId, ppf, on }: { seq: Sequence; trackId: Id; ppf: number; on?: RefObject<ClipHandlers> }) {
   const api = useEditorApi();
   const selectedCut = useEditor((s) => s.selectedCut);
   const selectedId = useEditor((s) => s.selectedTransitionId);
@@ -36,20 +37,19 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
           <div key={`${cut.from}>${cut.to}`} className={styles.zone} style={{ left: cut.at * ppf }} data-picked={picked || undefined}>
             {previewing && <span className={styles.ghost} style={{ left: -previewing.before * ppf, width: (previewing.before + previewing.after) * ppf }} aria-hidden />}
             {!track.locked && (
-              <button
-                type="button"
-                className={styles.plus}
-                aria-label={`Add a transition at ${at(cut)}`}
-                title={`Add a transition at ${at(cut)}`}
-                onClick={() => {
+              <AddAt
+                label={`Add a transition at ${at(cut)}`}
+                onAdd={() => {
                   api.getState().selectCut({ from: cut.from, to: cut.to });
                   api.getState().setRailTool("transitions");
                   // The library may be closed, or behind another tab.
                   useLayout.getState().focusPanel("media");
                 }}
-              >
-                <Plus size={15} />
-              </button>
+                onPull={(down, left) => {
+                  const clip = seq.clips.find((c) => c.id === (left ? cut.from : cut.to));
+                  if (clip) on?.current.trim(down, clip, left ? "end" : "start");
+                }}
+              />
             )}
           </div>
         );
@@ -57,6 +57,40 @@ export const CutTransitionOverlay = memo(function CutTransitionOverlay({ seq, tr
     </>
   );
 });
+
+/** How far a press on the + may wander and still be a click, in px. */
+const STILL = 4;
+
+/**
+ * The + on a cut. It lies over the ends of both clips, where people take hold of one to make it shorter: so a pull from
+ * it is that, of the clip it goes into.
+ */
+function AddAt({ label, onAdd, onPull }: { label: string; onAdd: () => void; onPull: (down: PointerEvent<HTMLElement>, left: boolean) => void }) {
+  const pulled = useRef(false);
+  const onPointerDown = (down: PointerEvent<HTMLElement>) => {
+    pulled.current = false;
+    if (down.button !== 0) return;
+    const stop = new AbortController();
+    const { signal } = stop;
+    window.addEventListener(
+      "pointermove",
+      (e) => {
+        const by = e.clientX - down.clientX;
+        if (Math.abs(by) < STILL) return;
+        stop.abort();
+        pulled.current = true;
+        onPull(down, by < 0);
+      },
+      { signal },
+    );
+    for (const end of ["pointerup", "pointercancel"]) window.addEventListener(end, () => stop.abort(), { signal });
+  };
+  return (
+    <button type="button" className={styles.plus} aria-label={label} title={label} onPointerDown={onPointerDown} onClick={() => (pulled.current ? (pulled.current = false) : onAdd())}>
+      <Plus size={15} />
+    </button>
+  );
+}
 
 type Edge = "before" | "after";
 
