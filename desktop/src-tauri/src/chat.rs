@@ -116,6 +116,27 @@ fn new_window() -> Vec<PathBuf> {
     ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from).to_vec()
 }
 
+/// Stops it and all it started: an install by npm is a script that starts the program itself.
+fn stop(mut child: std::process::Child) {
+    let id = child.id();
+    #[cfg(windows)]
+    let mut all = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new(std::env::var_os("SystemRoot").map_or("taskkill".into(), |r| Path::new(&r).join(r"System32\taskkill.exe")));
+        c.args(["/T", "/F", "/PID", &id.to_string()]).creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(unix)]
+    let mut all = {
+        let mut c = Command::new("/bin/kill");
+        c.args(["-9", &format!("-{id}")]);
+        c
+    };
+    let _ = all.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// Its exit code for `args`, or None when it couldn't be asked or took too long.
 fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: Duration) -> Option<i32> {
     let mut command = Command::new(program);
@@ -126,6 +147,8 @@ fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn().ok()?;
     let until = Instant::now() + patience;
     loop {
@@ -133,8 +156,7 @@ fn asked(program: &Path, args: &[&str], env: &[(OsString, OsString)], patience: 
             Ok(Some(status)) => return status.code(),
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(40)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop(child);
                 return None;
             }
         }
@@ -229,11 +251,15 @@ mod tests {
     #[test]
     fn a_program_that_never_answers_is_stopped() {
         let dir = temp("silent");
-        program(&dir, "claude", "auth status", 0, if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "exec sleep 30" });
+        // With one of its own at work beside it, which leaves a file when nobody stops it.
+        let first = if cfg!(windows) { "start /b cmd /c \"ping -n 4 127.0.0.1 >nul & echo x> \"%~dp0late\"\"\r\nping -n 30 127.0.0.1 >nul" } else { "(sleep 3; touch \"$(dirname \"$0\")/late\") &\nsleep 30" };
+        program(&dir, "claude", "auth status", 0, first);
         let began = Instant::now();
         let p = look("claude", &only(&dir), Duration::from_millis(600)).unwrap();
         assert_eq!((p.installed, p.signed_in), (true, None));
         assert!(began.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_secs(5));
+        assert!(!dir.join("late").exists());
     }
 
     #[test]
