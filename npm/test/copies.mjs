@@ -54,7 +54,7 @@ run(`${start} setup claude --yes`);
 cpSync(dirname(newest.command), older, { recursive: true });
 const theirs = { ...was, env: { ...was.env, MINE: "1" } };
 put({ other, tomada: theirs });
-writeFileSync(saved, JSON.stringify({ claude: { put: was, before: null } }));
+writeFileSync(saved, JSON.stringify({ claude: { file: claude, put: was, before: null } }));
 for (const _ of [1, 2]) said = run(`${start} setup claude --yes`);
 check("a newer version replaces an entry that was added to", said.ok && isDeepStrictEqual(servers().tomada, newest), said.text);
 said = run(`${start} setup --undo --yes`);
@@ -68,10 +68,26 @@ fresh({ other });
 const dud = join(home, WINDOWS ? "dud.exe" : "dud");
 if (WINDOWS) copyFileSync(join(process.env.SystemRoot, "System32", "whoami.exe"), dud);
 else writeFileSync(dud, "#!/bin/sh\nexit 3\n", { mode: 0o755 });
-for (const time of ["", ", nor the second time"]) {
-  said = run(`${start} setup claude --yes`, { TOMADA_MCP: dud });
-  check(`an engine that doesn't start isn't put in${time}`, !said.ok && /doesn't start here/.test(said.text) && untouched({ other }) && !copies().length, said.text);
-}
+said = run(`${start} setup claude --yes`, { TOMADA_MCP: dud });
+check("an engine that doesn't start isn't put in", !said.ok && /doesn't start here/.test(said.text) && untouched({ other }) && !copies().length, said.text);
+mkdirSync(dirname(newest.command));
+copyFileSync(dud, newest.command);
+said = run(`${start} setup claude --yes`, { TOMADA_MCP: dud });
+check("nor when it is in place already", !said.ok && /doesn't start here/.test(said.text) && untouched({ other }), said.text);
+
+// Something holds on to the folder in the moment of the swap: what was there comes back, and the next setup mends it.
+const held = join(home, "held.cjs");
+writeFileSync(held, `const fs = require("node:fs"), rename = fs.renameSync;
+fs.renameSync = (from, to) => {
+  if (/copying-[^\\\\/]*$/.test(from) && !from.endsWith("-old")) throw Object.assign(new Error("held"), { code: "EPERM" });
+  return rename(from, to);
+};
+require("node:module").syncBuiltinESMExports();`);
+said = run(`${start} setup claude --yes`, { NODE_OPTIONS: `--require "${held.replaceAll("\\", "/")}"` });
+check("a swap that fails leaves what was there", !said.ok && /can't be put at/.test(said.text) && readFileSync(newest.command).equals(readFileSync(dud)) && copies().length === 1 && untouched({ other }), said.text);
+said = run(`${start} setup claude --yes`);
+check("and the next setup puts the right one in", said.ok && /Connected/.test(run("claude mcp get tomada").text), said.text);
+run(`${start} setup --undo --yes`);
 
 // Two settings folders of one agent. Each has its own way back.
 const [one, two] = ["one", "two"].map((name) => ({ CLAUDE_CONFIG_DIR: join(home, name) }));
@@ -88,6 +104,39 @@ check("leaves the second working", /Connected/.test(run("claude mcp get tomada",
 said = run(`${start} setup --undo --yes`, two);
 check("which has its own undo", said.ok && isDeepStrictEqual(its(two), { other, tomada: mine }) && !copies().length, said.text);
 
+// One of them, spelled another way, is still one.
+symlinkSync(one.CLAUDE_CONFIG_DIR, join(home, "uno"), "junction");
+const uno = { CLAUDE_CONFIG_DIR: join(home, "uno") };
+run(`${start} setup claude --yes`, one);
+run(`${start} setup claude --yes --root "${project}"`, uno);
+said = run(`${start} setup --undo --yes`, uno);
+check("undo by another name of the settings folder", said.ok && isDeepStrictEqual(its(one), { other }) && !copies().length, said.text);
+
+// A note of up to 0.7.1 doesn't say whose it is. It counts only where it fits.
+fresh({ other });
+const npx = { type: "stdio", command: "npx", args: ["-y", "tomada@0.6.0"], env: {} };
+writeFileSync(join(one.CLAUDE_CONFIG_DIR, ".claude.json"), JSON.stringify({ mcpServers: { other, tomada: npx }, projects: trusted }));
+writeFileSync(saved, JSON.stringify({ claude: { put: npx, before: mine } }));
+run(`${start} setup claude --yes`);
+said = run(`${start} setup --undo --yes`);
+check("an old note for another settings folder isn't used here", said.ok && isDeepStrictEqual(servers(), { other }), said.text);
+said = run(`${start} setup --undo --yes`);
+check("and undo says that there is one", said.ok && /another settings folder/.test(said.text) && isDeepStrictEqual(servers(), { other }), said.text);
+said = run(`${start} setup --undo --yes`, one);
+check("it works in its own", said.ok && isDeepStrictEqual(its(one), { other, tomada: mine }), said.text);
+
+// An older entry that came back in a second folder keeps its engine, whatever happens in the first.
+run(`${start} setup claude --yes`);
+cpSync(dirname(newest.command), older, { recursive: true });
+writeFileSync(join(two.CLAUDE_CONFIG_DIR, ".claude.json"), JSON.stringify({ mcpServers: { tomada: theirs }, projects: trusted }));
+run(`${start} setup claude --yes`, two);
+run(`${start} setup --undo --yes`, two);
+for (const _ of [1, 2]) said = run(`${start} setup claude --yes`);
+check("an entry that came back in a second folder keeps its engine", said.ok && isDeepStrictEqual(its(two).tomada, theirs) && existsSync(was.command), said.text);
+rmSync(two.CLAUDE_CONFIG_DIR, { recursive: true });
+said = run(`${start} setup --undo --yes`);
+check("until that folder is gone", said.ok && !copies().length, `${copies().join()}\n${said.text}`);
+
 // Tomada's folder, spelled another way.
 fresh({ other });
 run(`${start} setup claude --yes`);
@@ -95,6 +144,11 @@ const link = { TOMADA_NPM_HOME: join(home, "link") };
 symlinkSync(join(home, "tomada"), link.TOMADA_NPM_HOME, "junction");
 for (const more of [link, {}, link]) said = run(`${start} setup claude --yes`, more);
 check("the folder by another name is the same folder", said.ok && existsSync(newest.command) && /Connected/.test(run("claude mcp get tomada").text), said.text);
+run(`${start} setup --undo --yes`);
+run(`${start} setup claude --yes`);
+run(`${start} setup codex --yes`, link);
+said = run(`${start} setup codex --undo --yes`, link);
+check("undo by the one name leaves what the other needs", said.ok && existsSync(newest.command) && /Connected/.test(run("claude mcp get tomada").text), said.text);
 writeFileSync(codex, "not [ toml");
 said = run(`${start} setup --undo --yes`);
 check("undo that can't read all settings leaves the engine, and says so", said.ok && isDeepStrictEqual(servers(), { other }) && copies().length === 1 && said.text.includes("were left in"), said.text);
