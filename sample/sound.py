@@ -6,7 +6,7 @@ from kokoro_onnx import Kokoro
 out = sys.argv[1]; R = 48000
 # What is said, and seconds of quiet between.
 SAID = {
-    "harbour": [0.5, "This is my paper boat.", 1.9, "Um.", 0.6, "I folded it this morning.", 0.5],
+    "harbour": [0.5, "This is my little boat.", 1.9, "Um.", 0.6, "I folded it this morning.", 0.5],
     "boat": [0.4, "The sea is bigger than I thought.", 1.8, "Uh.", 0.7, "But look, it floats!", 0.5],
     "lighthouse": [0.4, "That is the lighthouse.", 1.7, "Um.", 0.5, "It shows us the way home.", 0.5],
     "evening": [0.4, "And then the sun goes down.", 2.0, "Good night, little boat.", 1.4],
@@ -21,12 +21,32 @@ inner = k.sess; k.sess = Session()
 def say(text):
     speed_now[0] = 0.95 if len(text) > 4 else 0.8
     s, r = k.create(text, voice="af_heart", speed=1.0, lang="en-us")
-    s = np.asarray(s, dtype=np.float64); loud = np.flatnonzero(np.abs(s) > 0.01); s = s[max(0, loud[0] - 300): loud[-1] + 700]
+    return trim(np.asarray(s, dtype=np.float64), r)
+def trim(s, r):
+    loud = np.flatnonzero(np.abs(s) > 0.01); s = s[max(0, loud[0] - 300): loud[-1] + 700]
     s = np.interp(np.arange(0, len(s), r / R), np.arange(len(s)), s); f = min(200, len(s) // 4); s[:f] *= np.linspace(0, 1, f); s[-f:] *= np.linspace(1, 0, f)
     return s
-lengths = {}
+import onnx_asr
+heard = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", quantization="int8")
+def hear(s): return heard.recognize(np.interp(np.arange(0, len(s), 3), np.arange(len(s)), s).astype(np.float32), sample_rate=16000)
+plain = lambda t: "".join(c for c in t.lower() if c.isalpha() or c == " ").split()
+# A short um is hard for the voice. These ways of it are tried until the listener hears an um in its place, and nothing else.
+WAYS = [(t, v, f) for v in ("af_heart", "af_bella", "af_nicole", "af_sarah") for f in (0.7, 0.85, 1.0) for t in ("ʌm", "ˈʌm.", "ʌːm", "əm", "ˈʌmː,", "hˈʌm")]
+def um(way):
+    text, voice, speed_now[0] = way
+    s, r = k.create(text, voice=voice, speed=1.0, lang="en-us", is_phonemes=True)
+    return trim(np.asarray(s, dtype=np.float64), r) * 0.8
+lengths = {}; good = []
 for name, parts in SAID.items():
-    s = np.concatenate([np.zeros(int(p * R)) if isinstance(p, float) else say(p) for p in parts])
+    fixed = [None if p in ("Um.", "Uh.") else np.zeros(int(p * R)) if isinstance(p, float) else say(p) for p in parts]
+    if None in [p if p is None else 0 for p in fixed]:
+        want = [w for p in parts if isinstance(p, str) for w in plain(p)]
+        for way in good + WAYS:
+            s = np.concatenate([um(way) if p is None else p for p in fixed]); got = plain(hear(s))
+            if [w if w not in ("uh", "um") else "um" for w in got] == [w if w not in ("uh", "um") else "um" for w in want]: good.insert(0, way) if way not in good else None; print(name, way, got, file=sys.stderr); break
+            print(name, "not", way, got, file=sys.stderr)
+        else: raise SystemExit("no um was heard as one in " + name)
+    else: s = np.concatenate(fixed)
     frames = int(np.ceil(len(s) / R * 30)); s = np.pad(s, (0, frames * R // 30 - len(s))); lengths[name] = frames / 30
     s *= 0.5 / np.abs(s).max(); sf.write(f"{out}/{name}.wav", np.stack([s, s], 1), R, subtype="PCM_16")
 # A plucked guitar: a noise in a loop that loses its edge.

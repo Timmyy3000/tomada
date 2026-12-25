@@ -19,7 +19,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get install -y -qq ffmpeg > /dev/null
-          pip install -q kokoro-onnx soundfile numpy
+          pip install -q kokoro-onnx soundfile numpy 'onnx-asr[cpu,hub]'
           for f in kokoro-v1.0.onnx voices-v1.0.bin; do curl -fsSL -o $f https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/$f; done
           cd sample && npm init -y > /dev/null && npm install --no-audit --no-fund --ignore-scripts playwright-core@1.66.1
       - name: Sound
