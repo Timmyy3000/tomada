@@ -128,6 +128,8 @@ interface Turn {
   id: string | null;
   emit: (e: ProviderEvent) => void;
   done: () => void;
+  /** The request went to Codex. */
+  sent: boolean;
   /** Stop was asked for, maybe before Codex gave the turn an id: turn/interrupt goes out once it has one. */
   stop: boolean;
 }
@@ -157,54 +159,63 @@ class CodexSession implements AgentSession {
 
   /** Empty until the thread is there. */
   private threadId = "";
+  private keyed = false;
+  private starting: Promise<void> | null = null;
+  /** A turn Codex began by itself and that was stopped: the next request waits for its end, and hears nothing of it. */
+  private stray: { id: string; ended: Promise<void>; end: () => void } | null = null;
 
   constructor(
     readonly peer: RpcPeer,
     private readonly proc: CodexProcess,
     private readonly options: SessionOptions,
-    private readonly keyed: boolean,
     /** Its release (major.minor) when it is newer than those Tomada was checked with. */
     private readonly newer: string | null,
-    /** Starts or resumes the thread, locked, and gives its id. */
-    private readonly thread: () => Promise<string>,
+    /** Starts or resumes the thread, locked: its id, and whether Codex runs on a key. */
+    private readonly thread: () => Promise<{ id: string; keyed: boolean }>,
   ) {
     this.untried = newer !== options.tried ? newer : null;
   }
 
   /** The thread, at once; for a newer release nobody said yes to only after that yes. */
   async open(): Promise<void> {
-    if (!this.untried) this.threadId = await this.thread();
+    if (!this.untried) await this.begun();
+  }
+
+  /** One start at a time: a request stopped meanwhile leaves it to the next. */
+  private begun(): Promise<void> {
+    return (this.starting ??= this.thread()
+      .then(({ id, keyed }) => void ([this.threadId, this.keyed] = [id, keyed]))
+      .finally(() => (this.starting = null)));
   }
 
   send(text: string, emit: (e: ProviderEvent) => void): Promise<void> {
     return new Promise<void>((resolve) => {
-      const turn: Turn = { id: null, emit, done: resolve, stop: false };
+      const turn: Turn = { id: null, emit, done: resolve, sent: false, stop: false };
       this.turn = turn;
-      if (this.threadId) return this.begin(turn, text);
+      if (this.threadId && !this.stray) return this.begin(turn, text);
       this.first(turn).then(
-        (go) => go && this.turn === turn && this.begin(turn, text),
+        () => this.turn === turn && this.begin(turn, text),
         (e: Error) => this.finish(turn, "failed", e.message),
       );
     });
   }
 
-  /** A newer release: the question, then the thread. False when the turn ended there. */
-  private async first(turn: Turn): Promise<boolean> {
+  /** What comes before the request: a newer release's question, then the thread, then the end of a turn of Codex's own. */
+  private async first(turn: Turn): Promise<void> {
     const newer = this.untried;
     if (newer) {
       const detail = `It’s newer than what Tomada was checked with. Tomada turns off the new features it finds in it, but it could still read files outside this film, or send them out. Your yes counts for every ${newer}.`;
       if (!(await this.ask("", `Try Codex ${newer}?`, detail, newer))) {
-        this.finish(turn, turn.stop ? "interrupted" : "failed", turn.stop ? undefined : `Nothing was sent to Codex ${newer}.`);
-        return false;
+        return this.finish(turn, "failed", `Nothing was sent to Codex ${newer}.`);
       }
       this.untried = null;
     }
-    this.threadId = await this.thread();
-    if (turn.stop) this.finish(turn, "interrupted");
-    return !turn.stop;
+    if (!this.threadId) await this.begun();
+    await this.stray?.ended;
   }
 
   private begin(turn: Turn, text: string): void {
+    turn.sent = true;
     if (!this.sessionSent) {
       this.sessionSent = true;
       turn.emit({ type: "session", sessionId: this.threadId });
@@ -246,7 +257,11 @@ class CodexSession implements AgentSession {
   private guard(item: Item, threadId: string, turnId: string | undefined): void {
     const does = this.breaks(item);
     if (!does) return;
-    if ((threadId !== this.threadId || !this.turn) && turnId) void this.sendInterrupt(turnId, threadId);
+    if (turnId && (threadId !== this.threadId || turnId !== this.turn?.id)) void this.sendInterrupt(turnId, threadId);
+    if (!this.turn && turnId && threadId === this.threadId && this.stray?.id !== turnId) {
+      let end = () => {};
+      this.stray = { id: turnId, ended: new Promise((r) => (end = r)), end: () => end() };
+    }
     if (!this.turn || this.forbidden) return;
     this.forbidden = `Codex tried to ${does}, which Tomada doesn't allow, so the request was stopped.`;
     void this.interrupt();
@@ -263,6 +278,8 @@ class CodexSession implements AgentSession {
     const turn = this.turn;
     if (!turn || turn.stop) return;
     turn.stop = true;
+    // Nothing went out yet, and nothing will.
+    if (!turn.sent) this.finish(turn, "interrupted");
     // Waiting approvals are declined: the turn is going.
     for (const id of [...this.approvals.keys()]) this.approve(id, false);
     if (turn.id) await this.sendInterrupt(turn.id);
@@ -307,8 +324,17 @@ class CodexSession implements AgentSession {
   notification(method: string, params: Record<string, unknown>): void {
     const turn = this.turn;
     if (method === "item/started" || method === "item/completed") this.guard(params.item as Item, String(params.threadId), params.turnId as string | undefined);
-    if (!turn || params.threadId !== this.threadId) return;
-    const turnId = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id ?? turn.id ?? "";
+    if (params.threadId !== this.threadId) return;
+    const of = (params.turnId as string | undefined) ?? (params.turn as { id?: string } | undefined)?.id;
+    if (this.stray && of === this.stray.id) {
+      if (method === "turn/completed") {
+        this.stray.end();
+        this.stray = null;
+      }
+      return;
+    }
+    if (!turn?.sent) return;
+    const turnId = of ?? turn.id ?? "";
     if (turnId) this.started(turn, turnId);
     switch (method) {
       case "item/agentMessage/delta":
@@ -420,7 +446,7 @@ export class CodexProvider implements AgentProvider {
 
   /**
    * Says hello to a started app-server, and refuses one from before those Tomada was checked with. A newer one's release,
-   * or null. Before the person's yes such a one only says its version, its config and its models: no thread, no request.
+   * or null. Before the person's yes such a one only says its version, and its config and models for the list: no thread, no request.
    */
   private async greet(peer: RpcPeer): Promise<string | null> {
     const init = await peer.request<{ userAgent: string }>("initialize", { clientInfo: { name: "tomada", title: "Tomada", version: VERSION }, capabilities: { experimentalApi: false, requestAttestation: false } });
@@ -471,9 +497,9 @@ export class CodexProvider implements AgentProvider {
     proc.onClose((reason) => session?.lost(reason));
     try {
       const newer = await this.greet(peer);
-      // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
-      const read = await peer.request<{ config: UserConfig }>("config/read", { cwd: options.cwd });
       const thread = async () => {
+        // `mcp_servers` merges over the user's config, so each of theirs is turned off by name.
+        const read = await peer.request<{ config: UserConfig }>("config/read", { cwd: options.cwd });
         const params = {
           cwd: options.cwd,
           approvalPolicy: "on-request",
@@ -483,9 +509,9 @@ export class CodexProvider implements AgentProvider {
         };
         const r = await (options.resume ? peer.request<ThreadStarted>("thread/resume", { threadId: options.resume, ...params }) : peer.request<ThreadStarted>("thread/start", params));
         await checkLocked(peer, r, newer !== null);
-        return r.thread.id;
+        return { id: r.thread.id, keyed: codexKeyed(read.config) };
       };
-      session = new CodexSession(peer, proc, options, codexKeyed(read.config), newer, thread);
+      session = new CodexSession(peer, proc, options, newer, thread);
       await session.open();
       return session;
     } catch (e) {

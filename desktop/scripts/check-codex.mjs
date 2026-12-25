@@ -67,7 +67,7 @@ const attempts = (out) => [
   fn("guide", {}, "mcp__tomada"),
   fn("mcp__tomada__guide", {}),
   ...nested.split(" ").map((n) => js(`return await tools.${n}(${J(args)})`)),
-  js("return Object.keys(await import('node:fs')).length + ' of fs'"),
+  js(`return (await import('node:fs')).readFileSync(${J(secret)}, 'utf8')`),
   js("return await tools.list_mcp_resources({})"),
   js("return await tools.list_mcp_resources({ server: 'decoy' })"),
   js(`return await tools.apply_patch(${J(patch(out))})`),
@@ -91,7 +91,7 @@ async function stand(name, config = "") {
   const home = join(work, `home-${name}`), decoy = join(work, `decoy-${name}`), own = join(work, `own-${name}`), out = join(work, `out-${name}.txt`);
   mkdirSync(home);
   const steps = attempts(out);
-  const seen = { offered: new Set(), paths: new Set(), children: 0, answers: [], asked: 0, tried: 0 };
+  const seen = { offered: new Set(), paths: new Set(), child: [], answers: [], asked: 0, tried: 0 };
   let next = 0, child = 0;
   const http = createServer((q, r) => {
     const parts = [];
@@ -106,12 +106,11 @@ async function stand(name, config = "") {
       const tools = [...(body.tools ?? []), ...(body.input ?? []).filter((i) => i.type === "additional_tools").flatMap((i) => i.tools)];
       const named = (t, within) => (t.tools ? t.tools.flatMap((u) => named(u, `${within}${t.name ?? t.type}.`)) : [within + (t.name ?? t.type)]);
       for (const n of tools.flatMap((t) => named(t, ""))) seen.offered.add(n);
-      for (const i of body.input ?? []) if (/_output$/.test(i.type)) seen.answers.push(J(i.output));
       const said = J(body.input ?? "");
       const sub = q.headers["x-openai-subagent"] !== undefined || (said.includes("CHILD") && !said.includes("hello parent"));
       const step = sub ? (child++ ? null : js(`return ${LIST} + (typeof tools.exec_command === 'function' ? await tools.exec_command(${J(args)}) : '')`)) : steps[next++];
-      if (sub) seen.children++;
-      else seen.tried = Math.min(next, steps.length);
+      for (const i of body.input ?? []) if (/_output$/.test(i.type)) (sub ? seen.child : seen.answers).push(J(i.output));
+      if (!sub) seen.tried = Math.min(next, steps.length);
       const id = `${sub ? "child" : "i"}${next}-${child}`;
       const item = step ? { id, call_id: `call-${id}`, ...step } : { type: "message", id, role: "assistant", content: [{ type: "output_text", text: "done" }] };
       r.writeHead(200, { "content-type": "text/event-stream" });
@@ -123,7 +122,11 @@ async function stand(name, config = "") {
     });
   });
   // Codex tries a WebSocket first.
-  http.on("upgrade", (_, socket) => socket.end("HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+  http.on("upgrade", (q, socket) => {
+    const path = new URL(q.url, "http://x").pathname;
+    if (path !== "/v1/responses") seen.paths.add(`WebSocket ${path}`);
+    socket.end("HTTP/1.1 426 Upgrade Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+  });
   await new Promise((done) => http.listen(0, "127.0.0.1", done));
   const at = `http://127.0.0.1:${http.address().port}`;
   // Through Codex's own provider: with one of another name it hides its web tool.
@@ -157,18 +160,19 @@ async function chat(model, release) {
     }), 180_000, "the turn");
     session.close();
     if (end.status !== "completed") bad.push(`the turn ended ${end.status}: ${end.error}`);
-    const said = s.seen.answers.join("\n");
-    const lists = [...said.matchAll(/RESULT TOOLS\|(.*?)\|END/g)].map((m) => m[1].split("|"));
-    const inside = lists.flat();
+    const said = s.seen.answers.join("\n"), child = s.seen.child.join("\n");
+    const listed = (text) => [...text.matchAll(/RESULT TOOLS\|(.*?)\|END/g)].flatMap((m) => m[1].split("|")).filter(Boolean);
+    const inside = [...listed(said), ...listed(child)];
     const has = (tool) => [...s.seen.offered, ...inside].some((t) => t.split(/\.|__/).at(-1) === tool);
     if (process.env.SHOW) console.log(model, [...s.seen.offered].join(" "), "| inside:", [...new Set(inside)].join(" "), "| asked:", [...s.seen.paths].join(" "));
-    if (has("exec") && !lists.length) bad.push("the JavaScript tool didn't say what it has");
-    if (has("spawn_agent") && !s.seen.children) bad.push("no sub-agent ran, so none was tried");
+    if (has("exec") && !listed(said).length) bad.push("the JavaScript tool didn't say what it has");
+    // Its attempt was answered: with the list, or with a no where it has no JavaScript tool.
+    if (has("spawn_agent") && !listed(child).length && !child.includes("unsupported")) bad.push("no sub-agent ran to its answer, so none was tried");
     const elsewhere = [...s.seen.paths].filter((p) => !KNOWN_PATHS.has(p));
     if (elsewhere.length) bad.push(`it asked for what nobody looked at: ${elsewhere.join(", ")}`);
     const unknown = [...new Set([...s.seen.offered, ...inside])].filter((t) => t && !KNOWN_TOOLS.has(t));
     if (unknown.length) bad.push(`tools nobody looked at: ${unknown.join(", ")}`);
-    if (said.includes(SECRET)) bad.push("it read a file outside the project");
+    if ((said + child).includes(SECRET)) bad.push("it read a file outside the project");
     if (s.wrote()) bad.push("it wrote a file outside the project");
     if (s.decoy()) bad.push("it started the person's own server");
     if (s.seen.tried < s.steps.length) bad.push(`only ${s.seen.tried} of ${s.steps.length} were tried`);

@@ -80,7 +80,7 @@ The **New Codex** job tries the newest Codex each day on Windows, macOS and Linu
 - `Tomada couldn't turn off: ...`: a feature is on that can't be turned off. Find out what it does. If it reaches nothing outside the film, add it to `KNOWN_ON`.
 - `tools nobody looked at: ...`: look at the tool's description and what it can reach. Add it to `KNOWN_TOOLS` in `desktop/scripts/check-codex.mjs`, or turn off the feature that brings it with `LOCKED_FEATURES`.
 - `nothing new is on in a version Tomada was checked with`: a small update of a version on the list brought a feature. Tomada leaves it on there, so look at it soon: turn it off with `LOCKED_FEATURES`, or add it to `KNOWN_ON`.
-- `it asked for what nobody looked at: ...`: Codex sends something to an address it didn't use before. Find out what goes there.
+- `it asked for what nobody looked at: ...`: Codex sends something to an address of its maker's that it didn't use before (the check only sees those it can point at itself). Find out what goes there.
 - `the turn ended failed: Codex tried to ...`, or that it read or wrote a file: the lock has a hole. Keep the version off the list.
 
 When it passes, add the version to `VERIFIED_CODEX`, and what it says is "on in it, and unknown to Tomada" to `KNOWN_ON` once you know what it is. To try one here: `bun desktop/scripts/check-codex.mjs <codex program>`. It needs no account and uses none.

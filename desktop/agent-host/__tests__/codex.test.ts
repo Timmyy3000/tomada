@@ -35,6 +35,7 @@ function fakeCodex(features = LOCKED_FEATURES.map((name) => ({ name, enabled: fa
     sent,
     killed: () => killed,
     notify: (method: string, params: unknown) => onLine(JSON.stringify({ method, params })),
+    reply: (id: number, result: unknown) => onLine(JSON.stringify({ id, result })),
     ask: (id: number, method: string, params: unknown) => onLine(JSON.stringify({ id, method, params })),
     close: (reason: string) => onClose(reason),
   };
@@ -128,8 +129,8 @@ describe("Codex through codex app-server", () => {
       void session.send("Cut it", (e) => events.push(e));
       await flush();
       expect(events).toEqual([{ type: "approval.needed", turnId: "", approvalId: "a1", title: `Try Codex ${release}?`, detail: expect.stringContaining("read files outside this film"), tries: release }]);
-      // Not even a thread: only what it is, and what it is set to.
-      expect(codex.sent.map((m) => m.method)).toEqual(["initialize", "initialized", "config/read"]);
+      // Not even a thread: only what it is.
+      expect(codex.sent.map((m) => m.method)).toEqual(["initialize", "initialized"]);
       session.approve("a1", true);
       await flush();
       expect(codex.sent.at(-1)).toMatchObject({ method: "turn/start", params: { input: [{ text: "Cut it" }] } });
@@ -220,9 +221,52 @@ describe("Codex through codex app-server", () => {
     const events: ProviderEvent[] = [];
     const done = session.send("Go", (e) => events.push(e));
     await flush();
+    // The next request waits for that one's end, and hears nothing of it.
+    codex.notify("item/agentMessage/delta", { threadId: "th-1", turnId: "tu-own", itemId: "m", delta: "Mine" });
+    expect(codex.sent.some((m) => m.method === "turn/start")).toBe(false);
+    codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-own", status: "interrupted", error: null } });
+    await flush();
+    expect(codex.sent.at(-1)).toMatchObject({ method: "turn/start" });
     codex.notify("turn/completed", { threadId: "th-1", turn: { id: "tu-1", status: "completed", error: null } });
     await done;
+    expect(events.map((e) => e.type)).toEqual(["session", "turn.started", "turn.done"]);
     expect(events.at(-1)).toMatchObject({ status: "completed" });
+  });
+
+  it("stops a turn of Codex's own beside the running one, and both end", async () => {
+    const codex = fakeCodex();
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    void session.send("Go", () => {});
+    await flush();
+    codex.notify("item/started", { threadId: "th-1", turnId: "tu-own", item: { type: "commandExecution", id: "c", command: "dir" } });
+    await flush();
+    expect(codex.sent.filter((m) => m.method === "turn/interrupt").map((m) => m.params!.turnId)).toEqual(["tu-own", "tu-1"]);
+  });
+
+  it("stops at once while a newer Codex still starts its thread, which the next request takes over", async () => {
+    const codex = fakeCodex(undefined, "codex/0.181.0 (Windows)", {}, {}, { "thread/start": undefined });
+    let answer = () => {};
+    const write = codex.proc.write;
+    codex.proc.write = (line) => {
+      const m = JSON.parse(line);
+      if (m.method !== "thread/start") return write(line);
+      codex.sent.push(m);
+      answer = () => codex.reply(m.id, { thread: { id: "th-1" }, sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "on-request" });
+    };
+    const session = await new CodexProvider(() => codex.proc).open({ cwd: "C:/work", mcp: null });
+    const events: ProviderEvent[] = [];
+    const first = session.send("One", (e) => events.push(e));
+    session.approve("a1", true);
+    await flush();
+    await session.interrupt();
+    await first;
+    expect(events.at(-1)).toEqual({ type: "turn.done", turnId: "", status: "interrupted" });
+    void session.send("Two", (e) => events.push(e));
+    await flush();
+    answer();
+    await flush();
+    expect(codex.sent.filter((m) => m.method === "thread/start")).toHaveLength(1);
+    expect(codex.sent.filter((m) => m.method === "turn/start").map((m) => (m.params!.input as { text: string }[])[0]!.text)).toEqual(["Two"]);
   });
 
   it("says what broke the rules however the turn ends, and starts the next one without it", async () => {
