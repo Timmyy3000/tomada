@@ -90,8 +90,10 @@ try {
   await press("Cancel");
 
   // Without a project, too: Settings says what is here, and that nobody is signed in.
-  await sleep(1500); await p.getByRole("note").first().waitFor({ timeout: 15000 }).catch(() => {}); await shot("chat-says-not-signed-in");
-  check("the chat says before a request that nobody is signed in", (await p.getByTestId("agent-thread").innerText()).includes("isn’t signed in") || (await p.getByTestId("agent-thread").innerText()).includes("isn't signed in"));
+  await press("New chat");
+  const thread = p.getByTestId("agent-thread");
+  check("a new chat says before any request that nobody is signed in", await thread.getByRole("note").filter({ hasText: /Claude Code isn’t signed in/ }).waitFor({ timeout: 15000 }).then(() => true, () => false), (await thread.innerText()).replace(/\s+/g, " ").slice(0, 200));
+  await shot("new-chat-not-signed-in");
   // An agent from outside changes the film: its name in the line over the timeline and in the history.
   const mcp = spawn(path.join(APP, "tomada-mcp.exe"), ["--no-app", "--root", FILMS], { env: { ...process.env, PATH: APP + ";" + process.env.PATH, TOMADA_HOME: path.join(FILMS, "home") }, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
   let k = 0; const waiting = new Map();
