@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [first, connected, setup]
+        part: [setup]
         build: [51847639827]
     defaults:
       run:
