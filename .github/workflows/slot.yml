@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [sample]
+        part: [drag]
         build: [51837940308]
     defaults:
       run:
