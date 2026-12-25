@@ -7,11 +7,12 @@ out, what = sys.argv[1:3]; R = 48000
 if what == "voice":
     from kokoro_onnx import Kokoro
     # What is said, and seconds of quiet between.
+    # Where there are several, Tomada takes the first whose um it would cut: it does so only where the words beside it are placed well.
     SAID = {
-        "harbour": [0.5, "This is the boat that I made.", 1.9, "Um.", 0.6, "I folded it this morning, and it's ready.", 0.5],
-        "boat": [0.4, "And this is the sea.", 1.8, "Um.", 0.7, "It's bigger than I thought, but the boat floats!", 0.5],
-        "lighthouse": [0.4, "That is the lighthouse.", 1.7, "Um.", 0.5, "It shows us the way home.", 0.5],
-        "evening": [0.4, "And then the sun goes down.", 2.0, "Good night, little boat.", 1.4],
+        "harbour": [[0.5, before, 1.9, "Um.", 0.6, "I folded it this morning.", 0.5] for before in ("This is my boat, and this is the harbour.", "This is the boat, and that is the harbour.", "This is the harbour, and this is my paper boat.", "This is the boat that I made yesterday.")],
+        "boat": [[0.4, before, 1.8, "Um.", 0.7, "It's bigger than I thought, but the boat floats!", 0.5] for before in ("And this is the sea in the afternoon.", "And there is the ocean.", "And this is the wide open water.", "And that is the sea, with all its water.")],
+        "lighthouse": [[0.4, "That is the lighthouse.", 1.7, "Um.", 0.5, "It shows us the way home.", 0.5]],
+        "evening": [[0.4, "And then the sun goes down.", 2.0, "Good night, little boat.", 1.4]],
     }
     k = Kokoro("kokoro-v1.0.onnx", "voices-v1.0.bin")
     # This release of the program gives the speed as a whole number, and the model wants what it says it wants.
@@ -31,9 +32,9 @@ if what == "voice":
     import onnx_asr
     heard = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", quantization="int8")
     def hear(s): return heard.recognize(np.interp(np.arange(0, len(s), 3), np.arange(len(s)), s).astype(np.float32), sample_rate=16000)
-    plain = lambda t: "".join(c for c in t.lower().replace("it is", "its") if c.isalpha() or c == " ").split()
+    plain = lambda t: "".join(c for c in t.lower().replace("it is", "its").replace("harbor", "harbour") if c.isalpha() or c == " ").split()
     # A short um is hard for the voice. These ways of it are tried until the listener hears an um in its place, and nothing else.
-    WAYS = [(t, v, f) for v in ("af_heart", "af_bella", "af_sarah") for t in ("ʌm", "ʌːm", "ˈʌm.", "əm", "ˈʌmː,") for f in (0.7, 0.55, 0.9)]
+    WAYS = [(t, v, f) for v in ("af_heart", "af_bella", "af_sarah") for f in (0.7, 0.9) for t in ("ʌm", "ʌːm", "ˈʌm.", "əm")]
     def um(way):
         text, voice, speed_now[0] = way
         s, r = k.create(text, voice=voice, speed=1.0, lang="en-us", is_phonemes=True)
@@ -42,15 +43,15 @@ if what == "voice":
     def keep(s, name, n):
         frames = int(np.ceil(len(s) / R * 30)); s = np.pad(s, (0, frames * R // 30 - len(s))) * (0.5 / np.abs(s).max())
         sf.write(f"{out}/tries/{name}-{n}.wav", np.stack([s, s], 1), R, subtype="PCM_16")
-    for name, parts in SAID.items():
-        if "Um." not in parts: keep(np.concatenate([np.zeros(int(p * R)) if isinstance(p, float) else say(p) for p in parts]), name, 0); continue
-        at = parts.index("Um."); want = [w for p in parts if isinstance(p, str) for w in plain(p)]; n = 0
-        for way in WAYS:
-            for after in (0.75, 1.1):
-                s = np.concatenate([um(way) if i == at else np.zeros(int((after if i == at + 1 else p) * R)) if isinstance(p, float) else say(p) for i, p in enumerate(parts)]); got = plain(hear(s))
-                if ["um" if w == "uh" else w for w in got] == want: keep(s, name, n); n += 1; print(name, n, way, after, flush=True)
-                if n == 10: break
-            if n == 10: break
+    for name, ways_to_say in SAID.items():
+        n = 0
+        for parts in ways_to_say:
+            if "Um." not in parts: keep(np.concatenate([np.zeros(int(p * R)) if isinstance(p, float) else say(p) for p in parts]), name, "00"); n = 1; continue
+            at = parts.index("Um."); want = [w for p in parts if isinstance(p, str) for w in plain(p)]; here = 0
+            for way in WAYS:
+                s = np.concatenate([um(way) if i == at else np.zeros(int(p * R)) if isinstance(p, float) else say(p) for i, p in enumerate(parts)]); got = plain(hear(s))
+                if ["um" if w == "uh" else w for w in got] == want: keep(s, name, f"{n:02}"); print(name, n, parts[1], way, flush=True); n += 1; here += 1
+                if here == 4: break
         if not n: raise SystemExit("no um was heard as one in " + name)
 else:
     # A plucked guitar: a noise in a loop that loses its edge.
