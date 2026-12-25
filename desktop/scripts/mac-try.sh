@@ -60,6 +60,12 @@ xattr -dr com.apple.quarantine "$app"
 echo "== 2. a film"
 mkdir -p ~/Documents/Tomada
 limited 120 python3 "$repo/desktop/scripts/mac-film.py" "$app" ~/Documents/Tomada/trial; ls ~/Documents/Tomada/trial
+echo "== the first start"
+begin "$app"; shot first-start; check "it asks what to do first" "ax dump | grep -q 'What would you like to do first'"
+ax press "Set Up the Chat…"; sleep 2; shot help-set-up-the-chat; check "the Help menu leads to the chat's setup" "ax dump | grep -q 'The chat works with one of these two'"
+keys 'key code 53'; sleep 1; ax press "Keyboard Shortcuts"; sleep 2; shot help-shortcuts; keys 'key code 53'; sleep 1; ax press Skip; sleep 1; shot home-after-skip
+check "Skip leads Home" "ax dump | grep -q 'Drop videos to start'"; quit
+
 echo "== 3. the chat, set up as people do it"
 begin ~/Documents/Tomada/trial/"First film.toma"; shot chat-empty; ax press "Set up the chat"; sleep 3; shot setup-choose; ax press Continue; sleep 4; shot setup-install; ax dump > "$shots/ax-setup.txt"
 check "nothing is there, so it says how to install it" "grep -q 'Install Claude Code' '$shots/ax-setup.txt'"
