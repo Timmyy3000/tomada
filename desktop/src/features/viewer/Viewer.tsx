@@ -154,6 +154,8 @@ const HAVE_METADATA = 1;
 const HAVE_CURRENT_DATA = 2;
 /** After a lip-sync seek, the next correction waits this long, so a seek that lands late is never chased (ms). */
 const LIP_COOLDOWN_MS = 500;
+/** A sound's end is set this many seconds before it comes: some playhead frames, so one late frame doesn't miss it. */
+const END_AHEAD_S = 0.15;
 /** The most a heard sound's rate is moved to catch up with its picture (lip sync): 1 ± this. */
 const LIP_NUDGE = 0.1;
 /** Rate change per second of drift, up to LIP_NUDGE: 150 ms behind plays 7.5% fast. */
@@ -790,6 +792,7 @@ function ViewerBody({ project }: { project: Project }) {
             fps={fps}
             forward={forward}
             muted={silent}
+            goesOn={() => !!v?.clip && mixAt(seq, project.media, clipEnd(v.clip)).voices.some((n) => continues(shownOf(v), shownOf(n)))}
             onError={(el, asset) => onElementError(el, asset, asset?.url, "sound")}
             onLoaded={(asset) => loaded(asset?.url)}
           />
@@ -1002,6 +1005,7 @@ function SoundSlot({
   fps,
   forward,
   muted,
+  goesOn,
   onError,
   onLoaded,
 }: {
@@ -1011,6 +1015,8 @@ function SoundSlot({
   fps: number;
   forward: boolean;
   muted: boolean;
+  /** Whether the next piece carries straight on in this same element (a split), so nothing ends here. */
+  goesOn: () => boolean;
   onError: (el: HTMLMediaElement, asset: MediaAsset | undefined) => void;
   onLoaded: (asset: MediaAsset | undefined) => void;
 }) {
@@ -1075,8 +1081,14 @@ function SoundSlot({
   const gain = voice?.gain ?? 0;
   // Through its track's bus, so the Audio mixer meters each track.
   const track = voice?.clip?.trackId;
+  // Its piece ends on the sound's clock: until the page draws the cut, the element would play on into what was cut out.
+  const end = voice?.clip && (voice.clip.sourceIn + voice.clip.duration) / fps;
   useLayoutEffect(() => {
-    if (ref.current) setLevel(ref.current, gain, track);
-  }, [gain, track]);
+    const el = ref.current;
+    if (!el) return;
+    const left = playing && end !== undefined && !el.seeking ? end - el.currentTime : Infinity;
+    setLevel(el, gain, track, left < END_AHEAD_S && !goesOn() ? left : undefined);
+    // `goesOn` is made anew each time; it is asked at every playhead frame through `time`.
+  }, [gain, track, voice?.key, voice?.time, playing, end]);
   return <audio ref={ref} src={url} crossOrigin="anonymous" preload="auto" onError={(e) => onError(e.currentTarget, voice?.asset)} onLoadedData={() => onLoaded(voice?.asset)} data-standby={voice?.standby || undefined} data-voice={voice?.key} aria-hidden />;
 }

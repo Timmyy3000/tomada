@@ -3920,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "tomada-desktop"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "libc",
  "objc2",

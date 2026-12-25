@@ -50,14 +50,35 @@ impl Sidecars {
     }
 
     /// The environment a provider's program runs in, wherever it was installed since.
+    /// What the agent host gets, and whoever is asked for its version or its sign-in (chat.rs).
     pub fn agent_env(&self) -> Vec<(OsString, OsString)> {
         #[cfg(target_os = "macos")]
-        return crate::mac::with_shell(&self.agent_env);
+        let env = crate::mac::with_shell(&self.agent_env);
+        // With the folders an installer added since the app was started.
         #[cfg(windows)]
-        return crate::chat::with_their_folders(self.agent_env.clone());
+        let env = crate::chat::with_their_folders(self.agent_env.clone());
         #[cfg(not(any(windows, target_os = "macos")))]
-        self.agent_env.clone()
+        let env = self.agent_env.clone();
+        // Last, over all of it.
+        by_path_alone(env)
     }
+}
+
+/// Windows and its command line look for a program in the current folder first, unless this is set.
+const NOT_HERE: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// `env` for the agent host and all it starts: programs are found on the PATH alone, and there only in whole paths. The
+/// folder they work in is the project's, which can come from anyone.
+fn by_path_alone(mut env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+    let is = |k: &OsString, name: &str| if cfg!(windows) { k.to_string_lossy().eq_ignore_ascii_case(name) } else { k == name };
+    for (k, v) in &mut env {
+        if is(k, "PATH") {
+            *v = std::env::join_paths(std::env::split_paths(v).filter(|p| p.is_absolute())).unwrap_or_default();
+        }
+    }
+    env.retain(|(k, _)| !is(k, NOT_HERE));
+    env.push((NOT_HERE.into(), "1".into()));
+    env
 }
 
 impl Sidecars {
@@ -376,6 +397,56 @@ mod tests {
         assert!(sidecars.agent_env.iter().any(|(a, b)| a == "TOMADA_TEST_AT_START" && b == "gateway"));
         assert!(has("PATH"));
         assert!(!has("TOMADA_TEST_LATER"));
+    }
+
+    #[test]
+    fn agents_find_programs_on_the_path_alone_and_in_whole_paths() {
+        let whole = temp("path");
+        let path = std::env::join_paths([Path::new("."), &whole, Path::new("tools"), Path::new("")]).unwrap();
+        let name = if cfg!(windows) { "Path" } else { "PATH" };
+        let env = by_path_alone(vec![(name.into(), path), ("KEPT".into(), "as it is".into()), (NOT_HERE.into(), "".into())]);
+        assert_eq!(env, [(name.into(), whole.clone().into_os_string()), ("KEPT".into(), "as it is".into()), (NOT_HERE.into(), OsString::from("1"))]);
+        std::fs::remove_dir_all(&whole).unwrap();
+    }
+
+    /// All that adds folders comes before the protection, so nothing gets past it.
+    #[test]
+    fn what_agents_get_has_whole_paths_alone_whatever_was_added() {
+        let mut started = Sidecars::new();
+        let path = std::env::join_paths([Path::new("."), Path::new("tools"), &std::env::temp_dir()]).unwrap();
+        started.agent_env.retain(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case("PATH"));
+        started.agent_env.push(("PATH".into(), path));
+        let env = started.agent_env();
+        let get = |name: &str| env.iter().filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(name)).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        assert_eq!(get(NOT_HERE), [OsString::from("1")]);
+        let folders: Vec<PathBuf> = get("PATH").iter().flat_map(|p| std::env::split_paths(p).collect::<Vec<_>>()).collect();
+        assert!(!folders.is_empty() && folders.iter().all(|f| f.is_absolute()), "{folders:?}");
+        // (A Mac's PATH is the one its shell says.)
+        #[cfg(not(target_os = "macos"))]
+        assert!(folders.contains(&std::env::temp_dir()), "{folders:?}");
+        // The installers' own folders are there on Windows and a Mac.
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(folders.iter().any(|f| f.ends_with(Path::new(".local").join("bin"))), "{folders:?}");
+    }
+
+    /// A script like the ones npm installs, which calls a program by its name alone, started in a project's folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_script_starts_nothing_from_the_project_s_folder() {
+        let (project, tools) = (temp("project"), temp("tools"));
+        std::fs::write(project.join("tomada-trial.cmd"), "@echo x> \"%~dp0started\"\r\n").unwrap();
+        std::fs::write(tools.join("agent.cmd"), "@tomada-trial\r\n").unwrap();
+        let started = |env: Vec<(OsString, OsString)>| {
+            std::process::Command::new(tools.join("agent.cmd")).current_dir(&project).env_clear().envs(env).output().unwrap();
+            project.join("started").exists()
+        };
+        let as_it_is: Vec<_> = std::env::vars_os().filter(|(k, _)| !k.to_string_lossy().eq_ignore_ascii_case(NOT_HERE)).collect();
+        assert!(!started(by_path_alone(as_it_is.clone())));
+        // Else this would show nothing.
+        assert!(started(as_it_is));
+        for dir in [project, tools] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

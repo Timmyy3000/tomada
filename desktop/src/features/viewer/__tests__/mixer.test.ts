@@ -3,7 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 /** A Web Audio stand-in that records the graph: each node's outputs and its gain. */
 class FakeNode {
   out: FakeNode[] = [];
-  gain = { value: 1, setTargetAtTime(v: number) { this.value = v; } };
+  /** Levels set for later, [level, at]; what is due now shows as the value. */
+  later: [number, number][] = [];
+  gain = {
+    value: 1,
+    cancelScheduledValues: () => void (this.later = []),
+    setTargetAtTime: (v: number, at: number) => void (at > 0 ? this.later.push([v, at]) : (this.gain.value = v)),
+  };
   constructor(readonly kind: string) {}
   connect(to: FakeNode) {
     this.out.push(to);
@@ -70,6 +76,22 @@ describe("preview master level", () => {
     expect(buses).toHaveLength(2);
     // Each element reaches its bus through its own gain.
     for (const bus of buses) expect(made.some((n) => n.kind === "gain" && n.out.includes(bus))).toBe(true);
+  });
+});
+
+describe("a sound's end", () => {
+  it("is set ahead on the sound's clock, and taken back when the element plays something else", async () => {
+    const mixer = await import("../mixer");
+    const el = document.createElement("audio");
+    mixer.setLevel(el, 0.8, "A1", 0.1);
+    const own = made.find((n) => n.later.length)!;
+    expect([own.gain.value, own.later]).toEqual([0.8, [[0, 0.1]]]);
+    mixer.setLevel(el, 0.8, "A1", 0.05);
+    expect(own.later).toEqual([[0, 0.05]]);
+    mixer.setLevel(el, 0.8, "A1", -0.01); // past it: silent now
+    expect([own.gain.value, own.later]).toEqual([0, []]);
+    mixer.setLevel(el, 0.8, "A1");
+    expect([own.gain.value, own.later]).toEqual([0.8, []]);
   });
 });
 

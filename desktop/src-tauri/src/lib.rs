@@ -280,6 +280,12 @@ pub fn run() {
         .manage(update::Updates::default())
         .setup(|app| {
             log::start(app.handle());
+            // The folder this was started in is the project's after a double-click on one. Nothing started from here works
+            // in it: a program can take its settings or parts of itself from the folder it is in.
+            let started_in = std::env::current_dir().ok();
+            if let Some(own) = std::env::current_exe().ok().as_deref().and_then(Path::parent) {
+                let _ = std::env::set_current_dir(own);
+            }
             for window in &app.config().app.windows {
                 let handle = app.handle().clone();
                 tauri::WebviewWindowBuilder::from_config(app, window)?.on_new_window(move |url, features| preview::asked_for(&handle, url, features)).build()?;
@@ -306,7 +312,7 @@ pub fn run() {
                 Some(project) => vec![String::new(), project],
                 None => std::env::args().collect(),
             };
-            projects::opened_from_system(app.handle(), &args, std::env::current_dir().ok().as_deref());
+            projects::opened_from_system(app.handle(), &args, started_in.as_deref());
             // Last, so that one the person has just opened from Finder is the one that opens.
             #[cfg(target_os = "macos")]
             mac::opened_early(app.handle());

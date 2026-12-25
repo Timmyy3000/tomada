@@ -24,6 +24,8 @@ let routes = new WeakMap<HTMLMediaElement, { node: GainNode; bus: string | undef
 
 /** Seconds a level takes to settle: short enough for a 1/50 s fade, long enough not to click. */
 const SMOOTHING = 0.005;
+/** The same for a sound that ends: gone within 10 ms, before the word that was cut out can be heard. */
+const END_SMOOTHING = 0.002;
 /** Samples a meter reads each time: ~43 ms at 48 kHz, longer than one animation frame. */
 const METER_WINDOW = 2048;
 
@@ -92,8 +94,12 @@ function busFor(c: AudioContext, track: string): AudioNode {
   return bus;
 }
 
-/** Set an element's preview level (linear; 1 is the file as it is), heard on `track`'s meter when given. */
-export function setLevel(el: HTMLMediaElement, gain: number, track?: string) {
+/**
+ * Set an element's preview level (linear; 1 is the file as it is), heard on `track`'s meter when given. `endsIn`:
+ * seconds until it falls silent, on the sound's own clock, so a page that is late at a cut can't let it run past.
+ * Each call replaces the end an earlier one set.
+ */
+export function setLevel(el: HTMLMediaElement, gain: number, track?: string, endsIn?: number) {
   const c = context();
   if (!c) {
     el.volume = Math.max(0, Math.min(1, gain));
@@ -121,7 +127,10 @@ export function setLevel(el: HTMLMediaElement, gain: number, track?: string) {
     route.node.connect(track ? busFor(c, track) : master!);
     route.bus = track;
   }
-  route.node.gain.setTargetAtTime(gain, c.currentTime, SMOOTHING);
+  const level = route.node.gain;
+  level.cancelScheduledValues(c.currentTime);
+  level.setTargetAtTime(gain, c.currentTime, SMOOTHING);
+  if (endsIn !== undefined) level.setTargetAtTime(0, c.currentTime + Math.max(0, endsIn), END_SMOOTHING);
 }
 
 let masterLevel = 1;
