@@ -79,7 +79,6 @@ impl Workspace {
         let mut words: Vec<Word> = Vec::new();
         let mut heard = Vec::new();
         let (mut dropped, mut backwards) = (0, false);
-        let mut begins = true;
         for w in &spoken.words {
             let clip = spoken.clips[w.of];
             let (start, end) = (ms(w.start)?, ms(w.end)?);
@@ -92,24 +91,19 @@ impl Workspace {
             }
             if w.left_out() {
                 dropped += 1;
-                // The dot it had goes to the word before.
-                if let Some(last) = words.last_mut().filter(|l| cueing::ends(&w.text) && l.text.ends_with(char::is_alphanumeric)) {
-                    last.text.push('.');
-                    begins = true;
-                }
-                // What it began, the next word begins.
-                begins |= w.text.starts_with(char::is_uppercase);
                 continue;
             }
             let mut text = w.text.clone();
-            if (begins || w.opens) && words.last().is_none_or(|l| cueing::ends(&l.text)) {
+            // Behind what it follows here, which can be from elsewhere. Not iPhone.
+            let begins = words.last().is_none_or(|l| w.opens && (cueing::ends(&l.text) || l.text.ends_with('.')));
+            if begins && !text.chars().skip(1).any(char::is_uppercase) {
                 let mut chars = text.chars();
                 text = chars.next().map_or(String::new(), |c| c.to_uppercase().chain(chars).collect());
             }
+            // The dot a filler had goes to the word before.
             if w.closes && text.ends_with(char::is_alphanumeric) {
                 text.push('.');
             }
-            begins = false;
             words.push(Word { text, start, end: end.max(start + 1), place: w.of });
             heard.push(w.sure);
         }

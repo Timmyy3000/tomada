@@ -167,6 +167,13 @@ fn a_sentence_begins_the_same_with_its_filler_or_without() {
         (["The", "lighthouse", "uh.", "it", "shows", "us."], "The lighthouse. It shows us."),
         // It is in the middle of a sentence.
         (["The", "lighthouse", "uh,", "it", "shows", "us."], "The lighthouse it shows us."),
+        (["At", "the", "uh...", "lighthouse", "of", "ours."], "At the lighthouse of ours."),
+        // A dot that ends no sentence, and one that does.
+        (["At", "p.m.", "uh,", "on", "the", "beach."], "At p.m. on the beach."),
+        (["Am", "3.", "äh,", "oder", "am", "4."], "Am 3. oder am 4."),
+        (["Oh", "no.", "Uhm,", "it's", "the", "way."], "Oh no. It's the way."),
+        // It has its capital further in.
+        (["The", "shop.", "uh,", "iPhone", "sales", "rose."], "The shop. iPhone sales rose."),
     ].into_iter().enumerate() {
         let words = words.map(Some);
         assert_eq!(pieces(&format!("with-{i}"), &words, &[("0", "39/10")]).join(" "), says, "{words:?}");
@@ -178,10 +185,25 @@ fn a_sentence_begins_the_same_with_its_filler_or_without() {
 fn a_sentence_cut_in_the_middle_gets_no_capital() {
     let words = ["We", "left.", "Then", "I-", "uh,", "we", "went", "home."].map(Some);
     // After "left." comes what followed in the middle of the next sentence: with the filler, without it, and further on.
-    for (name, from) in [("filler", "29/10"), ("no-filler", "17/5"), ("later", "77/20")] {
+    for (name, from) in [("broken-word", "12/5"), ("filler", "29/10"), ("no-filler", "17/5"), ("later", "77/20")] {
         let said = pieces(name, &words, &[("0", "19/10"), (from, "24/5")]).join(" ");
         assert!(said == "We left. we went home." || name == "later" && said == "We left. went home.", "{name}: {said}");
     }
+    let words = ["We", "left.", "Uhm,", "so", "we", "went", "home."].map(Some);
+    assert_eq!(pieces("word-gone", &words, &[("0", "47/20"), ("29/10", "43/10")]).join(" "), "We left. we went home.");
+}
+
+/// A filler of somebody else, in the middle of what one says.
+#[test]
+fn a_filler_on_another_track_ends_no_sentence() {
+    let (_root, mut ws, first) = build("two", &["The", "lighthouse", "shows.", "Hmm."].map(Some), &[], (1920, 1080));
+    let media = ws.project_status(P, None).unwrap().state.timeline.unwrap().clips[0].media.clone();
+    let both = edit(&mut ws, first, json!([
+        { "op": "trim_clip", "id": "talk", "edge": "end", "to": "12/5" },
+        { "op": "add_clip", "id": "other", "media": media, "stream": "audio", "track": 1, "start": "27/20", "duration": "2/5", "source_in": "12/5" }
+    ]));
+    ws.captions_make(P, both, &CaptionOrder::default()).unwrap();
+    assert_eq!(texts(&cues(&mut ws)).join(" "), "The lighthouse shows.");
 }
 
 /// After a cut they are made anew, and what somebody put right stays right.

@@ -224,23 +224,31 @@ fn in_seconds(words: &[Word], info: &MediaInfo) -> Result<Vec<Placed>> {
 
 /// See where sentences begin and end round what captions leave out, while all of it is there: a clip may not play it.
 fn sentences(words: &mut [Placed]) {
+    // Thinking, not the end: "the uh... lighthouse".
+    let trails = |w: &Placed| w.text.ends_with('…') || w.text.ends_with("...");
+    let stops = |w: &Placed| ends(&w.text) && !trails(w);
+    // A dot can be a part of the word, as in p.m. or 3. in German: then a small filler after it begins nothing.
+    let surely = |w: &Placed| {
+        let bare = w.text.trim_end_matches('.');
+        stops(w) && !(w.text.ends_with('.') && (bare.contains('.') || bare.ends_with(|c: char| c.is_ascii_digit())))
+    };
     let mut before: Option<usize> = None;
     for i in 0..words.len() {
         if words[i].left_out() {
             continue;
         }
         let between = &words[before.map_or(0, |b| b + 1)..i];
-        let ended = between.iter().any(|w| ends(&w.text));
+        let ended = between.iter().any(stops);
         // A broken word can have a capital of its own, as I has.
         let began = between.iter().any(|w| w.mark == Some(Mark::Filler) && w.text.starts_with(char::is_uppercase));
-        words[i].opens = !between.is_empty() && (ended || began || before.is_none_or(|b| ends(&words[b].text)));
+        words[i].opens = !between.is_empty() && (ended || began || before.is_none_or(|b| surely(&words[b])));
         if let Some(b) = before {
             words[b].closes = ended;
         }
         before = Some(i);
     }
     if let Some(b) = before {
-        words[b].closes = words[b + 1..].iter().any(|w| ends(&w.text));
+        words[b].closes = words[b + 1..].iter().any(stops);
     }
 }
 
