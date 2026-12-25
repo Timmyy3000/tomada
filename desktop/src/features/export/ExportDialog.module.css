@@ -1,5 +1,6 @@
 /* Export: the picture leads, the choice beside it. */
-.columns { display: flex; gap: 28px; min-height: 344px; }
+/* Room for the Quality list too: shorter, opening it would scroll the dialog. */
+.columns { display: flex; gap: 28px; min-height: 362px; }
 .summary { flex: 0 1 520px; min-width: 0; }
 .poster { display: grid; place-items: center; aspect-ratio: 16 / 9; overflow: hidden; border-radius: var(--radius-popover); background: var(--color-canvas); color: var(--color-text-dim); }
 .poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
