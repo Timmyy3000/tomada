@@ -339,6 +339,8 @@ export type EngineOp =
   | { op: "set_gain"; clip: string; id: string; offset: Time; duration: Time; gain_db: number; ramp: Time }
   | { op: "update_text"; id: string; text?: string; number?: EngineNumber; word_times?: Time[]; size_px?: number; tracking_px?: number; color?: string; x?: number; y?: number; opacity?: number }
   | { op: "update_vector"; id: string; x?: number; y?: number; scale?: number; opacity?: number }
+  /** Laid over what the scene is: what it doesn't name stays, and null takes away. */
+  | { op: "set_scene"; layer: string; scene: { parts: Record<string, { color?: string; video?: { media: string; from?: null }; materials?: Record<string, { color: string }> }> } }
   /** Only one that follows nothing is put at a time by hand. */
   | { op: "set_moment"; id: string; at: Time }
   | { op: "set_layer"; layer: string; start?: Time; duration?: Time | null; hidden?: boolean; locked?: boolean; blend?: "normal" | "add" | "screen" | "multiply" }

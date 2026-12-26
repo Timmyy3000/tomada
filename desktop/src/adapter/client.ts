@@ -239,6 +239,9 @@ export interface TomadaClient {
   /** The point a layer turns about (`mid` of its box), where it rests, in canvas pixels, also while it isn't on screen; null when that isn't known. */
   layerMiddle?(projectId: Id, layerId: Id): Promise<{ x: number; y: number } | null>;
 
+  /** The materials of the models in a 3D scene, by the thing they are of: their names, and the colours the files give them. */
+  sceneMaterials?(projectId: Id, layerId: Id): Promise<Map<string, { name: string; color: string }[]>>;
+
   /** Let this computer draw the effect files that came with this project (engine 0.39.0). Only on the person's word. */
   allowEffects?(projectId: Id): Promise<void>;
 

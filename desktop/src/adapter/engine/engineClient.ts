@@ -573,6 +573,14 @@ export class EngineClient implements TomadaClient {
     return (await this.inspectLayer(projectId, layer)).mid;
   }
 
+  async sceneMaterials(projectId: Id, layer: Id): Promise<Map<string, { name: string; color: string }[]>> {
+    const o = this.open.get(projectId);
+    const engine = this.closing ? null : this.sideEngine("layers", "layers’ engine");
+    if (!o || !engine) return new Map();
+    const { parts = [] } = await (await engine).callTool<{ parts?: { id: string; materials?: Record<string, { color?: string }> }[] }>("layer_inspect", { project: o.rel, revision: o.head, layer });
+    return new Map(parts.map((p) => [p.id, Object.entries(p.materials ?? {}).flatMap(([name, m]) => (m.color ? [{ name, color: m.color }] : []))]));
+  }
+
   private async inspectLayer(projectId: Id, layer: Id, frame?: number): Promise<{ ink_bounds?: Rect | null; mid: { x: number; y: number } | null }> {
     const o = this.open.get(projectId);
     const engine = this.closing ? null : this.sideEngine("layers", "layers’ engine");
