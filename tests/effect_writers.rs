@@ -3,7 +3,7 @@
 //! the stack, and on Windows and a Mac that happens in the engine itself.
 
 use naga::back::{hlsl, msl};
-use tomada::effects::{File, MAX_NESTED};
+use tomada::effects::{builtin, File, MAX_NESTED};
 use tomada::Code;
 
 fn effect(body: &str) -> String {
@@ -56,6 +56,16 @@ fn what_passes_can_be_written_out_on_the_drawing_thread() {
             write(&most.1);
         };
         std::thread::Builder::new().stack_size(stack).spawn(work).unwrap().join().unwrap();
+    }
+}
+
+/// So a change to one that only Windows or a Mac would refuse is seen here too.
+#[test]
+fn every_effect_of_our_own_can_be_written_out() {
+    assert!(!builtin::all().is_empty());
+    for file in builtin::all() {
+        println!("{}", file.manifest.name);
+        write(file);
     }
 }
 
