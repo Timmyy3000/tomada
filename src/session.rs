@@ -37,6 +37,20 @@ pub fn home() -> Option<PathBuf> {
     }
 }
 
+/// The per-user folders an engine can take for its own when it is started with
+/// other variables than now: agents hand on only a few of them.
+pub fn homes() -> Vec<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if cfg!(windows) {
+        var("APPDATA").or_else(|| var("USERPROFILE").map(|d| d.join("AppData").join("Roaming"))).map(|d| d.join("Tomada")).into_iter().collect()
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|d| d.join("Library/Application Support/Tomada")).into_iter().collect()
+    } else {
+        let config = [var("XDG_CONFIG_HOME"), var("HOME").map(|d| d.join(".config"))];
+        config.into_iter().flatten().map(|d| d.join("tomada")).collect()
+    }
+}
+
 /// Where the engine keeps what is large and can be made or fetched again: `TOMADA_HOME` when set, else
 /// the local data folder, which does not follow the person to other computers.
 pub fn local() -> Option<PathBuf> {

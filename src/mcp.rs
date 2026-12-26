@@ -121,15 +121,24 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
                 return Some(failure(&id, -32602, format!("unknown tool {name:?}")));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if let Some(t) = &mut ws.telemetry {
+                t.hears(&args);
+            }
             let outcome = match serde_json::from_value::<Request>(json!({ "tool": name, "args": args })) {
                 Ok(request) => ws.execute(request),
                 Err(e) => Err(crate::Error::new(crate::Code::InvalidRequest, format!("arguments do not match the schema of {name}: {}", misfit(name, &params["arguments"], &e)))),
             };
+            let notice = ws.telemetry.as_mut().and_then(|t| t.called(outcome.as_ref().err().map(|e| e.code)));
             // Text to read, not data: as it is, and once.
-            if let ("guide", Ok(guide)) = (name, &outcome) {
-                return Some(reply(&id, json!({ "content": [{ "type": "text", "text": guide["text"] }], "isError": false })));
+            let mut out = match (name, &outcome) {
+                ("guide", Ok(guide)) => reply(&id, json!({ "content": [{ "type": "text", "text": guide["text"] }], "isError": false })),
+                _ => call_reply(&id, outcome),
+            };
+            // Beside the answer, which stays as it is.
+            if let (Some(notice), Some(content)) = (notice, out["result"]["content"].as_array_mut()) {
+                content.push(json!({ "type": "text", "text": notice }));
             }
-            call_reply(&id, outcome)
+            out
         }
         other => failure(&id, -32601, format!("method {other:?} is not supported")),
     })
@@ -139,7 +148,8 @@ pub fn handle(ws: &mut Workspace, msg: &Value) -> Option<Value> {
 /// op and which of its fields and keys: the words serde has say none of it.
 fn misfit(tool: &str, args: &Value, e: &serde_json::Error) -> String {
     // What a key's value can be, which serde has no words for.
-    let value = |said: String| said.replace("data did not match any variant of untagged enum KeyValue", "a key's value is a number, such as 0 and not \"0\", a point { \"x\": 0, \"y\": 0 } or a colour \"#rrggbb\"");
+    let place = "a caption's position is \"bottom\", \"middle\", \"top\" or its centre in canvas pixels, { \"x\": 960, \"y\": 800 }";
+    let value = |said: String| said.replace("data did not match any variant of untagged enum CaptionPosition", place).replace("data did not match any variant of untagged enum KeyValue", "a key's value is a number, such as 0 and not \"0\", a point { \"x\": 0, \"y\": 0 } or a colour \"#rrggbb\"");
     value(misfit_of(tool, args, e))
 }
 
@@ -597,7 +607,7 @@ mod tests {
                 };
                 let kind = schema["type"].as_array().map(|a| a[0].clone()).unwrap_or(schema["type"].clone());
                 let value = match (kind.as_str(), key.as_str()) {
-                    (_, "kind") => json!("image"),
+                    (_, "kind") => schema["enum"][0].clone(),
                     (_, "detail") => json!("full"),
                     (_, "moments") => json!("cuts"),
                     (_, "quality") => schema["enum"].as_array().and_then(|all| all.last()).unwrap().clone(),

@@ -68,6 +68,7 @@ pub fn shots_available() -> bool {
 pub mod resample;
 pub mod session;
 pub mod speech;
+pub mod spoken;
 pub mod shape;
 pub mod shutter;
 pub mod small;
@@ -84,6 +85,7 @@ pub mod store;
 mod stretch;
 pub mod stroke;
 pub mod svg;
+pub mod telemetry;
 pub mod telling;
 mod take;
 pub mod text;
