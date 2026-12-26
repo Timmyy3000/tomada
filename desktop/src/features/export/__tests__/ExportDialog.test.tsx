@@ -55,7 +55,7 @@ describe("Export: a video (20)", () => {
   it("exports in the quality chosen, Standard unless it is changed, and says the size of each", async () => {
     const { store, user } = await setup(new EngineLike({ exportTick: 30 }));
     const asked = vi.spyOn(FixtureClient.prototype, "exportVideo");
-    expect(screen.getByRole("button", { name: "Quality: Standard, as before" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Quality: Standard" })).toBeEnabled();
     expect(dialog()).toHaveTextContent("40 MB");
     await pick(user, "Quality", "Draft, small file");
     expect(dialog()).toHaveTextContent("16 MB");

@@ -30,7 +30,7 @@ export function presetOf(project: Project, s: ExportSettings): PresetId {
 /** Each quality, in a few words, and its file against a standard one: about twice as big for 6 steps of the engine's CRF (26, 18, 14). */
 export const QUALITIES: { value: ExportQuality; label: string; size: number }[] = [
   { value: "draft", label: "Draft, small file", size: 0.4 },
-  { value: "standard", label: "Standard, as before", size: 1 },
+  { value: "standard", label: "Standard", size: 1 },
   { value: "high", label: "High, for uploading", size: 1.6 },
 ];
 
