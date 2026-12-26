@@ -16,25 +16,26 @@ import json, os, pathlib, re, subprocess, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ci_shards
 
-ALL = {"engine": True, "desktop": True}
+ALL = {"engine": True, "desktop": True, "native": True}
 # Text that no test, build or program reads: test_ci.py looks for one that does. An .md file elsewhere counts as code
 # (build.rs hashes all of src/).
 WORDS = re.compile(r"docs/.+|[^/]+\.md|\.github/[^/]+\.md|(assets/fonts|desktop|desktop/src/adapter/engine|scripts)/[^/]+\.md")
 # Where others' work comes together, beside release/**: everything runs.
 WHOLE = ("refs/heads/main", "refs/heads/feat/redesign")
 APP = re.compile(r"desktop/.+")
+# The app's native part reads nothing outside its folder; the workflow is how it is tested.
+NATIVE = re.compile(r"desktop/src-tauri/.+|\.github/workflows/ci\.yml")
 # What each job is part of. A job that isn't here must always pass.
-PARTS = {"engine-quick": "engine", "engine-unit": "engine", "engine-tests": "engine", "engine-clippy": "engine", "desktop": "desktop", "desktop-engine": "desktop"}
+PARTS = {"engine-quick": "engine", "engine-unit": "engine", "engine-tests": "engine", "engine-clippy": "engine", "desktop": "desktop", "desktop-engine": "desktop", "host-tests": "native"}
 
 
 def parts(changed, app_alone):
     """What to run for these changed files; `app_alone`: whether a change to the app may leave out the engine's tests."""
     code = [f for f in changed if not WORDS.fullmatch(f)]
     if not code:
-        return {"engine": False, "desktop": False}
-    if app_alone and all(APP.fullmatch(f) for f in code):
-        return {"engine": False, "desktop": True}
-    return dict(ALL)
+        return {"engine": False, "desktop": False, "native": False}
+    native = any(NATIVE.fullmatch(f) for f in code)
+    return {"engine": not (app_alone and all(APP.fullmatch(f) for f in code)), "desktop": True, "native": native}
 
 
 def tests(changed, there):
