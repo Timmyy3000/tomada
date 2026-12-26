@@ -82,7 +82,7 @@ CASES = {
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
 print("NEW contract", new.contract, "- OLD contract", old.contract)
-for n, (opens, make) in enumerate(CASES.items()):
+for n, (opens, make) in enumerate(CASES.values()):
     for undone in (False, True) if not opens else (False,):
         f = f"case{n}{'u' if undone else ''}.toma"
         what = list(CASES)[n] + (", undone again" if undone else "")
