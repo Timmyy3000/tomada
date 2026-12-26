@@ -5,7 +5,7 @@
 import argparse, json, os, shutil, subprocess, tempfile
 import export_split as x
 
-a = argparse.ArgumentParser(); a.add_argument("--engine", action="append"); a.add_argument("--out"); a = a.parse_args()
+a = argparse.ArgumentParser(); a.add_argument("--engine", action="append"); a.add_argument("--out"); a.add_argument("--part"); a = a.parse_args()
 engines = [e.split("=", 1) for e in a.engine]; ffmpeg = shutil.which("ffmpeg"); root = tempfile.mkdtemp(prefix="tomada-before-after-"); x.PATCHED = True
 out = {"machine": {"cores": os.cpu_count(), "system": os.name}, "runs": {n: [] for n, _ in engines}, "frames": {}}
 save = lambda: json.dump(out, open(a.out, "w"), indent=1)
@@ -38,11 +38,12 @@ def turns(note, part, cases, **env):
             e.close(); save()
 
 again = {"keep_cache": True}
-turns("instant card, ", 12, [("full.toma", ".mp4", {}), ("full.toma", ".mp4 again", again), ("full.toma", ".mp4 clean", {"clean": True}),
+if a.part == "instant": turns("instant card, ", 12, [("full.toma", ".mp4", {}), ("full.toma", ".mp4 again", again), ("full.toma", ".mp4 clean", {"clean": True}),
                             ("4k.toma", ".mp4", {}), ("4k.toma", ".mp4 again", again), ("4k.toma", ".mp4 clean", {"clean": True}),
                             ("full.toma", "whole film", {}), ("full.toma", "whole film again", again), ("full.toma", "whole film a third time", again)], TOMADA_STAND_IN=raw)
-if os.name != "nt":
-    for film in films:
+if a.part != "instant":
+    engines = engines[1:]  # the cache is the same in the first two
+    for film in [a.part]:
         # As large as a third of it: its frames are counted by an engine with room for all.
         e = x.Engine(os.path.abspath(engines[0][1]), root, ffmpeg); x.export(e, f"{film}.toma", "counted"); limit = e("cache_status")["bytes"] // 3; e.close()
         for turn in (1, 2):

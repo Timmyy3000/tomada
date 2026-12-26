@@ -12,13 +12,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - {os: windows-latest, part: instant}
+          - {os: ubuntu-latest, part: instant}
+          - {os: ubuntu-latest, part: alike}
+          - {os: ubuntu-latest, part: plain at the end}
+          - {os: ubuntu-latest, part: plain at the start}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 340
     env:
       CARGO_INCREMENTAL: 0
       OLD: 8cc94c1b
-      NEW: c1217df3
+      NEW: e111a263
       NEXT: 4ab7fd5d
     defaults:
       run:
@@ -66,9 +71,9 @@ jobs:
           PY=$(command -v python3 || command -v python); $PY -m pip install -q --break-system-packages psutil==7.1.3 || $PY -m pip install -q psutil==7.1.3
           X=""; [ "$RUNNER_OS" = Windows ] && X=.exe
           (grep -m1 "model name" /proc/cpuinfo || true) | tee cpu.txt
-          PYTHONUNBUFFERED=1 $PY export-time/before_after.py --engine next=engines/next/tomada-mcp$X --engine before=engines/old/tomada-mcp$X --engine after=engines/new/tomada-mcp$X --out got.json 2>&1 | tee got.txt
+          PYTHONUNBUFFERED=1 $PY export-time/before_after.py --engine next=engines/next/tomada-mcp$X --engine before=engines/old/tomada-mcp$X --engine after=engines/new/tomada-mcp$X --part "${{ matrix.part }}" --out got.json 2>&1 | tee got.txt
       - name: Tell
         if: always()
         run: |
-          tar -cJf - got.* cpu.txt | base64 -w0 > got.b64; split -b 3900 -d got.b64 $RUNNER_OS-
-          for p in $RUNNER_OS-[0-9]*; do echo "::notice title=$p::$(cat $p)"; done
+          tar -cJf - got.* cpu.txt | base64 -w0 > got.b64; split -b 3900 -d got.b64 Got-
+          for p in Got-[0-9]*; do echo "::notice title=$p::$(cat $p)"; done
