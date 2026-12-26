@@ -62,4 +62,108 @@ describe.skipIf(!BIN)("new kinds of layers in the engine (TOMADA_MCP)", { timeou
     seq = (await client.applyEdit(id, { type: "removeLayers", ids: ["burst"] })).sequence;
     expect(seq.layers!.map((l) => l.id)).toEqual(["square"]);
   });
+
+  it("knows which clip a label follows, and moves and lets go of it by hand", async () => {
+    const fs = await nodeModule<Fs>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const { execFileSync } = await nodeModule<{ execFileSync(cmd: string, args: string[], options: object): unknown }>("node:child_process");
+    const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-follow-`));
+    // A patterned card that goes from left to right, 70 pixels a second.
+    const card = ["-f", "lavfi", "-i", "color=0x406080:s=320x180:r=30:d=2,format=gbrp", "-f", "lavfi", "-i", "testsrc=s=64x64:r=1:d=1,format=gbrp"];
+    execFileSync("ffmpeg", ["-hide_banner", "-nostdin", "-v", "error", "-y", ...card, "-filter_complex", "[0][1]overlay=x='20+70*t':y='40':format=gbrp:eof_action=repeat,format=yuv420p", "-c:v", "libx264", "-qp", "0", "card.mp4"], { cwd: root });
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const client = new EngineClient(t, root, { mediaPresent: async () => true, now: () => 1 });
+    await client.connect();
+    const { id } = await client.createProject({ name: "Follow", folder: client.defaultFolder });
+    const t2 = await spawnEngine(BIN!, root);
+    procs.push(t2);
+    const mcp = new McpClient(t2);
+    await mcp.initialize();
+    const { hash } = await mcp.callTool<{ hash: string }>("media_import", { project: id, path: "card.mp4" });
+    const status = () => mcp.callTool<{ head_revision: number; state: { canvas: { width: number; height: number } } }>("project_status", { project: id, detail: "full" });
+    const change = async (batch_id: string, ops: object[]) => void (await mcp.callTool("edit_apply", { project: id, expected_revision: (await status()).head_revision, batch_id, ops }));
+    const { width, height } = (await status()).state.canvas;
+    await change("place", [
+      { op: "add_clip", id: "card", media: hash, stream: "video", track: 0, start: "0", source_in: "0", duration: "2" },
+      { op: "add_vector", id: "label", path: "M0 0H30V10H0Z", x: 100, y: 100, start: "0", duration: "2" },
+      { op: "add_vector", id: "sign", path: "M0 0H60V20H0Z", x: 200, y: 200, start: "0", duration: "2", group: "Sign" },
+      { op: "add_vector", id: "sign-2", path: "M0 0H60V20H0Z", x: 200, y: 240, start: "0", duration: "2", group: "Sign" },
+    ]);
+    // The middle of the card at the start, as the canvas shows it.
+    const point = { clip: "card", x: (width * 52) / 320, y: (height * 72) / 180, at: "0" };
+    await change("follow", [{ op: "set_layer", layer: "label", follow: point }]);
+    await change("follow-group", [{ op: "set_group", group: "Sign", follow: point }]);
+    mcp.close();
+
+    let seq = (await client.openProject(id)).sequence;
+    const layer = () => seq.layers!.find((l) => l.id === "label")!;
+    expect(whatIs(layer())).toBe("Graphic");
+    expect(layer().follows).toBe("card");
+    const path = layer().path!;
+    // It goes along to the right: 140 of the video's 320 pixels in the two seconds.
+    expect(path.length).toBeGreaterThan(1);
+    expect((path.at(-1)!.x - path[0]!.x) / width).toBeCloseTo(140 / 320, 1);
+    // A group is stuck to it as one: the keys are the group's own.
+    const sign = seq.layerGroups!.find((g) => g.path === "Sign")!;
+    expect(sign.follows).toBe("card");
+    expect(sign.keyframes!.find((l) => l.property === "position")!.keys.length).toBeGreaterThan(1);
+    // Moved by hand it keeps the way it goes.
+    seq = (await client.applyEdit(id, { type: "layers", ids: ["label"], act: { do: "move", dx: 25, dy: 0 } })).sequence;
+    expect(layer().path!.map((k, i) => Math.round(k.x - path[i]!.x))).toEqual(path.map(() => 25));
+    expect(layer().follows).toBe("card");
+  });
+
+  it("knows a 3D scene and what is in it, and changes by hand what can be", async () => {
+    const fs = await nodeModule<Fs>("node:fs/promises");
+    const os = await nodeModule<{ tmpdir(): string }>("node:os");
+    const root = await fs.realpath(await fs.mkdtemp(`${os.tmpdir()}/tomada-scene-`));
+    const t = await spawnEngine(BIN!, root);
+    procs.push(t);
+    const client = new EngineClient(t, root, { mediaPresent: async () => true, now: () => 1 });
+    await client.connect();
+    const { id } = await client.createProject({ name: "Scene", folder: client.defaultFolder });
+    const t2 = await spawnEngine(BIN!, root);
+    procs.push(t2);
+    const mcp = new McpClient(t2);
+    await mcp.initialize();
+    const change = async (batch_id: string, ops: object[]) => {
+      const { head_revision } = await mcp.callTool<{ head_revision: number }>("project_status", { project: id });
+      await mcp.callTool("edit_apply", { project: id, expected_revision: head_revision, batch_id, ops });
+      seq = (await client.openProject(id)).sequence;
+    };
+    let seq = (await client.openProject(id)).sequence;
+    const layer = () => seq.layers!.find((l) => l.id === "product")!;
+    const edit = async (act: LayerAct) => void (seq = (await client.applyEdit(id, { type: "layers", ids: ["product"], act })).sequence);
+
+    await change("scene", [
+      { op: "set_moment", id: "boom", at: "2" },
+      { op: "set_scene", layer: "product", scene: { ground: { kind: "shadow" }, parts: { cup: { profile: [[0, 0], [0.4, 0], [0.5, 1]], color: "#f3efe6" }, box: { shape: "box", size: [1, 1, 1] } } } },
+      { op: "set_layer", layer: "product", start: "1", duration: "4" },
+      { op: "set_keyframes", layer: "product", property: "scene", param: "light.turn", keys: [{ at: "0", value: -40 }, { at: "4", value: 40 }] },
+      { op: "set_keyframes", layer: "product", property: "scene", param: "cup.turn", keys: [{ at: "0", value: [0, 0, 0] }, { at: { moment: "boom" }, value: [0, 180, 0] }] },
+    ]);
+    const fps = seq.fps;
+    expect(layer()).toMatchObject({ kind: "scene", what: "3D scene", start: fps, end: 5 * fps, opacity: 100, parts: [{ name: "Box", what: "Box" }, { name: "Cup", what: "Shape" }], tied: [{ at: 2 * fps, moment: "boom" }] });
+
+    // Half a second shorter at its end: only what the light does at the end goes along, on its own lane.
+    await edit({ do: "trim", edge: "end", by: -fps / 2 });
+    expect(layer()).toMatchObject({ start: fps, end: 4.5 * fps, tied: [{ at: 2 * fps, moment: "boom" }] });
+    expect(layer().animation!.map((a) => a.what).sort()).toEqual(["Cup turn, 2 keyframes", "Light turn, 2 keyframes"]);
+    await edit({ do: "shift", by: fps });
+    expect(layer()).toMatchObject({ start: 2 * fps, tied: [{ at: 3 * fps, moment: "boom" }] });
+    await edit({ do: "opacity", to: 40 });
+    expect(layer().opacity).toBe(40);
+    await edit({ do: "opacity", to: 100 });
+    expect(layer().opacity).toBe(100);
+    await edit({ do: "blend", to: "screen" });
+    expect(layer().blend).toBe("screen");
+
+    const before = layer().inside;
+    await change("blue", [{ op: "set_scene", layer: "product", scene: { parts: { cup: { color: "#1d4ed8" } } } }]);
+    expect(layer().inside).not.toBe(before);
+    mcp.close();
+    seq = (await client.applyEdit(id, { type: "removeLayers", ids: ["product"] })).sequence;
+    expect(seq.layers).toBeUndefined();
+  });
 });

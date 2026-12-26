@@ -235,6 +235,8 @@ export interface EngineLayerGroup {
   locked?: boolean;
   /** Canvas pixels from the middle of the canvas. */
   anchor?: { x: number; y: number };
+  /** The point of a clip it sticks to (0.70.0): its position keys were measured from that. */
+  follow?: { clip: string } | null;
   /** `at` in timeline seconds. */
   keyframes?: { property: "position" | "scale" | "rotation" | "opacity"; keys: { at: Time; value: EngineKeyValue; ease?: EngineEase; on?: EngineTie }[] }[];
 }
