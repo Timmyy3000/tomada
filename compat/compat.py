@@ -83,6 +83,32 @@ def figure(e, f, *more):
     e.edit(f, {"op": "add_vector", "id": "pip", "svg": h, "x": 200, "y": 40, "start": 0, "duration": 5}, *more)
 
 
+def glb(file):
+    """A model of two triangles, each with a material of its own."""
+    import struct
+    points = [0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0]
+    data = struct.pack("<18f", *points)
+    prim = lambda i: {"attributes": {"POSITION": i}, "material": i}
+    j = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}], "meshes": [{"primitives": [prim(0), prim(1)]}],
+         "materials": [{"name": n, "doubleSided": True, "pbrMetallicRoughness": {"baseColorFactor": c}} for n, c in (("Left", [1, 0, 0, 1]), ("Right", [0, 1, 0, 1]))],
+         "accessors": [{"bufferView": 0, "byteOffset": 36 * i, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]} for i in (0, 1)],
+         "bufferViews": [{"buffer": 0, "byteLength": len(data)}], "buffers": [{"byteLength": len(data)}]}
+    text = json.dumps(j).encode()
+    text += b" " * (-len(text) % 4)
+    open(file, "wb").write(struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(data)) + struct.pack("<II", len(text), 0x4E4F534A) + text + struct.pack("<II", len(data), 0x004E4942) + data)
+
+
+def model(e, f, **more):
+    glb(WORK + "/two.glb")
+    h = e.call("asset_import", f, path="two.glb", kind="model")["hash"]
+    e.edit(f, {"op": "set_scene", "layer": "thing", "scene": {"parts": {"tile": {"model": h, **more}}}}, {"op": "set_layer", "layer": "thing", "start": 0, "duration": 5})
+
+
+def screen(e, f):
+    take = e.call("media_import", f, path="media/two.mp4")["hash"]
+    e.edit(f, {"op": "set_scene", "layer": "ad", "scene": {"parts": {"screen": {"shape": "box", "size": [1.6, 0.9, 0.05], "glow": 1, "video": {"media": take}}}}}, {"op": "set_layer", "layer": "ad", "start": 0, "duration": 5})
+
+
 # name: what is done to a film that has the clip `one`. What is expected of the older Tomada: False, it refuses.
 CASES = {
     "nothing new": (True, lambda e, f: e.edit(f, LABEL)),
@@ -104,6 +130,11 @@ CASES = {
     "replace_media": (True, replaced),
     # Since 0.9.0.
     "a made sound": (False, lambda e, f: e.edit(f, {"op": "set_sound", "id": "hit", "sound": "impact", "track": 2, "start": 3})),
+    "a 3D model as it is": (True, model),
+    "a colour for one material": (False, lambda e, f: model(e, f, materials={"Left": {"color": "#1d4ed8"}})),
+    "a video in a 3D scene": (False, screen),
+    "sparks on a floor": (True, lambda e, f: e.edit(f, {"op": "add_vector", "id": "burst", "effect": "sparks", "start": 1, "duration": 2, "params": {"ground": 0.8}})),
+    "green screen with a shade": (True, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one", "effect": "green_screen", "id": "key", "params": {"shade": 0.5}})),
     "a sound through a phone": (False, lambda e, f: e.edit(f, {"op": "add_effect", "clip": "one-sound", "effect": "phone", "id": "far"})),
 }
 new, old = Engine(NEW, "new"), Engine(OLD, "old")
