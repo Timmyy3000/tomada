@@ -170,7 +170,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: engine-tests
-          save-if: ${{ matrix.job == 1 }}
+          # Of the branches only these two: another one could only read its own again, and the store is small.
+          save-if: ${{ matrix.job == 1 && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/')) }}
       # What `cargo test` builds beside the test files goes to the first job.
       - name: This job's share
         env:
@@ -211,6 +212,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: engine-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       - run: cargo clippy --locked --all-targets
 
   # The app without the engine.
@@ -293,6 +295,7 @@ jobs:
         if: steps.engine-cache.outputs.cache-hit != 'true'
         with:
           shared-key: engine-release
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       - name: Build the engine
         if: steps.engine-cache.outputs.cache-hit != 'true'
         working-directory: .
@@ -361,6 +364,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop/src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/queue/') }}
       # The build script wants the engine and the agent host to be there. No test starts them.
       - name: Stand-ins for the programs beside the app
         run: |

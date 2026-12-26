@@ -22,11 +22,17 @@ import ci_plan
 NEXT = re.compile(r"next(/[A-Za-z0-9][\w.\-]*)?")
 BRANCH = re.compile(r"[A-Za-z0-9][\w.\-]*(/[A-Za-z0-9][\w.\-]*)*")
 READY = "refs/queue/ready/"
-# Not "ci/...": a push there would start CI, and the queue starts it itself.
+# Not "ci/...": a push there would start CI, and the queue starts it itself. Each round is on the branch of the same name:
+# GitHub gives a branch the caches of that name and of `main`, and no others, so a new name each time compiled everything
+# anew and filled the store with what nobody could read.
 TRIAL = "queue/"
 WORKFLOWS = {"ci.yml": None, "windows.yml": "engine"}
 # The jobs that only say how the others went.
 ANSWERS = ("CI passed", "Windows passed")
+# Whose runs go before the queue's: those of a release, by the branch or the tag they are of.
+RELEASE = re.compile(r"v\d.*|release/.+")
+# Every job waits for its machine for a moment. Only after this many seconds one is short of machines.
+SHORT = 60
 # Branches tried together. With more, a red run says too little.
 MOST = 8
 CONTRACT = "src/contract.rs"
@@ -218,9 +224,8 @@ class Repo:
         return bool(self.git("for-each-ref", "--contains", commit, "--format=x", "refs/remotes/origin/").strip())
 
     def trials(self, target):
-        """The branches there are that a queue for `target` tried something on, by their number."""
-        refs = self.git("for-each-ref", "--format=%(refname:lstrip=3)", f"refs/remotes/origin/{TRIAL}{plain(target)}/").split()
-        return {int(ref.rsplit("/", 1)[1]): ref for ref in refs if ref.rsplit("/", 1)[1].isdecimal()}
+        """The branches there are that a queue for `target` tried something on."""
+        return self.git("for-each-ref", "--format=%(refname:lstrip=3)", f"refs/remotes/origin/{TRIAL}{plain(target)}/").split()
 
     def private(self, commit, onto):
         """What is wrong with the addresses in the commits that would come in, without saying one: this is printed."""
@@ -318,7 +323,10 @@ class Repo:
         if theirs != OPEN:
             # Also when nothing else is left of the change: the number alone can have been it.
             earlier = self.git("rev-list", "--full-history", f"{onto}..{mark.commit}", "--", CONTRACT).split()
-            if any(of(self.at(c, CONTRACT)) == OPEN for c in earlier):
+            left_open = lambda c: of(self.at(c, CONTRACT)) == OPEN
+            # A branch on top of another one has that one's open number in its commits, which is given by now. Without a change
+            # of its own to the contract, only a commit that brought one in counts.
+            if any(left_open(c) and (changed or not any(map(left_open, self.git("rev-parse", f"{c}^@").split()))) for c in earlier):
                 raise Clash(f"it had {OPEN} for the contract's number, which is {theirs} now: put {OPEN} back, as the queue gives the number. If it doesn't change the contract any more, make it a new branch without those commits")
             if changed:
                 self.notes.append(f"{mark.branch} changes {CONTRACT} and leaves the contract's number")
@@ -404,6 +412,10 @@ class GitHub:
     def start(self, branch, workflow):
         self.gh("workflow", "run", workflow, "--ref", branch)
 
+    def at(self, branch):
+        """Which commit GitHub would start a run of this branch on. That can lag behind what was pushed."""
+        return json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/git/ref/heads/{branch}"))["object"]["sha"]
+
     def runs(self, commit, after):
         """The latest run of each workflow that was started by hand on a commit, which is one of everything. `after`: of each
         workflow the last run that was there before, which isn't meant."""
@@ -419,7 +431,7 @@ class GitHub:
 
     def state(self, commit, after):
         """`waits`, `runs`, `green`, `red` or `lost`; of a red one the parts and the tests that failed; and the workflows that
-        this is because of."""
+        this is because of: with `runs` those that aren't done."""
         runs = self.runs(commit, after)
         failed = {n: r for n, r in runs.items() if r["status"] == "completed" and r["conclusion"] != "success"}
         bad = {n: r for n, r in failed.items() if r["conclusion"] in ("failure", "timed_out", "startup_failure")}
@@ -429,7 +441,7 @@ class GitHub:
         if missing := sorted(set(WORKFLOWS) - set(runs)):
             return "waits", [], [], missing
         if any(r["status"] != "completed" for r in runs.values()):
-            return "runs", [], [], []
+            return "runs", [], [], sorted(n for n, r in runs.items() if r["status"] != "completed")
         return ("lost" if failed else "green"), [], [], sorted(failed)
 
     def why(self, runs):
@@ -453,6 +465,28 @@ class GitHub:
             if run["status"] != "completed":
                 self.gh("run", "cancel", str(run["id"]), check=False)
         return set(runs) == set(WORKFLOWS) and all(r["status"] == "completed" for r in runs.values())
+
+    def releases(self, short=False):
+        """The runs of releases with a job that waits for a machine or has one. `short`: only those with one that waits. The jobs
+        for a Mac don't count: the queue uses none, so it takes none away, and they can wait for long. Neither does one that
+        waits for a person's yes."""
+        found = {}
+        for status in ("queued", "in_progress", "pending"):
+            for run in json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs?status={status}&per_page=100"))["workflow_runs"]:
+                # A stranger's pull request can come from a branch of any name.
+                own = (run["head_repository"] or {}).get("full_name") == run["repository"]["full_name"]
+                if own and run["event"] != "pull_request" and RELEASE.fullmatch(run["head_branch"] or ""):
+                    found[run["id"]] = f"{run['name']} of {run['head_branch']}"
+        return sorted({name for run, name in found.items() if self.needs(run, short)})
+
+    def needs(self, run, short):
+        jobs = json.loads(self.gh("api", f"repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100"))["jobs"]
+        here = [job for job in jobs if job["status"] in ("queued", "in_progress") and not any(label.lower().startswith("macos") for label in job["labels"])]
+        made = lambda job: datetime.datetime.fromisoformat(job["created_at"].replace("Z", "+00:00")).timestamp()
+        if short:
+            return any(job["status"] == "queued" and time.time() - made(job) > SHORT for job in here)
+        # One without any jobs has only just begun.
+        return bool(here or not jobs)
 
     def passed(self, commit):
         """Whether everything ran on a commit and passed, whoever started it."""
@@ -516,24 +550,28 @@ class Queue:
             # several, the one that is left is tried alone anyway.
             if len(trying) < 2 and not tests and not now["doubt"]:
                 now["doubt"] = True
-                self.tell(f"RED on {now['branch']}, {self.failed(parts, tests)}, and no test failed: once more")
+                self.tell(f"RED in round {self.state['n']}, {self.failed(parts, tests)}, and no test failed: once more")
                 return self.again(of)
             return self.red(now, trying, parts, tests)
         if how == "lost" or how == "waits" and time.time() - now["since"] > 1800:
             if now["tries"] >= 2:
                 self.end()
                 self.save()
-                raise Stop(f"CI on {now['branch']} was cancelled or never came, twice: {', '.join(of)}, with {', '.join(m.branch for m in trying) or self.target + ' alone'}")
+                raise Stop(f"CI in round {self.state['n']} was cancelled or never came, twice: {', '.join(of)}, with {', '.join(m.branch for m in trying) or self.target + ' alone'}")
             now["tries"] += 1
-            self.tell(f"CI on {now['branch']} was cancelled or never came: once more")
+            self.tell(f"CI in round {self.state['n']} was cancelled or never came: once more")
+            return self.again(of)
+        if how == "runs" and (short := self.ci.releases(short=True)):
+            # Both are there, so nothing that was just started is overlooked. What is green already stays so.
+            now.update(held=True, ended=dict(now["after"]))
+            self.tell(f"GIVES WAY in round {self.state['n']}: {', '.join(short)} waits for a machine. It goes on afterwards")
             return self.again(of)
         return True
 
     def begin(self, head, marks):
         """The next try: of what is known to be red a part, otherwise all that is ready."""
         # Only one queue runs, so a trial that is there still was forgotten: it ended in between, or lost its file.
-        for n, branch in self.repo.trials(self.target).items():
-            self.state["n"] = max(self.state["n"], n)
+        for branch in self.repo.trials(self.target):
             self.state["stale"].append([self.repo.head(branch), {}, time.time()])
             self.repo.drop(f"refs/heads/{branch}")
         known = [Mark(*m) for m in self.state["red"] or []]
@@ -566,9 +604,9 @@ class Queue:
             return bool(out or inside)
         self.state["stale"] = [s for s in self.state["stale"] if s[0] != tip]
         self.state["n"] += 1
-        branch = f"{TRIAL}{plain(self.target)}/{self.state['n']}"
+        branch = f"{TRIAL}{plain(self.target)}/trial"
         self.state["now"] = {"branch": branch, "base": head, "tip": tip, "marks": [list(m) for m in inside], "tries": 1, "doubt": False, "passed": False, "after": {}, "wanted": [], "since": 0}
-        self.tell(f"tries {branch}: {', '.join(m.branch for m in inside) or self.target + ' alone'} on {head[:10]}")
+        self.tell(f"tries round {self.state['n']}, {tip[:10]}: {', '.join(m.branch for m in inside) or self.target + ' alone'} on {head[:10]}")
         for note in self.repo.notes:
             self.tell(f"LOOK: {note}")
         return self.again(list(WORKFLOWS))
@@ -582,10 +620,29 @@ class Queue:
         return self.start()
 
     def start(self):
-        """What is still to be started. It can end after any line and go on from there."""
+        """What is still to be started, when no release needs the machines. It can end after any line and go on from there."""
         now = self.state["now"]
-        if self.repo.now(f"refs/heads/{now['branch']}") != [now["tip"]]:
-            self.repo.push(now["tip"], f"refs/heads/{now['branch']}")
+        if now.get("ended") is not None:
+            # Each look again, until GitHub has ended them.
+            self.ci.cancel(now["tip"], now["ended"])
+        if going := self.ci.releases():
+            if not now.get("held"):
+                now["held"] = True
+                self.save()
+                self.tell(f"WAITS with round {self.state['n']}: the release goes first, {', '.join(going)}")
+            return True
+        if now.get("held"):
+            self.tell(f"goes on with round {self.state['n']}: the release is through")
+        now.update(held=False, ended=None)
+        ref = f"refs/heads/{now['branch']}"
+        if (there := self.repo.now(ref)) != [now["tip"]]:
+            if there != [None]:
+                # The round before, which couldn't be deleted then. A push over it would need force.
+                self.repo.drop(ref)
+            self.repo.push(now["tip"], ref)
+        if self.ci.at(now["branch"]) != now["tip"]:
+            # It would run on the round before. The next look tries again.
+            return True
         there = self.ci.newest(now["tip"])
         for name in now["wanted"]:
             # What ran on this commit before isn't what is waited for.
@@ -735,7 +792,8 @@ def main():
                 state = json.loads((folder / "state.json").read_text(encoding="utf-8")) if (folder / "state.json").is_file() else {}
                 now = state.get("now")
                 print(f"{args.next} is {(repo.head(args.next) or 'not there')[:10]}")
-                print(f"tries {now['branch']} since {(time.time() - now['since']) / 60:.0f} min: {', '.join(m[0] for m in now['marks'])}" if now else "tries nothing")
+                since = "waits for a release" if now and now.get("held") else f"since {(time.time() - now['since']) / 60:.0f} min" if now else ""
+                print(f"tries round {state.get('n')}, {since}: {', '.join(m[0] for m in now['marks'])}" if now else "tries nothing")
                 for mark in repo.marks(args.next):
                     print(f"ready: {mark.branch} at {mark.commit[:10]}")
                 return None

@@ -2,7 +2,7 @@
 
     python3 -m unittest scripts/test_merge_queue.py
 """
-import json, os, pathlib, subprocess, sys, tempfile, unittest, unittest.mock
+import datetime, json, os, pathlib, re, subprocess, sys, tempfile, unittest, unittest.mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import merge_queue as mq
@@ -25,12 +25,20 @@ class Machines:
 
     def __init__(self, repo, rules):
         self.repo, self.rules, self.started, self.cancelled, self.how, self.ran = repo, rules, [], [], {}, []
+        # Runs of a release, and those of them that are short of machines.
+        self.release, self.waiting = [], []
+        # The branches runs were started on, and what GitHub says a branch is at, when it lags behind.
+        self.on, self.old = [], None
 
     def start(self, branch, workflow):
         commit = self.repo.git("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
         self.ran.append((commit, workflow))
+        self.on.append(branch)
         if workflow == "ci.yml":
             self.started.append(commit)
+
+    def at(self, branch):
+        return self.old or self.repo.git("ls-remote", "origin", f"refs/heads/{branch}").split()[0]
 
     def newest(self, commit):
         return {name: i for i, (c, name) in enumerate(self.ran, 1) if c == commit}
@@ -47,6 +55,9 @@ class Machines:
         if self.how.get(commit) == "runs":
             self.cancelled.append(commit)
         return True
+
+    def releases(self, short=False):
+        return self.waiting if short else self.release
 
     def passed(self, commit):
         return False
@@ -613,6 +624,111 @@ class Trial(unittest.TestCase):
         self.assertEqual([w.next(f"docs/{n}.md") for n in "abc"], ["0.73.0", "Also 0.73.0.", "0.74.0"])
         self.assertIn('"0.74.0"', w.next("src/contract.rs"))
 
+    def test_the_open_number_of_the_branch_below_is_not_ones_own(self):
+        """`b` begins on `a` and merges something else into that, so a merge of its own has the number open. Then `a` goes in,
+        and `b` merges `next` with the number that `a` got."""
+        for own, inside in ((False, True), (True, False)):
+            with self.subTest(own_change=own):
+                w = self.world()
+                a = w.branch("a", {"src/contract.rs": lambda t: t.replace("0.72.0", mq.OPEN), "docs/a.md": mq.OPEN})
+                # It changes the contract's file elsewhere, so that the merge differs from both.
+                other = w.branch("other", {"src/contract.rs": lambda t: t + "// other\n"})
+                w.run()
+                w.git("checkout", "-q", "--detach", a); w.git("merge", "-q", "--no-ff", "-m", "other", other)
+                self.assertIn(mq.OPEN, w.read("src/contract.rs"))
+                w.write({"src/b.rs": "b", **({"src/contract.rs": w.read("src/contract.rs").replace("enum Op {\n", "enum Op {\n    B,\n")} if own else {})})
+                w.git("commit", "-qm", "b")
+                w.git("fetch", "-q", "origin")
+                subprocess.run(["git", "merge", "-q", "--no-commit", "origin/next"], cwd=w.work, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                settled = w.next("src/contract.rs") + "\n"
+                w.write({"src/contract.rs": settled.replace("enum Op {\n", "enum Op {\n    B,\n") if own else settled, "docs/a.md": w.next("docs/a.md")})
+                w.git("commit", "-qm", "next"); w.git("push", "-q", "origin", "HEAD:refs/heads/b")
+                mq.ready(w.repo, "b", w.git("rev-parse", "HEAD"), "next")
+                w.run()
+                self.assertEqual("src/b.rs" in w.names(), inside, w.said)
+                if not inside:
+                    self.said(w, "LEFT OUT: b at", f"put {mq.OPEN} back")
+                self.assertIn('"0.73.0"', w.next("src/contract.rs"))
+
+    def test_every_round_is_on_the_branch_of_the_same_name(self):
+        """So that it gets the caches of the round before."""
+        w = self.world()
+        for name in "ab":
+            w.branch(name, {f"src/{name}.rs": name})
+            w.run()
+        self.assertEqual(set(w.ci.on), {"queue/next/trial"})
+        self.assertEqual(len(set(w.ci.started)), 2)
+        self.assertEqual(w.repo.now("refs/heads/queue/next/trial"), [None])
+        # One that could not be deleted, with something else on it than the next round.
+        w.git("push", "-q", "origin", f"{w.next()}:refs/heads/queue/next/trial")
+        w.branch("c", {"src/c.rs": "c"})
+        queue = w.queue()
+        with unittest.mock.patch.object(w.repo, "trials", return_value=[]):
+            queue.step()
+        self.assertEqual(w.repo.now("refs/heads/queue/next/trial"), [queue.state["now"]["tip"]])
+        w.run()
+        self.assertIn("src/c.rs", w.names())
+
+    def test_nothing_runs_on_the_round_before(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.ci.old = w.first
+        for _ in range(2):
+            self.assertTrue(w.queue().step())
+        self.assertEqual(w.ci.ran, [])
+        w.ci.old = None
+        w.run()
+        self.assertEqual(len(w.ci.ran), 2)
+        self.assertIn("src/a.rs", w.names())
+
+    def test_nothing_starts_while_a_release_runs(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.ci.release = ["Installer of v0.9.1"]
+        for _ in range(3):
+            self.assertTrue(w.queue().step())
+        self.assertEqual((w.ci.ran, w.next()), ([], w.first))
+        self.assertEqual(len([s for s in w.said if "Installer of v0.9.1" in s]), 1, w.said)
+        # The release moves `next` meanwhile, and that counts.
+        w.hand({"src/released.rs": "r"})
+        w.queue().step()
+        self.assertEqual(w.ci.ran, [])
+        w.ci.release = []
+        w.run()
+        self.assertEqual(len(w.ci.ran), 2)
+        self.assertLessEqual({"src/a.rs", "src/released.rs"}, set(w.names()))
+        self.assertEqual([s for s in w.said if "LEFT" in s or "RED" in s], [])
+
+    def test_a_round_gives_way_to_a_release_that_waits(self):
+        w = self.world()
+        w.branch("a", {"src/a.rs": "a"})
+        w.queue().step()
+        tip = w.ci.started[0]
+        # CI is green already, and the other one still goes.
+        w.ci.how[tip] = ("runs", [], [], ["windows.yml"])
+        # A release that has its machines is no reason.
+        w.ci.release = ["Installer of v0.9.1"]
+        w.queue().step()
+        self.assertEqual(len(w.ci.ran), 2)
+        w.ci.waiting = w.ci.release
+        ended = []
+        w.ci.cancel = lambda commit, after: ended.append((commit, after)) or True
+        for _ in range(3):
+            w.queue().step()
+        # Asked again at each look, for the runs from before, as one call can be too early.
+        self.assertEqual(ended, [(tip, {"ci.yml": 0, "windows.yml": 0})] * 3)
+        self.assertEqual(len(w.ci.ran), 2)
+        w.ci.release = w.ci.waiting = []
+        w.queue().step()
+        # Only what wasn't done, on the same commit.
+        self.assertEqual(w.ci.ran[2:], [(tip, "windows.yml")])
+        state = w.queue().state["now"]
+        self.assertEqual((state["after"], state["tries"], state["doubt"]), ({"ci.yml": 0, "windows.yml": 2}, 1, False))
+        del w.ci.how[tip]
+        w.run()
+        self.assertIn("src/a.rs", w.names())
+        self.assertEqual([s for s in w.said if "LEFT" in s or "RED" in s], [])
+
     def test_what_is_new_stays_unreleased_after_a_release(self):
         w = self.world()
         w.branch("late", {"CHANGELOG.md": lambda t: t.replace("## Unreleased\n\n", "## Unreleased\n\n- Late.\n")})
@@ -758,7 +874,7 @@ class Answers(unittest.TestCase):
         for runs, after, how, of in (
             ([], {}, "waits", [ci, win]),
             ([(5, ci, *ok)], {}, "waits", [win]),
-            ([(5, ci, *ok), (6, win, *on)], {}, "runs", []),
+            ([(5, ci, *ok), (6, win, *on)], {}, "runs", [win]),
             ([(5, ci, *ok), (6, win, *ok)], {}, "green", []),
             ([(5, ci, *bad), (6, win, *on)], {}, "red", [ci]),
             # Red before the other is even there.
@@ -767,7 +883,7 @@ class Answers(unittest.TestCase):
             # The newest counts, and one from before doesn't.
             ([(5, ci, *bad), (6, win, *ok), (7, ci, *ok)], {}, "green", []),
             ([(5, ci, *bad), (6, win, *ok)], {ci: 5}, "waits", [ci]),
-            ([(5, ci, *gone), (6, win, *ok), (7, ci, *on)], {ci: 5}, "runs", []),
+            ([(5, ci, *gone), (6, win, *ok), (7, ci, *on)], {ci: 5}, "runs", [ci]),
         ):
             with self.subTest(runs=runs, after=after):
                 got = self.ask(*runs).state("c", after)
@@ -787,6 +903,31 @@ class Answers(unittest.TestCase):
         self.assertNotIn(("run", "cancel", "6"), self.asked)
         self.assertFalse(self.ask((5, "ci.yml", "completed", "success")).cancel("c", {}))
         self.assertTrue(self.ask((5, "ci.yml", "completed", "cancelled"), (6, "windows.yml", "completed", "success")).cancel("c", {}))
+
+    def test_which_runs_are_a_releases(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        ago = lambda seconds: (now - datetime.timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def run(i, branch, status="in_progress", event="push", of="x/y"):
+            return {"id": i, "name": "Installer", "head_branch": branch, "status": status, "event": event, "head_repository": of and {"full_name": of}, "repository": {"full_name": "x/y"}}
+        runs = [run(1, "v0.9.1"), run(2, "release/0.9.1", "queued"), run(3, "next"), run(4, "voice"), run(5, "feat/release"), run(6, None),
+                run(7, "v6.6.6", of="stranger/y"), run(8, "release/x", event="pull_request"), run(9, "v7.7.7", of=None), run(10, "v0.8.0", "waiting"), run(11, "v0.9.2", "pending"),
+                run(12, "v1.0.0"), run(13, "v1.0.1"), run(14, "v1.0.2")]
+        win, mac = ["windows-latest"], ["macos-26"]
+        jobs = {1: [("completed", 900, win), ("in_progress", 900, win), ("queued", 5, win)], 2: [("queued", 300, win), ("queued", 300, mac)], 11: [],
+                # Only a Mac is left, waiting or at work, or a person's yes.
+                12: [("completed", 900, win), ("queued", 2000, mac)], 13: [("in_progress", 900, mac), ("waiting", 900, win)],
+                # A Mac that is waited for makes nobody short while the others are at work.
+                14: [("in_progress", 900, win), ("queued", 2000, mac)]}
+        github = mq.GitHub(None)
+        def gh(*args, check=True):
+            if found := re.search(r"/runs/(\d+)/jobs", args[1]):
+                return json.dumps({"jobs": [{"status": s, "created_at": ago(t), "labels": on} for s, t, on in jobs[int(found[1])]]})
+            status = re.search(r"[?&]status=(\w+)", args[1])[1]
+            return json.dumps({"workflow_runs": [r for r in runs if r["status"] == status]})
+        github.gh = gh
+        self.assertEqual(github.releases(), ["Installer of release/0.9.1", "Installer of v0.9.1", "Installer of v0.9.2", "Installer of v1.0.2"])
+        # One that began to wait just now isn't short of machines.
+        self.assertEqual(github.releases(short=True), ["Installer of release/0.9.1"])
 
     def test_passed_is_both(self):
         self.assertFalse(self.ask((5, "ci.yml", "completed", "success")).passed("c"))
