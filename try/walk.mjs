@@ -56,7 +56,7 @@ if (part === "claude" || part === "codex") {
   const who = part, name = { claude: "Claude", codex: "Codex" }[who], program = { claude: "Claude Code", codex: "Codex" }[who], account = { claude: "Claude", codex: "ChatGPT" }[who];
   const exe = who === "claude" ? `${process.env.USERPROFILE}\\.local\\bin\\claude.exe` : `${process.env.LOCALAPPDATA}\\Programs\\OpenAI\\Codex\\bin\\codex.exe`;
   await sharp(); await sleep(1200);
-  await step("missing", async () => { await settings("Chat"); await shot("not-installed", { dialog: dialog(), setup: btn(`Set up ${program}`) }); console.log("SETTINGS", await words(dialog())); await p.keyboard.press("Escape"); await sleep(600); });
+  await step("missing", async () => { await settings("Chat"); await shot("not-installed", { dialog: dialog(), setup: btn("Set up the chat").last() }); console.log("SETTINGS", await words(dialog())); await p.keyboard.press("Escape"); await sleep(600); });
   await step("choose", async () => { await btn("Set up").click(); await sleep(1800); await p.getByRole("radio", { name: new RegExp("^" + name) }).check(); await sleep(400); await shot("choose", { dialog: dialog(), go: btn("Continue") }); console.log("CHOOSE", await words(dialog())); await btn("Continue").click(); });
   await step("install", async () => {
     await heading(`Install ${program}`); await sleep(2500); await shot("install", { dialog: dialog(), copy: btn("Copy") }); console.log("INSTALL", await words(dialog()));
