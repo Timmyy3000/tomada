@@ -37,6 +37,7 @@ jobs:
     outputs:
       engine: ${{ steps.plan.outputs.engine }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      native: ${{ steps.plan.outputs.native }}
       tests: ${{ steps.plan.outputs.tests }}
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
@@ -337,10 +338,46 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
+  # The app's native part, on the system most people have. Only when something in desktop/src-tauri changed, and always
+  # where everything runs: a release counts on it.
+  host-tests:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.native == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TRIPLE: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # src-tauri/rust-toolchain.toml names it too; the variable is for the steps that run elsewhere.
+      - name: Install the app's Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri -> target
+      # The build script wants the engine and the agent host to be there. No test starts them.
+      - name: Stand-ins for the programs beside the app
+        run: |
+          New-Item -ItemType Directory -Force -Path binaries | Out-Null
+          foreach ($f in "tomada-mcp", "tomada-agent") { New-Item -ItemType File -Path "binaries/$f-$env:TRIPLE.exe" | Out-Null }
+      - name: The desktop host's tests
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { throw "the desktop host's tests failed" }
+          # Tomada Dev's side of it (src/dev_app.rs), which no release build compiles.
+          cargo test --locked --features dev-app
+          if ($LASTEXITCODE) { throw "Tomada Dev's tests failed" }
+
   # The one answer: it runs whatever happened before, and says yes only if every part passed or the plan left it out.
   passed:
     name: CI passed
-    needs: [plan, merge-queue, engine-quick, engine-unit, engine-tests, engine-clippy, desktop, desktop-engine]
+    needs: [plan, merge-queue, engine-quick, engine-unit, engine-tests, engine-clippy, desktop, desktop-engine, host-tests]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

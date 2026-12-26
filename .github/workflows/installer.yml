@@ -5,10 +5,11 @@ name: Installer
 # release branch already built and tested at that commit, or else one built here.
 on:
   workflow_dispatch:
-  # The plan job says whether to build: always on main and release branches, on others when what goes in changed.
+  # The plan job says whether to build: always on main, next and release branches, on others when the branch itself changed
+  # what goes in. Whoever wants an installer of another branch starts this by hand there.
   push:
     tags: ["v*"]
-    branches: [main, "feat/**", "ui2/**", "release/**"]
+    branches: [main, next, "feat/**", "ui2/**", "release/**"]
 
 # Only the release job may write, and only on a tag.
 permissions:
@@ -59,39 +60,6 @@ jobs:
           path: ${{ runner.temp }}/ready/
           if-no-files-found: error
           overwrite: true
-
-  # Beside the build, which takes longer.
-  host-tests:
-    needs: plan
-    if: needs.plan.outputs.build == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: desktop/src-tauri
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # src-tauri/rust-toolchain.toml names it too; the variable is for the steps that run elsewhere.
-      - name: Install the app's Rust toolchain
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          echo "RUSTUP_TOOLCHAIN=1.100.1" >> $env:GITHUB_ENV
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: desktop/src-tauri -> target
-      # The build script wants the engine and the agent host to be there. No test starts them.
-      - name: Stand-ins for the programs beside the app
-        run: |
-          New-Item -ItemType Directory -Force -Path binaries | Out-Null
-          foreach ($f in "tomada-mcp", "tomada-agent") { New-Item -ItemType File -Path "binaries/$f-$env:TRIPLE.exe" | Out-Null }
-      - name: The desktop host's tests
-        run: |
-          cargo test --locked
-          if ($LASTEXITCODE) { throw "the desktop host's tests failed" }
-          # Tomada Dev's side of it (src/dev_app.rs), which no release build compiles.
-          cargo test --locked --features dev-app
-          if ($LASTEXITCODE) { throw "Tomada Dev's tests failed" }
 
   windows:
     needs: plan
@@ -295,13 +263,14 @@ jobs:
           retention-days: 7
 
   # The release step without its write access: its tests on every run, and on a tag a dry run on the installer. Not on
-  # other runs: once a version is published, the script refuses it, as it should. After a build all of it must have
-  # passed; without one there is nothing to wait for but the plan.
+  # other runs: once a version is published, the script refuses it, as it should. After a build it must have passed;
+  # without one there is nothing to wait for but the plan. The app's native tests are in ci.yml, whose "CI passed" a tag
+  # waits for below.
   release-check:
-    needs: [plan, host-tests, windows]
+    needs: [plan, windows]
     if: >-
       !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.build == 'false'
-      || (needs.host-tests.result == 'success' && needs.windows.result == 'success'))
+      || needs.windows.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:

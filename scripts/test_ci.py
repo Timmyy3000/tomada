@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import ci_plan, ci_shards
 
 ENGINE, APP, WORDS = "src/render.rs", "desktop/src/app/App.tsx", "docs/audio.md"
-NOTHING, APP_ONLY, ALL = ({"engine": e, "desktop": d} for e, d in ((False, False), (False, True), (True, True)))
+NOTHING, APP_ONLY, NOT_NATIVE, ALL = ({"engine": e, "desktop": d, "native": n} for e, d, n in ((False, False, False), (False, True, False), (True, True, False), (True, True, True)))
 
 
 class Plan(unittest.TestCase):
@@ -34,16 +34,16 @@ class Plan(unittest.TestCase):
     def test_the_app_alone_leaves_out_the_engines_tests_on_feature_branches(self):
         for ref in ("refs/heads/feat/x", "refs/heads/feat/redesign-home", "refs/heads/ci/x"):
             self.assertEqual(self.plan(ref, {"base": [APP, WORDS]}), APP_ONLY)
-        self.assertEqual(self.plan("refs/heads/ui2/x", {"base": [APP]}), ALL)
-        self.assertEqual(self.plan("refs/pull/1/merge", {"base": [APP]}, event="pull_request"), ALL)
+        self.assertEqual(self.plan("refs/heads/ui2/x", {"base": [APP]}), NOT_NATIVE)
+        self.assertEqual(self.plan("refs/pull/1/merge", {"base": [APP]}, event="pull_request"), NOT_NATIVE)
 
-    def test_anything_else_runs_everything(self):
-        for file in (ENGINE, "Cargo.lock", ".github/workflows/ci.yml", "src/notes.md", "tests/a.md", "fixtures/x.md", "scripts/ci_plan.py", ".config/nextest.toml"):
-            self.assertEqual(self.plan("refs/heads/feat/x", {"base": [WORDS, file]}), ALL, file)
+    def test_anything_else_runs_all_but_the_apps_native_tests(self):
+        for file in (ENGINE, "Cargo.lock", "src/notes.md", "tests/a.md", "fixtures/x.md", "scripts/ci_plan.py", ".config/nextest.toml"):
+            self.assertEqual(self.plan("refs/heads/feat/x", {"base": [WORDS, file]}), NOT_NATIVE, file)
 
     def test_what_a_red_or_cancelled_run_left_untested_still_runs(self):
         changed = {"red": [WORDS], "base": [WORDS, ENGINE]}
-        self.assertEqual(self.plan("refs/heads/feat/x", changed), ALL)
+        self.assertEqual(self.plan("refs/heads/feat/x", changed), NOT_NATIVE)
         self.assertEqual(self.plan("refs/heads/feat/x", changed, passed=()), ALL)
         self.assertEqual(self.plan("refs/heads/feat/x", changed, passed=("red", "base")), NOTHING)
 
@@ -94,6 +94,33 @@ class Actions(unittest.TestCase):
         self.assertEqual([u for u in used if not re.fullmatch(r"\./.+|[\w.-]+/[\w./-]+@[0-9a-f]{40} # \S.*", u)], [])
 
 
+class Native(unittest.TestCase):
+    """The app's native part is tested when it changed, and always where a release can come from."""
+
+    plan = Plan.plan
+
+    def test_only_when_something_there_changed(self):
+        native = "desktop/src-tauri/src/lib.rs"
+        self.assertEqual(self.plan("refs/heads/feat/x", {"base": [native]}), APP_ONLY | {"native": True})
+        self.assertEqual(self.plan("refs/heads/feat/x", {"base": [native, "src/a.rs"]}), ALL)
+        self.assertEqual(self.plan("refs/heads/feat/x", {"base": [".github/workflows/ci.yml"]}), ALL)
+        self.assertEqual(self.plan("refs/heads/feat/x", {"base": ["src/a.rs", "desktop/src/a.ts"]}), NOT_NATIVE)
+
+    def test_always_where_a_release_comes_from(self):
+        """A tag asks for "CI passed" on main or its release branch: these tests must be in that."""
+        for ref in ("refs/heads/main", "refs/heads/release/0.9.1"):
+            self.assertEqual(self.plan(ref, {"base": []}), ALL)
+        self.assertEqual(self.plan("refs/heads/queue/next/1", {"base": []}, event="workflow_dispatch"), ALL)
+        self.assertEqual(ci_plan.PARTS["host-tests"], "native")
+
+    def test_it_reads_nothing_outside_its_folder(self):
+        folder = ROOT / "desktop/src-tauri"
+        for file in folder.rglob("*.rs"):
+            if "target" not in file.relative_to(folder).parts:
+                for path in re.findall(r'include_(?:str|bytes)!\(\s*"([^"]+)"', file.read_text(encoding="utf-8")):
+                    self.assertTrue((file.parent / path).resolve().is_relative_to(folder), f"{file}: {path}")
+
+
 class Answer(unittest.TestCase):
     def answer(self, parts, **results):
         needs = {"plan": {"result": "success"}, "merge-queue": {"result": "success"}} | {job: {"result": "success" if parts[part] else "skipped"} for job, part in ci_plan.PARTS.items()}
@@ -102,13 +129,16 @@ class Answer(unittest.TestCase):
         return ci_plan.answer(needs, {part: str(on).lower() for part, on in parts.items()})
 
     def test_yes_when_every_part_passed_or_was_left_out(self):
-        for parts in (ALL, APP_ONLY, NOTHING):
+        for parts in (ALL, NOT_NATIVE, APP_ONLY, NOTHING):
             self.assertEqual(self.answer(parts), [])
 
     def test_no_when_a_part_failed_or_never_started(self):
         for result in ("failure", "cancelled", "skipped"):
             self.assertEqual(len(self.answer(ALL, engine_tests=result)), 1, result)
         self.assertEqual(len(self.answer(APP_ONLY, desktop="skipped")), 1)
+        # The app's native tests: a no when they failed, and when they were left out though they were wanted.
+        for result in ("failure", "cancelled", "skipped"):
+            self.assertEqual(len(self.answer(ALL, host_tests=result)), 1, result)
         self.assertEqual(len(self.answer(NOTHING, merge_queue="failure")), 1)
 
     def test_no_when_the_plan_failed(self):
