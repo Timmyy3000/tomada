@@ -61,6 +61,10 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
                 said.push(format!("the cutout of clip {:?} was made of the old file and is gone: call matte_make with the clip, then set_mask", p.id));
             }
         }
+        // A trim may have left a key at a finer time than a new one may have.
+        for k in now.keyframes.iter_mut().flat_map(|l| &mut l.keys) {
+            k.at = crate::speed::key_time(k.at)?;
+        }
         made.push(now);
     }
     // Where the new file is over before a clip is, it ends there, and with it all that ended together.
@@ -78,6 +82,17 @@ pub(crate) fn spread(state: &State, op: &Op, check: &dyn AssetCheck) -> Result<(
                 Some((_, u)) => *u = until.min(*u),
                 None => ends_at.push((was, until)),
             }
+        }
+    }
+    // A clip that played the old file to its end does not play a longer one to its.
+    let old = check.media(&clip.media)?;
+    for now in made.iter().filter(|c| !c.still && !c.holds() && !c.backwards()) {
+        let (Some(had), Some(has)) = (old.as_ref().and_then(|m| ends(m, now.stream)), ends(&new, now.stream)) else { continue };
+        let until = now.source_at(now.duration)?;
+        // Up to a tenth of a second is how files of one length differ.
+        let near = |at: Time| Ok::<_, Error>(at.minus(until)? <= Time::new(1, 10).expect("a time"));
+        if near(had)? && !near(has)? {
+            said.push(format!("{:?} goes on for {:.2} s after what clip {:?} plays of it: move the clip's end with trim_clip if that is wanted, once there is room", new.name, has.minus(until)?.as_f64(), now.id));
         }
     }
     for now in &mut made {
